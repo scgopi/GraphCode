@@ -7,8 +7,8 @@ import Foundation
 /// again. Every presence, activity and summary read was therefore a fresh gh run against
 /// the human's per-user rate limit. Plain `ssh` with gh as its `ProxyCommand` — the shape
 /// `gh codespace ssh --config` itself writes — fixes the destination at `cs.<name>`, so
-/// `%C` is stable and every dial after the first is a channel on the master: gh runs only
-/// when a master has to be (re)established.
+/// the control socket is stable and every dial after the first is a channel on the
+/// master: gh runs only when a master has to be (re)established.
 ///
 /// It needs the codespace's ssh user, which gh learns inside its tunnel and never prints.
 /// `CodespaceSSHUser` learns it once per codespace with one gh dial and caches it; until
@@ -65,12 +65,14 @@ extension RemoteProjectLocation {
       GhLocator.executablePath, "codespace", "ssh", "-c", host, "--stdio", "--", "-i", key,
     ]
     .map(Self.shellQuoted).joined(separator: " ")
+    let controlPath = Self.controlSocketPath(
+      forDestination: "\(Self.codespaceScheme)://\(user)@cs.\(host)")
     var invocation = [SSHExecutableResolver.executableURL()?.path ?? "ssh"]
     if interactive { invocation.append("-t") }
     invocation += [
       "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-      "-o", "ControlMaster=auto", "-o", "ControlPath=\(Self.controlSocketDirectory.path)/%C",
+      "-o", "ControlMaster=auto", "-o", "ControlPath=\(controlPath)",
       "-o", "ControlPersist=43200",
       "-o", "ProxyCommand=\(proxy.replacingOccurrences(of: "%", with: "%%"))",
       "-o", "User=\(user)", "-o", "IdentityFile=\(key)", "-o", "IdentitiesOnly=yes",

@@ -25,13 +25,21 @@ struct CodespaceMultiplexTests {
     #expect(!invocation.contains("-t"))
     #expect(option("ControlMaster", in: invocation) == "auto")
     #expect(option("ControlPersist", in: invocation) == "43200")
+    let controlPath = try #require(option("ControlPath", in: invocation))
+    #expect(controlPath.hasPrefix("\(RemoteProjectLocation.controlSocketDirectory.path)/"))
+    #expect(!controlPath.contains("%"))
+    let other = RemoteProjectLocation(
+      host: "other-space", remotePath: "/workspaces/widget", isCodespace: true)
     #expect(
-      option("ControlPath", in: invocation)
-        == "\(RemoteProjectLocation.controlSocketDirectory.path)/%C")
+      option(
+        "ControlPath",
+        in: other.sshInvocation(
+          remoteCommand: "zmx get x", interactive: false, codespaceUser: "codespace"))
+        != controlPath)
     #expect(option("User", in: invocation) == "codespace")
     #expect(option("BatchMode", in: invocation) == "yes")
     #expect(option("ServerAliveInterval", in: invocation) == "5")
-    // The fixed destination is what makes `%C` — and so the master — match next time.
+    // The fixed destination is what makes the socket — and so the master — match next time.
     let destination = try #require(invocation.firstIndex(of: "cs.fluffy-space-waddle"))
     #expect(invocation[destination + 1] == "--")
     #expect(invocation.last == "zmx get x")

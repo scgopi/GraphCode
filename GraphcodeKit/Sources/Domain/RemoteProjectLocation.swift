@@ -170,7 +170,7 @@ public struct RemoteProjectLocation: Equatable, Sendable {
   /// through `gh codespace ssh -c <name> -- <ssh-flags> <command>` — everything after
   /// `--` reaches gh's underlying ssh untouched, so the keepalive posture carries over,
   /// but `ControlMaster` does not: gh opens a fresh tunnel on a random local port per
-  /// run, so `%C` would never match again.
+  /// run, so its socket would never match again.
   public func sshInvocation(remoteCommand: String, interactive: Bool = false) -> [String] {
     sshInvocation(
       remoteCommand: remoteCommand, interactive: interactive,
@@ -194,12 +194,13 @@ public struct RemoteProjectLocation: Equatable, Sendable {
       invocation.append(remoteCommand)
       return invocation
     }
+    let controlPath = Self.controlSocketPath(forDestination: "\(Self.scheme)://\(authority)")
     var invocation = [SSHExecutableResolver.executableURL()?.path ?? "ssh"]
     if interactive { invocation.append("-t") }
     invocation += [
       "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-      "-o", "ControlMaster=auto", "-o", "ControlPath=\(Self.controlSocketDirectory.path)/%C",
+      "-o", "ControlMaster=auto", "-o", "ControlPath=\(controlPath)",
       "-o", "ControlPersist=43200",
     ]
     if let port { invocation += ["-p", String(port)] }
@@ -209,9 +210,19 @@ public struct RemoteProjectLocation: Equatable, Sendable {
 
   /// Where the multiplexing sockets live: under `~/.graphcode`, whose short path is
   /// exactly why `SupportDirectory` moved there — `sun_path` is 104 bytes on Darwin and
-  /// `%C` alone spends 40 of them.
+  /// a socket name spends 40 of them.
   public static var controlSocketDirectory: URL {
     SupportDirectory.url.appendingPathComponent("ssh", isDirectory: true)
+  }
+
+  /// One master's socket, named for the destination graphcode dials rather than
+  /// OpenSSH's `%C`. `%C` hashes the *resolved* `HostName`, so two `~/.ssh/config`
+  /// aliases sharing one (`127.0.0.1` behind different `ProxyCommand`s) shared a socket,
+  /// and the first alias's master carried every dial meant for the other machine.
+  /// SHA-256 cut to `%C`'s own 40 hex characters keeps the `sun_path` budget unchanged.
+  static func controlSocketPath(forDestination destination: String) -> String {
+    let name = GraphcodeSHA256.hex(Data(destination.utf8)).prefix(40)
+    return "\(controlSocketDirectory.path)/\(name)"
   }
 
   /// Best-effort, called by the spawn sites rather than baked into `sshInvocation` so
