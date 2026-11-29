@@ -34,6 +34,9 @@ struct RemoteLoopSurvivalTests {
     // `ControlPath` inside Darwin's 104-byte `sun_path`.
     let controlPath = invocation.first { $0.hasPrefix("ControlPath=") } ?? ""
     #expect(controlPath.contains("/ssh/"))
+    // A token or a per-call nonce in the name would quietly open a fresh master per dial.
+    #expect(!controlPath.contains("%"))
+    #expect(location.sshInvocation(remoteCommand: "false").contains(controlPath))
   }
 
   // MARK: - The status probe

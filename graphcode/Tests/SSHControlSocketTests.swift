@@ -43,4 +43,39 @@ struct SSHControlSocketTests {
     #expect(name.count == 40)
     #expect(name.allSatisfy { $0.isHexDigit && !$0.isUppercase })
   }
+
+  @Test
+  func editingTheSSHConfigMovesEveryDestinationToAFreshSocket() {
+    // The alias stays the same when its `HostName` changes; the old master must not keep
+    // answering for it.
+    let before = RemoteProjectLocation.controlSocketPath(
+      forDestination: "ssh://dev@box:22", configFingerprint: "0badc0de")
+    let after = RemoteProjectLocation.controlSocketPath(
+      forDestination: "ssh://dev@box:22", configFingerprint: "feedface")
+
+    #expect(before != after)
+    #expect(after.hasSuffix("/feedface" + after.suffix(32)))
+    #expect(after.split(separator: "/").last?.count == 40)
+  }
+
+  @Test
+  func theSweepRetiresOnlySocketsNamedUnderAnotherConfig() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ssh-sweep-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let current = "feedface" + String(repeating: "a", count: 32)
+    let olderConfig = "0badc0de" + String(repeating: "a", count: 32)
+    let percentC = "0f9ca8167cca485a01401e6e23d88966cd7cc6aa"
+    let midBind = current + ".Xy12ab34Cd56ef78"
+    for name in [current, olderConfig, percentC, midBind, "README"] {
+      FileManager.default.createFile(
+        atPath: directory.appendingPathComponent(name).path, contents: nil)
+    }
+
+    let stale = RemoteProjectLocation.staleControlSockets(
+      in: directory, configFingerprint: "feedface")
+
+    #expect(stale.map { URL(fileURLWithPath: $0).lastPathComponent } == [olderConfig, percentC])
+  }
 }
