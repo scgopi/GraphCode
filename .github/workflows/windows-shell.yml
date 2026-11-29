@@ -188,6 +188,15 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+      # The contracts build the compiled validation runner, whose resolver never
+      # downloads. The windows-2022 image stopped shipping SDK 10.0.403, so the
+      # pin is installed here rather than assumed.
+      - name: Install pinned compiled validation SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        timeout-minutes: 10
+        with:
+          dotnet-version: 10.0.403
+
       - name: Validate release packaging contracts
         shell: pwsh
         run: ./Tools/windows/validate.ps1 -Task packaging -PackagingPart contracts
