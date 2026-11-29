@@ -78,4 +78,17 @@ struct SSHControlSocketTests {
 
     #expect(stale.map { URL(fileURLWithPath: $0).lastPathComponent } == [olderConfig, percentC])
   }
+
+  @Test
+  func retiringAStaleSocketLeavesItsLiveSessionsRunning() {
+    // The sweep fires on any byte edit to ~/.ssh/config, for every destination at once.
+    // `-O exit` would cut every remote terminal still riding an old master; `-O stop`
+    // (measured on OpenSSH 10.5p1) unlinks the socket so no new dial lands there, lets
+    // the sessions on it finish, then exits — at once, if it was idle.
+    let arguments = RemoteProjectLocation.staleControlMasterArguments(socket: "/s/0badc0de")
+
+    #expect(arguments.contains("ControlPath=/s/0badc0de"))
+    let request = arguments.firstIndex(of: "-O").map { arguments.dropFirst($0 + 1).first }
+    #expect(request == .some("stop"))
+  }
 }

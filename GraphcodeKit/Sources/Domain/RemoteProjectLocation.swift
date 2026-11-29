@@ -263,7 +263,7 @@ public struct RemoteProjectLocation: Equatable, Sendable {
   nonisolated(unsafe) private static var sweptConfigFingerprints: Set<String> = []
 
   /// Once per process and ssh config: asks each master whose socket was named under an
-  /// older config — or by `%C`, before sockets were named per destination — to exit,
+  /// older config — or by `%C`, before sockets were named per destination — to retire,
   /// rather than leave it (and a codespace's gh tunnel behind it) running for the rest
   /// of its `ControlPersist`. Fire-and-forget, so a dial never waits on the sweep.
   static func closeStaleControlMasters(configFingerprint: String = sshConfigFingerprint) {
@@ -279,16 +279,24 @@ public struct RemoteProjectLocation: Equatable, Sendable {
       for socket in stale {
         let process = Process()
         process.executableURL = ssh
-        process.arguments = [
-          "-o", "ControlPath=\(socket.replacingOccurrences(of: "%", with: "%%"))",
-          "-O", "exit", "graphcode-stale-master",
-        ]
+        process.arguments = staleControlMasterArguments(socket: socket)
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try? process.run()
       }
     #endif
+  }
+
+  /// `-O stop`, not `-O exit`: the sweep runs for every destination on any edit to the
+  /// config, and `exit` would cut every remote terminal still on an old master. `stop`
+  /// (measured on OpenSSH 10.5p1) unlinks the socket so no new dial lands there, lets
+  /// the sessions already on it finish, then exits — at once, if it was idle.
+  static func staleControlMasterArguments(socket: String) -> [String] {
+    [
+      "-o", "ControlPath=\(socket.replacingOccurrences(of: "%", with: "%%"))",
+      "-O", "stop", "graphcode-stale-master",
+    ]
   }
 
   /// Only names shaped like ours: ssh's own `<socket>.<random>` temporaries, mid-bind,
