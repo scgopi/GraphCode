@@ -170,7 +170,7 @@ public struct RemoteProjectLocation: Equatable, Sendable {
   /// through `gh codespace ssh -c <name> -- <ssh-flags> <command>` — everything after
   /// `--` reaches gh's underlying ssh untouched, so the keepalive posture carries over,
   /// but `ControlMaster` does not: gh opens a fresh tunnel on a random local port per
-  /// run, so `%C` would never match again.
+  /// run, so its socket would never match again.
   public func sshInvocation(remoteCommand: String, interactive: Bool = false) -> [String] {
     sshInvocation(
       remoteCommand: remoteCommand, interactive: interactive,
@@ -194,12 +194,13 @@ public struct RemoteProjectLocation: Equatable, Sendable {
       invocation.append(remoteCommand)
       return invocation
     }
+    let controlPath = Self.controlSocketPath(forDestination: "\(Self.scheme)://\(authority)")
     var invocation = [SSHExecutableResolver.executableURL()?.path ?? "ssh"]
     if interactive { invocation.append("-t") }
     invocation += [
       "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-      "-o", "ControlMaster=auto", "-o", "ControlPath=\(Self.controlSocketDirectory.path)/%C",
+      "-o", "ControlMaster=auto", "-o", "ControlPath=\(controlPath)",
       "-o", "ControlPersist=43200",
     ]
     if let port { invocation += ["-p", String(port)] }
@@ -209,9 +210,44 @@ public struct RemoteProjectLocation: Equatable, Sendable {
 
   /// Where the multiplexing sockets live: under `~/.graphcode`, whose short path is
   /// exactly why `SupportDirectory` moved there — `sun_path` is 104 bytes on Darwin and
-  /// `%C` alone spends 40 of them.
+  /// `controlSocketPath` spends 40 of them.
   public static var controlSocketDirectory: URL {
     SupportDirectory.url.appendingPathComponent("ssh", isDirectory: true)
+  }
+
+  /// One master's socket, named for the destination graphcode dials rather than
+  /// OpenSSH's `%C`. `%C` hashes the *resolved* `HostName`, so two `~/.ssh/config`
+  /// aliases sharing one (`127.0.0.1` behind different `ProxyCommand`s) shared a socket,
+  /// and the first alias's master carried every dial meant for the other machine.
+  ///
+  /// The alias alone would lose what `%C` did get right: an edited `HostName`, `User` or
+  /// `ProxyCommand` left the path unchanged, so a `ControlPersist` master kept carrying
+  /// dials to the old machine for up to 12h. The name therefore leads with a fingerprint
+  /// of the ssh config, and `closeStaleControlMasters` retires every socket that doesn't
+  /// carry the current one. The whole name is `%C`'s 40 hex characters, so the
+  /// `sun_path` budget is unchanged.
+  static func controlSocketPath(
+    forDestination destination: String, configFingerprint: String = sshConfigFingerprint
+  ) -> String {
+    let name = GraphcodeSHA256.hex(Data(destination.utf8))
+      .prefix(controlSocketNameLength - configFingerprint.count)
+    return "\(controlSocketDirectory.path)/\(configFingerprint)\(name)"
+  }
+
+  static let controlSocketNameLength = 40
+
+  /// Covers the two files ssh reads by default, not what they `Include`: an edit made
+  /// only in an included file still needs the master to idle out or be killed.
+  static var sshConfigFingerprint: String {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    var bytes = Data()
+    for url in [
+      home.appendingPathComponent(".ssh/config"), URL(fileURLWithPath: "/etc/ssh/ssh_config"),
+    ] {
+      bytes.append((try? Data(contentsOf: url)) ?? Data())
+      bytes.append(0)
+    }
+    return String(GraphcodeSHA256.hex(bytes).prefix(8))
   }
 
   /// Best-effort, called by the spawn sites rather than baked into `sshInvocation` so
@@ -220,6 +256,60 @@ public struct RemoteProjectLocation: Equatable, Sendable {
   public static func prepareControlSocketDirectory() {
     try? FileManager.default.createDirectory(
       at: controlSocketDirectory, withIntermediateDirectories: true)
+    closeStaleControlMasters()
+  }
+
+  private static let staleSweepLock = NSLock()
+  nonisolated(unsafe) private static var sweptConfigFingerprints: Set<String> = []
+
+  /// Once per process and ssh config: asks each master whose socket was named under an
+  /// older config — or by `%C`, before sockets were named per destination — to retire,
+  /// rather than leave it (and a codespace's gh tunnel behind it) running for the rest
+  /// of its `ControlPersist`. Fire-and-forget, so a dial never waits on the sweep.
+  static func closeStaleControlMasters(configFingerprint: String = sshConfigFingerprint) {
+    #if !os(Windows)
+      let isFirstSweep = staleSweepLock.withLock {
+        sweptConfigFingerprints.insert(configFingerprint).inserted
+      }
+      guard isFirstSweep,
+        let ssh = SSHExecutableResolver.executableURL()
+      else { return }
+      let stale = staleControlSockets(
+        in: controlSocketDirectory, configFingerprint: configFingerprint)
+      for socket in stale {
+        let process = Process()
+        process.executableURL = ssh
+        process.arguments = staleControlMasterArguments(socket: socket)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+      }
+    #endif
+  }
+
+  /// `-O stop`, not `-O exit`: the sweep runs for every destination on any edit to the
+  /// config, and `exit` would cut every remote terminal still on an old master. `stop`
+  /// (measured on OpenSSH 10.5p1) unlinks the socket so no new dial lands there, lets
+  /// the sessions already on it finish, then exits — at once, if it was idle.
+  static func staleControlMasterArguments(socket: String) -> [String] {
+    [
+      "-o", "ControlPath=\(socket.replacingOccurrences(of: "%", with: "%%"))",
+      "-O", "stop", "graphcode-stale-master",
+    ]
+  }
+
+  /// Only names shaped like ours: ssh's own `<socket>.<random>` temporaries, mid-bind,
+  /// are not 40 characters and are never touched.
+  static func staleControlSockets(in directory: URL, configFingerprint: String) -> [String] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return names.filter { name in
+      name.count == controlSocketNameLength
+        && name.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+        && !name.hasPrefix(configFingerprint)
+    }
+    .sorted()
+    .map { directory.appendingPathComponent($0).path }
   }
 
   /// The `sshInvocation` argv as one `/bin/sh`-safe string — every token single-quoted —

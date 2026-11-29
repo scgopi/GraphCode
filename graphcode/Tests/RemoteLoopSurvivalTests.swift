@@ -28,12 +28,15 @@ struct RemoteLoopSurvivalTests {
     // networks. One master per host makes every later command a cheap channel.
     let invocation = location.sshInvocation(remoteCommand: "true")
     #expect(invocation.contains("ControlMaster=auto"))
-    #expect(invocation.contains { $0.hasPrefix("ControlPath=") && $0.hasSuffix("/%C") })
+    #expect(invocation.contains { $0.hasPrefix("ControlPath=") })
     #expect(invocation.contains("ControlPersist=43200"))
     // The sockets live under the support directory, whose short path is what keeps
     // `ControlPath` inside Darwin's 104-byte `sun_path`.
     let controlPath = invocation.first { $0.hasPrefix("ControlPath=") } ?? ""
     #expect(controlPath.contains("/ssh/"))
+    // A token or a per-call nonce in the name would quietly open a fresh master per dial.
+    #expect(!controlPath.contains("%"))
+    #expect(location.sshInvocation(remoteCommand: "false").contains(controlPath))
   }
 
   // MARK: - The status probe
