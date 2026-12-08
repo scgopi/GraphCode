@@ -314,6 +314,7 @@ struct ProjectCanvasView: View {
       Button("Export All Loops…") { store.send(.exportGraphRequested) }
     }
     Button("Import Loops…") { store.send(.importLoopsRequested(asChildOf: nil)) }
+    Button("Paste Loops") { store.send(.pasteLoopsRequested(asChildOf: nil)) }
   }
 
   private var worktreesMenuTitle: String {

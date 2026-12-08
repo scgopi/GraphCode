@@ -299,6 +299,15 @@ struct ProjectFeature {
     /// the same reason — the folder was named, not the composite its canvas happens
     /// to be drilled into.
     case projectImportRequested
+    /// Copy Loop: the same bundle Export Loop… writes, as a temporary zip on the
+    /// pasteboard (`NodeClipboard`), so it pastes into Finder, a chat, or any canvas.
+    case copyNodeRequested(UUID)
+    /// Paste Loops: Import from the pasteboard's zip — under a card when one is named,
+    /// beside everything on the canvas otherwise.
+    case pasteLoopsRequested(asChildOf: UUID?)
+    /// The sidebar folder row's Paste Loops: the project's top level, as
+    /// `projectImportRequested`.
+    case projectPasteRequested
 
     // Templates — New Designs v4 (PROMPT_TEMPLATES.md). See `TemplateFormState`
     // for the state these drive; the verb-by-verb detail lives beside it in
@@ -491,35 +500,39 @@ struct ProjectFeature {
         guard let node = graph.nodes[id: nodeID] else { return .none }
         return exportBundle(
           from: graph, projectPath: state.graph.project.path,
-          nodeIDs: [nodeID], suggestedName: node.title)
+          nodeIDs: [nodeID], suggestedName: node.title, to: .savePanel)
+
+      case .copyNodeRequested(let nodeID):
+        let graph =
+          state.canvasGraph.nodes[id: nodeID] != nil ? state.canvasGraph : state.graph
+        guard let node = graph.nodes[id: nodeID] else { return .none }
+        return exportBundle(
+          from: graph, projectPath: state.graph.project.path,
+          nodeIDs: [nodeID], suggestedName: node.title, to: .clipboard)
 
       case .exportGraphRequested:
         return exportBundle(
           from: state.canvasGraph, projectPath: state.graph.project.path,
-          nodeIDs: nil, suggestedName: state.graph.project.name)
+          nodeIDs: nil, suggestedName: state.graph.project.name, to: .savePanel)
 
       case .importLoopsRequested(let parentID):
-        // Route into the open composite only when the named parent actually lives
-        // there (or none was named — a background import targets what you're looking
-        // at). A sidebar right-click can name a top-level loop while the canvas is
-        // inside a composite, and that import belongs at the top level.
-        let compositeID: UUID? =
-          if let parentID {
-            state.canvasGraph.nodes[id: parentID] != nil ? state.openCompositeID : nil
-          } else {
-            state.openCompositeID
-          }
-        return importLoops(
-          projectPath: state.graph.project.path, asChildOf: parentID, into: compositeID)
+        return importLoops(state, asChildOf: parentID, from: .openPanel)
+
+      case .pasteLoopsRequested(let parentID):
+        return importLoops(state, asChildOf: parentID, from: .clipboard)
 
       case .projectExportRequested:
         return exportBundle(
           from: state.graph, projectPath: state.graph.project.path,
-          nodeIDs: nil, suggestedName: state.graph.project.name)
+          nodeIDs: nil, suggestedName: state.graph.project.name, to: .savePanel)
 
       case .projectImportRequested:
         return importLoops(
-          projectPath: state.graph.project.path, asChildOf: nil, into: nil)
+          projectPath: state.graph.project.path, asChildOf: nil, into: nil, from: .openPanel)
+
+      case .projectPasteRequested:
+        return importLoops(
+          projectPath: state.graph.project.path, asChildOf: nil, into: nil, from: .clipboard)
 
       case .reviewAttentionTapped:
         // Oldest first: the loop that has been waiting longest is the one to answer,
@@ -764,79 +777,4 @@ extension ProjectFeature {
         .graphCommand(projectPath: projectPath, command: command))
     }
   }
-
-  /// Open panel → bundle → daemon import, shared by every Import Loops… entry point:
-  /// a card (parent set, lands under it), the canvas background (parent nil, lands in
-  /// whatever graph the canvas shows), and the sidebar folder row (parent and
-  /// composite both nil — the folder was named, so the project's top level is where
-  /// the loops belong).
-  private func importLoops(
-    projectPath: String, asChildOf parentID: UUID?, into compositeID: UUID?
-  ) -> Effect<Action> {
-    .run { _ in
-      let bundle = await MainActor.run { () -> GraphExportBundle? in
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.zip]
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a GraphCode export bundle"
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return GraphExportBundle.readFromZip(at: url.path)
-      }
-      // Re-identifies and installs any carried sessions under the fresh ids — on this
-      // machine, or delivered over ssh for a remote project — so an imported loop
-      // resumes its exported conversation. Off the main actor: a remote delivery is
-      // ssh round-trips, and the panel is long dismissed by now.
-      guard
-        let request = await bundle?.preparedImportRequest(
-          asChildOf: parentID, projectPath: projectPath
-        )?.request
-      else { return }
-      let command = GraphCommand.importNodes(request)
-      try? await orchestratorClient.send(
-        .graphCommand(
-          projectPath: projectPath,
-          command: compositeID.map { .subGraphCommand(nodeID: $0, command: command) }
-            ?? command))
-    }
-  }
-
-  /// Save panel → bundle → zip, shared by the card's Export Loop… (`nodeIDs` names the
-  /// loop, descendants ride along) and the background's Export All Loops… (`nil`).
-  ///
-  /// Export is read-only, so unlike import it never goes near the daemon: the graph in
-  /// hand is the daemon's own latest broadcast, and memory logs are read straight off
-  /// disk. A remote project's sessions are fetched from its host over ssh — off the
-  /// main actor, since that is round-trips and the panel is long dismissed. The finished
-  /// zip is revealed in Finder — that reveal *is* the success feedback.
-  private func exportBundle(
-    from graph: LoopGraph, projectPath: String, nodeIDs: [UUID]?, suggestedName: String
-  ) -> Effect<Action> {
-    .run { _ in
-      let destination = await MainActor.run { () -> URL? in
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.zip]
-        panel.nameFieldStringValue =
-          suggestedName.replacingOccurrences(of: "/", with: "-") + ".zip"
-        panel.message = "Export loops as a shareable bundle"
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
-      }
-      guard let url = destination else { return }
-
-      let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
-      let createdBy = NSUserName()
-      let bundle: GraphExportBundle? =
-        if let nodeIDs {
-          await persistence.createExportBundle(
-            for: nodeIDs, from: graph, projectPath: projectPath, createdBy: createdBy)
-        } else {
-          await persistence.createFullGraphExportBundle(
-            for: graph, projectPath: projectPath, createdBy: createdBy)
-        }
-      guard let bundle, bundle.writeToZip(at: url.path) != nil else { return }
-      await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-    }
-  }
-
 }

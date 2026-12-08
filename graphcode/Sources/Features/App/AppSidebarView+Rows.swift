@@ -131,6 +131,7 @@ extension AppSidebarView {
       Button("Export All Loops…") { send(.projectExportRequested, to: project.id) }
     }
     Button("Import Loops…") { send(.projectImportRequested, to: project.id) }
+    Button("Paste Loops") { send(.projectPasteRequested, to: project.id) }
     Divider()
     Button("Delete Loops…", role: .destructive) { projectPendingLoopDeletion = project }
     Button("Delete \"\(project.graph.project.name)\"…", role: .destructive) {
@@ -176,6 +177,10 @@ extension AppSidebarView {
     Button("Export Loop…") { send(.exportNodeRequested(node.id), to: projectPath) }
     Button("Import Loops Here…") {
       send(.importLoopsRequested(asChildOf: node.id), to: projectPath)
+    }
+    Button("Copy Loop") { send(.copyNodeRequested(node.id), to: projectPath) }
+    Button("Paste Loops Here") {
+      send(.pasteLoopsRequested(asChildOf: node.id), to: projectPath)
     }
 
     Divider()

@@ -258,6 +258,10 @@ extension GraphOverviewView {
     Button("Import Loops Here…") {
       send(.importLoopsRequested(asChildOf: node.id), to: loop.projectPath)
     }
+    Button("Copy Loop") { send(.copyNodeRequested(node.id), to: loop.projectPath) }
+    Button("Paste Loops Here") {
+      send(.pasteLoopsRequested(asChildOf: node.id), to: loop.projectPath)
+    }
     Divider()
 
     Button("Delete Loop…", role: .destructive) {
