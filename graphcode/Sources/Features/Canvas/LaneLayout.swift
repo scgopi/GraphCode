@@ -24,10 +24,9 @@ struct LaneLayout: Equatable {
     /// hands off to is at level 0, wired or loose.
     let column: Int
     let row: Int
-    /// Which column *within* its level the card wrapped into. A level holds at most
-    /// `Metrics.maximumRowsPerLevel` rows; past that it grows sideways rather than down,
-    /// and this is how far sideways. Levels are still laid out in order, so column 1 of
-    /// level 0 is nowhere near level 1.
+    /// Which column of the loose block the card wrapped into. Only loose loops wrap: a
+    /// level is one column, however many rows it holds, so the x axis always reads as
+    /// how far from a beginning a loop sits.
     var subColumn = 0
     /// A loop with no edge in either direction has no level to be at. It goes in the
     /// block below the chains, wrapped by the same rule but measured from the lane's own
@@ -52,23 +51,18 @@ struct LaneLayout: Equatable {
     /// single strand of.
     static let busyDepthGap: CGFloat = 230
     static let rowGap: CGFloat = 24
-    /// How far right a chain runs before it folds back into the last column. A lane that
-    /// grew without bound would push whatever is below it off the canvas, and four
-    /// hand-offs is already deeper than a real graph goes.
+    /// The fewest levels a lane's band is drawn wide enough for, so a folder of short
+    /// chains still lines up with its neighbours. A deeper chain widens the band; it
+    /// never folds back into a level it is not at.
     static let columns = 4
     /// The fewest rows a lane ever packs to, however small the pane. Below this the grid
     /// is wider than it is tall for no gain — the cards start running off the side
     /// instead of the bottom.
     static let minimumRowBudget = 3
-    /// The most columns a level spreads into. Width is the cheap axis, but it is not
-    /// free: past this the lane is wider than any display and the wrapping has only
-    /// traded a scroll down for a scroll across.
+    /// The most columns the loose block spreads into.
     static let maximumColumnsPerLevel = 8
-    /// The most rows a level ever stacks before it wraps into the column beside it,
-    /// however much room the pane has. Six loops one under another already read as a
-    /// list rather than as a level, and a level you have to scroll is one you cannot
-    /// compare across. The pane's own budget can lower this on a short window; nothing
-    /// raises it.
+    /// The most rows the loose block stacks before it wraps into the column beside it.
+    /// The pane's own budget can lower this on a short window; nothing raises it.
     static let maximumRowsPerLevel = 5
 
     /// How many rows fit in `height` points of pane, at the scale a canvas settles at
@@ -148,12 +142,16 @@ struct LaneLayout: Equatable {
     rowHeight: CGFloat = Metrics.rowHeight, rowBudget: Int = Metrics.displayRowBudget,
     order: [UUID] = []
   ) {
-    // Everything nothing hands off to goes in level 0, one per row, and each chain flows
-    // right into the next level along its own row. A level taller than
-    // `maximumRowsPerLevel` then wraps into the column beside it — every level by the same
-    // rule, so a fan of twenty children reads as a block the same way a pile of twenty
-    // loose loops does. Wrapping the loose ones only was the visible version of this
-    // being two rules: the bottom of a lane wrapped and the top of it did not.
+    // Everything nothing hands off to goes in level 0, and each chain flows right into the
+    // next level. A level is exactly one column and grows down: wrapping a busy level
+    // sideways put its overflow where the next level should be, and the canvas stopped
+    // reading as depth from left to right.
+    //
+    // Rows are a tidy tree: the loops at the end of each chain take one row each, in
+    // order, and every parent sits at the vertical middle of the loops it hands off to.
+    // A fan then opens evenly about the card it leaves, and a 1:1 hand-off stays level
+    // with its parent. A loop with several parents is placed under the first that reaches
+    // it; the others' hand-offs are drawn to it where it is.
     //
     // Filling rows left-to-right put all four rootless cards of a real graph side by side,
     // which hid the origin's fan behind them — cards draw over the lines, so the connectors
@@ -177,143 +175,66 @@ struct LaneLayout: Equatable {
     let depths = Self.depths(in: graph, from: starts.map(\.id))
 
     var placed: [UUID: Slot] = [:]
-    var takenRows: Set<Int> = []
-    var occupied: Set<Slot> = []
-    // Who handed off to each card, so a level can keep one parent's children together
-    // rather than running two parents' fans into one block — see `wrapLevels`.
-    var handedOffBy: [UUID: UUID] = [:]
+    var centres: [UUID: CGFloat] = [:]
+    var nextLeafRow: CGFloat = 0
 
-    func place(_ node: LoopNode, preferring row: Int) {
-      guard placed[node.id] == nil else { return }
-      let column = min(depths[node.id] ?? 0, Metrics.columns - 1)
-      var candidate = row
-      while occupied.contains(Slot(column: column, row: candidate)) { candidate += 1 }
-      let slot = Slot(column: column, row: candidate)
-      placed[node.id] = slot
-      occupied.insert(slot)
-      takenRows.insert(candidate)
-      // Walk this chain onward on the same row, so a hand-off reads as one line of work.
+    func place(_ node: LoopNode) {
+      let column = depths[node.id] ?? 0
+      placed[node.id] = Slot(column: column, row: 0)
       let children = graph.edges.filter { $0.from == node.id }
         .compactMap { graph.nodes[id: $0.to] }
         .sorted(by: ranked)
-      for next in children {
-        if placed[next.id] == nil { handedOffBy[next.id] = node.id }
-        place(next, preferring: candidate)
+      var childRows: [CGFloat] = []
+      for next in children where placed[next.id] == nil {
+        place(next)
+        if let row = centres[next.id] { childRows.append(row) }
       }
+      let row: CGFloat
+      if let first = childRows.first, let last = childRows.last {
+        row = (first + last) / 2
+      } else {
+        row = nextLeafRow
+        nextLeafRow += 1
+      }
+      centres[node.id] = row
+      placed[node.id] = Slot(column: column, row: Int(row.rounded(.down)))
     }
 
-    var nextRow = 0
-    for node in starts where wired.contains(node.id) {
-      while takenRows.contains(nextRow) { nextRow += 1 }
-      place(node, preferring: nextRow)
-    }
+    for node in starts where wired.contains(node.id) && placed[node.id] == nil { place(node) }
     // Whatever a walk from a beginning never reached: a closed cycle, which has none.
-    for node in nodes where placed[node.id] == nil && wired.contains(node.id) {
-      while takenRows.contains(nextRow) { nextRow += 1 }
-      place(node, preferring: nextRow)
-    }
+    for node in nodes where placed[node.id] == nil && wired.contains(node.id) { place(node) }
 
     let rows = Self.rowsPerLevel(within: rowBudget)
-    var wrapped = Self.wrapLevels(placed, rowsPerLevel: rows, handedOffBy: handedOffBy)
+    var wrapped = placed
 
     // Everything left has no edge in either direction, so it has no level to be at and no
     // chain to be read along: its own block below the chains, wrapped by the same rule.
-    let chainRows = wrapped.values.map(\.row).max().map { $0 + 1 } ?? 0
+    let chainRows = Int(nextLeafRow)
     for (index, node) in nodes.filter({ !wired.contains($0.id) }).enumerated() {
-      wrapped[node.id] = Slot(
+      let slot = Slot(
         column: 0, row: chainRows + index % rows,
         subColumn: min(index / rows, Metrics.maximumColumnsPerLevel - 1), isLoose: true)
+      wrapped[node.id] = slot
+      centres[node.id] = CGFloat(slot.row)
     }
 
     slots = wrapped
     depthOffsets = Self.depthOffsets(for: slots)
-    positions = slots.mapValues { slot in
-      CGPoint(
+    var positions: [UUID: CGPoint] = [:]
+    for (id, slot) in slots {
+      positions[id] = CGPoint(
         x: x(of: slot, from: origin),
-        y: origin.y + CGFloat(slot.row) * rowHeight)
+        y: origin.y + (centres[id] ?? CGFloat(slot.row)) * rowHeight)
     }
+    self.positions = positions
     rowCount = max(slots.values.map(\.row).max().map { $0 + 1 } ?? 1, 1)
     contentWidth = (slots.values.map { x(of: $0, from: .zero) }.max() ?? 0) + Metrics.card.width
   }
 
-  /// How many rows a level stacks before it wraps: the pane's own budget, never more than
-  /// `Metrics.maximumRowsPerLevel`. The cap is what makes the wrap unconditional — a
-  /// level of twenty wraps on a tall display too, where there was room to just keep
-  /// stacking and the result was a column nobody could compare across.
+  /// How many rows the loose block stacks before it wraps: the pane's own budget, never
+  /// more than `Metrics.maximumRowsPerLevel`.
   static func rowsPerLevel(within rowBudget: Int) -> Int {
     max(1, min(rowBudget, Metrics.maximumRowsPerLevel))
-  }
-
-  /// Packs each level into a block of at most `rows` rows and wraps into the column
-  /// beside it after that, keeping one parent's children together.
-  ///
-  /// Packed *densely*: a level's own cards are renumbered 0, 1, 2… before the fold rather
-  /// than folded on whatever row a chain happened to reach. Folding the raw row left a
-  /// level of five cards scattered over four columns and twenty cells, because a fan-out
-  /// upstream had already spent those rows — that was the ragged, half-empty lane, and
-  /// most of the width it took up.
-  ///
-  /// Dense is not enough on its own, though: packed straight through, two parents' fans
-  /// run into one another mid-column and the level reads as a single set of children
-  /// belonging to nobody in particular. So a group that would be split starts the next
-  /// column instead, and the block of cards under one parent is a block you can point at.
-  /// A fan longer than a column still spans as many as it needs.
-  ///
-  /// Order is preserved, which is what keeps the simple cases lined up: two chains side
-  /// by side stay level with each other, and a 1:1 hand-off stays on its parent's row.
-  private static func wrapLevels(
-    _ placed: [UUID: Slot], rowsPerLevel rows: Int, handedOffBy: [UUID: UUID]
-  ) -> [UUID: Slot] {
-    var packed: [UUID: Slot] = [:]
-    for (level, members) in Dictionary(grouping: placed.map { ($0.key, $0.value) }, by: \.1.column)
-    {
-      // One group per parent, each in the order the chain walk reached it, and the groups
-      // themselves in that order too.
-      let ordered = members.sorted { $0.1.row < $1.1.row }
-      var groups: [[(UUID, Slot)]] = []
-      var index: [UUID: Int] = [:]
-      for member in ordered {
-        let key = handedOffBy[member.0] ?? UUID.zeroParent
-        if let existing = index[key] {
-          groups[existing].append(member)
-        } else {
-          index[key] = groups.count
-          groups.append([member])
-        }
-      }
-
-      var column = 0
-      var row = 0
-      for group in groups {
-        // A fan gets columns of its own — opened before it and closed after it — so the
-        // cards under one parent are a block you can point at. Two parents' fans packed
-        // into one column is the thing this is for: it reads as a single set of children
-        // belonging to nobody, whichever way the lines are drawn.
-        //
-        // A parent with one child is not a fan and shares the column, which is what keeps
-        // a lane of 1:1 chains one column wide and level with itself.
-        let isFan = group.count > 1
-        if isFan && row > 0 {
-          column += 1
-          row = 0
-        }
-        for member in group {
-          packed[member.0] = Slot(
-            column: level, row: row,
-            subColumn: min(column, Metrics.maximumColumnsPerLevel - 1))
-          row += 1
-          if row == rows {
-            column += 1
-            row = 0
-          }
-        }
-        if isFan && row > 0 {
-          column += 1
-          row = 0
-        }
-      }
-    }
-    return packed
   }
 
   /// Each loop's position in `order`, then everything `order` does not mention in the
@@ -329,29 +250,25 @@ struct LaneLayout: Equatable {
     return rank
   }
 
-  /// A card's centre x: where its level starts, plus however far it wrapped within it.
-  /// Levels are a table rather than a multiplication because one is as wide as the
-  /// columns it wrapped into, and the gap after it depends on how many rows it holds —
-  /// see `Metrics.busyDepthGap`.
+  /// A card's centre x: where its level starts, or its column of the loose block. Levels
+  /// are a table rather than a multiplication because the gap after one depends on how
+  /// many rows it holds — see `Metrics.busyDepthGap`.
   func x(of slot: Slot, from origin: CGPoint) -> CGFloat {
     guard !slot.isLoose else { return origin.x + CGFloat(slot.subColumn) * Metrics.columnWidth }
     let depth = max(min(slot.column, depthOffsets.count - 1), 0)
-    return origin.x + depthOffsets[depth] + CGFloat(slot.subColumn) * Metrics.columnWidth
+    return origin.x + depthOffsets[depth]
   }
 
-  /// One offset per level, each pushed out by however wide the level before it came out —
-  /// the columns it wrapped into — plus a gap that widens when that level holds more than
-  /// one row.
+  /// One offset per level, each a card's width past the level before it plus a gap that
+  /// widens when that level holds more than one row.
   private static func depthOffsets(for placed: [UUID: Slot]) -> [CGFloat] {
     let levels = Dictionary(grouping: placed.values.filter { !$0.isLoose }, by: \.column)
+    let deepest = levels.keys.max() ?? 0
     var offsets: [CGFloat] = [0]
-    for depth in 1..<Metrics.columns {
+    for depth in stride(from: 1, through: max(deepest, Metrics.columns - 1), by: 1) {
       let previous = levels[depth - 1] ?? []
-      let columns = (previous.map(\.subColumn).max() ?? 0) + 1
-      let width =
-        CGFloat(columns) * Metrics.card.width + CGFloat(columns - 1) * Metrics.columnGap
-      let gap = Set(previous.map(\.row)).count > 1 ? Metrics.busyDepthGap : Metrics.depthGap
-      offsets.append(offsets[depth - 1] + width + gap)
+      let gap = previous.count > 1 ? Metrics.busyDepthGap : Metrics.depthGap
+      offsets.append(offsets[depth - 1] + Metrics.card.width + gap)
     }
     return offsets
   }
@@ -392,13 +309,13 @@ struct LaneLayout: Equatable {
   /// How many hand-offs from a beginning each loop sits — its column.
   ///
   /// Capped by the walk itself rather than by a visited set: a cycle would otherwise raise
-  /// its own depth forever, and the column is clamped to the lane's width anyway.
+  /// its own depth forever, and no loop can sit more hand-offs out than there are loops.
   private static func depths(in graph: LoopGraph, from starts: [UUID]) -> [UUID: Int] {
     var depths = Dictionary(uniqueKeysWithValues: starts.map { ($0, 0) })
     var frontier = starts
     while let current = frontier.popLast() {
       let next = (depths[current] ?? 0) + 1
-      guard next < Metrics.columns else { continue }
+      guard next < graph.nodes.count else { continue }
       for edge in graph.edges where edge.from == current {
         guard (depths[edge.to] ?? -1) < next else { continue }
         depths[edge.to] = next
@@ -407,10 +324,4 @@ struct LaneLayout: Equatable {
     }
     return depths
   }
-}
-
-extension UUID {
-  /// The key a card with no parent groups under: every beginning is a sibling of the
-  /// lane's origin, so they share one group rather than each earning a column.
-  fileprivate static let zeroParent = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 }
