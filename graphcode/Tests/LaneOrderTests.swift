@@ -72,9 +72,9 @@ struct LaneOrderTests {
   }
 
   @Test
-  func wrappingALongLevelKeepsItsOrder() {
-    // Twelve children wrap into columns; reading down each column and then across must
-    // still give the sidebar's order, not the edges'.
+  func aLongLevelKeepsItsOrderDownOneColumn() {
+    // Twelve children stack in their level's one column; reading down it must give the
+    // sidebar's order, not the edges'.
     let parent = LoopNode(title: "parent")
     let children = (0..<12).map { LoopNode(title: String(format: "child-%02d", $0)) }
     // Stored odds-then-evens and wired in reverse, so neither the graph's order nor the
@@ -95,7 +95,7 @@ struct LaneOrderTests {
     let titles = Set(children.map(\.title))
     #expect(readingOrder(overview, titles: titles) == children.map(\.title))
     #expect(
-      Set(overview.loops.filter { titles.contains($0.node.title) }.map(\.position.x)).count > 1)
+      Set(overview.loops.filter { titles.contains($0.node.title) }.map(\.position.x)).count == 1)
   }
 
   @Test

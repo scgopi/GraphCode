@@ -10,8 +10,8 @@ import Testing
 /// `GraphOverviewTests` so each stays inside swiftlint's body limit.
 ///
 /// These are all statements about one thing: a graph has to stay readable as it grows.
-/// A level wraps rather than stacking past what a pane can show, a hand-off is a wider
-/// step than a wrap so depth still means depth, and every lane is drawn in a band of the
+/// A level is one column per depth, loose loops pack into a grid whose pitch is narrower
+/// than a hand-off so depth still means depth, and every lane is drawn in a band of the
 /// same width so the folders read as a table rather than a collage.
 @Suite
 struct GraphOverviewLayoutTests {
@@ -100,10 +100,9 @@ struct GraphOverviewLayoutTests {
   }
 
   @Test
-  func everyLevelWrapsAtTheSameHeight() {
-    // The reported bug: the bottom of a lane wrapped and the top of it did not. Loops
-    // nothing runs were packed into a grid while a parent's twenty children still took a
-    // row each, so one lane had two layouts in it.
+  func aLevelIsOneColumnThatGrowsDownCentredOnItsParent() throws {
+    // Reported: wrapping a busy level sideways put its overflow where the next level
+    // should be, so the canvas stopped reading as depth from left to right.
     let parent = LoopNode(title: "parent")
     let children = (0..<14).map { LoopNode(title: "child-\($0)") }
     let overview = GraphOverview(graphs: [
@@ -116,21 +115,38 @@ struct GraphOverviewLayoutTests {
 
     let placed = overview.loops.filter { $0.node.title.hasPrefix("child") }
     #expect(placed.count == children.count)
-    // Wrapped, not stacked: no more rows than the cap, and more than one column of them.
-    #expect(Set(placed.map(\.position.y)).count <= LaneLayout.Metrics.maximumRowsPerLevel)
-    #expect(Set(placed.map(\.position.x)).count > 1)
-    // Still one level out from their parent — every one of them to the right of it.
-    let parentX = overview.loops.first { $0.node.title == "parent" }?.position.x ?? 0
-    #expect(placed.allSatisfy { $0.position.x > parentX })
-    // And inside the band drawn around the lane.
+    #expect(Set(placed.map(\.position.x)).count == 1)
+    #expect(Set(placed.map(\.position.y)).count == children.count)
+    let parentAt = try #require(overview.loops.first { $0.node.title == "parent" }?.position)
+    #expect(placed.allSatisfy { $0.position.x > parentAt.x })
+    let ys = placed.map(\.position.y)
+    #expect(parentAt.y == ((ys.min() ?? 0) + (ys.max() ?? 0)) / 2)
     let band = overview.folders.first?.band ?? .zero
     #expect(placed.allSatisfy { $0.position.x + GraphOverview.Metrics.card.width / 2 <= band.maxX })
   }
 
   @Test
-  func twoParentsFansNeverShareAColumn() {
-    // Reported: ten children of two different parents landed in one set, so the level
-    // read as children belonging to nobody in particular. A fan gets columns of its own.
+  func everyHandOffIsAColumnHoweverDeepTheChainRuns() throws {
+    // Depth used to stop at four columns, so a fifth hand-off landed on top of the fourth.
+    let chain = (0..<6).map { LoopNode(title: "step-\($0)") }
+    let edges = zip(chain, chain.dropFirst()).map { LoopEdge(from: $0.id, to: $1.id) }
+    let overview = GraphOverview(graphs: [
+      LoopGraph(
+        project: Self.projectA, nodes: IdentifiedArray(uniqueElements: chain),
+        edges: IdentifiedArray(uniqueElements: edges))
+    ])
+
+    let at = Dictionary(uniqueKeysWithValues: overview.loops.map { ($0.node.title, $0.position) })
+    let xs = (0..<6).compactMap { at["step-\($0)"]?.x }
+    #expect(xs.count == 6)
+    #expect(xs == xs.sorted() && Set(xs).count == 6)
+    #expect(Set((0..<6).compactMap { at["step-\($0)"]?.y }).count == 1)
+    let band = try #require(overview.folders.first).band
+    #expect((xs.last ?? 0) + GraphOverview.Metrics.card.width / 2 <= band.maxX)
+  }
+
+  @Test
+  func twoParentsFansStayInTheirOwnBlocksEachCentredOnItsParent() {
     let first = LoopNode(title: "first-parent")
     let second = LoopNode(title: "second-parent")
     var nodes = [first, second]
@@ -151,18 +167,18 @@ struct GraphOverviewLayoutTests {
         edges: IdentifiedArray(uniqueElements: edges))
     ])
 
-    func columns(of prefix: String) -> Set<CGFloat> {
-      Set(overview.loops.filter { $0.node.title.hasPrefix(prefix) }.map(\.position.x))
+    func ys(of prefix: String) -> [CGFloat] {
+      overview.loops.filter { $0.node.title.hasPrefix(prefix) }.map(\.position.y)
     }
-    let firstFan = columns(of: "first-child")
-    let secondFan = columns(of: "second-child")
-    #expect(!firstFan.isEmpty && !secondFan.isEmpty)
-    #expect(firstFan.isDisjoint(with: secondFan))
-    // Both fans are still one level out from their parents, not one level apart.
-    let parents = columns(of: "first-parent").union(columns(of: "second-parent"))
-    #expect(parents.count == 1)
-    #expect(firstFan.allSatisfy { $0 > (parents.first ?? 0) })
-    #expect(secondFan.allSatisfy { $0 > (parents.first ?? 0) })
+    let firstFan = ys(of: "first-child")
+    let secondFan = ys(of: "second-child")
+    #expect((firstFan.max() ?? 0) < (secondFan.min() ?? 0))
+    #expect(ys(of: "first-parent").first == ((firstFan.min() ?? 0) + (firstFan.max() ?? 0)) / 2)
+    #expect(
+      ys(of: "second-parent").first == ((secondFan.min() ?? 0) + (secondFan.max() ?? 0)) / 2)
+    let childColumns = Set(
+      overview.loops.filter { $0.node.title.contains("child") }.map(\.position.x))
+    #expect(childColumns.count == 1)
   }
 
   @Test
