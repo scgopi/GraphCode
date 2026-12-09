@@ -191,6 +191,9 @@ struct LoopTransferTests {
     } withDependencies: {
       $0.uuid = .incrementing
       $0.continuousClock = ImmediateClock()
+      $0.terminalLayoutStore = TerminalLayoutStore(
+        baseDirectory: FileManager.default.temporaryDirectory
+          .appendingPathComponent("loop-drop-\(UUID().uuidString)", isDirectory: true))
       $0.orchestratorClient.send = { command in
         await commands.append(command)
         if failImport, case .graphCommand(_, .importNodes) = command {
