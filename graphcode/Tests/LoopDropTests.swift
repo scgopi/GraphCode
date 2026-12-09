@@ -108,7 +108,13 @@ struct LoopDropPlannerTests {
   }
 
   @Test
-  func optionDragMovesToARemoteOrCodespaceFolder() {
+  func aPlainDragMovesAndOptionCopies() {
+    #expect(LoopDropPlanner.movesDrop(optionHeld: false))
+    #expect(!LoopDropPlanner.movesDrop(optionHeld: true))
+  }
+
+  @Test
+  func movesAndCopiesBothReachARemoteOrCodespaceFolder() {
     #expect(
       plan(peer, onto: .folder(Self.remote.path), move: true)
         == transfer(peer, ids: [peer.id], to: Self.remote.path, parent: nil, move: true))
