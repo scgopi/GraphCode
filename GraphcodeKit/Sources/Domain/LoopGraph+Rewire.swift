@@ -74,8 +74,7 @@ extension LoopGraph {
   public mutating func rewireEdge(
     _ edgeID: UUID, expectedFrom: UUID? = nil, newFrom: UUID
   ) -> EdgeRewireRefusal? {
-    if let refusal = rewireRefusal(edgeID: edgeID, expectedFrom: expectedFrom, newFrom: newFrom)
-    {
+    if let refusal = rewireRefusal(edgeID: edgeID, expectedFrom: expectedFrom, newFrom: newFrom) {
       return refusal
     }
     guard let edge = edges[id: edgeID], edge.from != newFrom else { return nil }

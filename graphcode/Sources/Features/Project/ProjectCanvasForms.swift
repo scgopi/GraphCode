@@ -64,6 +64,9 @@ extension ProjectCanvasView {
 
   func cardFrame(_ id: UUID) -> CGRect? {
     guard let position = store.nodePositions[id] else { return nil }
-    return CGRect(x: position.x - 110, y: position.y - 45, width: 220, height: 90)
+    let size = LoopCardView.Metrics.size
+    return CGRect(
+      x: position.x - size.width / 2, y: position.y - size.height / 2, width: size.width,
+      height: size.height)
   }
 }

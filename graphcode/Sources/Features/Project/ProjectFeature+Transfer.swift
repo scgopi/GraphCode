@@ -121,12 +121,13 @@ extension ProjectFeature {
             for: graph, projectPath: projectPath, createdBy: createdBy)
         }
       guard let bundle, bundle.writeToZip(at: url.path) != nil else { return }
-      await MainActor.run {
-        switch destination {
-        case .savePanel: NSWorkspace.shared.activateFileViewerSelecting([url])
-        case .clipboard: NodeClipboard.place(url)
-        case .cut(let cut): NodeClipboard.place(url, cut: cut)
-        }
+      switch destination {
+      case .savePanel:
+        await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+      case .clipboard:
+        await MainActor.run { _ = NodeClipboard.place(url) }
+      case .cut(let cut):
+        await nodeClipboard.placeCut(url, cut)
       }
     }
   }

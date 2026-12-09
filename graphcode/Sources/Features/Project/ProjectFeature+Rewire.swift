@@ -254,6 +254,18 @@ extension ProjectFeature {
     }
   }
 
+  /// The drag preview's shorter form, sized to sit beside the pointer.
+  static func dragRefusalCaption(
+    _ refusal: EdgeRewireRefusal?, child: String, parent: String?
+  ) -> String {
+    switch refusal {
+    case .cycle: "Can’t move here — it’s inside “\(child)”"
+    case .duplicate: "Already wired from “\(parent ?? "?")”"
+    case .selfParent: "A loop can’t be its own parent"
+    default: "Can’t move “\(child)” here"
+    }
+  }
+
   private func title(_ id: UUID, in state: State) -> String {
     state.canvasGraph.nodes[id: id]?.title ?? state.graph.nodes[id: id]?.title ?? "?"
   }

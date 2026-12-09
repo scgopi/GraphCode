@@ -17,12 +17,11 @@ struct EdgeRewirePreview: View {
   var body: some View {
     ZStack {
       Path { path in
+        let end = CanvasEdgeGeometry.entry(
+          at: child, from: pointer, cardSize: LoopCardView.Metrics.size)
+        let controls = CanvasEdgeGeometry.controls(from: pointer, to: end)
         path.move(to: pointer)
-        let bend = max(abs(child.x - pointer.x) / 2, 40)
-        path.addCurve(
-          to: child,
-          control1: CGPoint(x: pointer.x + bend, y: pointer.y),
-          control2: CGPoint(x: child.x - bend, y: child.y))
+        path.addCurve(to: end, control1: controls.0, control2: controls.1)
       }
       .stroke(tint, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
       if let target {
@@ -95,6 +94,7 @@ struct CanvasRewireBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.orange.opacity(0.18))
+        .background(Theme.windowBackground)
       }
       if let notice {
         HStack(spacing: 8) {
@@ -107,7 +107,9 @@ struct CanvasRewireBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(
-          notice.isRefusal ? EdgeRewirePreview.refusedTint.opacity(0.15) : Color.white.opacity(0.06))
+          notice.isRefusal ? EdgeRewirePreview.refusedTint.opacity(0.15) : Color.white.opacity(0.06)
+        )
+        .background(Theme.windowBackground)
       }
     }
     .font(.caption)

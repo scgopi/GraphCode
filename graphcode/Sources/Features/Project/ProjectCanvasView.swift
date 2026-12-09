@@ -495,8 +495,8 @@ struct ProjectCanvasView: View {
       store.canvasGraph.rewireRefusal(edgeID: drag.edgeID, newFrom: $0)
     }
     let caption: String =
-      if let target, let refusal {
-        ProjectFeature.refusalText(refusal, child: childTitle, parent: nodeTitle(target))
+      if refusal != nil {
+        ProjectFeature.dragRefusalCaption(refusal, child: childTitle, parent: target.map(nodeTitle))
       } else if let target {
         "Move “\(childTitle)” under “\(nodeTitle(target))”"
       } else {
