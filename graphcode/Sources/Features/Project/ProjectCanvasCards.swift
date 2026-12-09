@@ -19,6 +19,11 @@ extension ProjectCanvasView {
       }
       .opacity(focus.emphasis(forNode: node.id).opacity)
       .cutAppearance(store.rewire.cut?.subtree.contains(node.id) == true)
+      .loopDropTarget(
+        .loop(node.id, in: store.graph.project.path), graph: store.graph, hover: $loopDropHover
+      ) {
+        store.send(.loopDropped($0, onto: .loop(node.id, in: store.graph.project.path), move: $1))
+      }
       .position(store.nodePositions[node.id] ?? .zero)
     }
   }

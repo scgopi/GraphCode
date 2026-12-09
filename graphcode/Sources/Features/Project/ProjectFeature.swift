@@ -318,6 +318,10 @@ struct ProjectFeature {
     case reparentRequested(nodeID: UUID, newParent: UUID?)
     /// The canvas's edge drag, Cut Loop and cut-aware paste — `ProjectFeature+Rewire`.
     case rewire(RewireAction)
+    /// A loop row let go on this folder's row, one of its loop rows, or its canvas.
+    /// `AppFeature` decides what it means (`LoopDropPlanner`) — it may involve two folders.
+    case loopDropped(LoopDragPayload, onto: LoopDropTarget, move: Bool)
+    case loopTransfer(LoopTransferStep)
 
     // Templates — New Designs v4 (PROMPT_TEMPLATES.md). See `TemplateFormState`
     // for the state these drive; the verb-by-verb detail lives beside it in
@@ -374,6 +378,7 @@ struct ProjectFeature {
     Reduce { state, action in templatePickerReducer(&state, action) }
     Reduce { state, action in templateApplyReducer(&state, action) }
     Reduce { state, action in templateSaveReducer(&state, action) }
+    Reduce { state, action in loopTransferReducer(&state, action) }
     Reduce { state, action in
       switch action {
       case .binding:
@@ -550,6 +555,9 @@ struct ProjectFeature {
 
       case .projectPasteRequested:
         return resolvePaste(asChildOf: nil, folderLevel: true)
+
+      case .loopDropped, .loopTransfer:
+        return .none
 
       case .reviewAttentionTapped:
         // Oldest first: the loop that has been waiting longest is the one to answer,

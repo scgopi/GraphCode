@@ -10,6 +10,7 @@ extension AppSidebarView {
   @ViewBuilder
   func projectGroup(for project: ProjectFeature.State) -> some View {
     projectHeaderRow(for: project)
+      .loopDropTarget(.folder(project.id), in: project, sidebar: self)
       .tag(SidebarSelection.project(project.id))
       // No menu on the Graph row: it can't be closed, forgotten, or deleted, and a
       // menu of three disabled items reads as a bug rather than as a rule.
@@ -277,6 +278,10 @@ extension AppSidebarView {
     }
     .padding(.leading, CGFloat(entry.depth) * 16)
     .contentShape(Rectangle())
+    .itemProvider {
+      project.graph.isGlobal ? nil : LoopDragProvider.make(for: entry.node, in: project.graph)
+    }
+    .loopDropTarget(.loop(entry.node.id, in: project.id), in: project, sidebar: self)
     .onHover { hovering in
       if hovering {
         hoveredRowKey = entry.node.id.uuidString
@@ -338,5 +343,16 @@ extension AppSidebarView {
       }
     }
     return parents
+  }
+}
+
+extension View {
+  /// A sidebar row that takes dropped loop rows, handing them to the folder it names.
+  func loopDropTarget(
+    _ target: LoopDropTarget, in project: ProjectFeature.State, sidebar: AppSidebarView
+  ) -> some View {
+    loopDropTarget(target, graph: project.graph, hover: sidebar.$loopDropHover) {
+      sidebar.send(.loopDropped($0, onto: target, move: $1), to: project.id)
+    }
   }
 }

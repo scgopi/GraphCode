@@ -46,6 +46,8 @@ struct ProjectCanvasView: View {
     let childID: UUID
     var location: CGPoint
   }
+  /// A sidebar loop row hovering over this canvas or one of its cards.
+  @State var loopDropHover: LoopDropHover?
 
   /// The canvas's derived values, computed once per body pass — see `body`.
   struct Derived {
@@ -282,6 +284,18 @@ struct ProjectCanvasView: View {
     // right-clicking the folder offers elsewhere. Cards and edges sit deeper in the
     // hierarchy, so their own menus still win over their areas.
     .contextMenu { folderMenu }
+    // A sidebar loop dropped on empty canvas lands as the folder row would take it.
+    .onDrop(
+      of: [.graphcodeLoop],
+      delegate: LoopDropDelegate(
+        target: .folder(store.graph.project.path), graph: store.graph, hover: $loopDropHover
+      ) { store.send(.loopDropped($0, onto: .folder(store.graph.project.path), move: $1)) }
+    )
+    .overlay {
+      if loopDropHover?.target == .folder(store.graph.project.path) {
+        CanvasDropBanner(highlight: loopDropHover?.highlight)
+      }
+    }
     .gesture(
       DragGesture()
         .onChanged { value in dragOffset = value.translation }

@@ -76,6 +76,15 @@ let project = Project(
                 "CFBundleName": .string(appDisplayName),
                 "CFBundleDisplayName": .string(appDisplayName),
                 "CFBundleIconName": "AppIcon",
+                // A sidebar loop row in flight (`UTType.graphcodeLoop`). Declared so
+                // drag and drop between the app's own rows and canvases resolves it.
+                "UTExportedTypeDeclarations": .array([
+                    .dictionary([
+                        "UTTypeIdentifier": "dev.graphcode.loop-reference",
+                        "UTTypeDescription": "GraphCode Loop",
+                        "UTTypeConformsTo": .array(["public.data"]),
+                    ])
+                ]),
                 // Local Network privacy charges a pane's `ssh`, `git` or agent traffic
                 // to a LAN host against this app, the responsible process. Without a
                 // purpose string macOS has nothing to show and the connection can fail
