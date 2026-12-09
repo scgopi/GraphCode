@@ -10,45 +10,19 @@ import Testing
 /// `GraphOverviewTests` so each stays inside swiftlint's body limit.
 ///
 /// These are all statements about one thing: a graph has to stay readable as it grows.
-/// A level is one column per depth, loose loops pack into a grid whose pitch is narrower
-/// than a hand-off so depth still means depth, and every lane is drawn in a band of the
-/// same width so the folders read as a table rather than a collage.
+/// A level is one column per depth — every loop the origin dot reaches, loose or not,
+/// in the first — and every lane is drawn in a band of the same width so the folders
+/// read as a table rather than a collage.
 @Suite
 struct GraphOverviewLayoutTests {
   private static let projectA = ProjectRef(path: "/tmp/project-a", name: "project-a")
   private static let projectB = ProjectRef(path: "/tmp/project-b", name: "project-b")
 
   @Test
-  func aLaneOfLooseLoopsPacksIntoAGridRatherThanOneLongRibbon() throws {
-    // The shape a graph of loops-that-spawned-loops actually has: twenty loops nothing
-    // runs. A row each made the lane a card-wide ribbon several screens tall with its own
-    // width empty beside it, which is what "the graph is skewed" means.
-    let nodes = (0..<20).map { LoopNode(title: "loop-\($0)") }
-    let pane: CGFloat = 900
-    let overview = GraphOverview(
-      graphs: [LoopGraph(project: Self.projectA, nodes: IdentifiedArray(uniqueElements: nodes))],
-      viewportHeight: pane)
-
-    let columns = Set(overview.loops.map(\.position.x))
-    let rows = Set(overview.loops.map(\.position.y))
-    // Packed to what the pane can show, not to a number picked once.
-    #expect(rows.count <= LaneLayout.Metrics.rowBudget(forHeight: pane))
-    #expect(columns.count > 1)
-    // Every card still lands inside the band drawn around the lane — the band is sized
-    // to the lane it wrapped into, not to the four columns a chain can reach.
-    let band = try #require(overview.folders.first).band
-    #expect(
-      overview.loops.allSatisfy {
-        $0.position.x - GraphOverview.Metrics.card.width / 2 >= band.minX
-          && $0.position.x + GraphOverview.Metrics.card.width / 2 <= band.maxX
-      })
-  }
-
-  @Test
-  func packingLooseLoopsNeverCostsADepthItsOwnDistance() {
-    // The packed columns are a grid of cards with no depth between them; a hand-off is a
-    // level. If the two were the same pitch, a lane of loose loops and a chain three
-    // hand-offs long would be the same picture.
+  func everyLoopTheOriginReachesSharesTheFirstColumnHoweverManyThereAre() throws {
+    // Reported: two loose loops, PrExplainer and Summary Fixes, read as two levels — the
+    // loose block wrapped sideways once it ran past a few rows, so the overflow landed
+    // where level 1 is drawn. A loop nothing hands off to is level 0, wired or loose.
     let root = LoopNode(title: "root")
     let downstream = LoopNode(title: "downstream")
     let loose = (0..<20).map { LoopNode(title: "loose-\($0)") }
@@ -60,43 +34,18 @@ struct GraphOverviewLayoutTests {
     ])
 
     let at = Dictionary(uniqueKeysWithValues: overview.loops.map { ($0.node.title, $0.position) })
-    let depthStep = (at["downstream"]?.x ?? 0) - (at["root"]?.x ?? 0)
-    let packedColumns = Set(
-      overview.loops.filter { $0.node.title.hasPrefix("loose") }.map(\.position.x))
-    let packedStep = (packedColumns.sorted().dropFirst().first ?? 0) - (packedColumns.min() ?? 0)
-    #expect(packedStep > 0)
-    #expect(depthStep > packedStep)
-    // A chain still reads along its own row.
-    #expect(at["downstream"]?.y == at["root"]?.y)
-    // The loose ones have no level to be at, so they go in their own block below the
-    // chains — wrapped by the same rule, but never *between* two levels, where the
-    // hand-offs crossing from one to the next would run over them.
+    let rootAt = try #require(at["root"])
+    let downstreamAt = try #require(at["downstream"])
+    let looseCards = overview.loops.filter { $0.node.title.hasPrefix("loose") }
+    #expect(Set(looseCards.map(\.position.x)) == [rootAt.x])
+    #expect(Set(looseCards.map(\.position.y)).count == loose.count)
+    #expect(downstreamAt.y == rootAt.y)
+    #expect(downstreamAt.x > rootAt.x)
+    let band = try #require(overview.folders.first).band
     #expect(
-      overview.loops.filter { $0.node.title.hasPrefix("loose") }
-        .allSatisfy { $0.position.y > (at["root"]?.y ?? 0) })
-  }
-
-  @Test
-  func ashorterPaneSpreadsTheSameLoopsWiderRatherThanTaller() {
-    // The dynamic half: the same graph in half the pane is the same graph laid out
-    // wider. Height is what runs out on a display; width is what there is spare.
-    let nodes = (0..<24).map { LoopNode(title: "loop-\($0)") }
-    func lane(inPaneOf height: CGFloat) -> (rows: Int, columns: Int) {
-      let overview = GraphOverview(
-        graphs: [
-          LoopGraph(project: Self.projectA, nodes: IdentifiedArray(uniqueElements: nodes))
-        ], viewportHeight: height)
-      return (
-        Set(overview.loops.map(\.position.y)).count, Set(overview.loops.map(\.position.x)).count
-      )
-    }
-
-    // Both sides of `rowsPerLevel`: a roomy pane packs to the five-row cap, a cramped
-    // one to what it can actually show.
-    let tall = lane(inPaneOf: 900)
-    let short = lane(inPaneOf: 400)
-    #expect(short.rows < tall.rows)
-    #expect(short.columns > tall.columns)
+      overview.loops.allSatisfy {
+        $0.position.y + GraphOverview.Metrics.card.height / 2 <= band.maxY
+      })
   }
 
   @Test

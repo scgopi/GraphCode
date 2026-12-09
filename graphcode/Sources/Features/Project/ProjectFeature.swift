@@ -183,10 +183,11 @@ struct ProjectFeature {
     /// on its own `Worktrees…` menu item.
     var worktreeStats: WorktreeFolderStats?
 
-    /// How many rows this canvas's pane can show, which is what the layout packs loose
-    /// loops to. Held in state rather than read per layout because the pane is the view's
-    /// to measure and the positions are derived here — see `.canvasRowBudgetChanged`.
-    var canvasRowBudget = LaneLayout.Metrics.displayRowBudget
+    /// Pastes and imports in flight into this project, keyed by transfer id — each one a
+    /// placeholder card until its loops arrive. See `ProjectFeature+TransferTray.swift`.
+    var transferLandings: IdentifiedArrayOf<TransferLandingState> = []
+    /// Loops a tray row's click asked to see, ringed on the canvas for a moment.
+    var revealedNodeIDs: Set<UUID> = []
 
     /// Cut, paste-to-move and the edge drag's refusals — see `ProjectFeature+Rewire`.
     var rewire = RewireState()
@@ -219,10 +220,6 @@ struct ProjectFeature {
     /// sequences the new loop *after* the parent — under a long-running parent that
     /// meant a loop blocked indefinitely while its session already ran.
     case newChildLoopTapped(UUID)
-    /// The canvas measured its pane and the number of rows it can show has changed —
-    /// sent only when the *budget* changes, not on every resize frame, so a slow drag of
-    /// the window edge re-lays the cards out once per row rather than once per point.
-    case canvasRowBudgetChanged(Int)
     case createNodeConfirmed
     case cancelNewNodeForm
     /// What the brief field's images did — see `DraftAttachmentAction`.
@@ -321,7 +318,8 @@ struct ProjectFeature {
     /// A loop row let go on this folder's row, one of its loop rows, or its canvas.
     /// `AppFeature` decides what it means (`LoopDropPlanner`) — it may involve two folders.
     case loopDropped(LoopDragPayload, onto: LoopDropTarget, move: Bool)
-    case loopTransfer(LoopTransferStep)
+    /// The transfer tray's traffic with this canvas — see `ProjectFeature+TransferTray.swift`.
+    case transfer(TransferAction)
 
     // Templates — New Designs v4 (PROMPT_TEMPLATES.md). See `TemplateFormState`
     // for the state these drive; the verb-by-verb detail lives beside it in
@@ -378,14 +376,10 @@ struct ProjectFeature {
     Reduce { state, action in templatePickerReducer(&state, action) }
     Reduce { state, action in templateApplyReducer(&state, action) }
     Reduce { state, action in templateSaveReducer(&state, action) }
-    Reduce { state, action in loopTransferReducer(&state, action) }
+    Reduce { state, action in transferTrayReducer(&state, action) }
     Reduce { state, action in
       switch action {
       case .binding:
-        return .none
-
-      case .canvasRowBudgetChanged(let budget):
-        Self.repack(&state, to: budget)
         return .none
 
       case .daemonEvent(let event):
@@ -395,6 +389,7 @@ struct ProjectFeature {
           let (newGraph, boardChanged) = Self.carryingRoom(broadcast, over: state.graph)
           loopTitleDirectory.register(newGraph.project.path, newGraph)
           Self.absorb(newGraph, into: &state)
+          Self.settleLandings(&state)
           // The broadcast that delivers a form-created loop is what makes it openable —
           // switch to it now, the way tapping it would. Matched by id so an unrelated
           // broadcast (another loop finishing, a CLI edit) leaves the pending id waiting.
@@ -454,7 +449,7 @@ struct ProjectFeature {
         .templateShapeUndone, .saveTemplateTapped, .saveLoopTemplateTapped,
         .saveTemplateConfirmed, .saveTemplateCancelled, .templateSaved,
         .templateSaveNoticeDismissed, .templateRelocationTapped, .templateLibraryChanged,
-        .detachTemplateTapped:
+        .detachTemplateTapped, .transfer:
         return .none
 
       case .worktreeCreationFailed(let message):
@@ -556,7 +551,7 @@ struct ProjectFeature {
       case .projectPasteRequested:
         return resolvePaste(asChildOf: nil, folderLevel: true)
 
-      case .loopDropped, .loopTransfer:
+      case .loopDropped:
         return .none
 
       case .reviewAttentionTapped:

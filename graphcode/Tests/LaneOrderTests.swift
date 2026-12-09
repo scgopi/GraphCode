@@ -65,6 +65,11 @@ struct LaneOrderTests {
 
     #expect(readingOrder(overview, titles: ["wired-a", "wired-b"]) == ["wired-b", "wired-a"])
     #expect(readingOrder(overview, titles: ["loose-a", "loose-b"]) == ["loose-b", "loose-a"])
+    // One column of beginnings, so a loose loop keeps its sidebar place among the chains
+    // rather than being sent to a block of its own below them.
+    #expect(
+      readingOrder(overview, titles: ["wired-a", "wired-b", "loose-a", "loose-b"])
+        == ["wired-b", "loose-b", "wired-a", "loose-a"])
     // A chain still stays on its beginning's row.
     let at = Dictionary(uniqueKeysWithValues: overview.loops.map { ($0.node.title, $0.position) })
     #expect(at["child-b"]?.y == at["wired-b"]?.y)

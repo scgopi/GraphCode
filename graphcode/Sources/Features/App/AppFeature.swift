@@ -88,6 +88,7 @@ struct AppFeature {
     /// Which workspace this instance is, and the others on the machine — see
     /// `AppFeature+Workspaces.swift`.
     var workspaces = WorkspacesState()
+    var transfers = TransferTrayFeature.State()
 
     /// Up on first launch (`.task` checks the persisted flag) and whenever the
     /// sidebar's help button asks for it again.
@@ -265,6 +266,7 @@ struct AppFeature {
     case worktrees(Worktrees)
     /// Workspaces, likewise — see `AppFeature+Workspaces.swift`.
     case workspaces(Workspaces)
+    case transfers(TransferTrayFeature.Action)
     /// The Quick Chats section's actions — see `State.quickChats`.
     case newQuickChatTapped
     /// The Quick Chats header row: shows the chats' own canvas, the way a folder row
@@ -317,6 +319,7 @@ struct AppFeature {
     AppWorktreesReducer()
       .ifLet(\.worktreeSweep, action: \.worktrees.sweep) { WorktreeSweepFeature() }
     AppWorkspacesReducer()
+    transfersReducer
     Reduce { state, action in
       switch action {
       case .task:
@@ -628,7 +631,7 @@ struct AppFeature {
         recordPendingOpen(welcomeAction, into: &state)
         return .none
 
-      case .openLoop, .projects, .worktrees, .workspaces:
+      case .openLoop, .projects, .worktrees, .workspaces, .transfers:
         return .none
       }
     }

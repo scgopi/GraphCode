@@ -160,8 +160,9 @@ struct LoopDropPlannerTests {
   }
 }
 
-/// The transfer walked through two project scopes: export in the source folder, import
-/// into the target, and for a move, the source deleted only after the import landed.
+/// A loop dropped on another folder: one transfer-tray job that exports from the source
+/// and imports into the target. A move hands the landed ids to `moveImportSent`, which
+/// deletes the source only once the imported loops are in the target's broadcast.
 @Suite
 @MainActor
 struct LoopTransferTests {
@@ -177,17 +178,19 @@ struct LoopTransferTests {
       title: "Worker", loopType: .goalBased, goal: GoalSpec(summary: "work"), createdBy: lead.id)
   }
 
+  var targetGraph: LoopGraph { LoopGraph(project: Self.target, nodes: [landing]) }
+
   func makeStore(failImport: Bool = false) -> (TestStoreOf<AppFeature>, TransferCommands) {
     var state = AppFeature.State()
     state.projects.append(
       ProjectFeature.State(graph: LoopGraph(project: Self.source, nodes: [lead, worker])))
-    state.projects.append(
-      ProjectFeature.State(graph: LoopGraph(project: Self.target, nodes: [landing])))
+    state.projects.append(ProjectFeature.State(graph: targetGraph))
     let commands = TransferCommands()
     let store = TestStore(initialState: state) {
       AppFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.continuousClock = ImmediateClock()
       $0.orchestratorClient.send = { command in
         await commands.append(command)
         if failImport, case .graphCommand(_, .importNodes) = command {
@@ -209,65 +212,77 @@ struct LoopTransferTests {
             move: move))))
   }
 
-  @Test
-  func aCopyImportsTheLoopUnderTheTargetLoopAndLeavesTheSource() async throws {
-    let (store, commands) = makeStore()
-    await drop(store, onto: .loop(landing.id, in: Self.target.path), move: false)
-    await store.receive(\.projects[id: Self.source.path].loopTransfer.exportRequested)
-    await store.receive(
-      \.projects[id: Self.source.path].loopTransfer.exported, timeout: .seconds(20))
-    await store.receive(\.projects[id: Self.target.path].loopTransfer.importRequested)
-    await store.receive(
-      \.projects[id: Self.target.path].loopTransfer.imported, timeout: .seconds(20))
-    await store.finish(timeout: .seconds(20))
-
-    let sent = await commands.all
-    #expect(sent.count == 1)
-    guard case .graphCommand(let path, .importNodes(let request)) = try #require(sent.first)
-    else {
-      Issue.record("expected an import, got \(sent)")
-      return
+  func importRequest(_ commands: TransferCommands) async -> GraphImportRequest? {
+    for command in await commands.all {
+      if case .graphCommand(Self.target.path, .importNodes(let request)) = command {
+        return request
+      }
     }
-    #expect(path == Self.target.path)
-    #expect(request.asChildOf == landing.id)
-    #expect(Set(request.snapshot.nodes.map(\.title)) == ["Lead", "Worker"])
+    return nil
   }
 
   @Test
-  func aMoveDeletesTheSourceOnlyAfterTheImportLanded() async throws {
+  func aCopyRunsInTheTrayAndLandsUnderTheTargetLoop() async throws {
     let (store, commands) = makeStore()
-    await drop(store, onto: .folder(Self.target.path), move: true)
-    await store.receive(
-      \.projects[id: Self.target.path].loopTransfer.imported, timeout: .seconds(20))
-    await store.receive(\.projects[id: Self.source.path].loopTransfer.sourceRemovalRequested)
+    await drop(store, onto: .loop(landing.id, in: Self.target.path), move: false)
+    await store.receive(\.transfers.start, timeout: .seconds(20))
+    let job = try #require(store.state.transfers.transfers.first?.job)
+    #expect(job.verb == .copy)
+    #expect(job.subject == "Lead")
+    #expect(job.destination == "“Landing”")
+    #expect(job.landing == .init(projectPath: Self.target.path, parentID: landing.id))
+    await store.receive(\.transfers.finished, timeout: .seconds(20))
     await store.finish(timeout: .seconds(20))
 
-    let sent = await commands.all
-    #expect(sent.count == 3)
-    guard case .graphCommand(Self.target.path, .importNodes(let request)) = sent.first else {
-      Issue.record("the import must come first, got \(sent)")
-      return
-    }
+    let request = try #require(await importRequest(commands))
+    #expect(request.asChildOf == landing.id)
+    #expect(Set(request.snapshot.nodes.map(\.title)) == ["Lead", "Worker"])
+    #expect(await commands.all.count == 1)
+    #expect(store.state.transfers.transfers.first?.title == "Copying “Lead” into “Landing”")
+  }
+
+  @Test
+  func aMoveDeletesTheSourceOnlyOnceTheImportedLoopsArrive() async throws {
+    let (store, commands) = makeStore()
+    await drop(store, onto: .folder(Self.target.path), move: true)
+    await store.receive(\.transfers.finished, timeout: .seconds(20))
+    await store.receive({
+      guard case .projects(.element(Self.target.path, .rewire(.moveImportSent))) = $0 else {
+        return false
+      }
+      return true
+    })
+    await store.finish(timeout: .seconds(20))
+    #expect(store.state.transfers.transfers.first?.job.verb == .move)
+
+    let request = try #require(await importRequest(commands))
     #expect(request.asChildOf == nil)
-    #expect(
-      Array(sent.dropFirst())
-        == [
-          .graphCommand(projectPath: Self.source.path, command: .deleteNode(lead.id)),
-          .graphCommand(projectPath: Self.source.path, command: .deleteNode(worker.id)),
-        ])
+    #expect(await commands.all.count == 1, "nothing is deleted before the import arrives")
+
+    var landed = targetGraph
+    for node in request.snapshot.nodes { landed.nodes.append(node) }
+    await store.send(.daemonEvent(.graphChanged(landed)))
+    await store.finish(timeout: .seconds(20))
+
+    let deletes = Array(await commands.all.dropFirst())
+    #expect(deletes.count == 2)
+    for id in [lead.id, worker.id] {
+      #expect(
+        deletes.contains(.graphCommand(projectPath: Self.source.path, command: .deleteNode(id))))
+    }
   }
 
   @Test
   func aFailedImportKeepsTheSourceOfAMove() async {
     let (store, commands) = makeStore(failImport: true)
     await drop(store, onto: .folder(Self.target.path), move: true)
-    await store.receive(
-      \.projects[id: Self.target.path].loopTransfer.imported, timeout: .seconds(20))
+    await store.receive(\.transfers.finished, timeout: .seconds(20))
     await store.finish(timeout: .seconds(20))
 
     let sent = await commands.all
     #expect(sent.count == 1)
     #expect(!sent.contains { if case .graphCommand(_, .deleteNode) = $0 { true } else { false } })
+    #expect(store.state.projects[id: Self.target.path]?.rewire.pendingMove == nil)
   }
 
   @Test
@@ -282,6 +297,7 @@ struct LoopTransferTests {
             onto: .loop(worker.id, in: Self.source.path), move: true))))
     await store.finish()
     #expect(await commands.all.isEmpty)
+    #expect(store.state.transfers.transfers.isEmpty)
   }
 
   @Test
@@ -295,6 +311,7 @@ struct LoopTransferTests {
             LoopDragPayload(projectPath: Self.source.path, nodeID: worker.id),
             onto: .loop(lead.id, in: Self.source.path), move: false))))
     await store.receive(\.projects[id: Self.source.path].reparentRequested)
+    #expect(store.state.transfers.transfers.isEmpty)
   }
 }
 

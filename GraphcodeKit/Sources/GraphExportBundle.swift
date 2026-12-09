@@ -124,23 +124,38 @@ extension GraphExportBundle {
   public func preparedImportRequest(
     asChildOf parent: UUID? = nil, projectPath: String
   ) async -> (request: GraphImportRequest, resumingSessions: Int)? {
+    await preparedImportRequest(asChildOf: parent, projectPath: projectPath, progress: { _ in })
+  }
+
+  /// The same preparation, reporting `installingSessions` once per carried session as
+  /// it lands. A separate overload so the existing callers keep resolving to the one
+  /// above. Cancellation stops installing further sessions and returns nil: a
+  /// half-installed import must not be sent.
+  public func preparedImportRequest(
+    asChildOf parent: UUID? = nil, projectPath: String, progress: @escaping TransferProgress
+  ) async -> (request: GraphImportRequest, resumingSessions: Int)? {
     guard
       let (request, idMapping) = GraphImportPlanner.reIdentified(
         importRequest(asChildOf: parent))
     else { return nil }
     let remote = RemoteProjectLocation.parse(projectPath: projectPath)
+    let carried = sessionsByNodeID.compactMap { oldID, artifact in
+      idMapping[oldID].map { (newID: $0, artifact: artifact) }
+    }
     var resuming = 0
-    for (oldID, artifact) in sessionsByNodeID {
-      guard let newID = idMapping[oldID] else { continue }
+    progress(.installingSessions(done: 0, total: carried.count))
+    for (index, session) in carried.enumerated() {
+      if Task.isCancelled { return nil }
       let installed: String?
       if let remote {
         installed = await SessionTransplant.restoreRemote(
-          artifact, forNodeID: newID, at: remote)
+          session.artifact, forNodeID: session.newID, at: remote)
       } else {
         installed = SessionTransplant.restore(
-          artifact, forNodeID: newID, projectPath: projectPath)
+          session.artifact, forNodeID: session.newID, projectPath: projectPath)
       }
       if installed != nil { resuming += 1 }
+      progress(.installingSessions(done: index + 1, total: carried.count))
     }
     return (request, resuming)
   }

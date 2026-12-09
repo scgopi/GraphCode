@@ -211,14 +211,6 @@ struct ProjectCanvasView: View {
     return CGSize(width: right + 160, height: max(bottom, chipBottom) + 120)
   }
 
-  /// Tells the layout how many rows this pane can show, so a folder with more loose
-  /// loops than fit spreads them wider instead of running off the bottom. The reducer
-  /// ignores a budget it already has, so this costs nothing until the pane crosses a row.
-  private func packToPane(_ size: CGSize) {
-    guard size.height > 0 else { return }
-    store.send(.canvasRowBudgetChanged(LaneLayout.Metrics.rowBudget(forHeight: size.height)))
-  }
-
   /// Centres the graph, but only while the canvas is still where it started: once
   /// someone has panned or zoomed, their view is theirs and nothing here moves it.
   // Floored at `defaultFitFloor` like the Graph view's own opening fit — an automatic
@@ -245,20 +237,21 @@ struct ProjectCanvasView: View {
         subGraphLinksLayer(derived.subGraph).opacity(focus.sceneryOpacity)
         nodesLayer(derived.attentionReasons, roles: derived.entryRoles, now: now, focus: focus)
         subGraphChipsLayer(derived.subGraph).opacity(focus.sceneryOpacity)
+        transferLandingLayer
+        transferRevealLayer
         dragPreview
       }
       .animation(.easeInOut(duration: 0.18), value: focus)
+      .animation(.easeInOut(duration: 0.25), value: store.revealedNodeIDs)
       .coordinateSpace(name: "canvas")
       .scaleEffect(transform.scale)
       .offset(liveOffset)
       .onAppear {
         viewport = proxy.size
-        packToPane(proxy.size)
         centreIfUntouched(in: proxy.size, content: content)
       }
       .onChange(of: proxy.size) { _, size in
         viewport = size
-        packToPane(size)
         centreIfUntouched(in: size, content: content)
       }
       // The graph arrives from the daemon a beat after this view does, so the first
@@ -284,18 +277,7 @@ struct ProjectCanvasView: View {
     // right-clicking the folder offers elsewhere. Cards and edges sit deeper in the
     // hierarchy, so their own menus still win over their areas.
     .contextMenu { folderMenu }
-    // A sidebar loop dropped on empty canvas lands as the folder row would take it.
-    .onDrop(
-      of: [.graphcodeLoop],
-      delegate: LoopDropDelegate(
-        target: .folder(store.graph.project.path), graph: store.graph, hover: $loopDropHover
-      ) { store.send(.loopDropped($0, onto: .folder(store.graph.project.path), move: $1)) }
-    )
-    .overlay {
-      if loopDropHover?.target == .folder(store.graph.project.path) {
-        CanvasDropBanner(highlight: loopDropHover?.highlight)
-      }
-    }
+    .canvasLoopDrop(store: store, hover: $loopDropHover)
     .gesture(
       DragGesture()
         .onChanged { value in dragOffset = value.translation }
@@ -354,7 +336,7 @@ struct ProjectCanvasView: View {
   /// the surrounding space still reach the canvas gesture.
   @ViewBuilder
   private var emptyState: some View {
-    if store.canvasGraph.nodes.isEmpty {
+    if store.canvasGraph.nodes.isEmpty && store.transferLandings.isEmpty {
       CanvasEmptyState(
         projectName: store.openComposite?.title ?? store.graph.project.name,
         starters: store.firstLaunchStarters,

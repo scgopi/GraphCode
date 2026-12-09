@@ -244,7 +244,7 @@ struct EdgeRewireFeatureTests {
   }
 
   @Test
-  func cutMarksTheSubtreeAndCancelBringsItBack() async {
+  func cutMarksTheSubtreeAndCancelBringsItBack() async throws {
     let log = CommandLog()
     let store = store(log)
     let marker = NodeClipboard.CutMarker(projectPath: Self.project.path, nodeID: worker.id)
@@ -253,7 +253,20 @@ struct EdgeRewireFeatureTests {
     #expect(store.state.rewire.cut?.nodeID == worker.id)
     #expect(store.state.rewire.cut?.edgeID == parentEdge.id)
     #expect(store.state.rewire.cut?.subtree == [worker.id, helper.id])
-    await store.finish()
+    // The cut's zip is written by the transfer tray's job; run it as the tray would.
+    var requested: TransferJob?
+    await store.receive({
+      guard case .transfer(.requested(let job)) = $0 else { return false }
+      requested = job
+      return true
+    })
+    let job = try #require(requested)
+    _ = try await withDependencies {
+      $0.nodeClipboard = NodeClipboardClient(
+        cutMarker: { nil }, clearCut: { _ in }, placeCut: { _, cut in await log.place(cut) })
+    } operation: {
+      try await job.work { _ in }
+    }
     #expect(await log.placed == [marker])
 
     await store.send(.rewire(.cancelCutTapped))

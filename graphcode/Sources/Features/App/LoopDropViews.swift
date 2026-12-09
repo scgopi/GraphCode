@@ -1,4 +1,5 @@
 import AppKit
+import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -193,10 +194,15 @@ enum LoopDragProvider {
         let url = LoopDropPlanner.zipFolder
           .appendingPathComponent(UUID().uuidString, isDirectory: true)
           .appendingPathComponent(NodeClipboard.fileName(for: title))
-        let written = await ProjectFeature.writeBundle(
-          from: graph, projectPath: graph.project.path, nodeIDs: [node.id],
-          suggestedName: title, to: .file(url))
-        completion(written ? url : nil, false, written ? nil : CocoaError(.fileWriteUnknown))
+        do {
+          _ = try await ProjectFeature.exportWork(
+            graph: graph, projectPath: graph.project.path, nodeIDs: [node.id],
+            suggestedName: title, chosen: nil, destination: .file(url)
+          )({ _ in })
+          completion(url, false, nil)
+        } catch {
+          completion(nil, false, error)
+        }
       }
       return nil
     }
@@ -237,5 +243,28 @@ struct CanvasDropBanner: View {
     case .reparent: "Move to the top level"
     case .refused: "Can't drop here"
     }
+  }
+}
+
+extension View {
+  /// A folder canvas as a drop target: a sidebar loop let go on empty canvas lands as
+  /// the folder row would take it, with the pane-wide banner while it hovers.
+  func canvasLoopDrop(
+    store: StoreOf<ProjectFeature>, hover: Binding<LoopDropHover?>
+  ) -> some View {
+    let target = LoopDropTarget.folder(store.graph.project.path)
+    return
+      self
+      .onDrop(
+        of: [.graphcodeLoop],
+        delegate: LoopDropDelegate(target: target, graph: store.graph, hover: hover) {
+          store.send(.loopDropped($0, onto: target, move: $1))
+        }
+      )
+      .overlay {
+        if hover.wrappedValue?.target == target {
+          CanvasDropBanner(highlight: hover.wrappedValue?.highlight)
+        }
+      }
   }
 }
