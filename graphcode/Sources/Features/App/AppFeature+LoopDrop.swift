@@ -9,7 +9,7 @@ import GraphcodeKit
 /// a remote folder at either end works the way Export and Import already do, and the
 /// tray shows its progress.
 ///
-/// Every `.move` the tray lands — a drag with ⌥ held, or a Cut pasted into another
+/// Every `.move` the tray lands — a plain drag, or a Cut pasted into another
 /// folder — hands its ids to the target's `moveImportSent`, which deletes the source
 /// once the imported loops are in the target's graph. A failed or cancelled transfer
 /// never lands, so its source stays.

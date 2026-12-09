@@ -66,13 +66,15 @@ struct LoopDropDelegate: DropDelegate {
   @Binding var hover: LoopDropHover?
   let onDrop: (LoopDragPayload, Bool) -> Void
 
-  private var isOptionHeld: Bool { NSEvent.modifierFlags.contains(.option) }
+  private var movesOnDrop: Bool {
+    LoopDropPlanner.movesDrop(optionHeld: NSEvent.modifierFlags.contains(.option))
+  }
 
   @MainActor
   private func currentHighlight() -> LoopDropHighlight? {
     guard let payload = LoopDragSession.current else { return nil }
     return LoopDropPlanner.highlight(
-      for: payload, onto: target, move: isOptionHeld, in: graph)
+      for: payload, onto: target, move: movesOnDrop, in: graph)
   }
 
   func validateDrop(info: DropInfo) -> Bool {
@@ -107,7 +109,7 @@ struct LoopDropDelegate: DropDelegate {
       guard let payload = LoopDragSession.current, currentHighlight() != .refused else {
         return false
       }
-      onDrop(payload, isOptionHeld)
+      onDrop(payload, movesOnDrop)
       return true
     }
   }
@@ -239,7 +241,7 @@ struct CanvasDropBanner: View {
   private func caption(_ highlight: LoopDropHighlight) -> String {
     switch highlight {
     case .copy: "Copy into this folder"
-    case .move: "Move into this folder"
+    case .move: "Move into this folder — ⌥ to copy"
     case .reparent: "Move to the top level"
     case .refused: "Can't drop here"
     }

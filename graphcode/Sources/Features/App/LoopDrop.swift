@@ -54,8 +54,13 @@ enum LoopDropPlan: Equatable, Sendable {
 }
 
 enum LoopDropPlanner {
-  /// Decides what dropping `payload` on `target` does. Plain drag copies across
-  /// folders, option-drag moves; inside one folder a loop row adopts the dragged loop
+  /// A plain drag moves the loop and ⌥ copies it, as Finder does inside one disk: a loop
+  /// dragged to another folder is usually being relocated, and a copy left behind would
+  /// keep running beside the one that arrived.
+  static func movesDrop(optionHeld: Bool) -> Bool { !optionHeld }
+
+  /// Decides what dropping `payload` on `target` does: across folders a move or a copy
+  /// (`movesDrop`); inside one folder a loop row adopts the dragged loop
   /// whichever was held. A loop can never land on itself or under its own descendant.
   static func plan(
     _ payload: LoopDragPayload, onto target: LoopDropTarget, move: Bool,
