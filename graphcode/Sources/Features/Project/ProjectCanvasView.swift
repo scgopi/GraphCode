@@ -222,9 +222,12 @@ struct ProjectCanvasView: View {
         subGraphLinksLayer(derived.subGraph).opacity(focus.sceneryOpacity)
         nodesLayer(derived.attentionReasons, roles: derived.entryRoles, now: now, focus: focus)
         subGraphChipsLayer(derived.subGraph).opacity(focus.sceneryOpacity)
+        transferLandingLayer
+        transferRevealLayer
         dragPreview
       }
       .animation(.easeInOut(duration: 0.18), value: focus)
+      .animation(.easeInOut(duration: 0.25), value: store.revealedNodeIDs)
       .coordinateSpace(name: "canvas")
       .scaleEffect(transform.scale)
       .offset(liveOffset)
@@ -317,7 +320,7 @@ struct ProjectCanvasView: View {
   /// the surrounding space still reach the canvas gesture.
   @ViewBuilder
   private var emptyState: some View {
-    if store.canvasGraph.nodes.isEmpty {
+    if store.canvasGraph.nodes.isEmpty && store.transferLandings.isEmpty {
       CanvasEmptyState(
         projectName: store.openComposite?.title ?? store.graph.project.name,
         starters: store.firstLaunchStarters,

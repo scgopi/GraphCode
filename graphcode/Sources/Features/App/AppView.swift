@@ -24,6 +24,8 @@ struct AppView: View {
   var body: some View {
     VStack(spacing: 0) {
       split
+      TransferTrayView(store: store.scope(state: \.transfers, action: \.transfers))
+        .animation(.easeOut(duration: 0.2), value: store.transfers.transfers.count)
       // Full width, under the sidebar as well as the canvas: what happened happened to
       // the workspace, not to whichever pane is on screen.
       if showsActivityStrip {

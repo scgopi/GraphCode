@@ -10,6 +10,13 @@ extension ProjectFeature {
   enum BundleSource: Equatable {
     case openPanel
     case clipboard
+
+    var verb: TransferJob.Verb {
+      switch self {
+      case .openPanel: .importBundle
+      case .clipboard: .paste
+      }
+    }
   }
 
   /// Where an export's bundle goes: a save panel (Export Loop…) or a temporary zip
@@ -17,6 +24,13 @@ extension ProjectFeature {
   enum BundleDestination: Equatable {
     case savePanel
     case clipboard
+
+    var verb: TransferJob.Verb {
+      switch self {
+      case .savePanel: .export
+      case .clipboard: .copy
+      }
+    }
   }
 
   /// Import or Paste aimed from the canvas or a loop's menu. Routes into the open
@@ -33,9 +47,12 @@ extension ProjectFeature {
       } else {
         state.openCompositeID
       }
+    let parentTitle = parentID.flatMap {
+      (state.canvasGraph.nodes[id: $0] ?? state.graph.nodes[id: $0])?.title
+    }
     return importLoops(
       projectPath: state.graph.project.path, asChildOf: parentID, into: compositeID,
-      from: source)
+      from: source, destination: parentTitle.map { "“\($0)”" })
   }
 
   /// Bundle → daemon import, shared by every Import and Paste entry point: a card
@@ -43,34 +60,78 @@ extension ProjectFeature {
   /// whatever graph the canvas shows), and the sidebar folder row (parent and
   /// composite both nil — the folder was named, so the project's top level is where
   /// the loops belong).
+  ///
+  /// Only the open panel runs here; the rest is a `TransferJob` the window's transfer
+  /// tray runs, so it shows progress, can be cancelled, and can be retried. A dismissed
+  /// panel starts nothing.
   func importLoops(
     projectPath: String, asChildOf parentID: UUID?, into compositeID: UUID?,
-    from source: BundleSource
+    from source: BundleSource, destination: String? = nil
   ) -> Effect<Action> {
-    .run { _ in
-      let bundle = await MainActor.run { () -> GraphExportBundle? in
-        let url =
-          switch source {
-          case .openPanel: Self.chooseBundleToImport()
-          case .clipboard: NodeClipboard.bundleURL()
-          }
-        return url.flatMap { GraphExportBundle.readFromZip(at: $0.path) }
+    let client = orchestratorClient
+    return .run { send in
+      var chosen: URL?
+      if source == .openPanel {
+        chosen = await MainActor.run { Self.chooseBundleToImport() }
+        guard chosen != nil else { return }
       }
-      // Re-identifies and installs any carried sessions under the fresh ids — on this
-      // machine, or delivered over ssh for a remote project — so an imported loop
-      // resumes its exported conversation. Off the main actor: a remote delivery is
-      // ssh round-trips, and the panel is long dismissed by now.
-      guard
-        let request = await bundle?.preparedImportRequest(
-          asChildOf: parentID, projectPath: projectPath
-        )?.request
-      else { return }
-      let command = GraphCommand.importNodes(request)
-      try? await orchestratorClient.send(
-        .graphCommand(
-          projectPath: projectPath,
-          command: compositeID.map { .subGraphCommand(nodeID: $0, command: command) }
-            ?? command))
+      let place = TransferJob.placeName(forProjectPath: projectPath)
+      let job = TransferJob(
+        verb: source.verb, subject: place, destination: destination ?? place,
+        landing: .init(projectPath: projectPath, parentID: parentID, compositeID: compositeID),
+        work: Self.importWork(
+          chosen: chosen, projectPath: projectPath, place: place, parentID: parentID,
+          compositeID: compositeID, client: client))
+      await send(.transfer(.requested(job)))
+    }
+  }
+
+  /// Unpack → install sessions → import. A pasteboard bundle is read inside the work,
+  /// so Retry after copying something picks the new copy up.
+  ///
+  /// Session installation runs client-side and off the main actor: it re-identifies
+  /// the snapshot and installs each carried session under its fresh id — on this
+  /// machine, or over ssh for a remote project — before the import is sent, because
+  /// the daemon ensures an imported loop's session the moment it arrives.
+  static func importWork(
+    chosen: URL?, projectPath: String, place: String, parentID: UUID?, compositeID: UUID?,
+    client: OrchestratorClient
+  ) -> TransferJob.Work {
+    { report in
+      report(.step(.unpacking))
+      let url: URL? =
+        if let chosen { chosen } else { await MainActor.run { NodeClipboard.bundleURL() } }
+      guard let url else { throw TransferFailure.nothingToPaste }
+      guard let bundle = GraphExportBundle.readFromZip(at: url.path),
+        !bundle.graphSnapshot.nodes.isEmpty
+      else { throw TransferFailure.notABundle }
+      report(.counted(loops: bundle.graphSnapshot.nodes.count))
+      try Task.checkCancellation()
+      let prepared = await bundle.preparedImportRequest(
+        asChildOf: parentID, projectPath: projectPath, progress: { report(.step($0)) })
+      try Task.checkCancellation()
+      guard let prepared else { throw TransferFailure.notABundle }
+      if RemoteProjectLocation.parse(projectPath: projectPath) != nil,
+        !bundle.sessionsByNodeID.isEmpty, prepared.resumingSessions == 0
+      {
+        throw TransferFailure.unreachable(place)
+      }
+      report(.step(.importing))
+      let command = GraphCommand.importNodes(prepared.request)
+      do {
+        try await client.send(
+          .graphCommand(
+            projectPath: projectPath,
+            command: compositeID.map { .subGraphCommand(nodeID: $0, command: command) }
+              ?? command))
+      } catch {
+        throw TransferFailure.daemonRefused(error)
+      }
+      return .landed(
+        TransferLanded(
+          projectPath: projectPath, nodeIDs: prepared.request.snapshot.nodes.map(\.id),
+          sourceProject: bundle.manifest.contents.sourceProject,
+          sourceNodeIDs: bundle.graphSnapshot.nodes.map(\.id)))
     }
   }
 
@@ -79,40 +140,61 @@ extension ProjectFeature {
   ///
   /// Export is read-only, so unlike import it never goes near the daemon: the graph in
   /// hand is the daemon's own latest broadcast, and memory logs are read straight off
-  /// disk. A remote project's sessions are fetched from its host over ssh — off the
-  /// main actor, since that is round-trips. A saved zip is revealed in Finder and a
-  /// copied one lands on the pasteboard — each is the success feedback.
+  /// disk. A remote project's sessions are fetched from its host over ssh. A saved zip
+  /// is revealed in Finder and a copied one lands on the pasteboard; the tray row says
+  /// which.
   func exportBundle(
     from graph: LoopGraph, projectPath: String, nodeIDs: [UUID]?, suggestedName: String,
     to destination: BundleDestination
   ) -> Effect<Action> {
-    .run { _ in
-      let destinationURL: URL? =
-        switch destination {
-        case .savePanel:
-          await MainActor.run { Self.chooseExportDestination(suggestedName: suggestedName) }
-        case .clipboard:
-          NodeClipboard.freshZipURL(named: suggestedName)
-        }
-      guard let url = destinationURL else { return }
+    .run { send in
+      var chosen: URL?
+      if destination == .savePanel {
+        chosen = await MainActor.run { Self.chooseExportDestination(suggestedName: suggestedName) }
+        guard chosen != nil else { return }
+      }
+      let job = TransferJob(
+        verb: destination.verb, subject: suggestedName,
+        work: Self.exportWork(
+          graph: graph, projectPath: projectPath, nodeIDs: nodeIDs,
+          suggestedName: suggestedName, chosen: chosen, destination: destination))
+      await send(.transfer(.requested(job)))
+    }
+  }
 
+  /// Fetch sessions → pack zip → reveal or place on the pasteboard.
+  static func exportWork(
+    graph: LoopGraph, projectPath: String, nodeIDs: [UUID]?, suggestedName: String,
+    chosen: URL?, destination: BundleDestination
+  ) -> TransferJob.Work {
+    { report in
       let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
       let createdBy = NSUserName()
+      let progress: TransferProgress = { report(.step($0)) }
       let bundle: GraphExportBundle? =
         if let nodeIDs {
           await persistence.createExportBundle(
-            for: nodeIDs, from: graph, projectPath: projectPath, createdBy: createdBy)
+            for: nodeIDs, from: graph, projectPath: projectPath, createdBy: createdBy,
+            progress: progress)
         } else {
           await persistence.createFullGraphExportBundle(
-            for: graph, projectPath: projectPath, createdBy: createdBy)
+            for: graph, projectPath: projectPath, createdBy: createdBy, progress: progress)
         }
-      guard let bundle, bundle.writeToZip(at: url.path) != nil else { return }
+      try Task.checkCancellation()
+      guard let bundle, !bundle.graphSnapshot.nodes.isEmpty else {
+        throw TransferFailure.nothingToExport
+      }
+      report(.step(.packing))
+      guard let url = chosen ?? NodeClipboard.freshZipURL(named: suggestedName),
+        bundle.writeToZip(at: url.path) != nil
+      else { throw TransferFailure.couldNotWrite }
       await MainActor.run {
         switch destination {
         case .savePanel: NSWorkspace.shared.activateFileViewerSelecting([url])
         case .clipboard: NodeClipboard.place(url)
         }
       }
+      return destination == .clipboard ? .copied : .exported(url)
     }
   }
 
