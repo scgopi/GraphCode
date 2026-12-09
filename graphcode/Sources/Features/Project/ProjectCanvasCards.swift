@@ -142,6 +142,8 @@ extension ProjectCanvasView {
     // a bundle's loops in underneath this one. See `GraphExportBundle`.
     Button("Export Loop…") { store.send(.exportNodeRequested(node.id)) }
     Button("Import Loops Here…") { store.send(.importLoopsRequested(asChildOf: node.id)) }
+    Button("Copy Loop") { store.send(.copyNodeRequested(node.id)) }
+    Button("Paste Loops Here") { store.send(.pasteLoopsRequested(asChildOf: node.id)) }
     Divider()
     Button("Delete Loop…", role: .destructive) {
       store.send(.deleteNodeRequested(node.id))
