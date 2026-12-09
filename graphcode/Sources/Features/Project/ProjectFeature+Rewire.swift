@@ -116,10 +116,31 @@ extension ProjectFeature {
   }
 
   /// The sidebar's same-folder drop, and the shared core of every in-folder move.
-  func reparent(_ state: inout State, nodeID: UUID, under parentID: UUID) -> Effect<Action> {
-    apply(
+  func reparent(_ state: inout State, nodeID: UUID, under parentID: UUID?) -> Effect<Action> {
+    guard let parentID else {
+      return detach(&state, nodeID: nodeID, folderLevel: true, preferredEdge: nil) ?? .none
+    }
+    return apply(
       Self.reparentPlan(state, nodeID: nodeID, under: parentID, preferredEdge: nil),
       to: &state, child: nodeID, parent: parentID)
+  }
+
+  /// Removes the edge a loop sits under, leaving it at the top of its graph. `nil` when
+  /// the loop isn't in that graph.
+  private func detach(
+    _ state: inout State, nodeID: UUID, folderLevel: Bool, preferredEdge: UUID?
+  ) -> Effect<Action>? {
+    let graph = folderLevel ? state.graph : state.canvasGraph
+    let compositeID = folderLevel ? nil : state.openCompositeID
+    guard graph.nodes[id: nodeID] != nil else { return nil }
+    let edge =
+      preferredEdge.flatMap { graph.edges[id: $0] }.flatMap { $0.to == nodeID ? $0 : nil }
+      ?? graph.parentEdge(of: nodeID)
+    state.rewire.notice = nil
+    return edge.map {
+      route(.deleteEdge($0.id), in: state.graph.project.path, through: compositeID)
+    }
+      ?? .none
   }
 
   /// The graph both loops share and the composite a command for it routes through.
@@ -211,13 +232,11 @@ extension ProjectFeature {
       effect = apply(plan, to: &state, child: marker.nodeID, parent: parentID)
       if case .refused = plan { return effect }
     } else {
-      let graph = folderLevel ? state.graph : state.canvasGraph
-      let compositeID = folderLevel ? nil : state.openCompositeID
-      guard graph.nodes[id: marker.nodeID] != nil else { return nil }
-      let edge = preferred.flatMap { graph.edges[id: $0] } ?? graph.parentEdge(of: marker.nodeID)
-      effect =
-        edge.map { route(.deleteEdge($0.id), in: state.graph.project.path, through: compositeID) }
-        ?? .none
+      guard
+        let detached = detach(
+          &state, nodeID: marker.nodeID, folderLevel: folderLevel, preferredEdge: preferred)
+      else { return nil }
+      effect = detached
     }
     state.rewire.cut = nil
     return .merge(effect, .run { _ in await nodeClipboard.clearCut(marker) })

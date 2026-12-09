@@ -313,9 +313,9 @@ struct ProjectFeature {
     case projectPasteRequested
     /// Move a loop, with its subtree, under `newParent` in this folder: its parent edge is
     /// re-wired to come from `newParent` (`GraphCommand.retargetEdge`), sessions keep
-    /// running. Refused with a notice for self-parenting and cycles. The sidebar's
-    /// same-folder drop sends this.
-    case reparentRequested(nodeID: UUID, newParent: UUID)
+    /// running. `nil` is the folder's top level: the parent edge is removed. Refused with
+    /// a notice for self-parenting and cycles. The sidebar's same-folder drop sends this.
+    case reparentRequested(nodeID: UUID, newParent: UUID?)
     /// The canvas's edge drag, Cut Loop and cut-aware paste — `ProjectFeature+Rewire`.
     case rewire(RewireAction)
 

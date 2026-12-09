@@ -231,12 +231,14 @@ struct EdgeRewireFeatureTests {
     let store = store(log)
     await store.send(.reparentRequested(nodeID: worker.id, newParent: other.id))
     await store.send(.reparentRequested(nodeID: lead.id, newParent: other.id))
+    await store.send(.reparentRequested(nodeID: helper.id, newParent: nil))
     await store.send(.reparentRequested(nodeID: worker.id, newParent: worker.id))
     await store.finish()
     #expect(
       await log.commands == [
         command(.retargetEdge(id: parentEdge.id, expectedFrom: lead.id, newFrom: other.id)),
         command(.createEdge(from: other.id, to: lead.id, spec: EdgeSpec())),
+        command(.deleteEdge(graph.parentEdge(of: helper.id)?.id ?? UUID())),
       ])
     #expect(store.state.rewire.notice?.text == "A loop can’t be its own parent.")
   }
