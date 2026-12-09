@@ -183,6 +183,12 @@ struct ProjectFeature {
     /// on its own `Worktrees…` menu item.
     var worktreeStats: WorktreeFolderStats?
 
+    /// Pastes and imports in flight into this project, keyed by transfer id — each one a
+    /// placeholder card until its loops arrive. See `ProjectFeature+TransferTray.swift`.
+    var transferLandings: IdentifiedArrayOf<TransferLandingState> = []
+    /// Loops a tray row's click asked to see, ringed on the canvas for a moment.
+    var revealedNodeIDs: Set<UUID> = []
+
     var id: String { graph.project.path }
 
     init(graph: LoopGraph) {
@@ -299,6 +305,8 @@ struct ProjectFeature {
     /// The sidebar folder row's Paste Loops: the project's top level, as
     /// `projectImportRequested`.
     case projectPasteRequested
+    /// The transfer tray's traffic with this canvas — see `ProjectFeature+TransferTray.swift`.
+    case transfer(TransferAction)
 
     // Templates — New Designs v4 (PROMPT_TEMPLATES.md). See `TemplateFormState`
     // for the state these drive; the verb-by-verb detail lives beside it in
@@ -354,6 +362,7 @@ struct ProjectFeature {
     Reduce { state, action in templatePickerReducer(&state, action) }
     Reduce { state, action in templateApplyReducer(&state, action) }
     Reduce { state, action in templateSaveReducer(&state, action) }
+    Reduce { state, action in transferTrayReducer(&state, action) }
     Reduce { state, action in
       switch action {
       case .binding:
@@ -366,6 +375,7 @@ struct ProjectFeature {
           let (newGraph, boardChanged) = Self.carryingRoom(broadcast, over: state.graph)
           loopTitleDirectory.register(newGraph.project.path, newGraph)
           Self.absorb(newGraph, into: &state)
+          Self.settleLandings(&state)
           // The broadcast that delivers a form-created loop is what makes it openable —
           // switch to it now, the way tapping it would. Matched by id so an unrelated
           // broadcast (another loop finishing, a CLI edit) leaves the pending id waiting.
@@ -424,7 +434,7 @@ struct ProjectFeature {
         .templateShapeUndone, .saveTemplateTapped, .saveLoopTemplateTapped,
         .saveTemplateConfirmed, .saveTemplateCancelled, .templateSaved,
         .templateSaveNoticeDismissed, .templateRelocationTapped, .templateLibraryChanged,
-        .detachTemplateTapped:
+        .detachTemplateTapped, .transfer:
         return .none
 
       case .worktreeCreationFailed(let message):
