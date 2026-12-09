@@ -6,16 +6,14 @@ import Foundation
 struct NodeClipboardClient: Sendable {
   var cutMarker: @Sendable () async -> NodeClipboard.CutMarker?
   var clearCut: @Sendable (NodeClipboard.CutMarker) async -> Void
-  var placeCut: @Sendable (URL, NodeClipboard.CutMarker) async -> Void
 }
 
 extension NodeClipboardClient: DependencyKey {
   static let liveValue = Self(
     cutMarker: { await MainActor.run { NodeClipboard.cutMarker() } },
-    clearCut: { cut in await MainActor.run { NodeClipboard.clearCut(cut) } },
-    placeCut: { zip, cut in await MainActor.run { _ = NodeClipboard.place(zip, cut: cut) } })
+    clearCut: { cut in await MainActor.run { NodeClipboard.clearCut(cut) } })
 
-  static let testValue = Self(cutMarker: { nil }, clearCut: { _ in }, placeCut: { _, _ in })
+  static let testValue = Self(cutMarker: { nil }, clearCut: { _ in })
 }
 
 extension DependencyValues {

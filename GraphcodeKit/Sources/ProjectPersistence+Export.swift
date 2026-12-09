@@ -46,10 +46,27 @@ extension ProjectPersistence {
     includeMemory: Bool = true,
     createdBy: String? = nil
   ) async -> GraphExportBundle? {
+    await createExportBundle(
+      for: nodeIDs, from: graph, projectPath: projectPath, includeChildren: includeChildren,
+      includeMemory: includeMemory, createdBy: createdBy, progress: { _ in })
+  }
+
+  /// The `async` export, reporting `fetchingSessions` per loop as it goes. A separate
+  /// overload rather than a defaulted parameter, so no existing call resolves to a
+  /// different twin.
+  public func createExportBundle(
+    for nodeIDs: [UUID],
+    from graph: LoopGraph,
+    projectPath: String,
+    includeChildren: Bool = true,
+    includeMemory: Bool = true,
+    createdBy: String? = nil,
+    progress: @escaping TransferProgress
+  ) async -> GraphExportBundle? {
     guard let slice = slice(of: graph, for: nodeIDs, includeChildren: includeChildren)
     else { return nil }
     let sessions = await Self.remoteAwareSessionArtifacts(
-      for: slice.nodes, projectPath: projectPath)
+      for: slice.nodes, projectPath: projectPath, progress: progress)
     return bundle(
       slice, projectPath: projectPath, includeMemory: includeMemory, createdBy: createdBy,
       sessions: sessions)
@@ -75,8 +92,19 @@ extension ProjectPersistence {
     projectPath: String,
     createdBy: String? = nil
   ) async -> GraphExportBundle {
+    await createFullGraphExportBundle(
+      for: graph, projectPath: projectPath, createdBy: createdBy, progress: { _ in })
+  }
+
+  /// The whole-graph export, reporting progress as `createExportBundle(…progress:)` does.
+  public func createFullGraphExportBundle(
+    for graph: LoopGraph,
+    projectPath: String,
+    createdBy: String? = nil,
+    progress: @escaping TransferProgress
+  ) async -> GraphExportBundle {
     let sessions = await Self.remoteAwareSessionArtifacts(
-      for: graph.nodes, projectPath: projectPath)
+      for: graph.nodes, projectPath: projectPath, progress: progress)
     return bundle(
       Slice(graph: graph, nodes: Array(graph.nodes), isFullGraph: true, includesChildren: true),
       projectPath: projectPath, includeMemory: true, createdBy: createdBy, sessions: sessions)
@@ -108,30 +136,58 @@ extension ProjectPersistence {
   /// and a loop whose fetch comes back empty is simply exported without a session: the
   /// export never fails on one.
   static func remoteAwareSessionArtifacts(
-    for nodes: some Sequence<LoopNode>, projectPath: String
+    for nodes: some Sequence<LoopNode>, projectPath: String,
+    progress: @escaping TransferProgress = { _ in }
   ) async -> [String: SessionTransplant.Artifact] {
+    await remoteAwareSessionArtifacts(
+      for: nodes, projectPath: projectPath, progress: progress,
+      fetchRemote: { await SessionTransplant.exportRemoteArtifact(forNode: $0, at: $1) })
+  }
+
+  /// The same walk with the remote fetch injected, so a test can stand in for the host.
+  /// Progress reports `done: 0` before any fetch and then once per loop as its fetch
+  /// returns, empty or not; cancellation stops new dials from starting.
+  static func remoteAwareSessionArtifacts(
+    for nodes: some Sequence<LoopNode>, projectPath: String,
+    progress: @escaping TransferProgress,
+    fetchRemote:
+      @escaping @Sendable (LoopNode, RemoteProjectLocation) async ->
+      SessionTransplant.Artifact?
+  ) async -> [String: SessionTransplant.Artifact] {
+    let nodes = Array(nodes)
+    let total = nodes.count
+    progress(.fetchingSessions(done: 0, total: total))
     guard let remote = RemoteProjectLocation.parse(projectPath: projectPath) else {
-      return sessionArtifacts(for: nodes, projectPath: projectPath)
+      var artifacts: [String: SessionTransplant.Artifact] = [:]
+      for (index, node) in nodes.enumerated() {
+        if Task.isCancelled { break }
+        if let artifact = SessionTransplant.exportArtifact(forNode: node, projectPath: projectPath)
+        {
+          artifacts[node.id.uuidString] = artifact
+        }
+        progress(.fetchingSessions(done: index + 1, total: total))
+      }
+      return artifacts
     }
     return await withTaskGroup(of: (String, SessionTransplant.Artifact?).self) { group in
       var artifacts: [String: SessionTransplant.Artifact] = [:]
+      var done = 0
+      func collect(_ result: (String, SessionTransplant.Artifact?)) {
+        if let artifact = result.1 { artifacts[result.0] = artifact }
+        done += 1
+        progress(.fetchingSessions(done: done, total: total))
+      }
       var inFlight = 0
       for node in nodes {
-        if inFlight == remoteSessionFetchConcurrency, let (nodeID, artifact) = await group.next() {
+        if Task.isCancelled { break }
+        if inFlight == remoteSessionFetchConcurrency, let result = await group.next() {
           inFlight -= 1
-          if let artifact { artifacts[nodeID] = artifact }
+          collect(result)
         }
         inFlight += 1
-        group.addTask {
-          (
-            node.id.uuidString,
-            await SessionTransplant.exportRemoteArtifact(forNode: node, at: remote)
-          )
-        }
+        group.addTask { (node.id.uuidString, await fetchRemote(node, remote)) }
       }
-      for await (nodeID, artifact) in group {
-        if let artifact { artifacts[nodeID] = artifact }
-      }
+      for await result in group { collect(result) }
       return artifacts
     }
   }

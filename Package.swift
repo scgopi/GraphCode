@@ -27,6 +27,7 @@ import PackageDescription
       "DaemonBootstrap.swift",
       "GraphExportBundle.swift",
       "GraphExportBundle+ZIP.swift",
+      "TransferStep.swift",
       "GraphStore.swift",
       "GraphWriter.swift",
       "TerminalLayoutStore.swift",

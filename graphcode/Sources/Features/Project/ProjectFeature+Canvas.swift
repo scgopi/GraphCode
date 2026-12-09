@@ -7,24 +7,12 @@ import GraphcodeKit
 /// mutations that answer "where is everything", and the reducer body is a list of what
 /// the human did, not of how the canvas re-lays itself out.
 extension ProjectFeature {
-  /// The pane measured itself and can show a different number of rows than before, so the
-  /// loose loops re-pack — wider in a short window, narrower in a tall one (`LaneLayout`).
-  ///
-  /// A budget it already has is dropped rather than re-laid out: dragging a window edge
-  /// crosses a row boundary now and then, and re-deriving every position per point of
-  /// drag would move the cards under the pointer.
-  static func repack(_ state: inout State, to budget: Int) {
-    guard budget != state.canvasRowBudget else { return }
-    state.canvasRowBudget = budget
-    relayOut(&state)
-  }
-
-  /// Every position again, from the graph, the pane's row budget and the sidebar's order —
-  /// the three things a card's place depends on, read from one place so no caller can
-  /// pass two of them and forget the third.
+  /// Every position again, from the graph and the sidebar's order — the two things a
+  /// card's place depends on, read from one place so no caller can pass one and forget
+  /// the other.
   static func relayOut(_ state: inout State) {
     state.nodePositions = LaneLayout.positions(
-      forCanvas: state.graph, rowBudget: state.canvasRowBudget, order: state.sidebarNodeOrder)
+      forCanvas: state.graph, order: state.sidebarNodeOrder)
   }
 
   /// Everything a fresh graph changes about the canvas around it: where the cards are,

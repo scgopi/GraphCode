@@ -157,10 +157,8 @@ struct EdgeRewireStoreTests {
 private actor CommandLog {
   var commands: [DaemonCommand] = []
   var cleared: [NodeClipboard.CutMarker] = []
-  var placed: [NodeClipboard.CutMarker] = []
   func append(_ command: DaemonCommand) { commands.append(command) }
   func clear(_ cut: NodeClipboard.CutMarker) { cleared.append(cut) }
-  func place(_ cut: NodeClipboard.CutMarker) { placed.append(cut) }
 }
 
 /// The canvas half: edge drops, Cut Loop, cut-aware paste and cross-folder moves.
@@ -190,8 +188,7 @@ struct EdgeRewireFeatureTests {
     } withDependencies: {
       $0.orchestratorClient.send = { await log.append($0) }
       $0.nodeClipboard = NodeClipboardClient(
-        cutMarker: { marker }, clearCut: { await log.clear($0) },
-        placeCut: { _, cut in await log.place(cut) })
+        cutMarker: { marker }, clearCut: { await log.clear($0) })
     }
     store.exhaustivity = .off
     return store
@@ -253,8 +250,9 @@ struct EdgeRewireFeatureTests {
     #expect(store.state.rewire.cut?.nodeID == worker.id)
     #expect(store.state.rewire.cut?.edgeID == parentEdge.id)
     #expect(store.state.rewire.cut?.subtree == [worker.id, helper.id])
+    // The bundle goes to the clipboard as a tray transfer, like Copy Loop.
+    await store.receive(\.transfer)
     await store.finish()
-    #expect(await log.placed == [marker])
 
     await store.send(.rewire(.cancelCutTapped))
     await store.finish()
@@ -389,5 +387,54 @@ struct CutMarkerPasteboardTests {
 
     #expect(NodeClipboard.place(zip, on: board))
     #expect(NodeClipboard.cutMarker(on: board) == nil)
+  }
+}
+
+/// A cut pasted into another folder rides the transfer tray as a move.
+@Suite
+@MainActor
+struct CutMoveThroughTheTrayTests {
+  @Test
+  func aCutIsCopiedOutAndMovedIn() {
+    let cut = NodeClipboard.CutMarker(projectPath: "/tmp/a", nodeID: UUID())
+    #expect(ProjectFeature.BundleDestination.cut(cut).verb == .copy)
+    #expect(ProjectFeature.BundleSource.cut(cut).verb == .move)
+    #expect(ProjectFeature.BundleSource.cut(cut).cut == cut)
+    #expect(ProjectFeature.BundleSource.clipboard.cut == nil)
+  }
+
+  @Test
+  func aLandedMoveAsksTheTargetToDeleteTheSource() async {
+    let target = ProjectRef(path: "/tmp/move-target", name: "move-target")
+    let landed = TransferLanded(
+      projectPath: target.path, nodeIDs: [UUID()], sourceProject: "/tmp/move-source",
+      sourceNodeIDs: [UUID()])
+    let move = TransferTrayFeature.Transfer(
+      job: TransferJob(verb: .move, subject: "Worker") { _ in .landed(landed) })
+    let paste = TransferTrayFeature.Transfer(
+      job: TransferJob(verb: .paste, subject: "Worker") { _ in .landed(landed) })
+    var state = AppFeature.State()
+    state.projects.append(ProjectFeature.State(graph: LoopGraph(project: target)))
+    state.transfers.transfers = [move, paste]
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = ImmediateClock()
+      $0.orchestratorClient.send = { _ in }
+    }
+    store.exhaustivity = .off
+
+    // A plain paste landing deletes nothing anywhere.
+    await store.send(.transfers(.finished(id: paste.id, .success(.landed(landed)))))
+    await store.skipReceivedActions()
+    #expect(store.state.projects[id: target.path]?.rewire.pendingMove == nil)
+
+    await store.send(.transfers(.finished(id: move.id, .success(.landed(landed)))))
+    await store.receive(
+      \.projects[id: target.path].rewire.moveImportSent,
+      ProjectFeature.MovePlan(
+        sourcePath: "/tmp/move-source", sourceNodeIDs: landed.sourceNodeIDs,
+        importedNodeIDs: landed.nodeIDs))
+    #expect(store.state.projects[id: target.path]?.rewire.pendingMove != nil)
   }
 }

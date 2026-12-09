@@ -44,6 +44,7 @@ extension ProjectFeature {
     let isRefusal: Bool
   }
 
+  @CasePathable
   enum RewireAction: Equatable {
     /// An edge's arrowhead was dropped on a card: the edge's target moves under it.
     case edgeDropped(edgeID: UUID, onto: UUID)
