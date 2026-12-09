@@ -38,6 +38,14 @@ struct ProjectCanvasView: View {
   @State var edgeFocus: EdgeFocus?
   @State var dragSourceID: UUID?
   @State var dragLocation: CGPoint?
+  /// An edge's arrowhead being carried to a new parent — see `EdgeRewirePreview`.
+  @State var rewireDrag: RewireDrag?
+
+  struct RewireDrag: Equatable {
+    let edgeID: UUID
+    let childID: UUID
+    var location: CGPoint
+  }
 
   /// The canvas's derived values, computed once per body pass — see `body`.
   struct Derived {
@@ -92,6 +100,11 @@ struct ProjectCanvasView: View {
       if let composite = store.openComposite {
         compositeBreadcrumb(composite)
       }
+      CanvasRewireBar(
+        cutTitle: store.rewire.cut?.title,
+        notice: store.rewire.notice,
+        onCancelCut: { store.send(.rewire(.cancelCutTapped)) },
+        onDismissNotice: { store.send(.rewire(.noticeDismissed)) })
       canvas(derived)
         .overlay { emptyState }
         .overlay(alignment: .bottomTrailing) {
@@ -429,18 +442,30 @@ struct ProjectCanvasView: View {
         ForkLineView(from: from, to: to)
       }
     }
-    ForEach(store.canvasGraph.edges) { edge in
+    ForEach(store.canvasGraph.edges.filter { $0.id != store.rewire.cut?.edgeID }) { edge in
       if let from = store.nodePositions[edge.from], let to = store.nodePositions[edge.to] {
         EdgeLineView(
           from: from, to: to, kind: edge.kind, fired: edge.fired, label: edge.cycleLabel,
-          emphasis: focus.emphasis(forEdge: edge.id.uuidString),
+          emphasis: rewireDrag?.edgeID == edge.id
+            ? .dimmed : focus.emphasis(forEdge: edge.id.uuidString),
           onTap: {
             edgeFocus = EdgeFocus.toggling(
               edgeFocus, to: EdgeFocus(edgeID: edge.id.uuidString, from: edge.from, to: edge.to))
+          },
+          onLongPress: { store.send(.rewire(.cutEdgeRequested(edge.id))) },
+          onHeadDrag: { location in
+            rewireDrag = RewireDrag(edgeID: edge.id, childID: edge.to, location: location)
+          },
+          onHeadDrop: { location in
+            if let target = hitTestNode(at: location, excluding: edge.to) {
+              store.send(.rewire(.edgeDropped(edgeID: edge.id, onto: target)))
+            }
+            rewireDrag = nil
           }
         )
         .contextMenu {
           Text(edge.canvasSummary)
+          Button("Cut Loop") { store.send(.rewire(.cutEdgeRequested(edge.id))) }
           Button("Delete Edge", role: .destructive) {
             store.send(.deleteEdgeTapped(edge.id))
           }
@@ -458,6 +483,28 @@ struct ProjectCanvasView: View {
       }
       .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [4]))
     }
+    if let rewireDrag, let child = store.nodePositions[rewireDrag.childID] {
+      rewirePreview(rewireDrag, child: child)
+    }
+  }
+
+  private func rewirePreview(_ drag: RewireDrag, child: CGPoint) -> some View {
+    let childTitle = nodeTitle(drag.childID)
+    let target = hitTestNode(at: drag.location, excluding: drag.childID)
+    let refusal = target.flatMap {
+      store.canvasGraph.rewireRefusal(edgeID: drag.edgeID, newFrom: $0)
+    }
+    let caption: String =
+      if let target, let refusal {
+        ProjectFeature.refusalText(refusal, child: childTitle, parent: nodeTitle(target))
+      } else if let target {
+        "Move “\(childTitle)” under “\(nodeTitle(target))”"
+      } else {
+        "Drop on a loop to move “\(childTitle)” under it"
+      }
+    return EdgeRewirePreview(
+      child: child, pointer: drag.location, target: target.flatMap(cardFrame),
+      caption: caption, isRefused: refusal != nil)
   }
 
 }

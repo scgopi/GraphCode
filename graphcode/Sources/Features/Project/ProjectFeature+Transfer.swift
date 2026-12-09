@@ -10,6 +10,9 @@ extension ProjectFeature {
   enum BundleSource: Equatable {
     case openPanel
     case clipboard
+    /// A cut loop pasted into another folder: an import, then the source is deleted once
+    /// the import has landed (`RewireAction.moveImportSent`).
+    case cut(NodeClipboard.CutMarker)
   }
 
   /// Where an export's bundle goes: a save panel (Export Loop…) or a temporary zip
@@ -17,6 +20,8 @@ extension ProjectFeature {
   enum BundleDestination: Equatable {
     case savePanel
     case clipboard
+    /// Cut Loop: the clipboard zip plus a marker naming where it was cut from.
+    case cut(NodeClipboard.CutMarker)
   }
 
   /// Import or Paste aimed from the canvas or a loop's menu. Routes into the open
@@ -47,12 +52,12 @@ extension ProjectFeature {
     projectPath: String, asChildOf parentID: UUID?, into compositeID: UUID?,
     from source: BundleSource
   ) -> Effect<Action> {
-    .run { _ in
+    .run { send in
       let bundle = await MainActor.run { () -> GraphExportBundle? in
         let url =
           switch source {
           case .openPanel: Self.chooseBundleToImport()
-          case .clipboard: NodeClipboard.bundleURL()
+          case .clipboard, .cut: NodeClipboard.bundleURL()
           }
         return url.flatMap { GraphExportBundle.readFromZip(at: $0.path) }
       }
@@ -66,11 +71,20 @@ extension ProjectFeature {
         )?.request
       else { return }
       let command = GraphCommand.importNodes(request)
-      try? await orchestratorClient.send(
+      let delivered: Void? = try? await orchestratorClient.send(
         .graphCommand(
           projectPath: projectPath,
           command: compositeID.map { .subGraphCommand(nodeID: $0, command: command) }
             ?? command))
+      guard case .cut(let cut) = source, delivered != nil, let bundle else { return }
+      await nodeClipboard.clearCut(cut)
+      await send(
+        .rewire(
+          .moveImportSent(
+            MovePlan(
+              sourcePath: cut.projectPath,
+              sourceNodeIDs: bundle.graphSnapshot.nodes.map(\.id),
+              importedNodeIDs: request.snapshot.nodes.map(\.id)))))
     }
   }
 
@@ -91,7 +105,7 @@ extension ProjectFeature {
         switch destination {
         case .savePanel:
           await MainActor.run { Self.chooseExportDestination(suggestedName: suggestedName) }
-        case .clipboard:
+        case .clipboard, .cut:
           NodeClipboard.freshZipURL(named: suggestedName)
         }
       guard let url = destinationURL else { return }
@@ -111,6 +125,7 @@ extension ProjectFeature {
         switch destination {
         case .savePanel: NSWorkspace.shared.activateFileViewerSelecting([url])
         case .clipboard: NodeClipboard.place(url)
+        case .cut(let cut): NodeClipboard.place(url, cut: cut)
         }
       }
     }

@@ -55,12 +55,15 @@ extension ProjectCanvasView {
 
   /// Which node (if any) contains `point`, in "canvas"-space — approximate card frame,
   /// good enough for drop hit-testing without threading real card sizes through state.
-  private func hitTestNode(at point: CGPoint, excluding: UUID) -> UUID? {
+  func hitTestNode(at point: CGPoint, excluding: UUID) -> UUID? {
     for node in store.canvasGraph.nodes where node.id != excluding {
-      guard let position = store.nodePositions[node.id] else { continue }
-      let rect = CGRect(x: position.x - 110, y: position.y - 45, width: 220, height: 90)
-      if rect.contains(point) { return node.id }
+      if cardFrame(node.id)?.contains(point) == true { return node.id }
     }
     return nil
+  }
+
+  func cardFrame(_ id: UUID) -> CGRect? {
+    guard let position = store.nodePositions[id] else { return nil }
+    return CGRect(x: position.x - 110, y: position.y - 45, width: 220, height: 90)
   }
 }
