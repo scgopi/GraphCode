@@ -60,6 +60,8 @@ struct AppSidebarView: View {
   /// row's own key — the trailing controls (+ and the disclosure chevron) only draw on
   /// this row: quiet rows, controls on approach.
   @State var hoveredRowKey: String?
+  /// The row a dragged loop is over, and what letting go there would do.
+  @State var loopDropHover: LoopDropHover?
 
   enum SidebarSelection: Hashable {
     case project(String)

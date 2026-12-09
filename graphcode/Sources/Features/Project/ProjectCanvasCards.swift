@@ -18,6 +18,12 @@ extension ProjectCanvasView {
         connectorHandle(for: node.id)
       }
       .opacity(focus.emphasis(forNode: node.id).opacity)
+      .cutAppearance(store.rewire.cut?.subtree.contains(node.id) == true)
+      .loopDropTarget(
+        .loop(node.id, in: store.graph.project.path), graph: store.graph, hover: $loopDropHover
+      ) {
+        store.send(.loopDropped($0, onto: .loop(node.id, in: store.graph.project.path), move: $1))
+      }
       .position(store.nodePositions[node.id] ?? .zero)
     }
   }
@@ -143,6 +149,7 @@ extension ProjectCanvasView {
     Button("Export Loop…") { store.send(.exportNodeRequested(node.id)) }
     Button("Import Loops Here…") { store.send(.importLoopsRequested(asChildOf: node.id)) }
     Button("Copy Loop") { store.send(.copyNodeRequested(node.id)) }
+    Button("Cut Loop") { store.send(.rewire(.cutNodeRequested(node.id))) }
     Button("Paste Loops Here") { store.send(.pasteLoopsRequested(asChildOf: node.id)) }
     Divider()
     Button("Delete Loop…", role: .destructive) {

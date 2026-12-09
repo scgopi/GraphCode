@@ -184,7 +184,7 @@ extension TransferTrayFeature.Transfer {
     let into = job.destination.map { " into \($0)" } ?? ""
     let loops = loopCount.map { $0 == 1 ? "1 loop" : "\($0) loops" } ?? "loops"
     switch job.verb {
-    case .copy: return "Copying “\(job.subject)”"
+    case .copy: return "Copying “\(job.subject)”\(into)"
     case .export: return "Exporting “\(job.subject)”"
     case .paste: return "Pasting \(loops)\(into)"
     case .importBundle: return "Importing \(loops)\(into)"
@@ -207,6 +207,7 @@ extension TransferTrayFeature.Transfer {
         switch job.verb {
         case .importBundle: return "\(noun) imported"
         case .move: return "\(noun) moved"
+        case .copy: return "\(noun) copied"
         default: return "\(noun) pasted"
         }
       }

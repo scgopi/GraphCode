@@ -37,6 +37,9 @@ extension ProjectFeature {
     for node in newGraph.nodes where !state.sidebarNodeOrder.contains(node.id) {
       state.sidebarNodeOrder.append(node.id)
     }
+    if let cut = state.rewire.cut, !newGraph.containsAtAnyDepth(cut.nodeID) {
+      state.rewire.cut = nil
+    }
     // Last, so the order it lays out by already knows about the loops this graph added.
     relayOut(&state)
   }

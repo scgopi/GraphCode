@@ -34,11 +34,45 @@ enum NodeClipboard {
     return (cleaned.isEmpty ? "Loops" : cleaned) + ".zip"
   }
 
+  /// Rides beside the zip when the loop was *cut* rather than copied: which folder and
+  /// loop it came from, so a paste into that same folder re-wires the loop in place and a
+  /// paste anywhere else imports it and then deletes the source.
+  struct CutMarker: Codable, Equatable, Sendable {
+    let projectPath: String
+    let nodeID: UUID
+  }
+
+  static let cutMarkerType = NSPasteboard.PasteboardType("app.graphcode.cut-loop")
+
   @MainActor
   @discardableResult
-  static func place(_ zip: URL, on pasteboard: NSPasteboard = .general) -> Bool {
+  static func place(
+    _ zip: URL, cut: CutMarker? = nil, on pasteboard: NSPasteboard = .general
+  ) -> Bool {
     pasteboard.clearContents()
-    return pasteboard.writeObjects([zip as NSURL])
+    guard let cut, let marker = try? JSONEncoder().encode(cut) else {
+      return pasteboard.writeObjects([zip as NSURL])
+    }
+    let item = NSPasteboardItem()
+    item.setString(zip.absoluteString, forType: .fileURL)
+    item.setData(marker, forType: cutMarkerType)
+    return pasteboard.writeObjects([item])
+  }
+
+  @MainActor
+  static func cutMarker(on pasteboard: NSPasteboard = .general) -> CutMarker? {
+    guard bundleURL(on: pasteboard) != nil,
+      let data = pasteboard.data(forType: cutMarkerType)
+    else { return nil }
+    return try? JSONDecoder().decode(CutMarker.self, from: data)
+  }
+
+  /// Empties the pasteboard when it still holds this cut — after the move lands, or when
+  /// the cut is cancelled — so a second paste can never move the same loop twice.
+  @MainActor
+  static func clearCut(_ cut: CutMarker, on pasteboard: NSPasteboard = .general) {
+    guard cutMarker(on: pasteboard) == cut else { return }
+    pasteboard.clearContents()
   }
 
   @MainActor

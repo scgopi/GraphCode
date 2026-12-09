@@ -5,30 +5,39 @@ import GraphcodeKit
 import UniformTypeIdentifiers
 
 extension ProjectFeature {
-  /// Where an import's bundle comes from: the open panel (Import Loops…) or the
-  /// pasteboard (Paste Loops). Everything after the zip is in hand is the same path.
+  /// Where an import's bundle comes from: the open panel (Import Loops…), the
+  /// pasteboard (Paste Loops), or a cut loop's pasteboard zip (a move). Everything after
+  /// the zip is in hand is the same path.
   enum BundleSource: Equatable {
     case openPanel
     case clipboard
+    /// A cut loop pasted into another folder: an import, then the source is deleted once
+    /// the import has landed (`AppFeature` on the tray's `.landed`).
+    case cut(NodeClipboard.CutMarker)
 
     var verb: TransferJob.Verb {
       switch self {
       case .openPanel: .importBundle
       case .clipboard: .paste
+      case .cut: .move
       }
     }
   }
 
-  /// Where an export's bundle goes: a save panel (Export Loop…) or a temporary zip
-  /// placed on the pasteboard (Copy Loop).
+  /// Where an export's bundle goes: a save panel (Export Loop…), a temporary zip
+  /// placed on the pasteboard (Copy Loop, or Cut Loop with its marker), or a named file
+  /// — the first half of a loop dragged to another folder, or to Finder.
   enum BundleDestination: Equatable {
     case savePanel
     case clipboard
+    /// Cut Loop: the clipboard zip plus a marker naming where it was cut from.
+    case cut(NodeClipboard.CutMarker)
+    case file(URL)
 
     var verb: TransferJob.Verb {
       switch self {
-      case .savePanel: .export
-      case .clipboard: .copy
+      case .savePanel, .file: .export
+      case .clipboard, .cut: .copy
       }
     }
   }
@@ -71,9 +80,15 @@ extension ProjectFeature {
     let client = orchestratorClient
     return .run { send in
       var chosen: URL?
-      if source == .openPanel {
+      switch source {
+      case .openPanel:
         chosen = await MainActor.run { Self.chooseBundleToImport() }
         guard chosen != nil else { return }
+      case .cut:
+        // Read now: the marker is cleared below, and that empties the pasteboard.
+        chosen = await MainActor.run { NodeClipboard.bundleURL() }
+      case .clipboard:
+        break
       }
       let place = TransferJob.placeName(forProjectPath: projectPath)
       let job = TransferJob(
@@ -83,6 +98,7 @@ extension ProjectFeature {
           chosen: chosen, projectPath: projectPath, place: place, parentID: parentID,
           compositeID: compositeID, client: client))
       await send(.transfer(.requested(job)))
+      if case .cut(let marker) = source { await nodeClipboard.clearCut(marker) }
     }
   }
 
@@ -162,7 +178,8 @@ extension ProjectFeature {
     }
   }
 
-  /// Fetch sessions → pack zip → reveal or place on the pasteboard.
+  /// Fetch sessions → pack zip → reveal, place on the pasteboard, or leave it where a
+  /// drag asked for it.
   static func exportWork(
     graph: LoopGraph, projectPath: String, nodeIDs: [UUID]?, suggestedName: String,
     chosen: URL?, destination: BundleDestination
@@ -185,16 +202,32 @@ extension ProjectFeature {
         throw TransferFailure.nothingToExport
       }
       report(.step(.packing))
-      guard let url = chosen ?? NodeClipboard.freshZipURL(named: suggestedName),
-        bundle.writeToZip(at: url.path) != nil
-      else { throw TransferFailure.couldNotWrite }
-      await MainActor.run {
+      let target: URL? =
         switch destination {
-        case .savePanel: NSWorkspace.shared.activateFileViewerSelecting([url])
-        case .clipboard: NodeClipboard.place(url)
+        case .savePanel: chosen
+        case .clipboard, .cut: NodeClipboard.freshZipURL(named: suggestedName)
+        case .file(let url):
+          (try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true))
+            .map { url }
         }
+      guard let url = target, bundle.writeToZip(at: url.path) != nil
+      else { throw TransferFailure.couldNotWrite }
+      switch destination {
+      case .savePanel:
+        await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+      case .clipboard:
+        await MainActor.run { _ = NodeClipboard.place(url) }
+      case .cut(let marker):
+        @Dependency(\.nodeClipboard) var nodeClipboard
+        await nodeClipboard.placeCut(url, marker)
+      case .file:
+        break
       }
-      return destination == .clipboard ? .copied : .exported(url)
+      switch destination {
+      case .clipboard, .cut: return .copied
+      case .savePanel, .file: return .exported(url)
+      }
     }
   }
 

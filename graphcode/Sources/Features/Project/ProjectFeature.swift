@@ -189,6 +189,9 @@ struct ProjectFeature {
     /// Loops a tray row's click asked to see, ringed on the canvas for a moment.
     var revealedNodeIDs: Set<UUID> = []
 
+    /// Cut, paste-to-move and the edge drag's refusals — see `ProjectFeature+Rewire`.
+    var rewire = RewireState()
+
     var id: String { graph.project.path }
 
     init(graph: LoopGraph) {
@@ -305,6 +308,16 @@ struct ProjectFeature {
     /// The sidebar folder row's Paste Loops: the project's top level, as
     /// `projectImportRequested`.
     case projectPasteRequested
+    /// Move a loop, with its subtree, under `newParent` in this folder: its parent edge is
+    /// re-wired to come from `newParent` (`GraphCommand.retargetEdge`), sessions keep
+    /// running. `nil` is the folder's top level: the parent edge is removed. Refused with
+    /// a notice for self-parenting and cycles. The sidebar's same-folder drop sends this.
+    case reparentRequested(nodeID: UUID, newParent: UUID?)
+    /// The canvas's edge drag, Cut Loop and cut-aware paste — `ProjectFeature+Rewire`.
+    case rewire(RewireAction)
+    /// A loop row let go on this folder's row, one of its loop rows, or its canvas.
+    /// `AppFeature` decides what it means (`LoopDropPlanner`) — it may involve two folders.
+    case loopDropped(LoopDragPayload, onto: LoopDropTarget, move: Bool)
     /// The transfer tray's traffic with this canvas — see `ProjectFeature+TransferTray.swift`.
     case transfer(TransferAction)
 
@@ -342,6 +355,7 @@ struct ProjectFeature {
   @Dependency(\.loopTitleDirectory) var loopTitleDirectory
 
   @Dependency(\.orchestratorClient) var orchestratorClient
+  @Dependency(\.nodeClipboard) var nodeClipboard
   @Dependency(\.templateLibrary) var templateLibrary
   @Dependency(\.remoteAttachmentClient) var remoteAttachmentClient
 
@@ -379,9 +393,10 @@ struct ProjectFeature {
           // The broadcast that delivers a form-created loop is what makes it openable —
           // switch to it now, the way tapping it would. Matched by id so an unrelated
           // broadcast (another loop finishing, a CLI edit) leaves the pending id waiting.
-          let fetch: Effect<Action> =
+          let fetch: Effect<Action> = .merge(
             boardChanged
-            ? Self.fetchBoard(newGraph.project.path, via: orchestratorClient) : .none
+              ? Self.fetchBoard(newGraph.project.path, via: orchestratorClient) : .none,
+            completeMoveIfLanded(&state))
           if let pending = state.pendingCreatedNodeID, newGraph.nodes[id: pending] != nil {
             state.pendingCreatedNodeID = nil
             return .merge(fetch, .send(.nodeTapped(pending)))
@@ -516,7 +531,13 @@ struct ProjectFeature {
         return importLoops(state, asChildOf: parentID, from: .openPanel)
 
       case .pasteLoopsRequested(let parentID):
-        return importLoops(state, asChildOf: parentID, from: .clipboard)
+        return resolvePaste(asChildOf: parentID, folderLevel: false)
+
+      case .reparentRequested(let nodeID, let newParent):
+        return reparent(&state, nodeID: nodeID, under: newParent)
+
+      case .rewire(let action):
+        return reduceRewire(&state, action)
 
       case .projectExportRequested:
         return exportBundle(
@@ -528,8 +549,10 @@ struct ProjectFeature {
           projectPath: state.graph.project.path, asChildOf: nil, into: nil, from: .openPanel)
 
       case .projectPasteRequested:
-        return importLoops(
-          projectPath: state.graph.project.path, asChildOf: nil, into: nil, from: .clipboard)
+        return resolvePaste(asChildOf: nil, folderLevel: true)
+
+      case .loopDropped:
+        return .none
 
       case .reviewAttentionTapped:
         // Oldest first: the loop that has been waiting longest is the one to answer,

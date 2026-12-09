@@ -31,6 +31,12 @@ struct EdgeLineView: View {
   var emphasis: CanvasEmphasis = .normal
   /// A click on the line. Nil where the line is not something to focus.
   var onTap: (() -> Void)?
+  /// Holding the line for half a second — the canvas cuts the loop it arrives at.
+  var onLongPress: (() -> Void)?
+  /// The arrowhead dragged and dropped, in "canvas" space. Nil where an edge can't be
+  /// re-wired, which also hides the grab handle.
+  var onHeadDrag: ((CGPoint) -> Void)?
+  var onHeadDrop: ((CGPoint) -> Void)?
 
   /// Where the curve starts, ends, and bends. Computed once — the path, the hit target,
   /// the head, the pip and the label all read the same three points, and a second
@@ -56,6 +62,7 @@ struct EdgeLineView: View {
       line.stroke(Color.clear.opacity(0.001), style: StrokeStyle(lineWidth: 12))
         .contentShape(line.stroke(style: StrokeStyle(lineWidth: 12)))
         .onTapGesture { onTap?() }
+        .onLongPressGesture(minimumDuration: 0.5) { onLongPress?() }
       line.stroke(color, style: StrokeStyle(lineWidth: lineWidth, dash: dashPattern))
       head.fill(color)
       if fired {
@@ -76,6 +83,9 @@ struct EdgeLineView: View {
           .offset(y: 11)
           .allowsHitTesting(false)
       }
+      if let onHeadDrag, let onHeadDrop {
+        headHandle(onDrag: onHeadDrag, onDrop: onHeadDrop)
+      }
     }
     .opacity(emphasis.opacity)
   }
@@ -86,6 +96,24 @@ struct EdgeLineView: View {
       path.move(to: route.start)
       path.addCurve(to: route.end, control1: route.outControl, control2: route.inControl)
     }
+  }
+
+  /// A grab target over the arrowhead, bigger than the head itself — the head is a few
+  /// points across, and a drag that has to start exactly on it is a drag nobody finds.
+  private func headHandle(
+    onDrag: @escaping (CGPoint) -> Void, onDrop: @escaping (CGPoint) -> Void
+  ) -> some View {
+    Circle()
+      .fill(Color.clear.opacity(0.001))
+      .frame(width: 22, height: 22)
+      .contentShape(Circle())
+      .position(route.end)
+      .help("Drag onto another loop to move this one under it")
+      .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+      .gesture(
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("canvas"))
+          .onChanged { onDrag($0.location) }
+          .onEnded { onDrop($0.location) })
   }
 
   private var head: Path {
