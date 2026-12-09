@@ -134,6 +134,14 @@ public indirect enum GraphCommand: Codable, Sendable, Equatable {
   /// is deliberately not a precondition or a client-writable field. Endpoints stay
   /// fixed. Supports the root or one explicit direct composite, not deeper wrappers.
   case updateEdge(id: UUID, from: UUID, to: UUID, expectedSpec: EdgeSpec, spec: EdgeSpec)
+  /// Move an edge's source to `newFrom`, keeping its id, spec, target and fire count —
+  /// how the canvas moves a loop (and its subtree) under a different parent. One
+  /// command rather than delete + create so nothing in between can fire, unblock or
+  /// lose the edge, and the target's running session is never touched. Refused when the
+  /// edge no longer starts at `expectedFrom`, for self-parenting, and for an unguarded
+  /// edge whose new source sits in its target's own subtree (`EdgeRewireRefusal`). A
+  /// daemon that predates it answers "unrecognized command" instead of applying it.
+  case retargetEdge(id: UUID, expectedFrom: UUID, newFrom: UUID)
   case nodeCheckApproved(UUID)
   case nodeCheckRejected(UUID)
   /// Give a loop a new title. Only the title — a loop's identity is its `id` (which is

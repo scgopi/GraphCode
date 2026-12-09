@@ -1251,6 +1251,11 @@ public actor GraphStore {
       }
       unblockIfStillIdle(to)
 
+    case .retargetEdge(let id, let expectedFrom, let newFrom):
+      if let refusal = graph.rewireEdge(id, expectedFrom: expectedFrom, newFrom: newFrom) {
+        return await reject(refusal.message, broadcastErrors: broadcastErrors)
+      }
+
     case .nodeCheckApproved(let nodeID):
       if await sessionPermitsResolution(nodeID, succeeded: true) {
         resolveNode(
