@@ -183,11 +183,6 @@ struct ProjectFeature {
     /// on its own `Worktrees…` menu item.
     var worktreeStats: WorktreeFolderStats?
 
-    /// How many rows this canvas's pane can show, which is what the layout packs loose
-    /// loops to. Held in state rather than read per layout because the pane is the view's
-    /// to measure and the positions are derived here — see `.canvasRowBudgetChanged`.
-    var canvasRowBudget = LaneLayout.Metrics.displayRowBudget
-
     var id: String { graph.project.path }
 
     init(graph: LoopGraph) {
@@ -216,10 +211,6 @@ struct ProjectFeature {
     /// sequences the new loop *after* the parent — under a long-running parent that
     /// meant a loop blocked indefinitely while its session already ran.
     case newChildLoopTapped(UUID)
-    /// The canvas measured its pane and the number of rows it can show has changed —
-    /// sent only when the *budget* changes, not on every resize frame, so a slow drag of
-    /// the window edge re-lays the cards out once per row rather than once per point.
-    case canvasRowBudgetChanged(Int)
     case createNodeConfirmed
     case cancelNewNodeForm
     /// What the brief field's images did — see `DraftAttachmentAction`.
@@ -357,10 +348,6 @@ struct ProjectFeature {
     Reduce { state, action in
       switch action {
       case .binding:
-        return .none
-
-      case .canvasRowBudgetChanged(let budget):
-        Self.repack(&state, to: budget)
         return .none
 
       case .daemonEvent(let event):
