@@ -10,7 +10,7 @@ enum SettingsPane: Hashable {
 extension CLISessionBackendKind {
   /// Nod first, then the CLIs in the order the design lists them.
   static let settingsOrder: [CLISessionBackendKind] = [
-    .nod, .claudeCode, .codex, .copilotCLI, .openCode, .pi,
+    .nod, .claudeCode, .codex, .copilotCLI, .openCode, .pi, .antigravity,
   ]
 
   /// `settingsOrder` without Nod while its beta ramp is off for this install.
@@ -73,6 +73,11 @@ struct CLIAgentSettingsPane: View {
       picker($settings.piProjectTrust, explanation: settings.piProjectTrust.explanation) {
         $0.displayName
       }
+    case .antigravity:
+      picker(
+        $settings.antigravityPermissions,
+        explanation: settings.antigravityPermissions.explanation
+      ) { $0.displayName }
     case .nod:
       EmptyView()
     }

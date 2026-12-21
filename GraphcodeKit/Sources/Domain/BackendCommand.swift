@@ -18,6 +18,7 @@ extension CLISessionBackendKind {
     case .codex: return "codex"
     case .openCode: return "opencode"
     case .pi: return "pi"
+    case .antigravity: return "agy"
     // Never looked up on PATH: the launchers resolve it from the app bundle
     // (`NodRuntimeLocator`), and `isSpiked` keeps loop types off it until it is there.
     case .nod: return "graphcode-nod"
@@ -68,6 +69,10 @@ extension CLISessionBackendKind {
     case .pi:
       // `--model` takes `provider/id`, and which providers are logged in is the user's
       // (`pi --list-models`), so nothing is passed and pi's own default applies.
+      return []
+    case .antigravity:
+      // `--model` takes a display name from `agy models`, which depends on the account's
+      // plan, so nothing is passed and the account's own default applies.
       return []
     case .nod:
       // Nod picks a model per loop type from its own settings, not from a tier.
@@ -168,6 +173,20 @@ extension CLISessionBackendKind {
             SessionPrompt.composed(
               preamble: SessionBriefing.pointer(toBriefingAt: briefingPath), prompt: prompt))
         ]
+    case .antigravity:
+      // `--prompt-interactive` opens the TUI already running the prompt. The briefing
+      // rides as a pointer, its folder granted with `--add-dir`: outside the workspace,
+      // agy asks before reading a file.
+      let trust = trustArguments(settings, folders: workspacePaths)
+      guard let briefingPath, let briefingDirectory else {
+        return model + trust + ["--prompt-interactive", prompt]
+      }
+      return model + trust + ["--add-dir", briefingDirectory]
+        + [
+          "--prompt-interactive",
+          SessionPrompt.composed(
+            preamble: SessionBriefing.pointer(toBriefingAt: briefingPath), prompt: prompt),
+        ]
     case .nod:
       // The briefing by path, like Claude Code's: the runtime reads it into its system
       // prompt, so the prompt stays the human's own words.
@@ -211,6 +230,7 @@ extension CLISessionBackendKind {
     case .claudeCode, .codex, .pi: return nil
     case .copilotCLI: return "--interactive"
     case .openCode, .nod: return "--prompt"
+    case .antigravity: return "--prompt-interactive"
     }
   }
 
@@ -218,7 +238,7 @@ extension CLISessionBackendKind {
   public var briefingNeedsDirectoryGrant: Bool {
     switch self {
     case .claudeCode, .openCode, .pi, .nod: return false
-    case .copilotCLI, .codex: return true
+    case .copilotCLI, .codex, .antigravity: return true
     }
   }
 
@@ -249,14 +269,24 @@ extension CLISessionBackendKind {
     case .codex: return settings.codexApprovals.arguments
     case .openCode: return settings.openCodePermissions.arguments
     case .pi: return settings.piProjectTrust.arguments
+    case .antigravity: return settings.antigravityPermissions.arguments
     case .nod: return []
     }
+  }
+
+  /// Folder trust a session is launched with, for the backend that takes it per session
+  /// rather than from a config file graphcode would have to edit. Public because the app
+  /// assembles its own shell string (`GhosttyTerminalView.launchPrefix`).
+  public func trustArguments(_ settings: GraphcodeSettings, folders: [String]) -> [String] {
+    guard self == .antigravity else { return [] }
+    return settings.antigravityPermissions.trustArguments(folders)
   }
 
   private func resumeGrants(_ settings: GraphcodeSettings, _ paths: [String]) -> [String] {
     switch self {
     case .copilotCLI: return settings.copilotPermissions.readableDirectories(paths)
     case .codex: return settings.codexApprovals.writableDirectories(paths)
+    case .antigravity: return trustArguments(settings, folders: paths)
     case .claudeCode, .openCode, .pi, .nod: return []
     }
   }
@@ -268,7 +298,7 @@ extension CLISessionBackendKind {
   /// support changes both paths together rather than one silently drifting.
   public var supportsResume: Bool {
     self == .claudeCode || self == .copilotCLI || self == .codex || self == .openCode
-      || self == .pi || self == .nod
+      || self == .pi || self == .antigravity || self == .nod
   }
 
   /// The argv that picks `sessionID` back up. OpenCode's `--session` and Codex's
@@ -278,6 +308,7 @@ extension CLISessionBackendKind {
     case .claudeCode, .copilotCLI, .nod: return ["--resume", sessionID]
     case .codex: return ["resume", sessionID]
     case .openCode, .pi: return ["--session", sessionID]
+    case .antigravity: return ["--conversation", sessionID]
     }
   }
 
@@ -297,7 +328,7 @@ extension CLISessionBackendKind {
     switch self {
     case .openCode:
       return hooksFile.map { ["OPENCODE_CONFIG": $0.path] } ?? [:]
-    case .claudeCode, .copilotCLI, .codex, .pi, .nod:
+    case .claudeCode, .copilotCLI, .codex, .pi, .antigravity, .nod:
       return [:]
     }
   }
@@ -353,6 +384,10 @@ extension CLISessionBackendKind {
     case .pi:
       // An extension, loaded by path alongside the user's own — see `PiPresenceExtension`.
       return hooksFile.map { ["-e", $0.path] } ?? []
+    case .antigravity:
+      // A workspace folder whose `.agents/hooks.json` agy loads beside the user's own —
+      // see `AntigravityPresenceHooks`.
+      return hooksFile.map { ["--add-dir", $0.path] } ?? []
     case .nod:
       return []
     }
@@ -370,7 +405,7 @@ extension CLISessionBackendKind {
     switch self {
     case .claudeCode: return ["--name", name]
     case .pi: return resuming ? [] : ["--name", name]
-    case .copilotCLI, .codex, .openCode, .nod: return []
+    case .copilotCLI, .codex, .openCode, .antigravity, .nod: return []
     }
   }
 
@@ -382,7 +417,7 @@ extension CLISessionBackendKind {
     case .claudeCode: return "/rename \(name)"
     case .copilotCLI:
       return "/rename \(Self.copilotSessionName(title: name, sessionName: sessionName))"
-    case .codex, .openCode, .pi, .nod: return nil
+    case .codex, .openCode, .pi, .antigravity, .nod: return nil
     }
   }
 

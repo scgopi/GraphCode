@@ -149,7 +149,7 @@ struct CodexPresenceTests {
       $0.presenceArguments(hooksFile: file, sessionName: "graphcode-A", zmxPath: zmx).first
     }
 
-    #expect(Set(all.compactMap { $0 }) == ["--settings", "--name", "-c", "-e"])
+    #expect(Set(all.compactMap { $0 }) == ["--settings", "--name", "-c", "-e", "--add-dir"])
   }
 
   @Test

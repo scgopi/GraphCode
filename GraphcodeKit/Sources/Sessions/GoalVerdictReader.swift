@@ -45,7 +45,7 @@ public enum GoalVerdictReader {
           ofLogAt: directory.appendingPathComponent("events.jsonl")))
     case .nod:
       return NodSessionLog.verdict(of: node)
-    case .openCode, .pi:
+    case .openCode, .pi, .antigravity:
       return nil
     }
   }

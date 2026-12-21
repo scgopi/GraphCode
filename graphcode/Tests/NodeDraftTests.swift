@@ -224,18 +224,19 @@ struct NodeDraftTests {
     // daemon from outside.
     #expect(
       CLISessionBackendKind.hosting(.turnBased) == [
-        .claudeCode, .copilotCLI, .codex, .openCode, .pi,
+        .claudeCode, .copilotCLI, .codex, .openCode, .pi, .antigravity,
       ])
     #expect(
       CLISessionBackendKind.hosting(.goalBased) == [
-        .claudeCode, .copilotCLI, .codex, .openCode, .pi,
+        .claudeCode, .copilotCLI, .codex, .openCode, .pi, .antigravity,
       ])
     #expect(
       CLISessionBackendKind.hosting(.timeBased)
-        == [.claudeCode, .copilotCLI, .codex, .openCode, .pi])
-    // A composite still needs sub-agent fan-out, which Claude Code and (since 1.0.80's
-    // `/fleet`) Copilot have been shown to do.
-    #expect(CLISessionBackendKind.hosting(.composite) == [.claudeCode, .copilotCLI])
+        == [.claudeCode, .copilotCLI, .codex, .openCode, .pi, .antigravity])
+    // A composite still needs sub-agent fan-out, which Claude Code, (since 1.0.80's
+    // `/fleet`) Copilot, and Antigravity (`invoke_subagent`) have been shown to do.
+    #expect(
+      CLISessionBackendKind.hosting(.composite) == [.claudeCode, .copilotCLI, .antigravity])
   }
 
   @Test

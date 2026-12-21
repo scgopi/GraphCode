@@ -345,7 +345,9 @@ import Testing
     #expect(sections.map(\.title) == ["Chat", "Terminal"])
     #expect(sections[0].entries.map(\.backend) == [.nod])
     #expect(
-      sections[1].entries.map(\.backend) == [.claudeCode, .codex, .copilotCLI, .openCode, .pi])
+      sections[1].entries.map(\.backend) == [
+        .claudeCode, .codex, .copilotCLI, .openCode, .pi, .antigravity,
+      ])
   }
 
   @Test func withNodsRampOffOnlyTerminalIsOffered() {
