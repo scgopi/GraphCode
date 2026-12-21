@@ -10,7 +10,7 @@
 
 You can run one coding-agent session in a terminal. GraphCode lets you run ten — connected, unattended, and
 still yours to attach to and correct mid-run. Each node is a unit of work inside a real CLI coding-agent
-session: **Claude Code, GitHub Copilot CLI, Codex, OpenCode, or pi**, chosen per loop. Each edge is a hand-off,
+session: **Claude Code, GitHub Copilot CLI, Codex, OpenCode, pi, or Antigravity**, chosen per loop. Each edge is a hand-off,
 message, or spawn between them, and an edge never asks which agent is on either end — a Codex loop hands off
 to a Claude Code loop that messages a Copilot one. They are live terminals, not headless jobs.
 
@@ -34,7 +34,7 @@ Two design choices explain most of the rest:
 - **GraphCode schedules nothing.** A time-based loop's recurrence lives *inside* its session, written into the
   prompt with the agent's own `/loop` skill; the daemon only keeps the session alive. That is what makes a
   running loop something you can attach to and correct, rather than a job that already finished somewhere.
-  Codex, OpenCode and pi have no such skill, so a time-based loop on them needs the experimental **Daemon
+  Codex, OpenCode, pi and Antigravity have no such skill, so a time-based loop on them needs the experimental **Daemon
   heartbeat** switched on in Settings.
 - **Sessions outlive everything.** Each loop's terminal is a [`zmx`](https://zmx.sh) session, so it survives
   quitting the app and rebooting — the backend's session ID is persisted, so relaunching resumes the
@@ -43,7 +43,7 @@ Two design choices explain most of the rest:
 ## Install
 
 Requires **macOS 15+ on Apple Silicon** (arm64), with at least one agent CLI on your `PATH` — `claude`,
-`copilot`, `codex`, `opencode`, or `pi`. GraphCode launches whichever one a loop names; it bundles none of them.
+`copilot`, `codex`, `opencode`, `pi`, or `agy` (Antigravity). GraphCode launches whichever one a loop names; it bundles none of them.
 
 ```sh
 brew install --cask scgopi/graphcode/graphcode
