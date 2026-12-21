@@ -82,25 +82,6 @@ If GraphCode runs a loop you'd otherwise have babysat, a ⭐ on the repo helps o
 State lives in `~/.graphcode/` — graphs, recents, layouts, the daemon socket and logs, and the installed
 binaries. **Nothing is ever written inside a project folder you open.**
 
-### Pin a Copilot CLI version
-
-Copilot loops follow the CLI's own version selection. To hold a specific published version,
-install it on every machine that runs Copilot, including remote hosts:
-
-```sh
-npm install -g @github/copilot@1.0.84-5
-copilot --prefer-version 1.0.84-5 --version
-```
-
-Then set **Settings ▸ Preferred versions ▸ Copilot CLI** to that version. GraphCode passes it to
-new and resumed Copilot sessions, locally and over SSH, and to Copilot title and summary
-requests; sessions already running are unaffected. Without the app, set
-`"copilotPreferredVersion": "1.0.84-5"` in `~/.graphcode/settings.json` — it is read on each
-launch, so no daemon restart is needed.
-
-Clear the field to return to the CLI's own selection. GraphCode installs nothing itself, so a
-version you have not installed on the host will not be there when a loop launches.
-
 ## Workspaces
 
 **File ▸ Workspace ▸ New Workspace…** opens a second GraphCode with projects, loops and terminal
