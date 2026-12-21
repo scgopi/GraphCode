@@ -282,6 +282,78 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
 
   public var piProjectTrust: PiProjectTrust
 
+  /// Antigravity can park an unattended session at two dialogs: whether to trust the
+  /// folder it opened in, and whether a tool call may run. Its own `auto` mode still asks
+  /// before commands it judges risky.
+  public enum AntigravityPermissions: String, Codable, CaseIterable, Sendable {
+    case ask
+    case auto
+    case skipPermissions
+
+    public var displayName: String {
+      switch self {
+      case .ask: return "Ask every time"
+      case .auto: return "Auto mode"
+      case .skipPermissions: return "Skip permissions (recommended)"
+      }
+    }
+
+    public var explanation: String {
+      switch self {
+      case .ask:
+        return "Antigravity's own default. An unattended loop waits at the folder-trust "
+          + "prompt, then at the first approval."
+      case .auto:
+        return "Trusts the loop's folders and runs in auto mode: edits and safe commands "
+          + "run, and a loop still waits before a command Antigravity judges risky."
+      case .skipPermissions:
+        return "Trusts the loop's folders and passes --dangerously-skip-permissions: a "
+          + "loop can do anything you can, anywhere."
+      }
+    }
+
+    public var arguments: [String] {
+      switch self {
+      case .ask: return []
+      case .auto: return ["--mode", "auto"]
+      case .skipPermissions: return ["--dangerously-skip-permissions"]
+      }
+    }
+
+    /// Trust for the folders a session opens in, for this session only: `--settings`
+    /// layers over `~/.gemini/antigravity-cli/settings.json` and is never saved to it.
+    public func trustArguments(_ paths: [String]) -> [String] {
+      guard self != .ask else { return [] }
+      var seen: Set<String> = []
+      let folders = paths.filter { !$0.isEmpty && seen.insert($0).inserted }
+      guard !folders.isEmpty,
+        let data = try? JSONSerialization.data(
+          withJSONObject: ["trustedWorkspaces": folders], options: [.withoutEscapingSlashes])
+      else { return [] }
+      return ["--settings", String(decoding: data, as: UTF8.self)]
+    }
+
+    /// A local folder as given and as agy resolves it, so one reached through a symlink
+    /// (`/tmp` is `/private/tmp`) is trusted. Only for a path on this machine.
+    public static func localSpellings(of path: String) -> [String] {
+      guard let resolved = resolved(path), resolved != path else { return [path] }
+      return [path, resolved]
+    }
+
+    /// `realpath(3)`, not `resolvingSymlinksInPath`, which strips the `/private` agy keeps.
+    private static func resolved(_ path: String) -> String? {
+      #if canImport(Darwin) || canImport(Glibc)
+        guard let pointer = realpath(path, nil) else { return nil }
+        defer { free(pointer) }
+        return String(cString: pointer)
+      #else
+        return nil
+      #endif
+    }
+  }
+
+  public var antigravityPermissions: AntigravityPermissions
+
   public var nod: NodSettings
 
   public var defaultBackend: CLISessionBackendKind {
@@ -468,6 +540,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     codexApprovals: CodexApprovals = .yolo,
     openCodePermissions: OpenCodePermissions = .auto,
     piProjectTrust: PiProjectTrust = .approve,
+    antigravityPermissions: AntigravityPermissions = .skipPermissions,
     nod: NodSettings = NodSettings(),
     claudePermissionMode: ClaudePermissionMode = .auto,
     copilotPermissions: CopilotPermissions = .allowEverything,
@@ -491,6 +564,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     self.codexApprovals = codexApprovals
     self.openCodePermissions = openCodePermissions
     self.piProjectTrust = piProjectTrust
+    self.antigravityPermissions = antigravityPermissions
     self.nod = nod
     self.claudePermissionMode = claudePermissionMode
     self.copilotPermissions = copilotPermissions
@@ -526,6 +600,9 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
       ?? .auto
     piProjectTrust =
       try container.decodeIfPresent(PiProjectTrust.self, forKey: .piProjectTrust) ?? .approve
+    antigravityPermissions =
+      try container.decodeIfPresent(
+        AntigravityPermissions.self, forKey: .antigravityPermissions) ?? .skipPermissions
     nod = try container.decodeIfPresent(NodSettings.self, forKey: .nod) ?? NodSettings()
     claudePermissionMode =
       try container.decodeIfPresent(ClaudePermissionMode.self, forKey: .claudePermissionMode)

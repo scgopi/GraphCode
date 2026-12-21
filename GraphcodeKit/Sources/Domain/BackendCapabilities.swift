@@ -74,6 +74,7 @@ extension CLISessionBackendKind {
     case .codex: return "Codex"
     case .openCode: return "OpenCode"
     case .pi: return "Pi"
+    case .antigravity: return "Antigravity"
     case .nod: return "Nod"
     }
   }
@@ -246,6 +247,32 @@ extension CLISessionBackendKind {
         supportsInSessionRecurrence: false,
         supportsDaemonRecurrence: true,
         goalDirective: nil)
+
+    case .antigravity:
+      // Spiked against Antigravity CLI (`agy`) 1.6.1 — flags read off `agy --help`, hook
+      // payloads off a probe `hooks.json` run against the real binary in a pty.
+      //
+      // `agy --prompt-interactive <prompt>` opens the TUI already running the prompt
+      // (`-p` is the headless shape), and `--conversation <id>` resumes that exact
+      // conversation, exiting 1 when it is gone. Two dialogs can park an unattended
+      // session: folder trust, settled per session through `--settings`, and tool
+      // approvals, settled by `--dangerously-skip-permissions`
+      // (`GraphcodeSettings.AntigravityPermissions`).
+      //
+      // `supportsHooks` is true through a `.agents/hooks.json` in a folder graphcode adds
+      // to the session's workspace with `--add-dir` (`AntigravityPresenceHooks`). `/goal`
+      // is a slash command, consumed rather than echoed when it opens the session. It has
+      // sub-agents and MCP (`agy mcp`), but no `/loop`, so recurrence is the daemon's.
+      return BackendCapabilities(
+        supportsGoalMode: true,
+        supportsHooks: true,
+        supportsStructuredOutput: false,
+        supportsSubAgents: true,
+        supportsMCP: true,
+        supportsMidSessionInput: true,
+        supportsInSessionRecurrence: false,
+        supportsDaemonRecurrence: true,
+        goalDirective: "/goal")
 
     case .nod:
       // Nod is graphcode's own harness, so its row is a design rather than a spike —

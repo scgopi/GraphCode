@@ -1537,7 +1537,8 @@ public enum ZmxSessionLauncher {
         sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: SessionNaming.displayName(forTitle: node.title))
+        displayName: SessionNaming.displayName(forTitle: node.title),
+        trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
     let command =
       [
         "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
@@ -1573,7 +1574,8 @@ public enum ZmxSessionLauncher {
             sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
             zmxPath: reportingPath,
             sessionsDirectory: sessionsDirectory,
-            displayName: SessionNaming.displayName(forTitle: node.title))
+            displayName: SessionNaming.displayName(forTitle: node.title),
+            trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
         return [
           "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
         ]
@@ -1712,7 +1714,8 @@ public enum ZmxSessionLauncher {
         sessionName: sessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: SessionNaming.displayName(forTitle: node.title), resuming: true)
+        displayName: SessionNaming.displayName(forTitle: node.title), resuming: true,
+        trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
       + node.backend.resumeArguments(sessionID: sessionID)
     return [
       "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
@@ -1859,6 +1862,7 @@ public enum ZmxSessionLauncher {
     switch backend {
     case .claudeCode: return " --settings \"\(PresenceHooks.remotePathExpression)\""
     case .pi: return " -e \(PresenceHooks.remotePiExtensionExpression)"
+    case .antigravity: return " --add-dir \"\(AntigravityPresenceHooks.remoteFolderPath)\""
     case .copilotCLI, .codex, .openCode, .nod: return ""
     }
   }
@@ -1888,6 +1892,20 @@ public enum ZmxSessionLauncher {
       .replacingOccurrences(of: "\r", with: " ")
       .replacingOccurrences(of: "\n", with: " ")
       .replacingOccurrences(of: "\u{1B}", with: "")
+  }
+
+  /// Where a session that is asked about folder trust opens, as it will see the path: the
+  /// local working directory under both spellings, or the remote one unresolved, since
+  /// only that host could resolve it. A global-graph loop opens at home, so home it is.
+  static func trustedFolders(forNode node: LoopNode, projectPath: String?) -> [String] {
+    guard node.backend == .antigravity else { return [] }
+    if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      return [
+        SessionTransplant.remoteWorkingDirectory(forNode: node, at: remote), remote.remotePath,
+      ]
+    }
+    return workingDirectory(forNode: node, projectPath: projectPath)
+      .map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
   }
 
   /// Where an unattended session should open, mirroring what the app already does for a
@@ -2001,7 +2019,7 @@ public enum ZmxSessionLauncher {
       switch node.backend {
       case .copilotCLI: return copilotTrustSeedScript(forRemotePath: location.remotePath) + "; "
       case .claudeCode: return claudeTrustSeedScript(forRemotePath: location.remotePath) + "; "
-      case .codex, .openCode, .pi, .nod: return ""
+      case .codex, .openCode, .pi, .antigravity, .nod: return ""
       }
     }()
     let hooksWrite =
@@ -2029,7 +2047,7 @@ public enum ZmxSessionLauncher {
       switch node.backend {
       case .copilotCLI:
         return " && { " + CopilotSessionLog.remoteIDBankFragment(forNodeID: node.id) + "; }"
-      case .claudeCode, .codex, .openCode, .pi, .nod:
+      case .claudeCode, .codex, .openCode, .pi, .antigravity, .nod:
         return ""
       }
     }()
@@ -2913,7 +2931,7 @@ public enum ZmxSessionLauncher {
         case .copilotCLI:
           let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
           return CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent
-        case .claudeCode, .codex, .openCode, .pi, .nod:
+        case .claudeCode, .codex, .openCode, .pi, .antigravity, .nod:
           return nil
         }
       }()
@@ -2957,7 +2975,7 @@ public enum ZmxSessionLauncher {
       switch node.backend {
       case .copilotCLI: CopilotTrust.ensureTrusted(directory: directory)
       case .claudeCode: ClaudeCodeTrust.ensureTrusted(directory: directory)
-      case .codex, .openCode, .pi, .nod: break
+      case .codex, .openCode, .pi, .antigravity, .nod: break
       }
     }
     // Noted *before* the launch: the first pass below waits for a Copilot session

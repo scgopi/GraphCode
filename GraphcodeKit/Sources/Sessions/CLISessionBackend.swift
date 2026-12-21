@@ -168,9 +168,9 @@ extension CLISessionBackend {
           return await CopilotSessionLog.presence(of: node, projectPath: projectPath)
         case .codex:
           return await ZmxSessionLauncher.codexPresence(of: node, projectPath: projectPath)
-        case .openCode, .pi:
-          // Its plugin (pi's extension) writes the same labels Claude Code's hooks do, so the same reader
-          // serves both — see `OpenCodePresencePlugin`.
+        case .openCode, .pi, .antigravity:
+          // Its plugin (pi's extension, Antigravity's hooks) writes the same labels Claude
+          // Code's hooks do, so the same reader serves all three — see `OpenCodePresencePlugin`.
           return await ZmxSessionLauncher.presence(of: node, projectPath: projectPath)
         case .nod:
           return await NodSessionLog.presence(of: node, projectPath: projectPath)
@@ -193,7 +193,7 @@ extension CLISessionBackend {
           return await CopilotSessionLog.activity(of: node, projectPath: projectPath)
         case .codex:
           return await CodexSessionLog.activity(of: node, projectPath: projectPath)
-        case .openCode, .pi:
+        case .openCode, .pi, .antigravity:
           return await ZmxSessionLauncher.activity(of: node, projectPath: projectPath)
         case .nod:
           return await NodSessionLog.activity(of: node, projectPath: projectPath)
@@ -226,7 +226,7 @@ extension CLISessionBackend {
           // narrates a beat yet, and a nil reading leaves the card without a rail rather
           // than with one that guesses.
           reading = nil
-        case .pi:
+        case .pi, .antigravity:
           // Deliberately none: pi loops carry no summary rail, and a nil reading leaves the
           // card without one rather than with a rail that guesses.
           reading = nil

@@ -240,6 +240,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
     parts += backend.versionArguments(settings).map(PresenceHooks.singleQuoted)
     if !model.isEmpty { parts.append(model) }
     if !permissions.isEmpty { parts.append(permissions) }
+    let trusted =
+      remoteLocation.map { [$0.remotePath] }
+      ?? workingDirectory.map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
+    parts += backend.trustArguments(settings, folders: trusted)
+      .map(PresenceHooks.singleQuoted)
     return parts
   }
 
@@ -266,6 +271,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
       parts.insert(contentsOf: ["env", "OPENCODE_CONFIG=\"\(path)\""], at: 1)
     } else if backend == .pi {
       parts.append("-e \"\(path)\"")
+    } else if backend == .antigravity {
+      parts.append("--add-dir \"\(path)\"")
     }
   }
 

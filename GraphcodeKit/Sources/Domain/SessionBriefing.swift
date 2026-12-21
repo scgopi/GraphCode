@@ -100,10 +100,10 @@ public enum SessionBriefing {
         finishes because it repeats: watching, polling, monitoring, anything phrased as
         "every hour", "keep checking", "each morning". Also starts immediately.
         **The cadence goes inside the prompt**, as a directive the session runs on itself
-        (`/loop 1h Check for new reports`, `/schedule …`). Codex and OpenCode cannot own
-        that schedule: for them, use `--heartbeat <seconds>` with a bare task, or a leading
-        `/loop` or `/every` with a simple `s`, `m`, `h`, or `d` interval that graphcode can
-        convert into daemon recurrence.
+        (`/loop 1h Check for new reports`, `/schedule …`). Codex, OpenCode, pi and
+        Antigravity cannot own that schedule: for them, use `--heartbeat <seconds>` with a
+        bare task, or a leading `/loop` or `/every` with a simple `s`, `m`, `h`, or `d`
+        interval that graphcode can convert into daemon recurrence.
         Do not reach for this for one-off work: "check the build" is a goal, "check the
         build every hour" is time-based.
       """
@@ -174,7 +174,7 @@ public enum SessionBriefing {
       creator, so making a child needs nothing beyond the create itself.
 
       A child runs on the same coding agent you do. To put one on a different agent, add
-      `--backend claudeCode | copilotCLI | codex | openCode | pi`.
+      `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity`.
 
       ## Choosing the loop type
 
@@ -303,7 +303,7 @@ public enum SessionBriefing {
   }
 
   /// How a backend with no system-prompt channel is told about the briefing — Codex,
-  /// OpenCode and pi: a one-line preamble on the prompt. Copilot has a channel
+  /// OpenCode, pi and Antigravity: a one-line preamble on the prompt. Copilot has a channel
   /// (`copilotInstructionsDirectoryVariable`) and no longer takes one.
   ///
   /// Deliberately ASCII-only, with plain words on both sides of the path. This string

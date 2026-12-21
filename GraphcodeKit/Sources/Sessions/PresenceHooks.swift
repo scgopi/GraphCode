@@ -86,9 +86,10 @@ public enum PresenceHooks {
         ("Stop", .idle),
         ("SessionEnd", .absent),
       ]
-    case .copilotCLI, .codex, .openCode, .pi, .nod:
+    case .copilotCLI, .codex, .openCode, .pi, .antigravity, .nod:
       // OpenCode and pi report through a plugin, not through a hooks table — see
-      // `OpenCodePresencePlugin`. Nod's runtime reports its own events.
+      // `OpenCodePresencePlugin`. Antigravity's hooks are its own file format
+      // (`AntigravityPresenceHooks`). Nod's runtime reports its own events.
       return nil
     }
   }
@@ -431,6 +432,7 @@ public enum PresenceHooks {
   public static func write(forBackend backend: CLISessionBackendKind) -> URL? {
     guard ZmxLocator.isInstalled else { return nil }
     if backend == .pi { return writePiExtension() }
+    if backend == .antigravity { return AntigravityPresenceHooks.write() }
     if backend == .codex { return writeCodexNotifyScript() }
     guard let json = json(forBackend: backend, zmxPath: ZmxLocator.binaryURL.path)
     else { return nil }
@@ -527,6 +529,7 @@ public enum PresenceHooks {
         + " && printf '%s' \(singleQuoted(PiPresenceExtension.remoteSource(zmxPath: "zmx")))"
         + " > \(remotePiExtensionExpression); } 2>/dev/null || true"
     }
+    if backend == .antigravity { return AntigravityPresenceHooks.remoteWriteFragment }
     if backend == .codex {
       let script = codexNotifyScript(zmxPath: "zmx", sessionsDirectory: remoteSessionsExpression)
       return "{ mkdir -p \"$HOME/.graphcode/hooks\""

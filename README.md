@@ -61,7 +61,7 @@ If GraphCode runs a loop you'd otherwise have babysat, a ⭐ on the repo helps o
 2. **Create a loop** — ⊕ on the canvas. Write the prompt, pick the agent it runs as (Claude Code unless you
    change **Settings ▸ New loops use**), and hit Create; the type chooser explains what each kind hands off,
    and a goal's done check has a **Test** button that runs it as the daemon will. From a shell,
-   `graphcode node create` takes the same choice as `--backend claudeCode | copilotCLI | codex | openCode | pi`;
+   `graphcode node create` takes the same choice as `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity`;
    a loop that creates children without naming one hands them its own.
 3. **Open it** — click the node for that loop's terminal workspace: tabs, splits, ⌘K to jump to any loop, ⌘⇧R to walk
    the ones asking for you ([shortcuts](https://graphcode.app/shortcuts.html)). You attach to the live session.
