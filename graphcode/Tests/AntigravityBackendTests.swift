@@ -42,42 +42,78 @@ struct AntigravityBackendTests {
     #expect(node().sessionPrompt?.hasPrefix("/goal ") == true)
   }
 
-  @Test
-  func theUnattendedDefaultSkipsPermissionsAndTrustsTheLoopsFolders() throws {
-    let arguments = agy.launchArguments(
-      prompt: "go", tier: .standard, settings: GraphcodeSettings(),
-      workspacePaths: ["/work/repo", "/work/repo/worktrees/a", "/work/repo"])
-
-    #expect(arguments.contains("--dangerously-skip-permissions"))
+  private func trusted(_ arguments: [String]) throws -> [String]? {
     let index = try #require(arguments.firstIndex(of: "--settings"))
     let object = try JSONSerialization.jsonObject(with: Data(arguments[index + 1].utf8))
-    let trusted = (object as? [String: [String]])?["trustedWorkspaces"]
-    #expect(trusted == ["/work/repo", "/work/repo/worktrees/a"])
+    return (object as? [String: [String]])?["trustedWorkspaces"]
   }
 
   @Test
-  func aSymlinkedFolderIsTrustedAsAgyResolvesIt() throws {
+  func theUnattendedDefaultSkipsPermissionsAndTrustsOnlyWhereItOpens() throws {
+    // agy matches trust exactly against its cwd; the project and every attachment folder
+    // would only spend typed-line bytes.
+    let arguments = agy.launchArguments(
+      prompt: "go", tier: .standard, settings: GraphcodeSettings(),
+      workspacePaths: ["/work/repo", "/work/repo/worktrees/a", "/attachments"],
+      trustedFolders: ["/work/repo/worktrees/a", "/work/repo/worktrees/a"])
+
+    #expect(arguments.contains("--dangerously-skip-permissions"))
+    #expect(try trusted(arguments) == ["/work/repo/worktrees/a"])
+  }
+
+  @Test
+  func aSymlinkedFolderIsTrustedAsAgyResolvesIt() {
     // agy compares trust against its resolved cwd: trusting only `/tmp/x` left a loop
     // opened in `/private/tmp/x` parked at the trust prompt.
-    let arguments = GraphcodeSettings.AntigravityPermissions.skipPermissions
-      .trustArguments(["/tmp"])
-    let object = try JSONSerialization.jsonObject(with: Data(try #require(arguments.last).utf8))
-    let trusted = (object as? [String: [String]])?["trustedWorkspaces"]
-    #expect(trusted == ["/tmp", "/private/tmp"])
+    #expect(
+      GraphcodeSettings.AntigravityPermissions.localSpellings(of: "/tmp") == [
+        "/tmp", "/private/tmp",
+      ])
+    #expect(GraphcodeSettings.AntigravityPermissions.localSpellings(of: "/usr") == ["/usr"])
+  }
+
+  @Test
+  func aGlobalGraphLoopOpensAtHomeAndTrustsHome() throws {
+    // The global graph's path names no folder, so the session opens at home — which is
+    // a trust prompt like any other, and it was the one folder never trusted.
+    let home = NSHomeDirectory()
+    #expect(
+      ZmxSessionLauncher.trustedFolders(forNode: node(), projectPath: "graphcode://global")
+        == GraphcodeSettings.AntigravityPermissions.localSpellings(of: home))
+    let arguments = try #require(
+      ZmxSessionLauncher.arguments(forNode: node(), projectPath: "graphcode://global"))
+    #expect(arguments.contains(where: { $0.contains("trustedWorkspaces") && $0.contains(home) }))
+  }
+
+  @Test
+  func aRemoteFolderIsTrustedUnresolved() {
+    // Only the remote host could resolve its own symlinks; realpath here answers for the
+    // wrong machine.
+    let location = RemoteProjectLocation(user: "dev", host: "box", remotePath: "/tmp/widget")
+    #expect(
+      ZmxSessionLauncher.trustedFolders(forNode: node(), projectPath: location.projectPath)
+        == ["/tmp/widget", "/tmp/widget"])
+    #expect(ZmxSessionLauncher.trustedFolders(forNode: node(), projectPath: "/tmp").count == 2)
+  }
+
+  @Test
+  func otherBackendsAreNeverHandedTrust() {
+    let claude = LoopNode(title: "x", loopType: .goalBased, goal: GoalSpec(summary: "y"))
+    #expect(ZmxSessionLauncher.trustedFolders(forNode: claude, projectPath: "/tmp").isEmpty)
   }
 
   @Test
   func autoModeStillTrustsButAskLeavesAgyAlone() {
     let auto = agy.launchArguments(
       prompt: "go", tier: .standard,
-      settings: GraphcodeSettings(antigravityPermissions: .auto), workspacePaths: ["/w"])
+      settings: GraphcodeSettings(antigravityPermissions: .auto), trustedFolders: ["/w"])
     #expect(auto.contains("--settings"))
     #expect(auto.contains("auto"))
     #expect(!auto.contains("--dangerously-skip-permissions"))
 
     let asking = agy.launchArguments(
       prompt: "go", tier: .standard,
-      settings: GraphcodeSettings(antigravityPermissions: .ask), workspacePaths: ["/w"])
+      settings: GraphcodeSettings(antigravityPermissions: .ask), trustedFolders: ["/w"])
     #expect(!asking.contains("--settings"))
     #expect(!asking.contains("--dangerously-skip-permissions"))
     #expect(!asking.contains("--mode"))
@@ -87,7 +123,7 @@ struct AntigravityBackendTests {
   func aResumedSessionIsTrustedToo() {
     // A resume is a fresh process, and the trust prompt is asked per session start.
     let arguments = agy.launchArguments(
-      prompt: nil, tier: .standard, settings: GraphcodeSettings(), workspacePaths: ["/w"])
+      prompt: nil, tier: .standard, settings: GraphcodeSettings(), trustedFolders: ["/w"])
     #expect(arguments.contains("--settings"))
   }
 
@@ -292,6 +328,14 @@ struct AntigravityReportScriptTests {
         + #""id":"c","name":"run_command"}}"#)
     #expect(
       chained.zmxCalls == ["set \(session) presence=busy activity=running_20make_20make_20test"])
+
+    // An escaped quote inside a value ended the field there: `echo "x"` read "running echo".
+    let quoted = try run(
+      "tool",
+      payload: #"{"toolCall":{"args":{"CommandLine":"echo \"hello there\""},"#
+        + #""id":"c","name":"run_command"}}"#)
+    #expect(
+      quoted.zmxCalls == ["set \(session) presence=busy activity=running_20echo_20hello_20there"])
   }
 
   @Test

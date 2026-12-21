@@ -240,8 +240,10 @@ struct GhosttyTerminalView: NSViewRepresentable {
     parts += backend.versionArguments(settings).map(PresenceHooks.singleQuoted)
     if !model.isEmpty { parts.append(model) }
     if !permissions.isEmpty { parts.append(permissions) }
-    let trusted = remoteLocation?.remotePath ?? workingDirectory
-    parts += backend.trustArguments(settings, folders: trusted.map { [$0] } ?? [])
+    let trusted =
+      remoteLocation.map { [$0.remotePath] }
+      ?? workingDirectory.map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
+    parts += backend.trustArguments(settings, folders: trusted)
       .map(PresenceHooks.singleQuoted)
     return parts
   }

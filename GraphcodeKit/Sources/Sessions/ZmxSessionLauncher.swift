@@ -1537,7 +1537,8 @@ public enum ZmxSessionLauncher {
         sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: SessionNaming.displayName(forTitle: node.title))
+        displayName: SessionNaming.displayName(forTitle: node.title),
+        trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
     let command =
       [
         "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
@@ -1573,7 +1574,8 @@ public enum ZmxSessionLauncher {
             sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
             zmxPath: reportingPath,
             sessionsDirectory: sessionsDirectory,
-            displayName: SessionNaming.displayName(forTitle: node.title))
+            displayName: SessionNaming.displayName(forTitle: node.title),
+            trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
         return [
           "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
         ]
@@ -1712,7 +1714,8 @@ public enum ZmxSessionLauncher {
         sessionName: sessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: SessionNaming.displayName(forTitle: node.title), resuming: true)
+        displayName: SessionNaming.displayName(forTitle: node.title), resuming: true,
+        trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
       + node.backend.resumeArguments(sessionID: sessionID)
     return [
       "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
@@ -1900,6 +1903,20 @@ public enum ZmxSessionLauncher {
   /// unrelated to the project it was created in. `projectPath` is checked for being a real
   /// directory rather than trusted: the global Orchestrator Graph's path is the reserved
   /// URI `graphcode://global`, which names no directory at all.
+  /// Where a session that is asked about folder trust opens, as it will see the path: the
+  /// local working directory under both spellings, or the remote one unresolved, since
+  /// only that host could resolve it. A global-graph loop opens at home, so home it is.
+  static func trustedFolders(forNode node: LoopNode, projectPath: String?) -> [String] {
+    guard node.backend == .antigravity else { return [] }
+    if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      return [
+        SessionTransplant.remoteWorkingDirectory(forNode: node, at: remote), remote.remotePath,
+      ]
+    }
+    return workingDirectory(forNode: node, projectPath: projectPath)
+      .map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
+  }
+
   static func workingDirectory(forNode node: LoopNode, projectPath: String?) -> String? {
     if let worktree = node.worktreeBinding?.worktreePath { return worktree }
     guard let projectPath else { return nil }

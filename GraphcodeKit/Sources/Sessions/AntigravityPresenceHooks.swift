@@ -106,6 +106,7 @@ public enum AntigravityPresenceHooks {
 
   /// What a `PreToolUse` payload says the session is doing, by agy's own tool names.
   private static let toolPhrase = """
+    payload=$(printf '%s' "$payload" | sed 's/\\\\"/ /g')
     tool=$(field name)
     case "$tool" in
       edit_file|write_file|*replace_file_content) target=$(field Path); phrase="editing ${target##*/}" ;;

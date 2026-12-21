@@ -320,21 +320,24 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
       }
     }
 
-    /// Trust for the folders a loop's work spans, for this session only: `--settings`
+    /// Trust for the folders a session opens in, for this session only: `--settings`
     /// layers over `~/.gemini/antigravity-cli/settings.json` and is never saved to it.
-    ///
-    /// agy matches trust against its resolved working directory, so a project reached
-    /// through a symlink (`/tmp` is `/private/tmp`) is trusted under both spellings.
     public func trustArguments(_ paths: [String]) -> [String] {
       guard self != .ask else { return [] }
       var seen: Set<String> = []
-      let folders = paths.flatMap { [$0, Self.resolved($0)].compactMap { $0 } }
-        .filter { !$0.isEmpty && seen.insert($0).inserted }
+      let folders = paths.filter { !$0.isEmpty && seen.insert($0).inserted }
       guard !folders.isEmpty,
         let data = try? JSONSerialization.data(
           withJSONObject: ["trustedWorkspaces": folders], options: [.withoutEscapingSlashes])
       else { return [] }
       return ["--settings", String(decoding: data, as: UTF8.self)]
+    }
+
+    /// A local folder as given and as agy resolves it, so one reached through a symlink
+    /// (`/tmp` is `/private/tmp`) is trusted. Only for a path on this machine.
+    public static func localSpellings(of path: String) -> [String] {
+      guard let resolved = resolved(path), resolved != path else { return [path] }
+      return [path, resolved]
     }
 
     /// `realpath(3)`, not `resolvingSymlinksInPath`, which strips the `/private` agy keeps.

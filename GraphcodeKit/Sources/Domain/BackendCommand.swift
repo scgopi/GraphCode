@@ -109,7 +109,8 @@ extension CLISessionBackendKind {
     prompt: String?, tier: ModelTier, briefingPath: String? = nil,
     settings: GraphcodeSettings = GraphcodeSettings(), workspacePaths: [String] = [],
     hooksFile: URL? = nil, sessionName: String? = nil, zmxPath: String? = nil,
-    sessionsDirectory: String? = nil, displayName: String? = nil, resuming: Bool = false
+    sessionsDirectory: String? = nil, displayName: String? = nil, resuming: Bool = false,
+    trustedFolders: [String] = []
   ) -> [String] {
     let model =
       versionArguments(settings) + modelArguments(for: tier) + permissionArguments(settings)
@@ -120,6 +121,7 @@ extension CLISessionBackendKind {
     guard let prompt, !prompt.isEmpty else {
       // A resumed session is a fresh process: grants it was launched with don't carry over.
       return model + resumeGrants(settings, workspacePaths)
+        + trustArguments(settings, folders: trustedFolders)
     }
     let briefingDirectory = (briefingPath as NSString?)?.deletingLastPathComponent
     switch self {
@@ -177,7 +179,7 @@ extension CLISessionBackendKind {
       // `--prompt-interactive` opens the TUI already running the prompt. The briefing
       // rides as a pointer, its folder granted with `--add-dir`: outside the workspace,
       // agy asks before reading a file.
-      let trust = trustArguments(settings, folders: workspacePaths)
+      let trust = trustArguments(settings, folders: trustedFolders)
       guard let briefingPath, let briefingDirectory else {
         return model + trust + ["--prompt-interactive", prompt]
       }
@@ -275,8 +277,11 @@ extension CLISessionBackendKind {
   }
 
   /// Folder trust a session is launched with, for the backend that takes it per session
-  /// rather than from a config file graphcode would have to edit. Public because the app
-  /// assembles its own shell string (`GhosttyTerminalView.launchPrefix`).
+  /// rather than from a config file graphcode would have to edit. `folders` is where the
+  /// session opens, not every path its work spans: agy matches trust exactly against its
+  /// resolved cwd, so nothing else would count, and each extra path costs typed-line bytes.
+  /// Public because the app assembles its own shell string
+  /// (`GhosttyTerminalView.launchPrefix`).
   public func trustArguments(_ settings: GraphcodeSettings, folders: [String]) -> [String] {
     guard self == .antigravity else { return [] }
     return settings.antigravityPermissions.trustArguments(folders)
@@ -286,8 +291,7 @@ extension CLISessionBackendKind {
     switch self {
     case .copilotCLI: return settings.copilotPermissions.readableDirectories(paths)
     case .codex: return settings.codexApprovals.writableDirectories(paths)
-    case .antigravity: return trustArguments(settings, folders: paths)
-    case .claudeCode, .openCode, .pi, .nod: return []
+    case .claudeCode, .openCode, .pi, .antigravity, .nod: return []
     }
   }
 
