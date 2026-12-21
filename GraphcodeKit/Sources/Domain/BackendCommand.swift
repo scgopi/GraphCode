@@ -177,13 +177,14 @@ extension CLISessionBackendKind {
         ]
     case .antigravity:
       // `--prompt-interactive` opens the TUI already running the prompt. The briefing
-      // rides as a pointer, its folder granted with `--add-dir`: outside the workspace,
-      // agy asks before reading a file.
+      // rides as a pointer with no folder grant: auto mode and skip-permissions both read
+      // outside the workspace without asking, and the grant's bytes cost the briefing
+      // itself on a deep project path.
       let trust = trustArguments(settings, folders: trustedFolders)
-      guard let briefingPath, let briefingDirectory else {
+      guard let briefingPath else {
         return model + trust + ["--prompt-interactive", prompt]
       }
-      return model + trust + ["--add-dir", briefingDirectory]
+      return model + trust
         + [
           "--prompt-interactive",
           SessionPrompt.composed(
@@ -239,8 +240,8 @@ extension CLISessionBackendKind {
   /// Whether a backend that verifies paths needs `--add-dir` for the briefing's folder.
   public var briefingNeedsDirectoryGrant: Bool {
     switch self {
-    case .claudeCode, .openCode, .pi, .nod: return false
-    case .copilotCLI, .codex, .antigravity: return true
+    case .claudeCode, .openCode, .pi, .antigravity, .nod: return false
+    case .copilotCLI, .codex: return true
     }
   }
 

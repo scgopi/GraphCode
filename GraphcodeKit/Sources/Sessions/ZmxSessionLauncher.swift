@@ -1894,15 +1894,6 @@ public enum ZmxSessionLauncher {
       .replacingOccurrences(of: "\u{1B}", with: "")
   }
 
-  /// Where an unattended session should open, mirroring what the app already does for a
-  /// loop a human opens (`LoopWorkspaceView.surfaceView`): the node's own worktree if it
-  /// has one, otherwise the project it belongs to.
-  ///
-  /// Falling through to `nil` means inheriting the caller's directory, and `graphcoded`'s
-  /// is `/` under launchd — which is how an unattended loop ended up running somewhere
-  /// unrelated to the project it was created in. `projectPath` is checked for being a real
-  /// directory rather than trusted: the global Orchestrator Graph's path is the reserved
-  /// URI `graphcode://global`, which names no directory at all.
   /// Where a session that is asked about folder trust opens, as it will see the path: the
   /// local working directory under both spellings, or the remote one unresolved, since
   /// only that host could resolve it. A global-graph loop opens at home, so home it is.
@@ -1917,6 +1908,15 @@ public enum ZmxSessionLauncher {
       .map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
   }
 
+  /// Where an unattended session should open, mirroring what the app already does for a
+  /// loop a human opens (`LoopWorkspaceView.surfaceView`): the node's own worktree if it
+  /// has one, otherwise the project it belongs to.
+  ///
+  /// Falling through to `nil` means inheriting the caller's directory, and `graphcoded`'s
+  /// is `/` under launchd — which is how an unattended loop ended up running somewhere
+  /// unrelated to the project it was created in. `projectPath` is checked for being a real
+  /// directory rather than trusted: the global Orchestrator Graph's path is the reserved
+  /// URI `graphcode://global`, which names no directory at all.
   static func workingDirectory(forNode node: LoopNode, projectPath: String?) -> String? {
     if let worktree = node.worktreeBinding?.worktreePath { return worktree }
     guard let projectPath else { return nil }

@@ -135,14 +135,15 @@ struct AntigravityBackendTests {
   }
 
   @Test
-  func theBriefingIsAPointerInThePromptWithItsFolderGranted() {
+  func theBriefingIsAPointerInThePromptWithNoFolderGrant() {
+    // Auto mode and skip-permissions read outside the workspace without asking, and a
+    // grant's bytes cost the briefing itself on a deep project path.
     let arguments = agy.launchArguments(
       prompt: "go", tier: .standard, briefingPath: "/Users/x/.graphcode/briefings/b.md",
       workspacePaths: ["/work"])
 
-    #expect(agy.briefingNeedsDirectoryGrant)
-    let grant = arguments.firstIndex(of: "--add-dir").map { arguments[$0 + 1] }
-    #expect(grant == "/Users/x/.graphcode/briefings")
+    #expect(!agy.briefingNeedsDirectoryGrant)
+    #expect(!arguments.contains("--add-dir"))
     #expect(arguments.last?.contains("/Users/x/.graphcode/briefings/b.md") == true)
     #expect(arguments.last?.hasSuffix(" go") == true)
   }
