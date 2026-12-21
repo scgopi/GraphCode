@@ -301,10 +301,10 @@ public enum PresenceHooks {
   /// Captures Claude Code's session ID for `--resume` after a reboot.
   ///
   /// `$CLAUDE_CODE_SESSION_ID` is set by Claude Code in its own process environment, so
-  /// every hook script inherits it. The node UUID is extracted from `$ZMX_SESSION`
-  /// (`graphcode-<UUID>`), and the ID is written to the `SessionIDStore` path. Silently
-  /// skipped when either variable is absent — a session graphcode didn't start, or a
-  /// Claude Code version that doesn't export its session ID.
+  /// every hook script inherits it; a version that doesn't export it still sends
+  /// `session_id` in the hook's stdin JSON, which is read instead. The node UUID is
+  /// extracted from `$ZMX_SESSION` (`graphcode-<UUID>`), and the ID is written to the
+  /// `SessionIDStore` path. Skipped for a session graphcode didn't start.
   ///
   /// `sessionsDirectory` is shell *text*, not a path, for the same reason
   /// `remotePathExpression` is one: a hook that runs on another machine has to name that
@@ -317,13 +317,13 @@ public enum PresenceHooks {
   /// Written before the pointer so a history line can never be missing for an ID the
   /// pointer already names.
   static func captureSessionID(sessionsDirectory: String) -> String {
-    "if [ -n \"$ZMX_SESSION\" ] && [ -n \"$CLAUDE_CODE_SESSION_ID\" ]; then "
-      + "node_id=\"${ZMX_SESSION#\(SurfaceRef.zmxSessionPrefix)}\"; "
-      + "mkdir -p \(sessionsDirectory); "
-      + "printf '%s %s %s\\n' \"$(date +%s)\" \"$CLAUDE_CODE_SESSION_ID\" \"$PWD\" "
+    "[ -n \"$ZMX_SESSION\" ] || exit 0; i=\"$CLAUDE_CODE_SESSION_ID\"; "
+      + "[ -n \"$i\" ] || i=$(sed -n "
+      + "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1); "
+      + "[ -n \"$i\" ] || exit 0; node_id=\"${ZMX_SESSION#\(SurfaceRef.zmxSessionPrefix)}\"; "
+      + "mkdir -p \(sessionsDirectory); printf '%s %s %s\\n' \"$(date +%s)\" \"$i\" \"$PWD\" "
       + ">> \(sessionsDirectory)/\"$node_id\".history 2>/dev/null; "
-      + "printf '%s' \"$CLAUDE_CODE_SESSION_ID\" > \(sessionsDirectory)/\"$node_id\".id; "
-      + "fi; exit 0"
+      + "printf '%s' \"$i\" > \(sessionsDirectory)/\"$node_id\".id; exit 0"
   }
 
   /// Where `captureSessionID` writes, as the shell text each side needs: a quoted
