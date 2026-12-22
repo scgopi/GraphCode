@@ -77,6 +77,8 @@ public actor ProjectRegistry {
   private let readGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)?
   private let readActivity: (@Sendable (LoopNode, String?) async -> String?)?
   private let readSummary: (@Sendable (LoopNode, String?) async -> SummaryReading?)?
+  private let readSessionTitle: (@Sendable (LoopNode, String?) async -> String?)?
+  private let readCurrentSessionTitle: (@Sendable (LoopNode, String?) -> String?)?
   private let readPresence: (@Sendable (LoopNode, String?) async -> PresenceReading)?
   private let sessionAlive: (@Sendable (LoopNode, String?) async -> Bool)?
   private let sessionLiveness: (@Sendable (LoopNode, String?) async -> SessionLiveness)?
@@ -147,6 +149,10 @@ public actor ProjectRegistry {
       CLISessionBackend.readActivity,
     readSummary: (@Sendable (LoopNode, String?) async -> SummaryReading?)? =
       CLISessionBackend.readSummary,
+    readSessionTitle: (@Sendable (LoopNode, String?) async -> String?)? =
+      CLISessionBackend.readSessionTitle,
+    readCurrentSessionTitle: (@Sendable (LoopNode, String?) -> String?)? =
+      CLISessionBackend.readCurrentSessionTitle,
     readPresence: (@Sendable (LoopNode, String?) async -> PresenceReading)? =
       CLISessionBackend.readPresence,
     sessionAlive: (@Sendable (LoopNode, String?) async -> Bool)? = CLISessionBackend.sessionAlive,
@@ -192,6 +198,8 @@ public actor ProjectRegistry {
     self.readGoalVerdict = readGoalVerdict
     self.readActivity = readActivity
     self.readSummary = readSummary
+    self.readSessionTitle = readSessionTitle
+    self.readCurrentSessionTitle = readCurrentSessionTitle
     self.readPresence = readPresence
     self.sessionAlive = sessionAlive
     self.sessionLiveness = sessionLiveness
@@ -1305,6 +1313,8 @@ public actor ProjectRegistry {
       onReadUsage: readUsage,
       onReadActivity: readActivity,
       onReadSummary: readSummary,
+      onReadSessionTitle: readSessionTitle,
+      onReadCurrentSessionTitle: readCurrentSessionTitle,
       onReadPresence: readPresence,
       onReadGoalVerdict: readGoalVerdict,
       onSessionAlive: sessionAlive,
@@ -1322,6 +1332,18 @@ public actor ProjectRegistry {
       onRemoveMemory: { nodeID in
         NodeMemory.remove(projectPath: path, nodeID: nodeID)
         RemoteAttachmentUpload.removeRemoteMemory(projectPath: path, nodeID: nodeID)
+      },
+      onSyncSessionTitle: { nodeID, title in
+        SessionNaming.writeDesiredTitle(title, forNodeID: nodeID)
+      },
+      onReadAppliedSessionTitle: { nodeID in
+        SessionNaming.readAppliedTitle(forNodeID: nodeID)
+      },
+      onRecordAppliedSessionTitle: { nodeID, title in
+        SessionNaming.writeAppliedTitle(title, forNodeID: nodeID)
+      },
+      onRemoveSessionTitle: { nodeID in
+        SessionNaming.removeTitleState(forNodeID: nodeID)
       },
       onRefinePlaybook: { nodeID, text in
         NodeMemory.refinePlaybook(text, projectPath: path, nodeID: nodeID)

@@ -23,6 +23,10 @@ import Foundation
 actor TranscriptFreshness {
   static let shared = TranscriptFreshness()
 
+  /// Dedicated instance for `ClaudeSessionLog.sessionTitle` so consuming `hasChanged`
+  /// never starves the summary rail.
+  static let titles = TranscriptFreshness()
+
   private var seen: [UUID: Date] = [:]
 
   /// True when `url` has been modified since this node last read it — and records the new

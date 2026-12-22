@@ -234,4 +234,41 @@ public enum ClaudeSessionLog {
     let reading = reading(inTranscriptAt: transcript, metricSamples: node.metricHistory)
     return reading.isEmpty ? nil : reading
   }
+
+  /// Last non-blank `custom-title` record in `lines`, ignoring CLI-generated `agent-name`.
+  static func customTitle(inLines lines: [Data]) -> String? {
+    var latest: String?
+    for line in lines {
+      guard let object = try? JSONSerialization.jsonObject(with: line),
+        let record = object as? [String: Any],
+        record["type"] as? String == "custom-title",
+        let title = record["customTitle"] as? String
+      else { continue }
+      let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      latest = trimmed
+    }
+    return latest
+  }
+
+  /// Current `custom-title` of a local Claude session when its transcript has changed since
+  /// the last poll. Remote loops return `nil` rather than paying an ssh probe per poll.
+  public static func sessionTitle(of node: LoopNode, projectPath: String? = nil) async -> String? {
+    guard projectPath.flatMap(RemoteProjectLocation.parse(projectPath:)) == nil,
+      let sessionID = SessionIDStore.load(forNodeID: node.id),
+      let transcript = transcript(forSessionID: sessionID),
+      await TranscriptFreshness.titles.hasChanged(transcript, forNode: node.id)
+    else { return nil }
+    return customTitle(inLines: SummaryBeatBuilder.tailLines(of: transcript))
+  }
+
+  /// Uncached single-node read of a local Claude session's `custom-title`, used on an
+  /// explicit sidebar rename so a recent `/rename` does not overwrite it on the next poll.
+  public static func currentSessionTitle(of node: LoopNode, projectPath: String? = nil) -> String? {
+    guard projectPath.flatMap(RemoteProjectLocation.parse(projectPath:)) == nil,
+      let sessionID = SessionIDStore.load(forNodeID: node.id),
+      let transcript = transcript(forSessionID: sessionID)
+    else { return nil }
+    return customTitle(inLines: SummaryBeatBuilder.tailLines(of: transcript))
+  }
 }

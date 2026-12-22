@@ -65,10 +65,24 @@ extension ProjectFeature {
     // still created — unbound rather than not at all — since losing the loop over a
     // branch that already exists would be the more annoying outcome.
     let request = state.newWorktreeRequest
+    let isBlankTitle = draft.title.trimmingCharacters(in: .whitespaces).isEmpty
+    let suggestionBasis: String? =
+      isBlankTitle
+      ? [
+        draft.checkDescription, draft.triggerPrompt, draft.goal?.summary,
+        draft.firstInstruction,
+      ]
+      .compactMap({ $0 })
+      .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+      : nil
+    let awaitsSuggestedTitle =
+      SessionNaming.isRampedOn && isBlankTitle && draft.effectiveBackend == .claudeCode
+      && suggestionBasis != nil && insideComposite == nil
     return .merge(
       closedWatch,
       .run { send in
         var resolved = draft
+        resolved.awaitsSuggestedTitle = awaitsSuggestedTitle
         // A custody child carries its parent on the draft; the daemon draws the
         // fired-at-birth link and writes the report-back memo, exactly as it does
         // for a CLI-created child. No separate edge command, so nothing blocks.
@@ -97,21 +111,20 @@ extension ProjectFeature {
         // A blank title creates the node as "NewNode" and asks the loop's own
         // backend for a real one — after creation, so a slow (or absent) CLI never
         // holds the node itself hostage. The rename can target the node because the
-        // draft's id *is* the node's id (see `NodeDraft.id`); no answer just means
-        // the fallback name stays.
-        guard draft.title.trimmingCharacters(in: .whitespaces).isEmpty,
-          let basis = [
-            draft.checkDescription, draft.triggerPrompt, draft.goal?.summary,
-            draft.firstInstruction,
-          ]
-          .compactMap({ $0 })
-          .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
-          let title = await titleSuggestionClient.suggest(
-            draft.effectiveBackend, basis, loopTitleDirectory.allTitles())
-        else { return }
-        try? await orchestratorClient.send(
-          .graphCommand(
-            projectPath: projectPath, command: addressed(.renameNode(draft.id, title: title))))
+        // draft's id *is* the node's id (see `NodeDraft.id`); no answer releases any
+        // held Claude launch immediately so the fallback name launches without delay.
+        guard let basis = suggestionBasis else { return }
+        if let title = await titleSuggestionClient.suggest(
+          draft.effectiveBackend, basis, loopTitleDirectory.allTitles())
+        {
+          try? await orchestratorClient.send(
+            .graphCommand(
+              projectPath: projectPath, command: addressed(.renameNode(draft.id, title: title))))
+        } else if awaitsSuggestedTitle {
+          try? await orchestratorClient.send(
+            .graphCommand(
+              projectPath: projectPath, command: addressed(.releaseTitleLaunchHold(draft.id))))
+        }
       })
   }
 

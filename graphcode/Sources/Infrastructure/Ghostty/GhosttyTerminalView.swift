@@ -98,6 +98,18 @@ struct GhosttyTerminalView: NSViewRepresentable {
       // Written once per surface build, not held: like `ZmxSessionLauncher`, rewriting
       // on launch means the briefing never goes stale against an upgraded graphcode.
       let briefingPath = self.briefingFile()?.path
+      if launchesClaudeCode, backend == .claudeCode, remoteLocation == nil,
+        let loopTitle,
+        let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName),
+        let effectiveName = SessionNaming.resumeDisplayName(
+          forTitle: loopTitle, nodeID: nodeID, backend: backend, projectPath: projectPath),
+        let label = CLISessionBackendKind.sessionLabel(effectiveName)
+      {
+        SessionNaming.writeAppliedTitle(label, forNodeID: nodeID)
+        if SessionNaming.readDesiredTitle(forNodeID: nodeID) == nil {
+          SessionNaming.writeDesiredTitle(label, forNodeID: nodeID)
+        }
+      }
       return GhosttyTerminalNSView(
         command: command(briefingPath: briefingPath),
         workingDirectory: effectiveWorkingDirectory,

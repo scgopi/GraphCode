@@ -57,6 +57,12 @@ public enum PresenceHooks {
     directory.appendingPathComponent("notification.sh")
   }
 
+  /// Syncs loop title updates into Claude Code via `hookSpecificOutput.sessionTitle` on
+  /// `SessionStart` and `UserPromptSubmit`.
+  public static var sessionTitleScriptFile: URL {
+    directory.appendingPathComponent("session-title.sh")
+  }
+
   /// Codex's `notify` program, a file so the `-c` override that names it stays a path —
   /// inlined, the script alone overran the typed line once a briefing rode beside it.
   public static var codexNotifyScriptFile: URL {
@@ -179,6 +185,231 @@ public enum PresenceHooks {
   /// reported.
   static func reportUsage(scriptPath: String) -> String {
     "if [ -r \(scriptPath) ]; then /bin/sh \(scriptPath); fi; exit 0"
+  }
+
+  static func reportSessionTitle(event: String, scriptPath: String) -> String {
+    "if [ -r \(scriptPath) ]; then /bin/sh \(scriptPath) \(event); fi; exit 0"
+  }
+
+  /// Delivers graphcode's desired title to Claude Code via `hookSpecificOutput.sessionTitle`.
+  ///
+  /// Uses a three-way comparison against the last applied title so an in-session `/rename`
+  /// is never overwritten, skips `UserPromptSubmit` in ~1ms via `cmp` when already synced,
+  /// and parses/escapes JSON in pure POSIX `awk` (`LC_ALL=C`) with no `python3` dependency
+  /// (which on Macs without Xcode Command Line Tools is a stub that triggers a GUI prompt).
+  static func sessionTitleScript(
+    sessionsDirectory: String = localSessionsExpression,
+    rampFlagPath: String = localSessionNamingRampExpression
+  ) -> String {
+    #"""
+    # Written by graphcode. Keeps Claude Code's session title aligned with the loop title.
+    [ -n "$ZMX_SESSION" ] || exit 0
+    [ -f \#(rampFlagPath) ] || exit 0
+    event="$1"
+    [ "$event" = "SessionStart" ] || [ "$event" = "UserPromptSubmit" ] || exit 0
+    node_id="${ZMX_SESSION#\#(SurfaceRef.zmxSessionPrefix)}"
+    [ "$node_id" != "$ZMX_SESSION" ] || exit 0
+    sessions_dir=\#(sessionsDirectory)
+    title_file="$sessions_dir/$node_id.title"
+    applied_file="$sessions_dir/$node_id.applied-title"
+    [ -s "$title_file" ] || exit 0
+    if [ "$event" = "UserPromptSubmit" ] && [ -r "$applied_file" ] && cmp -s "$title_file" "$applied_file" 2>/dev/null; then
+      exit 0
+    fi
+    tmp_file="$applied_file.tmp.$$"
+    GC_EVENT="$event" GC_TITLE="$title_file" GC_APPLIED="$applied_file" GC_TMP="$tmp_file" \
+    LC_ALL=C awk '
+      function init_tables(    i, h) {
+        h = "0123456789abcdef"
+        for (i = 1; i <= 16; i++) {
+          hexv[substr(h, i, 1)] = i - 1
+          hexv[toupper(substr(h, i, 1))] = i - 1
+        }
+        for (i = 1; i < 32; i++) ctl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+        ctl[sprintf("%c", 8)] = "\\b"; ctl[sprintf("%c", 12)] = "\\f"
+        ctl["\n"] = "\\n"; ctl["\r"] = "\\r"; ctl["\t"] = "\\t"
+      }
+      function read_file(path,    s, line, first, rc, c) {
+        s = ""; first = 1
+        while ((rc = (getline line < path)) > 0) {
+          s = first ? line : (s "\n" line)
+          first = 0
+        }
+        if (rc == 0) close(path)
+        while (length(s) > 0) {
+          c = substr(s, length(s), 1)
+          if (c == "\n" || c == "\r") s = substr(s, 1, length(s) - 1)
+          else break
+        }
+        return s
+      }
+      function write_tmp(path, val) {
+        printf "%s", val > path
+        close(path)
+      }
+      function json_escape(s,    out, i, n, c) {
+        out = ""; n = length(s)
+        for (i = 1; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (c == "\\") out = out "\\\\"
+          else if (c == "\"") out = out "\\\""
+          else if (c in ctl) out = out ctl[c]
+          else out = out c
+        }
+        return "\"" out "\""
+      }
+      function utf8(cp) {
+        if (cp < 128) return sprintf("%c", cp)
+        if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+        if (cp < 65536) {
+          return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+        }
+        return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64),
+          128 + (int(cp / 64) % 64), 128 + (cp % 64))
+      }
+      function hex4(s, p,    k, ch, v) {
+        v = 0
+        for (k = 0; k < 4; k++) {
+          ch = substr(s, p + k, 1)
+          if (!(ch in hexv)) return -1
+          v = v * 16 + hexv[ch]
+        }
+        return v
+      }
+      function skip_ws(s, p, n,    c) {
+        while (p <= n) {
+          c = substr(s, p, 1)
+          if (c == " " || c == "\t" || c == "\n" || c == "\r") p++
+          else break
+        }
+        return p
+      }
+      function parse_str(s, p, n,    out, c, cp, lo) {
+        if (substr(s, p, 1) != "\"") return 0
+        p++; out = ""
+        while (p <= n) {
+          c = substr(s, p, 1)
+          if (c == "\"") { p_str = out; p_pos = p + 1; return 1 }
+          if (c == "\\") {
+            p++
+            if (p > n) return 0
+            c = substr(s, p, 1)
+            if (c == "\"" || c == "\\" || c == "/") out = out c
+            else if (c == "b") out = out sprintf("%c", 8)
+            else if (c == "f") out = out sprintf("%c", 12)
+            else if (c == "n") out = out "\n"
+            else if (c == "r") out = out "\r"
+            else if (c == "t") out = out "\t"
+            else if (c == "u") {
+              if (p + 4 > n) return 0
+              cp = hex4(s, p + 1)
+              if (cp < 0) return 0
+              p += 4
+              if (cp >= 55296 && cp <= 56319 && substr(s, p + 1, 2) == "\\u" && p + 6 <= n) {
+                lo = hex4(s, p + 3)
+                if (lo >= 56320 && lo <= 57343) {
+                  cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                  p += 6
+                }
+              }
+              out = out utf8(cp)
+            } else return 0
+          } else {
+            out = out c
+          }
+          p++
+        }
+        return 0
+      }
+      function skip_val(s, p, n,    c, depth, in_s) {
+        c = substr(s, p, 1)
+        if (c == "\"") return parse_str(s, p, n) ? p_pos : 0
+        if (c == "{" || c == "[") {
+          depth = 0; in_s = 0
+          while (p <= n) {
+            c = substr(s, p, 1)
+            if (in_s) {
+              if (c == "\\") { p += 2; continue }
+              if (c == "\"") in_s = 0
+            } else {
+              if (c == "\"") in_s = 1
+              else if (c == "{" || c == "[") depth++
+              else if (c == "}" || c == "]") {
+                depth--
+                if (depth == 0) return p + 1
+              }
+            }
+            p++
+          }
+          return 0
+        }
+        while (p <= n) {
+          c = substr(s, p, 1)
+          if (c == "," || c == "}" || c == " " || c == "\t" || c == "\n" || c == "\r") break
+          p++
+        }
+        return p
+      }
+      BEGIN { init_tables(); buf = ""; first_in = 1 }
+      { buf = first_in ? $0 : (buf "\n" $0); first_in = 0 }
+      END {
+        n = length(buf)
+        p = skip_ws(buf, 1, n)
+        if (substr(buf, p, 1) != "{") exit 0
+        p = skip_ws(buf, p + 1, n)
+        source = ""; session_title = ""; valid = 0
+        if (substr(buf, p, 1) == "}") {
+          p = skip_ws(buf, p + 1, n)
+          valid = (p > n)
+        } else {
+          while (p <= n) {
+            if (!parse_str(buf, p, n)) exit 0
+            key = p_str; p = skip_ws(buf, p_pos, n)
+            if (substr(buf, p, 1) != ":") exit 0
+            p = skip_ws(buf, p + 1, n)
+            if (substr(buf, p, 1) == "\"") {
+              if (!parse_str(buf, p, n)) exit 0
+              if (key == "source") source = p_str
+              else if (key == "session_title") session_title = p_str
+              p = p_pos
+            } else {
+              p = skip_val(buf, p, n)
+              if (p == 0) exit 0
+            }
+            p = skip_ws(buf, p, n)
+            c = substr(buf, p, 1)
+            if (c == ",") { p = skip_ws(buf, p + 1, n); continue }
+            if (c == "}") {
+              p = skip_ws(buf, p + 1, n)
+              valid = (p > n)
+              break
+            }
+            exit 0
+          }
+        }
+        if (!valid) exit 0
+        event = ENVIRON["GC_EVENT"]
+        if (event == "SessionStart" && source != "startup" && source != "resume" && source != "fork") {
+          exit 0
+        }
+        desired = read_file(ENVIRON["GC_TITLE"])
+        if (desired == "") exit 0
+        applied = read_file(ENVIRON["GC_APPLIED"])
+        if (desired == session_title) {
+          if (applied != desired) write_tmp(ENVIRON["GC_TMP"], desired)
+          exit 0
+        }
+        if (session_title != "" && session_title != applied) exit 0
+        write_tmp(ENVIRON["GC_TMP"], desired)
+        printf "{\"hookSpecificOutput\":{\"hookEventName\":%s,\"sessionTitle\":%s}}\n",
+          json_escape(event), json_escape(desired)
+      }
+    ' 2>/dev/null
+    if [ -f "$tmp_file" ]; then
+      mv -f "$tmp_file" "$applied_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null
+    fi
+    exit 0
+    """#
   }
 
   /// This session's cumulative token spend, summed from its own transcript — the write
@@ -355,6 +586,14 @@ public enum PresenceHooks {
     singleQuoted(notificationScriptFile.path)
   }
 
+  static var localSessionTitleScriptExpression: String {
+    singleQuoted(sessionTitleScriptFile.path)
+  }
+
+  static var localSessionNamingRampExpression: String {
+    singleQuoted(SessionNaming.rampFlag.path)
+  }
+
   public static let remoteNotificationScriptExpression =
     "\"$HOME/.graphcode/hooks/notification.sh\""
 
@@ -384,7 +623,8 @@ public enum PresenceHooks {
     forBackend backend: CLISessionBackendKind, zmxPath: String,
     sessionsDirectory: String? = nil, activityScriptPath: String? = nil,
     usageScriptPath: String? = nil, openCodePluginPath: String? = nil,
-    notificationScriptPath: String? = nil
+    notificationScriptPath: String? = nil, sessionTitleScriptPath: String? = nil,
+    includeSessionTitle: Bool = true
   ) -> String? {
     if backend == .openCode {
       return OpenCodePresencePlugin.config(
@@ -395,6 +635,7 @@ public enum PresenceHooks {
     let script = activityScriptPath ?? localActivityScriptExpression
     let usage = usageScriptPath ?? localUsageScriptExpression
     let notification = notificationScriptPath ?? localNotificationScriptExpression
+    let sessionTitle = sessionTitleScriptPath ?? localSessionTitleScriptExpression
     let hooks = events.reduce(into: [String: [Matcher]]()) { result, event in
       let isToolUse = event.0 == "PreToolUse"
       let isNotification = event.0 == "Notification" && backend == .claudeCode
@@ -409,6 +650,12 @@ public enum PresenceHooks {
       }
       if event.0 == "SessionStart" && backend == .claudeCode {
         commands.append(Command(command: captureSessionID(sessionsDirectory: sessions)))
+      }
+      if includeSessionTitle && backend == .claudeCode
+        && (event.0 == "SessionStart" || event.0 == "UserPromptSubmit")
+      {
+        commands.append(
+          Command(command: reportSessionTitle(event: event.0, scriptPath: sessionTitle)))
       }
       // Turn end and session end are when the spend just changed and the session can
       // afford a transcript read — never per tool call.
@@ -448,6 +695,10 @@ public enum PresenceHooks {
         .write(to: usageScriptFile, atomically: true, encoding: .utf8)
       try? notificationScript(zmxPath: ZmxLocator.binaryURL.path)
         .write(to: notificationScriptFile, atomically: true, encoding: .utf8)
+      if backend == .claudeCode {
+        try? sessionTitleScript()
+          .write(to: sessionTitleScriptFile, atomically: true, encoding: .utf8)
+      }
       if backend == .openCode {
         // Not best-effort: the config names this file, and OpenCode reports a plugin it
         // cannot load as an error in the session. No plugin means no config.
@@ -543,7 +794,8 @@ public enum PresenceHooks {
         sessionsDirectory: remoteSessionsExpression,
         activityScriptPath: remoteActivityScriptExpression,
         usageScriptPath: remoteUsageScriptExpression,
-        notificationScriptPath: remoteNotificationScriptExpression)
+        notificationScriptPath: remoteNotificationScriptExpression,
+        includeSessionTitle: false)
     else { return nil }
     // `|| true` so both call sites can chain it with `&&` — a failed write must never
     // block the launch it precedes. The reporters go first: the settings that name them

@@ -1705,6 +1705,8 @@ public enum ZmxSessionLauncher {
     let sessionName: String? =
       node.backend == .copilotCLI
       ? nil : SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    let resumeName = SessionNaming.resumeDisplayName(
+      forTitle: node.title, nodeID: node.id, backend: node.backend, projectPath: projectPath)
     let resumeArgs =
       nodArguments(forNode: node, projectPath: projectPath, settings: settings, fresh: false)
       + node.backend.launchArguments(
@@ -1714,7 +1716,7 @@ public enum ZmxSessionLauncher {
         sessionName: sessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: SessionNaming.displayName(forTitle: node.title), resuming: true,
+        displayName: resumeName, resuming: true,
         trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
       + node.backend.resumeArguments(sessionID: sessionID)
     return [
@@ -2946,6 +2948,12 @@ public enum ZmxSessionLauncher {
       let resumeArgs = resumeArguments(
         forNode: node, sessionID: sessionID, projectPath: projectPath)
     {
+      if SessionNaming.resumeDisplayName(
+        forTitle: node.title, nodeID: node.id, backend: node.backend, projectPath: projectPath)
+        != nil
+      {
+        SessionNaming.recordLaunchTitle(for: node)
+      }
       await atomicCheckOrRun(
         sessionName: name, agent: readinessAgent(forNode: node), runArguments: resumeArgs,
         zmxPath: zmxPath, workingDirectory: wd,
@@ -2984,6 +2992,7 @@ public enum ZmxSessionLauncher {
     let copilotSessionBefore =
       firstPassMessage(for: node) != nil
       ? CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent : nil
+    SessionNaming.recordLaunchTitle(for: node)
     await atomicCheckOrRun(
       sessionName: name, agent: readinessAgent(forNode: node), runArguments: runArgs,
       zmxPath: zmxPath, workingDirectory: wd,

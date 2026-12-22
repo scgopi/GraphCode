@@ -415,11 +415,15 @@ extension CLISessionBackendKind {
   }
 
   /// What to type into a live session to show a loop's new title, for the backends that
-  /// apply it mid-turn without interrupting. `nil` when the session can't be renamed.
-  public func renameCommand(displayName: String?, sessionName: String) -> String? {
+  /// apply it mid-turn without interrupting. Local Claude Code receives title updates
+  /// through its hooks instead; remote Claude keeps the typed fallback until remote hooks
+  /// carry desired titles.
+  public func renameCommand(
+    displayName: String?, sessionName: String, isRemote: Bool = false
+  ) -> String? {
     guard let name = displayName.flatMap(Self.sessionLabel) else { return nil }
     switch self {
-    case .claudeCode: return "/rename \(name)"
+    case .claudeCode: return isRemote ? "/rename \(name)" : nil
     case .copilotCLI:
       return "/rename \(Self.copilotSessionName(title: name, sessionName: sessionName))"
     case .codex, .openCode, .pi, .antigravity, .nod: return nil

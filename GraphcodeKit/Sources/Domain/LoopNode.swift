@@ -129,6 +129,11 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
   /// `nil` until the summary producer is switched on in Settings, which is where it stays
   /// for anyone who never turns the experiment on.
   public var summary: LoopSummary?
+  /// Last observed or applied Claude Code session title, persisted so daemon restarts do
+  /// not re-apply an old `custom-title` record over a newer sidebar rename.
+  public var sessionTitle: String?
+  /// Deadline until which initial Claude launch waits for a suggested title.
+  public var awaitingTitleUntil: Date?
   /// The same run, drawn — a Mermaid flowchart or a table, composed once per finished pass
   /// and rendered natively by the rail (`SummaryBoard`).
   ///
@@ -231,6 +236,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     usage: UsageSample? = nil,
     activity: String? = nil,
     summary: LoopSummary? = nil,
+    sessionTitle: String? = nil,
+    awaitingTitleUntil: Date? = nil,
     board: SummaryBoard? = nil,
     presence: PresenceReading? = nil,
     metricHistory: [MetricSample] = [],
@@ -262,6 +269,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     self.usage = usage
     self.activity = activity
     self.summary = summary
+    self.sessionTitle = sessionTitle
+    self.awaitingTitleUntil = awaitingTitleUntil
     self.board = board
     self.presence = presence
     self.metricHistory = metricHistory
@@ -572,6 +581,12 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     return runsUnattended && displayState != .failed
   }
 
+  /// Whether this loop is currently holding its first Claude launch for a suggested title.
+  public func isAwaitingInitialTitle(at now: Date = Date()) -> Bool {
+    guard backend == .claudeCode, let until = awaitingTitleUntil else { return false }
+    return until > now
+  }
+
   /// Whether this node has finished for good. Used to stop a resolved goal from being
   /// re-pursued when its project is reloaded.
   public var isResolved: Bool {
@@ -588,7 +603,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     case worktreeBinding, subGraph, pilotState, usage, metricHistory, createdBy
     case lastMailroomRead, mailroomWatch
     case state, createdAt, activity, presence, firstInstruction, pausesBeforeWritesOnly
-    case summary, board, heartbeatIntervalSeconds, stallReason, attachments
+    case summary, sessionTitle, awaitingTitleUntil, board, heartbeatIntervalSeconds, stallReason
+    case attachments
     case createdFromTemplateID, templateFollow, sessionRestarts, launchFailure, resolution
     case pendingCompletion, goalSetAt, lineage
   }
@@ -628,6 +644,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     // account of a run, and a resolved loop's is the thing worth reading after the fact.
     // It is bounded by construction, so a graph file cannot grow on it.
     summary = try container.decodeIfPresent(LoopSummary.self, forKey: .summary)
+    sessionTitle = try container.decodeIfPresent(String.self, forKey: .sessionTitle)
+    awaitingTitleUntil = try container.decodeIfPresent(Date.self, forKey: .awaitingTitleUntil)
     // Survives a reload for the reason above, and one more: it cost a model call, and a
     // picture that has to be paid for again on every relaunch is a picture nobody keeps.
     board = try container.decodeIfPresent(SummaryBoard.self, forKey: .board)
