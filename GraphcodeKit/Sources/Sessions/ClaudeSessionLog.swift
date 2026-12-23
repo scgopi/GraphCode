@@ -256,7 +256,8 @@ public enum ClaudeSessionLog {
   public static func sessionTitle(of node: LoopNode, projectPath: String? = nil) async -> String? {
     guard projectPath.flatMap(RemoteProjectLocation.parse(projectPath:)) == nil,
       let sessionID = SessionIDStore.load(forNodeID: node.id),
-      let transcript = transcript(forSessionID: sessionID),
+      let transcript = await TranscriptFreshness.titles.cachedTranscript(
+        forSessionID: sessionID, resolve: { transcript(forSessionID: sessionID) }),
       await TranscriptFreshness.titles.hasChanged(transcript, forNode: node.id)
     else { return nil }
     return customTitle(inLines: SummaryBeatBuilder.tailLines(of: transcript))

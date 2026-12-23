@@ -59,12 +59,12 @@ public enum SessionNaming {
   }
 
   /// Records that a Claude session was launched or resumed with `--name <label>`.
+  /// Always updates both `.applied-title` and `.title` so a stale `.title` can never
+  /// revert the launched name on the next hook invocation.
   public static func recordLaunchTitle(for node: LoopNode) {
     guard node.backend == .claudeCode, let label = label(forTitle: node.title) else { return }
     writeAppliedTitle(label, forNodeID: node.id)
-    if readDesiredTitle(forNodeID: node.id) == nil {
-      writeDesiredTitle(label, forNodeID: node.id)
-    }
+    writeDesiredTitle(label, forNodeID: node.id)
   }
 
   /// Title to pass to `--name` when resuming a local Claude session. If this loop predates

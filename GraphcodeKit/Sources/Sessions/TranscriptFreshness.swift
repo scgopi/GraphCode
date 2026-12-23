@@ -28,6 +28,21 @@ actor TranscriptFreshness {
   static let titles = TranscriptFreshness()
 
   private var seen: [UUID: Date] = [:]
+  private var cachedPaths: [String: URL] = [:]
+
+  /// Resolves and caches a session's transcript path so quiet loops (including resolved
+  /// ones) pay one `stat` per poll rather than walking project directories.
+  func cachedTranscript(forSessionID sessionID: String, resolve: () -> URL?) -> URL? {
+    if let cached = cachedPaths[sessionID], FileManager.default.fileExists(atPath: cached.path) {
+      return cached
+    }
+    guard let found = resolve() else {
+      cachedPaths[sessionID] = nil
+      return nil
+    }
+    cachedPaths[sessionID] = found
+    return found
+  }
 
   /// True when `url` has been modified since this node last read it — and records the new
   /// date, so a caller that asks twice without a write in between gets `false` the second

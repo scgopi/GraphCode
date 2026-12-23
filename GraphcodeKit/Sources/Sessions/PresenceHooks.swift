@@ -194,9 +194,10 @@ public enum PresenceHooks {
   /// Delivers graphcode's desired title to Claude Code via `hookSpecificOutput.sessionTitle`.
   ///
   /// Uses a three-way comparison against the last applied title so an in-session `/rename`
-  /// is never overwritten, skips `UserPromptSubmit` in ~1ms via `cmp` when already synced,
-  /// and parses/escapes JSON in pure POSIX `awk` (`LC_ALL=C`) with no `python3` dependency
-  /// (which on Macs without Xcode Command Line Tools is a stub that triggers a GUI prompt).
+  /// is never overwritten, skips `UserPromptSubmit` in ~5ms via `cmp` when already synced,
+  /// and streams stdin in linear O(N) time with `RS="\""` under `LC_ALL=C awk` (skipping
+  /// unneeded string values like large prompts without building them, and using no
+  /// `python3` dependency that could trigger macOS's CLT stub dialog).
   static func sessionTitleScript(
     sessionsDirectory: String = localSessionsExpression,
     rampFlagPath: String = localSessionNamingRampExpression
@@ -229,13 +230,15 @@ public enum PresenceHooks {
         ctl[sprintf("%c", 8)] = "\\b"; ctl[sprintf("%c", 12)] = "\\f"
         ctl["\n"] = "\\n"; ctl["\r"] = "\\r"; ctl["\t"] = "\\t"
       }
-      function read_file(path,    s, line, first, rc, c) {
+      function read_file(path,    s, line, first, rc, c, saved_rs) {
+        saved_rs = RS; RS = "\n"
         s = ""; first = 1
         while ((rc = (getline line < path)) > 0) {
           s = first ? line : (s "\n" line)
           first = 0
         }
         if (rc == 0) close(path)
+        RS = saved_rs
         while (length(s) > 0) {
           c = substr(s, length(s), 1)
           if (c == "\n" || c == "\r") s = substr(s, 1, length(s) - 1)
@@ -258,6 +261,11 @@ public enum PresenceHooks {
         }
         return "\"" out "\""
       }
+      function trailing_bs(s,    n, k) {
+        n = length(s); k = 0
+        while (k < n && substr(s, n - k, 1) == "\\") k++
+        return k
+      }
       function utf8(cp) {
         if (cp < 128) return sprintf("%c", cp)
         if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
@@ -276,118 +284,118 @@ public enum PresenceHooks {
         }
         return v
       }
-      function skip_ws(s, p, n,    c) {
-        while (p <= n) {
-          c = substr(s, p, 1)
-          if (c == " " || c == "\t" || c == "\n" || c == "\r") p++
-          else break
-        }
-        return p
-      }
-      function parse_str(s, p, n,    out, c, cp, lo) {
-        if (substr(s, p, 1) != "\"") return 0
-        p++; out = ""
-        while (p <= n) {
-          c = substr(s, p, 1)
-          if (c == "\"") { p_str = out; p_pos = p + 1; return 1 }
-          if (c == "\\") {
-            p++
-            if (p > n) return 0
-            c = substr(s, p, 1)
-            if (c == "\"" || c == "\\" || c == "/") out = out c
-            else if (c == "b") out = out sprintf("%c", 8)
-            else if (c == "f") out = out sprintf("%c", 12)
-            else if (c == "n") out = out "\n"
-            else if (c == "r") out = out "\r"
-            else if (c == "t") out = out "\t"
-            else if (c == "u") {
-              if (p + 4 > n) return 0
-              cp = hex4(s, p + 1)
-              if (cp < 0) return 0
-              p += 4
-              if (cp >= 55296 && cp <= 56319 && substr(s, p + 1, 2) == "\\u" && p + 6 <= n) {
-                lo = hex4(s, p + 3)
-                if (lo >= 56320 && lo <= 57343) {
-                  cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
-                  p += 6
-                }
-              }
-              out = out utf8(cp)
-            } else return 0
-          } else {
-            out = out c
-          }
-          p++
-        }
-        return 0
-      }
-      function skip_val(s, p, n,    c, depth, in_s) {
-        c = substr(s, p, 1)
-        if (c == "\"") return parse_str(s, p, n) ? p_pos : 0
-        if (c == "{" || c == "[") {
-          depth = 0; in_s = 0
-          while (p <= n) {
-            c = substr(s, p, 1)
-            if (in_s) {
-              if (c == "\\") { p += 2; continue }
-              if (c == "\"") in_s = 0
-            } else {
-              if (c == "\"") in_s = 1
-              else if (c == "{" || c == "[") depth++
-              else if (c == "}" || c == "]") {
-                depth--
-                if (depth == 0) return p + 1
+      function unescape(s,    out, bs, n, c, cp, lo) {
+        if (index(s, "\\") == 0) return s
+        out = ""
+        while ((bs = index(s, "\\")) > 0) {
+          if (bs > 1) out = out substr(s, 1, bs - 1)
+          n = length(s)
+          if (bs == n) { bad = 1; return "" }
+          c = substr(s, bs + 1, 1)
+          if (c == "\"" || c == "\\" || c == "/") { out = out c; s = substr(s, bs + 2) }
+          else if (c == "b") { out = out sprintf("%c", 8); s = substr(s, bs + 2) }
+          else if (c == "f") { out = out sprintf("%c", 12); s = substr(s, bs + 2) }
+          else if (c == "n") { out = out "\n"; s = substr(s, bs + 2) }
+          else if (c == "r") { out = out "\r"; s = substr(s, bs + 2) }
+          else if (c == "t") { out = out "\t"; s = substr(s, bs + 2) }
+          else if (c == "u") {
+            if (bs + 5 > n) { bad = 1; return "" }
+            cp = hex4(s, bs + 2)
+            if (cp < 0) { bad = 1; return "" }
+            s = substr(s, bs + 6)
+            if (cp >= 55296 && cp <= 56319 && substr(s, 1, 2) == "\\u" && length(s) >= 6) {
+              lo = hex4(s, 3)
+              if (lo >= 56320 && lo <= 57343) {
+                cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                s = substr(s, 7)
               }
             }
-            p++
-          }
-          return 0
+            out = out utf8(cp)
+          } else { bad = 1; return "" }
         }
-        while (p <= n) {
-          c = substr(s, p, 1)
-          if (c == "," || c == "}" || c == " " || c == "\t" || c == "\n" || c == "\r") break
-          p++
-        }
-        return p
+        return out s
       }
-      BEGIN { init_tables(); buf = ""; first_in = 1 }
-      { buf = first_in ? $0 : (buf "\n" $0); first_in = 0 }
-      END {
-        n = length(buf)
-        p = skip_ws(buf, 1, n)
-        if (substr(buf, p, 1) != "{") exit 0
-        p = skip_ws(buf, p + 1, n)
-        source = ""; session_title = ""; valid = 0
-        if (substr(buf, p, 1) == "}") {
-          p = skip_ws(buf, p + 1, n)
-          valid = (p > n)
+      BEGIN {
+        RS = "\""
+        init_tables()
+        in_str = 0; depth = 0; started = 0; done = 0; bad = 0
+        state = 0
+        cur_key = ""; capture = 0; str_buf = ""; str_first = 1
+        source = ""; session_title = ""
+      }
+      {
+        if (bad) next
+        if (done) { bad = 1; next }
+        if (!in_str) {
+          chunk = $0
+          gsub(/[ \t\n\r]+/, "", chunk)
+          n = length(chunk)
+          for (i = 1; i <= n; i++) {
+            c = substr(chunk, i, 1)
+            if (done) { bad = 1; break }
+            if (!started) {
+              if (c == "{") { started = 1; depth = 1; state = 0; continue }
+              bad = 1; break
+            }
+            if (c == "{" || c == "[") {
+              if (depth == 1) {
+                if (state != 2) { bad = 1; break }
+                state = 3
+              }
+              depth++
+            } else if (c == "}" || c == "]") {
+              depth--
+              if (depth < 0) { bad = 1; break }
+              if (depth == 0) {
+                if (c != "}" || (state != 0 && state != 3)) { bad = 1; break }
+                done = 1
+              }
+            } else if (depth == 1) {
+              if (c == ":") {
+                if (state != 1) { bad = 1; break }
+                state = 2
+              } else if (c == ",") {
+                if (state != 3) { bad = 1; break }
+                state = 0
+              } else if (state == 2) {
+                state = 3
+              }
+            }
+          }
+          if (bad) next
+          if (!done) {
+            if (depth == 1 && state != 0 && state != 2) { bad = 1; next }
+            if (depth == 1 && (state == 0 || cur_key == "source" || cur_key == "session_title")) {
+              capture = 1
+            } else {
+              capture = 0
+            }
+            str_buf = ""; str_first = 1
+            in_str = 1
+          }
         } else {
-          while (p <= n) {
-            if (!parse_str(buf, p, n)) exit 0
-            key = p_str; p = skip_ws(buf, p_pos, n)
-            if (substr(buf, p, 1) != ":") exit 0
-            p = skip_ws(buf, p + 1, n)
-            if (substr(buf, p, 1) == "\"") {
-              if (!parse_str(buf, p, n)) exit 0
-              if (key == "source") source = p_str
-              else if (key == "session_title") session_title = p_str
-              p = p_pos
-            } else {
-              p = skip_val(buf, p, n)
-              if (p == 0) exit 0
-            }
-            p = skip_ws(buf, p, n)
-            c = substr(buf, p, 1)
-            if (c == ",") { p = skip_ws(buf, p + 1, n); continue }
-            if (c == "}") {
-              p = skip_ws(buf, p + 1, n)
-              valid = (p > n)
-              break
-            }
-            exit 0
+          if (capture) {
+            str_buf = str_first ? $0 : (str_buf "\"" $0)
+            str_first = 0
           }
+          if (trailing_bs($0) % 2 == 1) next
+          in_str = 0
+          if (depth == 1) {
+            if (state == 0) {
+              cur_key = unescape(str_buf)
+              state = 1
+            } else if (state == 2) {
+              if (cur_key == "source") source = unescape(str_buf)
+              else if (cur_key == "session_title") session_title = unescape(str_buf)
+              cur_key = ""
+              state = 3
+            }
+          }
+          str_buf = ""; str_first = 1
         }
-        if (!valid) exit 0
+      }
+      END {
+        if (bad || !done || in_str) exit 0
         event = ENVIRON["GC_EVENT"]
         if (event == "SessionStart" && source != "startup" && source != "resume" && source != "fork") {
           exit 0

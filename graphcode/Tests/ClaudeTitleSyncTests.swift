@@ -790,7 +790,7 @@ struct ClaudeTitleReconciliationTests {
   }
 
   @Test
-  func resolvedLoopsAndRampOffDoNotPollSessionTitles() async {
+  func resolvedLocalLoopsReconcileOnPollWhileRampOffSkipsAll() async {
     let asked = LockIsolated(0)
     let store = GraphStore(
       graph: LoopGraph(
@@ -799,9 +799,9 @@ struct ClaudeTitleReconciliationTests {
           claudeNode(title: "Done", state: .succeeded),
           claudeNode(title: "Live", state: .running),
         ]),
-      onReadSessionTitle: { _, _ in
+      onReadSessionTitle: { node, _ in
         asked.withValue { $0 += 1 }
-        return "Changed"
+        return node.state == .succeeded ? "FollowUpRename" : "Changed"
       },
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) })
     let fd = await attach(to: store)
@@ -813,12 +813,12 @@ struct ClaudeTitleReconciliationTests {
     }
     #expect(asked.value == 0)
 
-    // Ramp on: only the unresolved loop is polled.
+    // Ramp on: both live and resolved local Claude loops reconcile `/rename`.
     await SessionNaming.$rampOverride.withValue(true) {
       await store.pollPresence()
     }
-    #expect(asked.value == 1)
-    #expect(await store.graph.nodes[0].title == "Done")
+    #expect(asked.value == 2)
+    #expect(await store.graph.nodes[0].title == "FollowUpRename")
     #expect(await store.graph.nodes[1].title == "Changed")
   }
 

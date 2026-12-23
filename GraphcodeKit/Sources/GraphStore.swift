@@ -1658,8 +1658,14 @@ public actor GraphStore {
       onDeliverMessage: onDeliverMessage,
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
+      onReadSessionTitle: onReadSessionTitle,
+      onReadCurrentSessionTitle: onReadCurrentSessionTitle,
       onAppendMemory: onAppendMemory,
       onRemoveMemory: onRemoveMemory,
+      onSyncSessionTitle: onSyncSessionTitle,
+      onReadAppliedSessionTitle: onReadAppliedSessionTitle,
+      onRecordAppliedSessionTitle: onRecordAppliedSessionTitle,
+      onRemoveSessionTitle: onRemoveSessionTitle,
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,
@@ -2104,7 +2110,9 @@ public actor GraphStore {
     guard SessionNaming.isRampedOn, let onReadSessionTitle else { return false }
     let path = graph.project.path
     var persisted = false
-    for node in graph.nodes where !node.isResolved && node.backend == .claudeCode {
+    // Include resolved loops too: their sessions stay open for follow-up questions (#704),
+    // and `TranscriptFreshness.titles` keeps quiet loops at one `stat` per poll.
+    for node in graph.nodes where node.backend == .claudeCode {
       guard let observed = await onReadSessionTitle(node, path),
         let observedLabel = CLISessionBackendKind.sessionLabel(observed),
         observedLabel != node.sessionTitle
@@ -2826,11 +2834,27 @@ public actor GraphStore {
       await ensureChatSession(node)
       return
     }
-    guard let node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
+    guard var node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
       let onResumeSession
     else { return }
     resolvedSessionsOpened[nodeID] = Date()
     let path = graph.project.path
+    // Reconcile any in-session `/rename` from before the resolved session ended so
+    // resuming with `--name` carries that title rather than overwriting it.
+    if SessionNaming.isRampedOn, node.backend == .claudeCode,
+      let current = onReadCurrentSessionTitle?(node, path)
+        .flatMap(CLISessionBackendKind.sessionLabel),
+      current != node.sessionTitle
+    {
+      let applied = onReadAppliedSessionTitle?(node.id)
+      graph.nodes[id: node.id]?.sessionTitle = current
+      if current != applied {
+        renameNode(node.id, to: current)
+        onSyncSessionTitle?(node.id, current)
+        onRecordAppliedSessionTitle?(node.id, current)
+      }
+      if let updated = graph.nodes[id: node.id] { node = updated }
+    }
     // Live: nothing to bring back. Unknown: nothing may be launched into a session that
     // may be running; opening the loop again asks again.
     switch await sessionLiveness(of: node) {
@@ -3364,6 +3388,7 @@ public actor GraphStore {
     for worker in node.subGraph?.nodesAtAnyDepth ?? [] {
       terminateSession(worker)
       onRemoveMemory?(worker.id)
+      onRemoveSessionTitle?(worker.id)
       cancelGoalPoller(worker.id)
       cancelHeartbeat(worker.id)
     }
@@ -4828,12 +4853,18 @@ public actor GraphStore {
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
       onReadUsage: onReadUsage,
+      onReadSessionTitle: onReadSessionTitle,
+      onReadCurrentSessionTitle: onReadCurrentSessionTitle,
       onReadPresence: onReadPresence,
       onReadGoalVerdict: onReadGoalVerdict,
       onSessionAlive: onSessionAlive,
       onSessionLiveness: onSessionLiveness,
       onAppendMemory: onAppendMemory,
       onRemoveMemory: onRemoveMemory,
+      onSyncSessionTitle: onSyncSessionTitle,
+      onReadAppliedSessionTitle: onReadAppliedSessionTitle,
+      onRecordAppliedSessionTitle: onRecordAppliedSessionTitle,
+      onRemoveSessionTitle: onRemoveSessionTitle,
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,

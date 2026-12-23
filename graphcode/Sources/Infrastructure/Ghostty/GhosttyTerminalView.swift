@@ -106,9 +106,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         let label = CLISessionBackendKind.sessionLabel(effectiveName)
       {
         SessionNaming.writeAppliedTitle(label, forNodeID: nodeID)
-        if SessionNaming.readDesiredTitle(forNodeID: nodeID) == nil {
-          SessionNaming.writeDesiredTitle(label, forNodeID: nodeID)
-        }
+        SessionNaming.writeDesiredTitle(label, forNodeID: nodeID)
       }
       return GhosttyTerminalNSView(
         command: command(briefingPath: briefingPath),
