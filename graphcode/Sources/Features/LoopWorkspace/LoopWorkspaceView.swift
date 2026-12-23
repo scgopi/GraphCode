@@ -12,6 +12,9 @@ struct LoopWorkspaceView: View {
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
   @State private var now = Date()
+  /// Updated when a blank-titled Claude launch hold expires locally so the pane never
+  /// stays blocked if a daemon broadcast is delayed.
+  @State private var titleHoldNow = Date()
   /// Followed live rather than captured once, like `AppView`'s activity strip: a board
   /// switched on in Settings should appear without a relaunch, and `SettingsModel` is
   /// `@Observable`, so reading it here re-renders on the same pass the toggle does.
@@ -328,6 +331,8 @@ struct LoopWorkspaceView: View {
         onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
       if ref.launchesClaudeCode && isChat {
         chat(tab: tab, ref: ref)
+      } else if holdsTerminalForInitialTitle(ref) {
+        initialTitleWaitPane
       } else {
         terminal(tab: tab, ref: ref)
       }
@@ -337,6 +342,38 @@ struct LoopWorkspaceView: View {
     // what used to be `tab.secondary`, see `.paneClosed`) would keep reusing the old
     // primary's `NSView`/session instead of picking up the surviving one.
     .id(ref.id)
+  }
+
+  /// Pure gate deciding whether a pane should wait for a blank-titled Claude loop's
+  /// suggested title before spawning its terminal process.
+  static func shouldHoldTerminalForInitialTitle(
+    node: LoopNode, launchesClaudeCode: Bool, isRetained: Bool, hasBankedSessionID: Bool,
+    now: Date = Date()
+  ) -> Bool {
+    launchesClaudeCode && SessionNaming.isRampedOn && node.isAwaitingInitialTitle(at: now)
+      && !isRetained && !hasBankedSessionID
+  }
+
+  private func holdsTerminalForInitialTitle(_ ref: SurfaceRef) -> Bool {
+    Self.shouldHoldTerminalForInitialTitle(
+      node: store.node,
+      launchesClaudeCode: ref.launchesClaudeCode,
+      isRetained: TerminalSurfaceStore.shared.isRetained(ref.id),
+      hasBankedSessionID: SessionIDStore.load(forNodeID: store.node.id) != nil,
+      now: titleHoldNow)
+  }
+
+  private var initialTitleWaitPane: some View {
+    Theme.canvasTone
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .task(id: store.node.awaitingTitleUntil) {
+        guard let until = store.node.awaitingTitleUntil else { return }
+        let remaining = until.timeIntervalSinceNow
+        if remaining > 0 {
+          try? await Task.sleep(for: .seconds(remaining))
+        }
+        titleHoldNow = Date()
+      }
   }
 
   /// Nod's loops open in a chat where a CLI's terminal would be — the same tab strip and

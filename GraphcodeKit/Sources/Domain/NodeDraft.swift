@@ -78,6 +78,9 @@ public struct NodeDraft: Codable, Equatable, Sendable {
   /// the creation-time snapshot; this only says what to re-read next run.
   public var templateFollow: TemplateFollow?
   public var lineage: LoopLineage?
+  /// True when the app created a blank-titled Claude loop and is running title suggestion,
+  /// so the first session launch waits briefly for `--name` instead of starting unnamed.
+  public var awaitsSuggestedTitle: Bool
 
   public init(
     id: UUID = UUID(),
@@ -97,7 +100,8 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     attachments: [PromptAttachment] = [],
     createdFromTemplateID: UUID? = nil,
     templateFollow: TemplateFollow? = nil,
-    lineage: LoopLineage? = nil
+    lineage: LoopLineage? = nil,
+    awaitsSuggestedTitle: Bool = false
   ) {
     self.id = id
     self.title = title
@@ -117,6 +121,7 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     self.createdFromTemplateID = createdFromTemplateID
     self.templateFollow = templateFollow
     self.lineage = lineage
+    self.awaitsSuggestedTitle = awaitsSuggestedTitle
   }
 
   /// docs/08-quality-and-token-budgets.md wants the cheap-to-ignore version of each
@@ -236,7 +241,7 @@ extension NodeDraft {
     case id, title, loopType, checkDescription, triggerPrompt, goal, backend, modelTier
     case worktree, subGraph, createdBy, firstInstruction, pausesBeforeWritesOnly
     case heartbeatIntervalSeconds, attachments
-    case createdFromTemplateID, templateFollow, lineage
+    case createdFromTemplateID, templateFollow, lineage, awaitsSuggestedTitle
   }
 
   /// `id` is `decodeIfPresent` because drafts also arrive over the wire from a CLI that
@@ -272,5 +277,7 @@ extension NodeDraft {
     templateFollow =
       try container.decodeIfPresent(TemplateFollow.self, forKey: .templateFollow)
     lineage = try? container.decodeIfPresent(LoopLineage.self, forKey: .lineage)
+    awaitsSuggestedTitle =
+      try container.decodeIfPresent(Bool.self, forKey: .awaitsSuggestedTitle) ?? false
   }
 }
