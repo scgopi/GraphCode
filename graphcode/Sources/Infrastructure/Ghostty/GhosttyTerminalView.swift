@@ -98,6 +98,16 @@ struct GhosttyTerminalView: NSViewRepresentable {
       // Written once per surface build, not held: like `ZmxSessionLauncher`, rewriting
       // on launch means the briefing never goes stale against an upgraded graphcode.
       let briefingPath = self.briefingFile()?.path
+      if launchesClaudeCode, backend == .claudeCode, remoteLocation == nil,
+        let loopTitle,
+        let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName),
+        let effectiveName = SessionNaming.resumeDisplayName(
+          forTitle: loopTitle, nodeID: nodeID, backend: backend, projectPath: projectPath),
+        let label = CLISessionBackendKind.sessionLabel(effectiveName)
+      {
+        SessionNaming.writeAppliedTitle(label, forNodeID: nodeID)
+        SessionNaming.writeDesiredTitle(label, forNodeID: nodeID)
+      }
       return GhosttyTerminalNSView(
         command: command(briefingPath: briefingPath),
         workingDirectory: effectiveWorkingDirectory,
@@ -240,6 +250,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
     parts += backend.versionArguments(settings).map(PresenceHooks.singleQuoted)
     if !model.isEmpty { parts.append(model) }
     if !permissions.isEmpty { parts.append(permissions) }
+    let trusted =
+      remoteLocation.map { [$0.remotePath] }
+      ?? workingDirectory.map(GraphcodeSettings.AntigravityPermissions.localSpellings) ?? []
+    parts += backend.trustArguments(settings, folders: trusted)
+      .map(PresenceHooks.singleQuoted)
     return parts
   }
 
@@ -266,6 +281,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
       parts.insert(contentsOf: ["env", "OPENCODE_CONFIG=\"\(path)\""], at: 1)
     } else if backend == .pi {
       parts.append("-e \"\(path)\"")
+    } else if backend == .antigravity {
+      parts.append("--add-dir \"\(path)\"")
     }
   }
 

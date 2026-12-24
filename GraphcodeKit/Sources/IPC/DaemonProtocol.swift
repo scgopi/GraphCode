@@ -152,6 +152,9 @@ public indirect enum GraphCommand: Codable, Sendable, Equatable {
   /// An empty or whitespace-only title is refused rather than applied: the graph, the
   /// sidebar, and the canvas would all render a nameless card, and there is no undo.
   case renameNode(UUID, title: String)
+  /// Releases a blank-titled Claude launch hold immediately when title suggestion finishes
+  /// without a name (failure, missing CLI, or collision).
+  case releaseTitleLaunchHold(UUID)
   /// Edit a live loop's configuration — the partial-edit counterpart to `renameNode`,
   /// carrying only the fields being changed (`NodeUpdate`). Observer-side fields
   /// (predicate, intervals, metric) apply immediately; session-facing ones (goal

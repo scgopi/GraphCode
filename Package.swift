@@ -43,6 +43,7 @@ import PackageDescription
       "Sessions/NodeMemory.swift",
       "GraphcodeSettingsStore.swift",
       "Sessions/AgentEnvironment.swift",
+      "Sessions/AntigravityPresenceHooks.swift",
       "Sessions/CLISessionBackend.swift",
       "Sessions/ClaudeSessionLog.swift",
       "Sessions/ClaudeCodeTrust.swift",

@@ -125,7 +125,7 @@ struct GraphcodeSettingsTests {
     // every new loop to something that never starts. It has one now (issue #1).
     #expect(
       CLISessionBackendKind.offerableAsDefault == [
-        .claudeCode, .copilotCLI, .codex, .openCode, .pi,
+        .claudeCode, .copilotCLI, .codex, .openCode, .pi, .antigravity,
       ])
     #expect(GraphcodeSettings(defaultBackend: .codex).defaultBackend == .codex)
   }

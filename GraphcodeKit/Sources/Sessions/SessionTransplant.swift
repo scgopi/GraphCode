@@ -54,7 +54,7 @@ public enum SessionTransplant {
     let workingDirectory = node.worktreeBinding?.worktreePath ?? projectPath
     switch node.backend {
     case .claudeCode:
-      guard let sessionID = SessionIDStore.load(forNodeID: node.id) else { return nil }
+      guard let sessionID = bankedSessionID(forNodeID: node.id) else { return nil }
       guard let url = findClaudeTranscript(sessionID: sessionID),
         let transcript = try? Data(contentsOf: url)
       else { return nil }
@@ -89,7 +89,7 @@ public enum SessionTransplant {
         files: ["rollout.jsonl": rollout])
 
     case .pi:
-      guard let sessionID = SessionIDStore.load(forNodeID: node.id),
+      guard let sessionID = bankedSessionID(forNodeID: node.id),
         let url = findPiSession(sessionID: sessionID),
         let session = try? Data(contentsOf: url)
       else { return nil }
@@ -98,13 +98,24 @@ public enum SessionTransplant {
         sourceWorkingDirectory: workingDirectory,
         files: ["session.jsonl": session])
 
-    case .openCode, .nod:
+    case .openCode, .antigravity, .nod:
+      // Antigravity's conversations live in a store shared by every session on the machine
+      // too, so an exported Antigravity loop starts fresh as well.
       // OpenCode's conversations live in one SQLite database shared by every session on
       // the machine, not in a file per session that can be lifted out. Its own
       // `opencode export` could produce one, but nothing imports it back into a *fresh*
       // identity, so an exported OpenCode loop starts fresh — as every Codex one does.
       return nil
     }
+  }
+
+  /// The pointer, else the newest id in the history beside it: a resume removes the
+  /// pointer before it starts and relies on the backend's hook to write it back, and a
+  /// hook that never ran — an older Claude Code that does not export its session id —
+  /// leaves only the history line the install or an earlier start wrote.
+  static func bankedSessionID(forNodeID nodeID: UUID) -> String? {
+    SessionIDStore.load(forNodeID: nodeID)
+      ?? SessionIDStore.history(forNodeID: nodeID).last?.sessionID
   }
 
   // MARK: - Remote export
@@ -240,9 +251,12 @@ public enum SessionTransplant {
     forNode node: LoopNode, at location: RemoteProjectLocation
   ) -> String? {
     let idFile = PresenceHooks.remoteSessionIDExpression(forNodeID: node.id)
+    let historyFallback =
+      "[ -n \"$S\" ] || S=$(awk 'END { print $2 }' "
+      + "\(PresenceHooks.remoteSessionsExpression)/\"\(node.id.uuidString).history\" 2>/dev/null)"
     switch node.backend {
     case .claudeCode:
-      return "S=$(cat \(idFile) 2>/dev/null); [ -n \"$S\" ] || exit 0; "
+      return "S=$(cat \(idFile) 2>/dev/null); \(historyFallback); [ -n \"$S\" ] || exit 0; "
         + "F=$(ls -t \"$HOME\"/.claude/projects/*/\"$S\".jsonl 2>/dev/null | head -1); "
         + "[ -n \"$F\" ] || exit 0; exec tar -cf - -C \"$(dirname \"$F\")\" \"$S.jsonl\""
     case .copilotCLI:
@@ -264,10 +278,10 @@ public enum SessionTransplant {
         + "then F=\"$f\"; break; fi; done; "
         + "[ -n \"$F\" ] || exit 0; exec tar -cf - -C \"$(dirname \"$F\")\" \"$(basename \"$F\")\""
     case .pi:
-      return "S=$(cat \(idFile) 2>/dev/null); [ -n \"$S\" ] || exit 0; "
+      return "S=$(cat \(idFile) 2>/dev/null); \(historyFallback); [ -n \"$S\" ] || exit 0; "
         + "F=$(ls -t \"$HOME\"/.pi/agent/sessions/*/*_\"$S\".jsonl 2>/dev/null | head -1); "
         + "[ -n \"$F\" ] || exit 0; exec tar -cf - -C \"$(dirname \"$F\")\" \"$(basename \"$F\")\""
-    case .openCode, .nod:
+    case .openCode, .antigravity, .nod:
       return nil
     }
   }
@@ -324,7 +338,7 @@ public enum SessionTransplant {
       return Artifact(
         backend: .pi, sessionID: sessionID,
         sourceWorkingDirectory: workingDirectory, files: ["session.jsonl": only.data])
-    case .openCode, .nod:
+    case .openCode, .antigravity, .nod:
       return nil
     }
   }
@@ -366,7 +380,7 @@ public enum SessionTransplant {
     case .copilotCLI: return restoreCopilot(artifact, forNodeID: nodeID)
     case .codex: return restoreCodex(artifact, projectPath: projectPath)
     case .pi: return restorePi(artifact, forNodeID: nodeID, projectPath: projectPath)
-    case .openCode, .nod: return nil
+    case .openCode, .antigravity, .nod: return nil
     }
   }
 
@@ -450,7 +464,7 @@ public enum SessionTransplant {
           workingDirectory: location.remotePath)
       else { return nil }
       staged[piSessionFileName(id: freshID)] = rewritten
-    case .codex, .openCode, .nod:
+    case .codex, .openCode, .antigravity, .nod:
       return nil
     }
     guard await deliver(files: staged, remoteScript: script, at: location) else { return nil }
@@ -468,8 +482,11 @@ public enum SessionTransplant {
   static func remoteInstallScript(
     for artifact: Artifact, freshID: String, nodeID: UUID, at location: RemoteProjectLocation
   ) -> String? {
+    let sessions = "\"$HOME/.graphcode/sessions/\(nodeID.uuidString)"
     let bank =
-      "printf %s '\(freshID)' > \"$HOME/.graphcode/sessions/\(nodeID.uuidString).id\""
+      "printf '%s %s %s\\n' \"$(date +%s)\" '\(freshID)' "
+      + "\(RemoteProjectLocation.shellQuoted(location.remotePath)) >> \(sessions).history\"; "
+      + "printf %s '\(freshID)' > \(sessions).id\""
     switch artifact.backend {
     case .claudeCode:
       let repo = RemoteProjectLocation.shellQuoted(location.remotePath)
@@ -489,7 +506,7 @@ public enum SessionTransplant {
         + "dir=\"$HOME/.pi/agent/sessions/$slug\"; "
         + "mkdir -p \"$dir\" \"$HOME/.graphcode/sessions\"; "
         + "tar -xf - -C \"$dir\"; \(bank)"
-    case .codex, .openCode, .nod:
+    case .codex, .openCode, .antigravity, .nod:
       return nil
     }
   }

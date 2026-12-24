@@ -119,6 +119,8 @@ public actor GraphStore {
   /// What a working session has narrated, folded into `LoopNode.summary`. `nil` when
   /// nothing produces beats — no reader wired, or the human has left the producer off.
   private let onReadSummary: (@Sendable (LoopNode, String?) async -> SummaryReading?)?
+  private let onReadSessionTitle: (@Sendable (LoopNode, String?) async -> String?)?
+  private let onReadCurrentSessionTitle: (@Sendable (LoopNode, String?) -> String?)?
   private let onReadPresence: (@Sendable (LoopNode, String?) async -> PresenceReading)?
   /// Whether a local loop's session is alive and not a husk — what decides if a pane
   /// closing may resolve the loop (`sessionPermitsResolution`).
@@ -153,6 +155,10 @@ public actor GraphStore {
   private let onAppendMemory: (@Sendable (UUID, String) -> Void)?
   /// Tears a deleted node's memory down alongside its session.
   private let onRemoveMemory: (@Sendable (UUID) -> Void)?
+  private let onSyncSessionTitle: (@Sendable (UUID, String) -> Void)?
+  private let onReadAppliedSessionTitle: (@Sendable (UUID) -> String?)?
+  private let onRecordAppliedSessionTitle: (@Sendable (UUID, String) -> Void)?
+  private let onRemoveSessionTitle: (@Sendable (UUID) -> Void)?
   /// Replaces a node's playbook, snapshotting the old one (`NodeMemory.refinePlaybook`).
   /// Returns whether the write happened — refinement is the one memory write whose
   /// failure the author must hear about, since they will work *from* it next wake.
@@ -227,6 +233,9 @@ public actor GraphStore {
   static let maxSubGraphDepth = 6
   static let maxNodesPerGraph = 50
   private var goalPollers: [UUID: Task<Void, Never>] = [:]
+  /// Blank-titled Claude loops holding their initial launch briefly for a suggested title.
+  private var pendingTitleLaunches: [UUID: Task<Void, Never>] = [:]
+  private let titleLaunchHoldDuration: Duration
   /// When each loop's session was last restarted in place. A pane that watched that
   /// kill reports an exit, and for this long afterwards the report is the restart's
   /// own doing rather than the loop finishing. In-memory: a daemon restart forgetting
@@ -346,6 +355,7 @@ public actor GraphStore {
   deinit {
     for poller in goalPollers.values { poller.cancel() }
     for timer in heartbeatTimers.values { timer.cancel() }
+    for hold in pendingTitleLaunches.values { hold.cancel() }
   }
   /// Guarded edges whose re-fire is waiting on an `until` predicate — see
   /// `fireOutgoingEdges`, drained by `handle` before it broadcasts.
@@ -409,6 +419,8 @@ public actor GraphStore {
     onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)? = nil,
     onReadActivity: (@Sendable (LoopNode, String?) async -> String?)? = nil,
     onReadSummary: (@Sendable (LoopNode, String?) async -> SummaryReading?)? = nil,
+    onReadSessionTitle: (@Sendable (LoopNode, String?) async -> String?)? = nil,
+    onReadCurrentSessionTitle: (@Sendable (LoopNode, String?) -> String?)? = nil,
     onReadPresence: (@Sendable (LoopNode, String?) async -> PresenceReading)? = nil,
     onReadGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)? = nil,
     onSessionAlive: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
@@ -419,6 +431,10 @@ public actor GraphStore {
     onSpawnIntoProject: (@Sendable (String, NodeDraft) -> Void)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
     onRemoveMemory: (@Sendable (UUID) -> Void)? = nil,
+    onSyncSessionTitle: (@Sendable (UUID, String) -> Void)? = nil,
+    onReadAppliedSessionTitle: (@Sendable (UUID) -> String?)? = nil,
+    onRecordAppliedSessionTitle: (@Sendable (UUID, String) -> Void)? = nil,
+    onRemoveSessionTitle: (@Sendable (UUID) -> Void)? = nil,
     onRefinePlaybook: (@Sendable (UUID, String) -> Bool)? = nil,
     onRollbackPlaybook: (@Sendable (UUID) -> Bool)? = nil,
     onAnnounceError: (@Sendable (String) -> Void)? = nil,
@@ -436,6 +452,7 @@ public actor GraphStore {
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
     drainLeaseDuration: Duration = .seconds(300),
+    titleLaunchHoldDuration: Duration = .seconds(10),
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
   ) {
@@ -458,6 +475,8 @@ public actor GraphStore {
     self.onReadUsage = onReadUsage
     self.onReadActivity = onReadActivity
     self.onReadSummary = onReadSummary
+    self.onReadSessionTitle = onReadSessionTitle
+    self.onReadCurrentSessionTitle = onReadCurrentSessionTitle
     self.onReadPresence = onReadPresence
     self.onReadGoalVerdict = onReadGoalVerdict
     self.onEndSession = onEndSession
@@ -469,6 +488,10 @@ public actor GraphStore {
     self.onSpawnIntoProject = onSpawnIntoProject
     self.onAppendMemory = onAppendMemory
     self.onRemoveMemory = onRemoveMemory
+    self.onSyncSessionTitle = onSyncSessionTitle
+    self.onReadAppliedSessionTitle = onReadAppliedSessionTitle
+    self.onRecordAppliedSessionTitle = onRecordAppliedSessionTitle
+    self.onRemoveSessionTitle = onRemoveSessionTitle
     self.onRefinePlaybook = onRefinePlaybook
     self.onRollbackPlaybook = onRollbackPlaybook
     self.onAnnounceError = onAnnounceError
@@ -484,6 +507,7 @@ public actor GraphStore {
     self.livenessDeadline = livenessDeadline
     self.deliveryDeadline = deliveryDeadline
     self.drainLeaseDuration = drainLeaseDuration
+    self.titleLaunchHoldDuration = titleLaunchHoldDuration
   }
 
   /// The store's one way to ask what a session is doing, and the only place the answer
@@ -606,6 +630,7 @@ public actor GraphStore {
     graph.nodes[id: nodeID]?.launchFailure = failure
     cancelGoalPoller(nodeID)
     cancelHeartbeat(nodeID)
+    cancelTitleLaunchHold(for: nodeID)
     recordMemory(
       nodeID,
       "stopped: \(failure.title) — install \(failure.backend.displayName) or add the folder "
@@ -1163,6 +1188,20 @@ public actor GraphStore {
       // still read "Not piloted" and not one process existed — the card claimed the
       // routine was working, which is the exact opposite of what the pilot gate promises.
       if subGraphDepth > 0 { node.state = .idle }
+      let holdsInitialLaunch =
+        subGraphDepth == 0 && SessionNaming.isRampedOn && node.backend == .claudeCode
+        && draft.awaitsSuggestedTitle && node.title == NodeDraft.untitledFallback
+      if holdsInitialLaunch {
+        node.awaitingTitleUntil = Date().addingTimeInterval(titleLaunchHoldSeconds)
+      } else if node.backend == .claudeCode,
+        let label = SessionNaming.label(forTitle: node.title)
+      {
+        onSyncSessionTitle?(node.id, label)
+        if node.runsUnattended {
+          node.sessionTitle = label
+          onRecordAppliedSessionTitle?(node.id, label)
+        }
+      }
       // The draft's id is client-chosen now (see `NodeDraft.id`), so a re-sent command
       // must not become a second node — or a crash: `IdentifiedArray.append` traps on a
       // duplicate id, and this protocol is reachable from any client.
@@ -1190,16 +1229,11 @@ public actor GraphStore {
                 + "\(graph.project.path) \(node.id.uuidString) <result>"
               : ""))
       }
-      if node.runsUnattended {
-        // Start it now rather than waiting for someone to open it — the loop is supposed
-        // to run whether or not the app is up, which is the whole reason `graphcoded`
-        // exists (docs/03-architecture.md#background-daemons).
-        ensureSession(node)
+      if holdsInitialLaunch {
+        armTitleLaunchHold(for: node.id, duration: titleLaunchHoldDuration)
+      } else {
+        launchCreatedNode(node)
       }
-      if node.loopType == .goalBased {
-        armGoalPoller(for: node)
-      }
-      armHeartbeat(for: node)
 
     case .createEdge(let from, let to, let spec):
       guard from != to else {
@@ -1289,8 +1323,44 @@ public actor GraphStore {
 
     case .renameNode(let nodeID, let title):
       let before = graph.nodes[id: nodeID]?.title
+      let wasAwaiting = graph.nodes[id: nodeID]?.awaitingTitleUntil != nil
       renameNode(nodeID, to: title)
-      if let node = graph.nodes[id: nodeID], node.title != before { renameSession(of: node) }
+      if let node = graph.nodes[id: nodeID] {
+        if wasAwaiting {
+          if node.backend == .claudeCode, let label = SessionNaming.label(forTitle: node.title) {
+            onSyncSessionTitle?(node.id, label)
+            if node.runsUnattended {
+              graph.nodes[id: node.id]?.sessionTitle = label
+              onRecordAppliedSessionTitle?(node.id, label)
+            }
+          }
+          await releaseTitleLaunchHold(for: node.id, broadcastChange: false)
+        } else if node.title != before {
+          if node.backend == .claudeCode {
+            if RemoteProjectLocation.parse(projectPath: graph.project.path) != nil {
+              renameSession(of: node)
+            } else if SessionNaming.isRampedOn,
+              let label = SessionNaming.label(forTitle: node.title)
+            {
+              // Capture any in-session `/rename` that landed since the last 15s poll so the
+              // next poll sees this sidebar rename as newer rather than reverting it.
+              if let current = onReadCurrentSessionTitle?(node, graph.project.path)
+                .flatMap(CLISessionBackendKind.sessionLabel),
+                current != node.sessionTitle
+              {
+                graph.nodes[id: node.id]?.sessionTitle = current
+                onRecordAppliedSessionTitle?(node.id, current)
+              }
+              onSyncSessionTitle?(node.id, label)
+            }
+          } else {
+            renameSession(of: node)
+          }
+        }
+      }
+
+    case .releaseTitleLaunchHold(let nodeID):
+      await releaseTitleLaunchHold(for: nodeID, broadcastChange: false)
 
     case .updateNode(let nodeID, let update):
       updateNode(nodeID, with: update)
@@ -1522,6 +1592,7 @@ public actor GraphStore {
       else { return nil }
       return .subGraphCommand(nodeID: ownerID, command: command)
     case .nodeCheckApproved(let id), .nodeCheckRejected(let id), .renameNode(let id, _),
+      .releaseTitleLaunchHold(let id),
       .updateNode(let id, _), .promoteNode(let id, _, _), .memoNode(let id, _, _),
       .completeNode(let id, _, _),
       .refineNode(let id, _, _), .rollbackRefinement(let id, _), .messageNode(let id, _, _, _),
@@ -1587,8 +1658,14 @@ public actor GraphStore {
       onDeliverMessage: onDeliverMessage,
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
+      onReadSessionTitle: onReadSessionTitle,
+      onReadCurrentSessionTitle: onReadCurrentSessionTitle,
       onAppendMemory: onAppendMemory,
       onRemoveMemory: onRemoveMemory,
+      onSyncSessionTitle: onSyncSessionTitle,
+      onReadAppliedSessionTitle: onReadAppliedSessionTitle,
+      onRecordAppliedSessionTitle: onRecordAppliedSessionTitle,
+      onRemoveSessionTitle: onRemoveSessionTitle,
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,
@@ -2003,6 +2080,8 @@ public actor GraphStore {
     var changed = await refreshPresence()
     if await refreshActivity() { changed = true }
     if await refreshSummary() { changed = true }
+    let titlePersisted = await refreshSessionTitles()
+    if titlePersisted { changed = true }
     // After the summary and never beside it: a board is drawn *from* the merged summary,
     // so a pass that ended on this tick has to be counted before it can be drawn.
     if await refreshBoards() { changed = true }
@@ -2010,12 +2089,85 @@ public actor GraphStore {
     // what was waiting on exactly that.
     await drainPendingFollowUps()
     guard changed else { return }
+    if titlePersisted {
+      await broadcast()
+      return
+    }
     // Only the loops the tick touched, never the whole graph: everything above edits
     // fields on top-level nodes, so the diff is exact, and a busy graph's fifteen-second
     // pulse becomes a kilobyte per loop that moved instead of the whole snapshot.
     let moved = Array(graph.nodes.filter { before[id: $0.id] != $0 })
     guard !moved.isEmpty else { return }
     await notifyClients(nodesChanged: moved)
+  }
+
+  /// Reconciles Claude Code's transcript `custom-title` with graphcode's loop title.
+  ///
+  /// Uses a three-way check (`node.sessionTitle`, on-disk `applied-title`, and `observed`)
+  /// so `custom-title` records emitted by `--name` or our own hooks never overwrite a newer
+  /// sidebar rename, while a human's `/rename` inside Claude updates the loop and persists.
+  private func refreshSessionTitles() async -> Bool {
+    guard SessionNaming.isRampedOn, let onReadSessionTitle else { return false }
+    let path = graph.project.path
+    var persisted = false
+    // Include resolved loops too: their sessions stay open for follow-up questions (#704),
+    // and `TranscriptFreshness.titles` keeps quiet loops at one `stat` per poll.
+    for node in graph.nodes where node.backend == .claudeCode {
+      guard let observed = await onReadSessionTitle(node, path),
+        let observedLabel = CLISessionBackendKind.sessionLabel(observed),
+        observedLabel != node.sessionTitle
+      else { continue }
+      let applied = onReadAppliedSessionTitle?(node.id)
+      graph.nodes[id: node.id]?.sessionTitle = observedLabel
+      persisted = true
+      if observedLabel == applied { continue }
+      renameNode(node.id, to: observedLabel)
+      onSyncSessionTitle?(node.id, observedLabel)
+      onRecordAppliedSessionTitle?(node.id, observedLabel)
+    }
+    return persisted
+  }
+
+  private var titleLaunchHoldSeconds: TimeInterval {
+    let components = titleLaunchHoldDuration.components
+    return Double(components.seconds) + Double(components.attoseconds) / 1e18
+  }
+
+  private func launchCreatedNode(_ node: LoopNode) {
+    if node.runsUnattended {
+      // Start it now rather than waiting for someone to open it — the loop is supposed
+      // to run whether or not the app is up, which is the whole reason `graphcoded`
+      // exists (docs/03-architecture.md#background-daemons).
+      ensureSession(node)
+    }
+    if node.loopType == .goalBased {
+      armGoalPoller(for: node)
+    }
+    armHeartbeat(for: node)
+  }
+
+  private func armTitleLaunchHold(for nodeID: UUID, duration: Duration) {
+    pendingTitleLaunches[nodeID]?.cancel()
+    pendingTitleLaunches[nodeID] = Task { [weak self] in
+      try? await Task.sleep(for: duration)
+      guard !Task.isCancelled else { return }
+      await self?.releaseTitleLaunchHold(for: nodeID, broadcastChange: true)
+    }
+  }
+
+  private func cancelTitleLaunchHold(for nodeID: UUID) {
+    pendingTitleLaunches.removeValue(forKey: nodeID)?.cancel()
+    graph.nodes[id: nodeID]?.awaitingTitleUntil = nil
+  }
+
+  private func releaseTitleLaunchHold(for nodeID: UUID, broadcastChange: Bool) async {
+    pendingTitleLaunches.removeValue(forKey: nodeID)?.cancel()
+    guard let node = graph.nodes[id: nodeID], node.awaitingTitleUntil != nil else { return }
+    graph.nodes[id: nodeID]?.awaitingTitleUntil = nil
+    if !node.isResolved, let updated = graph.nodes[id: nodeID] {
+      launchCreatedNode(updated)
+    }
+    if broadcastChange { await broadcast() }
   }
 
   // MARK: - Renaming
@@ -2047,10 +2199,12 @@ public actor GraphStore {
   /// questions, and the send's own liveness gate skips one that is gone. Never staged to
   /// memory — a rename is not something the loop should read at its next wake.
   private func renameSession(of node: LoopNode) {
+    let isRemote = RemoteProjectLocation.parse(projectPath: graph.project.path) != nil
     guard let onDeliverMessage,
       let command = node.backend.renameCommand(
         displayName: SessionNaming.displayName(forTitle: node.title),
-        sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName)
+        sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
+        isRemote: isRemote)
     else { return }
     let path = graph.project.path
     let window = node.backend == .copilotCLI ? onAwaitRenameWindow : nil
@@ -2680,11 +2834,27 @@ public actor GraphStore {
       await ensureChatSession(node)
       return
     }
-    guard let node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
+    guard var node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
       let onResumeSession
     else { return }
     resolvedSessionsOpened[nodeID] = Date()
     let path = graph.project.path
+    // Reconcile any in-session `/rename` from before the resolved session ended so
+    // resuming with `--name` carries that title rather than overwriting it.
+    if SessionNaming.isRampedOn, node.backend == .claudeCode,
+      let current = onReadCurrentSessionTitle?(node, path)
+        .flatMap(CLISessionBackendKind.sessionLabel),
+      current != node.sessionTitle
+    {
+      let applied = onReadAppliedSessionTitle?(node.id)
+      graph.nodes[id: node.id]?.sessionTitle = current
+      if current != applied {
+        renameNode(node.id, to: current)
+        onSyncSessionTitle?(node.id, current)
+        onRecordAppliedSessionTitle?(node.id, current)
+      }
+      if let updated = graph.nodes[id: node.id] { node = updated }
+    }
     // Live: nothing to bring back. Unknown: nothing may be launched into a session that
     // may be running; opening the loop again asks again.
     switch await sessionLiveness(of: node) {
@@ -3176,10 +3346,15 @@ public actor GraphStore {
     graph.nodes.remove(id: node.id)
     cancelGoalPoller(node.id)
     cancelHeartbeat(node.id)
+    cancelTitleLaunchHold(for: node.id)
     // The summary reader keeps one modification date per node so a quiet transcript costs
     // a `stat` and no read; a deleted loop should not keep one for the life of the daemon.
     let deletedID = node.id
-    Task { await TranscriptFreshness.shared.forget(deletedID) }
+    Task {
+      await TranscriptFreshness.shared.forget(deletedID)
+      await TranscriptFreshness.titles.forget(deletedID)
+    }
+    onRemoveSessionTitle?(deletedID)
     for targetID in downstream {
       unblockIfStillIdle(targetID)
     }
@@ -3213,6 +3388,7 @@ public actor GraphStore {
     for worker in node.subGraph?.nodesAtAnyDepth ?? [] {
       terminateSession(worker)
       onRemoveMemory?(worker.id)
+      onRemoveSessionTitle?(worker.id)
       cancelGoalPoller(worker.id)
       cancelHeartbeat(worker.id)
     }
@@ -3242,6 +3418,7 @@ public actor GraphStore {
   /// forever with no way to proceed — the same reasoning as a stall.
   private func stopNode(_ nodeID: UUID) async {
     guard let node = graph.nodes[id: nodeID], !node.isResolved else { return }
+    cancelTitleLaunchHold(for: nodeID)
     await requestStop(of: node, reason: "stopped by request")
 
     // A stopped coordinator must not leave the workers it fanned out running headless.
@@ -4676,12 +4853,18 @@ public actor GraphStore {
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
       onReadUsage: onReadUsage,
+      onReadSessionTitle: onReadSessionTitle,
+      onReadCurrentSessionTitle: onReadCurrentSessionTitle,
       onReadPresence: onReadPresence,
       onReadGoalVerdict: onReadGoalVerdict,
       onSessionAlive: onSessionAlive,
       onSessionLiveness: onSessionLiveness,
       onAppendMemory: onAppendMemory,
       onRemoveMemory: onRemoveMemory,
+      onSyncSessionTitle: onSyncSessionTitle,
+      onReadAppliedSessionTitle: onReadAppliedSessionTitle,
+      onRecordAppliedSessionTitle: onRecordAppliedSessionTitle,
+      onRemoveSessionTitle: onRemoveSessionTitle,
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,
@@ -5094,9 +5277,23 @@ public actor GraphStore {
   /// existing session first — `zmx run` itself is *not* idempotent, and re-running it
   /// against a live session types the prompt in a second time.
   public func ensureUnattendedSessions() async {
+    // Reconcile any pre-upgrade in-session `/rename` before resuming unattended Claude
+    // sessions with `--name`, so boot resume never overwrites an unnoticed `/rename`.
+    let reconciledTitles = await refreshSessionTitles()
     // A loop stopped for a missing CLI waits for the human's restart: relaunching it at
     // boot would only reach the same missing CLI and raise the same dialog.
+    var clearedExpiredHold = false
     for node in graph.nodes where node.runsUnattended && node.launchFailure == nil {
+      if let until = node.awaitingTitleUntil {
+        let remaining = until.timeIntervalSinceNow
+        if remaining > 0 && SessionNaming.isRampedOn && !node.isResolved {
+          armTitleLaunchHold(
+            for: node.id, duration: .seconds(min(remaining, titleLaunchHoldSeconds)))
+          continue
+        }
+        graph.nodes[id: node.id]?.awaitingTitleUntil = nil
+        clearedExpiredHold = true
+      }
       if node.loopType == .goalBased {
         // A session end armed before the restart lived in memory: arm it again.
         guard !node.isResolved else {
@@ -5108,6 +5305,7 @@ public actor GraphStore {
       if !node.isResolved { armHeartbeat(for: node) }
       ensureSession(node)
     }
+    if reconciledTitles || clearedExpiredHold { await broadcast() }
     await broadcastIfTemplatesRefreshed()
     armPilotedSubGraphRecurrence(graph.nodes)
   }
@@ -5150,7 +5348,8 @@ public actor GraphStore {
   /// restore is the conversation only (`rebootRestoreCopy`): no task, no poller or
   /// heartbeat, no state change. Attended loops are not here — their pane restores them.
   public func ensureUnattendedSessionsAlive() async {
-    for node in graph.nodes where node.runsUnattended && !node.isResolved {
+    for node in graph.nodes
+    where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
       ensureSession(node)
     }
     // The children `pilotComposite` started live on the composite's sub-graph, not in

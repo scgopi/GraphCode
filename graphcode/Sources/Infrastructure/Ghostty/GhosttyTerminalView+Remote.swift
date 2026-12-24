@@ -272,12 +272,23 @@ extension GhosttyTerminalView {
     else {
       return nil
     }
+    let resumeName: String?
+    if isRemote {
+      resumeName = sessionDisplayName
+    } else if let title = loopTitle,
+      let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName)
+    {
+      resumeName = SessionNaming.resumeDisplayName(
+        forTitle: title, nodeID: nodeID, backend: backend, projectPath: projectPath)
+    } else {
+      resumeName = sessionDisplayName
+    }
     let presence =
       (backend.presenceArguments(
         hooksFile: hooksFile, sessionName: nil,
         zmxPath: isRemote ? "zmx" : (ZmxLocator.isInstalled ? ZmxLocator.binaryURL.path : nil),
         sessionsDirectory: isRemote ? PresenceHooks.remoteSessionsExpression : nil
-      ) + backend.nameArguments(displayName: sessionDisplayName, resuming: true))
+      ) + backend.nameArguments(displayName: resumeName, resuming: true))
       .map(PresenceHooks.singleQuoted)
       .joined(separator: " ")
     if !presence.isEmpty { parts.append(presence) }
@@ -293,6 +304,7 @@ extension GhosttyTerminalView {
     case .claudeCode: return PresenceHooks.remotePathExpression
     case .openCode: return PresenceHooks.remoteOpenCodeConfigPath
     case .pi: return PresenceHooks.remotePiExtensionPath
+    case .antigravity: return AntigravityPresenceHooks.remoteFolderPath
     case .copilotCLI, .codex, .nod: return nil
     }
   }

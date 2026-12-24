@@ -211,19 +211,18 @@ struct SessionNamingTests {
     return (typed.value, memory.value)
   }
 
-  /// The suggested title lands after the session started, so it goes in as `/rename`,
-  /// which Claude Code 2.1.296 applies even mid-turn.
+  /// Claude Code receives title updates through its hooks instead of typed `/rename`.
   @Test
-  func aRenamedClaudeLoopRenamesItsLiveSession() async {
+  func aRenamedClaudeLoopDoesNotTypeIntoItsLiveSession() async {
     let result = await typedAfterRenaming(.claudeCode)
-    #expect(result.typed == ["/rename Fix login"])
+    #expect(result.typed.isEmpty)
     #expect(result.memory.isEmpty)
   }
 
-  /// A finished loop's session often stays up for follow-up questions.
+  /// A finished Claude loop's session is never typed `/rename` into either.
   @Test(arguments: [LoopState.succeeded, .failed])
-  func aFinishedLoopsOpenSessionIsRenamedToo(_ state: LoopState) async {
-    #expect(await typedAfterRenaming(.claudeCode, state: state).typed == ["/rename Fix login"])
+  func aFinishedLoopsOpenSessionIsNotTypedRename(_ state: LoopState) async {
+    #expect(await typedAfterRenaming(.claudeCode, state: state).typed.isEmpty)
   }
 
   /// Copilot 1.0.96 applies a typed `/rename` idle and mid-turn, and the short id has to

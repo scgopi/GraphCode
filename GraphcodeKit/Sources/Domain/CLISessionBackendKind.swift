@@ -1,5 +1,5 @@
 /// Which CLI coding-agent backend a `LoopNode` runs inside — see
-/// docs/04-cli-backends.md. All five are spiked and share the zmx-backed adapter
+/// docs/04-cli-backends.md. All six are spiked and share the zmx-backed adapter
 /// (`CLISessionBackend.zmxBacked`); what differs per backend is how a session can be
 /// asked what it is doing, which is why `presence` and `activity` are the two operations
 /// that switch on this and the rest are not.
@@ -13,6 +13,7 @@ public enum CLISessionBackendKind: String, Codable, CaseIterable, Sendable {
   case codex
   case openCode
   case pi
+  case antigravity
   /// GraphCode's own chat-native agent, running on the Claude Agent SDK or the GitHub
   /// Copilot SDK — NodRuntime/README.md. Unlike the CLIs it is not a TUI graphcode types
   /// into: the app reads its event stream (`NodEvent`) and renders a chat pane.
@@ -22,7 +23,7 @@ public enum CLISessionBackendKind: String, Codable, CaseIterable, Sendable {
   public var recordsGoalVerdict: Bool {
     switch self {
     case .claudeCode, .codex, .copilotCLI, .nod: return true
-    case .openCode, .pi: return false
+    case .openCode, .pi, .antigravity: return false
     }
   }
 }

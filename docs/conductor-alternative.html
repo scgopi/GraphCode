@@ -197,7 +197,7 @@ description: Conductor Cloud shuts down on 20 November 2026. I build GraphCode, 
   <div class="article">
     <h2>How GraphCode works</h2>
     <p>Conductor organises work as workspaces, one per branch. GraphCode organises it as a graph. Each node is a loop: a real agent CLI running in a terminal, with a job and a rule for when it is finished. Edges connect loops, so one loop can hand its work to the next when it finishes, send it a message, or spawn a new loop.</p>
-    <p>You choose the agent per loop. GraphCode drives Claude Code, GitHub Copilot CLI, Codex, OpenCode and pi, using the CLIs you already have installed and signed in. It bundles none of them. A Codex loop can hand off to a Claude Code loop, and the edge between them does not care which agent is on either end.</p>
+    <p>You choose the agent per loop. GraphCode drives Claude Code, GitHub Copilot CLI, Codex, OpenCode, pi and Antigravity, using the CLIs you already have installed and signed in. It bundles none of them. A Codex loop can hand off to a Claude Code loop, and the edge between them does not care which agent is on either end.</p>
     <p>Clicking a node opens that agent's actual terminal, rendered with Ghostty's engine. You are typing into the live session, the same interface you would get by running <code>claude</code> or <code>codex</code> yourself, so you can correct it halfway through a task. From a shell, <code>graphcode node send</code> types a message into any loop, and loops use the same command to steer each other.</p>
     <p>Behind the app sits a small daemon, <code>graphcoded</code>, running under launchd. It keeps loops alive while the app is closed and fires an edge when a loop resolves. Each loop's terminal is a zmx session, so it survives quitting the app, and after a reboot each loop resumes its saved agent session instead of starting over. The <code>graphcode</code> CLI talks to the same daemon. That is how I script it, and how one loop creates another.</p>
     <p>The app and daemon are licensed FSL-1.1-MIT, and each release becomes plain MIT two years after it ships. The CLI and GraphcodeKit are MIT from the start. GraphCode is free, with no paid tier.</p>
@@ -238,7 +238,7 @@ description: Conductor Cloud shuts down on 20 November 2026. I build GraphCode, 
         <tr>
           <th scope="row">Agent picker</th>
           <td>Claude Code, Codex, Cursor or OpenCode.<sup><a href="#s6">6</a></sup></td>
-          <td class="gc">Chosen per loop: Claude Code, Copilot CLI, Codex, OpenCode or pi (<code>--backend</code> on the CLI). The CLI must already be on your PATH. <span class="none">No Cursor backend.</span></td>
+          <td class="gc">Chosen per loop: Claude Code, Copilot CLI, Codex, OpenCode, pi or Antigravity (<code>--backend</code> on the CLI). The CLI must already be on your PATH. <span class="none">No Cursor backend.</span></td>
         </tr>
         <tr>
           <th scope="row">Chat panel and Big Terminal</th>
@@ -258,7 +258,7 @@ description: Conductor Cloud shuts down on 20 November 2026. I build GraphCode, 
         <tr>
           <th scope="row">Routines</th>
           <td>Agents run on a schedule or from a GitHub Action, in the cloud.<sup><a href="#s7">7</a></sup></td>
-          <td class="gc">A time-based loop, run on your Mac. The cadence lives in its prompt (<code>/loop 1h …</code>); for Codex, OpenCode and pi, switch on the experimental Daemon heartbeat in Settings. <span class="none">No GitHub Action trigger.</span></td>
+          <td class="gc">A time-based loop, run on your Mac. The cadence lives in its prompt (<code>/loop 1h …</code>); for Codex, OpenCode, pi and Antigravity, switch on the experimental Daemon heartbeat in Settings. <span class="none">No GitHub Action trigger.</span></td>
         </tr>
         <tr>
           <th scope="row">Handoffs and <code>.context</code> notes</th>
