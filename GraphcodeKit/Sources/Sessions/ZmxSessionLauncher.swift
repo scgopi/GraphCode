@@ -3740,11 +3740,6 @@ public enum ZmxSessionLauncher {
     return fragment + "fi; fi; fi"
   }
 
-  /// The local check-or-run: `livenessProbeFragment`'s one listing, then — live: nothing;
-  /// unlabelled live Codex session: stamp it, never relaunch; unknown, a failed listing or a
-  /// live session of another agent: log and skip; absent: log and launch. Switching a live
-  /// session to another backend needs a confirmed kill in a later step, never a `run`. The stamp rides in the run branch too, after the
-  /// launch it describes and only if that launch was made.
   /// Ends a remote session whose task is over before another launch, going by the listing
   /// just taken (`gc_rows`).
   ///
@@ -3760,6 +3755,11 @@ public enum ZmxSessionLauncher {
       + "&& [ \"$gc_n\" -lt 30 ]; do sleep 0.1; gc_n=$((gc_n+1)); done; fi; "
   }
 
+  /// The local check-or-run: `livenessProbeFragment`'s one listing, then — live: nothing;
+  /// unlabelled live Codex session: stamp it, never relaunch; unknown, a failed listing or a
+  /// live session of another agent: log and skip; absent: log and launch. Switching a live
+  /// session to another backend needs a confirmed kill in a later step, never a `run`. The stamp rides in the run branch too, after the
+  /// launch it describes and only if that launch was made.
   static func launchDecisionScript(
     zmxPath: String, sessionName: String, agent: String?, run: String,
     logFragment: String?, stampCommand: String?
