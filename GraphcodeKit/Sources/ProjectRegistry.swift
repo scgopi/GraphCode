@@ -58,6 +58,11 @@ public actor ProjectRegistry {
   /// Connections that asked for the whole open set (`.restoreOpenProjects`) rather than
   /// one named project — see `sidebarSubscribers`.
   private var sidebarConnections: Set<UUID> = []
+  /// Remote projects removed while their store stays in memory. They no longer count as
+  /// using their host, and the liveness sweep skips them (`releaseHost`).
+  private var removedRemotePaths: Set<String> = []
+  private let releaseRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
+  private let admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
   private let ensureSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)?
   private let terminateSession: (@Sendable (LoopNode, String?) -> Void)?
@@ -171,8 +176,16 @@ public actor ProjectRegistry {
     terminateQuickChat: (@Sendable (LoopNode, String?) async -> Result<Void, CLISessionError>)? =
       nil,
     quickChatExists: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
-    enumerateQuickChatSessions: (@Sendable () async -> [UUID])? = nil
+    enumerateQuickChatSessions: (@Sendable () async -> [UUID])? = nil,
+    releaseRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)? = {
+      await RemoteSocketForwarder.shared.release($0)
+    },
+    admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)? = {
+      await RemoteSocketForwarder.shared.admit($0)
+    }
   ) {
+    self.releaseRemoteHost = releaseRemoteHost
+    self.admitRemoteHost = admitRemoteHost
     self.platformPaths = platformPaths
     persistence = ProjectPersistence(
       baseDirectory: persistenceDirectory, platformPaths: platformPaths)
@@ -421,10 +434,11 @@ public actor ProjectRegistry {
   /// the loop below is an ordering, not a throttle. What bounds the work is
   /// `RemoteEnsureGate`: one ensure per node at a time, so a slow tick cannot pile a
   /// second dial onto the same session.
-  private func sweepRemoteSessions() async {
+  func sweepRemoteSessions() async {
     remoteSweepTick += 1
     for (path, store) in stores {
-      guard let location = RemoteProjectLocation.parse(projectPath: path),
+      guard !removedRemotePaths.contains(path),
+        let location = RemoteProjectLocation.parse(projectPath: path),
         Self.sweeps(location, onTick: remoteSweepTick)
       else { continue }
       await store.ensureUnattendedSessionsAlive()
@@ -715,6 +729,7 @@ public actor ProjectRegistry {
       _ = await close(canonicalPath, for: connectionID)
       persistence.forgetProject(path: canonicalPath)
       if path != canonicalPath { persistence.forgetProject(path: path) }
+      await releaseHost(of: canonicalPath)
       error = nil
 
     case .deleteProjectGraph(let path):
@@ -749,6 +764,7 @@ public actor ProjectRegistry {
       // delete and put the graph back.
       writer.forget(path: canonicalPath)
       persistence.deleteGraph(path: canonicalPath)
+      await releaseHost(of: canonicalPath)
       response = .recentProjectsListed(persistence.loadRecentProjects())
       error = nil
 
@@ -964,12 +980,21 @@ public actor ProjectRegistry {
         }
       }
     }
+    // Before the store loads: loading ensures the project's sessions, which forwards to
+    // its host.
+    let wasRemoved = removedRemotePaths.remove(canonicalPath) != nil
+    if let location = RemoteProjectLocation.parse(projectPath: canonicalPath) {
+      await admitRemoteHost?(location)
+    }
     let store = await store(forProjectPath: canonicalPath)
     guard
       currentOpen(
         canonicalPath, connectionID: connectionID, channel: channel, store: store,
         lease: state?.lease)
     else { return nil }
+    // A store that stayed in memory is not loaded again, so nothing has ensured its
+    // sessions since the sweep began skipping it.
+    if wasRemoved { await store.ensureUnattendedSessionsAlive() }
     connectionProjectPaths[connectionID, default: []].insert(canonicalPath)
     let snapshot = await store.addConnection(id: connectionID, channel: channel)
     guard
@@ -1057,6 +1082,20 @@ public actor ProjectRegistry {
       await store.setCapabilities(connectionCapabilities[id] ?? [], for: id)
       guard currentProjectOpen(path, store: store, lease: lease) else { return }
     }
+  }
+
+  /// Gives a removed remote project's host up, so another workspace can use it — unless
+  /// another project here is still on that host. Closing a project does not come here:
+  /// that keeps its loops running, and they need the host.
+  private func releaseHost(of canonicalPath: String) async {
+    guard let location = RemoteProjectLocation.parse(projectPath: canonicalPath) else { return }
+    removedRemotePaths.insert(canonicalPath)
+    let isStillUsed = stores.keys.contains { path in
+      !removedRemotePaths.contains(path)
+        && RemoteProjectLocation.parse(projectPath: path)?.authority == location.authority
+    }
+    guard !isStillUsed else { return }
+    await releaseRemoteHost?(location)
   }
 
   private func close(_ canonicalPath: String, for connectionID: UUID) async -> LoopGraph? {

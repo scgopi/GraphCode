@@ -115,6 +115,30 @@ struct AppFeatureTests {
 
   @Test
   @MainActor
+  func removingTheLastProjectOnARemoteHostReleasesIt() async {
+    let first = ProjectRef(path: "ssh://dev@build-box:22/srv/first", name: "first")
+    let second = ProjectRef(path: "ssh://dev@build-box:22/srv/second", name: "second")
+    var state = AppFeature.State()
+    state.projects.append(ProjectFeature.State(graph: LoopGraph(project: first)))
+    state.projects.append(ProjectFeature.State(graph: LoopGraph(project: second)))
+    let released = LockIsolated<[String]>([])
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.orchestratorClient.send = { _ in }
+      $0.remoteHostClient.release = { host in released.withValue { $0.append(host.authority) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.projectRemoveTapped(first.path)).finish()
+    #expect(released.value.isEmpty)
+
+    await store.send(.projectRemoveTapped(second.path)).finish()
+    #expect(released.value == ["dev@build-box:22"])
+  }
+
+  @Test
+  @MainActor
   func removingAProjectAlsoDropsItFromTheAddFolderMenu() async {
     var state = AppFeature.State()
     state.projects.append(ProjectFeature.State(graph: LoopGraph(project: Self.projectA)))
