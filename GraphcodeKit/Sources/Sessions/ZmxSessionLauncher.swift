@@ -2143,7 +2143,8 @@ public enum ZmxSessionLauncher {
       "\(probe); case \"$gc_lv\" in "
       + "live) \(settled)true\(bank) && { \(markerWrite); } || true;; "
       + "unlabelled) \(adopt);; "
-      + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then \(missing); fi;; "
+      + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then "
+      + endFinishedSessionFragment(sessionName: name) + "\(missing); fi;; "
       + "unknown) \(skip("skipped-unknown"));; "
       + "lsfail) \(skip("skipped-ls-failed"));; "
       + "mismatch) \(skip("skipped-agent-mismatch"));; "
@@ -3713,6 +3714,21 @@ public enum ZmxSessionLauncher {
   /// live session of another agent: log and skip; absent: log and launch. Switching a live
   /// session to another backend needs a confirmed kill in a later step, never a `run`. The stamp rides in the run branch too, after the
   /// launch it describes and only if that launch was made.
+  /// Ends a remote session whose task is over before another launch, going by the listing
+  /// just taken (`gc_rows`).
+  ///
+  /// `zmx run` types into the shell such a session leaves behind, but the zmx daemon scans
+  /// the new output together with the tail of the old, finds the old exit marker there, and
+  /// goes on reporting the task as ended. The agent now running reads as dead, and the next
+  /// sweep types its launch command into it. An attached pane loses its session to this and
+  /// redials (`GhosttyTerminalView.remoteAgentScripts`).
+  static func endFinishedSessionFragment(sessionName: String) -> String {
+    "if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+      + "\(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; gc_n=0; "
+      + "while \(quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
+      + "&& [ \"$gc_n\" -lt 30 ]; do sleep 0.1; gc_n=$((gc_n+1)); done; fi; "
+  }
+
   static func launchDecisionScript(
     zmxPath: String, sessionName: String, agent: String?, run: String,
     logFragment: String?, stampCommand: String?

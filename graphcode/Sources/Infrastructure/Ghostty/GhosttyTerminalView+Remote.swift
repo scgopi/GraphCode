@@ -161,11 +161,21 @@ extension GhosttyTerminalView {
         + "| grep -q \"$(printf '\\t')ended=\"; then "
         + "\(ZmxSessionLauncher.quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; "
         + "sleep 1; fi; "
+    // `graphcoded` relaunches an unattended loop whose agent died in a new session, ending
+    // the one this pane is in (`endFinishedSessionFragment`). Passed through, that exit would
+    // read as the loop finishing, so a session that is there again is joined again.
+    let attach = ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
+    let joinLive =
+      loopType.runsUnattended
+      ? "\(attach); gc_rc=$?; sleep 3; "
+        + "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
+        + "&& exit 255; exit \"$gc_rc\""
+      : "exec \(attach)"
     let reattachOrRetry = { (dial: String) in
       clearHusk
         + "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1; "
         + "gc_rc=$?; if [ \"$gc_rc\" -eq 0 ]; then \(log(dial, "attach-live"))\(bank)\(markerWrite); "
-        + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
+        + "\(joinLive); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
     }
     let restorePreparation = "if cd \(quoted(location.remotePath)); then " + hooksWrite

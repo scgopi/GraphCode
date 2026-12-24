@@ -55,7 +55,8 @@ struct RemoteRestartTests {
         #!/bin/sh
         case $1 in
         ls) cat "$HOME/listing";;
-        get) exit 1;;
+        get) [ -e "$HOME/alive" ]; exit $?;;
+        kill) echo kill >>"$HOME/launches"; : >"$HOME/listing";;
         run|attach) case "$*" in *--resume*) echo resume;; *) echo fresh;; esac >>"$HOME/launches"
           \(launch);;
         esac
@@ -232,6 +233,41 @@ struct RemoteRestartTests {
 
     #expect(host.id == "abc-123")
     #expect(!host.launches.contains("fresh"))
+  }
+
+  /// zmx goes on reporting the old task's end for whatever is run in the same session next,
+  /// so an agent relaunched there reads as dead and has the next launch typed into it.
+  @Test
+  func aLaunchNeverReusesASessionWhoseTaskEnded() throws {
+    let host = try Host()
+    func launch() throws -> [String] {
+      let remote = try #require(
+        ZmxSessionLauncher.remoteEnsureDialScript(forNode: goalNode(host.nodeID), at: location))
+      try host.run(remote.script, input: remote.input)
+      defer { try? host.write("", to: "launches") }
+      return host.launches
+    }
+    #expect(try launch() == ["fresh"])
+    try host.set(listing: host.husk(), launch: "exit 0")
+    #expect(try launch() == ["kill", "fresh"])
+  }
+
+  @Test
+  func anUnattendedPaneRedialsWhenItsSessionWasReplaced() throws {
+    let host = try Host()
+    let view = GhosttyTerminalView(
+      surfaceID: host.nodeID, sessionName: host.name, launchesClaudeCode: true,
+      backend: .claudeCode, loopType: .goalBased, initialPrompt: "fix the build",
+      workingDirectory: location.projectPath, projectPath: location.projectPath,
+      onProcessExited: { _ in })
+    let script = try #require(
+      view.remoteAgentScripts(delivery: "", at: location, settings: GraphcodeSettings())
+    ).reconnect
+    try host.write("", to: "alive")
+    #expect(try host.run(script) == 255)
+    // The session is gone for good: the pane ends with it.
+    try host.set(listing: "", launch: #"rm "$HOME/alive"; exit 0"#)
+    #expect(try host.run(script) == 0)
   }
 
   // MARK: - The pane's own restore
