@@ -100,8 +100,8 @@ let project = Project(
                 // (#33). Before that the suffix lived on the tag only, so betas 48/49
                 // of the 0.1.15 line read "0.1.15" and are told by the build number
                 // apart.
-                "CFBundleShortVersionString": "0.1.90",
-                "CFBundleVersion": "339",
+                "CFBundleShortVersionString": "0.1.91-beta1",
+                "CFBundleVersion": "340",
             ]),
             resources: [
                 "graphcode/Resources/**"
