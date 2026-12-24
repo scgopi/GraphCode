@@ -112,8 +112,11 @@ struct MessageDeliveryTests {
     await run("\(Self.quoted(Self.zmx)) run \(Self.quoted(name)) -d true >/dev/null 2>&1")
     var husk = false
     for _ in 0..<200 {
-      let listing = await run("\(Self.quoted(Self.zmx)) ls")
-      let row = listing.output.split(separator: "\n").first { $0.contains("name=\(name)") }
+      // Through a pipe, not `run`'s PTY: a PTY ends lines in "\r\n", which Swift reads as
+      // one character that is not "\n", so the listing would never split and any other
+      // session's `ended=` would pass for this one's.
+      let listing = await ZmxSessionLauncher.runZmx(["ls"])
+      let row = listing?.output.split(separator: "\n").first { $0.contains("name=\(name)") }
       if row?.contains("ended=") == true {
         husk = true
         break
