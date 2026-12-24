@@ -325,6 +325,12 @@ extension CLISessionBackend {
     await ZmxSessionLauncher.restoreRebootedRemote(nodes, projectPath: path)
   }
 
+  static let recoverSession:
+    @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome = {
+      node, path, resumeOnly in
+      await ZmxSessionLauncher.start(node, projectPath: path, resumeOnly: resumeOnly)
+    }
+
   public static let terminateSession: @Sendable (LoopNode, String?) -> Void = { node, path in
     Task.detached { await backend(for: node).terminate(node, path) }
   }

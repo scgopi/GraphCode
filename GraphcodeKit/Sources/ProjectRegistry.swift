@@ -65,6 +65,10 @@ public actor ProjectRegistry {
   private let admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
   private let ensureSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)?
+  private var recoverSession = CLISessionBackend.recoverSession
+  private var observeSessions: @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation] =
+    ZmxSessionLauncher.observeSessions
+  private let persistenceDirectory: URL
   private let terminateSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restartSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let startQuickChat:
@@ -187,6 +191,7 @@ public actor ProjectRegistry {
     self.releaseRemoteHost = releaseRemoteHost
     self.admitRemoteHost = admitRemoteHost
     self.platformPaths = platformPaths
+    self.persistenceDirectory = persistenceDirectory
     persistence = ProjectPersistence(
       baseDirectory: persistenceDirectory, platformPaths: platformPaths)
     #if os(Windows)
@@ -426,6 +431,7 @@ public actor ProjectRegistry {
   deinit {
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
+    recovery?.cancel()
     awakeRecheck?.cancel()
   }
 
@@ -447,6 +453,159 @@ public actor ProjectRegistry {
 
   static func sweeps(_ location: RemoteProjectLocation, onTick tick: Int) -> Bool {
     !location.isCodespace || tick % codespaceSweepTicks == 0
+  }
+
+  // MARK: - Reboot recovery
+
+  static let recoveryInterval: Duration = .seconds(10)
+  static let ledgerInterval: Duration = .seconds(60)
+
+  private var recovery: Task<Void, Never>?
+  private var ledger: SessionLedger?
+  private var lastObserved: ContinuousClock.Instant?
+
+  /// Brings back what a reboot ended, with no app attached.
+  ///
+  /// Stores used to load only when a client asked, so after a reboot a workspace whose
+  /// window was not reopened restored nothing, for hours or for good. And the load-time
+  /// ensure covers unattended loops alone: a Main or turn-based loop's session was simply
+  /// gone until a human opened each one.
+  ///
+  /// `boot` is `nil` where the platform has no boot identity; open projects still load.
+  public func startSessionRecovery() {
+    startSessionRecovery(boot: BootIdentity.current())
+  }
+
+  func startSessionRecovery(boot: String?) {
+    guard recovery == nil else { return }
+    adoptLedger(boot: boot)
+    recovery = Task { [weak self] in
+      while !Task.isCancelled {
+        await self?.recoverSessions()
+        try? await Task.sleep(for: Self.recoveryInterval)
+      }
+    }
+  }
+
+  private var ledgerURL: URL {
+    persistenceDirectory.appendingPathComponent("session-ledger.json")
+  }
+
+  func adoptLedger(boot: String?) {
+    var loaded = SessionLedger.load(from: ledgerURL)
+    loaded.adopt(boot: boot ?? loaded.boot)
+    loaded.save(to: ledgerURL)
+    ledger = loaded
+  }
+
+  /// One pass. Launches go one at a time: a machine that has just booted is at its
+  /// slowest, and thirty agents starting together is how launches come to be missed.
+  func recoverSessions() async {
+    let allLoaded = await loadOpenProjects()
+    guard let current = ledger else { return }
+    var home: [UUID: String] = [:]
+    for (path, store) in stores where RemoteProjectLocation.parse(projectPath: path) == nil {
+      for node in await store.graph.nodesAtAnyDepth { home[node.id] = path }
+    }
+    let isDue =
+      lastObserved.map { ContinuousClock.now - $0 >= Self.ledgerInterval } ?? true
+    guard isDue || home.keys.contains(where: { current.pending[$0.uuidString] != nil }) else {
+      return
+    }
+    lastObserved = .now
+    let observed = await observeSessions(
+      Set(home.keys).union(current.live.keys.compactMap(UUID.init(uuidString:))))
+    ledger?.observe(observed)
+    saveLedger()
+
+    for id in (ledger?.pending.keys.sorted() ?? []).compactMap(UUID.init(uuidString:)) {
+      guard let path = home[id], let store = stores[path] else {
+        if allLoaded { ledger?.settle(id) }
+        continue
+      }
+      guard !closingProjectPaths.contains(path) else { continue }
+      guard observed[id] == .gone, await !LaunchesInFlight.shared.contains(id) else { continue }
+      if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
+        ledger?.settle(id)
+        continue
+      }
+      let outcome: ZmxSessionLauncher.StartOutcome
+      let node: LoopNode
+      switch await store.rebootRecovery(for: id) {
+      case .never:
+        ledger?.settle(id)
+        continue
+      case .later: continue
+      case .relaunch(let loop):
+        node = loop
+        outcome = await recoverSession(loop, path, false)
+      case .resume(let loop):
+        node = loop
+        outcome = await recoverSession(loop, path, true)
+      }
+      switch outcome {
+      case .settled, .notStarted: ledger?.noteLaunch(id)
+      case .directoryMissing: break
+      case .nothingToResume: ledger?.settle(id)
+      }
+      // Deleted while its session was coming up: the delete found nothing to end.
+      let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
+      if !survives {
+        ledger?.settle(id)
+        terminateSession?(node, path)
+      }
+      saveLedger()
+    }
+    saveLedger()
+  }
+
+  private func saveLedger() {
+    guard let ledger, ledger != savedLedger else { return }
+    ledger.save(to: ledgerURL)
+    savedLedger = ledger
+  }
+
+  private var savedLedger: SessionLedger?
+
+  /// Test seam: the two places recovery reaches the real `zmx`.
+  func setRecoveryHooks(
+    recover: @escaping @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome,
+    observe: @escaping @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation]
+  ) {
+    recoverSession = recover
+    observeSessions = observe
+  }
+
+  /// Loads every local project in the open set, returning whether they all are. A folder
+  /// that is not there is left for a later pass: at boot the daemon can be up before an
+  /// external volume is, and a session started without its folder opens in the wrong one.
+  ///
+  /// Remote projects wait for a client as before. This machine's reboot did not end their
+  /// sessions, and dialing a codespace nobody asked for starts it, on the human's quota.
+  private func loadOpenProjects() async -> Bool {
+    var allLoaded = true
+    if stores[LoopGraphScope.globalPath] == nil,
+      writer.load(path: LoopGraphScope.globalPath) != nil
+    {
+      _ = await store(forProjectPath: LoopGraphScope.globalPath)
+    }
+    for stored in prunedOpenProjects()
+    where Self.isWellFormedProjectPath(stored, platformPaths: platformPaths) {
+      let path = Self.canonicalize(stored, platformPaths: platformPaths)
+      guard stores[path] == nil, RemoteProjectLocation.parse(projectPath: path) == nil else {
+        continue
+      }
+      // Loading a project suspends, and another may be closed or deleted meanwhile.
+      guard persistence.loadOpenProjects().contains(stored) else { continue }
+      guard !closingProjectPaths.contains(path),
+        Self.isOpenable(path, platformPaths: platformPaths)
+      else {
+        allLoaded = false
+        continue
+      }
+      _ = await store(forProjectPath: path)
+    }
+    return allLoaded
   }
 
   /// Takes or drops the sleep assertion to match what is running right now
@@ -1415,6 +1574,9 @@ public actor ProjectRegistry {
     // but not a reboot, so something has to restart it, and this is the moment the
     // persisted graph is first seen. Already-running sessions are left untouched.
     await newStore.ensureUnattendedSessions()
+    if ledger != nil, RemoteProjectLocation.parse(projectPath: path) == nil {
+      for id in await newStore.unattendedLoopIDs { ledger?.expect(id) }
+    }
     // The load-time ensure above is the *local* machine's reboot recovery. A remote host
     // reboots on its own schedule, so its loops need a repeating check as well.
     if RemoteProjectLocation.parse(projectPath: path) != nil { startRemoteLivenessSweep() }

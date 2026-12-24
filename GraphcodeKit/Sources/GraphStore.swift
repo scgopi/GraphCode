@@ -5384,6 +5384,64 @@ public actor GraphStore {
     await broadcastIfTemplatesRefreshed()
   }
 
+  enum RebootRecovery: Equatable {
+    /// The daemon owns this loop's launch, prompt included.
+    case relaunch(LoopNode)
+    /// Its conversation comes back or nothing does: a loop a human attends, or a finished
+    /// one whose session the Settings keep.
+    case resume(LoopNode)
+    case later
+    case never
+  }
+
+  /// What bringing `nodeID`'s session back after a reboot means now — asked just before
+  /// each launch, because a human may have stopped or deleted the loop since the machine
+  /// came up.
+  func rebootRecovery(for nodeID: UUID) -> RebootRecovery {
+    guard let (node, composites) = Self.locate(nodeID, in: graph),
+      node.loopType != .composite, node.launchFailure == nil, node.state != .stopped,
+      !composites.contains(where: { $0.state == .stopped })
+    else { return .never }
+    if node.isAwaitingInitialTitle() { return .later }
+    if node.isResolved {
+      return onResolvedSessionGrace?() == nil ? .resume(node) : .never
+    }
+    // A composite that is not piloted is not running its loops: one that was open keeps
+    // its conversation, but is not handed its task again.
+    let isRun = composites.allSatisfy(Self.runsItsLoops)
+    return node.runsUnattended && isRun ? .relaunch(resolvedForLaunch(node)) : .resume(node)
+  }
+
+  private static func runsItsLoops(_ composite: LoopNode) -> Bool {
+    !composite.isResolved
+      && (composite.pilotState == .piloted || composite.pilotState == .armed)
+  }
+
+  /// A loop at any depth, with the composites around it.
+  private static func locate(
+    _ nodeID: UUID, in graph: LoopGraph
+  ) -> (node: LoopNode, composites: [LoopNode])? {
+    if let node = graph.nodes[id: nodeID] { return (node, []) }
+    for composite in graph.nodes {
+      guard let inner = composite.subGraph, let found = locate(nodeID, in: inner) else { continue }
+      return (found.node, [composite] + found.composites)
+    }
+    return nil
+  }
+
+  /// The loops that must be running whoever is watching: the ones
+  /// `ensureUnattendedSessions` launched, and those a running composite owns.
+  var unattendedLoopIDs: [UUID] {
+    func ids(in graph: LoopGraph) -> [UUID] {
+      graph.nodes.flatMap { node -> [UUID] in
+        if let inner = node.subGraph { return Self.runsItsLoops(node) ? ids(in: inner) : [] }
+        return node.runsUnattended && !node.isResolved && node.launchFailure == nil
+          ? [node.id] : []
+      }
+    }
+    return ids(in: graph)
+  }
+
   /// A finished loop as its reboot restore launches it: the banked conversation resumed,
   /// or, with nothing banked, a session opening on this note instead of the loop's task —
   /// the same shape `resumeResolvedSession` gives a finished loop a human opens.

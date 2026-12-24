@@ -1,0 +1,153 @@
+import Foundation
+
+/// Which of this workspace's sessions were running, kept on disk so that the daemon that
+/// comes up after a reboot knows what the reboot took.
+///
+/// `zmx` sessions die with the machine and leave nothing behind, and the graph alone
+/// cannot say which loops had one: an idle Main loop reads the same whether its session
+/// was open a minute ago or closed last month. Only a loop that was live is brought back.
+struct SessionLedger: Codable, Equatable {
+  struct Pending: Codable, Equatable {
+    var attempts = 0
+    var launchedAt: Date?
+  }
+
+  enum Observation: Equatable {
+    case alive
+    case gone
+    case unknown
+  }
+
+  /// A shutdown ends the sessions before it ends the daemon — minutes before, when an app
+  /// holds the logout up — so a session is forgotten only after being gone this long.
+  static let forgetAfter: TimeInterval = 300
+
+  /// `claude --resume` on a machine that has just booted can take a minute to fail, so a
+  /// session seen alive sooner than this has not yet shown that it came back.
+  static let provenAfter: TimeInterval = 120
+
+  static let maximumAttempts = 3
+
+  var boot = ""
+  /// Every session last known to be running, with when it was first missed, if it was.
+  var live: [String: Date?] = [:]
+  var pending: [String: Pending] = [:]
+
+  /// Moves everything the previous boot had running to `pending`. A daemon restart within
+  /// one boot changes nothing: its sessions are still there.
+  mutating func adopt(boot current: String) {
+    guard boot != current else { return }
+    if !boot.isEmpty {
+      for id in Set(live.keys).union(pending.keys) { pending[id] = Pending() }
+    }
+    live = [:]
+    boot = current
+  }
+
+  /// The load-time ensure has just launched this loop; make sure it really came up.
+  mutating func expect(_ id: UUID, now: Date = Date()) {
+    pending[id.uuidString, default: Pending()].launchedAt = now
+  }
+
+  mutating func noteLaunch(_ id: UUID, now: Date = Date()) {
+    pending[id.uuidString, default: Pending()].attempts += 1
+    pending[id.uuidString]?.launchedAt = now
+  }
+
+  mutating func settle(_ id: UUID) {
+    pending.removeValue(forKey: id.uuidString)
+  }
+
+  mutating func observe(_ observations: [UUID: Observation], now: Date = Date()) {
+    for (id, observation) in observations {
+      let key = id.uuidString
+      switch observation {
+      case .alive:
+        live[key] = .some(nil)
+        if let launchedAt = pending[key]?.launchedAt,
+          now.timeIntervalSince(launchedAt) < Self.provenAfter
+        {
+          continue
+        }
+        pending.removeValue(forKey: key)
+      case .unknown:
+        if live[key] != nil { live[key] = .some(nil) }
+      case .gone:
+        // From the first miss, not the last sighting: a Mac that slept for an hour and
+        // then shut down missed its sessions once, not for an hour.
+        guard let entry = live[key] else { continue }
+        if let missedSince = entry {
+          if now.timeIntervalSince(missedSince) > Self.forgetAfter {
+            live.removeValue(forKey: key)
+          }
+        } else {
+          live[key] = .some(now)
+        }
+      }
+    }
+  }
+
+  static func load(from url: URL) -> SessionLedger {
+    guard let data = try? Data(contentsOf: url),
+      let ledger = try? JSONDecoder().decode(SessionLedger.self, from: data)
+    else { return SessionLedger() }
+    return ledger
+  }
+
+  func save(to url: URL) {
+    guard let data = try? JSONEncoder().encode(self) else { return }
+    try? data.write(to: url, options: .atomic)
+  }
+}
+
+/// The identity of the running boot — a UUID rather than the boot *time*, for the reason
+/// `RemoteBootMarker` gives. `nil` where the platform offers none, which leaves reboot
+/// recovery off rather than guessing.
+enum BootIdentity {
+  static func current() -> String? {
+    #if canImport(Darwin)
+      var size = 0
+      guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 0 else {
+        return nil
+      }
+      var buffer = [CChar](repeating: 0, count: size)
+      guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
+      let value = String(cString: buffer)
+    #else
+      let value =
+        ((try? String(contentsOfFile: "/proc/sys/kernel/random/boot_id", encoding: .utf8)) ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    #endif
+    return value.isEmpty ? nil : value
+  }
+}
+
+/// One local `ZmxSessionLauncher.start` per loop at a time: two whose listings both miss
+/// both run, and the second types its launch command into the agent the first started.
+///
+/// A later start waits rather than being dropped, because it may be the one that matters —
+/// a restart's relaunch, arriving while the start before it is still settling. Every step
+/// of a start is bounded, so the wait is too.
+actor LaunchesInFlight {
+  static let shared = LaunchesInFlight()
+
+  private var running: Set<UUID> = []
+  private var waiting: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+  func begin(_ id: UUID) async {
+    guard !running.insert(id).inserted else { return }
+    await withCheckedContinuation { waiting[id, default: []].append($0) }
+  }
+
+  func end(_ id: UUID) {
+    guard var queue = waiting[id], !queue.isEmpty else {
+      running.remove(id)
+      return
+    }
+    let next = queue.removeFirst()
+    waiting[id] = queue.isEmpty ? nil : queue
+    next.resume()
+  }
+
+  func contains(_ id: UUID) -> Bool { running.contains(id) }
+}
