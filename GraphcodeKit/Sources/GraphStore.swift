@@ -1698,7 +1698,9 @@ public actor GraphStore {
       announceError(message)
     }
     processRecurrence(effects.recurrence)
-    graph.nodes[id: nodeID]?.subGraph = await child.graph
+    // Read first: an `await` inside the write would leave the node out of `graph` meanwhile.
+    let written = await child.graph
+    graph.nodes[id: nodeID]?.subGraph = written
     rollUpComposite(nodeID)
     return rejectedMessage
   }
@@ -4892,7 +4894,8 @@ public actor GraphStore {
       announceError(message)
     }
     processRecurrence(effects.recurrence)
-    graph.nodes[id: ownerID]?.subGraph = await child.graph
+    let written = await child.graph
+    graph.nodes[id: ownerID]?.subGraph = written
     rollUpComposite(ownerID)
     await drainAndBroadcast()
   }
