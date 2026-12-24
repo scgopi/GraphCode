@@ -116,7 +116,7 @@ extension GhosttyTerminalView {
   ///
   /// The get-then-attach race (session dying in between) recreates a blank shell,
   /// accepted because the window is milliseconds.
-  private func remoteAgentScripts(
+  func remoteAgentScripts(
     delivery: String, at location: RemoteProjectLocation, settings: GraphcodeSettings
   ) -> (connect: String, reconnect: String)? {
     let quoted = RemoteProjectLocation.shellQuoted
@@ -151,8 +151,19 @@ extension GhosttyTerminalView {
       ? SurfaceRef.nodeID(fromZmxSessionName: sessionName).map {
         CopilotSessionLog.remoteIDBankFragment(forNodeID: $0) + "; "
       } ?? "" : ""
+    // `graphcoded` resumes an attended loop after a reboot with `zmx run`, which leaves a
+    // shell behind when the agent ends. Joining that would show a bare prompt, so it goes
+    // first and the loop is opened as any missing one is.
+    let clearHusk =
+      loopType.runsUnattended
+      ? ""
+      : "if zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+        + "| grep -q \"$(printf '\\t')ended=\"; then "
+        + "\(ZmxSessionLauncher.quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; "
+        + "sleep 1; fi; "
     let reattachOrRetry = { (dial: String) in
-      "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1; "
+      clearHusk
+        + "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1; "
         + "gc_rc=$?; if [ \"$gc_rc\" -eq 0 ]; then \(log(dial, "attach-live"))\(bank)\(markerWrite); "
         + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
@@ -201,14 +212,15 @@ extension GhosttyTerminalView {
   /// the caller assembled (cd, hooks — the connect's delivery already ran), then
   /// resume-or-fresh.
   ///
-  /// The resume ID is consumed before the attempt
-  /// (`ZmxSessionLauncher.resumeOrFreshScript` — the daemon's own fragment, shared so
-  /// the invariant cannot drift). A resume that dies within seconds is a dead ID —
-  /// `claude --resume` against a pruned transcript exits immediately — and only this
-  /// attached script can see that, so it measures: an attach that returned in under
-  /// five seconds falls through to the fresh launch instead of closing the pane with a
-  /// pass-through exit code. One that lived longer was a real session, and its exit is
-  /// the session ending, passed through as ever.
+  /// The resume ID outlives the attempt, by the daemon's rule
+  /// (`ZmxSessionLauncher.resumeOrFreshScript`): it is dropped only once a resume has been
+  /// seen to die, twice. A resume that dies within seconds is a dead ID — `claude --resume`
+  /// against a pruned transcript exits immediately — and this attached script can see that,
+  /// so it measures: an attach that twice returned in under five seconds falls through to
+  /// the fresh launch instead of closing the pane with a pass-through exit code. One that
+  /// lived longer was a real session, and its exit is the session ending, passed through as
+  /// ever. An attach back that soon without its command having run (`gc_ran`) never made a
+  /// session, on a host still booting: the pane redials, and the conversation is kept.
   ///
   /// `freshPrefix` runs just before the fresh launch. The connect passes the boot
   /// marker write there — the create is an attach, and a first launch that recorded no
@@ -234,14 +246,21 @@ extension GhosttyTerminalView {
       remoteSettingsPath: remotePresenceSettingsPath, isRemote: true)
     if let nodeID, let resumeLaunch {
       let idFile = PresenceHooks.remoteSessionIDExpression(forNodeID: nodeID)
-      let attempt =
-        log("resume")
-        + "export \(ZmxSessionLauncher.remoteResumeIDVariable); gc_t0=$(date +%s); "
-        + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName] + resumeLaunch)
+      let witnessed =
+        ["/bin/sh", "-c", #": >"$GRAPHCODE_RESUME_RAN"; exec "$@""#, "sh"] + resumeLaunch
+      script +=
+        "\(ZmxSessionLauncher.remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
+        + "if [ -n \"$\(ZmxSessionLauncher.remoteResumeIDVariable)\" ]; then "
+        + "export \(ZmxSessionLauncher.remoteResumeIDVariable); "
+        + "gc_ran=\(PresenceHooks.remoteSessionsExpression)/\(nodeID.uuidString).ran; "
+        + "export GRAPHCODE_RESUME_RAN=\"$gc_ran\"; "
+        + "for gc_try in 1 2; do rm -f \"$gc_ran\"; \(log("resume"))gc_t0=$(date +%s); "
+        + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName] + witnessed)
         + "; gc_rc=$?; [ $(($(date +%s) - gc_t0)) -ge 5 ] && exit \"$gc_rc\"; "
-        + log("resume-dead")
+        + "[ -e \"$gc_ran\" ] || { \(log("resume-not-started"))exit 255; }; done; "
+        + "rm -f \(idFile) \"$gc_ran\"; " + log("resume-dead")
         + #"printf '\033[1;33m── Resume did not take; starting the session fresh. ──\033[0m\r\n'"#
-      script += ZmxSessionLauncher.resumeOrFreshScript(idFile: idFile, resume: attempt) + "; "
+        + "; fi; "
     }
     script += promptExport + freshPrefix + log("fresh") + "exec \(attachFresh); }; fi"
     return script

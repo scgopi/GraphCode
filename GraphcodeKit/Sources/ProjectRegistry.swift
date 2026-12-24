@@ -485,6 +485,27 @@ public actor ProjectRegistry {
         try? await Task.sleep(for: Self.recoveryInterval)
       }
     }
+    Task { await loadOpenSSHProjects() }
+  }
+
+  /// Loads the open projects on plain ssh hosts, once. Their sessions outlived this
+  /// machine's reboot, but everything the daemon does for them did not: the liveness sweep,
+  /// heartbeats, goal checks, queued mail, and the forwarded socket that is the only way a
+  /// loop over there reaches `graphcode`. All of it used to wait for a window to open.
+  ///
+  /// Apart from `recoverSessions`, and each on its own: a host that is down holds a load for
+  /// as long as its dials take to fail, and the loops on this machine must not wait on it.
+  ///
+  /// Codespaces still wait for a client. Any dial starts a stopped one, on the human's quota.
+  func loadOpenSSHProjects() async {
+    let paths = prunedOpenProjects()
+      .map { Self.canonicalize($0, platformPaths: platformPaths) }
+      .filter { RemoteProjectLocation.parse(projectPath: $0)?.isCodespace == false }
+    await withTaskGroup(of: Void.self) { group in
+      for path in paths where stores[path] == nil && !closingProjectPaths.contains(path) {
+        group.addTask { _ = await self.store(forProjectPath: path) }
+      }
+    }
   }
 
   private var ledgerURL: URL {
@@ -580,8 +601,8 @@ public actor ProjectRegistry {
   /// that is not there is left for a later pass: at boot the daemon can be up before an
   /// external volume is, and a session started without its folder opens in the wrong one.
   ///
-  /// Remote projects wait for a client as before. This machine's reboot did not end their
-  /// sessions, and dialing a codespace nobody asked for starts it, on the human's quota.
+  /// Remote projects are not here: this machine's reboot did not end their sessions
+  /// (`loadOpenSSHProjects`).
   private func loadOpenProjects() async -> Bool {
     var allLoaded = true
     if stores[LoopGraphScope.globalPath] == nil,

@@ -114,32 +114,12 @@ struct RemoteSessionResumeTests {
       ZmxSessionLauncher.remoteEnsureInvocation(forNode: node, at: location))
     let remoteCommand = try #require(invocation.last)
 
-    #expect(remoteCommand.contains("; else "))
+    #expect(remoteCommand.contains("else if [ -n"))
     // The opening prompt is still there, on the branch taken when the `cat` came back
     // empty — and it comes after the resume, which is the branch order the `if` states.
     let resume = try #require(remoteCommand.range(of: "--resume"))
     let goal = try #require(remoteCommand.range(of: "tests pass"))
     #expect(resume.lowerBound < goal.lowerBound)
-  }
-
-  @Test
-  func aResumeConsumesTheIDSoADeadOneCannotTrapTheLoop() throws {
-    // An ID whose transcript has expired makes `claude --resume` exit at once, and
-    // nothing clears the remote file: `kill` removes only the local one, and the remote
-    // path returns before reaching it. Left in place, the sweep would retry the same
-    // dead ID every minute and never reach the fresh branch again. Testing the exit
-    // status cannot help — `zmx run -d` returns 0 as soon as the detached session
-    // exists, long before the agent inside it fails — so the file is removed up front.
-    let node = goalNode()
-    let invocation = try #require(
-      ZmxSessionLauncher.remoteEnsureInvocation(forNode: node, at: location))
-    let remoteCommand = try #require(invocation.last)
-
-    let idFile = PresenceHooks.remoteSessionIDExpression(forNodeID: node.id)
-    #expect(remoteCommand.contains("rm -f \(idFile)"))
-    let removal = try #require(remoteCommand.range(of: "rm -f"))
-    let resume = try #require(remoteCommand.range(of: "--resume"))
-    #expect(removal.lowerBound < resume.lowerBound)
   }
 
   @Test
