@@ -212,6 +212,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install the pinned .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.403
       - name: Verify native accessibility harness failure attribution
         shell: pwsh
         run: ./Tools/windows/Tests/AccessibilityProvider.Native.Tests.Harness.Tests.ps1
