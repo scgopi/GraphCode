@@ -1245,7 +1245,7 @@ public actor ProjectRegistry {
       if sidebarConnections.contains(connectionID),
         CodespaceDialGuard.shared.remove(location.host)
       {
-        await RemoteSocketForwarder.shared.restart(location)
+        Task { await RemoteSocketForwarder.shared.restart(location) }
       }
       await admitRemoteHost?(location)
     }

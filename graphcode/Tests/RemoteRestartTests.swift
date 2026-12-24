@@ -601,6 +601,25 @@ extension RemoteRestartTests {
   }
 
   @Test
+  func aRestartedForwarderStartsOnlyAfterTheOldOneIsGone() async throws {
+    let host = try Host()
+    let log = RemoteProjectLocation.shellQuoted(host.home.appendingPathComponent("log").path)
+    let forwarder = RemoteSocketForwarder(script: { _ in
+      "echo start >>\(log); trap 'sleep 1; echo stop >>\(log); exit 0' TERM; "
+        + "while :; do sleep 0.1; done"
+    })
+    let location = codespace()
+    await forwarder.ensureForwarding(to: location)
+    while host.read("log") == nil { try await Task.sleep(for: .milliseconds(50)) }
+    await forwarder.restart(location)
+    for _ in 1...40 where host.read("log")?.hasSuffix("stop\n") == true {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(host.read("log") == "start\nstop\nstart\n")
+    await forwarder.release(location)
+  }
+
+  @Test
   func aStoppedCodespaceIsAskedAboutOnceAMinuteHoweverManyLoopsWantIt() async {
     let asked = LockIsolated(0)
     let check = CodespaceRunningCheck { _ in

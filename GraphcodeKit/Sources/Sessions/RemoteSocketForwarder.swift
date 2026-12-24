@@ -96,11 +96,15 @@ public actor RemoteSocketForwarder {
   }
 
   /// Replaces a running forwarder, whose dials were fixed when it started, with one that
-  /// dials as this process does now.
-  public func restart(_ location: RemoteProjectLocation) {
-    guard let process = forwarders.removeValue(forKey: location.authority), process.isRunning
-    else { return }
+  /// dials as this process does now. The old one keeps its place until it has exited: a
+  /// new one that found its endpoint still answering would stand by for minutes.
+  public func restart(_ location: RemoteProjectLocation) async {
+    guard let process = forwarders[location.authority], process.isRunning else { return }
     process.terminate()
+    for _ in 0..<100 where process.isRunning {
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .seconds(1))
     ensureForwarding(to: location)
   }
 
