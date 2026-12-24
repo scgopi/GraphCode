@@ -432,6 +432,7 @@ public actor ProjectRegistry {
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
     recovery?.cancel()
+    codespaceWatch?.cancel()
     awakeRecheck?.cancel()
   }
 
@@ -486,6 +487,52 @@ public actor ProjectRegistry {
       }
     }
     Task { await loadOpenSSHProjects() }
+    guardOpenCodespaces()
+    codespaceWatch = Task { [weak self] in
+      while !Task.isCancelled {
+        guard await self?.loadRunningCodespaces() == true else { return }
+        try? await Task.sleep(for: Self.codespaceWatchInterval)
+      }
+    }
+  }
+
+  static let codespaceWatchInterval: Duration = .seconds(60)
+
+  private var codespaceWatch: Task<Void, Never>?
+
+  private func openCodespaces() -> [(path: String, location: RemoteProjectLocation)] {
+    prunedOpenProjects().compactMap { stored in
+      let path = Self.canonicalize(stored, platformPaths: platformPaths)
+      guard let location = RemoteProjectLocation.parse(projectPath: path), location.isCodespace
+      else { return nil }
+      return (path, location)
+    }
+  }
+
+  /// Until a window opens them, the open codespaces are dialed only while already running
+  /// (`CodespaceDialGuard`). A window that got here first has already lifted that.
+  func guardOpenCodespaces() {
+    guard sidebarConnections.isEmpty else { return }
+    for (path, location) in openCodespaces() where stores[path] == nil {
+      CodespaceDialGuard.shared.insert(location.host)
+    }
+  }
+
+  /// Loads the open codespace projects whose codespace is running, and returns whether any
+  /// is still waiting for its codespace to be started by somebody else.
+  func loadRunningCodespaces(
+    isRunning: @Sendable (String) async -> Bool = {
+      await CodespaceRunningCheck.shared.isRunning($0)
+    }
+  ) async -> Bool {
+    for (path, location) in openCodespaces()
+    where stores[path] == nil && CodespaceDialGuard.shared.contains(location.host) {
+      guard await isRunning(location.host), stores[path] == nil,
+        !closingProjectPaths.contains(path)
+      else { continue }
+      _ = await store(forProjectPath: path)
+    }
+    return openCodespaces().contains { stores[$0.path] == nil }
   }
 
   /// Loads the open projects on plain ssh hosts, once. Their sessions outlived this
@@ -496,7 +543,8 @@ public actor ProjectRegistry {
   /// Apart from `recoverSessions`, and each on its own: a host that is down holds a load for
   /// as long as its dials take to fail, and the loops on this machine must not wait on it.
   ///
-  /// Codespaces still wait for a client. Any dial starts a stopped one, on the human's quota.
+  /// Codespaces are `loadRunningCodespaces`: a dial starts a stopped one, on the human's
+  /// quota.
   func loadOpenSSHProjects() async {
     let paths = prunedOpenProjects()
       .map { Self.canonicalize($0, platformPaths: platformPaths) }
@@ -1164,6 +1212,10 @@ public actor ProjectRegistry {
     // its host.
     let wasRemoved = removedRemotePaths.remove(canonicalPath) != nil
     if let location = RemoteProjectLocation.parse(projectPath: canonicalPath) {
+      // A window is a human asking for the codespace. A CLI call is not: a loop makes those.
+      if sidebarConnections.contains(connectionID) {
+        CodespaceDialGuard.shared.remove(location.host)
+      }
       await admitRemoteHost?(location)
     }
     let store = await store(forProjectPath: canonicalPath)

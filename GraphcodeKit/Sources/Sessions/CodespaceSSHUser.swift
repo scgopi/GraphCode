@@ -36,11 +36,12 @@ actor CodespaceSSHUser {
   }
 
   static func learnInvocation(for location: RemoteProjectLocation) -> [String] {
-    [
-      GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--",
-      "-i", RemoteProjectLocation.codespaceIdentityFile,
-      "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "id -un",
-    ]
+    CodespaceDialGuard.shared.guarded(
+      [
+        GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--",
+        "-i", RemoteProjectLocation.codespaceIdentityFile,
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "id -un",
+      ], host: location.host)
   }
 
   /// The last non-empty line: a login banner may print first, and over a PTY every line

@@ -350,4 +350,117 @@ struct RemoteRestartTests {
 
     #expect(ensured.value == [onHost.id])
   }
+
+  // MARK: - Codespaces are never started
+
+  private func codespace() -> RemoteProjectLocation {
+    RemoteProjectLocation(
+      host: "test-\(UUID().uuidString.lowercased())", remotePath: "/workspaces/widget",
+      isCodespace: true)
+  }
+
+  @Test
+  func aGuardedDialRunsOnlyWhileTheCodespaceIsRunning() throws {
+    let location = codespace()
+    let host = try Host()
+    let gh = host.home.appendingPathComponent("bin/gh")
+    let dialGuard = CodespaceDialGuard()
+    #expect(dialGuard.guarded(["dial"], host: location.host) == ["dial"])
+    dialGuard.insert(location.host)
+    let dial = dialGuard.guarded(
+      ["/bin/sh", "-c", "echo \"$1\" >>\"$HOME/dialed\"", "sh", "it's one arg"],
+      host: location.host, gh: gh.path
+    ).map(RemoteProjectLocation.shellQuoted).joined(separator: " ")
+
+    for (answer, dials) in [
+      ("echo Shutdown", 0), ("echo Starting", 0), ("exit 1", 0), ("echo Available", 1),
+    ] {
+      try host.write("#!/bin/sh\n\(answer)\n", to: "bin/gh")
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+      #expect(try host.run(dial) == (dials == 0 ? 255 : 0))
+      #expect((host.read("dialed") ?? "") == (dials == 0 ? "" : "it's one arg\n"))
+    }
+  }
+
+  @Test
+  func everyWayTheDaemonDialsACodespaceIsGuarded() {
+    let location = codespace()
+    let dials = {
+      [
+        location.sshInvocation(remoteCommand: "true").joined(separator: " "),
+        location.multiplexedCodespaceInvocation(
+          user: "dev", remoteCommand: "true", interactive: false
+        ).joined(separator: " "),
+        CodespaceSSHUser.learnInvocation(for: location).joined(separator: " "),
+        RemoteSocketForwarder.forwardCommandLine(for: location, localSocketPath: "/tmp/s"),
+      ]
+    }
+    let isGuarded = { (dial: String) in
+      dial.contains("user/codespaces/\(location.host)") && dial.contains("Available")
+    }
+    #expect(!dials().contains(where: isGuarded))
+    CodespaceDialGuard.shared.insert(location.host)
+    defer { CodespaceDialGuard.shared.remove(location.host) }
+    #expect(dials().allSatisfy(isGuarded))
+  }
+
+  @Test
+  func aStoppedCodespaceIsAskedAboutOnceAMinuteHoweverManyLoopsWantIt() async {
+    let asked = LockIsolated(0)
+    let check = CodespaceRunningCheck { _ in
+      asked.withValue { $0 += 1 }
+      return false
+    }
+    let start = Date()
+    for _ in 1...10 { #expect(await !check.isRunning("widget", now: start)) }
+    #expect(asked.value == 1)
+    #expect(await !check.isRunning("widget", now: start.addingTimeInterval(60)))
+    #expect(asked.value == 2)
+    #expect(await check.permits(location))
+    #expect(await check.permits(codespace()))
+    #expect(asked.value == 2)
+  }
+
+  @Test
+  func aCodespaceLoadsOnceSomebodyElseHasStartedItAndAWindowLiftsTheGuard() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let location = codespace()
+    defer { CodespaceDialGuard.shared.remove(location.host) }
+    let node = goalNode()
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    persistence.saveGraph(
+      LoopGraph(
+        scope: LoopGraphScope(projectPath: location.projectPath, name: "widget"), nodes: [node]))
+    persistence.saveOpenProjects([location.projectPath])
+    let ensured = LockIsolated<[UUID]>([])
+    let registry = ProjectRegistry(
+      persistenceDirectory: directory,
+      ensureSession: { node, _ in ensured.withValue { $0.append(node.id) } },
+      restoreRebootedSessions: nil, terminateSession: nil, readPresence: nil,
+      persistsSynchronously: true, enumerateQuickChatSessions: { [] },
+      releaseRemoteHost: nil, admitRemoteHost: nil)
+    await registry.guardOpenCodespaces()
+
+    #expect(await registry.loadRunningCodespaces(isRunning: { _ in false }))
+    #expect(ensured.value.isEmpty)
+    #expect(await !registry.loadRunningCodespaces(isRunning: { _ in true }))
+    #expect(ensured.value == [node.id])
+
+    let client = IdleConnection()
+    await registry.addConnection(id: client.id, connection: client)
+    await registry.handle(.openProject(path: location.projectPath), connectionID: client.id)
+    #expect(CodespaceDialGuard.shared.contains(location.host))
+    await registry.handle(.restoreOpenProjects, connectionID: client.id)
+    #expect(!CodespaceDialGuard.shared.contains(location.host))
+  }
+}
+
+private struct IdleConnection: DaemonConnection {
+  let id = UUID()
+  let endpoint = DaemonEndpoint.unixSocket(URL(fileURLWithPath: "/dev/null"))
+  func receiveFrame() async throws -> Data { Data() }
+  func sendFrame(_ data: Data) async throws {}
+  func close() async throws {}
 }

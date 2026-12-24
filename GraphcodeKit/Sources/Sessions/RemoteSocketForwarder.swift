@@ -290,7 +290,9 @@ public actor RemoteSocketForwarder {
     if location.isCodespace {
       // gh names the destination itself; `-N` and the forward ride through as
       // ssh-flags, past the `--`.
-      argv = [GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--"]
+      argv = CodespaceDialGuard.shared.guarded(
+        [GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--"],
+        host: location.host)
     } else {
       argv = [SSHExecutableResolver.executableURL()?.path ?? "ssh"]
     }

@@ -113,3 +113,49 @@ public actor CodespaceDialBreaker {
     return touched > since
   }
 }
+
+/// Whether a codespace is running, asked of GitHub at most once per `lifetime` however many
+/// loops want to dial it: a stopped one costs one API call a minute, not one per loop and
+/// retry. Only codespaces under `CodespaceDialGuard` are asked about.
+actor CodespaceRunningCheck {
+  static let shared = CodespaceRunningCheck()
+
+  static let lifetime: TimeInterval = 55
+
+  private let read: @Sendable (String) async -> Bool
+  private var answers: [String: (at: Date, isRunning: Bool)] = [:]
+  private var asking: [String: Task<Bool, Never>] = [:]
+
+  init(read: @escaping @Sendable (String) async -> Bool = CodespaceRunningCheck.askGitHub) {
+    self.read = read
+  }
+
+  func permits(_ location: RemoteProjectLocation) async -> Bool {
+    guard location.isCodespace, CodespaceDialGuard.shared.contains(location.host) else {
+      return true
+    }
+    return await isRunning(location.host)
+  }
+
+  func isRunning(_ host: String, now: Date = Date()) async -> Bool {
+    if let answer = answers[host], now.timeIntervalSince(answer.at) < Self.lifetime {
+      return answer.isRunning
+    }
+    if let question = asking[host] { return await question.value }
+    let question = Task { [read] in await read(host) }
+    asking[host] = question
+    let isRunning = await question.value
+    asking.removeValue(forKey: host)
+    answers[host] = (now, isRunning)
+    return isRunning
+  }
+
+  static let askGitHub: @Sendable (String) async -> Bool = { host in
+    let result = await ZmxSessionLauncher.runRemoteRetryingCollecting(
+      CodespaceDialGuard.stateInvocation(host: host), attempts: 1, timeout: .seconds(30))
+    return result.succeeded
+      && result.output.split(whereSeparator: \.isNewline).last.map {
+        $0.trimmingCharacters(in: .whitespaces)
+      } == CodespaceDialGuard.runningState
+  }
+}

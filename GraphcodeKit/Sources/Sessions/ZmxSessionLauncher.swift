@@ -2680,7 +2680,10 @@ public enum ZmxSessionLauncher {
     location: RemoteProjectLocation? = nil,
     breaker: CodespaceDialBreaker = .shared
   ) async -> (succeeded: Bool, output: String) {
-    if let location, await !breaker.permits(location) { return (false, "") }
+    if let location {
+      guard await CodespaceRunningCheck.shared.permits(location), await breaker.permits(location)
+      else { return (false, "") }
+    }
     RemoteProjectLocation.prepareControlSocketDirectory()
     guard !Task.isCancelled,
       let session = try? PTYProcessSession(
@@ -2751,7 +2754,9 @@ public enum ZmxSessionLauncher {
     resumeOnly: Bool = false
   ) async {
     // A codespace that is down is redialed on the shared schedule, not on every sweep.
-    guard await CodespaceDialBreaker.shared.permits(location) else { return }
+    guard await CodespaceRunningCheck.shared.permits(location),
+      await CodespaceDialBreaker.shared.permits(location)
+    else { return }
     // A dial already in flight for this node is doing this job; a second one racing it
     // is how two `zmx run`s land on one session (`RemoteEnsureGate`).
     guard let lease = await RemoteEnsureGate.shared.begin(node.id) else { return }
