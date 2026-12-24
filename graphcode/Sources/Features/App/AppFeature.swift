@@ -300,6 +300,7 @@ struct AppFeature {
   /// back, and its terminals shouldn't sit in the cache waiting to age out.
   @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
   @Dependency(\.loopHistoryStore) var loopHistoryStore
+  @Dependency(\.remoteHostClient) var remoteHostClient
 
   var body: some ReducerOf<Self> {
     Scope(state: \.welcome, action: \.welcome) {
@@ -435,13 +436,19 @@ struct AppFeature {
         guard !isGlobal(path) else { return .none }
         removeFromSidebar(&state, path: path)
         state.welcome.recentProjects.removeAll { $0.path == path }
-        return .run { _ in try? await orchestratorClient.send(.forgetProject(path: path)) }
+        return .run { [host = hostToRelease(state, removing: path)] _ in
+          try? await orchestratorClient.send(.forgetProject(path: path))
+          if let host { await remoteHostClient.release(host) }
+        }
 
       case .projectDeleteLoopsConfirmed(let path):
         guard !isGlobal(path) else { return .none }
         removeFromSidebar(&state, path: path)
         state.welcome.recentProjects.removeAll { $0.path == path }
-        return .run { _ in try? await orchestratorClient.send(.deleteProjectGraph(path: path)) }
+        return .run { [host = hostToRelease(state, removing: path)] _ in
+          try? await orchestratorClient.send(.deleteProjectGraph(path: path))
+          if let host { await remoteHostClient.release(host) }
+        }
 
       case .projectDeleteFromDiskConfirmed(let path):
         // Never the Graph row, and never a remote project — its folder lives on

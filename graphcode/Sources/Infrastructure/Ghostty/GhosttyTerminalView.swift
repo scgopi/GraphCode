@@ -93,7 +93,10 @@ struct GhosttyTerminalView: NSViewRepresentable {
       // delivered CLI can reach the graph — same forward the daemon's own launches
       // keep alive, started here for the sessions only an attach ever creates.
       if let location = remoteLocation {
-        Task { await RemoteSocketForwarder.shared.ensureForwarding(to: location) }
+        Task {
+          await RemoteSocketForwarder.shared.admit(location)
+          await RemoteSocketForwarder.shared.ensureForwarding(to: location)
+        }
       }
       // Written once per surface build, not held: like `ZmxSessionLauncher`, rewriting
       // on launch means the briefing never goes stale against an upgraded graphcode.
