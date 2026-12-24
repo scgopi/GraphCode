@@ -67,6 +67,20 @@ public struct MailroomPost: Codable, Equatable, Identifiable, Sendable {
   /// own quota, where everything on the board was a note.
   public let kind: Kind
 
+  /// Whether somebody *wrote* this, or the board is only noting that a delivery happened.
+  ///
+  /// A separate axis from `kind` on purpose, and the two were conflated once. `kind`
+  /// answers "whose budget prunes this" — mirrored traffic must have its own quota or a
+  /// talkative graph evicts every notice. It was also read as "is there anything in here
+  /// to read", which it never was: `node send` mirrors as a `.letter` because that is the
+  /// budget it belongs to, and the whole text a loop typed rode along inside it. The rail
+  /// then folded it away, so two loops correcting each other's diagnosis held the
+  /// conversation somewhere no supervisor ever looked (#273).
+  ///
+  /// Beside `kind` rather than a third case of it: an older build reads a kind it does
+  /// not know as a notice, so a new case would put every receipt on its board as a post.
+  public let wasWritten: Bool
+
   /// Cached formatter for CLI rendering — one `DateFormatter` per process rather than
   /// per post, and a fixed `dateFormat` with a pinned locale rather than
   /// `Date.formatted` or named `DateFormatter.Style` cases, neither of which is
@@ -78,9 +92,11 @@ public struct MailroomPost: Codable, Equatable, Identifiable, Sendable {
     return formatter
   }()
 
+  /// `wasWritten` defaults to what the kind implies: a notice is always somebody
+  /// speaking, and a letter is a receipt unless its caller says otherwise.
   public init(
     id: Int, at: Date, authorID: UUID?, author: String, topic: String?, body: String,
-    kind: Kind = .notice
+    kind: Kind = .notice, wasWritten: Bool? = nil
   ) {
     self.id = id
     self.at = at
@@ -89,10 +105,11 @@ public struct MailroomPost: Codable, Equatable, Identifiable, Sendable {
     self.topic = topic
     self.body = body
     self.kind = kind
+    self.wasWritten = wasWritten ?? (kind == .notice)
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, at, authorID, author, topic, body, kind
+    case id, at, authorID, author, topic, body, kind, wasWritten
   }
 
   /// Hand-written for the reason `LoopNode`'s is: a board saved before `kind` existed
@@ -107,6 +124,9 @@ public struct MailroomPost: Codable, Equatable, Identifiable, Sendable {
     topic = try container.decodeIfPresent(String.self, forKey: .topic)
     body = try container.decode(String.self, forKey: .body)
     kind = try container.decodeIfPresent(Kind.self, forKey: .kind) ?? .notice
+    wasWritten =
+      try container.decodeIfPresent(Bool.self, forKey: .wasWritten)
+      ?? (kind == .notice || !Mailroom.readsAsADeliveryReceipt(body))
   }
 
   /// The same post with its author's handle gone — what deleting a loop leaves behind.
@@ -118,7 +138,7 @@ public struct MailroomPost: Codable, Equatable, Identifiable, Sendable {
   public func withAuthorDeleted() -> MailroomPost {
     MailroomPost(
       id: id, at: at, authorID: nil, author: "\(author) (deleted)", topic: topic,
-      body: body, kind: kind)
+      body: body, kind: kind, wasWritten: wasWritten)
   }
 
   /// The bound that keeps "check the board" cheap. A note that cannot fit in a
@@ -147,7 +167,7 @@ public enum Mailroom {
   /// cannot read that log.
   public static let maxNotices = 200
 
-  /// How many *letters* a room keeps, pruned entirely separately from the notices.
+  /// How many *written letters* a room keeps, pruned entirely separately from the notices.
   ///
   /// Was 50, on the reading that a letter is a mere receipt for something already
   /// delivered. That undersold it: correspondence is half of what the room is for,
@@ -156,6 +176,42 @@ public enum Mailroom {
   /// separate budgets existed to prevent. Level with the notices, and pruned apart
   /// from them, so neither kind of traffic can crowd the other out.
   public static let maxLetters = 200
+
+  /// How many delivery receipts a room keeps, on their own budget beside the letters.
+  ///
+  /// Sharing one quota was survivable while both halves were folded away. Once letters
+  /// take rows it is not: a `.none`-transform edge on a cycle mirrors a fresh
+  /// "@X: Y finished." every pass, so enough passes would evict the conversation the
+  /// board exists to show and leave only bookkeeping in its place.
+  ///
+  /// Level with the letters rather than smaller, so that nothing is pruned sooner than
+  /// it was under the shared quota: every pruned id above a reader's cursor is reported
+  /// to it as mail it missed (`Mailbox.prunedUnread`), and a tight cap here would tell
+  /// loops they had lost mail each time a few receipts aged out.
+  public static let maxReceipts = 200
+
+  /// What the mirror appends to a source loop's title when an edge fires carrying
+  /// nothing — the whole of such a post's body, and the reason it is a receipt.
+  ///
+  /// Here rather than where `GraphcodeKit` writes it, because `readsAsADeliveryReceipt`
+  /// has to recognise the same words. Duplicated across the module boundary they would
+  /// drift silently: reword one and every older receipt reclassifies as written.
+  public static let firedWithNothingToSay = " finished."
+
+  /// The same, for a handoff that carried no payload. A handoff *with* one appends it
+  /// after this, which is why the check below is a suffix check.
+  public static let handedOffWithNothingToSay = " finished and handed its work off to you."
+
+  /// Whether a letter saved before `wasWritten` existed is one of the two lines the
+  /// daemon generates itself, rather than something a loop said.
+  ///
+  /// Deliberately narrow. A written message that happens to end "… finished." is read as
+  /// a receipt and stays folded, which is where it already was; the opposite mistake
+  /// would put the daemon's own bookkeeping in front of a reader as though a loop had
+  /// said it. Only posts decoded without the flag are ever asked.
+  public static func readsAsADeliveryReceipt(_ body: String) -> Bool {
+    body.hasSuffix(firedWithNothingToSay) || body.hasSuffix(handedOffWithNothingToSay)
+  }
 
   /// The id the next post gets. Maximum-plus-one, never count-plus-one: pruning
   /// removes the oldest posts, and reusing their ids would make unread cursors
@@ -190,14 +246,18 @@ public enum Mailroom {
     return posts.filter { $0.id > lastRead }
   }
 
-  /// A board pruned to both budgets, oldest of each kind gone first and the survivors
+  /// A board pruned to all three budgets, oldest of each gone first and the survivors
   /// back in one sequence. Applied by the store on every write so no caller can forget.
   public static func pruned(_ posts: [MailroomPost]) -> [MailroomPost] {
     let notices = posts.filter { $0.kind == .notice }
-    let letters = posts.filter { $0.kind == .letter }
-    guard notices.count > maxNotices || letters.count > maxLetters else { return posts }
+    let letters = posts.filter { $0.kind == .letter && $0.wasWritten }
+    let receipts = posts.filter { $0.kind == .letter && !$0.wasWritten }
+    guard
+      notices.count > maxNotices || letters.count > maxLetters || receipts.count > maxReceipts
+    else { return posts }
     let kept = Set(
-      (notices.suffix(maxNotices) + letters.suffix(maxLetters)).map(\.id))
+      (notices.suffix(maxNotices) + letters.suffix(maxLetters) + receipts.suffix(maxReceipts))
+        .map(\.id))
     return posts.filter { kept.contains($0.id) }
   }
 }
@@ -360,7 +420,8 @@ extension MailroomPost {
     guard body.count > Mailroom.headlineBodyBudget else { return self }
     return MailroomPost(
       id: id, at: at, authorID: authorID, author: author, topic: topic,
-      body: String(body.prefix(Mailroom.headlineBodyBudget)), kind: kind)
+      body: String(body.prefix(Mailroom.headlineBodyBudget)), kind: kind,
+      wasWritten: wasWritten)
   }
 }
 
@@ -378,7 +439,7 @@ extension Mailroom {
   /// unread post fits one answer, the mechanism stays (a page still says what it left,
   /// and the cursor still stops at what it handed over), and pruning between requests
   /// can only eat what `prunedUnread` then reports. Pinned by test.
-  public static let inboxPageSize = maxNotices + maxLetters
+  public static let inboxPageSize = maxNotices + maxLetters + maxReceipts
 
   /// Answers a query against a room. `cursor` is the reader's `lastMailroomRead`, or
   /// `nil` for a reader the graph does not know — who, as before, is shown everything

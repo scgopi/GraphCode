@@ -828,6 +828,10 @@ public enum RemoteGraphAccess {
             encoded["authorID"] = post["authorID"]
         if post.get("topic") is not None:
             encoded["topic"] = post["topic"]
+        # Always sent by a daemon that knows the flag; one that predates it says nothing,
+        # and neither does this.
+        if post.get("wasWritten") is not None:
+            encoded["wasWritten"] = post["wasWritten"]
         return encoded
 
 

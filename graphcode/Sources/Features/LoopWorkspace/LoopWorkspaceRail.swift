@@ -104,6 +104,11 @@ struct LoopWorkspaceRail: View {
     UserDefaults.standard.set(folded, forKey: mailroomFoldedDefaultsKey)
   }
 
+  /// Whether the board's delivery-receipt rollup is open. Read through `@AppStorage`
+  /// rather than the reducer, because unlike the section's fold nothing outside the
+  /// section ever needs to know.
+  static let mailroomReceiptsShownDefaultsKey = "loopMailroomReceiptsShown"
+
   static let boardFoldedDefaultsKey = "loopBoardSectionFolded"
 
   static func loadBoardFolded() -> Bool {
