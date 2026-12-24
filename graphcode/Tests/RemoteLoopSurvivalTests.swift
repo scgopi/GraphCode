@@ -243,19 +243,19 @@ struct RemoteLoopSurvivalTests {
   }
 
   @Test
-  func aDeadResumeIDFallsThroughToAFreshLaunchInsteadOfClosingThePane() throws {
+  func aDeadResumeIDAsksBeforeAFreshLaunchInsteadOfClosingThePane() throws {
     // `claude --resume` against a pruned transcript exits immediately, and `zmx attach`
     // passes that exit straight to ssh — a non-255 code the outer loop would close the
     // pane on. Only this attached script can see how long the session lived, so the
-    // restore measures: an attach back in under five seconds is a dead ID and falls
-    // through to the fresh launch; one that lived was a real session whose exit passes
+    // restore measures: an attach back in under five seconds is a dead ID and asks
+    // before the fresh launch; one that lived was a real session whose exit passes
     // through as ever.
     let view = agentSurface()
     let script = try #require(view.remoteCommand(at: location, settings: GraphcodeSettings()).last)
     let loopBody = try #require(script.range(of: "while :; do").map { script[$0.upperBound...] })
     #expect(loopBody.contains("gc_t0=$(date +%s)"))
     #expect(loopBody.contains("-ge 5"))
-    #expect(loopBody.contains("Resume did not take"))
+    #expect(loopBody.contains(StartOverPrompt.notice))
   }
 
   @Test
@@ -376,7 +376,7 @@ struct RemoteLoopSurvivalTests {
     #expect(connectLine.contains(#"--resume "$GRAPHCODE_RESUME_ID""#))
     #expect(connectLine.contains("rm -f"))
     #expect(connectLine.contains("GRAPHCODE_TRIGGER_PROMPT"))
-    let fresh = try #require(connectLine.range(of: "Resume did not take"))
+    let fresh = try #require(connectLine.range(of: StartOverPrompt.notice))
     #expect(connectLine[fresh.upperBound...].contains(".graphcode/boots"))
   }
 

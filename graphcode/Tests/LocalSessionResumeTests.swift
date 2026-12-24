@@ -122,7 +122,7 @@ struct LocalSessionResumeTests {
   // MARK: - A resume that does not take
 
   @Test
-  func aDeadIDFallsThroughToAFreshLaunchRatherThanClosingThePane() throws {
+  func aDeadIDAsksBeforeAFreshLaunchRatherThanClosingThePane() throws {
     // `claude --resume` against a transcript its retention expired dies at once, and
     // `zmx attach` hands that exit straight to the pane, which reads as the loop having
     // finished. Only this script can see how long the session lived, so it measures.
@@ -133,9 +133,9 @@ struct LocalSessionResumeTests {
     }
     #expect(script.contains("gc_t0=$(date +%s)"))
     #expect(script.contains("-ge \(ZmxSessionLauncher.resumeSettleSeconds)"))
-    #expect(script.contains("Resume did not take"))
+    #expect(script.contains(StartOverPrompt.notice))
     // The fresh launch is what follows, prompt and all.
-    let verdict = try #require(script.range(of: "Resume did not take"))
+    let verdict = try #require(script.range(of: StartOverPrompt.notice))
     #expect(script[verdict.upperBound...].contains("the prompt"))
   }
 

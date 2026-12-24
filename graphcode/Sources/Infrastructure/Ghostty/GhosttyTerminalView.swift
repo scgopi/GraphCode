@@ -473,15 +473,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let settle = ZmxSessionLauncher.resumeSettleSeconds
     let joined = "\(exists) >/dev/null 2>&1 && { \(log("attach-live"))exec \(attach); }; "
     let read = "\(idVariable)=$(cat \(idFile) 2>/dev/null); "
+    let claim = ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName)
     let attempt =
       "if [ -n \"$\(idVariable)\" ]; then export \(idVariable); \(log("resume"))"
       + "gc_t0=$(date +%s); "
       + resume + "; gc_rc=$?; "
     let verdict =
-      "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; rm -f \(idFile); "
-      + log("resume-dead")
-      + #"printf '\033[1;33m── Resume did not take; starting fresh. ──\033[0m\r\n'; fi; "#
-    let claim = ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName)
+      "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; "
+      + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 1)
+      + claim + joined + "rm -f \(idFile); fi; "
     let script = joined + claim + joined + read + attempt + verdict + log("fresh") + "exec \(fresh)"
     return ["/bin/sh", "-c", script]
   }
