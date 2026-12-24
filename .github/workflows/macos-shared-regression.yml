@@ -47,10 +47,10 @@ jobs:
         run: mise exec -- swift test --package-path investigation/spikes/swift-portable
       - name: Install Tuist dependencies
         run: mise exec -- tuist install
-      - name: Build and install zmx
-        run: mise exec -- make install-zmx
+      - name: Prepare GhosttyKit and zmx
+        uses: ./.github/actions/macos-third-party
       - name: Validate macOS app, daemon, and CLI
         timeout-minutes: 30
-        run: mise exec -- make test
+        run: mise exec -- make test -o build-ghostty
       - name: Validate macOS lint and formatting
         run: mise exec -- make check

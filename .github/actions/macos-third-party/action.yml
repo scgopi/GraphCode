@@ -1,0 +1,43 @@
+name: macOS third-party builds
+description: Restores GhosttyKit and zmx, or builds and saves them, then installs zmx.
+
+runs:
+  using: composite
+  steps:
+    - name: Compute the cache key
+      id: key
+      shell: bash
+      env:
+        INPUTS_HASH: ${{ hashFiles('Makefile', 'mise.toml', 'Tools/zig-sdk-shim/**', '.github/actions/macos-third-party/action.yml') }}
+      run: |
+        toolchain="$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version; ls /Library/Developer/CommandLineTools/SDKs; } | shasum -a 256 | cut -c1-16)"
+        ghostty="$(git rev-parse HEAD:ThirdParty/ghostty)"
+        zmx="$(git rev-parse HEAD:ThirdParty/zmx)"
+        echo "key=macos-third-party-v1-$(uname -m)-$toolchain-$ghostty-$zmx-$INPUTS_HASH" >>"$GITHUB_OUTPUT"
+
+    - name: Restore GhosttyKit and zmx
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .build/ghostty/GhosttyKit.xcframework
+          .build/zmx/bin
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Build GhosttyKit and zmx
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: mise exec -- make build-ghostty build-zmx
+
+    - name: Install zmx
+      shell: bash
+      run: mise exec -- make install-zmx -o build-zmx
+
+    - name: Save GhosttyKit and zmx
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .build/ghostty/GhosttyKit.xcframework
+          .build/zmx/bin
+        key: ${{ steps.key.outputs.key }}

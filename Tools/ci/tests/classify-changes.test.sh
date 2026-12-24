@@ -131,6 +131,10 @@ expect_native "Windows hardening workflow" true true false false \
   .github/workflows/windows-hardening.yml
 expect "macOS workflow" false true false \
   .github/workflows/macos-shared-regression.yml
+expect "macOS cache warmer workflow" false true false \
+  .github/workflows/macos-cache-warmer.yml
+expect "macOS third-party action" false true false \
+  .github/actions/macos-third-party/action.yml
 expect "Linux workflow" false false true \
   .github/workflows/linux.yml
 expect_native "classifier script" true true true true \

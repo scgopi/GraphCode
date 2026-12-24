@@ -1,0 +1,36 @@
+name: macOS cache warmer
+
+# A pull request can only read caches saved by its own branch or by main, and the macOS
+# regression never runs on main. Twice a week, because GitHub drops a cache unused for 7 days.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ThirdParty/**
+      - Makefile
+      - mise.toml
+      - Tools/zig-sdk-shim/**
+      - .github/actions/macos-third-party/**
+      - .github/workflows/macos-cache-warmer.yml
+  schedule:
+    - cron: "41 4 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    name: Warm GhosttyKit and zmx
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          submodules: recursive
+      - name: Install pinned mise tools
+        run: |
+          brew install mise
+          mise install
+      - name: Prepare GhosttyKit and zmx
+        uses: ./.github/actions/macos-third-party
