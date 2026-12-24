@@ -520,11 +520,15 @@ public actor ProjectRegistry {
 
   /// Loads the open codespace projects whose codespace is running, and returns whether any
   /// is still waiting for its codespace to be started by somebody else.
+  ///
+  /// Attended and finished loops on a codespace are otherwise probed for only when a pane
+  /// redials (`RebootProbeGate`), and there may be no pane.
   func loadRunningCodespaces(
     isRunning: @Sendable (String) async -> Bool = {
       await CodespaceRunningCheck.shared.isRunning($0)
     },
     forward: @Sendable (RemoteProjectLocation) async -> Void = {
+      ZmxSessionLauncher.markRedialed($0)
       await RemoteSocketForwarder.shared.ensureForwarding(to: $0)
     }
   ) async -> Bool {
@@ -1238,8 +1242,10 @@ public actor ProjectRegistry {
     let wasRemoved = removedRemotePaths.remove(canonicalPath) != nil
     if let location = RemoteProjectLocation.parse(projectPath: canonicalPath) {
       // A window is a human asking for the codespace. A CLI call is not: a loop makes those.
-      if sidebarConnections.contains(connectionID) {
+      if sidebarConnections.contains(connectionID),
         CodespaceDialGuard.shared.remove(location.host)
+      {
+        await RemoteSocketForwarder.shared.restart(location)
       }
       await admitRemoteHost?(location)
     }

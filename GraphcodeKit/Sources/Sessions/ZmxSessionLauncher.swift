@@ -2155,7 +2155,7 @@ public enum ZmxSessionLauncher {
       ? decision
       : takeRemoteClaimFragment(claim)
         + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
-        + "\(decision); gc_launched=$?; rmdir \(claim) 2>/dev/null; (exit $gc_launched); fi"
+        + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
     let script =
       "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { \(rebootGate)"
       + deliveryFragment(
@@ -2279,7 +2279,7 @@ public enum ZmxSessionLauncher {
       + "if [ -n \"\(id)\" ] && [ \"${gc_last%% *}\" = \"\(id)\" ] "
       + "&& ! [ \(idFile) -nt \(attemptFile) ]; then "
       + "gc_last=${gc_last#* }; gc_deaths=${gc_last%% *}; gc_at=${gc_last#* }; "
-      + "case \"$gc_deaths$gc_at\" in ''|*[!0-9]*) gc_deaths=0; gc_at=0;; esac; "
+      + "case \"$gc_deaths:$gc_at\" in :*|*:|*[!0-9:]*) gc_deaths=0; gc_at=0;; esac; "
       + "gc_ended=$(printf '%s\\n' \"$gc_rows\" "
       + "| sed -n \"s/.*${gc_tab}ended=\\([0-9][0-9]*\\).*/\\1/p\" | head -1); "
       + "if [ -n \"$gc_ended\" ] && [ \"$gc_ended\" -ge \"$gc_at\" ] "
@@ -2310,13 +2310,44 @@ public enum ZmxSessionLauncher {
       + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null; "
   }
 
-  /// `paneClaimFragment` for a pane whose session is on another machine.
+  /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
+  /// at which a claim counts as abandoned it may be somebody else's by now.
+  private static func releaseRemoteClaimOnExit(_ claim: String) -> String {
+    let release = "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
+    return "gc_claimed=$(date +%s); trap '\(release)' EXIT; "
+      + "trap 'exit 129' HUP; trap 'exit 143' TERM; "
+  }
+
+  /// `paneClaimFragment` for a pane whose session is on another machine: held until the
+  /// pane's shell exits, or until `remotePaneClaimHandoff`.
   public static func remotePaneClaimFragment(sessionName: String) -> String {
     let claim = remoteLaunchClaim(forSessionNamed: sessionName)
     return takeRemoteClaimFragment(claim)
       + "gc_n=0; until mkdir \(claim) 2>/dev/null; do gc_n=$((gc_n+1)); "
       + "[ \"$gc_n\" -ge 100 ] && break; sleep 0.1; done; "
-      + "[ \"$gc_n\" -ge 100 ] || { (sleep 3; rmdir \(claim)) >/dev/null 2>&1 & }; "
+      + "if [ \"$gc_n\" -lt 100 ]; then \(releaseRemoteClaimOnExit(claim))fi; "
+  }
+
+  /// Goes right before the `exec` of a `zmx attach`, which runs no exit trap: the claim
+  /// outlives it by long enough for the session to exist. Through `/bin/sh`, because the
+  /// pane's zsh is interactive and has a terminal: a job of its own would turn the shell's
+  /// exit status into 0, which closes the pane, and be killed with the claim still held.
+  public static func remotePaneClaimHandoff(sessionName: String) -> String {
+    let release =
+      "(sleep 3; rmdir \(remoteLaunchClaim(forSessionNamed: sessionName))) >/dev/null 2>&1 &"
+    return "[ \"$gc_n\" -ge 100 ] || /bin/sh -c \(RemoteProjectLocation.shellQuoted(release)); "
+  }
+
+  /// Ends the shell a finished agent left under `sessionName`, holding the claim so that it
+  /// is never one `graphcoded` is relaunching at this moment.
+  public static func remoteClearHuskFragment(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    let isHusk =
+      "zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+      + "| grep -q \"$(printf '\\t')ended=\""
+    return "if \(isHusk); then ( \(remotePaneClaimFragment(sessionName: sessionName))"
+      + "if \(isHusk); then \(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; "
+      + "sleep 1; fi ); fi; "
   }
 
   /// The delivery receipt: the shim's stamp plus a digest of every file the delivery carries

@@ -66,6 +66,17 @@ struct RemoteRestartTests {
         ofItemAtPath: home.appendingPathComponent("bin/zmx").path)
     }
 
+    var claims: [String] {
+      (try? FileManager.default.contentsOfDirectory(
+        atPath: home.appendingPathComponent(".graphcode/launching").path)) ?? []
+    }
+
+    func runInTerminal(_ script: String) throws -> Int32 {
+      try write(script, to: "script")
+      return try run(
+        "exec script -q /dev/null zsh -i -c \"$(cat \"$HOME/script\")\" >/dev/null")
+    }
+
     /// `zmx attach` runs what it was given, and the agent it reaches exits so.
     func setAgent(exitCode: Int) throws {
       try set(listing: "", launch: #"shift 2; "$@"; exit 0"#)
@@ -179,7 +190,7 @@ struct RemoteRestartTests {
     #expect(host.read(attempt)?.hasPrefix("abc-123 0 ") == true)
     #expect(host.launches == ["resume"])
 
-    try host.write("abc-123 1", to: attempt)
+    try host.write("abc-123 1 ", to: attempt)
     try sweep(host)
     #expect(host.launches == ["resume", "resume"])
     #expect(host.id == "abc-123")
@@ -253,7 +264,7 @@ struct RemoteRestartTests {
   }
 
   @Test
-  func anUnattendedPaneRedialsWhenItsSessionWasReplaced() throws {
+  func anUnattendedPaneRedialsOnlyWhenItsSessionWasReplaced() throws {
     let host = try Host()
     let view = GhosttyTerminalView(
       surfaceID: host.nodeID, sessionName: host.name, launchesClaudeCode: true,
@@ -263,10 +274,17 @@ struct RemoteRestartTests {
     let script = try #require(
       view.remoteAgentScripts(delivery: "", at: location, settings: GraphcodeSettings())
     ).reconnect
+    let row = { (pid: Int) in "  name=\(host.name)\tpid=\(pid)\tclients=0\tcreated=1" }
     try host.write("", to: "alive")
+    try host.write(row(2), to: "replacement")
+
+    try host.set(listing: row(1), launch: #"cp "$HOME/replacement" "$HOME/listing"; exit 0"#)
     #expect(try host.run(script) == 255)
-    // The session is gone for good: the pane ends with it.
-    try host.set(listing: "", launch: #"rm "$HOME/alive"; exit 0"#)
+    // Detached: the same session is still there.
+    try host.set(listing: row(1), launch: "exit 0")
+    #expect(try host.run(script) == 0)
+    // Gone for good.
+    try host.set(listing: row(1), launch: #": >"$HOME/listing"; exit 0"#)
     #expect(try host.run(script) == 0)
   }
 
@@ -303,6 +321,30 @@ struct RemoteRestartTests {
     try host.run(connectScript(host))
     #expect(host.launches == ["resume", "resume", "fresh"])
     #expect(host.id == nil)
+  }
+
+  /// A pane's shell has a terminal, and an interactive zsh that has one answers 0, not 255,
+  /// for an exit with a job of its own still running: the pane would close.
+  @Test
+  func aRefusedRestoreRedialsFromATerminalAndLeavesNoClaim() throws {
+    let host = try Host()
+    try host.bank("abc-123")
+    try host.setAgent(exitCode: 127)
+
+    #expect(try host.runInTerminal(connectScript(host)) == 255)
+    #expect(host.id == "abc-123")
+    #expect(host.claims.isEmpty)
+  }
+
+  @Test
+  func aPaneHoldsTheClaimUntilItsResumeIsDecided() throws {
+    let host = try Host()
+    try host.bank("expired")
+    try host.set(
+      listing: "", launch: #"ls "$HOME/.graphcode/launching" >>"$HOME/held"; exit 0"#)
+    try host.run(connectScript(host))
+    #expect(host.read("held") == "\(host.name)\n")
+    #expect(host.claims.isEmpty)
   }
 
   @Test
@@ -550,7 +592,7 @@ extension RemoteRestartTests {
       ]
     }
     let isGuarded = { (dial: String) in
-      dial.contains("user/codespaces/\(location.host)") && dial.contains("Available")
+      dial.contains("api \"user/codespaces/$2\"") && dial.contains("Available")
     }
     #expect(!dials().contains(where: isGuarded))
     CodespaceDialGuard.shared.insert(location.host)

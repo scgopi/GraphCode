@@ -157,19 +157,20 @@ extension GhosttyTerminalView {
     let clearHusk =
       loopType.runsUnattended
       ? ""
-      : "if zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
-        + "| grep -q \"$(printf '\\t')ended=\"; then "
-        + "\(ZmxSessionLauncher.quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; "
-        + "sleep 1; fi; "
+      : ZmxSessionLauncher.remoteClearHuskFragment(sessionName: sessionName)
     // `graphcoded` relaunches an unattended loop whose agent died in a new session, ending
     // the one this pane is in (`endFinishedSessionFragment`). Passed through, that exit would
-    // read as the loop finishing, so a session that is there again is joined again.
+    // read as the loop finishing, so a pane whose session has been replaced joins the new
+    // one. The same session still there is a human detaching.
     let attach = ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
+    let sessionPID =
+      "$(zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+      + "| sed -n 's/.*pid=\\([0-9][0-9]*\\).*/\\1/p' | head -1)"
     let joinLive =
       loopType.runsUnattended
-      ? "\(attach); gc_rc=$?; sleep 3; "
-        + "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
-        + "&& exit 255; exit \"$gc_rc\""
+      ? "gc_pid=\(sessionPID); \(attach); gc_rc=$?; sleep 3; gc_new=\(sessionPID); "
+        + "[ -n \"$gc_pid\" ] && [ -n \"$gc_new\" ] && [ \"$gc_new\" != \"$gc_pid\" ] && exit 255; "
+        + "exit \"$gc_rc\""
       : "exec \(attach)"
     let reattachOrRetry = { (dial: String) in
       clearHusk
@@ -254,9 +255,10 @@ extension GhosttyTerminalView {
       DialLog.fragment(session: self.sessionName, dial: dial, event: event) + "; "
     }
     let get = ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])
+    let handoff = ZmxSessionLauncher.remotePaneClaimHandoff(sessionName: sessionName)
     var script =
       preparation + "{ " + ZmxSessionLauncher.remotePaneClaimFragment(sessionName: sessionName)
-      + "if \(get) >/dev/null 2>&1; then \(log("attach-live"))"
+      + "if \(get) >/dev/null 2>&1; then \(log("attach-live"))\(handoff)"
       + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
     let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName)
     let resumeLaunch = resumeCommand(
@@ -267,7 +269,7 @@ extension GhosttyTerminalView {
       let witnessed =
         [
           "/bin/sh", "-c",
-          #": >"$GRAPHCODE_RESUME_RAN"; "$@"; case $? in 126|127) rm -f "$GRAPHCODE_RESUME_RAN";; esac"#,
+          #": >"$GRAPHCODE_RESUME_RAN"; "$@"; gc_rc=$?; case $gc_rc in 126|127) rm -f "$GRAPHCODE_RESUME_RAN";; esac; exit $gc_rc"#,
           "sh",
         ] + resumeLaunch
       script +=
@@ -284,7 +286,7 @@ extension GhosttyTerminalView {
         + #"printf '\033[1;33m── Resume did not take; starting the session fresh. ──\033[0m\r\n'"#
         + "; fi; "
     }
-    script += promptExport + freshPrefix + log("fresh") + "exec \(attachFresh); }; fi"
+    script += promptExport + freshPrefix + log("fresh") + handoff + "exec \(attachFresh); }; fi"
     return script
   }
 

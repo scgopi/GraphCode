@@ -95,6 +95,15 @@ public actor RemoteSocketForwarder {
     DialLog.record(session: "bridge", dial: Self.owner, event: "released")
   }
 
+  /// Replaces a running forwarder, whose dials were fixed when it started, with one that
+  /// dials as this process does now.
+  public func restart(_ location: RemoteProjectLocation) {
+    guard let process = forwarders.removeValue(forKey: location.authority), process.isRunning
+    else { return }
+    process.terminate()
+    ensureForwarding(to: location)
+  }
+
   /// Lets a released host be forwarded to again — a project on it was opened. Starts
   /// nothing: the next `ensureForwarding` does.
   public func admit(_ location: RemoteProjectLocation) {

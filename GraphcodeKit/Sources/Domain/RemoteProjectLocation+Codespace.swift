@@ -102,7 +102,8 @@ final class CodespaceDialGuard: @unchecked Sendable {
   private var hosts: Set<String> = []
 
   func insert(_ host: String) { lock.withLock { _ = hosts.insert(host) } }
-  func remove(_ host: String) { lock.withLock { _ = hosts.remove(host) } }
+  @discardableResult
+  func remove(_ host: String) -> Bool { lock.withLock { hosts.remove(host) != nil } }
   func contains(_ host: String) -> Bool { lock.withLock { hosts.contains(host) } }
 
   /// `invocation`, refused with ssh's own "could not connect" exit unless `host` is running.
@@ -110,12 +111,12 @@ final class CodespaceDialGuard: @unchecked Sendable {
     _ invocation: [String], host: String, gh: String = GhLocator.executablePath
   ) -> [String] {
     guard contains(host) else { return invocation }
+    // No single quotes: as a `ProxyCommand` this is quoted for the human's own shell, and
+    // fish reads nested ones differently.
     let script =
-      "[ \"$("
-      + Self.stateInvocation(host: host, gh: gh)
-      .map(RemoteProjectLocation.shellQuoted).joined(separator: " ")
-      + " 2>/dev/null)\" = \(Self.runningState) ] || exit 255; exec \"$@\""
-    return ["/bin/sh", "-c", script, "sh"] + invocation
+      "[ \"$(\"$1\" api \"user/codespaces/$2\" --jq .state 2>/dev/null)\" = \(Self.runningState) ] "
+      + "|| exit 255; shift 2; exec \"$@\""
+    return ["/bin/sh", "-c", script, "sh", gh, host] + invocation
   }
 
   static let runningState = "Available"
