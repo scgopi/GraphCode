@@ -219,8 +219,12 @@ extension GhosttyTerminalView {
   /// so it measures: an attach that twice returned in under five seconds falls through to
   /// the fresh launch instead of closing the pane with a pass-through exit code. One that
   /// lived longer was a real session, and its exit is the session ending, passed through as
-  /// ever. An attach back that soon without its command having run (`gc_ran`) never made a
-  /// session, on a host still booting: the pane redials, and the conversation is kept.
+  /// ever. An attach back that soon without its agent having run (`gc_ran`) — no session
+  /// made, or no CLI on the `PATH` yet, on a host still booting — says nothing about the
+  /// conversation: the pane redials, and it is kept.
+  ///
+  /// `graphcoded` restores attended loops too when no pane does, so the launch is made under
+  /// the claim both take, looking again for a session once it is held.
   ///
   /// `freshPrefix` runs just before the fresh launch. The connect passes the boot
   /// marker write there — the create is an attach, and a first launch that recorded no
@@ -239,7 +243,11 @@ extension GhosttyTerminalView {
     let log = { (event: String) in
       DialLog.fragment(session: self.sessionName, dial: dial, event: event) + "; "
     }
-    var script = preparation + "{ "
+    let get = ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])
+    var script =
+      preparation + "{ " + ZmxSessionLauncher.remotePaneClaimFragment(sessionName: sessionName)
+      + "if \(get) >/dev/null 2>&1; then \(log("attach-live"))"
+      + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
     let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName)
     let resumeLaunch = resumeCommand(
       settings: settings, briefingPath: remoteBriefingPath(settings: settings),
@@ -247,7 +255,11 @@ extension GhosttyTerminalView {
     if let nodeID, let resumeLaunch {
       let idFile = PresenceHooks.remoteSessionIDExpression(forNodeID: nodeID)
       let witnessed =
-        ["/bin/sh", "-c", #": >"$GRAPHCODE_RESUME_RAN"; exec "$@""#, "sh"] + resumeLaunch
+        [
+          "/bin/sh", "-c",
+          #": >"$GRAPHCODE_RESUME_RAN"; "$@"; case $? in 126|127) rm -f "$GRAPHCODE_RESUME_RAN";; esac"#,
+          "sh",
+        ] + resumeLaunch
       script +=
         "\(ZmxSessionLauncher.remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
         + "if [ -n \"$\(ZmxSessionLauncher.remoteResumeIDVariable)\" ]; then "

@@ -65,6 +65,16 @@ struct RemoteRestartTests {
         ofItemAtPath: home.appendingPathComponent("bin/zmx").path)
     }
 
+    /// `zmx attach` runs what it was given, and the agent it reaches exits so.
+    func setAgent(exitCode: Int) throws {
+      try set(listing: "", launch: #"shift 2; "$@"; exit 0"#)
+      try write("PATH=\"$HOME/bin:$PATH\"\n", to: ".zshrc")
+      try write("#!/bin/sh\nexit \(exitCode)\n", to: "bin/claude")
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o755],
+        ofItemAtPath: home.appendingPathComponent("bin/claude").path)
+    }
+
     /// The row a resume launched just now and already over leaves behind.
     func husk(exitCode: Int = 1) -> String {
       "  name=\(name)\tpid=1\tclients=0\tended=\(Int(Date().timeIntervalSince1970) + 1)"
@@ -72,18 +82,21 @@ struct RemoteRestartTests {
     }
 
     @discardableResult
-    func run(_ script: String) throws -> Int32 {
+    func run(_ script: String, input: Data = Data()) throws -> Int32 {
       let process = Process()
+      let stdin = Pipe()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments = ["-c", script]
       process.environment = [
         "HOME": home.path,
         "PATH": home.appendingPathComponent("bin").path + ":/usr/bin:/bin:/usr/sbin",
       ]
-      process.standardInput = FileHandle.nullDevice
+      process.standardInput = stdin
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       try process.run()
+      stdin.fileHandleForWriting.write(input + Data("\n".utf8))
+      try stdin.fileHandleForWriting.close()
       process.waitUntilExit()
       return process.terminationStatus
     }
@@ -151,6 +164,41 @@ struct RemoteRestartTests {
   }
 
   @Test
+  func twoEarlyExitsWithALongRunBetweenThemAreNotADeadConversation() throws {
+    // Copilot and Codex do not write their id again on a resume, so nothing but the length
+    // of its run shows that one took.
+    let host = try Host()
+    try host.bank("abc-123")
+    let attempt = ".graphcode/sessions/\(host.nodeID.uuidString).resume"
+    let now = Int(Date().timeIntervalSince1970)
+
+    try host.write("abc-123 1 \(now - 4000)", to: attempt)
+    try host.set(listing: host.husk(), launch: "exit 0")
+    try sweep(host)
+    #expect(host.read(attempt)?.hasPrefix("abc-123 0 ") == true)
+    #expect(host.launches == ["resume"])
+
+    try host.write("abc-123 1", to: attempt)
+    try sweep(host)
+    #expect(host.launches == ["resume", "resume"])
+    #expect(host.id == "abc-123")
+  }
+
+  @Test
+  func aHostShellWithNoclobberStillCountsTheSecondDeath() throws {
+    let host = try Host()
+    try host.bank("expired")
+    let probe = ZmxSessionLauncher.livenessProbeFragment(
+      zmxPath: "zmx", sessionName: host.name, agent: nil)
+    let script = "set -C; \(probe); \(try ensure(on: host))"
+    for _ in 1...3 {
+      try host.run(script)
+      try host.set(listing: host.husk(), launch: "exit 0")
+    }
+    #expect(host.launches == ["resume", "resume", "fresh"])
+  }
+
+  @Test
   func aMissingAgentCLISaysNothingAboutTheConversation() throws {
     let host = try Host()
     try host.bank("abc-123")
@@ -214,15 +262,27 @@ struct RemoteRestartTests {
   func aPaneStartsFreshOnlyAfterTheConversationDiedTwice() throws {
     let host = try Host()
     try host.bank("expired")
-    try host.set(
-      listing: "",
-      launch: #"[ -z "$GRAPHCODE_RESUME_RAN" ] || : >"$GRAPHCODE_RESUME_RAN""#)
+    try host.setAgent(exitCode: 1)
 
     try host.run(connectScript(host))
     #expect(host.launches == ["resume", "resume", "fresh"])
     #expect(host.id == nil)
   }
 
+  @Test
+  func aPaneWhoseAgentIsNotOnThePathKeepsTheConversation() throws {
+    let host = try Host()
+    try host.bank("abc-123")
+    try host.setAgent(exitCode: 127)
+
+    #expect(try host.run(connectScript(host)) == 255)
+    #expect(host.id == "abc-123")
+    #expect(host.launches == ["resume"])
+  }
+
+}
+
+extension RemoteRestartTests {
   // MARK: - Attended loops with no window open
 
   @Test
@@ -246,15 +306,69 @@ struct RemoteRestartTests {
   }
 
   @Test
-  func anOpenPaneGetsASweepsHeadStart() async {
+  func anOpenPaneGetsASweepsHeadStartCountedFromTheAnswer() async {
     let gate = ZmxSessionLauncher.RebootProbeGate()
     let start = Date()
-    #expect(await gate.due(among: ["a"], rebooted: ["a"], at: start).isEmpty)
-    #expect(
-      await gate.due(among: ["a"], rebooted: ["a"], at: start.addingTimeInterval(30)) == ["a"])
-    #expect(await gate.due(among: ["a"], rebooted: [], at: start.addingTimeInterval(60)).isEmpty)
-    #expect(
-      await gate.due(among: ["a"], rebooted: ["a"], at: start.addingTimeInterval(90)).isEmpty)
+    func probe(asked: TimeInterval, answered: TimeInterval, missing: Set<String>) async
+      -> (launch: Set<String>, isSettled: Bool)
+    {
+      await gate.decide(
+        among: ["main", "done"], rebooted: missing, waiting: ["main"],
+        asked: start.addingTimeInterval(asked), answered: start.addingTimeInterval(answered))
+    }
+    // A finished loop has no pane to wait for. The slow first answer is what the head start
+    // runs from, not the question.
+    let first = await probe(asked: 0, answered: 29, missing: ["main", "done"])
+    #expect(first.launch == ["done"])
+    #expect(!first.isSettled)
+    #expect(await probe(asked: 30, answered: 31, missing: ["main"]).launch.isEmpty)
+    #expect(await probe(asked: 60, answered: 61, missing: ["main"]).launch == ["main"])
+    #expect(await probe(asked: 90, answered: 91, missing: []).isSettled)
+  }
+
+  @Test
+  func aSessionThatWillNotStayUpIsNotLaunchedForEver() async {
+    let gate = ZmxSessionLauncher.RebootProbeGate()
+    var launches = 0
+    for _ in 1...20 {
+      launches += await gate.decide(
+        among: ["done"], rebooted: ["done"], waiting: [], asked: Date(), answered: Date()
+      ).launch.count
+    }
+    #expect(launches == ZmxSessionLauncher.RebootProbeGate.maximumLaunches)
+  }
+
+  @Test
+  func aRestoreLeavesTheBootMarkerToTheProbeThatSeesItRunning() throws {
+    let node = LoopNode(title: "Main", loopType: .sketch, state: .idle)
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    let script = try #require(
+      ZmxSessionLauncher.remoteEnsureDialScript(
+        forNode: node, at: location, onlyAfterReboot: true, resumeOnly: true)
+    ).script
+    let write = ">\(RemoteBootMarker.markerExpression(forSessionName: name))"
+    let launch = try #require(script.range(of: "'run'"))
+    #expect(!script[launch.upperBound...].contains(write))
+  }
+
+  @Test
+  func theDaemonDoesNotLaunchBesideAPaneHoldingTheClaim() throws {
+    let host = try Host()
+    try host.bank("abc-123")
+    let main = LoopNode(id: host.nodeID, title: "Main", loopType: .sketch, state: .idle)
+    try host.write("an-earlier-boot", to: ".graphcode/boots/\(host.name)")
+    let built = try #require(
+      ZmxSessionLauncher.remoteEnsureDialScript(
+        forNode: main, at: location, onlyAfterReboot: true, resumeOnly: true))
+    let claim = host.home.appendingPathComponent(".graphcode/launching/\(host.name)")
+    try FileManager.default.createDirectory(at: claim, withIntermediateDirectories: true)
+
+    try host.run(built.script, input: built.input)
+    #expect(host.launches.isEmpty)
+    try FileManager.default.removeItem(at: claim)
+    try host.run(built.script, input: built.input)
+    #expect(host.launches == ["resume"])
+    #expect(!FileManager.default.fileExists(atPath: claim.path))
   }
 
   @Test
@@ -340,15 +454,19 @@ struct RemoteRestartTests {
     }
     persistence.saveOpenProjects([location.projectPath, codespace.projectPath])
     let ensured = LockIsolated<Set<UUID>>([])
+    let forwarded = LockIsolated<[String]>([])
     let registry = ProjectRegistry(
       persistenceDirectory: directory,
       ensureSession: { node, _ in ensured.withValue { _ = $0.insert(node.id) } },
       restoreRebootedSessions: nil, terminateSession: nil, readPresence: nil,
       persistsSynchronously: true, enumerateQuickChatSessions: { [] })
 
-    await registry.loadOpenSSHProjects()
+    await registry.loadOpenSSHProjects(forward: { location in
+      forwarded.withValue { $0.append(location.host) }
+    })
 
     #expect(ensured.value == [onHost.id])
+    #expect(forwarded.value == [location.host])
   }
 
   // MARK: - Codespaces are never started
@@ -443,9 +561,9 @@ struct RemoteRestartTests {
       releaseRemoteHost: nil, admitRemoteHost: nil)
     await registry.guardOpenCodespaces()
 
-    #expect(await registry.loadRunningCodespaces(isRunning: { _ in false }))
+    #expect(await registry.loadRunningCodespaces(isRunning: { _ in false }, forward: { _ in }))
     #expect(ensured.value.isEmpty)
-    #expect(await !registry.loadRunningCodespaces(isRunning: { _ in true }))
+    #expect(await !registry.loadRunningCodespaces(isRunning: { _ in true }, forward: { _ in }))
     #expect(ensured.value == [node.id])
 
     let client = IdleConnection()

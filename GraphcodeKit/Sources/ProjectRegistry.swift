@@ -523,14 +523,15 @@ public actor ProjectRegistry {
   func loadRunningCodespaces(
     isRunning: @Sendable (String) async -> Bool = {
       await CodespaceRunningCheck.shared.isRunning($0)
+    },
+    forward: @Sendable (RemoteProjectLocation) async -> Void = {
+      await RemoteSocketForwarder.shared.ensureForwarding(to: $0)
     }
   ) async -> Bool {
     for (path, location) in openCodespaces()
     where stores[path] == nil && CodespaceDialGuard.shared.contains(location.host) {
-      guard await isRunning(location.host), stores[path] == nil,
-        !closingProjectPaths.contains(path)
-      else { continue }
-      _ = await store(forProjectPath: path)
+      guard await isRunning(location.host) else { continue }
+      await loadStillOpen(path, forward: forward)
     }
     return openCodespaces().contains { stores[$0.path] == nil }
   }
@@ -545,15 +546,39 @@ public actor ProjectRegistry {
   ///
   /// Codespaces are `loadRunningCodespaces`: a dial starts a stopped one, on the human's
   /// quota.
-  func loadOpenSSHProjects() async {
+  ///
+  /// `forward` is asked for as well as the load because an ensure is what usually starts it,
+  /// and a project with only attended loops has none.
+  func loadOpenSSHProjects(
+    forward: @escaping @Sendable (RemoteProjectLocation) async -> Void = {
+      await RemoteSocketForwarder.shared.ensureForwarding(to: $0)
+    }
+  ) async {
     let paths = prunedOpenProjects()
       .map { Self.canonicalize($0, platformPaths: platformPaths) }
       .filter { RemoteProjectLocation.parse(projectPath: $0)?.isCodespace == false }
     await withTaskGroup(of: Void.self) { group in
-      for path in paths where stores[path] == nil && !closingProjectPaths.contains(path) {
-        group.addTask { _ = await self.store(forProjectPath: path) }
+      for path in paths {
+        group.addTask { await self.loadStillOpen(path, forward: forward) }
       }
     }
+  }
+
+  /// Asked again just before the load: the project may have been closed or deleted while
+  /// this waited its turn, and loading would bring it back.
+  private func loadStillOpen(
+    _ path: String, forward: @Sendable (RemoteProjectLocation) async -> Void
+  ) async {
+    guard stores[path] == nil, !closingProjectPaths.contains(path),
+      !removedRemotePaths.contains(path),
+      persistence.loadOpenProjects().contains(where: {
+        Self.canonicalize($0, platformPaths: platformPaths) == path
+      }),
+      let location = RemoteProjectLocation.parse(projectPath: path)
+    else { return }
+    _ = await store(forProjectPath: path)
+    guard !removedRemotePaths.contains(path) else { return }
+    await forward(location)
   }
 
   private var ledgerURL: URL {
