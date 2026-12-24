@@ -313,13 +313,17 @@ struct RemoteRestartTests {
   }
 
   @Test
-  func aPaneStartsFreshOnlyAfterTheConversationDiedTwice() throws {
+  func aPaneStartsFreshOnlyWhenToldToAfterTheConversationDiedTwice() throws {
     let host = try Host()
     try host.bank("expired")
     try host.setAgent(exitCode: 1)
 
-    try host.run(connectScript(host))
-    #expect(host.launches == ["resume", "resume", "fresh"])
+    #expect(try host.run(connectScript(host)) == 255)
+    #expect(host.launches == ["resume", "resume"])
+    #expect(host.id == "expired")
+
+    try host.run(connectScript(host), input: Data("y\n".utf8))
+    #expect(host.launches == ["resume", "resume", "resume", "resume", "fresh"])
     #expect(host.id == nil)
   }
 
