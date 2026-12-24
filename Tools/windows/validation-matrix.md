@@ -823,8 +823,9 @@ exact original process `PATH` on success and failure. Logs measure its inherited
 and deduplicated lengths and, after successful native execution, the actual
 post-vcvars length including setup additions. Both launch boundaries must remain
 below 8191 characters. The original hosted failure did not record a length.
-[Issue #893](https://github.com/scgopi/GraphCode/issues/893) tracks the upstream
-repeated-prepend problem; this defense does not change `validate.ps1`.
+`validate.ps1` also keeps one copy of each Swift directory however many Swift
+tasks run ([#893](https://github.com/scgopi/GraphCode/issues/893));
+`SwiftEnvironment.Tests.ps1` covers that in the `windows-shell` task.
 
 ### Parallel CI layout
 
