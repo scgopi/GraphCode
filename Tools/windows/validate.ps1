@@ -136,28 +136,28 @@ function Resolve-SwiftExecutable {
 
 function Initialize-SwiftEnvironment([string] $swift) {
   $toolBin = Split-Path $swift
+  $swiftPaths = @($toolBin)
 
   if ($swift -match "^(.*)\\Toolchains\\([^\\]+)\\usr\\bin\\swift\.exe$") {
     $swiftRoot = $Matches[1]
     $toolchainName = $Matches[2]
     $version = $toolchainName.Split("+")[0]
-    $runtimeCandidates = @(
-      (Join-Path $swiftRoot "Runtimes\$version\usr\bin"),
-      $toolBin
-    )
-    $sdk = Join-Path $swiftRoot "Platforms\$version\Windows.platform\Developer\SDKs\Windows.sdk"
-    foreach ($runtime in $runtimeCandidates | Select-Object -Unique) {
-      if (Test-Path $runtime) {
-        $env:PATH = "$runtime;$env:PATH"
-      }
+    $runtime = Join-Path $swiftRoot "Runtimes\$version\usr\bin"
+    if (Test-Path $runtime) {
+      $swiftPaths += $runtime
     }
-    $env:PATH = "$toolBin;$env:PATH"
+    $sdk = Join-Path $swiftRoot "Platforms\$version\Windows.platform\Developer\SDKs\Windows.sdk"
     if (Test-Path $sdk) {
       $env:SDKROOT = $sdk
     }
-  } else {
-    $env:PATH = "$toolBin;$env:PATH"
   }
+
+  # Every Swift task calls this in one process. Move the Swift directories to the
+  # front instead of prepending them again: repeated copies push PATH past the
+  # 8191-character cmd.exe limit once vcvars adds its own entries (#893).
+  $swiftKeys = @($swiftPaths | ForEach-Object { $_.TrimEnd("\") })
+  $otherPaths = @($env:PATH -split ";" | Where-Object { $_.TrimEnd("\") -notin $swiftKeys })
+  $env:PATH = ($swiftPaths + $otherPaths) -join ";"
 
   # Swift selects the Windows SDK shipped with its pinned toolchain. Inherited
   # Visual Studio developer-prompt variables can redirect ClangImporter to a
@@ -1254,7 +1254,8 @@ function Invoke-Task([string] $name) {
         -Path @(
           (Join-Path $repoRoot "Tools\windows\Tests\ValidationIsolation.Tests.ps1"),
           (Join-Path $repoRoot "Tools\windows\Tests\CompiledValidationEnvironment.Tests.ps1"),
-          (Join-Path $repoRoot "Tools\windows\Tests\CandidateAdmission.Tests.ps1")
+          (Join-Path $repoRoot "Tools\windows\Tests\CandidateAdmission.Tests.ps1"),
+          (Join-Path $repoRoot "Tools\windows\Tests\SwiftEnvironment.Tests.ps1")
         ) `
         -PassThru
       if ($isolationResults.TotalCount -le 0 -or
