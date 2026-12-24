@@ -131,7 +131,9 @@ for path in "${paths[@]}"; do
       Makefile | mise.toml | .swiftlint.yml | .swift-format | .gitattributes | \
       .gitmodules | ThirdParty/* | scripts/* | Tools/portable-prepare.py | \
       Tools/icon/* | Tools/zig-sdk-shim/* | \
-      .github/workflows/macos-shared-regression.yml)
+      .github/actions/macos-third-party/* | \
+      .github/workflows/macos-shared-regression.yml | \
+      .github/workflows/macos-cache-warmer.yml)
       macos=true; matched=1 ;;
   esac
 

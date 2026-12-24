@@ -262,7 +262,13 @@ both. Both files are gitignored; `.env.example` is tracked and documents the
 pull request that touches macOS-relevant paths. It checks out submodules
 recursively, runs `python3 Tools/portable-prepare.py`, installs mise and the
 pinned tools, runs `swift test --package-path investigation/spikes/swift-portable`,
-then `tuist install`, `make install-zmx`, `make test`, and `make check`.
+then `tuist install`, `make test`, and `make check`.
+
+GhosttyKit and zmx come from `.github/actions/macos-third-party`, which restores them
+from a cache keyed on the submodule commits, the Xcode version, and the build scripts,
+and builds them only on a miss. `.github/workflows/macos-cache-warmer.yml` fills that
+cache from `main`, the only place every pull request can read it from. A new input to
+either build belongs in that key.
 
 ### Path-gated CI
 
