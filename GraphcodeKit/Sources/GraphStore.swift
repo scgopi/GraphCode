@@ -1698,7 +1698,9 @@ public actor GraphStore {
       announceError(message)
     }
     processRecurrence(effects.recurrence)
-    graph.nodes[id: nodeID]?.subGraph = await child.graph
+    // Read first: an `await` inside the write would leave the node out of `graph` meanwhile.
+    let written = await child.graph
+    graph.nodes[id: nodeID]?.subGraph = written
     rollUpComposite(nodeID)
     return rejectedMessage
   }
@@ -4892,7 +4894,8 @@ public actor GraphStore {
       announceError(message)
     }
     processRecurrence(effects.recurrence)
-    graph.nodes[id: ownerID]?.subGraph = await child.graph
+    let written = await child.graph
+    graph.nodes[id: ownerID]?.subGraph = written
     rollUpComposite(ownerID)
     await drainAndBroadcast()
   }
@@ -5357,7 +5360,8 @@ public actor GraphStore {
   /// (`onRestoreRebootedSessions`): a pane leaves every unattended loop to this daemon,
   /// so a finished loop's open pane otherwise dialed "waiting for graphcoded" forever. The
   /// restore is the conversation only (`rebootRestoreCopy`): no task, no poller or
-  /// heartbeat, no state change. Attended loops are not here — their pane restores them.
+  /// heartbeat, no state change. Attended loops — Main, turn-based — are brought back the
+  /// same way with no pane open, resumed or not at all; an open pane restores its own.
   public func ensureUnattendedSessionsAlive() async {
     for node in graph.nodes
     where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
@@ -5365,23 +5369,36 @@ public actor GraphStore {
     }
     // The children `pilotComposite` started live on the composite's sub-graph, not in
     // `graph.nodes`, and a reboot kills their sessions just the same.
-    for composite in graph.nodes
-    where !composite.isResolved
-      && (composite.pilotState == .piloted || composite.pilotState == .armed)
-    {
-      for child in composite.subGraph?.nodes ?? [] where child.runsUnattended && !child.isResolved {
-        ensureSession(child)
-      }
+    for child in Self.childrenOfRunningComposites(in: graph.nodes)
+    where child.runsUnattended && !child.isResolved {
+      ensureSession(child)
     }
-    let finished = graph.nodes.filter {
-      $0.runsUnattended && $0.isResolved && $0.launchFailure == nil
-    }
-    if let onRestoreRebootedSessions, !finished.isEmpty {
+    let interrupted = graph.nodesAtAnyDepth.compactMap(Self.rebootRestore)
+    if let onRestoreRebootedSessions, !interrupted.isEmpty {
       let path = graph.project.path
-      let copies = finished.map(Self.rebootRestoreCopy)
-      Task.detached { await onRestoreRebootedSessions(copies, path) }
+      Task.detached { await onRestoreRebootedSessions(interrupted, path) }
     }
     await broadcastIfTemplatesRefreshed()
+  }
+
+  private static func childrenOfRunningComposites(
+    in nodes: some Collection<LoopNode>
+  ) -> [LoopNode] {
+    nodes.flatMap { composite -> [LoopNode] in
+      guard let inner = composite.subGraph, !composite.isResolved,
+        composite.pilotState == .piloted || composite.pilotState == .armed
+      else { return [] }
+      return Array(inner.nodes) + childrenOfRunningComposites(in: inner.nodes)
+    }
+  }
+
+  /// What the sweep asks the host to bring back if its reboot ended it: a finished
+  /// unattended loop as its quiet copy, an attended one as itself. `nil` for the loops the
+  /// sweep launches outright, and for an attended one that is over.
+  private static func rebootRestore(of node: LoopNode) -> LoopNode? {
+    guard node.loopType != .composite, node.launchFailure == nil else { return nil }
+    if node.runsUnattended { return node.isResolved ? rebootRestoreCopy(of: node) : nil }
+    return node.isResolved || node.isAwaitingInitialTitle() ? nil : node
   }
 
   enum RebootRecovery: Equatable {

@@ -432,6 +432,7 @@ public actor ProjectRegistry {
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
     recovery?.cancel()
+    codespaceWatch?.cancel()
     awakeRecheck?.cancel()
   }
 
@@ -485,6 +486,103 @@ public actor ProjectRegistry {
         try? await Task.sleep(for: Self.recoveryInterval)
       }
     }
+    Task { await loadOpenSSHProjects() }
+    guardOpenCodespaces()
+    codespaceWatch = Task { [weak self] in
+      while !Task.isCancelled {
+        guard await self?.loadRunningCodespaces() == true else { return }
+        try? await Task.sleep(for: Self.codespaceWatchInterval)
+      }
+    }
+  }
+
+  static let codespaceWatchInterval: Duration = .seconds(60)
+
+  private var codespaceWatch: Task<Void, Never>?
+
+  private func openCodespaces() -> [(path: String, location: RemoteProjectLocation)] {
+    prunedOpenProjects().compactMap { stored in
+      let path = Self.canonicalize(stored, platformPaths: platformPaths)
+      guard let location = RemoteProjectLocation.parse(projectPath: path), location.isCodespace
+      else { return nil }
+      return (path, location)
+    }
+  }
+
+  /// Until a window opens them, the open codespaces are dialed only while already running
+  /// (`CodespaceDialGuard`). A window that got here first has already lifted that.
+  func guardOpenCodespaces() {
+    guard sidebarConnections.isEmpty else { return }
+    for (path, location) in openCodespaces() where stores[path] == nil {
+      CodespaceDialGuard.shared.insert(location.host)
+    }
+  }
+
+  /// Loads the open codespace projects whose codespace is running, and returns whether any
+  /// is still waiting for its codespace to be started by somebody else.
+  ///
+  /// Attended and finished loops on a codespace are otherwise probed for only when a pane
+  /// redials (`RebootProbeGate`), and there may be no pane.
+  func loadRunningCodespaces(
+    isRunning: @Sendable (String) async -> Bool = {
+      await CodespaceRunningCheck.shared.isRunning($0)
+    },
+    forward: @Sendable (RemoteProjectLocation) async -> Void = {
+      ZmxSessionLauncher.markRedialed($0)
+      await RemoteSocketForwarder.shared.ensureForwarding(to: $0)
+    }
+  ) async -> Bool {
+    for (path, location) in openCodespaces()
+    where stores[path] == nil && CodespaceDialGuard.shared.contains(location.host) {
+      guard await isRunning(location.host) else { continue }
+      await loadStillOpen(path, forward: forward)
+    }
+    return openCodespaces().contains { stores[$0.path] == nil }
+  }
+
+  /// Loads the open projects on plain ssh hosts, once. Their sessions outlived this
+  /// machine's reboot, but everything the daemon does for them did not: the liveness sweep,
+  /// heartbeats, goal checks, queued mail, and the forwarded socket that is the only way a
+  /// loop over there reaches `graphcode`. All of it used to wait for a window to open.
+  ///
+  /// Apart from `recoverSessions`, and each on its own: a host that is down holds a load for
+  /// as long as its dials take to fail, and the loops on this machine must not wait on it.
+  ///
+  /// Codespaces are `loadRunningCodespaces`: a dial starts a stopped one, on the human's
+  /// quota.
+  ///
+  /// `forward` is asked for as well as the load because an ensure is what usually starts it,
+  /// and a project with only attended loops has none.
+  func loadOpenSSHProjects(
+    forward: @escaping @Sendable (RemoteProjectLocation) async -> Void = {
+      await RemoteSocketForwarder.shared.ensureForwarding(to: $0)
+    }
+  ) async {
+    let paths = prunedOpenProjects()
+      .map { Self.canonicalize($0, platformPaths: platformPaths) }
+      .filter { RemoteProjectLocation.parse(projectPath: $0)?.isCodespace == false }
+    await withTaskGroup(of: Void.self) { group in
+      for path in paths {
+        group.addTask { await self.loadStillOpen(path, forward: forward) }
+      }
+    }
+  }
+
+  /// Asked again just before the load: the project may have been closed or deleted while
+  /// this waited its turn, and loading would bring it back.
+  private func loadStillOpen(
+    _ path: String, forward: @Sendable (RemoteProjectLocation) async -> Void
+  ) async {
+    guard stores[path] == nil, !closingProjectPaths.contains(path),
+      !removedRemotePaths.contains(path),
+      persistence.loadOpenProjects().contains(where: {
+        Self.canonicalize($0, platformPaths: platformPaths) == path
+      }),
+      let location = RemoteProjectLocation.parse(projectPath: path)
+    else { return }
+    _ = await store(forProjectPath: path)
+    guard !removedRemotePaths.contains(path) else { return }
+    await forward(location)
   }
 
   private var ledgerURL: URL {
@@ -580,8 +678,8 @@ public actor ProjectRegistry {
   /// that is not there is left for a later pass: at boot the daemon can be up before an
   /// external volume is, and a session started without its folder opens in the wrong one.
   ///
-  /// Remote projects wait for a client as before. This machine's reboot did not end their
-  /// sessions, and dialing a codespace nobody asked for starts it, on the human's quota.
+  /// Remote projects are not here: this machine's reboot did not end their sessions
+  /// (`loadOpenSSHProjects`).
   private func loadOpenProjects() async -> Bool {
     var allLoaded = true
     if stores[LoopGraphScope.globalPath] == nil,
@@ -1143,6 +1241,12 @@ public actor ProjectRegistry {
     // its host.
     let wasRemoved = removedRemotePaths.remove(canonicalPath) != nil
     if let location = RemoteProjectLocation.parse(projectPath: canonicalPath) {
+      // A window is a human asking for the codespace. A CLI call is not: a loop makes those.
+      if sidebarConnections.contains(connectionID),
+        CodespaceDialGuard.shared.remove(location.host)
+      {
+        Task { await RemoteSocketForwarder.shared.restart(location) }
+      }
       await admitRemoteHost?(location)
     }
     let store = await store(forProjectPath: canonicalPath)

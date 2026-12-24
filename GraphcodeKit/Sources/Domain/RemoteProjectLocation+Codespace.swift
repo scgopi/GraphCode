@@ -61,9 +61,10 @@ extension RemoteProjectLocation {
     user: String, remoteCommand: String, interactive: Bool
   ) -> [String] {
     let key = Self.codespaceIdentityFile
-    let proxy = [
-      GhLocator.executablePath, "codespace", "ssh", "-c", host, "--stdio", "--", "-i", key,
-    ]
+    let proxy = CodespaceDialGuard.shared.guarded(
+      [GhLocator.executablePath, "codespace", "ssh", "-c", host, "--stdio", "--", "-i", key],
+      host: host
+    )
     .map(Self.shellQuoted).joined(separator: " ")
     let controlPath = Self.controlSocketPath(
       forDestination: "\(Self.codespaceScheme)://\(user)@cs.\(host)")
@@ -81,5 +82,46 @@ extension RemoteProjectLocation {
       "cs.\(host)", "--", remoteCommand,
     ]
     return invocation
+  }
+}
+
+/// The codespaces this process may dial only while they are already running.
+///
+/// `gh codespace ssh` starts a stopped codespace, on the human's quota. The daemon loads the
+/// open codespace projects after this Mac restarts with nobody there to have asked for
+/// that, so every dial it makes for one first asks GitHub for the state — a read, which
+/// starts nothing — until a window opens the project (`ProjectRegistry.open`).
+///
+/// It is part of the command rather than a check before it because dials repeat themselves:
+/// an ensure retries, and the socket forwarder is a shell loop that redials for as long as
+/// it lives. A codespace that stops in between would be started again by either.
+final class CodespaceDialGuard: @unchecked Sendable {
+  static let shared = CodespaceDialGuard()
+
+  private let lock = NSLock()
+  private var hosts: Set<String> = []
+
+  func insert(_ host: String) { lock.withLock { _ = hosts.insert(host) } }
+  @discardableResult
+  func remove(_ host: String) -> Bool { lock.withLock { hosts.remove(host) != nil } }
+  func contains(_ host: String) -> Bool { lock.withLock { hosts.contains(host) } }
+
+  /// `invocation`, refused with ssh's own "could not connect" exit unless `host` is running.
+  func guarded(
+    _ invocation: [String], host: String, gh: String = GhLocator.executablePath
+  ) -> [String] {
+    guard contains(host) else { return invocation }
+    // No single quotes: as a `ProxyCommand` this is quoted for the human's own shell, and
+    // fish reads nested ones differently.
+    let script =
+      "[ \"$(\"$1\" api \"user/codespaces/$2\" --jq .state 2>/dev/null)\" = \(Self.runningState) ] "
+      + "|| exit 255; shift 2; exec \"$@\""
+    return ["/bin/sh", "-c", script, "sh", gh, host] + invocation
+  }
+
+  static let runningState = "Available"
+
+  static func stateInvocation(host: String, gh: String = GhLocator.executablePath) -> [String] {
+    [gh, "api", "user/codespaces/\(host)", "--jq", ".state"]
   }
 }

@@ -624,6 +624,12 @@ public enum PresenceHooks {
     "\(remoteSessionsExpression)/\"\(nodeID.uuidString).id\""
   }
 
+  /// What the last remote resume of this node's ID was, for the next ensure to judge
+  /// (`ZmxSessionLauncher.resumeOrFreshScript`).
+  static func remoteResumeAttemptExpression(forNodeID nodeID: UUID) -> String {
+    "\(remoteSessionsExpression)/\"\(nodeID.uuidString).resume\""
+  }
+
   /// The settings JSON for a backend, or `nil` when it has no hooks to configure.
   /// Serialized rather than interpolated so a support directory containing a quote is a
   /// path, not a syntax error.

@@ -95,6 +95,19 @@ public actor RemoteSocketForwarder {
     DialLog.record(session: "bridge", dial: Self.owner, event: "released")
   }
 
+  /// Replaces a running forwarder, whose dials were fixed when it started, with one that
+  /// dials as this process does now. The old one keeps its place until it has exited: a
+  /// new one that found its endpoint still answering would stand by for minutes.
+  public func restart(_ location: RemoteProjectLocation) async {
+    guard let process = forwarders[location.authority], process.isRunning else { return }
+    process.terminate()
+    for _ in 0..<100 where process.isRunning {
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .seconds(1))
+    ensureForwarding(to: location)
+  }
+
   /// Lets a released host be forwarded to again — a project on it was opened. Starts
   /// nothing: the next `ensureForwarding` does.
   public func admit(_ location: RemoteProjectLocation) {
@@ -290,7 +303,9 @@ public actor RemoteSocketForwarder {
     if location.isCodespace {
       // gh names the destination itself; `-N` and the forward ride through as
       // ssh-flags, past the `--`.
-      argv = [GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--"]
+      argv = CodespaceDialGuard.shared.guarded(
+        [GhLocator.executablePath, "codespace", "ssh", "-c", location.host, "--"],
+        host: location.host)
     } else {
       argv = [SSHExecutableResolver.executableURL()?.path ?? "ssh"]
     }

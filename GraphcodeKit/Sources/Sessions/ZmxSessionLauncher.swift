@@ -1969,11 +1969,12 @@ public enum ZmxSessionLauncher {
   static func remoteEnsureInvocation(
     forNode node: LoopNode, at location: RemoteProjectLocation,
     settings: GraphcodeSettings = GraphcodeSettingsStore.load(),
-    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false
+    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false,
+    resumeOnly: Bool = false
   ) -> [String]? {
     remoteEnsureDial(
       forNode: node, at: location, settings: settings, bridgeState: bridgeState,
-      onlyAfterReboot: onlyAfterReboot)?.invocation
+      onlyAfterReboot: onlyAfterReboot, resumeOnly: resumeOnly)?.invocation
   }
 
   /// `remoteEnsureInvocation` with the stdin it must be fed: every delivered file rides
@@ -1982,12 +1983,13 @@ public enum ZmxSessionLauncher {
   static func remoteEnsureDial(
     forNode node: LoopNode, at location: RemoteProjectLocation,
     settings: GraphcodeSettings = GraphcodeSettingsStore.load(),
-    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false
+    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false,
+    resumeOnly: Bool = false
   ) -> (invocation: [String], input: Data)? {
     guard
       let built = remoteEnsureDialScript(
         forNode: node, at: location, settings: settings, bridgeState: bridgeState,
-        onlyAfterReboot: onlyAfterReboot)
+        onlyAfterReboot: onlyAfterReboot, resumeOnly: resumeOnly)
     else { return nil }
     return (
       location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(built.script)),
@@ -2000,28 +2002,33 @@ public enum ZmxSessionLauncher {
   static func remoteEnsureDialScript(
     forNode node: LoopNode, at location: RemoteProjectLocation,
     settings: GraphcodeSettings = GraphcodeSettingsStore.load(),
-    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false
+    bridgeState: RemoteBridgeWireState? = nil, onlyAfterReboot: Bool = false,
+    resumeOnly: Bool = false
   ) -> (script: String, input: Data)? {
     let spool = RemotePayloadSpool()
     let shedPrompt = ShedPromptReport()
-    guard
-      let zmxArguments = arguments(
+    // A Main loop with no opening note has no fresh launch to describe, and still has a
+    // conversation to resume.
+    let zmxArguments =
+      resumeOnly
+      ? nil
+      : arguments(
         forNode: node, projectPath: location.projectPath, settings: settings,
         shedPrompt: shedPrompt)
-    else { return nil }
+    guard resumeOnly || zmxArguments != nil else { return nil }
     // The remote twin of the local alive check, read from ONE `zmx ls` (`probe` below): raw
     // existence (`zmx get`) answers for a husk too — the wrapper shell stays at its prompt
     // after the command inside exits — so an ensure keyed on it could never revive a dead
     // remote loop (#215). Only a listed session whose task has not ended counts as alive.
     // The launch, behind the delivery of the one file it cannot do without. Nothing is
     // prefixed when the prompt was typed in full, which is the ordinary case.
-    let launchCommand = remoteQuotedCommand(["zmx"] + zmxArguments)
+    let launchCommand = zmxArguments.map { remoteQuotedCommand(["zmx"] + $0) }
     // The prompt file is written before the listing (`promptDeliveryCommand`, below); a
     // failed write still takes the launch with it, through `gc_pok`.
     let promptDeliveryCommand = remotePromptDelivery(shedPrompt, forNode: node, spool: spool)
     let run =
       promptDeliveryCommand == nil
-      ? launchCommand : "[ \"$gc_pok\" = 1 ] && \(launchCommand)"
+      ? launchCommand : launchCommand.map { "[ \"$gc_pok\" = 1 ] && \($0)" }
     // Copilot only, and remote only: an unattended Copilot queues its `--interactive`
     // goal behind a per-session folder-trust dialog that nobody is present to answer,
     // so a fresh remote Copilot loop booted to an idle screen with its goal parked
@@ -2050,8 +2057,10 @@ public enum ZmxSessionLauncher {
         spool: spool
       )
       .map { $0 + "; " } ?? ""
-    let create = remoteCreateScript(
-      forNode: node, freshRun: run, at: location, settings: settings)
+    guard
+      let create = remoteCreateScript(
+        forNode: node, freshRun: run, at: location, settings: settings, resumeOnly: resumeOnly)
+    else { return nil }
     // The trust seed and the hooks file are genuinely create-only — a folder-trust
     // dialog is answered per session start, and Claude Code reads `--settings` once at
     // startup, so refreshing either mid-run does nothing for the session already
@@ -2088,7 +2097,12 @@ public enum ZmxSessionLauncher {
     let attachmentsMake =
       "mkdir -p -m 700 ~/" + RemoteProjectLocation.shellQuoted(String(attachments.dropFirst(2)))
       + " 2>/dev/null"
-    let missing = "{ \(attachmentsMake); \(launch); } && { \(markerWrite); }"
+    // A reboot restore leaves the marker to the next probe, which writes it once it finds the
+    // session running. `zmx run` succeeding says only that the session was made: stamped
+    // here, one whose agent then died would never be tried again, and a pane reconnecting
+    // to it would read "ended" and close.
+    let missing =
+      "{ \(attachmentsMake); \(launch); }" + (onlyAfterReboot ? "" : " && { \(markerWrite); }")
     // A finished loop is only brought back after a reboot: `gc_reboot_ok` is 1 unless this
     // is such a sweep and the host has not rebooted since the session's boot marker.
     let rebootGate: String = {
@@ -2123,18 +2137,30 @@ public enum ZmxSessionLauncher {
         + "then \(preparation)true; fi; "
     let promptDelivery =
       promptDeliveryCommand.map { "gc_pok=1; \($0) || gc_pok=0; " } ?? "gc_pok=1; "
+    let settled = forgetSettledAttempt(
+      PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id))
+    let decision =
+      "\(probe); case \"$gc_lv\" in "
+      + "live) \(settled)true\(bank) && { \(markerWrite); } || true;; "
+      + "unlabelled) \(adopt);; "
+      + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then "
+      + endFinishedSessionFragment(sessionName: name) + "\(missing); fi;; "
+      + "unknown) \(skip("skipped-unknown"));; "
+      + "lsfail) \(skip("skipped-ls-failed"));; "
+      + "mismatch) \(skip("skipped-agent-mismatch"));; "
+      + "esac"
+    let claim = remoteLaunchClaim(forSessionNamed: name)
+    let claimed =
+      !resumeOnly
+      ? decision
+      : takeRemoteClaimFragment(claim)
+        + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
+        + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
     let script =
       "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { \(rebootGate)"
       + deliveryFragment(
         delivery, receipt: receipt, bridgeStateGeneration: bridgeState.map(\.generation))
-      + promptDelivery + prepare + "\(probe); case \"$gc_lv\" in "
-      + "live) true\(bank) && { \(markerWrite); } || true;; "
-      + "unlabelled) \(adopt);; "
-      + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then \(missing); fi;; "
-      + "unknown) \(skip("skipped-unknown"));; "
-      + "lsfail) \(skip("skipped-ls-failed"));; "
-      + "mismatch) \(skip("skipped-agent-mismatch"));; "
-      + "esac; }"
+      + promptDelivery + prepare + "\(claimed); }"
     let spooled =
       spool.prelude.map { "\($0){ \(script); }; gc_rc=$?; \(spool.cleanup); exit $gc_rc" }
       ?? script
@@ -2190,51 +2216,138 @@ public enum ZmxSessionLauncher {
   /// answer for a first launch and for a Codespace *rebuild*: everything outside
   /// `/workspaces` is gone, so the transcript `--resume` would name is gone with it.
   ///
-  /// **The ID is consumed, not just read.** An ID whose transcript no longer exists —
-  /// Claude Code's own retention expired it, or `~/.claude` was wiped while
-  /// `~/.graphcode` survived — makes `claude --resume` exit immediately, and the session
-  /// dies with it. Nothing would clear the file: `kill` removes the local one
-  /// (`SessionIDStore.remove`) but the remote path returns before reaching it, and
-  /// `zmx kill` doesn't touch the host's copy. Left in place, the liveness sweep would
-  /// retry the same dead ID every minute forever and the fresh-launch branch would
-  /// become unreachable. Testing the exit status instead does not work: `zmx run -d`
-  /// returns 0 the moment the detached session exists, long before the agent inside it
-  /// fails. So the file is removed *before* the attempt — a resume that lands has its
-  /// `SessionStart` hook write it straight back, and one that doesn't costs a single
-  /// wasted launch before the next sweep starts fresh.
+  /// **An ID is dropped only once a resume of it has been seen to die, twice**
+  /// (`resumeOrFreshScript`). It used to be removed before the attempt, so that an ID whose
+  /// transcript had expired could not be retried forever — but that made every failure look
+  /// like that one. A `zmx run` that spawned nothing on a host still booting, or a second
+  /// reboot before the agent's `SessionStart` hook wrote the ID back, lost the conversation,
+  /// and the loop started its task over.
+  ///
+  /// `resumeOnly` is for a loop a human attends: its conversation comes back or nothing
+  /// does. No deaths are counted there, because the pane that opens the loop makes that
+  /// judgement for itself.
   static func remoteCreateScript(
-    forNode node: LoopNode, freshRun: String, at location: RemoteProjectLocation,
-    settings: GraphcodeSettings
-  ) -> String {
+    forNode node: LoopNode, freshRun: String?, at location: RemoteProjectLocation,
+    settings: GraphcodeSettings, resumeOnly: Bool = false
+  ) -> String? {
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     let log = { (event: String) in
       DialLog.fragment(session: name, dial: "ensure", event: event) + "; "
     }
-    guard
-      let resumeArgv = resumeArguments(
-        forNode: node, sessionID: remoteResumeIDPlaceholder,
-        projectPath: location.projectPath, settings: settings)
-    else { return log("fresh") + freshRun }
-    let resume = remoteQuotedCommand(["zmx"] + resumeArgv)
+    let resumeArgv = resumeArguments(
+      forNode: node, sessionID: remoteResumeIDPlaceholder,
+      projectPath: location.projectPath, settings: settings)
     let idFile = PresenceHooks.remoteSessionIDExpression(forNodeID: node.id)
+    if resumeOnly {
+      guard let resumeArgv else { return nil }
+      return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
+        + "[ -n \"$\(remoteResumeIDVariable)\" ] && { \(log("resume"))"
+        + remoteQuotedCommand(["zmx"] + resumeArgv) + "; }"
+    }
+    guard let freshRun else { return nil }
+    guard let resumeArgv else { return log("fresh") + freshRun }
     return resumeOrFreshScript(
-      idFile: idFile, resume: log("resume") + resume, fresh: log("fresh") + freshRun)
+      idFile: idFile,
+      attemptFile: PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id),
+      resume: log("resume") + remoteQuotedCommand(["zmx"] + resumeArgv),
+      dead: log("resume-dead"), fresh: log("fresh") + freshRun)
   }
 
-  /// The consume-then-attempt shape both resumers share: read the banked ID, remove it
-  /// *before* the attempt, run `resume` with it in `remoteResumeIDVariable` — and
-  /// `fresh` when there was nothing banked. Removal-first is the invariant
-  /// `remoteCreateScript` documents (a dead ID must not starve the fresh branch), and it
-  /// lives here so the daemon's ensure and the app's reboot restore
-  /// (`GhosttyTerminalView`) cannot drift apart on it. `fresh` is optional because the
-  /// app's caller supplies its fresh launch as fall-through code after this fragment
-  /// rather than as an `else`.
-  public static func resumeOrFreshScript(
-    idFile: String, resume: String, fresh: String? = nil
+  /// How soon after a resume its agent must end for that to mean the conversation is gone:
+  /// generous, because `claude --resume` on a host that has just booted is slow to fail.
+  static let remoteResumeDeathSeconds = 300
+
+  /// Resumes the banked ID, or launches fresh when there is none or it is dead.
+  ///
+  /// The attempt file holds `<id> <deaths> <epoch>` of the last resume, written before it is
+  /// launched. The next ensure that finds no live session judges that resume from the
+  /// listing it already has (`gc_rows`): only a session whose task *ended* soon after the
+  /// attempt counts. A session that is simply not there never reached the agent — `zmx run`
+  /// failed, or the host went down again — and 126/127 means the agent's CLI could not be
+  /// run; neither says anything about the conversation. An ID file newer than the attempt
+  /// was written by the agent itself, so that resume took.
+  ///
+  /// The two deaths have to be in a row. Most backends never write their ID again, so for
+  /// them a resume that took shows only in its session having lasted: the count starts over
+  /// when that one ends late, and `forgetSettledAttempt` clears it while it still runs.
+  static func resumeOrFreshScript(
+    idFile: String, attemptFile: String, resume: String, dead: String, fresh: String
   ) -> String {
-    "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
-      + "if [ -n \"$\(remoteResumeIDVariable)\" ]; then rm -f \(idFile); \(resume); "
-      + (fresh.map { "else \($0); " } ?? "") + "fi"
+    let id = "$\(remoteResumeIDVariable)"
+    return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); gc_deaths=0; "
+      + "gc_last=$(cat \(attemptFile) 2>/dev/null); "
+      + "if [ -n \"\(id)\" ] && [ \"${gc_last%% *}\" = \"\(id)\" ] "
+      + "&& ! [ \(idFile) -nt \(attemptFile) ]; then "
+      + "gc_last=${gc_last#* }; gc_deaths=${gc_last%% *}; gc_at=${gc_last#* }; "
+      + "case \"$gc_deaths:$gc_at\" in :*|*:|*[!0-9:]*) gc_deaths=0; gc_at=0;; esac; "
+      + "gc_ended=$(printf '%s\\n' \"$gc_rows\" "
+      + "| sed -n \"s/.*${gc_tab}ended=\\([0-9][0-9]*\\).*/\\1/p\" | head -1); "
+      + "if [ -n \"$gc_ended\" ] && [ \"$gc_ended\" -ge \"$gc_at\" ] "
+      + "&& ! printf '%s\\n' \"$gc_rows\" | grep -q \"${gc_tab}exit_code=12[67]\"; then "
+      + "if [ $((gc_ended - gc_at)) -lt \(remoteResumeDeathSeconds) ]; "
+      + "then gc_deaths=$((gc_deaths + 1)); else gc_deaths=0; fi; fi; fi; "
+      + "if [ -n \"\(id)\" ] && [ \"$gc_deaths\" -lt \(remoteResumeDeaths) ]; then "
+      + "printf '%s %s %s' \"\(id)\" \"$gc_deaths\" \"$(date +%s)\" >|\(attemptFile); "
+      + "\(resume); "
+      + "else if [ -n \"\(id)\" ]; then \(dead)rm -f \(idFile) \(attemptFile); fi; \(fresh); fi"
+  }
+
+  static let remoteResumeDeaths = 2
+
+  /// Run for a session seen alive: an attempt this old took.
+  private static func forgetSettledAttempt(_ attemptFile: String) -> String {
+    "find \(attemptFile) -mmin +\(remoteResumeDeathSeconds / 60) -exec rm -f {} \\; 2>/dev/null; "
+  }
+
+  /// `launchClaim`, on the host: a pane restoring an attended loop and this daemon doing
+  /// the same are on different machines, and only the host sees both.
+  private static func remoteLaunchClaim(forSessionNamed name: String) -> String {
+    "\"$HOME/.graphcode/launching/\(name)\""
+  }
+
+  private static func takeRemoteClaimFragment(_ claim: String) -> String {
+    "mkdir -p \"$HOME/.graphcode/launching\" 2>/dev/null; "
+      + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null; "
+  }
+
+  /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
+  /// at which a claim counts as abandoned it may be somebody else's by now.
+  private static func releaseRemoteClaimOnExit(_ claim: String) -> String {
+    let release = "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
+    return "gc_claimed=$(date +%s); trap '\(release)' EXIT; "
+      + "trap 'exit 129' HUP; trap 'exit 143' TERM; "
+  }
+
+  /// `paneClaimFragment` for a pane whose session is on another machine: held until the
+  /// pane's shell exits, or until `remotePaneClaimHandoff`.
+  public static func remotePaneClaimFragment(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    return takeRemoteClaimFragment(claim)
+      + "gc_n=0; until mkdir \(claim) 2>/dev/null; do gc_n=$((gc_n+1)); "
+      + "[ \"$gc_n\" -ge 100 ] && break; sleep 0.1; done; "
+      + "if [ \"$gc_n\" -lt 100 ]; then \(releaseRemoteClaimOnExit(claim))fi; "
+  }
+
+  /// Goes right before the `exec` of a `zmx attach`, which runs no exit trap: the claim
+  /// outlives it by long enough for the session to exist. Through `/bin/sh`, because the
+  /// pane's zsh is interactive and has a terminal: a job of its own would turn the shell's
+  /// exit status into 0, which closes the pane, and be killed with the claim still held.
+  public static func remotePaneClaimHandoff(sessionName: String) -> String {
+    let release =
+      "(sleep 3; rmdir \(remoteLaunchClaim(forSessionNamed: sessionName))) >/dev/null 2>&1 &"
+    return "[ \"$gc_n\" -ge 100 ] || /bin/sh -c \(RemoteProjectLocation.shellQuoted(release)); "
+  }
+
+  /// Ends the shell a finished agent left under `sessionName`, holding the claim so that it
+  /// is never one `graphcoded` is relaunching at this moment.
+  public static func remoteClearHuskFragment(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    let isHusk =
+      "zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+      + "| grep -q \"$(printf '\\t')ended=\""
+    return "if \(isHusk); then ( \(remotePaneClaimFragment(sessionName: sessionName))"
+      + "if \(isHusk); then \(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; "
+      + "sleep 1; fi ); fi; "
   }
 
   /// The delivery receipt: the shim's stamp plus a digest of every file the delivery carries
@@ -2646,7 +2759,10 @@ public enum ZmxSessionLauncher {
     location: RemoteProjectLocation? = nil,
     breaker: CodespaceDialBreaker = .shared
   ) async -> (succeeded: Bool, output: String) {
-    if let location, await !breaker.permits(location) { return (false, "") }
+    if let location {
+      guard await CodespaceRunningCheck.shared.permits(location), await breaker.permits(location)
+      else { return (false, "") }
+    }
     RemoteProjectLocation.prepareControlSocketDirectory()
     guard !Task.isCancelled,
       let session = try? PTYProcessSession(
@@ -2713,10 +2829,13 @@ public enum ZmxSessionLauncher {
   }
 
   private static func startRemote(
-    _ node: LoopNode, at location: RemoteProjectLocation, onlyAfterReboot: Bool = false
+    _ node: LoopNode, at location: RemoteProjectLocation, onlyAfterReboot: Bool = false,
+    resumeOnly: Bool = false
   ) async {
     // A codespace that is down is redialed on the shared schedule, not on every sweep.
-    guard await CodespaceDialBreaker.shared.permits(location) else { return }
+    guard await CodespaceRunningCheck.shared.permits(location),
+      await CodespaceDialBreaker.shared.permits(location)
+    else { return }
     // A dial already in flight for this node is doing this job; a second one racing it
     // is how two `zmx run`s land on one session (`RemoteEnsureGate`).
     guard let lease = await RemoteEnsureGate.shared.begin(node.id) else { return }
@@ -2772,7 +2891,8 @@ public enum ZmxSessionLauncher {
     // as the local path: no UI here, the node's state stays honest, opening the loop
     // retries.
     if let ensure = remoteEnsureDial(
-      forNode: node, at: location, bridgeState: bridgeState, onlyAfterReboot: onlyAfterReboot
+      forNode: node, at: location, bridgeState: bridgeState, onlyAfterReboot: onlyAfterReboot,
+      resumeOnly: resumeOnly
     ) {
       let result = await runRemoteRetryingCollecting(
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
@@ -2808,8 +2928,8 @@ public enum ZmxSessionLauncher {
       ])
   }
 
-  /// Brings back the sessions of finished loops that a reboot of their remote host killed
-  /// (`GraphStore.ensureUnattendedSessionsAlive`). One probe dial per host names the
+  /// Brings back the sessions of finished and attended loops that a reboot of their remote
+  /// host killed (`GraphStore.ensureUnattendedSessionsAlive`). One probe dial per host names the
   /// sessions that are missing *and* were last seen alive in an earlier boot; only those
   /// are dialed again, each behind the same boot gate.
   ///
@@ -2819,8 +2939,11 @@ public enum ZmxSessionLauncher {
   /// probed on every sweep, multiplexed over its `ControlMaster`, so its finished loops
   /// come back with no pane open.
   ///
-  /// `nodes` are already the quiet copies the store made (`GraphStore.rebootRestoreCopy`):
-  /// the create resumes the banked conversation, or opens on a note, never on the task.
+  /// A finished loop arrives as the quiet copy the store made (`GraphStore.rebootRestoreCopy`):
+  /// the create resumes the banked conversation, or opens on a note, never on the task. An
+  /// attended loop — Main, turn-based — is only ever resumed, and only after its pane has
+  /// had a sweep's head start (`RebootProbeGate.decide`): an open pane restores its own loop,
+  /// and two launches of one session type the second into the first.
   static func restoreRebootedRemote(
     _ nodes: [LoopNode], projectPath: String, gate: RebootProbeGate = .shared
   ) async {
@@ -2828,18 +2951,31 @@ public enum ZmxSessionLauncher {
     else { return }
     let asked = Date()
     guard await gate.panesRedialed(location) else { return }
+    // Whoever asked for this probe, it must not be what starts a stopped codespace.
+    if location.isCodespace {
+      guard await CodespaceRunningCheck.shared.isRunning(location.host) else { return }
+    }
     let name = { (node: LoopNode) in
       SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     }
+    let isAttended = { (node: LoopNode) in !node.isResolved }
     let probe = location.sshInvocation(
       remoteCommand: location.remoteLoginShellCommand(
-        rebootProbeScript(forSessionNames: nodes.map(name))))
+        rebootProbeScript(
+          forSessionNames: nodes.map(name),
+          resumeOnly: Set(nodes.filter(isAttended).map(name)))))
     let (succeeded, output) = await collectRemoteOutput(probe, location: location)
     guard succeeded else { return }
-    await gate.probed(location, at: asked)
     let rebooted = parseRebootProbe(output)
-    for node in nodes where rebooted.contains(name(node)) {
-      await startRemote(node, at: location, onlyAfterReboot: true)
+    let decision = await gate.decide(
+      among: nodes.map(name), rebooted: rebooted,
+      waiting: Set(nodes.filter(isAttended).map(name)), asked: asked, answered: Date())
+    // A loop still to be launched, or launched and not yet seen running, needs another
+    // probe, whoever redials.
+    if decision.isSettled { await gate.probed(location, at: asked) }
+    for node in nodes where decision.launch.contains(name(node)) {
+      await startRemote(
+        node, at: location, onlyAfterReboot: true, resumeOnly: isAttended(node))
     }
   }
 
@@ -2872,6 +3008,14 @@ public enum ZmxSessionLauncher {
 
     private let stampFor: @Sendable (RemoteProjectLocation) -> URL
     private var probedAt: [String: Date] = [:]
+    private var missingSince: [String: Date] = [:]
+    private var launches: [String: Int] = [:]
+
+    /// A session that will not stay up is left for its pane rather than launched for ever.
+    static let maximumLaunches = 5
+
+    /// Under one plain-ssh sweep, so the second probe to miss a session is the one that acts.
+    static let headStart: TimeInterval = 20
 
     init(
       stampFor: @escaping @Sendable (RemoteProjectLocation) -> URL = {
@@ -2897,12 +3041,52 @@ public enum ZmxSessionLauncher {
     func probed(_ location: RemoteProjectLocation, at date: Date) {
       probedAt[location.host] = date
     }
+
+    /// What to launch of the sessions a probe just found `rebooted`. Those in `waiting` are
+    /// held until a probe asked at least `headStart` after the answer that first missed them.
+    func decide(
+      among names: [String], rebooted: Set<String>, waiting: Set<String>, asked: Date,
+      answered: Date
+    ) -> (launch: Set<String>, isSettled: Bool) {
+      var launch: Set<String> = []
+      var isSettled = true
+      for name in names {
+        guard rebooted.contains(name) else {
+          missingSince.removeValue(forKey: name)
+          launches.removeValue(forKey: name)
+          continue
+        }
+        guard launches[name, default: 0] < Self.maximumLaunches else { continue }
+        isSettled = false
+        let since = missingSince[name]
+        missingSince[name] = since ?? answered
+        if waiting.contains(name) {
+          guard let since, asked.timeIntervalSince(since) >= Self.headStart else { continue }
+        }
+        launches[name, default: 0] += 1
+        launch.insert(name)
+      }
+      return (launch, isSettled)
+    }
   }
 
   /// Prints `rebooted <name>` for each session that is not running and whose boot marker
   /// names a boot other than this one — the pane's reboot verdict, made for many sessions
   /// in one shell. A host that cannot answer (no boot ID, `zmx` not up yet) prints nothing.
-  static func rebootProbeScript(forSessionNames names: [String]) -> String {
+  ///
+  /// A session that is running has its marker brought up to this boot: a pane's own restore
+  /// leaves the old one, and a session the human then ended would read as one the reboot
+  /// killed. `resumeOnly` names are left out when there is no conversation to resume.
+  static func rebootProbeScript(
+    forSessionNames names: [String], resumeOnly: Set<String> = []
+  ) -> String {
+    let skipped = names.filter(resumeOnly.contains).map(RemoteProjectLocation.shellQuoted)
+    let needsID =
+      skipped.isEmpty
+      ? ""
+      : "case $gc_n in \(skipped.joined(separator: "|"))) "
+        + "[ -s \(PresenceHooks.remoteSessionsExpression)/\"${gc_n#\(SurfaceRef.zmxSessionPrefix)}\".id ] "
+        + "|| continue;; esac; "
     let quotedNames = names.map(RemoteProjectLocation.shellQuoted).joined(separator: " ")
     return "\(RemoteBootMarker.captureFragment); [ -n \"$gc_boot\" ] || exit 0; "
       + "gc_ls=$(zmx ls 2>/dev/null) || exit 0; gc_tab=$(printf '\\t'); "
@@ -2911,7 +3095,13 @@ public enum ZmxSessionLauncher {
       + "[ -n \"$gc_last\" ] && [ \"$gc_last\" != \"$gc_boot\" ] || continue; "
       + "printf '%s\\n' \"$gc_ls\" | grep -v -e \"${gc_tab}ended=\" "
       + "-e \"${gc_tab}err=\(deadDaemonError)${gc_tab}\" -e \"${gc_tab}err=\(deadDaemonError)\\$\" "
-      + "| grep -q \"name=$gc_n$gc_tab\" || printf 'rebooted %s\\n' \"$gc_n\"; done; exit 0"
+      + "| grep -q \"name=$gc_n$gc_tab\" "
+      + "&& { printf '%s' \"$gc_boot\" >|\"$HOME/.graphcode/boots/$gc_n\"; "
+      + forgetSettledAttempt(
+        "\(PresenceHooks.remoteSessionsExpression)/\"${gc_n#\(SurfaceRef.zmxSessionPrefix)}\".resume"
+      )
+      + "continue; }; "
+      + needsID + "printf 'rebooted %s\\n' \"$gc_n\"; done; exit 0"
   }
 
   static func parseRebootProbe(_ output: String) -> Set<String> {
@@ -3548,6 +3738,21 @@ public enum ZmxSessionLauncher {
       fragment += "else gc_lv=live; "
     }
     return fragment + "fi; fi; fi"
+  }
+
+  /// Ends a remote session whose task is over before another launch, going by the listing
+  /// just taken (`gc_rows`).
+  ///
+  /// `zmx run` types into the shell such a session leaves behind, but the zmx daemon scans
+  /// the new output together with the tail of the old, finds the old exit marker there, and
+  /// goes on reporting the task as ended. The agent now running reads as dead, and the next
+  /// sweep types its launch command into it. An attached pane loses its session to this and
+  /// redials (`GhosttyTerminalView.remoteAgentScripts`).
+  static func endFinishedSessionFragment(sessionName: String) -> String {
+    "if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+      + "\(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; gc_n=0; "
+      + "while \(quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
+      + "&& [ \"$gc_n\" -lt 30 ]; do sleep 0.1; gc_n=$((gc_n+1)); done; fi; "
   }
 
   /// The local check-or-run: `livenessProbeFragment`'s one listing, then — live: nothing;

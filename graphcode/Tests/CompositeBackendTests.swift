@@ -66,4 +66,34 @@ struct CompositeBackendTests {
     #expect(started.value.first?.backend == .copilotCLI)
     #expect(await store.graph.nodes[id: composite.id]?.pilotState == .piloted)
   }
+
+  /// An element changed in place is out of the collection until the change ends, so one that
+  /// waits for a child store in the middle leaves the graph a node short for everyone else
+  /// on the actor: the liveness sweep read past its end and took `graphcoded` down.
+  @Test
+  func aCompositeBeingWrittenBackIsNeverMissingFromTheGraph() async {
+    let worker = LoopNode(
+      title: "Worker", loopType: .goalBased, goal: GoalSpec(summary: "sorted"))
+    let composite = LoopNode(
+      title: "Triage", loopType: .composite,
+      subGraph: LoopGraph(project: ProjectRef(path: "sub", name: "sub"), nodes: [worker]))
+    let store = GraphStore(
+      graph: LoopGraph(project: ProjectRef(path: "/tmp/p", name: "p"), nodes: [composite]))
+    let isDone = LockIsolated(false)
+    let short = Task {
+      var short = 0
+      while !isDone.value {
+        let nodes = await store.graph.nodes
+        if nodes.elements.count != nodes.ids.count { short += 1 }
+      }
+      return short
+    }
+    for _ in 1...500 {
+      await store.handle(
+        .subGraphCommand(
+          nodeID: composite.id, command: .memoNode(worker.id, text: "note", from: nil)))
+    }
+    isDone.setValue(true)
+    #expect(await short.value == 0)
+  }
 }

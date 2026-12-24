@@ -192,6 +192,7 @@ public struct RemoteProjectLocation: Equatable, Sendable {
         "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
       ]
       invocation.append(remoteCommand)
+      invocation = CodespaceDialGuard.shared.guarded(invocation, host: host)
       return invocation
     }
     let controlPath = Self.controlSocketPath(forDestination: "\(Self.scheme)://\(authority)")
