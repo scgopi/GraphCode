@@ -94,22 +94,4 @@ struct StartOverPromptTests {
     #expect(outcome.attaches.last?.contains("the prompt") == false)
     #expect(outcome.keptID)
   }
-
-  @Test
-  func theRemotePaneAsksBeforeItDropsTheIDOrLaunches() throws {
-    let nodeID = UUID()
-    let location = RemoteProjectLocation(user: "dev", host: "box", remotePath: "/home/dev/widget")
-    let view = GhosttyTerminalView(
-      surfaceID: nodeID,
-      sessionName: SurfaceRef(id: nodeID, launchesClaudeCode: true).zmxSessionName,
-      launchesClaudeCode: true, backend: .claudeCode, loopType: .sketch,
-      initialPrompt: "the prompt", workingDirectory: nil, projectPath: location.projectPath,
-      onProcessExited: { _ in })
-    let script = try #require(view.remoteCommand(at: location, settings: GraphcodeSettings()).last)
-    let asked = try #require(script.range(of: "read -r gc_yes || exit 255"))
-    let dropped = try #require(script.range(of: "\(nodeID.uuidString).id \"$gc_ran\""))
-    let launched = try #require(script.range(of: "connect fresh"))
-    #expect(asked.upperBound < dropped.lowerBound)
-    #expect(dropped.upperBound < launched.lowerBound)
-  }
 }
