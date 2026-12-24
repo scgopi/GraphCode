@@ -5384,6 +5384,37 @@ public actor GraphStore {
     await broadcastIfTemplatesRefreshed()
   }
 
+  enum RebootRecovery: Equatable {
+    /// The daemon owns this loop's launch, prompt included.
+    case relaunch(LoopNode)
+    /// Its conversation comes back or nothing does: a loop a human attends, or a finished
+    /// one whose session the Settings keep.
+    case resume(LoopNode)
+    case later
+    case never
+  }
+
+  /// What bringing `nodeID`'s session back after a reboot means now — asked just before
+  /// each launch, because a human may have stopped or deleted the loop since the machine
+  /// came up.
+  func rebootRecovery(for nodeID: UUID) -> RebootRecovery {
+    guard let node = graph.nodesAtAnyDepth.first(where: { $0.id == nodeID }),
+      node.loopType != .composite, node.launchFailure == nil, node.state != .stopped
+    else { return .never }
+    if node.isAwaitingInitialTitle() { return .later }
+    if node.isResolved {
+      return onResolvedSessionGrace?() == nil ? .resume(node) : .never
+    }
+    return node.runsUnattended ? .relaunch(resolvedForLaunch(node)) : .resume(node)
+  }
+
+  /// The loops `ensureUnattendedSessions` launched, or should have.
+  var unattendedLoopIDs: [UUID] {
+    graph.nodes
+      .filter { $0.runsUnattended && !$0.isResolved && $0.launchFailure == nil }
+      .map(\.id)
+  }
+
   /// A finished loop as its reboot restore launches it: the banked conversation resumed,
   /// or, with nothing banked, a session opening on this note instead of the loop's task —
   /// the same shape `resumeResolvedSession` gives a finished loop a human opens.

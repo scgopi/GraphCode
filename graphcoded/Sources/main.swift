@@ -691,5 +691,8 @@ import GraphcodeKit
     }
   }
 
+  // Without waiting for an app: after a reboot nobody may open this workspace's window.
+  Task { await registry.startSessionRecovery() }
+
   dispatchMain()
 #endif

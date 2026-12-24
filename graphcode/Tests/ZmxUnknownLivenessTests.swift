@@ -220,9 +220,9 @@ struct ZmxUnknownLivenessTests {
     let fixture = try Fixture(listing: Self.row(Self.other), slow: true)
     let script = decideScript(agent: nil, stamp: nil, zmx: fixture.zmx.path)
 
-    let finished = await ZmxSessionLauncher.runBounded(
+    let output = await ZmxSessionLauncher.runBounded(
       script: script, workingDirectory: nil, deadline: .milliseconds(500))
-    #expect(!finished)
+    #expect(output == nil)
     try await Task.sleep(for: .milliseconds(500))
     #expect(fixture.calls == ["ls"])
   }
