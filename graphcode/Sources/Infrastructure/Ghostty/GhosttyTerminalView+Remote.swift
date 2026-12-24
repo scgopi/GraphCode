@@ -227,8 +227,8 @@ extension GhosttyTerminalView {
   /// (`ZmxSessionLauncher.resumeOrFreshScript`): it is dropped only once a resume has been
   /// seen to die, twice. A resume that dies within seconds is a dead ID — `claude --resume`
   /// against a pruned transcript exits immediately — and this attached script can see that,
-  /// so it measures: an attach that twice returned in under five seconds falls through to
-  /// the fresh launch instead of closing the pane with a pass-through exit code. One that
+  /// so it measures: an attach that twice returned in under five seconds asks before the
+  /// fresh launch (`StartOverPrompt`) instead of closing the pane with a pass-through exit code. One that
   /// lived longer was a real session, and its exit is the session ending, passed through as
   /// ever. An attach back that soon without its agent having run (`gc_ran`) — no session
   /// made, or no CLI on the `PATH` yet, on a host still booting — says nothing about the
@@ -256,10 +256,12 @@ extension GhosttyTerminalView {
     }
     let get = ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])
     let handoff = ZmxSessionLauncher.remotePaneClaimHandoff(sessionName: sessionName)
+    let joinLive =
+      "if \(get) >/dev/null 2>&1; then \(log("attach-live"))\(handoff)"
+      + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
     var script =
       preparation + "{ " + ZmxSessionLauncher.remotePaneClaimFragment(sessionName: sessionName)
-      + "if \(get) >/dev/null 2>&1; then \(log("attach-live"))\(handoff)"
-      + "exec \(ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])); fi; "
+      + joinLive
     let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName)
     let resumeLaunch = resumeCommand(
       settings: settings, briefingPath: remoteBriefingPath(settings: settings),
@@ -282,9 +284,8 @@ extension GhosttyTerminalView {
         + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName] + witnessed)
         + "; gc_rc=$?; [ $(($(date +%s) - gc_t0)) -ge 5 ] && exit \"$gc_rc\"; "
         + "[ -e \"$gc_ran\" ] || { \(log("resume-not-started"))exit 255; }; done; "
-        + "rm -f \(idFile) \"$gc_ran\"; " + log("resume-dead")
-        + #"printf '\033[1;33m── Resume did not take; starting the session fresh. ──\033[0m\r\n'"#
-        + "; fi; "
+        + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 255) + joinLive
+        + "rm -f \(idFile) \"$gc_ran\"; fi; "
     }
     script += promptExport + freshPrefix + log("fresh") + handoff + "exec \(attachFresh); }; fi"
     return script
