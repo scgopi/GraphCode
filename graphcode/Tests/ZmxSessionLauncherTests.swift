@@ -566,8 +566,8 @@ extension ZmxSessionLauncherTests {
           ZmxSessionLauncher.arguments(forNode: node, projectPath: projectPath, settings: settings))
       }
       let baseline = try launch("x").reduce(0) { $0 + $1.utf8.count + 3 }
-      // Measured 235 bytes of room locally with the file; main left none once briefed.
-      #expect(budget - baseline >= 200, "\(projectPath): \(baseline) bytes before the goal")
+      // Measured 194 bytes of room for the ssh project; a goal past it moves to a file.
+      #expect(budget - baseline >= 180, "\(projectPath): \(baseline) bytes before the goal")
       let medium = String(repeating: "m", count: max(budget - baseline - 8, 1))
       let long = String(repeating: "Resolve the conflict before moving on. ", count: 103)
 

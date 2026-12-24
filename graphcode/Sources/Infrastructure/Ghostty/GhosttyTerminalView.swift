@@ -251,6 +251,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let permissions = backend.permissionArguments(settings).joined(separator: " ")
     var parts = ["exec", executable]
     parts += backend.versionArguments(settings).map(PresenceHooks.singleQuoted)
+    parts += backend.startupArguments
     if !model.isEmpty { parts.append(model) }
     if !permissions.isEmpty { parts.append(permissions) }
     let trusted =
