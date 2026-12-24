@@ -34,6 +34,12 @@ extension CLISessionBackendKind {
     return ["--prefer-version", version]
   }
 
+  /// Codex's "Update available" menu opens before the conversation loads, so an unattended
+  /// loop waits at it for good, and Enter there runs the upgrade.
+  public var startupArguments: [String] {
+    self == .codex ? ["-c", "check_for_update_on_startup=false"] : []
+  }
+
   /// The model each tier maps to for this backend.
   ///
   /// Deliberately per-backend rather than one shared alias list: Claude Code takes short
@@ -113,7 +119,8 @@ extension CLISessionBackendKind {
     trustedFolders: [String] = []
   ) -> [String] {
     let model =
-      versionArguments(settings) + modelArguments(for: tier) + permissionArguments(settings)
+      versionArguments(settings) + startupArguments + modelArguments(for: tier)
+      + permissionArguments(settings)
       + presenceArguments(
         hooksFile: hooksFile, sessionName: sessionName, zmxPath: zmxPath,
         sessionsDirectory: sessionsDirectory, displayName: displayName)
