@@ -81,11 +81,16 @@ public enum PresenceHooks {
   /// opposite reason — a loop woken by its own `/loop` or `/schedule` never submits a
   /// user prompt, so without it a self-driving loop would stay idle through work it is
   /// visibly doing.
+  ///
+  /// `SessionStart` is idle because opening a session starts no turn: Claude Code runs it to
+  /// completion before the prompt it was launched with, whose `UserPromptSubmit` then says
+  /// busy. Reported as busy, a loop resumed without a prompt stayed that way until someone
+  /// typed into it, holding every follow-up and heartbeat meant for it.
   static func events(forBackend backend: CLISessionBackendKind) -> [(String, Presence)]? {
     switch backend {
     case .claudeCode:
       return [
-        ("SessionStart", .busy),
+        ("SessionStart", .idle),
         ("UserPromptSubmit", .busy),
         ("PreToolUse", .busy),
         ("Notification", .awaitingInput),
@@ -99,6 +104,10 @@ public enum PresenceHooks {
       return nil
     }
   }
+
+  /// The `SessionStart` sources that report a presence. `compact` is left out because it also
+  /// fires in the middle of a turn, so whatever was last reported still holds.
+  static let sessionOpeningSources = "startup|resume|clear|fork"
 
   /// One hook body: report a presence, and never fail.
   ///
@@ -653,16 +662,16 @@ public enum PresenceHooks {
     let hooks = events.reduce(into: [String: [Matcher]]()) { result, event in
       let isToolUse = event.0 == "PreToolUse"
       let isNotification = event.0 == "Notification" && backend == .claudeCode
-      var commands = [
-        Command(
-          command: isNotification
-            ? reportNotification(scriptPath: notification, zmxPath: zmxPath)
-            : report(event.1, zmxPath: zmxPath, clearingActivity: !isToolUse))
-      ]
+      let isSessionStart = event.0 == "SessionStart" && backend == .claudeCode
+      let presence = Command(
+        command: isNotification
+          ? reportNotification(scriptPath: notification, zmxPath: zmxPath)
+          : report(event.1, zmxPath: zmxPath, clearingActivity: !isToolUse))
+      var commands = isSessionStart ? [] : [presence]
       if isToolUse && backend == .claudeCode {
         commands.append(Command(command: reportActivity(scriptPath: script)))
       }
-      if event.0 == "SessionStart" && backend == .claudeCode {
+      if isSessionStart {
         commands.append(Command(command: captureSessionID(sessionsDirectory: sessions)))
       }
       if includeSessionTitle && backend == .claudeCode
@@ -677,6 +686,9 @@ public enum PresenceHooks {
         commands.append(Command(command: reportUsage(scriptPath: usage)))
       }
       result[event.0] = [Matcher(hooks: commands)]
+      if isSessionStart {
+        result[event.0]?.append(Matcher(matcher: sessionOpeningSources, hooks: [presence]))
+      }
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -893,6 +905,7 @@ public enum PresenceHooks {
   }
 
   private struct Matcher: Encodable {
+    var matcher: String?
     let hooks: [Command]
   }
 

@@ -29,15 +29,17 @@ struct PresenceReportingTests {
   private func command(
     for event: String, _ backend: CLISessionBackendKind = .claudeCode, zmxPath: String? = nil
   ) -> String? {
-    guard let matchers = hooks(backend, zmxPath: zmxPath)?[event] as? [[String: Any]],
-      let entries = matchers.first?["hooks"] as? [[String: Any]]
-    else { return nil }
-    return entries.first?["command"] as? String
+    guard let matchers = hooks(backend, zmxPath: zmxPath)?[event] as? [[String: Any]] else {
+      return nil
+    }
+    let commands = matchers.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
+      .compactMap { $0["command"] as? String }
+    return commands.first { $0.contains("presence=") } ?? commands.first
   }
 
   @Test
   func claudeCodeReportsEveryStateItCanDistinguish() {
-    #expect(command(for: "SessionStart")?.contains("presence=busy") == true)
+    #expect(command(for: "SessionStart")?.contains("presence=idle") == true)
     #expect(command(for: "UserPromptSubmit")?.contains("presence=busy") == true)
     #expect(command(for: "PreToolUse")?.contains("presence=busy") == true)
     #expect(command(for: "Notification")?.contains("presence=awaitingInput") == true)
