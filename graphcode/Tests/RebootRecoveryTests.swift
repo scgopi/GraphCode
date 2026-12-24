@@ -203,9 +203,119 @@ struct RebootRecoveryTests {
     var ledger = SessionLedger()
     ledger.adopt(boot: "one")
     ledger.observe([id: .alive], now: start)
-    ledger.observe([id: .gone], now: start.addingTimeInterval(SessionLedger.forgetAfter + 1))
+    ledger.observe([id: .gone], now: start.addingTimeInterval(60))
+    ledger.observe([id: .gone], now: start.addingTimeInterval(SessionLedger.forgetAfter + 61))
     ledger.adopt(boot: "two")
     #expect(ledger.pending.isEmpty)
+  }
+
+  @Test
+  func aShutdownRightAfterALongSleepForgetsNothing() throws {
+    let id = UUID()
+    let start = Date()
+    var ledger = SessionLedger()
+    ledger.adopt(boot: "one")
+    ledger.observe([id: .alive], now: start)
+    ledger.observe([id: .gone], now: start.addingTimeInterval(3600))
+    ledger = try JSONDecoder().decode(SessionLedger.self, from: JSONEncoder().encode(ledger))
+    ledger.adopt(boot: "two")
+    #expect(ledger.pending[id.uuidString] != nil)
+  }
+
+  @Test
+  func aSecondRebootStartsTheAttemptsOver() {
+    let id = UUID()
+    var ledger = SessionLedger()
+    ledger.adopt(boot: "one")
+    for _ in 0..<SessionLedger.maximumAttempts { ledger.noteLaunch(id) }
+    ledger.adopt(boot: "two")
+    #expect(ledger.pending[id.uuidString] == SessionLedger.Pending())
+  }
+
+  // MARK: - One launch at a time
+
+  @Test
+  func aSecondStartWaitsForTheFirstInsteadOfRacingIt() async {
+    let gate = LaunchesInFlight()
+    let id = UUID()
+    let order = LockIsolated<[String]>([])
+    await gate.begin(id)
+    let second = Task {
+      await gate.begin(id)
+      order.withValue { $0.append("second") }
+      await gate.end(id)
+    }
+    try? await Task.sleep(for: .milliseconds(100))
+    order.withValue { $0.append("first") }
+    await gate.end(id)
+    await second.value
+    #expect(order.value == ["first", "second"])
+    #expect(await !gate.contains(id))
+  }
+
+  private func shell(_ script: String) throws -> String {
+    let process = Process()
+    let pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", script]
+    process.standardOutput = pipe
+    try process.run()
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(bytes: output, encoding: .utf8) ?? ""
+  }
+
+  @Test
+  func theDaemonDoesNotLaunchWhileAPaneHoldsTheClaim() throws {
+    let name = "graphcode-\(UUID().uuidString)"
+    let claim = FileManager.default.temporaryDirectory
+      .appendingPathComponent("it's a claim \(name)/\(name)").path
+    defer {
+      try? FileManager.default.removeItem(
+        atPath: (claim as NSString).deletingLastPathComponent)
+    }
+    let script = ZmxSessionLauncher.claimedLaunchScript(
+      "echo ran", claim: claim, sessionName: name)
+
+    #expect(try shell(script) == "ran\n")
+    #expect(!FileManager.default.fileExists(atPath: claim))
+    try FileManager.default.createDirectory(atPath: claim, withIntermediateDirectories: true)
+    #expect(try shell(script).isEmpty)
+    #expect(FileManager.default.fileExists(atPath: claim))
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: claim)
+    #expect(try shell(script) == "ran\n")
+  }
+
+  // MARK: - What recovery means for each loop
+
+  @Test
+  func aLoopInACompositeThatIsNotRunningIsNeverHandedItsTaskAgain() async {
+    let child = goal("Child")
+    var inner = LoopGraph(scope: LoopGraphScope(projectPath: "/tmp/inner", name: "inner"))
+    inner.nodes.append(child)
+    func recovery(_ pilot: PilotState, _ state: LoopState) async -> GraphStore.RebootRecovery {
+      var outer = LoopGraph(scope: LoopGraphScope(projectPath: "/tmp/outer", name: "outer"))
+      outer.nodes.append(
+        LoopNode(
+          title: "Composite", loopType: .composite, subGraph: inner, pilotState: pilot,
+          state: state))
+      return await GraphStore(graph: outer).rebootRecovery(for: child.id)
+    }
+    #expect(await recovery(.armed, .running) == .relaunch(child))
+    #expect(await recovery(.notPiloted, .idle) == .resume(child))
+    #expect(await recovery(.armed, .stopped) == .never)
+  }
+
+  @Test
+  func aFinishedLoopComesBackOnlyWhenFinishedSessionsAreKept() async {
+    let done = goal("Done", state: .succeeded)
+    var graph = LoopGraph(scope: LoopGraphScope(projectPath: "/tmp/outer", name: "outer"))
+    graph.nodes.append(done)
+    let kept = GraphStore(graph: graph)
+    #expect(await kept.rebootRecovery(for: done.id) == .resume(done))
+    let ended = GraphStore(graph: graph, onResolvedSessionGrace: { .seconds(600) })
+    #expect(await ended.rebootRecovery(for: done.id) == .never)
   }
 
   @Test
@@ -243,17 +353,21 @@ struct RebootRecoveryTests {
   @Test
   func aConversationIsCondemnedOnlyByAResumeThatRanAndDiedTwice() {
     typealias Launcher = ZmxSessionLauncher
-    let last = Launcher.resumeAttempts
     let ended = Launcher.SessionTaskState.exited(exitCode: 1)
-    #expect(Launcher.resumeVerdict(launched: true, state: ended, attempt: 1) == .retry)
-    #expect(Launcher.resumeVerdict(launched: true, state: ended, attempt: last) == .dead)
-    #expect(Launcher.resumeVerdict(launched: true, state: .alive, attempt: 1) == .took)
-    #expect(Launcher.resumeVerdict(launched: true, state: .unknown, attempt: last) == .took)
+    #expect(Launcher.resumeRanAndDied(launched: true, state: ended))
+    #expect(!Launcher.resumeRanAndDied(launched: true, state: .alive))
+    #expect(!Launcher.resumeRanAndDied(launched: true, state: .unknown))
     // The two losses of 2026-12: a live session whose listing blinked, and a `zmx run`
     // that never spawned anything on a machine still booting.
-    #expect(Launcher.resumeVerdict(launched: false, state: ended, attempt: last) == .notStarted)
-    #expect(Launcher.resumeVerdict(launched: false, state: .absent, attempt: last) == .notStarted)
-    #expect(Launcher.resumeVerdict(launched: true, state: .absent, attempt: last) == .notStarted)
+    #expect(!Launcher.resumeRanAndDied(launched: false, state: ended))
+    #expect(!Launcher.resumeRanAndDied(launched: true, state: .absent))
+
+    #expect(Launcher.resumeVerdict(state: .alive, attempt: 1, deaths: 0) == .took)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 1, deaths: 1) == .retry)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 2, deaths: 1) == .retry)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 2, deaths: 2) == .dead)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 3, deaths: 1) == .notStarted)
+    #expect(Launcher.resumeVerdict(state: .absent, attempt: 3, deaths: 0) == .notStarted)
   }
 
   /// Why `start` must not ask for the fresh launch before trying the resume.

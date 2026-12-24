@@ -3024,6 +3024,7 @@ public enum ZmxSessionLauncher {
       // has already rebanked the same ID.
       var verdict = ResumeVerdict.retry
       var attempt = 0
+      var deaths = 0
       while verdict == .retry {
         attempt += 1
         let launched = await atomicCheckOrRun(
@@ -3032,21 +3033,21 @@ public enum ZmxSessionLauncher {
           logFragment: DialLog.fragment(session: name, dial: "ensure", event: "resume"),
           stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
         try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
-        verdict = resumeVerdict(
-          launched: launched, state: await sessionTaskState(node, fresh: true), attempt: attempt)
+        let state = await sessionTaskState(node, fresh: true)
+        if resumeRanAndDied(launched: launched, state: state) { deaths += 1 }
+        verdict = resumeVerdict(state: state, attempt: attempt, deaths: deaths)
       }
       switch verdict {
       case .took, .retry: return .settled
       case .notStarted:
         DialLog.record(session: name, dial: "ensure", event: "resume-not-started")
+        if resumeOnly { await clearHusk(of: node, sessionNamed: name) }
         return .notStarted
       case .dead:
         DialLog.record(session: name, dial: "ensure", event: "resume-dead")
       }
       if resumeOnly {
-        // The husk goes, so that opening the loop reaches the pane's own resume-or-fresh
-        // choice instead of attaching to a dead shell.
-        _ = await killConfirmingDeath(sessionNamed: name)
+        await clearHusk(of: node, sessionNamed: name)
         return .nothingToResume
       }
       SessionIDStore.remove(forNodeID: node.id)
@@ -3317,7 +3318,8 @@ public enum ZmxSessionLauncher {
     case dead
   }
 
-  static let resumeAttempts = 2
+  static let resumeAttempts = 3
+  static let resumeDeaths = 2
 
   /// Whether a resume took, judged together with whether this ensure launched anything.
   ///
@@ -3328,16 +3330,69 @@ public enum ZmxSessionLauncher {
   /// the agent into a shell that outlives it, so an agent that ran and died leaves an ended
   /// task (`exited`), not an absence. Windows `zmx` runs the agent directly, so there an
   /// absence is all a dead one leaves.
-  static func resumeVerdict(
-    launched: Bool, state: SessionTaskState, attempt: Int
-  ) -> ResumeVerdict {
-    guard resumeDied(after: state) else { return .took }
-    guard attempt >= resumeAttempts else { return .retry }
+  static func resumeRanAndDied(launched: Bool, state: SessionTaskState) -> Bool {
+    guard launched, resumeDied(after: state) else { return false }
     #if os(Windows)
-      return launched ? .dead : .notStarted
+      return true
     #else
-      return launched && state != .absent ? .dead : .notStarted
+      return state != .absent
     #endif
+  }
+
+  static func resumeVerdict(state: SessionTaskState, attempt: Int, deaths: Int) -> ResumeVerdict {
+    guard resumeDied(after: state) else { return .took }
+    if deaths >= resumeDeaths { return .dead }
+    return attempt < resumeAttempts ? .retry : .notStarted
+  }
+
+  /// Ends the shell a dead resume leaves behind, so that opening the loop reaches the
+  /// pane's own resume-or-fresh choice instead of attaching to it. Only an ended task:
+  /// a pane may have opened a live session under the same name since.
+  private static func clearHusk(of node: LoopNode, sessionNamed name: String) async {
+    guard case .exited = await sessionTaskState(node, fresh: true) else { return }
+    _ = await killConfirmingDeath(sessionNamed: name)
+  }
+
+  /// The one launch at a time a session name allows, across the daemon and the app: a
+  /// directory, because `mkdir` is the atomic test-and-set both shells have.
+  ///
+  /// `zmx run` cannot be told "only if absent". Between the listing that found no session
+  /// and the run, an opening pane can create it, and the run then types its whole launch
+  /// command into the agent the pane started.
+  static func launchClaim(forSessionNamed name: String) -> String {
+    SupportDirectory.url.appendingPathComponent("launching", isDirectory: true)
+      .appendingPathComponent(name).path
+  }
+
+  /// `launchDecisionScript`, run only while holding the claim. A pane that holds it is
+  /// starting this very session, so losing the claim is a skip, never a wait.
+  static func claimedLaunchScript(_ script: String, claim: String, sessionName: String) -> String {
+    let path = RemoteProjectLocation.shellQuoted(claim)
+    return takeClaimFragment(claim)
+      + "if ! mkdir \(path) 2>/dev/null; then "
+      + DialLog.fragment(session: sessionName, dial: "ensure", event: "skipped-claimed")
+      + "; exit 0; fi; trap 'rmdir '\(RemoteProjectLocation.shellQuoted(path))' 2>/dev/null' EXIT; "
+      + script
+  }
+
+  /// Makes room for a claim: its parent, and the end of one whose holder was killed.
+  private static func takeClaimFragment(_ claim: String) -> String {
+    let path = RemoteProjectLocation.shellQuoted(claim)
+    let parent = RemoteProjectLocation.shellQuoted((claim as NSString).deletingLastPathComponent)
+    return "mkdir -p \(parent) 2>/dev/null; "
+      + "find \(path) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null; "
+  }
+
+  /// The pane's half: waits out a daemon launch, which is a listing and a run, then holds
+  /// the claim until `zmx attach` — which does not return while the pane is open — has had
+  /// time to create the session. Never blocks an opening pane for longer than the wait.
+  public static func paneClaimFragment(sessionName: String) -> String {
+    let claim = launchClaim(forSessionNamed: sessionName)
+    let path = RemoteProjectLocation.shellQuoted(claim)
+    return takeClaimFragment(claim)
+      + "gc_n=0; until mkdir \(path) 2>/dev/null; do gc_n=$((gc_n+1)); "
+      + "[ \"$gc_n\" -ge 100 ] && break; sleep 0.1; done; "
+      + "[ \"$gc_n\" -ge 100 ] || { (sleep 3; rmdir \(path)) >/dev/null 2>&1 & }; "
   }
 
   /// Returns whether this call launched the session.
@@ -3392,7 +3447,9 @@ public enum ZmxSessionLauncher {
         run: quotedCommand([zmxPath] + runArguments) + " && echo \(launchedMarker)",
         logFragment: logFragment, stampCommand: stampCommand)
       let output = await runBounded(
-        script: script, workingDirectory: workingDirectory, deadline: launchDeadline)
+        script: claimedLaunchScript(
+          script, claim: launchClaim(forSessionNamed: sessionName), sessionName: sessionName),
+        workingDirectory: workingDirectory, deadline: launchDeadline)
       if output == nil {
         DialLog.record(session: sessionName, dial: "ensure", event: "skipped-timeout")
       }

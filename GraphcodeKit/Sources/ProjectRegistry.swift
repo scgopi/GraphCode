@@ -519,29 +519,40 @@ public actor ProjectRegistry {
     saveLedger()
 
     for id in (ledger?.pending.keys.sorted() ?? []).compactMap(UUID.init(uuidString:)) {
-      guard let path = home[id], let store = stores[path], !closingProjectPaths.contains(path)
-      else {
+      guard let path = home[id], let store = stores[path] else {
         if allLoaded { ledger?.settle(id) }
         continue
       }
+      guard !closingProjectPaths.contains(path) else { continue }
       guard observed[id] == .gone, await !LaunchesInFlight.shared.contains(id) else { continue }
       if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
         ledger?.settle(id)
         continue
       }
       let outcome: ZmxSessionLauncher.StartOutcome
+      let node: LoopNode
       switch await store.rebootRecovery(for: id) {
       case .never:
         ledger?.settle(id)
         continue
       case .later: continue
-      case .relaunch(let node): outcome = await recoverSession(node, path, false)
-      case .resume(let node): outcome = await recoverSession(node, path, true)
+      case .relaunch(let loop):
+        node = loop
+        outcome = await recoverSession(loop, path, false)
+      case .resume(let loop):
+        node = loop
+        outcome = await recoverSession(loop, path, true)
       }
       switch outcome {
       case .settled, .notStarted: ledger?.noteLaunch(id)
       case .directoryMissing: break
       case .nothingToResume: ledger?.settle(id)
+      }
+      // Deleted while its session was coming up: the delete found nothing to end.
+      let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
+      if !survives {
+        ledger?.settle(id)
+        terminateSession?(node, path)
       }
       saveLedger()
     }
@@ -584,6 +595,8 @@ public actor ProjectRegistry {
       guard stores[path] == nil, RemoteProjectLocation.parse(projectPath: path) == nil else {
         continue
       }
+      // Loading a project suspends, and another may be closed or deleted meanwhile.
+      guard persistence.loadOpenProjects().contains(stored) else { continue }
       guard !closingProjectPaths.contains(path),
         Self.isOpenable(path, platformPaths: platformPaths)
       else {

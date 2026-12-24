@@ -454,7 +454,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
           zmxPath: zmx, sessionName: sessionName, agent: nil,
           logFragment: DialLog.fragment(session: sessionName, dial: "open", event: "await-daemon"))
       }
-      return ["/bin/sh", "-c", log("fresh") + "exec \(fresh)"]
+      return [
+        "/bin/sh", "-c",
+        ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName) + log("fresh")
+          + "exec \(fresh)",
+      ]
     }
     let quoted = RemoteProjectLocation.shellQuoted
     let idFile = quoted(SessionIDStore.file(forNodeID: nodeID).path)
@@ -476,7 +480,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
       "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; rm -f \(idFile); "
       + log("resume-dead")
       + #"printf '\033[1;33m── Resume did not take; starting fresh. ──\033[0m\r\n'; fi; "#
-    let script = joined + read + attempt + verdict + log("fresh") + "exec \(fresh)"
+    let claim = ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName)
+    let script = joined + claim + joined + read + attempt + verdict + log("fresh") + "exec \(fresh)"
     return ["/bin/sh", "-c", script]
   }
 }

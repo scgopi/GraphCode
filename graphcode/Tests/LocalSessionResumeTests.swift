@@ -155,6 +155,28 @@ struct LocalSessionResumeTests {
     #expect(attempt.upperBound < removal.lowerBound)
   }
 
+  /// The daemon brings attended loops back after a reboot too, so the pane takes the launch
+  /// claim, and looks again once it has it: the session may be the daemon's by then.
+  @Test
+  func aPaneTakesTheLaunchClaimBeforeItCreatesASession() throws {
+    let nodeID = UUID()
+    let view = surface(nodeID: nodeID, loopType: .turnBased)
+    let script = try withBankedID("abc-123", forNode: nodeID) {
+      try #require(view.localResumeOrFreshCommand(agentLaunch: ["claude", "the prompt"])?.last)
+    }
+    let claim = try #require(script.range(of: "until mkdir"))
+    let attempt = try #require(script.range(of: #"--resume "$GRAPHCODE_RESUME_ID""#))
+    #expect(script[..<claim.lowerBound].contains("open attach-live"))
+    #expect(script[claim.upperBound..<attempt.lowerBound].contains("open attach-live"))
+
+    let check = Process()
+    check.executableURL = URL(fileURLWithPath: "/bin/sh")
+    check.arguments = ["-n", "-c", script]
+    try check.run()
+    check.waitUntilExit()
+    #expect(check.terminationStatus == 0)
+  }
+
   @Test
   func aResumedLocalSessionStillReportsItsPresence() throws {
     // Without the hooks a resumed loop reads IDLE for as long as it runs — the fresh

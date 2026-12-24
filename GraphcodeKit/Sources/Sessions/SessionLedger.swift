@@ -29,7 +29,8 @@ struct SessionLedger: Codable, Equatable {
   static let maximumAttempts = 3
 
   var boot = ""
-  var live: [String: Date] = [:]
+  /// Every session last known to be running, with when it was first missed, if it was.
+  var live: [String: Date?] = [:]
   var pending: [String: Pending] = [:]
 
   /// Moves everything the previous boot had running to `pending`. A daemon restart within
@@ -37,7 +38,7 @@ struct SessionLedger: Codable, Equatable {
   mutating func adopt(boot current: String) {
     guard boot != current else { return }
     if !boot.isEmpty {
-      for id in live.keys { pending[id] = Pending() }
+      for id in Set(live.keys).union(pending.keys) { pending[id] = Pending() }
     }
     live = [:]
     boot = current
@@ -62,7 +63,7 @@ struct SessionLedger: Codable, Equatable {
       let key = id.uuidString
       switch observation {
       case .alive:
-        live[key] = now
+        live[key] = .some(nil)
         if let launchedAt = pending[key]?.launchedAt,
           now.timeIntervalSince(launchedAt) < Self.provenAfter
         {
@@ -70,10 +71,17 @@ struct SessionLedger: Codable, Equatable {
         }
         pending.removeValue(forKey: key)
       case .unknown:
-        if live[key] != nil { live[key] = now }
+        if live[key] != nil { live[key] = .some(nil) }
       case .gone:
-        if let seen = live[key], now.timeIntervalSince(seen) > Self.forgetAfter {
-          live.removeValue(forKey: key)
+        // From the first miss, not the last sighting: a Mac that slept for an hour and
+        // then shut down missed its sessions once, not for an hour.
+        guard let entry = live[key] else { continue }
+        if let missedSince = entry {
+          if now.timeIntervalSince(missedSince) > Self.forgetAfter {
+            live.removeValue(forKey: key)
+          }
+        } else {
+          live[key] = .some(now)
         }
       }
     }
@@ -114,20 +122,32 @@ enum BootIdentity {
   }
 }
 
-/// The loops `ZmxSessionLauncher.start` is working on right now. The recovery pass leaves
-/// them alone: a second launch beside one still settling is how a launch command gets
-/// typed into a live agent.
+/// One local `ZmxSessionLauncher.start` per loop at a time: two whose listings both miss
+/// both run, and the second types its launch command into the agent the first started.
+///
+/// A later start waits rather than being dropped, because it may be the one that matters —
+/// a restart's relaunch, arriving while the start before it is still settling. Every step
+/// of a start is bounded, so the wait is too.
 actor LaunchesInFlight {
   static let shared = LaunchesInFlight()
 
-  private var counts: [UUID: Int] = [:]
+  private var running: Set<UUID> = []
+  private var waiting: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
-  func begin(_ id: UUID) { counts[id, default: 0] += 1 }
-
-  func end(_ id: UUID) {
-    counts[id, default: 1] -= 1
-    if counts[id] == 0 { counts.removeValue(forKey: id) }
+  func begin(_ id: UUID) async {
+    guard !running.insert(id).inserted else { return }
+    await withCheckedContinuation { waiting[id, default: []].append($0) }
   }
 
-  func contains(_ id: UUID) -> Bool { counts[id] != nil }
+  func end(_ id: UUID) {
+    guard var queue = waiting[id], !queue.isEmpty else {
+      running.remove(id)
+      return
+    }
+    let next = queue.removeFirst()
+    waiting[id] = queue.isEmpty ? nil : queue
+    next.resume()
+  }
+
+  func contains(_ id: UUID) -> Bool { running.contains(id) }
 }
