@@ -44,6 +44,19 @@ public actor RemoteSocketForwarder {
   public static let shared = RemoteSocketForwarder()
 
   private var forwarders: [String: Process] = [:]
+  /// Hosts whose last project was removed. Stopping the process is not enough on its own:
+  /// an ensure already in flight, or a goal poller of a graph still in memory, would start
+  /// the next one and take the host back from whichever workspace it was released to.
+  private var released: Set<String> = []
+  private let script: @Sendable (RemoteProjectLocation) -> String
+
+  init(
+    script: @escaping @Sendable (RemoteProjectLocation) -> String = {
+      RemoteSocketForwarder.forwardScript(for: $0, localSocketPath: DaemonSocketPath.url.path)
+    }
+  ) {
+    self.script = script
+  }
 
   /// Starts the forwarder for this host unless one is already running — which is now a
   /// sufficient test, since a running one either serves a healthy endpoint or stands by
@@ -55,12 +68,11 @@ public actor RemoteSocketForwarder {
       return
     #else
       let key = location.authority
+      guard !released.contains(key) else { return }
       if let existing = forwarders[key], existing.isRunning { return }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
-      process.arguments = [
-        "-c", Self.forwardScript(for: location, localSocketPath: DaemonSocketPath.url.path),
-      ]
+      process.arguments = ["-c", script(location)]
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       do {
@@ -70,6 +82,23 @@ public actor RemoteSocketForwarder {
         DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed")
       }
     #endif
+  }
+
+  /// Stops this host's forwarder and keeps it stopped until `admit`, so another workspace's
+  /// forwarder can take the remote socket over. The script's TERM trap ends the `ssh` it is
+  /// running; a socket left on the host is refused by then, and the next claim clears it.
+  public func release(_ location: RemoteProjectLocation) {
+    let key = location.authority
+    released.insert(key)
+    guard let process = forwarders.removeValue(forKey: key), process.isRunning else { return }
+    process.terminate()
+    DialLog.record(session: "bridge", dial: Self.owner, event: "released")
+  }
+
+  /// Lets a released host be forwarded to again — a project on it was opened. Starts
+  /// nothing: the next `ensureForwarding` does.
+  public func admit(_ location: RemoteProjectLocation) {
+    released.remove(location.authority)
   }
 
   /// Which process a `dials.log` line came from — the app and the daemon both forward.
