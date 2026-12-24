@@ -1,4 +1,5 @@
 import Foundation
+import MailroomKit
 
 /// Delivery for `.message`-kind edges — docs/02-graph-of-loops.md#inter-loop-messaging-in-practice
 /// and docs/05-orchestrator.md#cross-loop-messaging.
@@ -130,7 +131,9 @@ public enum MessageBus {
     switch edge.payloadTransform {
     case .none:
       // Still worth sending: the fact that the upstream finished is itself the message.
-      return "[graphcode] \(source.title) finished."
+      // The suffix is `MailroomKit`'s so the board can recognise its own bookkeeping on a
+      // post saved before it was flagged as such.
+      return "[graphcode] \(source.title)\(Mailroom.firedWithNothingToSay)"
     case .template(let text):
       return text.isEmpty ? nil : "[graphcode] \(source.title): \(text)"
     case .script(let command):

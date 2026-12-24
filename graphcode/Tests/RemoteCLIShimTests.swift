@@ -221,12 +221,16 @@ struct RemoteCLIShimTests {
     process.standardOutput = stdout
     process.standardError = stderr
     try process.run()
+    // Drained before the wait: a full page of `--json` is more than a pipe holds, and a
+    // shim blocked on writing it would never exit.
+    let output = stdout.fileHandleForReading.readDataToEndOfFile()
+    let errors = stderr.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
 
     return ShimRun(
       status: process.terminationStatus,
-      stdout: String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
-      stderr: String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
+      stdout: String(decoding: output, as: UTF8.self),
+      stderr: String(decoding: errors, as: UTF8.self),
       commands: received.all)
   }
 }

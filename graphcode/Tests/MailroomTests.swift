@@ -251,6 +251,7 @@ extension MailroomTests {  // MARK: - Shared-communication mirroring
     #expect(record.topic == "direct")
     #expect(record.author == "Author")
     #expect(record.body == "@Reader: the API changed under you")
+    #expect(record.wasWritten)
   }
 
   @Test
@@ -286,6 +287,7 @@ extension MailroomTests {  // MARK: - Shared-communication mirroring
     #expect(records.count == 1)
     #expect(records[0].author == "Author")
     #expect(records[0].body == "@Reader: specs moved to docs/api.md")
+    #expect(records[0].wasWritten)
   }
 
   @Test
@@ -306,6 +308,7 @@ extension MailroomTests {  // MARK: - Shared-communication mirroring
     #expect(
       records[0].body
         == "@Reader: Author finished and handed its work off to you. branch: fix/auth")
+    #expect(records[0].wasWritten)
   }
 
   // MARK: - Deletion

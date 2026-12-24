@@ -82,7 +82,7 @@ struct MailroomBudgetTests {
       posts.append(
         MailroomPost(
           id: index, at: base, authorID: nil, author: "a human", topic: nil,
-          body: "r\(index)", kind: .letter))
+          body: "r\(index)", kind: .letter, wasWritten: true))
       posts.append(
         MailroomPost(
           id: index + 1000, at: base, authorID: nil, author: "a human", topic: nil,

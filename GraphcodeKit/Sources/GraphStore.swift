@@ -3098,15 +3098,20 @@ public actor GraphStore {
   }
 
   /// Writes a shared communication onto the mailroom — the durable record the
-  /// board keeps of everything the graph's loops said to each other. Record-only by
+  /// board keeps of everything the graph's loops said to each other. Silent by
   /// design: the communication already reached its target (or is waiting in staged
   /// memory to), so mirroring must not ring the watchers, or a busy graph would have
   /// every direct message waking every listener on top of its real delivery.
   /// Gated like every board write; body carries the target so a reader can tell a
-  /// note to the room from a note to a peer. Written as `.letter`, which is what keeps
+  /// note to the room from a note to a peer. Always a `.letter`, which is what keeps
   /// a talkative graph inside its own budget instead of evicting the notes.
+  ///
+  /// `wasWritten` is the other half, and the caller is the only one who knows it: the
+  /// text of a `node send` is a loop talking, while "Author finished." is the board
+  /// noticing that an edge fired. Only the first belongs in front of a reader.
   private func recordMailroomCommunication(
-    from senderID: UUID?, to addressee: String, text: String, topic: String
+    from senderID: UUID?, to addressee: String, text: String, topic: String,
+    wasWritten: Bool
   ) {
     guard onMailroomEnabled?() == true else { return }
     let sender = senderID.flatMap { graph.nodes[id: $0]?.title } ?? "a human"
@@ -3119,7 +3124,7 @@ public actor GraphStore {
     }
     let post = MailroomPost(
       id: Mailroom.nextID(after: graph.mailroom), at: Date(), authorID: senderID,
-      author: sender, topic: topic, body: body, kind: .letter)
+      author: sender, topic: topic, body: body, kind: .letter, wasWritten: wasWritten)
     graph.mailroom = Mailroom.pruned(graph.mailroom + [post])
   }
 
@@ -3936,7 +3941,11 @@ public actor GraphStore {
         record.removeFirst("\(source.title): ".count)
       }
       recordMailroomCommunication(
-        from: source.id, to: target.title, text: record, topic: "direct")
+        from: source.id, to: target.title, text: record, topic: "direct",
+        // An edge with no transform says only that the upstream finished — the board's
+        // own observation, not the loop's. A template or a captured script is content
+        // somebody put there.
+        wasWritten: edge.payloadTransform != .none)
       graph.edges[id: edgeID]?.fireCount += 1
     }
   }
@@ -4031,7 +4040,7 @@ public actor GraphStore {
           "Cycle re-entry \(edge.fireCount)\(bound) — the stop condition is not yet met. "
             + "Continue toward your goal.")
       } else {
-        parts.append("\(source.title) finished and handed its work off to you.")
+        parts.append("\(source.title)\(Mailroom.handedOffWithNothingToSay)")
         // The handoff itself is shared communication and gets its record — with its
         // payload, which is the part a later reader actually needs. Cycle re-entries
         // are the daemon's own metronome, not a loop saying anything, so they stay
@@ -4039,7 +4048,8 @@ public actor GraphStore {
         var record = parts.joined(separator: " ")
         if let payload { record += " " + payload }
         recordMailroomCommunication(
-          from: source.id, to: target.title, text: record, topic: "handoff")
+          from: source.id, to: target.title, text: record, topic: "handoff",
+          wasWritten: payload != nil)
       }
       if let payload {
         parts.append(payload)
@@ -4118,7 +4128,7 @@ public actor GraphStore {
     // that already exists, and recording it would have the board record itself.
     if mirror {
       recordMailroomCommunication(
-        from: senderID, to: target.title, text: trimmed, topic: "direct")
+        from: senderID, to: target.title, text: trimmed, topic: "direct", wasWritten: true)
     }
     // Attributed when the sender is a loop in this graph, the way a message edge names
     // its source — the target should know who's talking without guessing.
@@ -4339,7 +4349,8 @@ public actor GraphStore {
     }
     let targets = graph.broadcastTargets.filter { $0.id != senderID }
     guard !targets.isEmpty else { return }
-    recordMailroomCommunication(from: senderID, to: "all", text: trimmed, topic: "direct")
+    recordMailroomCommunication(
+      from: senderID, to: "all", text: trimmed, topic: "direct", wasWritten: true)
     let sender = senderID.flatMap { id in graph.nodesAtAnyDepth.first { $0.id == id }?.title }
     let message = "[graphcode] \(sender.map { "\($0): " } ?? "")\(trimmed)"
     let typeable = targets.filter { target in

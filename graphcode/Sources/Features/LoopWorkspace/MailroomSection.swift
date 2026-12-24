@@ -14,25 +14,30 @@ enum MailroomPresentation {
     enabled && !graph.mailroom.isEmpty
   }
 
-  /// The posts somebody wrote on purpose, newest last — the direction the summary and
-  /// the terminal beside it already run.
-  static func notices(in graph: LoopGraph) -> [MailroomPost] {
-    graph.mailroom.filter { $0.kind == .notice }
+  /// Everything somebody wrote, newest last — the direction the summary and the
+  /// terminal beside it already run. Notices to the room and the loop-to-loop letters
+  /// mirrored from `node send` and payload-carrying edges, which are the same act: a
+  /// loop chose those words for somebody to read.
+  ///
+  /// The split used to be `kind`, and `kind` is a budget — which put a root-cause
+  /// correction between two loops in the one place on the board nobody reads (#273).
+  static func posts(in graph: LoopGraph) -> [MailroomPost] {
+    graph.mailroom.filter(\.wasWritten)
   }
 
-  /// The mirrored direct messages and handoffs. Kept apart from the notices because they
-  /// are receipts for deliveries that already happened, not something written to be
-  /// read here.
-  static func letters(in graph: LoopGraph) -> [MailroomPost] {
-    graph.mailroom.filter { $0.kind == .letter }
+  /// The bookkeeping half of the mirrored traffic: a handoff that carried no payload,
+  /// an edge whose whole message is that the upstream finished. That two loops spoke is
+  /// all a reader needs from these, so they roll up rather than take a row each.
+  static func receipts(in graph: LoopGraph) -> [MailroomPost] {
+    graph.mailroom.filter { !$0.wasWritten }
   }
 
-  /// How many notices have landed since the human last looked — `seenPostID` is
-  /// `LoopWorkspaceFeature.seenMailroomPostID`, not the loop's inbox cursor.
-  /// Letters are excluded: they are folded away by default, and a badge counting mail nobody is
-  /// being shown is a badge that cannot be cleared.
-  static func unreadNoticeCount(graph: LoopGraph, seenPostID: Int?) -> Int {
-    Mailroom.unread(in: notices(in: graph), since: seenPostID).count
+  /// How many written posts have landed since the human last looked — `seenPostID` is
+  /// `LoopWorkspaceFeature.seenMailroomPostID`, not the loop's inbox cursor. Receipts
+  /// are excluded: a badge counting mail nobody is being shown is a badge that cannot be
+  /// cleared.
+  static func unreadCount(graph: LoopGraph, seenPostID: Int?) -> Int {
+    Mailroom.unread(in: posts(in: graph), since: seenPostID).count
   }
 }
 
@@ -59,9 +64,6 @@ struct MailroomSection: View {
   /// which is exactly what a person talking to the whole graph is.
   let onPost: (String, String?) -> Void
 
-  /// Whether the mirrored letters are unfolded. Local and unpersisted, unlike the
-  /// section's own fold: opening the receipts is a thing you do once to answer a
-  /// question, not a way you prefer to read the board.
   /// The most the room's scroll box will ever be, on any window: about fourteen posts
   /// at the rail's default width — enough to read a conversation without scrolling,
   /// not so many that the rail is nothing but the room. The rail hands down a smaller
@@ -69,23 +71,31 @@ struct MailroomSection: View {
   /// ceiling on that.
   static let maxScrollHeight: CGFloat = 820
 
-  @State private var showsLetters = false
+  /// Whether the receipts are unfolded — persisted beside the section's own fold, because
+  /// a rollup that forgets it was opened every time you change loops is one you stop
+  /// opening.
+  @AppStorage(LoopWorkspaceRail.mailroomReceiptsShownDefaultsKey)
+  private var showsReceipts = false
+  /// Whether the rollup shows every receipt or stops at the newest few. Deliberately not
+  /// persisted: a drill-down inside something already opened, which closing the rollup
+  /// or "show fewer" puts back.
+  @State private var showsAllReceipts = false
   @State private var isComposing = false
   @State private var draft = ""
   @State private var draftTopic = ""
   @FocusState private var draftFocused: Bool
 
-  private var notices: [MailroomPost] { MailroomPresentation.notices(in: graph) }
-  private var letters: [MailroomPost] { MailroomPresentation.letters(in: graph) }
+  private var posts: [MailroomPost] { MailroomPresentation.posts(in: graph) }
+  private var receipts: [MailroomPost] { MailroomPresentation.receipts(in: graph) }
   private var unread: Int {
-    MailroomPresentation.unreadNoticeCount(graph: graph, seenPostID: seenPostID)
+    MailroomPresentation.unreadCount(graph: graph, seenPostID: seenPostID)
   }
 
-  /// The id the unread rule is drawn above — the first note that landed after the human
+  /// The id the unread rule is drawn above — the first post that landed after the human
   /// last looked. `nil` when everything is read, which is when nothing should be drawn.
   private var firstUnreadID: Int? {
     guard unread > 0 else { return nil }
-    return notices.suffix(unread).first?.id
+    return posts.suffix(unread).first?.id
   }
 
   var body: some View {
@@ -94,30 +104,32 @@ struct MailroomSection: View {
       if isFolded {
         foldedLine
       } else {
-        ScrollView(.vertical) {
-          VStack(alignment: .leading, spacing: 11) {
-            lettersRollup
-            ForEach(notices) { post in
-              if post.id == firstUnreadID { sinceYouLooked }
-              postRow(post)
+        ScrollViewReader { scroll in
+          ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 11) {
+              receiptsRollup(scroll)
+              ForEach(posts) { post in
+                if post.id == firstUnreadID { sinceYouLooked }
+                postRow(post)
+              }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .scrollBounceBehavior(.basedOnSize)
+          .defaultScrollAnchor(.bottom)
+          // Hug the posts, and only then scroll. A `ScrollView` is greedy — offered the
+          // rail's slack it takes it, and `defaultScrollAnchor(.bottom)` then pins the
+          // posts to the foot of that box with a gap between them and the header. Two
+          // attempts measured the content through a preference and sized the box to it;
+          // both mis-sized (a zero start that never laid out, then a stale reading that
+          // left the gap). This is the idiom that needs no measuring: `fixedSize`
+          // (vertical) asks the scroll view for its *ideal* height, which is its
+          // content's, and `frame(maxHeight:)` under it clamps that. The box is exactly
+          // as tall as the posts until the cap, and scrolls after — no state, nothing to
+          // go stale, nothing to fire late.
+          .frame(maxHeight: maxHeight)
+          .fixedSize(horizontal: false, vertical: true)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .defaultScrollAnchor(.bottom)
-        // Hug the posts, and only then scroll. A `ScrollView` is greedy — offered the
-        // rail's slack it takes it, and `defaultScrollAnchor(.bottom)` then pins the
-        // posts to the foot of that box with a gap between them and the header. Two
-        // attempts measured the content through a preference and sized the box to it;
-        // both mis-sized (a zero start that never laid out, then a stale reading that
-        // left the gap). This is the idiom that needs no measuring: `fixedSize`
-        // (vertical) asks the scroll view for its *ideal* height, which is its
-        // content's, and `frame(maxHeight:)` under it clamps that. The box is exactly
-        // as tall as the posts until the cap, and scrolls after — no state, nothing to
-        // go stale, nothing to fire late.
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
         // Outside the scroll view on purpose. Inside it the composer was one more row
         // in a list that can be taller than the rail — it could open scrolled out of
         // sight, and it moved under the pointer as posts arrived. Pinned here it is
@@ -140,7 +152,7 @@ struct MailroomSection: View {
   }
 
   private var unreadIDs: Set<Int> {
-    Set(notices.suffix(unread).map(\.id))
+    Set(posts.suffix(unread).map(\.id))
   }
 
   // MARK: - Header
@@ -174,14 +186,14 @@ struct MailroomSection: View {
     .help(isFolded ? "Show the board" : "Collapse to one line")
   }
 
-  /// Folded keeps the newest note, for the reason the summary's fold keeps its beat: a
+  /// Folded keeps the newest post, for the reason the summary's fold keeps its beat: a
   /// folded section that shows nothing is a section you forget exists.
   private var foldedLine: some View {
     HStack(spacing: 6) {
       Circle()
-        .fill(accent(for: notices.last))
+        .fill(accent(for: posts.last))
         .frame(width: 6, height: 6)
-      Text(notices.last?.body ?? "no notices yet")
+      Text(posts.last?.body ?? "no notices yet")
         .font(.system(size: 11.5))
         .foregroundStyle(.white.opacity(0.75))
         .lineLimit(1)
@@ -228,53 +240,6 @@ struct MailroomSection: View {
         .tracking(0.38)
         .foregroundStyle(Color(red: 0.549, green: 0.773, blue: 1.0).opacity(0.85))
       Rectangle().fill(Theme.paneFocusTint.opacity(0.35)).frame(height: 1)
-    }
-  }
-
-  // MARK: - Records
-
-  /// The mirrored traffic, one line each and never a body: a record says that two loops
-  /// spoke, which is all a reader of the board needs from it.
-  @ViewBuilder
-  private var lettersRollup: some View {
-    if !letters.isEmpty {
-      VStack(alignment: .leading, spacing: 7) {
-        HStack(spacing: 6) {
-          Image(systemName: showsLetters ? "chevron.down" : "chevron.right")
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.38))
-          Text(
-            letters.count == 1 ? "1 letter" : "\(letters.count) letters"
-          )
-          .font(.system(size: 10.5))
-          .foregroundStyle(.white.opacity(0.5))
-          Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { showsLetters.toggle() }
-        if showsLetters {
-          VStack(alignment: .leading, spacing: 7) {
-            ForEach(letters.suffix(8)) { letter in
-              HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(MailroomPost.stampFormat.string(from: letter.at))
-                  .font(.system(size: 10.5, design: .monospaced))
-                  .foregroundStyle(.white.opacity(0.32))
-                Text(letter.body)
-                  .font(.system(size: 11))
-                  .foregroundStyle(.white.opacity(0.5))
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-            }
-            if letters.count > 8 {
-              Text("\(letters.count - 8) earlier")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.white.opacity(0.4))
-            }
-          }
-          .padding(.leading, 14)
-        }
-      }
     }
   }
 
@@ -329,6 +294,107 @@ struct MailroomSection: View {
       return LoopType.sketch.accent
     }
     return author.loopType.accent
+  }
+}
+
+/// Kept out of the struct's own body, which sits near swiftlint's length bound: the
+/// receipts rollup and the composer are each a self-contained thing nothing above them
+/// needs to see into.
+extension MailroomSection {
+  // MARK: - Receipts
+
+  /// What the rollup scrolls to when it changes height — see `revealRollup`.
+  private static let receiptsAnchor = "mailroom-receipts"
+
+  /// How many receipts the rollup shows before it offers the rest.
+  private static let receiptsShownAtFirst = 8
+
+  private var visibleReceipts: [MailroomPost] {
+    showsAllReceipts ? receipts : Array(receipts.suffix(Self.receiptsShownAtFirst))
+  }
+
+  /// The bookkeeping, one line each and never a body: a receipt says that two loops
+  /// spoke, which is all a reader of the board needs from it.
+  @ViewBuilder
+  private func receiptsRollup(_ scroll: ScrollViewProxy) -> some View {
+    if !receipts.isEmpty {
+      VStack(alignment: .leading, spacing: 7) {
+        HStack(spacing: 6) {
+          Image(systemName: showsReceipts ? "chevron.down" : "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.38))
+          Text(
+            receipts.count == 1 ? "1 delivery receipt" : "\(receipts.count) delivery receipts"
+          )
+          .font(.system(size: 10.5))
+          .foregroundStyle(.white.opacity(0.5))
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { toggleReceipts(scroll) }
+        if showsReceipts {
+          VStack(alignment: .leading, spacing: 7) {
+            ForEach(visibleReceipts) { receipt in
+              HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(MailroomPost.stampFormat.string(from: receipt.at))
+                  .font(.system(size: 10.5, design: .monospaced))
+                  .foregroundStyle(.white.opacity(0.32))
+                Text(receipt.body)
+                  .font(.system(size: 11))
+                  .foregroundStyle(.white.opacity(0.5))
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+            }
+            receiptsCutoff(scroll)
+          }
+          .padding(.leading, 14)
+        }
+      }
+      .id(Self.receiptsAnchor)
+    }
+  }
+
+  /// The way to the older receipts, and back: a count that does nothing when tapped
+  /// reads as a bug in the panel.
+  @ViewBuilder
+  private func receiptsCutoff(_ scroll: ScrollViewProxy) -> some View {
+    if receipts.count > visibleReceipts.count {
+      cutoffLine("\(receipts.count - visibleReceipts.count) earlier — show all") {
+        showsAllReceipts = true
+        revealRollup(scroll)
+      }
+      .help("Show every delivery receipt on this board")
+    } else if showsAllReceipts, receipts.count > Self.receiptsShownAtFirst {
+      cutoffLine("show fewer") {
+        showsAllReceipts = false
+        revealRollup(scroll)
+      }
+      .help("Show only the most recent delivery receipts")
+    }
+  }
+
+  private func cutoffLine(_ title: String, action: @escaping () -> Void) -> some View {
+    Text(title)
+      .font(.system(size: 10.5))
+      .foregroundStyle(.white.opacity(0.4))
+      .contentShape(Rectangle())
+      .onTapGesture(perform: action)
+  }
+
+  private func toggleReceipts(_ scroll: ScrollViewProxy) {
+    showsReceipts.toggle()
+    if !showsReceipts { showsAllReceipts = false }
+    revealRollup(scroll)
+  }
+
+  /// Bring the rollup back under the eye after it changes height. The board anchors to
+  /// its bottom and the rollup sits at the top, so without this every one of these taps
+  /// pushes its own result off the top of the box and looks like it did nothing.
+  private func revealRollup(_ scroll: ScrollViewProxy) {
+    withAnimation(.easeOut(duration: 0.18)) {
+      scroll.scrollTo(Self.receiptsAnchor, anchor: .top)
+    }
   }
 
   // MARK: - Composing

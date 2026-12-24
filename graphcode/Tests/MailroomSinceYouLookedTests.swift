@@ -47,9 +47,9 @@ struct MailroomSinceYouLookedTests {
   @Test
   func unreadIsTheHumansNotTheLoops() {
     let graph = makeGraph(noteIDs: [1, 2, 3], loopCursor: 3)
-    #expect(MailroomPresentation.unreadNoticeCount(graph: graph, seenPostID: nil) == 3)
-    #expect(MailroomPresentation.unreadNoticeCount(graph: graph, seenPostID: 2) == 1)
-    #expect(MailroomPresentation.unreadNoticeCount(graph: graph, seenPostID: 3) == 0)
+    #expect(MailroomPresentation.unreadCount(graph: graph, seenPostID: nil) == 3)
+    #expect(MailroomPresentation.unreadCount(graph: graph, seenPostID: 2) == 1)
+    #expect(MailroomPresentation.unreadCount(graph: graph, seenPostID: 3) == 0)
   }
 
   @Test
@@ -87,20 +87,62 @@ struct MailroomSinceYouLookedTests {
     #expect(store.state.seenMailroomPostID == nil)
   }
 
-  /// A record (mirrored `node send`) is not a note: it is folded away, so it must not
-  /// be what "looked" advances to, or a badge could count something never drawn.
+  /// A delivery receipt is folded away, so it must not be what "looked" advances to, or
+  /// a badge could count something never drawn.
   @Test
   @MainActor
-  func lookedAdvancesToTheNewestNoteNotTheNewestRecord() async {
+  func lookedAdvancesToTheNewestPostNotTheNewestReceipt() async {
     var graph = makeGraph(noteIDs: [1, 2], loopCursor: nil)
-    graph.mailroom.append(
-      MailroomPost(
-        id: 3, at: Date(), authorID: nil, author: "a human", topic: "direct",
-        body: "@Worker: hi", kind: .letter))
+    graph.mailroom.append(receipt(id: 3))
     let store = makeStore(graph: graph, railVisible: true)
 
     await store.send(.workspaceLeft)
 
     #expect(store.state.seenMailroomPostID == 2)
+  }
+
+  /// The other half of #273: a mirrored `node send` carries the whole text a loop typed,
+  /// so it is shown, counted, and cleared like any other post. It prunes on the letters'
+  /// budget all the same — that is a quota, not a verdict on whether anyone should read
+  /// it.
+  @Test
+  func aWrittenLetterIsShownAndCounted() {
+    var graph = makeGraph(noteIDs: [1, 2], loopCursor: nil)
+    graph.mailroom.append(letter(id: 3))
+    graph.mailroom.append(receipt(id: 4))
+
+    #expect(MailroomPresentation.posts(in: graph).map(\.id) == [1, 2, 3])
+    #expect(MailroomPresentation.receipts(in: graph).map(\.id) == [4])
+    #expect(MailroomPresentation.unreadCount(graph: graph, seenPostID: 2) == 1)
+  }
+
+  /// The badge must stay clearable: everything it counts has to be something leaving the
+  /// workspace marks as looked at.
+  @Test
+  @MainActor
+  func aWrittenLetterClearsTheBadge() async {
+    var graph = makeGraph(noteIDs: [1, 2], loopCursor: nil)
+    graph.mailroom.append(letter(id: 3))
+    graph.mailroom.append(receipt(id: 4))
+    let store = makeStore(graph: graph, railVisible: true)
+
+    await store.send(.workspaceLeft)
+
+    #expect(store.state.seenMailroomPostID == 3)
+    #expect(
+      MailroomPresentation.unreadCount(
+        graph: graph, seenPostID: store.state.seenMailroomPostID) == 0)
+  }
+
+  private func letter(id: Int) -> MailroomPost {
+    MailroomPost(
+      id: id, at: Date(), authorID: nil, author: "Peer", topic: "direct",
+      body: "@Worker: truncation is not the mechanism", kind: .letter, wasWritten: true)
+  }
+
+  private func receipt(id: Int) -> MailroomPost {
+    MailroomPost(
+      id: id, at: Date(), authorID: nil, author: "a human", topic: "handoff",
+      body: "@Worker: Peer finished and handed its work off to you.", kind: .letter)
   }
 }

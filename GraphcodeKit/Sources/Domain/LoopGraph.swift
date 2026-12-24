@@ -21,9 +21,9 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
   public var nodes: IdentifiedArrayOf<LoopNode>
   public var edges: IdentifiedArrayOf<LoopEdge>
   /// The project's Mailroom — every post any loop has dropped onto the shared room,
-  /// oldest first, notices and mirrored letters each capped on their own budget
-  /// (`Mailroom.maxNotices`, `Mailroom.maxLetters`). Kept on the graph rather than in a
-  /// side store so it inherits for free everything graph state already has: one
+  /// oldest first, notices, mirrored letters and delivery receipts each capped on their
+  /// own budget (`Mailroom.maxNotices`, `maxLetters`, `maxReceipts`). Kept on the graph
+  /// rather than in a side store so it inherits for free everything graph state already has: one
   /// writer (the daemon), atomic persistence beside the graph file, and the global
   /// graph at `graphcode://global` becoming a cross-project room without a line of
   /// extra code. Empty for anyone who never touches the room; graphs saved before the
