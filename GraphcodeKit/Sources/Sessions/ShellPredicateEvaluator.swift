@@ -58,6 +58,13 @@ public enum ShellPredicateEvaluator {
       return (result.succeeded, Date().timeIntervalSince(started))
     }
 
+  static func shellExecutableURL() throws -> URL {
+    guard RemoteDaemons.isRampedOn else {
+      return URL(fileURLWithPath: ZshLocator.defaultPath)
+    }
+    return try ZshLocator.requireExecutableURL()
+  }
+
   /// A pipe, deliberately not a PTY. This used to run through `PTYProcessSession`, and
   /// that transport ate the answer: on macOS a PTY's unread buffer is not guaranteed to
   /// survive the child's exit, and under a background-QoS launchd daemon the reader
@@ -93,7 +100,15 @@ public enum ShellPredicateEvaluator {
         """,
       ]
     #else
-      process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+      do {
+        process.executableURL = try shellExecutableURL()
+      } catch {
+        DaemonLog.shared.record(
+          "missing-zsh",
+          [("caller", "ShellPredicateEvaluator"), ("error", error.localizedDescription)])
+        FileHandle.standardError.write(Data("graphcode: \(error.localizedDescription)\n".utf8))
+        return nil
+      }
       process.arguments = ["-l", "-c", "eval \"$GRAPHCODE_PREDICATE\""]
     #endif
     if let workingDirectory = predicate.workingDirectory {

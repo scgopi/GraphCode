@@ -23,6 +23,7 @@ import PackageDescription
       "CLI/GraphcodeCommand.swift",
       "IPC",
       "Platform",
+      "Relay",
       "Deadline.swift",
       "DaemonBootstrap.swift",
       "GraphExportBundle.swift",
@@ -84,6 +85,7 @@ import PackageDescription
       "Sessions/ZmxSessionLauncher.swift",
       "Sessions/PresenceHooks.swift",
       "Sessions/ZmxLocator.swift",
+      "Sessions/ZshLocator.swift",
       "Templates",
     ],
     swiftSettings: [.swiftLanguageMode(.v5)]
