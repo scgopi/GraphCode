@@ -1159,6 +1159,9 @@ public actor ProjectRegistry {
       response = nil
       error = nil
 
+    case .relayedCommand(let relayed):
+      error = Self.relayRefusal(for: relayed, mode: channel.mode)
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1222,9 +1225,22 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked:
+      .importProjectChecked, .relayedCommand:
       return nil
     }
+  }
+
+  private static func relayRefusal(
+    for relayed: RelayedCommand, mode: DaemonProtocolMode
+  ) -> String {
+    guard RemoteDaemons.isRampedOn else { return DaemonWireProtocol.unrecognizedCommandMessage }
+    guard case .v2 = mode else { return "relayed commands require daemon protocol v2." }
+    do {
+      try relayed.validated()
+    } catch {
+      return "\(error)"
+    }
+    return "this daemon does not apply relayed commands yet; nothing was changed."
   }
 
   private func open(
