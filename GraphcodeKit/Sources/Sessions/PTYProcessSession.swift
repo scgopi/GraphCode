@@ -64,16 +64,39 @@ public final class PTYProcessSession: @unchecked Sendable {
     }
   }
 
-  public enum SessionError: Error, Equatable {
+  public enum SessionError: Error, Equatable, LocalizedError {
     case failedToOpenPTY
+    case missingShell(String)
+
+    public var errorDescription: String? {
+      switch self {
+      case .failedToOpenPTY:
+        return "Failed to open a pseudo-terminal."
+      case .missingShell(let message):
+        return message
+      }
+    }
   }
 
   public init(
-    executable: String = "/bin/zsh",
+    executable: String? = nil,
     arguments: [String] = ["-l", "-c", "exec claude"],
     workingDirectory: String? = nil,
     extraEnvironment: [String: String] = [:]
   ) throws {
+    let resolvedExecutable: String
+    if let executable {
+      resolvedExecutable = executable
+    } else if RemoteDaemons.isRampedOn {
+      do {
+        resolvedExecutable = try ZshLocator.requireExecutablePath()
+      } catch {
+        throw SessionError.missingShell(error.localizedDescription)
+      }
+    } else {
+      resolvedExecutable = ZshLocator.defaultPath
+    }
+
     var master: Int32 = 0
     var slave: Int32 = 0
     // Portable as-is: Glibc's module includes pty.h, and glibc ≥ 2.34 ships openpty
@@ -88,7 +111,7 @@ public final class PTYProcessSession: @unchecked Sendable {
     self.master = masterHandle
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
+    process.executableURL = URL(fileURLWithPath: resolvedExecutable)
     process.arguments = arguments
     if let workingDirectory {
       process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
@@ -139,11 +162,24 @@ public final class PTYProcessSession: @unchecked Sendable {
     close(slave)
 
     masterHandle.fileHandle.readabilityHandler = { handle in
-      let data = handle.availableData
-      guard !data.isEmpty else { return }
-      if let text = String(data: data, encoding: .utf8) {
-        continuation.yield(.output(text))
-      }
+      #if canImport(Darwin)
+        let data = handle.availableData
+        guard !data.isEmpty else { return }
+        if let text = String(data: data, encoding: .utf8) {
+          continuation.yield(.output(text))
+        }
+      #else
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = read(handle.fileDescriptor, &buffer, buffer.count)
+        if count > 0 {
+          if let text = String(bytes: buffer[0..<count], encoding: .utf8) {
+            continuation.yield(.output(text))
+          }
+        } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
+          // Linux PTY masters return EIO when the slave closes; detach rather than spinning.
+          handle.readabilityHandler = nil
+        }
+      #endif
     }
 
     process.terminationHandler = { [weak masterHandle] process in
