@@ -1,0 +1,36 @@
+name: macOS Swift build cache
+description: >-
+  Restores Tuist's dependency checkouts and Xcode's compilation cache. Xcode looks every
+  entry up by a hash of the compiler and its inputs, so an old cache makes a build slower,
+  never wrong.
+
+outputs:
+  cache-hit:
+    description: "'true' when the exact key was restored, so there is nothing to save."
+    value: ${{ steps.cache.outputs.cache-hit }}
+  key:
+    description: The key to save under after a build.
+    value: ${{ steps.key.outputs.key }}
+
+runs:
+  using: composite
+  steps:
+    # Keyed on the dependencies, not on GraphCode's own sources: those change in every pull
+    # request, and a cache per change would push the others out of the repository's quota.
+    - name: Compute the cache key
+      id: key
+      shell: bash
+      env:
+        INPUTS_HASH: ${{ hashFiles('Tuist/Package.swift', 'Tuist/Package.resolved', 'mise.toml', 'Tools/ci/run-macos-tests.sh', '.github/actions/macos-swift-cache/action.yml') }}
+      run: |
+        toolchain="$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)"
+        echo "key=macos-swift-v1-$(uname -m)-$toolchain-$INPUTS_HASH" >>"$GITHUB_OUTPUT"
+
+    - name: Restore the cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          Tuist/.build
+          .build/compilation-cache
+        key: ${{ steps.key.outputs.key }}

@@ -27,7 +27,10 @@ runs:
     - name: Build GhosttyKit and zmx
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: mise exec -- make build-ghostty build-zmx
+      run: |
+        git submodule update --init --recursive
+        mise install
+        mise exec -- make build-ghostty build-zmx
 
     - name: Install zmx
       shell: bash
