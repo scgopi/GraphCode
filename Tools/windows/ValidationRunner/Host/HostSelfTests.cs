@@ -40,9 +40,11 @@ public static class HostSelfTests
             !Coverage.ForInvocation(Evaluate(), [], InvocationParts.Capture).FullInvocation,
             "one part of a split invocation was reported as a full run"));
         IReadOnlyList<IValidationSuite> split = [suite, new StaticSuite("ps.ui-capture", ["ps.ui-capture"]),
-            new StaticSuite("ps.ui-capture-scenes", ["ps.ui-capture-scenes"]), new StaticSuite("ps.ui-scenario", ["ps.ui-scenario"]),
-            new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("host.missing-providers", ["host.missing-providers"]),
+            new StaticSuite("ps.ui-capture-scenes", ["ps.ui-capture-scenes"]),
+            new StaticSuite("ps.ui-capture-quick-chat", ["ps.ui-capture-quick-chat"]), new StaticSuite("ps.ui-scenario", ["ps.ui-scenario"]),
+            new StaticSuite("ps.action-worker", ["ps.action-worker"]),
             new StaticSuite("host.legacy-ownership.shell-scope", ["host.legacy-ownership.shell-scope"]),
+            .. InvocationParts.BesideScenesSuites.Concat(InvocationParts.BesideQuickChatSuites).Select(id => new StaticSuite(id, [id])),
             new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
         IReadOnlyList<RequiredUnit> splitUnits = [.. split.SelectMany(value => value.UnitIds)
             .Append("test.orphan").Select(id => new RequiredUnit(id, "Host", 1))];
@@ -56,6 +58,14 @@ public static class HostSelfTests
             "the parts lost or repeated a suite or a required unit"));
         Check("part-keeps-orphaned-unit", () => Assert(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)
             .Any(value => value.Id == "test.orphan"), "a unit without an executor vanished from every part"));
+        Check("part-refuses-split-composite", () =>
+        {
+            IReadOnlyList<RequiredUnit> composite =
+                [.. splitUnits, new RequiredUnit("test.composite", "Host", 1, CompositeOf: ["test.case", "ui.pilot"])];
+            try { InvocationParts.Required(InvocationParts.Contracts, composite, split); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("a composite unit was split from the results that prove it");
+        });
         Check("unknown-part", () =>
         {
             try { InvocationParts.Suites("other", split); }
@@ -188,7 +198,10 @@ public static class HostSelfTests
             Assert(EvidenceParser.CaptureDiagnostics(scenes, root, "Scenes") &&
                 EvidenceParser.CaptureDiagnostics(commands, root, "Commands"), "known controlled refusals were rejected");
             Assert(!EvidenceParser.CaptureDiagnostics(scenes, root, "Commands") &&
-                !EvidenceParser.CaptureDiagnostics(commands, root, "Scenes"), "the other half's diagnostic was admitted");
+                !EvidenceParser.CaptureDiagnostics(commands, root, "Scenes"), "another group's diagnostic was admitted");
+            Assert(EvidenceParser.CaptureDiagnostics("", root, "QuickChat") &&
+                !EvidenceParser.CaptureDiagnostics(scenes, root, "QuickChat") &&
+                !EvidenceParser.CaptureDiagnostics(commands, root, "QuickChat"), "a diagnostic was admitted from the silent group");
             Assert(!EvidenceParser.CaptureDiagnostics(scenes + "unexpected error\n", root, "Scenes") &&
                 !EvidenceParser.CaptureDiagnostics(commands + "unexpected error\n", root, "Commands"), "unexpected diagnostic was admitted");
             Assert(!EvidenceParser.CaptureDiagnostics(commands.Replace("D:\\owned", "D:\\foreign"), root, "Commands"), "foreign-path diagnostic was admitted");

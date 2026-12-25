@@ -3,7 +3,7 @@
     { "id": "host.uia-held-launcher", "owner": "Host", "minimumCount": 16, "exactCount": 16,
       "requiredGroups": ["actual-streams-and-binding", "actual-exit-failure", "actual-start-failure"] },
     { "id": "host.sdk-prerequisites", "owner": "Host", "minimumCount": 49, "exactCount": 49 },
-    { "id": "host.admission-guards", "owner": "Host", "minimumCount": 69, "exactCount": 69 },
+    { "id": "host.admission-guards", "owner": "Host", "minimumCount": 70, "exactCount": 70 },
     { "id": "host.compiled-assembly-environment", "owner": "Host", "minimumCount": 7, "exactCount": 7 },
     { "id": "host.legacy-ownership.shell-scope", "owner": "Host", "minimumCount": 77, "exactCount": 77,
       "requiredGroups": [
@@ -45,7 +45,8 @@
     { "id": "ps.tray-admission", "owner": "Host", "minimumCount": 16, "exactCount": 16 },
     { "id": "ps.ui-scenario", "owner": "Host", "minimumCount": 1 },
     { "id": "ps.ui-capture", "owner": "Host", "minimumCount": 73, "exactCount": 73 },
-    { "id": "ps.ui-capture-scenes", "owner": "Host", "minimumCount": 109, "exactCount": 109,
+    { "id": "ps.ui-capture-quick-chat", "owner": "Host", "minimumCount": 45, "exactCount": 45 },
+    { "id": "ps.ui-capture-scenes", "owner": "Host", "minimumCount": 64, "exactCount": 64,
       "requiredGroups": [
         "matched v12 fixture binds exact node type wiring reason and outcome fields",
         "matched v12 fixture refuses identity type wiring selection reason and outcome mutations",

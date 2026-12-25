@@ -23,6 +23,7 @@ public static class StandaloneSuites
                 .Select(unit => unit.Id).ToArray()),
         new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture"), "Commands"),
         new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture-scenes"), "Scenes"),
+        new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture-quick-chat"), "QuickChat"),
         new ScriptSuite("ps.action-worker", "ActionWorkerImport.Tests.ps1",
             output => EvidenceParser.Structured("ps.action-worker", "ActionWorkerImport", output, 20, 20)),
         new ScriptSuite("ps.action-identity", "ActionWindowIdentity.Tests.ps1",
@@ -102,8 +103,8 @@ public static class StandaloneSuites
     }
 
     /// <summary>
-    /// One half of the capture driver's cases. The halves share no state, so each prepares
-    /// its own fixtures; the commands half also runs the contracts around the driver.
+    /// One group of the capture driver's cases. The groups share no state, so each prepares
+    /// its own fixtures; the commands group also runs the contracts around the driver.
     /// </summary>
     private sealed class CaptureSuite(RequiredUnit required, string group) : IValidationSuite
     {

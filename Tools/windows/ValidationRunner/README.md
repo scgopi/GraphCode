@@ -23,12 +23,12 @@ try {
 if ($LASTEXITCODE -ne 0) { throw "Compiled validation was not complete" }
 ```
 
-Pull requests split that run over four machines with `--part capture`,
-`--part capture-scenes`, `--part scenarios` and `--part contracts`.
+Pull requests split that run over five machines with `--part capture`,
+`--part capture-scenes`, `--part capture-quick-chat`, `--part scenarios` and `--part contracts`.
 `Host/InvocationParts.cs` assigns the suites, and contracts is everything that no
 other part claims. A part never prints the full PASS marker:
 `Test-ValidationRunnerParts.ps1` proves in the required `windows-spikes` job that
-the four reports together pass every unit in the manifests exactly once.
+the five reports together pass every unit in the manifests exactly once.
 
 The host requires .NET 10 and Windows Desktop runtime support. Shared production
 bindings target `net8.0-windows`; ordinary PowerShell production consumers use
@@ -71,10 +71,10 @@ hash the final JSON separately. Installation and SDK paths must be batch-safe.
 The compiler is derived from the installation and exact MSVC version; arbitrary
 executables or wrappers are not accepted.
 
-The capture adapter runs the driver as two halves, `ps.ui-capture` (73 command,
-journal and lease cases) and `ps.ui-capture-scenes` (109 scene, identity and
-selector cases), each with its own fixtures. The first half starts with the 27 controlled compiler-input contracts,
-and each half freshly prepares all 14 artifacts in its own new directory. Both compiler
+The capture adapter runs the driver as three groups, `ps.ui-capture` (73 command,
+journal and lease cases), `ps.ui-capture-scenes` (64 scene, identity and
+selector cases) and `ps.ui-capture-quick-chat` (45 Quick Chat cases), each with its own fixtures. The first group starts with the 27 controlled compiler-input contracts,
+and each group freshly prepares all 14 artifacts in its own new directory. Both compiler
 recipes call the selected, hash-verified `vcvars64.bat` with the explicit SDK and
 MSVC versions, retain the actual INCLUDE/LIB and tool/SDK observations in their
 compile logs, and reject different effective inputs or changed compiler/vcvars

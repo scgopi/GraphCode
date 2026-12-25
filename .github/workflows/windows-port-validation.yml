@@ -75,8 +75,8 @@ jobs:
   # negative control. Run the full host once on Windows
   # 2022 in parallel instead of repeating it inside spikes-swift and both
   # deterministic hardening legs. Windows 2025 remains covered by hardening.
-  # The run is split over two machines: `capture` is the one suite that is over
-  # half of it, `contracts` is everything else. windows-spikes proves the union.
+  # The run is split over five machines, which InvocationParts.cs balances.
+  # windows-spikes proves the union.
   validation-runner:
     name: Validation runner contract (${{ matrix.part }})
     needs: changes
@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [capture, capture-scenes, scenarios, contracts]
+        part: [capture, capture-scenes, capture-quick-chat, scenarios, contracts]
     env:
       VALIDATION_PART: ${{ matrix.part }}
     steps:
@@ -397,7 +397,19 @@ jobs:
           swift-build: 6.3.3-RELEASE
           cache: true
 
+      # Building the pinned zmx takes half this job and gives the same program until its pin
+      # changes, so a pull request reuses the one built on main. Runs on main always build it.
+      - name: Restore built pinned zmx
+        id: built-zmx
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        with:
+          path: .ci-providers/zmx/zig-out/bin
+          key: windows-zmx-exe-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
+
       - name: Restore pinned Zig toolchains
+        if: steps.built-zmx.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 10
         with:
@@ -407,6 +419,7 @@ jobs:
           key: windows-zig-v1-${{ hashFiles('Tools/windows/bootstrap.ps1') }}
 
       - name: Restore pinned provider build caches
+        if: steps.built-zmx.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 10
         with:
@@ -416,25 +429,19 @@ jobs:
           key: windows-providers-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}-emit-win32-host-x86_64-windows-gnu
 
       - name: Bootstrap exact Windows dependencies
+        if: steps.built-zmx.outputs.cache-hit != 'true'
         shell: pwsh
         timeout-minutes: 30
         run: ./Tools/windows/bootstrap.ps1 -ToolRoot .ci-tools -ProviderRoot .ci-providers
 
       - name: Verify provider pins after cache restore
+        if: steps.built-zmx.outputs.cache-hit != 'true'
         shell: pwsh
         timeout-minutes: 5
         run: ./Tools/windows/Assert-ProviderCheckout.ps1 -ProviderRoot .ci-providers
 
-      # Building zmx takes over two minutes and only changes with its pin. Zig checks the
-      # contents, so a restored build is only reused when it is current.
-      - name: Restore pinned zmx build cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 10
-        with:
-          path: .ci-providers/zmx/.zig-cache
-          key: windows-zmx-build-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
-
       - name: Prefetch verified official gobject package
+        if: steps.built-zmx.outputs.cache-hit != 'true'
         shell: pwsh
         timeout-minutes: 5
         env:
@@ -445,14 +452,29 @@ jobs:
           ./Tools/windows/Initialize-GobjectPackageCache.ps1 -PublishJobEnvironment
 
       # The tests in spikes-swift-production skip the real-zmx test (no zmx.exe). This step
-      # builds the pinned zmx and fails unless that test executed and passed.
+      # fails unless that test executed and passed.
       - name: Run real zmx empty-list test (required, not skippable)
         shell: pwsh
         timeout-minutes: 20
+        env:
+          REUSE_BUILT_ZMX: ${{ steps.built-zmx.outputs.cache-hit }}
         run: |
           $env:GRAPHCODE_ZMX_ROOT = (Resolve-Path .ci-providers/zmx).Path
-          $env:GRAPHCODE_ZIG0160 = (Resolve-Path .ci-tools/zig-0.16.0/zig.exe).Path
-          ./Tools/windows/Test-RealZmxEmptyList.ps1
+          if ($env:REUSE_BUILT_ZMX -ceq 'true') {
+            ./Tools/windows/Test-RealZmxEmptyList.ps1 -UseBuiltZmx
+          } else {
+            $env:GRAPHCODE_ZIG0160 = (Resolve-Path .ci-tools/zig-0.16.0/zig.exe).Path
+            ./Tools/windows/Test-RealZmxEmptyList.ps1
+          }
+
+      # Only a zmx that passed the test above is kept.
+      - name: Save built pinned zmx
+        if: steps.built-zmx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        with:
+          path: .ci-providers/zmx/zig-out/bin
+          key: windows-zmx-exe-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
 
       - name: Retain official package verification evidence
         if: always()

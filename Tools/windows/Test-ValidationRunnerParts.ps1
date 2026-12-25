@@ -5,14 +5,14 @@ param(
   [string] $ManifestDirectory = (Join-Path $PSScriptRoot "ValidationRunner/Manifests")
 )
 
-# Aggregate gate for the compiled validation runner, which CI runs as four parts on
-# four machines. Each part must have reported complete coverage of its own units, and
+# Aggregate gate for the compiled validation runner, which CI runs as five parts on
+# five machines. Each part must have reported complete coverage of its own units, and
 # together they must have passed every unit in the manifests exactly once.
 $ErrorActionPreference = "Stop"
 
 function Fail([string] $message) { throw "Validation runner parts: $message" }
 
-$parts = @("capture", "capture-scenes", "scenarios", "contracts")
+$parts = @("capture", "capture-scenes", "capture-quick-chat", "scenarios", "contracts")
 $required = @(foreach ($name in @("host.json", "ui.json", "ownership.json")) {
     (Get-Content -LiteralPath (Join-Path $ManifestDirectory $name) -Raw | ConvertFrom-Json).units.id
   })

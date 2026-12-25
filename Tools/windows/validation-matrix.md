@@ -988,7 +988,8 @@ job-owned `ZIG_GLOBAL_CACHE_DIR`. Zig's normal provider build reads the
 hash-addressed `p/HASH.tar.gz` there before a remote fetch and verifies the
 package content again. No local cache is transferred, manifest or pin is
 changed, or acquired build script is executed during prefetch. The existing
-required `Test-RealZmxEmptyList.ps1` build/test remains unchanged and mandatory.
+required `Test-RealZmxEmptyList.ps1` test remains mandatory. Runs on `main` build
+the pinned zmx; a pull request that leaves its pin alone tests the program `main` built.
 The Swift job compiles existing ownership bindings but does not execute another
 validation runner. Verification receipts, private context writes and original
 worker streams are retained on failure as well as success. The headless
