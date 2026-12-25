@@ -1636,6 +1636,9 @@ public actor ProjectRegistry {
         // the first to have started — see `refreshAwakeAssertion`.
         Task { await self?.refreshAwakeAssertion() }
       },
+      onSaveDurably: { [writer] graph, completion in
+        writer.saveDurably(graph, completion: completion)
+      },
       onGraphEvent: { event in
         guard case .graphChanged(let updatedGraph) = event else { return [:] }
         return replayStore.append(
