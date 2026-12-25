@@ -23,6 +23,10 @@
     "sessionNaming": {
       "beta": 100,
       "stable": 100
+    },
+    "remoteDaemons": {
+      "beta": 0,
+      "stable": 0
     }
   }
 }

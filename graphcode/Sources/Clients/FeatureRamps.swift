@@ -35,13 +35,17 @@ enum FeatureRamps {
     /// Sessions named after their loop's title. Beta-only; `graphcoded` reads it through
     /// `publishSessionNamingFlag`.
     case sessionNaming
+    /// Remote host daemons owning their own projects while the Mac acts as a hub.
+    /// Off on both channels until verified on a real Linux host; `graphcoded` and the CLI
+    /// read it through `publishRemoteDaemonsFlag` (`RemoteDaemons.isRampedOn`).
+    case remoteDaemons
 
     /// The key this feature shipped under before it was renamed. ramps.json is fetched
     /// from graphcode.app, so a build that knew only the new spelling would stop seeing
     /// the kill switch the moment it shipped ahead of the deployed file.
     var legacyRawValue: String? {
       switch self {
-      case .codespaces, .codespaceMultiplex, .nod, .sessionNaming: return nil
+      case .codespaces, .codespaceMultiplex, .nod, .sessionNaming, .remoteDaemons: return nil
       case .mailroom: return "artifactory"
       }
     }
@@ -57,6 +61,7 @@ enum FeatureRamps {
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
+      case .remoteDaemons: return ["beta": 0, "stable": 0]
       }
     }
   }
@@ -68,14 +73,16 @@ enum FeatureRamps {
   /// The live read the UI uses. Channel comes from the same rule updates follow
   /// (`UpdateChannel`): the override default wins, otherwise the installed version
   /// speaks for itself.
-  static func isEnabled(_ feature: Feature) -> Bool {
-    let version =
-      Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+  static func isEnabled(
+    _ feature: Feature,
+    defaults: UserDefaults = .standard,
+    version: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+  ) -> Bool {
     let channel = UpdateChannel.channel(
-      for: version, override: UserDefaults.standard.string(forKey: "updateChannel"))
+      for: version, override: defaults.string(forKey: "updateChannel"))
     return isEnabled(
-      feature, configuration: cachedConfiguration(), channel: channel.rawValue,
-      installID: installID())
+      feature, configuration: cachedConfiguration(from: defaults), channel: channel.rawValue,
+      installID: installID(in: defaults))
   }
 
   /// The pure decision, separated so tests can pin it without touching defaults,
@@ -101,20 +108,38 @@ enum FeatureRamps {
   /// Fetch-and-cache, called once per launch. Ignores the local URL cache so a ramp
   /// change is seen next launch, not whenever the cache expires; failures keep the
   /// last good configuration.
-  static func refresh() async {
+  static func refresh(
+    defaults: UserDefaults = .standard,
+    version: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0",
+    codespaceMultiplexFlag: URL = RemoteProjectLocation.codespaceMultiplexFlag,
+    nodFlag: URL = NodRuntimeLocator.rampFlag,
+    sessionNamingFlag: URL = SessionNaming.rampFlag,
+    remoteDaemonsFlag: URL = RemoteDaemons.rampFlag,
+    fetch: (URLRequest) async throws -> (Data, URLResponse) = {
+      try await URLSession.shared.data(for: $0)
+    }
+  ) async {
     defer {
-      publishCodespaceMultiplexFlag(enabled: isEnabled(.codespaceMultiplex))
-      publishNodFlag(enabled: isEnabled(.nod))
-      publishSessionNamingFlag(enabled: isEnabled(.sessionNaming))
+      publishCodespaceMultiplexFlag(
+        enabled: isEnabled(.codespaceMultiplex, defaults: defaults, version: version),
+        flag: codespaceMultiplexFlag)
+      publishNodFlag(
+        enabled: isEnabled(.nod, defaults: defaults, version: version), flag: nodFlag)
+      publishSessionNamingFlag(
+        enabled: isEnabled(.sessionNaming, defaults: defaults, version: version),
+        flag: sessionNamingFlag)
+      publishRemoteDaemonsFlag(
+        enabled: isEnabled(.remoteDaemons, defaults: defaults, version: version),
+        flag: remoteDaemonsFlag)
     }
     var request = URLRequest(url: rampsURL)
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = 10
-    guard let (data, response) = try? await URLSession.shared.data(for: request),
+    guard let (data, response) = try? await fetch(request),
       (response as? HTTPURLResponse)?.statusCode == 200,
       (try? JSONDecoder().decode(Configuration.self, from: data)) != nil
     else { return }
-    UserDefaults.standard.set(data, forKey: configurationDefaultsKey)
+    defaults.set(data, forKey: configurationDefaultsKey)
   }
 
   /// Mirrors the ramp into the file `graphcoded` checks before reusing a codespace
@@ -144,8 +169,14 @@ enum FeatureRamps {
     publishCodespaceMultiplexFlag(enabled: enabled, flag: flag)
   }
 
-  static func cachedConfiguration() -> Configuration? {
-    guard let data = UserDefaults.standard.data(forKey: configurationDefaultsKey)
+  /// The same mirror for `.remoteDaemons`, which `graphcoded` and the CLI check
+  /// (`RemoteDaemons.isRampedOn`).
+  static func publishRemoteDaemonsFlag(enabled: Bool, flag: URL = RemoteDaemons.rampFlag) {
+    publishCodespaceMultiplexFlag(enabled: enabled, flag: flag)
+  }
+
+  static func cachedConfiguration(from defaults: UserDefaults = .standard) -> Configuration? {
+    guard let data = defaults.data(forKey: configurationDefaultsKey)
     else { return nil }
     return try? JSONDecoder().decode(Configuration.self, from: data)
   }
@@ -153,12 +184,12 @@ enum FeatureRamps {
   /// Created on first read, then permanent — the identity the bucket is derived
   /// from. Nothing about the install rides along; it exists only so the bucket is
   /// stable.
-  static func installID() -> String {
-    if let existing = UserDefaults.standard.string(forKey: installIDDefaultsKey) {
+  static func installID(in defaults: UserDefaults = .standard) -> String {
+    if let existing = defaults.string(forKey: installIDDefaultsKey) {
       return existing
     }
     let fresh = UUID().uuidString
-    UserDefaults.standard.set(fresh, forKey: installIDDefaultsKey)
+    defaults.set(fresh, forKey: installIDDefaultsKey)
     return fresh
   }
 }

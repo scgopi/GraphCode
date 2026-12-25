@@ -1,4 +1,5 @@
 import Foundation
+import GraphcodeKit
 import Testing
 
 @testable import graphcode
@@ -123,5 +124,174 @@ struct NodRampTests {
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
+  }
+}
+
+@Suite
+struct RemoteDaemonsRampTests {
+  private func makeIsolatedDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
+    let suiteName = "dev.graphcode.tests.remote-daemons.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    return (defaults, suiteName)
+  }
+
+  private func okResponse(for request: URLRequest, json: String) throws -> (Data, URLResponse) {
+    let url = try #require(request.url)
+    let response = try #require(
+      HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+    return (Data(json.utf8), response)
+  }
+
+  @Test
+  func remoteDaemonsIsOffByDefaultOnBothChannels() {
+    #expect(FeatureRamps.Feature.remoteDaemons.defaultPercents == ["beta": 0, "stable": 0])
+    for _ in 0..<20 {
+      let id = UUID().uuidString
+      #expect(
+        !FeatureRamps.isEnabled(
+          .remoteDaemons, configuration: nil, channel: "beta", installID: id))
+      #expect(
+        !FeatureRamps.isEnabled(
+          .remoteDaemons, configuration: nil, channel: "stable", installID: id))
+    }
+  }
+
+  @Test
+  func theShippedRampsFileHoldsRemoteDaemonsOffOnBothChannels() throws {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("docs/ramps.json")
+    let configuration = try JSONDecoder().decode(
+      FeatureRamps.Configuration.self, from: Data(contentsOf: url))
+
+    #expect(configuration.features["remoteDaemons"] == ["beta": 0, "stable": 0])
+    let id = UUID().uuidString
+    #expect(
+      !FeatureRamps.isEnabled(
+        .remoteDaemons, configuration: configuration, channel: "beta", installID: id))
+    #expect(
+      !FeatureRamps.isEnabled(
+        .remoteDaemons, configuration: configuration, channel: "stable", installID: id))
+  }
+
+  @Test
+  func rampFlagLivesInSupportDirectoryAndReadsDiskAndOverrideState() throws {
+    #expect(
+      RemoteDaemons.rampFlag == SupportDirectory.url.appendingPathComponent("remote-daemons.on"))
+
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("remote-daemons-flag-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let flag = directory.appendingPathComponent("remote-daemons.on")
+
+    #expect(!RemoteDaemons.isRampedOn(flag: flag))
+    FeatureRamps.publishRemoteDaemonsFlag(enabled: true, flag: flag)
+    #expect(FileManager.default.fileExists(atPath: flag.path))
+    #expect(RemoteDaemons.isRampedOn(flag: flag))
+
+    FeatureRamps.publishRemoteDaemonsFlag(enabled: false, flag: flag)
+    #expect(!FileManager.default.fileExists(atPath: flag.path))
+    #expect(!RemoteDaemons.isRampedOn(flag: flag))
+
+    RemoteDaemons.$rampOverride.withValue(false) {
+      #expect(!RemoteDaemons.isRampedOn)
+    }
+    RemoteDaemons.$rampOverride.withValue(true) {
+      #expect(RemoteDaemons.isRampedOn)
+    }
+  }
+
+  @Test
+  func refreshMirrorsRemoteDaemonsFlagAsTheRampTurnsOnAndOff() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("remote-daemons-refresh-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let codespaceFlag = root.appendingPathComponent("codespace-dials/multiplex.on")
+    let nodFlag = root.appendingPathComponent("nod/ramp.on")
+    let sessionNamingFlag = root.appendingPathComponent("session-naming.on")
+    let remoteDaemonsFlag = root.appendingPathComponent("remote-daemons.on")
+
+    let betaOnJSON = #"{ "features": { "remoteDaemons": { "beta": 100, "stable": 0 } } }"#
+    await FeatureRamps.refresh(
+      defaults: defaults,
+      version: "0.1.91",
+      codespaceMultiplexFlag: codespaceFlag,
+      nodFlag: nodFlag,
+      sessionNamingFlag: sessionNamingFlag,
+      remoteDaemonsFlag: remoteDaemonsFlag,
+      fetch: { try okResponse(for: $0, json: betaOnJSON) })
+    #expect(!FileManager.default.fileExists(atPath: remoteDaemonsFlag.path))
+    #expect(!RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
+
+    await FeatureRamps.refresh(
+      defaults: defaults,
+      version: "0.1.91-beta1",
+      codespaceMultiplexFlag: codespaceFlag,
+      nodFlag: nodFlag,
+      sessionNamingFlag: sessionNamingFlag,
+      remoteDaemonsFlag: remoteDaemonsFlag,
+      fetch: { try okResponse(for: $0, json: betaOnJSON) })
+    #expect(FileManager.default.fileExists(atPath: remoteDaemonsFlag.path))
+    #expect(RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
+
+    let bothOffJSON = #"{ "features": { "remoteDaemons": { "beta": 0, "stable": 0 } } }"#
+    await FeatureRamps.refresh(
+      defaults: defaults,
+      version: "0.1.91-beta1",
+      codespaceMultiplexFlag: codespaceFlag,
+      nodFlag: nodFlag,
+      sessionNamingFlag: sessionNamingFlag,
+      remoteDaemonsFlag: remoteDaemonsFlag,
+      fetch: { try okResponse(for: $0, json: bothOffJSON) })
+    #expect(!FileManager.default.fileExists(atPath: remoteDaemonsFlag.path))
+    #expect(!RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
+  }
+
+  @Test
+  func killSwitchWorksFromCachedConfiguration() async throws {
+    let (defaults, suiteName) = try makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("remote-daemons-cache-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let codespaceFlag = root.appendingPathComponent("codespace-dials/multiplex.on")
+    let nodFlag = root.appendingPathComponent("nod/ramp.on")
+    let sessionNamingFlag = root.appendingPathComponent("session-naming.on")
+    let remoteDaemonsFlag = root.appendingPathComponent("remote-daemons.on")
+
+    let betaOnJSON = #"{ "features": { "remoteDaemons": { "beta": 100, "stable": 0 } } }"#
+    defaults.set(Data(betaOnJSON.utf8), forKey: FeatureRamps.configurationDefaultsKey)
+
+    await FeatureRamps.refresh(
+      defaults: defaults,
+      version: "0.1.91-beta1",
+      codespaceMultiplexFlag: codespaceFlag,
+      nodFlag: nodFlag,
+      sessionNamingFlag: sessionNamingFlag,
+      remoteDaemonsFlag: remoteDaemonsFlag,
+      fetch: { _ in throw URLError(.notConnectedToInternet) })
+    #expect(FeatureRamps.isEnabled(.remoteDaemons, defaults: defaults, version: "0.1.91-beta1"))
+    #expect(FileManager.default.fileExists(atPath: remoteDaemonsFlag.path))
+    #expect(RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
+
+    let killSwitchJSON = #"{ "features": { "remoteDaemons": { "beta": 0, "stable": 0 } } }"#
+    defaults.set(Data(killSwitchJSON.utf8), forKey: FeatureRamps.configurationDefaultsKey)
+
+    await FeatureRamps.refresh(
+      defaults: defaults,
+      version: "0.1.91-beta1",
+      codespaceMultiplexFlag: codespaceFlag,
+      nodFlag: nodFlag,
+      sessionNamingFlag: sessionNamingFlag,
+      remoteDaemonsFlag: remoteDaemonsFlag,
+      fetch: { _ in throw URLError(.notConnectedToInternet) })
+    #expect(!FeatureRamps.isEnabled(.remoteDaemons, defaults: defaults, version: "0.1.91-beta1"))
+    #expect(!FileManager.default.fileExists(atPath: remoteDaemonsFlag.path))
+    #expect(!RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
   }
 }
