@@ -38,6 +38,7 @@ import PackageDescription
       "ProjectPersistence.swift",
       "ProjectPersistence+Export.swift",
       "ProjectRegistry.swift",
+      "RemoteDaemons.swift",
       "SupportDirectory.swift",
       "Sessions/MessageBus.swift",
       "Sessions/NodeMemory.swift",
