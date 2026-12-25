@@ -15,6 +15,7 @@ public enum DaemonWireErrorCode: String, Codable, Sendable {
   case requestFailed
   case connectionClosed
   case transportFailure
+  case payloadTooLarge
 }
 
 public enum DaemonConnectionChannelError: Error, Equatable, Sendable {
@@ -474,6 +475,9 @@ public actor DaemonConnectionChannel {
   public static let maxQueuedLiveEventBytes = 4 * 1024 * 1024
 
   private let writeGate: DaemonFrameWriteGate
+  /// Send an error in place of a v2 frame over the limit. Otherwise the send throws, and
+  /// whoever was broadcasting takes that for a dead client.
+  private let reportsOversizedFrames: Bool
   private var subscription: DaemonWireSubscription?
   private var replayInProgress = false
   private var queuedLiveEvents: [DaemonWireEnvelope] = []
@@ -485,9 +489,11 @@ public actor DaemonConnectionChannel {
     mode: DaemonProtocolMode = .v1,
     clientID: UUID? = nil,
     subscription: DaemonWireSubscription? = nil,
-    replayStore: DaemonReplayStore = DaemonReplayStore()
+    replayStore: DaemonReplayStore = DaemonReplayStore(),
+    reportsOversizedFrames: Bool = false
   ) {
     self.connection = connection
+    self.reportsOversizedFrames = reportsOversizedFrames
     self.mode = mode
     self.clientID = clientID ?? connection.id
     self.subscription = subscription
@@ -524,8 +530,12 @@ public actor DaemonConnectionChannel {
       clientID: clientID, connectionID: connection.id, projectPath: projectPath)
   }
 
-  public func sendHelloResponse(selectedVersion: Int) async throws {
-    try await sendJSON(DaemonWireEnvelope.helloResponse(selectedVersion: selectedVersion))
+  public func sendHelloResponse(
+    selectedVersion: Int, capabilities: [String]? = nil
+  ) async throws {
+    try await sendJSON(
+      DaemonWireEnvelope.helloResponse(
+        selectedVersion: selectedVersion, capabilities: capabilities))
   }
 
   public func sendEvent(_ event: DaemonEvent) async throws {
@@ -689,7 +699,16 @@ public actor DaemonConnectionChannel {
     guard !isClosed else { throw FramedMessageIO.IOError.connectionClosed }
     let data = try JSONEncoder().encode(value)
     if case .v2 = mode, data.count > FramedMessageIO.v2MaxPayloadBytes {
-      throw FramedMessageIO.IOError.payloadTooLarge
+      guard reportsOversizedFrames, let envelope = value as? DaemonWireEnvelope,
+        envelope.kind != .error
+      else { throw FramedMessageIO.IOError.payloadTooLarge }
+      let kind = envelope.event?.kindName ?? envelope.kind.rawValue
+      let message =
+        "the \(kind) \(envelope.kind.rawValue) is \(data.count) bytes, over the "
+        + "\(FramedMessageIO.v2MaxPayloadBytes)-byte protocol v2 limit, and was not sent"
+      try await sendError(
+        requestID: envelope.requestID, code: .payloadTooLarge, message: message)
+      return
     }
     try await writeGate.send(data)
   }

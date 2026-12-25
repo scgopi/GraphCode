@@ -26,6 +26,7 @@ let package = Package(
       exclude: [
         "Domain/BackendCommand.swift",
         "Domain/SessionBriefing.swift",
+        "IPC/DaemonConnectionSession.swift",
         "IPC/DaemonSocketClient.swift",
         "IPC/OutboundChannel.swift",
         "MailroomKit",

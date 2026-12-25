@@ -43,6 +43,9 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   public var event: DaemonEvent?
   public var error: DaemonWireError?
   public var success: Bool?
+  /// What the daemon understands beyond the base protocol (`ClientCapability` names). Only
+  /// in a hello response, and absent when there is nothing to list.
+  public var capabilities: [String]?
 
   public init(
     version: Int,
@@ -57,7 +60,8 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
     command: DaemonCommand? = nil,
     event: DaemonEvent? = nil,
     error: DaemonWireError? = nil,
-    success: Bool? = nil
+    success: Bool? = nil,
+    capabilities: [String]? = nil
   ) {
     self.version = version
     self.kind = kind
@@ -72,6 +76,7 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
     self.event = event
     self.error = error
     self.success = success
+    self.capabilities = capabilities
   }
 
   public static func hello(
@@ -89,12 +94,15 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
       subscription: subscription)
   }
 
-  public static func helloResponse(selectedVersion: Int) -> Self {
+  public static func helloResponse(
+    selectedVersion: Int, capabilities: [String]? = nil
+  ) -> Self {
     Self(
       version: DaemonWireProtocol.currentVersion,
       kind: .hello,
       supportedVersions: DaemonWireProtocol.supportedVersions,
-      selectedVersion: selectedVersion)
+      selectedVersion: selectedVersion,
+      capabilities: capabilities)
   }
 
   public static func request(id: UUID, command: DaemonCommand) -> Self {
@@ -141,6 +149,9 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   public func validated() throws -> Self {
     guard version == DaemonWireProtocol.currentVersion else {
       throw ValidationError.unsupportedVersion(version)
+    }
+    guard capabilities == nil || (kind == .hello && selectedVersion != nil) else {
+      throw ValidationError.unexpectedField
     }
 
     switch kind {
