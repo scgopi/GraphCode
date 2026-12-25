@@ -317,6 +317,18 @@ public actor GraphStore {
   private var drainBatch: [PendingFollowUp] = []
   private var drainInFlight: PendingFollowUp?
   private var drainDeferred: [PendingFollowUp] = []
+  private var followUpPoller: Task<Void, Never>?
+  public static let defaultFollowUpPollInterval: Duration = .seconds(5)
+  private let followUpPollInterval: Duration
+
+  var isPollingPendingFollowUps: Bool {
+    followUpPoller != nil
+  }
+
+  private var hasWaitingFollowUps: Bool {
+    !pendingFollowUps.isEmpty || !drainBatch.isEmpty || !drainDeferred.isEmpty
+      || drainInFlight != nil
+  }
 
   /// How long a presence read may take before the store stops waiting on it.
   ///
@@ -356,6 +368,7 @@ public actor GraphStore {
     for poller in goalPollers.values { poller.cancel() }
     for timer in heartbeatTimers.values { timer.cancel() }
     for hold in pendingTitleLaunches.values { hold.cancel() }
+    followUpPoller?.cancel()
   }
   /// Guarded edges whose re-fire is waiting on an `until` predicate — see
   /// `fireOutgoingEdges`, drained by `handle` before it broadcasts.
@@ -452,6 +465,7 @@ public actor GraphStore {
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
     drainLeaseDuration: Duration = .seconds(300),
+    followUpPollInterval: Duration = GraphStore.defaultFollowUpPollInterval,
     titleLaunchHoldDuration: Duration = .seconds(10),
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
@@ -507,6 +521,7 @@ public actor GraphStore {
     self.livenessDeadline = livenessDeadline
     self.deliveryDeadline = deliveryDeadline
     self.drainLeaseDuration = drainLeaseDuration
+    self.followUpPollInterval = followUpPollInterval
     self.titleLaunchHoldDuration = titleLaunchHoldDuration
   }
 
@@ -2073,7 +2088,13 @@ public actor GraphStore {
   }
 
   public func pollPresence() async {
-    guard !connections.isEmpty, onReadPresence != nil else { return }
+    if connections.isEmpty {
+      if RemoteDaemons.isRampedOn, onReadPresence != nil, !pendingFollowUps.isEmpty {
+        await drainPendingFollowUps()
+      }
+      return
+    }
+    guard onReadPresence != nil else { return }
     // Both, and in this order, because they are one answer to a human: the pill says a
     // loop is working and the line under it says what at. Reading the second only when
     // someone presses refresh left every card describing the tool call its session made
@@ -3233,6 +3254,7 @@ public actor GraphStore {
         guard let post = graph.mailroom.first(where: { $0.id == postID }) else { return true }
         return !watch.matches(post.topic)
       }
+      syncFollowUpPoller()
       recordMemory(
         watcherID, "mailroom: now watching \(trimmed.map { "'\($0)'" } ?? "all posts")")
     } else {
@@ -3246,6 +3268,7 @@ public actor GraphStore {
       // What `--off` is for: the wakes already staged for this watcher go with the
       // watch. A peer's `--follow-up` message to the same loop is not a wake and stays.
       pendingFollowUps.removeAll { $0.nodeID == watcherID && $0.watchedPostID != nil }
+      syncFollowUpPoller()
     }
   }
 
@@ -4445,8 +4468,38 @@ public actor GraphStore {
     return recorded
   }
 
+  private func syncFollowUpPoller() {
+    guard RemoteDaemons.isRampedOn, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
+    else {
+      followUpPoller?.cancel()
+      followUpPoller = nil
+      return
+    }
+    guard followUpPoller == nil else { return }
+    let interval = followUpPollInterval
+    followUpPoller = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: interval)
+        guard !Task.isCancelled, let self else { return }
+        await self.pollPendingFollowUpsTick()
+      }
+    }
+  }
+
+  private func pollPendingFollowUpsTick() async {
+    guard RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+      syncFollowUpPoller()
+      return
+    }
+    await drainPendingFollowUps()
+    syncFollowUpPoller()
+  }
+
   private func drainPendingFollowUps() async {
-    guard !pendingFollowUps.isEmpty else { return }
+    guard !pendingFollowUps.isEmpty else {
+      syncFollowUpPoller()
+      return
+    }
     let taken = Date()
     if let held = drainLease {
       let heldFor = taken.timeIntervalSince(held)
@@ -4480,6 +4533,7 @@ public actor GraphStore {
         drainInFlight = nil
         drainDeferred = []
       }
+      syncFollowUpPoller()
     }
     // Taken and cleared in one actor step, delivered from the local batch. Anything
     // queued while a delivery below is suspended lands in `pendingFollowUps` untouched
@@ -4705,6 +4759,7 @@ public actor GraphStore {
       } else {
         pendingFollowUps[index] = staged(pendingFollowUps[index])
       }
+      syncFollowUpPoller()
     } else {
       completedTimedOutDeliveries[id] = confirmed
     }
