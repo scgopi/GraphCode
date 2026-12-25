@@ -402,6 +402,11 @@ import GraphcodeKit
 
   let fileManager = FileManager.default
 
+  if let versionOutput = DaemonStartup.versionLine(arguments: CommandLine.arguments) {
+    FileHandle.standardOutput.write(Data(versionOutput.utf8))
+    exit(0)
+  }
+
   // Launched by an agent rather than launchd — `make daemon-install` from a loop's own
   // shell — the daemon inherits that session's identity and would hand it to every backend
   // it starts. See `AgentEnvironment`.
@@ -415,13 +420,28 @@ import GraphcodeKit
   let supportDirectory = SupportDirectory.url
 
   let socketURL = DaemonSocketPath.url
-  // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
-  try? fileManager.removeItem(at: socketURL)
 
   func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("graphcoded: \(message)\n".utf8))
     exit(1)
   }
+
+  let instanceLock: DaemonInstanceLock?
+  if RemoteDaemons.isRampedOn {
+    do {
+      instanceLock = try DaemonInstanceLock(
+        supportDirectory: supportDirectory, socketURL: socketURL)
+    } catch DaemonInstanceLockError.alreadyRunning {
+      fail("daemon is already running")
+    } catch {
+      fail("failed to acquire instance lock (\(error))")
+    }
+  } else {
+    instanceLock = nil
+  }
+
+  // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
+  try? fileManager.removeItem(at: socketURL)
 
   #if canImport(Darwin)
     let socketDescriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -724,5 +744,7 @@ import GraphcodeKit
   // Without waiting for an app: after a reboot nobody may open this workspace's window.
   Task { await registry.startSessionRecovery() }
 
-  dispatchMain()
+  withExtendedLifetime(instanceLock) {
+    dispatchMain()
+  }
 #endif
