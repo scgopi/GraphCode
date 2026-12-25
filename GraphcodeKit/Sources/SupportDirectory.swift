@@ -181,6 +181,7 @@ public enum SupportDirectory {
       environment: environment,
       homeDirectory: homeDirectory,
       legacy: legacyURL)
+    ZmxLocator.warm()
   }
 
   /// The injectable startup path used by tests and by the process-wide entry point.

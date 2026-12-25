@@ -58,6 +58,13 @@ public enum ShellPredicateEvaluator {
       return (result.succeeded, Date().timeIntervalSince(started))
     }
 
+  static func shellExecutableURL() throws -> URL {
+    guard RemoteDaemons.isRampedOn else {
+      return URL(fileURLWithPath: ZshLocator.defaultPath)
+    }
+    return try ZshLocator.requireExecutableURL()
+  }
+
   /// A pipe, deliberately not a PTY. This used to run through `PTYProcessSession`, and
   /// that transport ate the answer: on macOS a PTY's unread buffer is not guaranteed to
   /// survive the child's exit, and under a background-QoS launchd daemon the reader
@@ -69,13 +76,6 @@ public enum ShellPredicateEvaluator {
   /// pipe output readable after exit, and nothing here needs a terminal — the command
   /// is a predicate or metric script, not an interactive session. The pipe also ends
   /// the PTY's `^D\b\b` prelude garbling single-line output.
-  static func shellExecutableURL() throws -> URL {
-    guard RemoteDaemons.isRampedOn else {
-      return URL(fileURLWithPath: ZshLocator.defaultPath)
-    }
-    return try ZshLocator.requireExecutableURL()
-  }
-
   private static func run(
     _ predicate: ShellPredicate, mergeStderr: Bool = false
   ) async -> (succeeded: Bool, output: String)? {

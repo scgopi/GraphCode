@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 
@@ -67,15 +68,212 @@ struct LinuxReadinessTests {
   @Test
   func zmxLocatorFallsBackToProcessPathIfLoginShellFindsNothing() {
     let supportBin = URL(fileURLWithPath: "/tmp/gc-support/bin", isDirectory: true)
+    var loginLookups = 0
 
     let resolved = ZmxLocator.resolveUnix(
       supportBinDirectory: supportBin,
       rampedOn: true,
       isExecutable: { $0 == "/usr/bin/zmx" },
-      loginShellLookup: { nil },
+      loginShellLookup: {
+        loginLookups += 1
+        return nil
+      },
       processPathLookup: { "/usr/bin/zmx" })
 
     #expect(resolved.path == "/usr/bin/zmx")
+    #expect(loginLookups == 0)
+  }
+
+  @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/bin/zsh")))
+  func zmxLocatorTimeoutKillsInteractiveZshWithSigkill() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-zmx-slow-\(UUID().uuidString)", isDirectory: true)
+    let zdotDir = root.appendingPathComponent("zdot", isDirectory: true)
+    let pidFile = root.appendingPathComponent("shell.pid")
+    try FileManager.default.createDirectory(at: zdotDir, withIntermediateDirectories: true)
+    defer {
+      if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+        let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
+      {
+        _ = kill(pid, SIGKILL)
+      }
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    try Data("zmodload zsh/zselect\necho $$ > '\(pidFile.path)'\nzselect -t 3000\n".utf8)
+      .write(to: zdotDir.appendingPathComponent(".zshrc"))
+
+    let found = ZmxLocator.loginShellZmxPath(
+      zshPath: "/bin/zsh",
+      environment: [
+        "HOME": root.path,
+        "ZDOTDIR": zdotDir.path,
+        "PATH": "/usr/bin:/bin",
+      ],
+      timeout: 0.5,
+      isExecutable: { _ in false })
+
+    #expect(found == nil)
+    let pidText = try String(contentsOf: pidFile, encoding: .utf8)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let pid = try #require(Int32(pidText))
+    usleep(100_000)
+    let alive = kill(pid, 0) == 0
+    #expect(!alive, "timed-out interactive zsh pid \(pid) survived timeout")
+  }
+
+  @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/bin/zsh")))
+  func zmxLocatorReturnsNilPromptlyWhenBackgroundJobHoldsPipeOpenAndZmxIsMissing() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-zmx-bgmiss-\(UUID().uuidString)", isDirectory: true)
+    let zdotDir = root.appendingPathComponent("zdot", isDirectory: true)
+    let bgPidFile = root.appendingPathComponent("bg.pid")
+    try FileManager.default.createDirectory(at: zdotDir, withIntermediateDirectories: true)
+    defer {
+      if let text = try? String(contentsOf: bgPidFile, encoding: .utf8),
+        let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
+      {
+        _ = kill(pid, SIGKILL)
+      }
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    let zshrc = """
+      sleep 20 &
+      echo $! > '\(bgPidFile.path)'
+      """
+    try Data(zshrc.utf8).write(to: zdotDir.appendingPathComponent(".zshrc"))
+
+    let started = Date()
+    let found = ZmxLocator.loginShellZmxPath(
+      zshPath: "/bin/zsh",
+      environment: [
+        "HOME": root.path,
+        "ZDOTDIR": zdotDir.path,
+        "PATH": "/usr/bin:/bin",
+      ],
+      isExecutable: { _ in false })
+    let elapsed = Date().timeIntervalSince(started)
+
+    #expect(found == nil)
+    #expect(elapsed < 2.0, "loginShellZmxPath waited \(elapsed)s after shell exit")
+  }
+
+  @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/bin/zsh")))
+  func zmxLocatorReturnsMarkerEvenWhenZshrcStartsBackgroundJobHoldingPipeOpen() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-zmx-bg-\(UUID().uuidString)", isDirectory: true)
+    let binDir = root.appendingPathComponent("bin", isDirectory: true)
+    let zdotDir = root.appendingPathComponent("zdot", isDirectory: true)
+    let bgPidFile = root.appendingPathComponent("bg.pid")
+    try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: zdotDir, withIntermediateDirectories: true)
+    defer {
+      if let text = try? String(contentsOf: bgPidFile, encoding: .utf8),
+        let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
+      {
+        _ = kill(pid, SIGKILL)
+      }
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    let fakeZmx = binDir.appendingPathComponent("zmx")
+    try Data("#!/bin/sh\necho fake\n".utf8).write(to: fakeZmx)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: fakeZmx.path)
+
+    let zshrc = """
+      sleep 20 &
+      echo $! > '\(bgPidFile.path)'
+      export PATH="\(binDir.path):$PATH"
+      """
+    try Data(zshrc.utf8).write(to: zdotDir.appendingPathComponent(".zshrc"))
+
+    let started = Date()
+    let found = ZmxLocator.loginShellZmxPath(
+      zshPath: "/bin/zsh",
+      environment: [
+        "HOME": root.path,
+        "ZDOTDIR": zdotDir.path,
+        "PATH": "/usr/bin:/bin",
+      ])
+    let elapsed = Date().timeIntervalSince(started)
+
+    #expect(found == fakeZmx.path)
+    #expect(elapsed < 2.0, "loginShellZmxPath waited \(elapsed)s for background job EOF")
+  }
+
+  @Test
+  func zmxLocatorCacheKeepsExecutablePathForeverAndNeverReplacesWithFailure() {
+    let cache = ZmxLocator.FallbackCache()
+    var executable = true
+    var probes = 0
+    let t0 = Date(timeIntervalSince1970: 1_000)
+
+    let first = cache.lookup(
+      cacheKey: "k", now: t0,
+      isExecutable: { $0 == "/opt/zmx" && executable },
+      compute: {
+        probes += 1
+        return "/opt/zmx"
+      })
+    #expect(first == "/opt/zmx")
+    #expect(probes == 1)
+
+    // Well past the old 60s TTL: still executable, so must keep cached path without re-probing.
+    let later = cache.lookup(
+      cacheKey: "k", now: t0.addingTimeInterval(3_600),
+      isExecutable: { $0 == "/opt/zmx" && executable },
+      compute: {
+        probes += 1
+        return nil
+      })
+    #expect(later == "/opt/zmx")
+    #expect(probes == 1)
+
+    // Once the binary is removed, re-probing runs and updates the cache.
+    executable = false
+    let afterRemoval = cache.lookup(
+      cacheKey: "k", now: t0.addingTimeInterval(3_601),
+      isExecutable: { $0 == "/opt/zmx" && executable },
+      compute: {
+        probes += 1
+        return nil
+      })
+    #expect(afterRemoval == nil)
+    #expect(probes == 2)
+  }
+
+  @Test
+  func zmxLocatorCacheSerializesConcurrentProbesIntoASingleRun() async {
+    let cache = ZmxLocator.FallbackCache()
+    let lock = NSLock()
+    var probes = 0
+
+    let results = await withTaskGroup(of: String?.self) { group in
+      for _ in 0..<6 {
+        group.addTask {
+          cache.lookup(
+            cacheKey: "concurrent",
+            isExecutable: { $0 == "/opt/zmx" },
+            compute: {
+              lock.lock()
+              probes += 1
+              lock.unlock()
+              usleep(150_000)
+              return "/opt/zmx"
+            })
+        }
+      }
+      var collected: [String?] = []
+      for await value in group {
+        collected.append(value)
+      }
+      return collected
+    }
+
+    #expect(probes == 1)
+    #expect(results == Array(repeating: "/opt/zmx", count: 6))
   }
 
   @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/bin/zsh")))
@@ -107,7 +305,9 @@ struct LinuxReadinessTests {
       ])
     #expect(found == fakeZmx.path)
   }
+}
 
+extension LinuxReadinessTests {
   // MARK: - (b) ZshLocator PATH lookup and missing-zsh error (gated on RemoteDaemons.isRampedOn)
 
   @Test

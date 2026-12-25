@@ -1,55 +1,101 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// Where to find the `zmx` binary — see docs/07-roadmap.md's zmx integration.
 /// `make install-zmx` copies the build output here, mirroring how `graphcoded` itself
 /// lives under `~/.graphcode`: a fixed, known path is simpler than requiring `zmx` on the
 /// app's (often minimal, launchd-provided) `PATH`.
 public enum ZmxLocator {
   private static let probeMarker = "__GC_ZMX_PATH__"
-  private static let probeTimeoutSeconds: TimeInterval = 5
-  private static let cacheTTLSeconds: TimeInterval = 60
-  private static let missCacheTTLSeconds: TimeInterval = 5
+  static let probeTimeoutSeconds: TimeInterval = 5
+  static let missCacheTTLSeconds: TimeInterval = 5
 
-  private final class FallbackCache: @unchecked Sendable {
+  final class FallbackCache: @unchecked Sendable {
     static let shared = FallbackCache()
-    private let lock = NSLock()
+    private let stateLock = NSLock()
+    private let probeLock = NSLock()
     private var key: String?
     private var resolvedPath: String?
-    private var expiresAt: Date = .distantPast
+    private var missExpiresAt: Date = .distantPast
 
     func lookup(
       cacheKey: String,
+      now: Date = Date(),
       isExecutable: (String) -> Bool,
       compute: () -> String?
     ) -> String? {
-      let now = Date()
-      lock.lock()
-      if key == cacheKey, now < expiresAt {
-        let cached = resolvedPath
-        if cached == nil || (cached.map(isExecutable) == true) {
-          lock.unlock()
-          return cached
-        }
+      if let hit = fastPath(cacheKey: cacheKey, now: now, isExecutable: isExecutable) {
+        return hit.value
       }
-      lock.unlock()
+
+      // Single-flight: only one caller probes the login shell at a time.
+      probeLock.lock()
+      defer { probeLock.unlock() }
+
+      if let hit = fastPath(cacheKey: cacheKey, now: now, isExecutable: isExecutable) {
+        return hit.value
+      }
 
       let computed = compute()
-      let ttl = computed == nil ? missCacheTTLSeconds : cacheTTLSeconds
-      lock.lock()
+      stateLock.lock()
+      defer { stateLock.unlock() }
+
+      if let computed, !computed.isEmpty, isExecutable(computed) {
+        key = cacheKey
+        resolvedPath = computed
+        missExpiresAt = .distantPast
+        return computed
+      }
+
+      // Never replace a still-executable found path with a failed re-probe.
+      if key == cacheKey, let existing = resolvedPath, isExecutable(existing) {
+        return existing
+      }
+
       key = cacheKey
-      resolvedPath = computed
-      expiresAt = Date().addingTimeInterval(ttl)
-      lock.unlock()
-      return computed
+      resolvedPath = nil
+      missExpiresAt = now.addingTimeInterval(missCacheTTLSeconds)
+      return nil
+    }
+
+    private struct CacheHit {
+      let value: String?
+    }
+
+    private func fastPath(
+      cacheKey: String, now: Date, isExecutable: (String) -> Bool
+    ) -> CacheHit? {
+      stateLock.lock()
+      defer { stateLock.unlock() }
+      guard key == cacheKey else { return nil }
+      if let cached = resolvedPath {
+        // Keep a found path for as long as it remains executable; never expire on a timer.
+        return isExecutable(cached) ? CacheHit(value: cached) : nil
+      }
+      return now < missExpiresAt ? CacheHit(value: nil) : nil
     }
 
     func reset() {
-      lock.lock()
+      stateLock.lock()
       key = nil
       resolvedPath = nil
-      expiresAt = .distantPast
-      lock.unlock()
+      missExpiresAt = .distantPast
+      stateLock.unlock()
     }
+  }
+
+  /// Resolves and caches the fallback `zmx` path once at daemon startup before serving so
+  /// synchronous `binaryURL` / `isInstalled` reads never block concurrency threads.
+  public static func warm() {
+    #if !os(Windows)
+      guard RemoteDaemons.isRampedOn else { return }
+      _ = binaryURL
+    #endif
   }
 
   public static var binaryURL: URL {
@@ -112,11 +158,12 @@ public enum ZmxLocator {
     let supportBinary = supportBinDirectory.appendingPathComponent("zmx")
     guard rampedOn else { return supportBinary }
     if isExecutable(supportBinary.path) { return supportBinary }
-    if let loginPath = loginShellLookup(), !loginPath.isEmpty, isExecutable(loginPath) {
-      return URL(fileURLWithPath: loginPath)
-    }
+    // Try process PATH first (free, no subprocess) before spawning an interactive login shell.
     if let envPath = processPathLookup(), !envPath.isEmpty, isExecutable(envPath) {
       return URL(fileURLWithPath: envPath)
+    }
+    if let loginPath = loginShellLookup(), !loginPath.isEmpty, isExecutable(loginPath) {
+      return URL(fileURLWithPath: loginPath)
     }
     return supportBinary
   }
@@ -137,58 +184,138 @@ public enum ZmxLocator {
   static func loginShellZmxPath(
     zshPath: String,
     environment: [String: String] = ProcessInfo.processInfo.environment,
+    timeout: TimeInterval = probeTimeoutSeconds,
     isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
   ) -> String? {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: zshPath)
-    // `+m` disables job control (MONITOR) so `zsh -i` never stops on SIGTTIN/SIGTTOU when
-    // invoked from a background daemon without a controlling tty, while still sourcing `.zshrc`.
-    process.arguments = [
-      "+m", "-i", "-l", "-c",
-      "p=$(whence -p -- zmx 2>/dev/null) && printf '\\n\(probeMarker)%s\\n' \"$p\"",
-    ]
-    var probeEnv = environment
-    for key in probeEnv.keys where AgentEnvironment.isInheritedAgentIdentity(key) {
-      probeEnv.removeValue(forKey: key)
-    }
-    process.environment = probeEnv
+    #if canImport(Darwin) || canImport(Glibc)
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: zshPath)
+      // `+m` disables job control (MONITOR) so `zsh -i` never stops on SIGTTIN/SIGTTOU when
+      // invoked from a background daemon without a controlling tty, while still sourcing `.zshrc`.
+      process.arguments = [
+        "+m", "-i", "-l", "-c",
+        "p=$(whence -p -- zmx 2>/dev/null) && printf '\\n\(probeMarker)%s\\n' \"$p\"",
+      ]
+      var probeEnv = environment
+      for key in probeEnv.keys where AgentEnvironment.isInheritedAgentIdentity(key) {
+        probeEnv.removeValue(forKey: key)
+      }
+      process.environment = probeEnv
 
-    let stdout = Pipe()
-    process.standardOutput = stdout
-    process.standardError = DiscardedStream.handle()
-    process.standardInput = FileHandle.nullDevice
+      let stdout = Pipe()
+      process.standardOutput = stdout
+      process.standardError = DiscardedStream.handle()
+      process.standardInput = FileHandle.nullDevice
 
-    final class OutputBox: @unchecked Sendable {
-      var data = Data()
-    }
-    let collected = OutputBox()
-    let group = DispatchGroup()
-    group.enter()
-    process.terminationHandler = { _ in group.leave() }
-
-    do {
-      try process.run()
-    } catch {
-      process.terminationHandler = nil
-      group.leave()
+      do {
+        try process.run()
+      } catch {
+        try? stdout.fileHandleForWriting.close()
+        try? stdout.fileHandleForReading.close()
+        return nil
+      }
       try? stdout.fileHandleForWriting.close()
+
+      let readHandle = stdout.fileHandleForReading
+      let readFD = readHandle.fileDescriptor
+      let currentFlags = fcntl(readFD, F_GETFL)
+      if currentFlags != -1 {
+        _ = fcntl(readFD, F_SETFL, currentFlags | O_NONBLOCK)
+      }
+
+      var accumulated = Data()
+      var buffer = [UInt8](repeating: 0, count: 4096)
+      var foundPath: String?
+
+      func drainReadable() -> Bool {
+        var sawEOF = false
+        while true {
+          let count = read(readFD, &buffer, buffer.count)
+          if count > 0 {
+            accumulated.append(contentsOf: buffer[0..<count])
+          } else if count == 0 {
+            sawEOF = true
+            break
+          } else if errno == EINTR {
+            continue
+          } else {
+            break
+          }
+        }
+        return sawEOF
+      }
+
+      // Poll until a complete marker line arrives, the shell exits (even if a `.zshrc`
+      // background job holds stdout open), or the timeout expires.
+      let deadline = Date().addingTimeInterval(timeout)
+      while true {
+        let remaining = deadline.timeIntervalSinceNow
+        if remaining <= 0 { break }
+        let sliceMs = Int32(max(1, min(50, Int(remaining * 1000))))
+        var descriptor = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&descriptor, 1, sliceMs)
+        if ready > 0 {
+          let sawEOF = drainReadable()
+          if let matched = parseCompleteMarkerLine(accumulated, isExecutable: isExecutable) {
+            foundPath = matched
+            break
+          }
+          if sawEOF || (descriptor.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
+            break
+          }
+        }
+        if !process.isRunning {
+          _ = drainReadable()
+          break
+        }
+      }
+
+      try? readHandle.close()
+      if process.isRunning {
+        // Interactive zsh ignores SIGTERM; give a shell that just printed the marker a brief
+        // chance to exit cleanly, then SIGKILL and reap so neither the shell nor a reader leaks.
+        if foundPath != nil {
+          let graceEnd = Date().addingTimeInterval(0.05)
+          while process.isRunning && Date() < graceEnd {
+            usleep(5_000)
+          }
+        }
+        if process.isRunning {
+          _ = kill(process.processIdentifier, SIGKILL)
+        }
+      }
+      process.waitUntilExit()
+
+      if let foundPath { return foundPath }
+      guard let output = String(data: accumulated, encoding: .utf8) else { return nil }
+      return parseLoginShellOutput(output, isExecutable: isExecutable)
+    #else
       return nil
-    }
-    try? stdout.fileHandleForWriting.close()
+    #endif
+  }
 
-    group.enter()
-    DispatchQueue.global(qos: .utility).async {
-      collected.data = stdout.fileHandleForReading.readDataToEndOfFile()
-      group.leave()
+  static func parseCompleteMarkerLine(
+    _ data: Data,
+    isExecutable: (String) -> Bool
+  ) -> String? {
+    guard let output = String(data: data, encoding: .utf8) else { return nil }
+    var searchStart = output.startIndex
+    while let markerRange = output.range(of: probeMarker, range: searchStart..<output.endIndex) {
+      let lineStart = markerRange.lowerBound
+      let atLineBoundary =
+        lineStart == output.startIndex || output[output.index(before: lineStart)].isNewline
+      if atLineBoundary,
+        let newline = output[markerRange.upperBound...].firstIndex(where: \.isNewline)
+      {
+        let path = String(output[markerRange.upperBound..<newline])
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !path.isEmpty, isExecutable(path) {
+          return path
+        }
+      }
+      searchStart = markerRange.upperBound
     }
-
-    if group.wait(timeout: .now() + probeTimeoutSeconds) == .timedOut {
-      if process.isRunning { process.terminate() }
-      return nil
-    }
-
-    guard let output = String(data: collected.data, encoding: .utf8) else { return nil }
-    return parseLoginShellOutput(output, isExecutable: isExecutable)
+    return nil
   }
 
   static func parseLoginShellOutput(
