@@ -42,9 +42,9 @@ public static class HostSelfTests
         IReadOnlyList<IValidationSuite> split = [suite, new StaticSuite("ps.ui-capture", ["ps.ui-capture"]),
             new StaticSuite("ps.ui-capture-scenes", ["ps.ui-capture-scenes"]),
             new StaticSuite("ps.ui-capture-quick-chat", ["ps.ui-capture-quick-chat"]), new StaticSuite("ps.ui-scenario", ["ps.ui-scenario"]),
-            new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("host.missing-providers", ["host.missing-providers"]),
+            new StaticSuite("ps.action-worker", ["ps.action-worker"]),
             new StaticSuite("host.legacy-ownership.shell-scope", ["host.legacy-ownership.shell-scope"]),
-            .. InvocationParts.BesideScenesSuites.Select(id => new StaticSuite(id, [id])),
+            .. InvocationParts.BesideScenesSuites.Concat(InvocationParts.BesideQuickChatSuites).Select(id => new StaticSuite(id, [id])),
             new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
         IReadOnlyList<RequiredUnit> splitUnits = [.. split.SelectMany(value => value.UnitIds)
             .Append("test.orphan").Select(id => new RequiredUnit(id, "Host", 1))];
@@ -58,6 +58,14 @@ public static class HostSelfTests
             "the parts lost or repeated a suite or a required unit"));
         Check("part-keeps-orphaned-unit", () => Assert(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)
             .Any(value => value.Id == "test.orphan"), "a unit without an executor vanished from every part"));
+        Check("part-refuses-split-composite", () =>
+        {
+            IReadOnlyList<RequiredUnit> composite =
+                [.. splitUnits, new RequiredUnit("test.composite", "Host", 1, CompositeOf: ["test.case", "ui.pilot"])];
+            try { InvocationParts.Required(InvocationParts.Contracts, composite, split); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("a composite unit was split from the results that prove it");
+        });
         Check("unknown-part", () =>
         {
             try { InvocationParts.Suites("other", split); }
