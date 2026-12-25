@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param()
+param(
+  # Runs once the Zig products are built, so a Swift build in the background
+  # overlaps them. Every package below needs both.
+  [scriptblock] $CompleteSwiftBuild
+)
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
@@ -75,6 +79,7 @@ try {
       "-Dversion=1.2.3" -Doptimize=ReleaseSafe
   } finally { Pop-Location }
   if ($LASTEXITCODE -ne 0) { throw "could not build versioned GraphCode Windows artifact" }
+  if ($CompleteSwiftBuild) { & $CompleteSwiftBuild }
   $fixtureBin = Join-Path $fixture "nested space\unicode-日本\bin"
   New-Item -ItemType Directory -Force -Path $fixtureBin | Out-Null
   $release = $null

@@ -935,7 +935,10 @@ or visual parity evidence.
 **Packaging.** Real packaging rebuilds its own inputs on its runner: the Swift
 release products and runtime, the pinned Winghostty host library, and the zmx
 package fetch. It does not download artifacts from the shell integration job,
-so the two run in parallel.
+so the two run in parallel. In both jobs `Start-SwiftReleaseBuild.ps1` runs the
+Swift release build in the background while the Zig products build. `validate.ps1`
+waits for it before the first package or smoke and fails if it failed. Without that
+script, `validate.ps1` builds Swift in the foreground.
 
 **Caches.**
 - The pinned Zig toolchains are cached, keyed on `bootstrap.ps1`.

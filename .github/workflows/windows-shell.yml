@@ -116,6 +116,12 @@ jobs:
           swift-build: 6.3.3-RELEASE
           cache: true
 
+      # Runs beside the steps below; validate.ps1 waits for it where it needs it.
+      - name: Start Swift release build
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./Tools/windows/Start-SwiftReleaseBuild.ps1
+
       - name: Restore pinned Zig toolchains
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -244,6 +250,12 @@ jobs:
           swift-version: swift-6.3.3-release
           swift-build: 6.3.3-RELEASE
           cache: true
+
+      # Runs beside the steps below; validate.ps1 waits for it where it needs it.
+      - name: Start Swift release build
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./Tools/windows/Start-SwiftReleaseBuild.ps1
 
       - name: Restore pinned Zig toolchains
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
