@@ -23,6 +23,7 @@ import PackageDescription
       "CLI/GraphcodeCommand.swift",
       "IPC",
       "Platform",
+      "Relay",
       "Deadline.swift",
       "DaemonBootstrap.swift",
       "GraphExportBundle.swift",
