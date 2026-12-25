@@ -133,14 +133,18 @@ public struct ProjectPersistence: Sendable {
   /// (271 KB of 323 KB on the graph that filed #307) and changes only when a post lands,
   /// while the graph changes on every memo, state tick and cursor move — the same
   /// argument #293 made for the wire, applied to the file.
-  public func saveGraph(_ graph: LoopGraph) {
+  ///
+  /// Returns whether both files hold what the graph says. `durably` also waits for them to
+  /// reach the disk, which an ordinary save does not.
+  @discardableResult
+  public func saveGraph(_ graph: LoopGraph, durably: Bool = false) -> Bool {
     var slim = graph
     slim.mailroom = []
-    guard let data = try? JSONEncoder().encode(slim) else { return }
+    guard let data = try? JSONEncoder().encode(slim) else { return false }
     do {
-      try data.write(to: fileURL(forProjectPath: graph.project.path), options: .atomic)
+      try Self.write(data, to: fileURL(forProjectPath: graph.project.path), durably: durably)
     } catch {
-      return
+      return false
     }
     removeLegacyGraphIfMatching(path: graph.project.path)
     let roomURL = mailroomURL(forProjectPath: graph.project.path)
@@ -148,26 +152,46 @@ public struct ProjectPersistence: Sendable {
     guard
       !Self.roomDigests.matches(digest, for: roomURL.path)
         || !FileManager.default.fileExists(atPath: roomURL.path)
-    else { return }
+    else { return !durably || Self.syncWritten(roomURL) }
     if graph.mailroom.isEmpty {
       do {
         try FileManager.default.removeItem(at: roomURL)
       } catch  where !FileManager.default.fileExists(atPath: roomURL.path) {
         Self.roomDigests.set(digest, for: roomURL.path)
       } catch {
-        return
+        return false
       }
     } else if let room = try? JSONEncoder().encode(graph.mailroom) {
       do {
-        try room.write(to: roomURL, options: .atomic)
+        try Self.write(room, to: roomURL, durably: durably)
       } catch {
-        return
+        return false
       }
     } else {
-      return
+      return false
     }
     Self.roomDigests.set(digest, for: roomURL.path)
     try? FileManager.default.removeItem(at: legacyMailroomURL(forProjectPath: graph.project.path))
+    return true
+  }
+
+  private static func write(_ data: Data, to url: URL, durably: Bool) throws {
+    if durably {
+      try DurableFile.replace(url, with: data)
+    } else {
+      try data.write(to: url, options: .atomic)
+    }
+  }
+
+  /// The room did not change, but the save that wrote it may not have been a durable one.
+  private static func syncWritten(_ url: URL) -> Bool {
+    do {
+      try DurableFile.sync(url)
+      try DurableFile.syncDirectory(url.deletingLastPathComponent())
+      return true
+    } catch {
+      return false
+    }
   }
 
   /// What the room last written for each project looked like, so an unchanged room is

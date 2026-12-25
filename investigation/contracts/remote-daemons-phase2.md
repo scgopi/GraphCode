@@ -98,6 +98,9 @@ Owns `ProjectRegistry.swift`.
   commands to the host and shows the host's graph to its own clients under the Mac's name,
   with its own rising revision, as events that shipped apps already understand.
 - The host daemon sends what it does not own through `hub.sock`, and saves what may be saved.
+- Once a host's daemon owns `graphcoded.sock`, loops of that host's other projects, which the
+  Mac still owns, reach it there too. Everything they can do today must work through
+  `hub.sock`, for the Python client and for the real CLI, live answers included.
 - Offline: clients keep the last graph. How the app marks it offline is phase 5.
 
 ## Proof for the phase

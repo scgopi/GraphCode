@@ -91,6 +91,9 @@ public actor GraphStore {
   // Tests observe actual queue admission instead of guessing with sleeps.
   var queuedCommandSequence: UInt64 { nextCommandID }
   private let onGraphChanged: (@Sendable (LoopGraph) -> Void)?
+  /// Must queue the save before it returns, so that saves land in the order this actor
+  /// asked for them. The completion says whether it reached the disk.
+  private let onSaveDurably: (@Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void)?
   private let onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])?
   private let onConnectionFailure: (@Sendable (UUID) -> Void)?
   private let onEnsureSession: (@Sendable (LoopNode, String?) -> Void)?
@@ -284,7 +287,16 @@ public actor GraphStore {
     var resumesIfAbsent: Bool = false
   }
 
-  private var pendingFollowUps: [PendingFollowUp] = []
+  private var pendingFollowUps: [PendingFollowUp]
+  /// The mail in the newest save asked for, of either kind.
+  private var writtenMail: SavedMail
+  /// The mail known to be on the disk, or `nil` once an ordinary save has written something
+  /// else over it — see `secureQueuedMail`.
+  private var securedMail: SavedMail?
+  /// Mail found in the file is kept and delivered even if the flag has since been turned off.
+  private let loadedSavedMail: Bool
+  private var isClosed = false
+  static let mailSaveDeadline: Duration = .seconds(5)
   private var unknownNotedAt: [UUID: Date] = [:]
   /// When the drain last resumed a session on behalf of queued work, so a resumed session
   /// that is still starting (and so still reads absent) is not resumed again every pass.
@@ -451,6 +463,9 @@ public actor GraphStore {
     graph: LoopGraph = LoopGraph(project: ProjectRef(path: "", name: "Untitled")),
     deliveryDeadline: Duration = .seconds(45),
     onGraphChanged: (@Sendable (LoopGraph) -> Void)? = nil,
+    onSaveDurably: (
+      @Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void
+    )? = nil,
     onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])? = nil,
     onConnectionFailure: (@Sendable (UUID) -> Void)? = nil,
     onEnsureSession: (@Sendable (LoopNode, String?) -> Void)? = nil,
@@ -507,7 +522,15 @@ public actor GraphStore {
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
   ) {
+    let savedMail = graph.savedMail ?? SavedMail()
+    var graph = graph
+    graph.savedMail = nil
     self.graph = graph
+    pendingFollowUps = savedMail.followUps.map(PendingFollowUp.init(saved:))
+    loadedSavedMail = !savedMail.isEmpty
+    writtenMail = savedMail
+    securedMail = savedMail
+    self.onSaveDurably = onSaveDurably
     self.subGraphDepth = subGraphDepth
     self.panesLaunchAttendedSessions = panesLaunchAttendedSessions
     self.onGraphChanged = onGraphChanged
@@ -566,6 +589,9 @@ public actor GraphStore {
         await CodespaceRunningCheck.shared.isRunning(host)
       }
     self.titleLaunchHoldDuration = titleLaunchHoldDuration
+    if loadedSavedMail {
+      Task { await self.drainPendingFollowUps() }
+    }
   }
 
   /// The store's one way to ask what a session is doing, and the only place the answer
@@ -1150,8 +1176,13 @@ public actor GraphStore {
     return result
   }
 
+  /// The project is about to be deleted. A drain still typing must not save its mail after
+  /// that, or it would put the graph file back.
   func finishQueuedCommands() async {
     _ = await commandTail?.value
+    isClosed = true
+    pendingFollowUps = []
+    syncFollowUpPoller()
   }
 
   private static func allowsDrainRecoveryWhileHandling(_ command: GraphCommand) -> Bool {
@@ -1564,6 +1595,11 @@ public actor GraphStore {
     // A `node send` is acknowledged before the drain, not after it: the drain types any
     // follow-up an idle target can take now, and the CLI's ten-second wait for its
     // verdict is not the place to spend that.
+    if command.isFollowUpMessage, await !secureQueuedMail() {
+      announceError(
+        "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) will be lost "
+          + "if graphcoded restarts before it is delivered")
+    }
     var errors: [String] = []
     var acknowledged: LoopGraph?
     if case .messageNode = command {
@@ -3240,7 +3276,7 @@ public actor GraphStore {
     let delivered = mailbox.highestDeliveredID ?? current
     guard delivered > current else { return mailbox }
     graph.nodes[id: readerID]?.lastMailroomRead = delivered
-    onGraphChanged?(graph)
+    persistGraph()
     return mailbox
   }
 
@@ -4510,6 +4546,52 @@ public actor GraphStore {
     return recorded
   }
 
+  private var savesQueuedMail: Bool {
+    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isRampedOn || loadedSavedMail)
+  }
+
+  /// Everything still owed, in order, wherever a drain in progress is holding it.
+  private var queuedMail: SavedMail {
+    let inFlight = drainInFlight.map { [$0] } ?? []
+    return SavedMail(
+      followUps: (drainDeferred + inFlight + drainBatch + pendingFollowUps).map(\.saved))
+  }
+
+  private func persistGraph() {
+    guard savesQueuedMail else {
+      onGraphChanged?(graph)
+      return
+    }
+    let mail = queuedMail
+    writtenMail = mail
+    if mail != securedMail { securedMail = nil }
+    onGraphChanged?(graph.carrying(mail))
+  }
+
+  /// Puts the queue on the disk if it is not already there, and says whether it is.
+  ///
+  /// Asked before a follow-up is acknowledged, and again as soon as one has been typed. A
+  /// crash in the moment between typing and this save types that one message again: the
+  /// other order would lose it.
+  @discardableResult
+  private func secureQueuedMail() async -> Bool {
+    guard savesQueuedMail, let onSaveDurably else { return true }
+    let mail = queuedMail
+    guard mail != securedMail else { return true }
+    writtenMail = mail
+    let attempt = DeliveryAttempt()
+    onSaveDurably(graph.carrying(mail)) { saved in Task { await attempt.complete(saved) } }
+    let saved = await withDeadline(Self.mailSaveDeadline) { await attempt.wait() } ?? false
+    if saved {
+      if writtenMail == mail { securedMail = mail }
+    } else {
+      DaemonLog.shared.record(
+        "mail-save-failed",
+        DaemonRequestContext.fields + [("queued", String(mail.followUps.count))])
+    }
+    return saved
+  }
+
   private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
     if RemoteDaemons.isRampedOn, let followUps {
       followUps.append(followUp)
@@ -4579,6 +4661,11 @@ public actor GraphStore {
   }
 
   private func drainPendingFollowUps() async {
+    await typePendingFollowUps()
+    await secureQueuedMail()
+  }
+
+  private func typePendingFollowUps() async {
     guard !pendingFollowUps.isEmpty else {
       syncFollowUpPoller()
       return
@@ -4800,7 +4887,7 @@ public actor GraphStore {
           finishTimedOutDelivery(pending.id, confirmed: result)
           // A failure learned this late has no command to ride the drain of; without
           // its own it waits for the next poll to retry, or for good if none comes.
-          if !result { await drainPendingFollowUps() }
+          if result { await secureQueuedMail() } else { await drainPendingFollowUps() }
         }
         DaemonLog.shared.record(
           "delivery-stall",
@@ -4827,6 +4914,10 @@ public actor GraphStore {
         }
       }
       drainInFlight = nil
+      if delivered {
+        await secureQueuedMail()
+        guard drainOwner == owner else { return }
+      }
     }
   }
 
@@ -5618,7 +5709,7 @@ public actor GraphStore {
 
   private func broadcast() async {
     let started = Date()
-    onGraphChanged?(graph)
+    persistGraph()
     DaemonLog.shared.record(
       "persist",
       DaemonRequestContext.fields + [
@@ -5918,6 +6009,38 @@ private actor DeliveryAttempt {
   func wait() async -> Bool {
     if let result { return result }
     return await withCheckedContinuation { waiter = $0 }
+  }
+}
+
+extension GraphStore.PendingFollowUp {
+  init(saved: SavedMail.FollowUp) {
+    self.init(
+      id: saved.id, nodeID: saved.nodeID, text: saved.text, watchedPostID: saved.watchedPostID,
+      recorded: saved.recorded, resumesIfAbsent: saved.resumesIfAbsent)
+  }
+
+  var saved: SavedMail.FollowUp {
+    SavedMail.FollowUp(
+      id: id, nodeID: nodeID, text: text, watchedPostID: watchedPostID, recorded: recorded,
+      resumesIfAbsent: resumesIfAbsent)
+  }
+}
+
+extension GraphCommand {
+  fileprivate var isFollowUpMessage: Bool {
+    switch self {
+    case .messageNode(_, _, _, let followUp): return followUp == true
+    case .subGraphCommand(_, let command): return command.isFollowUpMessage
+    default: return false
+    }
+  }
+}
+
+extension LoopGraph {
+  fileprivate func carrying(_ mail: SavedMail) -> LoopGraph {
+    var copy = self
+    copy.savedMail = mail.isEmpty ? nil : mail
+    return copy
   }
 }
 
