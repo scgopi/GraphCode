@@ -80,12 +80,15 @@ zig_dir="$cache_dir/zig-${zig_host}-${ZIG_VERSION}"
 zig_bin="$zig_dir/zig"
 
 if [[ ! -x "$zig_bin" ]]; then
-  if ! command -v xz >/dev/null 2>&1; then
+  missing_pkgs=()
+  command -v curl >/dev/null 2>&1 || missing_pkgs+=(curl ca-certificates)
+  command -v xz >/dev/null 2>&1 || missing_pkgs+=(xz-utils)
+  if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
     if command -v apt-get >/dev/null 2>&1; then
       apt-get update -qq
-      apt-get install -y -qq --no-install-recommends xz-utils
+      apt-get install -y -qq --no-install-recommends "${missing_pkgs[@]}"
     else
-      echo "build-zmx: xz is required to extract the Zig tarball" >&2
+      echo "build-zmx: missing required tools: ${missing_pkgs[*]}" >&2
       exit 1
     fi
   fi
