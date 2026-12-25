@@ -40,7 +40,13 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
 
 - `RelayedCommand { id: UUID, origin: String, hops: Int, projectPath: String, command: GraphCommand }`.
   `id` is made once by the first sender and reused on every retry. More than 2 hops is an error.
-- Capability `relay.v1`, announced with the existing `announce(capabilities:)`.
+- Capability `relay.v1`. A client announces it with the existing `announce(capabilities:)`.
+  A daemon states it in an optional `capabilities` list in its v2 hello response: Unix
+  only, flag on only, left out otherwise so Windows and flag-off bytes do not change.
+- Send `relayedCommand` only on a connection whose hello listed `relay.v1`, checked again
+  on every reconnect. When it is not listed, the host is refused with a reason (update
+  GraphCode there) and saved messages stay saved.
+- Ignore names in the list that are not known. Accept the field in a hello response only.
 - Only messages and Mailroom posts may be saved for later: `messageNode`,
   `broadcastMessage`, `mailroomPost`. Everything else is answered now or refused now with an
   error naming the offline machine.
