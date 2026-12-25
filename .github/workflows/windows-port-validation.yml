@@ -131,6 +131,17 @@ jobs:
           $loaded = @(Get-Module -Name Pester | Where-Object { $_.Version.Major -eq 5 })
           if ($loaded.Count -ne 1) { throw 'Compiled validation requires exactly one loaded Pester 5 module.' }
 
+      # The image lists its Az modules on PSModulePath. The suites start hundreds of
+      # PowerShell processes with fresh module caches, and each one would analyze them.
+      - name: Leave the preinstalled Az modules off the module path
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kept = @($env:PSModulePath -split ';' | Where-Object { $_ -and $_ -notmatch '\\Modules\\az_' })
+          Write-Host "Module path entries kept: $($kept -join '; ')"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PSModulePath=$($kept -join ';')`n", [Text.UTF8Encoding]::new($false))
+
       - name: Verify complete compiled validation runner contract
         shell: pwsh
         # Each part takes about 7m; the cap still fits a whole run.

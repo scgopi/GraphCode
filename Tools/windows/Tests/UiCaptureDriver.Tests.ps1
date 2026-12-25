@@ -221,9 +221,10 @@ function Assert-CapTest {
 
 function Invoke-CapTest {
     param([string]$Name, [scriptblock]$Action)
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
     try {
         $detail = & $Action
-        $results.Add([ordered]@{ name = $Name; passed = $true; detail = $detail })
+        $results.Add([ordered]@{ name = $Name; passed = $true; seconds = $elapsed.Elapsed.TotalSeconds; detail = $detail })
         Write-Host "PASS $Name"
     } catch {
         $row = [ordered]@{ name = $Name; passed = $false; error = $_.Exception.ToString(); stack = $_.ScriptStackTrace }

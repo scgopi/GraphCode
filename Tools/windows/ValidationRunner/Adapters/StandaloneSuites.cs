@@ -147,6 +147,8 @@ public static class StandaloneSuites
                 ["-ScratchRoot", suiteRoot, "-PrebuiltFixtureManifest", manifest, "-PrebuiltFixtureManifestSha256", hash],
                 cancellationToken, value => EvidenceParser.CaptureDiagnostics(value, suiteRoot));
             var result = WithReceipt(EvidenceParser.Structured(Id, "UiCaptureDriver", output.Output, 182, 182), output);
+            foreach (var line in EvidenceParser.SlowestCases(Path.Combine(suiteRoot, "report.json"), 25))
+                Console.WriteLine(line);
             return [result with { Groups = EvidenceParser.CaptureGroups(Path.Combine(suiteRoot, "report.json"),
                 required.RequiredGroups ?? []) }];
         }

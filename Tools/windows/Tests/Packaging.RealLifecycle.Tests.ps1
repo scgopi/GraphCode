@@ -23,10 +23,16 @@ $oldSupport = $env:GRAPHCODE_SUPPORT_DIR
 $oldUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $pwsh = $PowerShellExecutable
 $completed = $false
+# The setup host sees only its own modules. Without a value it takes the machine's list, and
+# on hosted runners Windows PowerShell spends 20 seconds per run analyzing the Az modules.
+function Invoke-SetupHost([string[]] $hostArguments) {
+  $env:PSModulePath = Join-Path (Split-Path $pwsh -Parent) "Modules"
+  try { & $pwsh @hostArguments } finally { $env:PSModulePath = $null }
+}
 function Invoke-Package([string] $command, [hashtable] $extra = @{}) {
   $args = @("-NoProfile", "-File", $script, "-Command", $command)
   foreach ($key in $extra.Keys) { $args += @("-$key", [string] $extra[$key]) }
-  & $pwsh @args
+  Invoke-SetupHost $args
   if ($LASTEXITCODE -ne 0) { throw "real lifecycle $command failed" }
 }
 try {
@@ -69,8 +75,8 @@ try {
   $lockedShell = [IO.File]::Open((Join-Path $bin "graphcode-windows.exe"),
     [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
   try {
-    $lockedOutput = & $pwsh -NoProfile -File $script -Command Upgrade `
-      -Package $Package -InstallRoot $install 2>&1 | Out-String
+    $lockedOutput = Invoke-SetupHost @("-NoProfile", "-File", $script, "-Command", "Upgrade",
+      "-Package", $Package, "-InstallRoot", $install) 2>&1 | Out-String
     $lockedExit = $LASTEXITCODE
   } finally {
     $lockedShell.Dispose()
@@ -104,8 +110,8 @@ try {
   $entry.sha256 = (Get-FileHash $badDaemon -Algorithm SHA256).Hash.ToLowerInvariant()
   $manifest | ConvertTo-Json -Depth 10 | Set-Content $manifestPath
   $priorDaemonHash = (Get-FileHash (Join-Path $bin "graphcoded.exe")).Hash
-  & $pwsh -NoProfile -File $script -Command Upgrade `
-    -Package (Join-Path $badReach "GraphCode") -InstallRoot $install
+  Invoke-SetupHost @("-NoProfile", "-File", $script, "-Command", "Upgrade",
+    "-Package", (Join-Path $badReach "GraphCode"), "-InstallRoot", $install)
   if ($LASTEXITCODE -eq 0) { throw "daemon reachability failure was accepted" }
   $restoredDaemonHash = (Get-FileHash (Join-Path $bin "graphcoded.exe")).Hash
   $restored = @(Get-CimInstance Win32_Process | Where-Object {
@@ -119,8 +125,8 @@ try {
   Expand-Archive $Package -DestinationPath $bad
   Add-Content (Join-Path $bad "GraphCode\bin\graphcode.exe") corrupt
   $before = (Get-FileHash (Join-Path $bin "graphcode.exe")).Hash
-  & $pwsh -NoProfile -File $script -Command Upgrade `
-    -Package (Join-Path $bad "GraphCode") -InstallRoot $install
+  Invoke-SetupHost @("-NoProfile", "-File", $script, "-Command", "Upgrade",
+    "-Package", (Join-Path $bad "GraphCode"), "-InstallRoot", $install)
   $failure = $LASTEXITCODE
   $after = (Get-FileHash (Join-Path $bin "graphcode.exe")).Hash
   if ($failure -eq 0 -or $before -ne $after) { throw "failed upgrade did not preserve the prior installation" }

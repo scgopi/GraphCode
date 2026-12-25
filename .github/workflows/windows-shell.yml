@@ -83,6 +83,15 @@ jobs:
         shell: pwsh
         run: ./Tools/windows/Assert-ProviderCheckout.ps1 -ProviderRoot .ci-providers
 
+      # Zig checks the contents, so a restored build is only reused when it is current.
+      - name: Restore terminal VT library build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            graphcode-windows/.zig-cache/terminal-vt
+            graphcode-windows/.zig-cache/terminal-vt-global
+          key: windows-terminal-vt-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'graphcode-windows/build.zig', 'Tools/windows/bootstrap.ps1') }}
+
       - name: Run shell contracts and executable sections
         shell: pwsh
         run: ./Tools/windows/validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard ${{ matrix.shard }} -ShellTestShardCount 4 -ShellTestManifest .ci-sections/shard-${{ matrix.shard }}.json

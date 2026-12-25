@@ -66,37 +66,39 @@ function Get-ShellSectionCatalog([string] $path) {
   return , $names.ToArray()
 }
 
-# Measured hosted-runner seconds (windows-2022). Almost all of a heavy section is
-# test execution (allocation-failure sweeps), not compilation, so the hints only
-# balance the partition; they never decide whether a section runs.
+# Measured hosted-runner seconds (windows-2022), with the terminal VT library already in
+# its cache. The hints only balance the partition; they never decide whether a section runs.
 $sectionCostHints = @{
-  "Wire executable tests" = 56
+  "Wire executable tests" = 8
   "Codespace ingress dialog executable tests" = 10
-  "Forms and navigation executable tests" = 58
+  "Forms and navigation executable tests" = 5
   "Edge creation captured draft and scope pure tests" = 11
-  "Native dialog message-loop executable tests" = 72
-  "Context menu and gate fixture message executable tests" = 71
+  "Native dialog message-loop executable tests" = 16
+  "Context menu and gate fixture message executable tests" = 13
   "GDI+ asynchronous startup live test" = 15
-  "Product Settings executable tests" = 62
-  "Frame buffer executable tests" = 58
-  "Daemon client startup tests" = 68
-  "Terminal VT preparation and memory tests" = 76
+  "Product Settings executable tests" = 12
+  "Frame buffer executable tests" = 8
+  "Daemon client startup tests" = 14
+  "Terminal VT preparation and memory tests" = 20
   "Graph model executable tests" = 57
-  "Graph canvas executable tests" = 70
+  "Graph canvas executable tests" = 19
   "Worktree Git process regression tests" = 25
-  "Template library executable tests" = 58
+  "Template library executable tests" = 9
   "Custody child data-only executable tests" = 21
-  "Workspace teardown executable tests" = 72
-  "Sidebar executable tests" = 61
+  "Workspace teardown executable tests" = 22
+  "Sidebar executable tests" = 11
   "Canvas paint artifact codec contracts" = 28
   "Update offer dialog executable tests" = 13
-  "App shell executable tests" = 267
+  "App shell executable tests, part 1" = 120
+  "App shell executable tests, part 2" = 120
 }
+# Only this section runs GraphModel's long allocation-failure sweeps. The modules that
+# import GraphModel would each repeat the same tests, so the other sections skip them.
+$modelSweepSection = "Graph model executable tests"
 # Sections that consume zig-out\lib\ghostty-vt-static.lib must share a shard
 # with the section that prepares it, and run after it (catalog order).
 $sectionAffinity = @{
   "Terminal input queue tests" = "Terminal VT preparation and memory tests"
-  "App shell executable tests" = "Terminal VT preparation and memory tests"
 }
 
 function Get-ShellSectionPlan([string[]] $catalog, [int] $count) {
@@ -118,7 +120,7 @@ function Get-ShellSectionPlan([string[]] $catalog, [int] $count) {
     $groups[$anchor].Cost += $cost
     $groups[$anchor].Members.Add($name)
   }
-  foreach ($name in @($sectionCostHints.Keys) + @($sectionAffinity.Keys) + @($sectionAffinity.Values)) {
+  foreach ($name in @($sectionCostHints.Keys) + @($sectionAffinity.Keys) + @($sectionAffinity.Values) + $modelSweepSection) {
     if ($catalog -notcontains $name) {
       throw "Windows shell contract: shard plan names a section that no longer exists: $name"
     }
@@ -654,13 +656,18 @@ function Invoke-Native([string] $description, [scriptblock] $command) {
   $expectedSummaries = [regex]::Matches($command.ToString(), '\$zig test ').Count
   $positiveSummaries = 0
   $started = [Diagnostics.Stopwatch]::StartNew()
-  & $command *>&1 | ForEach-Object {
-    $line = "$_"
-    Write-Host $line
-    if ($line -match '^All ([0-9]+) tests passed\.$' -or
-        $line -match '^([0-9]+) passed; [0-9]+ skipped; 0 failed\.$') {
-      if ([int64] $Matches[1] -gt 0) { $positiveSummaries++ }
+  $env:GRAPHCODE_TEST_SKIP_MODEL_SWEEPS = if ($description -cne $modelSweepSection) { "1" } else { $null }
+  try {
+    & $command *>&1 | ForEach-Object {
+      $line = "$_"
+      Write-Host $line
+      if ($line -match '^All ([0-9]+) tests passed\.$' -or
+          $line -match '^([0-9]+) passed; [0-9]+ skipped; 0 failed\.$') {
+        if ([int64] $Matches[1] -gt 0) { $positiveSummaries++ }
+      }
     }
+  } finally {
+    $env:GRAPHCODE_TEST_SKIP_MODEL_SWEEPS = $null
   }
   if ($LASTEXITCODE -ne 0) {
     throw "$description failed with exit code $LASTEXITCODE"
@@ -1558,24 +1565,53 @@ Invoke-Native "Native dialog field contract executable tests" {
     & $zig test src\WindowsNativeDialogs.zig -target x86_64-windows-msvc -lc -luser32 -lgdi32 "-I$include"
   } finally { Pop-Location }
 }
-Invoke-Native "App shell executable tests" {
+# The App binary's tests run in two parts, on two shards in CI. test-runner.zig picks
+# the part from GRAPHCODE_TEST_PART; together the parts run every test once.
+function Initialize-AppShellTests([string] $part) {
   $depotRoot = Split-Path (Split-Path $repoRoot -Parent) -Parent
   $winghosttyRoot = [Environment]::GetEnvironmentVariable("GRAPHCODE_WINGHOSTTY_ROOT")
   if (-not $winghosttyRoot) {
     $winghosttyRoot = Join-Path $depotRoot "Winghostty-worktrees\host-integration"
   }
-  $include = Join-Path $winghosttyRoot "include"
   $terminalVtLib = Join-Path $shellRoot "zig-out\lib\ghostty-vt-static.lib"
   $winghosttyLib = Join-Path $winghosttyRoot "zig-out\lib\winghostty-win32-host.lib"
   Assert-Contract (Test-Path -LiteralPath $winghosttyLib -PathType Leaf) `
     "Build the pinned Winghostty host library before App shell tests."
+  # A no-op when the terminal section already built it on this shard.
   Push-Location $shellRoot
   try {
-    & $zig test src\App.zig src\AccessibilityProvider.cpp src\FilePicker.c src\FolderPicker.c $winghosttyLib `
-      -DUNICODE -D_UNICODE -target x86_64-windows-msvc -lc `
-      -luser32 -lgdi32 -lgdiplus -lmsimg32 -lopengl32 -lkernel32 -limm32 `
-      -lole32 -loleaut32 -luiautomationcore -lshell32 -ladvapi32 -lwinhttp "-I$include" $terminalVtLib
+    & $zig build prepare-terminal-vt "-Dwinghostty-dir=$winghosttyRoot" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "terminal VT preparation failed" }
   } finally { Pop-Location }
+  $env:GRAPHCODE_TEST_PART = $part
+  return @(
+    "src\AccessibilityProvider.cpp", "src\FilePicker.c", "src\FolderPicker.c", $winghosttyLib,
+    "-DUNICODE", "-D_UNICODE", "-target", "x86_64-windows-msvc", "-lc",
+    "-luser32", "-lgdi32", "-lgdiplus", "-lmsimg32", "-lopengl32", "-lkernel32", "-limm32",
+    "-lole32", "-loleaut32", "-luiautomationcore", "-lshell32", "-ladvapi32", "-lwinhttp",
+    "-I$(Join-Path $winghosttyRoot 'include')", $terminalVtLib,
+    "--test-runner", "test-runner.zig"
+  )
+}
+Invoke-Native "App shell executable tests, part 1" {
+  $appTestArguments = Initialize-AppShellTests "1/2"
+  Push-Location $shellRoot
+  try {
+    & $zig test src\App.zig @appTestArguments
+  } finally {
+    Pop-Location
+    $env:GRAPHCODE_TEST_PART = $null
+  }
+}
+Invoke-Native "App shell executable tests, part 2" {
+  $appTestArguments = Initialize-AppShellTests "2/2"
+  Push-Location $shellRoot
+  try {
+    & $zig test src\App.zig @appTestArguments
+  } finally {
+    Pop-Location
+    $env:GRAPHCODE_TEST_PART = $null
+  }
 }
 
 # Structural anti-drift guard (issue #424): every graphcode-windows\src\*.zig file

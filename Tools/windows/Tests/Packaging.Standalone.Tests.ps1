@@ -159,7 +159,9 @@ function Invoke-Setup(
   $start.WorkingDirectory = $fixture
   $start.Environment["PATH"] = Join-Path $env:SystemRoot "System32"
   $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "ModuleAnalysisCache"
-  [void] $start.Environment.Remove("PSModulePath")
+  # Only the host's own modules. Without a value the host takes the machine's list, and on
+  # hosted runners Windows PowerShell spends 20 seconds analyzing the Az modules on it.
+  $start.Environment["PSModulePath"] = Join-Path (Split-Path $hostPath -Parent) "Modules"
   foreach ($variable in @($start.Environment.Keys | Where-Object { $_ -like "GRAPHCODE_*" -or $_ -like "SWIFT*" -or $_ -like "ZIG*" })) {
     [void] $start.Environment.Remove($variable)
   }
@@ -467,7 +469,8 @@ if ($case -like "launcher-*") {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $diagnosticArguments = @(if ($case -eq "diagnostic-success") { "-Label"; "fixture label with spaces" })
-    Invoke-Setup $testHostPath $diagnosticArguments "" $entry "Package verification: PASS" 60000 $case
+    $budget = if ($case -eq "diagnostic-timeout") { 20000 } else { 60000 }
+    Invoke-Setup $testHostPath $diagnosticArguments "" $entry "Package verification: PASS" $budget $case
   } catch { $actual = $_ }
   if ($case -eq "diagnostic-success") {
     if ($actual) { throw $actual }
@@ -503,7 +506,7 @@ if ($case -like "launcher-*") {
         $actual.Exception.Data["StandaloneOutput"] -notmatch "diagnostic-fixture-wait") {
       throw "Timeout stage, identity, output, or owned accounting was missing"
     }
-    if ($clock.ElapsedMilliseconds -gt 67000) { throw "Diagnostic timeout exceeded bounded teardown" }
+    if ($clock.ElapsedMilliseconds -gt 27000) { throw "Diagnostic timeout exceeded bounded teardown" }
   } else {
     if ($actual) { throw $actual }
     $completed = $setupCases.Completed
@@ -604,6 +607,7 @@ Write-Output "CASE PASS: $case"
     $start.RedirectStandardError = $true
     $start.WorkingDirectory = $fixture
     $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "$case-worker-cache"
+    $start.Environment["PSModulePath"] = Join-Path $PSHOME "Modules"
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand",
         [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))) {
       [void] $start.ArgumentList.Add($argument)

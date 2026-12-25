@@ -75,6 +75,19 @@ public static class EvidenceParser
         return required.ToArray();
     }
 
+    /// The capture suite is one unit, so its slow cases are only visible here.
+    public static IReadOnlyList<string> SlowestCases(string reportPath, int count)
+    {
+        using var report = JsonDocument.Parse(File.ReadAllText(reportPath));
+        return report.RootElement.GetProperty("cases").EnumerateArray()
+            .Where(row => row.TryGetProperty("seconds", out _))
+            .Select(row => (Seconds: row.GetProperty("seconds").GetDouble(), Name: row.GetProperty("name").GetString()))
+            .OrderByDescending(row => row.Seconds).Take(count)
+            .Select(row => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"CASE_ELAPSED seconds={row.Seconds:F1} name={row.Name}"))
+            .ToArray();
+    }
+
     public static bool CaptureDiagnostics(string text, string suiteRoot)
     {
         var lines = Lines(text);

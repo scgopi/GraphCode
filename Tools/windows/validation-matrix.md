@@ -925,8 +925,14 @@ or visual parity evidence.
 - `WindowsShell.Tests.ps1` derives its section catalog from its own top-level
   `Invoke-Native "<name>"` calls.
 - It splits the sections into a deterministic longest-first partition using
-  measured cost hints. Sections that consume the prepared terminal VT library
-  stay in the same shard as the section that prepares it.
+  measured cost hints. The terminal input section stays in the shard that
+  prepares the terminal VT library.
+- The App binary's tests run as two sections, so two shards share them.
+  `graphcode-windows/test-runner.zig` runs every second test when
+  `GRAPHCODE_TEST_PART` is `1/2` or `2/2`, and every test without it.
+- GraphModel's long allocation-failure sweeps run only in its own section. Every
+  module that imports GraphModel would otherwise repeat them. A plain
+  `zig test` still runs them.
 - Every `zig test` in a section must print a positive passed count.
 - Each shard writes a manifest. `Test-ShellSectionManifests.ps1` then proves
   that every catalog section ran exactly once across the shards.
