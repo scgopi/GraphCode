@@ -371,7 +371,7 @@ public enum ZmxSessionLauncher {
 
   static func loginShellInvocation(
     of command: String, arguments: [String], environment: [String: String] = [:],
-    scriptSuffix: String = "", usesWindowsShell: Bool = false
+    scriptSuffix: String = "", usesWindowsShell: Bool = false, shell: String? = nil
   ) -> [String] {
     #if os(Windows)
       if usesWindowsShell {
@@ -400,9 +400,10 @@ public enum ZmxSessionLauncher {
       .map { key in "\(key)=\"\(environment[key] ?? "")\" " }
       .joined()
     let prefix = exports.isEmpty ? "" : "env \(exports)"
+    let resolvedShell = shell ?? ZshLocator.executablePath
     // `$0` has to be something, and it shows up in error messages — name it after us.
     return [
-      "/bin/zsh", "-i", "-l", "-c",
+      resolvedShell, "-i", "-l", "-c",
       "exec \(prefix)\(shellWord(command)) \"$@\"\(scriptSuffix)",
       "graphcode",
     ] + arguments
@@ -932,7 +933,7 @@ public enum ZmxSessionLauncher {
       + "if [ \"$tries\" -ge 600 ]; then "
       + "echo \"graphcode: '\(sessionName)' never became ready to attach\"; exit 1; fi; "
       + "sleep 0.1; done; exec \(attach)"
-    return ["/bin/zsh", "-i", "-l", "-c", script]
+    return [ZshLocator.executablePath, "-i", "-l", "-c", script]
   }
 
   public static func startResult(
@@ -940,6 +941,13 @@ public enum ZmxSessionLauncher {
   ) async -> Result<CLISessionStartOutcome, CLISessionError> {
     guard ZmxLocator.isInstalled else {
       return .failure(.unavailable("zmx is not installed"))
+    }
+    if RemoteDaemons.isRampedOn {
+      do {
+        _ = try ZshLocator.requireExecutablePath()
+      } catch {
+        return .failure(.unavailable(error.localizedDescription))
+      }
     }
     // A session zmx could not get an answer out of is neither adopted nor launched into,
     // and nothing below may kill it: it is reported, and the next ensure asks again.
@@ -1566,7 +1574,8 @@ public enum ZmxSessionLauncher {
           forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
           remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
           displayName: SessionNaming.displayName(forTitle: node.title)),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil)
+        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
+        shell: remote == nil ? nil : ZshLocator.defaultPath)
 
     // `zmx` types this command into the session's shell, and a tty in canonical mode
     // discards everything past `MAX_CANON` (1024 bytes on macOS). Overrunning it does not
@@ -1602,7 +1611,8 @@ public enum ZmxSessionLauncher {
               forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
               remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
               displayName: SessionNaming.displayName(forTitle: node.title)),
-            scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil)
+            scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
+            shell: remote == nil ? nil : ZshLocator.defaultPath)
       }
       let unbriefedCommand = shed(prompt: promptWithMemory, briefingPath: nil, extraPath: nil)
 
@@ -1748,7 +1758,8 @@ public enum ZmxSessionLauncher {
             settings: settings),
           hooksFile: hooksFile, remoteHooksPath: remoteEnvironmentPath, nodeID: node.id,
           projectPath: projectPath),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil)
+        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
+        shell: remote == nil ? nil : ZshLocator.defaultPath)
   }
 
   /// The binary a node's session runs: the backend's CLI by name, which its login shell
@@ -3156,6 +3167,17 @@ public enum ZmxSessionLauncher {
   private static func startLocal(
     _ node: LoopNode, projectPath: String?, resumeOnly: Bool
   ) async -> StartOutcome {
+    if RemoteDaemons.isRampedOn {
+      do {
+        _ = try ZshLocator.requireExecutablePath()
+      } catch {
+        DialLog.record(
+          session: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
+          dial: "ensure", event: "missing-zsh")
+        DaemonLog.shared.record("missing-zsh", [("error", error.localizedDescription)])
+        return .notStarted
+      }
+    }
     let zmxPath = ZmxLocator.binaryURL.path
     let wd = workingDirectory(forNode: node, projectPath: projectPath)
     if isDirectoryMissing(forNode: node, projectPath: projectPath) {

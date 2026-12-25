@@ -67,7 +67,9 @@ bin_dir="$verify_root/$bundle_name"
 )
 
 os_pretty="$(awk -F= '$1 == "PRETTY_NAME" { gsub(/^"|"$/, "", $2); print $2 }' /etc/os-release 2>/dev/null || echo "unknown")"
-ldd_header="$(ldd --version 2>&1 | head -n 1)"
+# Not piped to `head`: under pipefail, ldd dying of SIGPIPE would fail this script.
+ldd_version="$(ldd --version 2>&1)"
+ldd_header="${ldd_version%%$'\n'*}"
 proven_glibc="$(parse_ldd_glibc_version "$ldd_header")"
 if [[ -z "$proven_glibc" ]]; then
   echo "verify-artifacts: could not determine glibc version from: $ldd_header" >&2
