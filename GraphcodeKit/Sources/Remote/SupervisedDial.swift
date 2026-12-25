@@ -43,6 +43,8 @@ import Foundation
     private var ending: Ending?
     private var exitStatus: Int32?
     private var lineWaiter: CheckedContinuation<Ending, Never>?
+    private var isInputClosed = false
+    private var pongWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var exitWaiters: [CheckedContinuation<Int32, Never>] = []
 
     init(_ invocation: [String]) throws {
@@ -53,6 +55,9 @@ import Foundation
       process.standardError = errors
       // A child forked elsewhere in this process must not hold the pipe open after us.
       _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
+      #if canImport(Darwin)
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+      #endif
       output.fileHandleForReading.readabilityHandler = { [weak self] handle in
         let data = handle.availableData
         if data.isEmpty { handle.readabilityHandler = nil }
@@ -106,9 +111,31 @@ import Foundation
       }
     }
 
+    /// Whether the far end still answers, which proves the connection and says nothing of
+    /// any daemon behind it.
+    func isAnswering(within limit: Duration) async -> Bool {
+      let id = UUID()
+      let timer = Task { [weak self] in
+        try await Task.sleep(for: limit)
+        self?.answered(id, false)
+      }
+      defer { timer.cancel() }
+      return await withCheckedContinuation { continuation in
+        let asked = lock.withLock { () -> Bool in
+          guard !isInputClosed, exitStatus == nil else { return false }
+          pongWaiters[id] = continuation
+          return write(input.fileHandleForWriting.fileDescriptor, "\n", 1) == 1
+        }
+        if !asked, !answered(id, false) { continuation.resume(returning: false) }
+      }
+    }
+
     /// Ends it: politely, so the host can clear its socket, then with SIGKILL.
     func stop(grace: Duration = .seconds(2)) async {
-      try? input.fileHandleForWriting.close()
+      lock.withLock {
+        isInputClosed = true
+        try? input.fileHandleForWriting.close()
+      }
       if await withDeadline(grace, { await self.exit() }) != nil { return }
       Self.kill(process)
       _ = await withDeadline(.seconds(5)) { await self.exit() }
@@ -139,15 +166,29 @@ import Foundation
     }
 
     private func receive(_ data: Data) {
-      let answer = lock.withLock { () -> String? in
+      let answers = lock.withLock { () -> [String] in
         text = String((text + String(decoding: data, as: UTF8.self)).suffix(Self.outputLimit))
-        for line in text.split(whereSeparator: \.isNewline).dropLast(text.hasSuffix("\n") ? 0 : 1)
-        where line.hasPrefix(HostTunnelDial.marker) {
-          return String(line.dropFirst(HostTunnelDial.marker.count))
-        }
-        return nil
+        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        text = String(lines.removeLast())
+        return lines.filter { $0.hasPrefix(HostTunnelDial.marker) }
+          .map { String($0.dropFirst(HostTunnelDial.marker.count)) }
       }
-      if let answer { settle(.line(answer)) }
+      for answer in answers {
+        guard answer == HostTunnelDial.pong else {
+          settle(.line(answer))
+          continue
+        }
+        for id in lock.withLock({ Array(pongWaiters.keys) }) { answered(id, true) }
+      }
+    }
+
+    @discardableResult
+    private func answered(_ id: UUID, _ value: Bool) -> Bool {
+      guard let waiter = lock.withLock({ pongWaiters.removeValue(forKey: id) }) else {
+        return false
+      }
+      waiter.resume(returning: value)
+      return true
     }
 
     private func receiveError(_ data: Data) {
@@ -166,6 +207,7 @@ import Foundation
 
     private func exited(_ status: Int32) {
       settle(.exited(status))
+      defer { for id in lock.withLock({ Array(pongWaiters.keys) }) { answered(id, false) } }
       let waiters = lock.withLock { () -> [CheckedContinuation<Int32, Never>] in
         exitStatus = status
         defer { exitWaiters = [] }

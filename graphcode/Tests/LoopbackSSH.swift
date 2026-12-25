@@ -230,3 +230,37 @@ final class GreetingListener: @unchecked Sendable {
     }
   }
 }
+
+protocol HostTunnelTesting {}
+
+extension HostTunnelTesting {
+  static var quick: HostTunnel.Timing {
+    HostTunnel.Timing(
+      firstWait: .milliseconds(200), longestWait: .seconds(1), steadyAfter: .seconds(30),
+      sshLimit: .seconds(20), codespaceLimit: .seconds(20), answerLimit: .seconds(2))
+  }
+
+  func start(_ tunnel: HostTunnel) async {
+    await RemoteDaemons.$rampOverride.withValue(true) { await tunnel.start() }
+  }
+
+  func isUp(_ tunnel: HostTunnel) async -> Bool {
+    if case .up = await tunnel.state { return true }
+    return false
+  }
+
+  func isDown(_ tunnel: HostTunnel, _ problem: HostTunnel.Problem) async -> Bool {
+    if case .down(_, problem) = await tunnel.state { return true }
+    return false
+  }
+
+  func settles(
+    _ seconds: Int = 15, _ condition: () async throws -> Bool
+  ) async rethrows -> Bool {
+    for _ in 0..<(seconds * 10) {
+      if try await condition() { return true }
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    return false
+  }
+}

@@ -13,6 +13,7 @@ import Foundation
 /// even when nothing answers on it.
 struct HostTunnelDial: Sendable {
   static let marker = "graphcode-tunnel:"
+  static let pong = "pong"
 
   enum Preparation: Equatable {
     case free(home: String)
@@ -105,14 +106,15 @@ struct HostTunnelDial: Sendable {
       """)
   }
 
-  /// Says the forwards are up, then waits for its stdin to end, which is how it learns that
+  /// Says the forwards are up, answers each line it is sent, and waits for its stdin to end, which is how it learns that
   /// the connection has gone, and takes its own socket away. It prints nothing after that:
   /// writing to the lost connection would end it before the cleanup.
   static func holdCommand(hubID: UUID) -> String {
     RemoteSocketForwarder.posix(
       """
       trap '' HUP PIPE; \(paths(hubID)); umask 077; I=$(gc_ino); [ -n "$I" ] || exit 1; \
-      gc_own "$I" || exit 1; printf '\\n\(marker)ready\\n'; cat > /dev/null; \
+      gc_own "$I" || exit 1; printf '\\n\(marker)ready\\n'; \
+      while read -r L; do printf '\\n\(marker)\(pong)\\n'; done; \
       [ "$(gc_ino)" = "$I" ] && rm -f "$S"; exit 0
       """)
   }

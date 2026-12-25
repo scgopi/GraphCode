@@ -46,6 +46,7 @@ public actor HostTunnel {
     /// gh opens its own tunnel first.
     var codespaceLimit: Duration = .seconds(90)
     var listCheck: Duration = .seconds(1)
+    var answerLimit: Duration = .seconds(10)
   }
 
   public static let directoryName = "tunnels"
@@ -65,6 +66,7 @@ public actor HostTunnel {
   private var nap: Task<Void, Never>?
   #if !os(Windows)
     private var current: SupervisedDial?
+    private var hung: SupervisedDial?
   #endif
 
   public init(
@@ -140,12 +142,16 @@ public actor HostTunnel {
     #endif
   }
 
-  /// Drops a connection that looks up but has stopped carrying anything, or cuts short the
-  /// wait before the next attempt.
-  public func reconnect() async {
+  /// For when the host's daemon has gone quiet. Replaces the connection if it is the one
+  /// that hangs. One that still answers is kept: loops of projects the Mac owns reach this
+  /// daemon through it, and a hung daemon over there is no reason to cut them off.
+  public func replaceIfHung() async {
     #if !os(Windows)
-      nap?.cancel()
-      await current?.stop()
+      guard case .up = state, let connection = current,
+        await !connection.isAnswering(within: timing.answerLimit)
+      else { return }
+      hung = connection
+      await connection.stop()
     #endif
   }
 
@@ -223,6 +229,8 @@ public actor HostTunnel {
       watch.cancel()
       current = nil
       _ = clearLocalSocket()
+      defer { hung = nil }
+      if hung === connection { return .timedOut }
       return .unreachable(connection.complaint)
     }
 
