@@ -22,7 +22,7 @@ public enum ProviderPath {
       ]
     #else
       return [
-        "/bin/zsh", "-i", "-l", "-c",
+        ZshLocator.executablePath, "-i", "-l", "-c",
         "whence -p -- \(RemoteProjectLocation.shellQuoted(executable)) >/dev/null 2>&1",
       ]
     #endif
@@ -59,6 +59,15 @@ public enum ProviderPath {
       if found { await FoundCache.shared.record(executable) }
       return found
     #else
+      if RemoteDaemons.isRampedOn {
+        do {
+          _ = try ZshLocator.requireExecutablePath()
+        } catch {
+          DaemonLog.shared.record(
+            "missing-zsh", [("caller", "ProviderPath"), ("error", error.localizedDescription)])
+          return nil
+        }
+      }
       guard
         let shell = invocation.first,
         let session = try? PTYProcessSession(
@@ -85,6 +94,9 @@ public enum ProviderPath {
     if node.backend == .nod {
       guard NodRuntimeLocator.binaryURL() == nil else { return nil }
       return LaunchFailure(executable: executable, backend: node.backend)
+    }
+    if RemoteDaemons.isRampedOn, ZshLocator.binaryPath() == nil {
+      return LaunchFailure(executable: "zsh", backend: node.backend)
     }
     guard await isOnPath(executable) == false else { return nil }
     return LaunchFailure(executable: executable, backend: node.backend)

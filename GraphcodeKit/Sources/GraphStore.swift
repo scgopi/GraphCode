@@ -230,6 +230,9 @@ public actor GraphStore {
   /// for its own loops directly and for sub-graph loops via the descent in
   /// `evaluateGoalDescending`/`deliverHeartbeatDescending`.
   private let recurrence: RecurrenceSink?
+  /// Where a sub-graph store hands the follow-ups it cannot keep, for the same reason:
+  /// its queue would be thrown away with it at the end of the command.
+  private let followUps: FollowUpSink?
   static let maxSubGraphDepth = 6
   static let maxNodesPerGraph = 50
   private var goalPollers: [UUID: Task<Void, Never>] = [:]
@@ -493,6 +496,7 @@ public actor GraphStore {
     onMailroomEnabled: (@Sendable () -> Bool)? = nil,
     goalCache: GoalEvaluationCache? = nil,
     recurrence: RecurrenceSink? = nil,
+    followUps: FollowUpSink? = nil,
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
     drainLeaseDuration: Duration = .seconds(300),
@@ -550,6 +554,7 @@ public actor GraphStore {
     self.onMailroomEnabled = onMailroomEnabled
     self.goalCache = goalCache ?? GoalEvaluationCache()
     self.recurrence = recurrence
+    self.followUps = followUps
     self.presenceReadDeadline = presenceReadDeadline
     self.livenessDeadline = livenessDeadline
     self.deliveryDeadline = deliveryDeadline
@@ -1734,6 +1739,7 @@ public actor GraphStore {
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
       recurrence: effects.recurrence,
+      followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
     // A loop added inside a composite with no backend named runs on the composite's —
     // a Copilot composite must produce Copilot workers, the same rule `createNode`
@@ -1757,6 +1763,7 @@ public actor GraphStore {
     // Read first: an `await` inside the write would leave the node out of `graph` meanwhile.
     let written = await child.graph
     graph.nodes[id: nodeID]?.subGraph = written
+    effects.followUps.drained.forEach(appendPendingFollowUp)
     rollUpComposite(nodeID)
     return rejectedMessage
   }
@@ -4504,6 +4511,10 @@ public actor GraphStore {
   }
 
   private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
+    if RemoteDaemons.isRampedOn, let followUps {
+      followUps.append(followUp)
+      return
+    }
     pendingFollowUps.append(followUp)
     if followUpBackoffStep > 0 {
       followUpBackoffStep = 0
@@ -4658,10 +4669,11 @@ public actor GraphStore {
         drainDeferred = remaining
         continue
       }
-      guard let node = graph.nodes[id: pending.nodeID], !node.isResolved else {
+      let target = Self.locate(pending.nodeID, in: graph)
+      guard let node = target?.node, !node.isResolved else {
         // Its work is over, but the message must not go with the queue entry: the log is
         // what the loop's next wake reads, and for a resolved loop that is all there is.
-        if !pending.recorded, graph.nodes[id: pending.nodeID] != nil {
+        if !pending.recorded, target != nil {
           recordMemory(pending.nodeID, "while you were away: \(pending.text)")
         }
         drainInFlight = nil
@@ -4675,7 +4687,8 @@ public actor GraphStore {
       // at either.
       if let postID = pending.watchedPostID {
         guard let watch = node.mailroomWatch, (node.lastMailroomRead ?? 0) < postID,
-          let post = graph.mailroom.first(where: { $0.id == postID }), watch.matches(post.topic)
+          let post = (target?.composites.last?.subGraph?.mailroom ?? graph.mailroom)
+            .first(where: { $0.id == postID }), watch.matches(post.topic)
         else {
           drainInFlight = nil
           continue
@@ -5011,6 +5024,7 @@ public actor GraphStore {
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
       recurrence: effects.recurrence,
+      followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
   }
 
@@ -5023,6 +5037,7 @@ public actor GraphStore {
     processRecurrence(effects.recurrence)
     let written = await child.graph
     graph.nodes[id: ownerID]?.subGraph = written
+    effects.followUps.drained.forEach(appendPendingFollowUp)
     rollUpComposite(ownerID)
     await drainAndBroadcast()
   }
@@ -5798,6 +5813,7 @@ public actor GraphStore {
   private final class SubGraphEffects: @unchecked Sendable {
     let errors = SubGraphErrorSink()
     let recurrence = RecurrenceSink()
+    let followUps = FollowUpSink()
   }
 
   /// Errors a sub-graph store raises while handling one command, held until the parent
@@ -5855,6 +5871,27 @@ public actor GraphStore {
       defer { lock.unlock() }
       let taken = requests
       requests = []
+      return taken
+    }
+  }
+
+  /// Follow-ups queued while a child store handled its command, in the order they were
+  /// queued. Public only because `GraphStore.init` takes it.
+  public final class FollowUpSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queued: [PendingFollowUp] = []
+
+    func append(_ followUp: PendingFollowUp) {
+      lock.lock()
+      defer { lock.unlock() }
+      queued.append(followUp)
+    }
+
+    var drained: [PendingFollowUp] {
+      lock.lock()
+      defer { lock.unlock() }
+      let taken = queued
+      queued = []
       return taken
     }
   }

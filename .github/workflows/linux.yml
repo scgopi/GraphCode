@@ -171,3 +171,59 @@ jobs:
       - name: Verify binaries start on clean Ubuntu 22.04 (glibc 2.35)
         shell: bash
         run: bash Tools/linux/verify-artifacts.sh --arch "${{ matrix.arch }}" --artifact-dir downloaded-artifact
+
+  loop-smoke:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.linux == 'true') }}
+    name: Linux loop smoke (daemon + zmx + mail + predicate)
+    runs-on: ubuntu-24.04
+    container: swift:6.2
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends zsh
+
+      - name: Compute zmx cache key
+        id: zmx-key
+        shell: bash
+        env:
+          INPUTS_HASH: ${{ hashFiles('Tools/linux/build-zmx.sh', 'mise.toml') }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
+          echo "key=linux-zmx-v1-x86_64-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
+
+      - name: Restore cached zmx binary
+        id: zmx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/linux-zmx/x86_64
+          key: ${{ steps.zmx-key.outputs.key }}
+
+      - name: Build zmx (x86_64)
+        if: steps.zmx-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git submodule update --init ThirdParty/zmx
+          git config --global --add safe.directory "$PWD/ThirdParty/zmx"
+          bash Tools/linux/build-zmx.sh \
+            --arch x86_64 \
+            --output .build/linux-zmx/x86_64/zmx
+
+      - name: Build graphcoded and graphcode
+        run: |
+          swift build --product graphcoded
+          swift build --product graphcode
+
+      - name: Run real daemon + zmx + stub agent + Mailroom + predicate smoke test
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          bash scripts/linux-loop-smoke.sh \
+            --graphcoded "$bin_dir/graphcoded" \
+            --graphcode "$bin_dir/graphcode" \
+            --zmx .build/linux-zmx/x86_64/zmx
