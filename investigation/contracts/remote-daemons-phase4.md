@@ -1,0 +1,77 @@
+# Remote daemons, phase 4: host setup, ownership, handover, rollback
+
+Read `remote-daemons.md` and `remote-daemons-phase2.md` first. This phase makes it possible
+to hand a project to its host and to take it back. Must-hold items 1, 2 and 3 are its
+acceptance tests.
+
+## Rules for every part
+
+- Setup and handover start only when a person asks for them and the flag is on. Ownership
+  checks, resuming an interrupted handover, and rollback are never gated.
+- A host with no project handed over is left exactly as it is today: same files, same
+  Python `graphcode`, same `RemoteSocketForwarder`.
+- Everything a host sends is untrusted input. Validate it, and quote it in shell scripts.
+- Every remote step has a time limit, can be repeated safely, and says what failed and what
+  to do about it. A dropped connection at any point leaves a state the next run recognises.
+- Never stop, replace or delete a session, a zmx, a file or a service GraphCode did not
+  create on that host. Never use sudo.
+- Hosts: Linux x86_64 and arm64, glibc 2.35 or newer, zsh on the login shell's PATH.
+  Anything else is refused before the host is changed.
+
+## 4a. Host setup (branch `feat/remote-daemons-host-setup`)
+
+New files under `GraphcodeKit/Sources/Remote/`.
+
+- Check first, changing nothing: system, architecture, glibc, zsh, zmx, disk space, home
+  directory writable, systemd user session, and any graphcoded already running there.
+- The Mac gets the Linux files for exactly its own version, checks their SHA-256, copies
+  them over the existing connection, and the host checks them again. The host needs no
+  internet access. The source is replaceable, so tests and a trial can use a local folder.
+- Versions sit side by side in `~/.graphcode/versions/<version>/`; one symlink picks the
+  current one and is replaced in one step. Keep the previous version for going back.
+- Prefer the host's own zmx when it works, since running sessions belong to it. Never
+  replace a zmx that has sessions.
+- The flag file is written before the daemon first starts.
+- Service: a systemd user unit with `KillMode=process`, restart on failure and lingering
+  when the host allows it without sudo. Otherwise a detached start, plus a clear statement
+  that the daemon will not return by itself after a reboot.
+- Upgrade and restart keep every session: same names, same process IDs. If the new daemon
+  is not healthy within its time limit, go back to the previous version.
+- Remove: stops only this daemon and its service, and restores what setup replaced. It is
+  refused while the host still owns a project.
+- `~/.graphcode/bin/graphcode` is the Python client today, and every loop launch from a Mac
+  may rewrite it. Once the host has its own daemon, no Mac may replace the real CLI, and
+  loops already running must keep working with it.
+
+## 4b. Ownership record (same loop, separate pull request)
+
+- One record per project on the host: project path, owner, and a number that rises with each
+  handover. Written durably, changed only under a lock, and only if the number the writer
+  read is still the current one. A damaged record is kept and reported, and counts as "not
+  mine" for everybody.
+- The host daemon and every Mac check it before launching a loop or changing the graph. The
+  Mac keeps the last number it saw, so an old copy cannot act as the owner.
+- Find out what a GraphCode released before this does to a handed-over project: opening it
+  on a second Mac, launching loops, claiming `graphcoded.sock`, replacing the CLI. Show it
+  by running the released build in an isolated setup. Find a way to block it on the host. If
+  there is none, say so with evidence; the handover then has to warn and wait for a person.
+
+## 4c. Handover and rollback (branch `feat/remote-daemons-handover`, after 2d, 4a and 4b)
+
+- Handover: check, freeze on the Mac, copy graph, Mailroom, memory, attachments and queued
+  mail, compare both sides, change the owner, start on the host, release the Mac. The Mac
+  copy is kept. Before the owner changes, undo returns to exactly the state before.
+- Freezing holds new commands with a clear message and loses none. Running sessions are not
+  restarted: the host's daemon adopts them.
+- Rollback is the same in reverse. With the host offline it waits and says so. It never uses
+  the Mac's old copy.
+- Each step is recorded durably before it starts. Killing either daemon, or cutting the
+  link, after any step ends in exactly one owner and no second launch.
+
+## Proof for the phase
+
+The loopback ssh rig with throwaway homes and scripted sessions: stop after every step in
+both directions; open the project from a second Mac setup; change things while the Mac is
+away, roll back and compare everything; turn the flag off in the middle. Setup, upgrade,
+restart and removal also run on real Linux in CI. The trial on a person's own Linux machine
+comes with the beta.
