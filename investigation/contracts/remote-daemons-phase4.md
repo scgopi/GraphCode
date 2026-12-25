@@ -58,6 +58,9 @@ New files under `GraphcodeKit/Sources/Remote/`.
 
 ## 4c. Handover and rollback (branch `feat/remote-daemons-handover`, after 2d, 4a and 4b)
 
+- Refuse, before anything changes, a project whose graph as sent over v2 is above 768 KiB:
+  v2 frames stop at 1 MiB, and a graph that grew past it could not be opened from the Mac.
+  Say how large it is. A graph that nears the limit after the handover is reported early.
 - Handover: check, freeze on the Mac, copy graph, Mailroom, memory, attachments and queued
   mail, compare both sides, change the owner, start on the host, release the Mac. The Mac
   copy is kept. Before the owner changes, undo returns to exactly the state before.
