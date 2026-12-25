@@ -45,6 +45,19 @@ struct ProjectNamesTests {
   }
 
   @Test
+  func aRelayedCommandKeepsItsIdentityWhenItsProjectIsRenamed() throws {
+    let relayed = RelayedCommand(
+      origin: "mac", hops: 1, projectPath: Self.mac,
+      command: .messageNode(node, text: "see \(Self.mac)", from: nil, followUp: true))
+    #expect(
+      try names.translate(.relayedCommand(relayed), to: .host)
+        == .relayedCommand(
+          RelayedCommand(
+            id: relayed.id, origin: "mac", hops: 1, projectPath: Self.host,
+            command: relayed.command)))
+  }
+
+  @Test
   func aNameIsTheSameProjectHoweverItIsSpelled() throws {
     #expect(names.hostName(forMacName: Self.mac + "/") == Self.host)
     #expect(names.macName(forHostName: "/data//real/") == Self.mac)

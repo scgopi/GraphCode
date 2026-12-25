@@ -92,6 +92,12 @@ public struct ProjectNames: Equatable, Sendable {
         projectPath: try commandName(path, to: side), command: try translate(inner, to: side))
     case .mailbox(let path, let query):
       return .mailbox(projectPath: try commandName(path, to: side), query: query)
+    case .relayedCommand(let relayed):
+      return .relayedCommand(
+        RelayedCommand(
+          id: relayed.id, origin: relayed.origin, hops: relayed.hops,
+          projectPath: try commandName(relayed.projectPath, to: side),
+          command: try translate(relayed.command, to: side)))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce:
       return command
