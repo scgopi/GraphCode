@@ -218,11 +218,11 @@ for path in "${paths[@]}"; do
   esac
 
   # Linux: everything `swift format` lints and `swift build` compiles, plus the CLI
-  # smoke script and the workflow itself.
+  # smoke script, Linux artifact scripts, zmx submodule, and the workflow itself.
   case "$path" in
     graphcode/* | GraphcodeKit/* | MailroomKit/* | graphcoded/* | graphcode-cli/* | \
       Package.swift | Package.resolved | .swift-format | .gitattributes | \
-      scripts/* | .github/workflows/linux.yml)
+      ThirdParty/zmx | scripts/* | Tools/linux/* | .github/workflows/linux.yml)
       linux=true; matched=1 ;;
   esac
 

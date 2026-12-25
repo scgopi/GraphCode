@@ -402,6 +402,11 @@ import GraphcodeKit
 
   let fileManager = FileManager.default
 
+  if let versionOutput = DaemonStartup.versionLine(arguments: CommandLine.arguments) {
+    FileHandle.standardOutput.write(Data(versionOutput.utf8))
+    exit(0)
+  }
+
   // Launched by an agent rather than launchd — `make daemon-install` from a loop's own
   // shell — the daemon inherits that session's identity and would hand it to every backend
   // it starts. See `AgentEnvironment`.
@@ -415,13 +420,28 @@ import GraphcodeKit
   let supportDirectory = SupportDirectory.url
 
   let socketURL = DaemonSocketPath.url
-  // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
-  try? fileManager.removeItem(at: socketURL)
 
   func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("graphcoded: \(message)\n".utf8))
     exit(1)
   }
+
+  let instanceLock: DaemonInstanceLock?
+  if RemoteDaemons.isRampedOn {
+    do {
+      instanceLock = try DaemonInstanceLock(
+        supportDirectory: supportDirectory, socketURL: socketURL)
+    } catch DaemonInstanceLockError.alreadyRunning {
+      fail("daemon is already running")
+    } catch {
+      fail("failed to acquire instance lock (\(error))")
+    }
+  } else {
+    instanceLock = nil
+  }
+
+  // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
+  try? fileManager.removeItem(at: socketURL)
 
   #if canImport(Darwin)
     let socketDescriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -459,7 +479,8 @@ import GraphcodeKit
     fail("failed to bind \(path) (errno \(errno))")
   }
 
-  guard listen(socketDescriptor, 8) == 0 else {
+  let listenBacklog: Int32 = RemoteDaemons.isRampedOn ? Int32(SOMAXCONN) : 8
+  guard listen(socketDescriptor, listenBacklog) == 0 else {
     fail("failed to listen on \(path) (errno \(errno))")
   }
 
@@ -595,8 +616,22 @@ import GraphcodeKit
       let connection = connectionCounter.next()
       let peer = SocketPeer.pid(of: fileDescriptor)
       let connected = Date()
+      let useBufferedConnection = RemoteDaemons.isRampedOn
+      let bufferedConnection: BufferedUnixSocketConnection? =
+        useBufferedConnection
+        ? BufferedUnixSocketConnection(
+          id: connectionID,
+          fileDescriptor: fileDescriptor,
+          endpoint: .unixSocket(socketURL),
+          closesDescriptorOnClose: false)
+        : nil
+      defer { bufferedConnection?.closeDescriptor() }
       // `addConnection` opens this connection's outbound channel as it registers it.
-      await registry.addConnection(id: connectionID, fileDescriptor: fileDescriptor)
+      if let bufferedConnection {
+        await registry.addConnection(id: connectionID, connection: bufferedConnection)
+      } else {
+        await registry.addConnection(id: connectionID, fileDescriptor: fileDescriptor)
+      }
       // `peer` is the client's pid: what a `graphcode` invocation prints when it times
       // out, so its complaint and these lines can be matched up with no id on the wire.
       DaemonLog.shared.record(
@@ -608,9 +643,16 @@ import GraphcodeKit
       var sequence = 0
       var requests = 0
       while true {
+        if let bufferedConnection, bufferedConnection.isClosed {
+          break
+        }
         let data: Data
         do {
-          data = try await readFrameAsync(from: fileDescriptor)
+          if let bufferedConnection {
+            data = try await bufferedConnection.receiveFrame()
+          } else {
+            data = try await readFrameAsync(from: fileDescriptor)
+          }
         } catch {
           break
         }
@@ -655,16 +697,24 @@ import GraphcodeKit
           let event = DaemonEvent.errorOccurred(
             "unrecognized command — graphcoded may be older than the client that sent it")
           if let encoded = try? JSONEncoder().encode(event) {
-            OutboundChannels.send(encoded, to: fileDescriptor)
+            if let bufferedConnection {
+              try? await bufferedConnection.sendFrame(encoded)
+            } else {
+              OutboundChannels.send(encoded, to: fileDescriptor)
+            }
           }
         }
       }
       await registry.removeConnection(connectionID)
-      // The channel owns the descriptor now: closing it here would free a number the
-      // kernel can hand straight to the next `accept` while a write is still in flight on
-      // it. `close` tears the socket down, which is also what unblocks a writer parked on a
-      // peer that stopped reading.
-      OutboundChannels.close(fileDescriptor)
+      if let bufferedConnection {
+        bufferedConnection.closeDescriptor()
+      } else {
+        // The channel owns the descriptor now: closing it here would free a number the
+        // kernel can hand straight to the next `accept` while a write is still in flight on
+        // it. `close` tears the socket down, which is also what unblocks a writer parked on a
+        // peer that stopped reading.
+        OutboundChannels.close(fileDescriptor)
+      }
       DaemonLog.shared.record(
         "disconnect",
         [
@@ -694,5 +744,7 @@ import GraphcodeKit
   // Without waiting for an app: after a reboot nobody may open this workspace's window.
   Task { await registry.startSessionRecovery() }
 
-  dispatchMain()
+  withExtendedLifetime(instanceLock) {
+    dispatchMain()
+  }
 #endif

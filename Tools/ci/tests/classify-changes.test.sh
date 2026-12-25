@@ -96,6 +96,10 @@ expect "Makefile" false true false \
   Makefile
 expect "submodule bump" false true false \
   ThirdParty/ghostty
+expect "zmx submodule bump" false true true \
+  ThirdParty/zmx
+expect "Linux tooling script" false false true \
+  Tools/linux/verify-artifacts.sh
 expect "portable prepare script" false true false \
   Tools/portable-prepare.py
 expect "Zig SDK shim" false true false \

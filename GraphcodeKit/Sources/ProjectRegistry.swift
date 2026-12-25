@@ -314,14 +314,31 @@ public actor ProjectRegistry {
     /// Compatibility seam for existing macOS callers; the registry stores only the
     /// channel abstraction after this boundary.
     public func addConnection(id: UUID, fileDescriptor: Int32) async {
-      await addConnection(
-        id: id,
-        connection: UnixSocketConnection(
-          id: id, fileDescriptor: fileDescriptor, bufferedWrites: true))
+      let connection: any DaemonConnection =
+        RemoteDaemons.isRampedOn
+        ? BufferedUnixSocketConnection(
+          id: id, fileDescriptor: fileDescriptor, closesDescriptorOnClose: true)
+        : UnixSocketConnection(
+          id: id, fileDescriptor: fileDescriptor, bufferedWrites: true)
+      await addConnection(id: id, connection: connection)
     }
   #endif
 
   public func removeConnection(_ id: UUID) async {
+    if RemoteDaemons.isRampedOn {
+      sidebarConnections.remove(id)
+      let channel = connections.removeValue(forKey: id)
+      connectionCapabilities.removeValue(forKey: id)
+      while let path = connectionProjectPaths[id]?.first {
+        connectionProjectPaths[id]?.remove(path)
+        guard let store = stores[path] else { continue }
+        await store.removeConnection(id)
+      }
+      connectionProjectPaths.removeValue(forKey: id)
+      if connections.isEmpty { stopPresencePolling() }
+      try? await channel?.close()
+      return
+    }
     for path in connectionProjectPaths[id] ?? [] {
       guard let store = stores[path] else { continue }
       await store.removeConnection(id)
@@ -1264,7 +1281,12 @@ public actor ProjectRegistry {
       currentOpen(
         canonicalPath, connectionID: connectionID, channel: channel, store: store,
         lease: state?.lease)
-    else { return nil }
+    else {
+      if RemoteDaemons.isRampedOn, connections[connectionID] !== channel {
+        await store.removeConnection(connectionID)
+      }
+      return nil
+    }
     await store.setCapabilities(connectionCapabilities[connectionID] ?? [], for: connectionID)
     guard
       currentOpen(
@@ -1340,6 +1362,10 @@ public actor ProjectRegistry {
       guard let channel = connections[id] else { continue }
       connectionProjectPaths[id, default: []].insert(path)
       _ = await store.addConnection(id: id, channel: channel)
+      if RemoteDaemons.isRampedOn, connections[id] !== channel {
+        await store.removeConnection(id)
+        continue
+      }
       guard currentProjectOpen(path, store: store, lease: lease) else { return }
       guard connections[id] === channel else { continue }
       await store.setCapabilities(connectionCapabilities[id] ?? [], for: id)
