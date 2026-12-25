@@ -949,8 +949,10 @@ function Invoke-Task([string] $name) {
     "swift-production" {
       if ($SwiftProductionPart -ne "release") {
         Invoke-Native "Swift production Windows package tests" {
+          # Nothing here reads debug info, and wrapping it for the linker is slow on Windows.
           & (Join-Path $swiftBin "swift-test.exe") `
-            --package-path $repoRoot
+            --package-path $repoRoot `
+            -debug-info-format none
         }
       }
       if ($SwiftProductionPart -eq "tests") { break }

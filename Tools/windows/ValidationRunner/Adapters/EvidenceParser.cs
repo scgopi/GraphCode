@@ -100,6 +100,7 @@ public static class EvidenceParser
         {
             "Scenes" => lines.Count == 2 && lines[0] == selector && lines[1] == selector,
             "Commands" => lines.Count == 1 && lines[0] == journal,
+            // QuickChat prints nothing, so any line there is unexpected.
             _ => false
         };
     }

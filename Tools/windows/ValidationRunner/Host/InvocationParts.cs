@@ -11,26 +11,33 @@ public static class InvocationParts
 {
     public const string Capture = "capture";
     public const string CaptureScenes = "capture-scenes";
+    public const string CaptureQuickChat = "capture-quick-chat";
     public const string Scenarios = "scenarios";
     public const string Contracts = "contracts";
 
-    public static readonly IReadOnlyList<string> All = [Capture, CaptureScenes, Scenarios, Contracts];
+    public static readonly IReadOnlyList<string> All = [Capture, CaptureScenes, CaptureQuickChat, Scenarios, Contracts];
 
     // Chosen only to balance the parts. None of these needs the Swift toolchain, which
     // CI installs for the contracts part alone.
     private static readonly string[] ScenarioSuites =
-        ["ps.ui-scenario", "ps.action-worker", "host.missing-providers", "host.legacy-ownership.shell-scope"];
+        ["ps.ui-scenario", "ps.action-worker", "host.legacy-ownership.shell-scope"];
+
+    // Run beside the capture scenes, which leave that machine room for them.
+    internal static readonly string[] OwnershipSuites =
+        ["ownership.controlled-capture", "ownership.mixed-receipt", "ownership.mixed-protocol", "ownership.retention"];
 
     private static string PartOf(string suite) =>
         suite == "ps.ui-capture" ? Capture :
-        suite == "ps.ui-capture-scenes" ? CaptureScenes :
+        suite == "ps.ui-capture-scenes" || OwnershipSuites.Contains(suite, StringComparer.Ordinal) ? CaptureScenes :
+        suite is "ps.ui-capture-quick-chat" or "host.missing-providers" ? CaptureQuickChat :
         ScenarioSuites.Contains(suite, StringComparer.Ordinal) ||
             suite.StartsWith("ui.", StringComparison.Ordinal) ? Scenarios : Contracts;
 
     public static IReadOnlyList<IValidationSuite> Suites(string part, IReadOnlyList<IValidationSuite> suites)
     {
         if (!All.Contains(part, StringComparer.Ordinal)) throw new ArgumentException($"Unknown invocation part: {part}");
-        var missing = ScenarioSuites.Concat(["ps.ui-capture", "ps.ui-capture-scenes"])
+        var missing = ScenarioSuites.Concat(OwnershipSuites)
+            .Concat(["ps.ui-capture", "ps.ui-capture-scenes", "ps.ui-capture-quick-chat", "host.missing-providers"])
             .Where(id => suites.All(suite => suite.Id != id)).ToArray();
         if (missing.Length != 0)
             throw new InvalidDataException("Invocation parts name unregistered suites: " + string.Join(", ", missing));

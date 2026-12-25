@@ -39,12 +39,12 @@ function Get-CompiledInvocationCount([string] $Text) {
     '(?m)^\s*\.\\Tools\\windows\\ValidationRunner\\bin\\Release\\net10\.0-windows\\ValidationRunner\.exe --repository-root \$PWD --artifact-root \.ci-validation-runner[ \t]*$').Count
 }
 
-# The pull request job runs the host as four parts. Requires the part at each place
+# The pull request job runs the host as five parts. Requires the part at each place
 # it matters, then returns the equivalent full run for the assertions below.
 function ConvertTo-FullRunner([string] $Text) {
-  Assert-Contract ($Text -match '(?m)^        part: \[capture, capture-scenes, scenarios, contracts\][ \t]*$' -and
+  Assert-Contract ($Text -match '(?m)^        part: \[capture, capture-scenes, capture-quick-chat, scenarios, contracts\][ \t]*$' -and
     $Text -match '(?m)^      VALIDATION_PART: \$\{\{ matrix\.part \}\}[ \t]*$') `
-    "the runner matrix must be exactly the four invocation parts"
+    "the runner matrix must be exactly the five invocation parts"
   foreach ($pair in @(
       @('--artifact-root .ci-validation-runner --part $env:VALIDATION_PART', '--artifact-root .ci-validation-runner'),
       @('$report.part -cne $env:VALIDATION_PART', '$false'),
@@ -284,6 +284,10 @@ Assert-Contract ($runnerJob -notmatch 'bootstrap\.ps1|\.ci-providers|validate\.p
 $spikesZmx = $portJobs["spikes-zmx"]
 Assert-Contract (Test-GobjectSwiftRoute $spikesZmx) `
   "the real zmx job must compile existing bindings only and prefetch before its unchanged required real-empty test"
+Assert-Contract ($spikesZmx -match "(?m)^        id: built-zmx\r?\n        if: github\.event_name == 'pull_request'`$" -and
+  [regex]::Matches($spikesZmx, "(?m)^          key: windows-zmx-exe-v1-\`$\{\{ hashFiles\('graphcode-windows/provider-pins\.json', 'Tools/windows/bootstrap\.ps1'\) \}\}`$").Count -eq 2 -and
+  $spikesZmx.IndexOf('name: Run real zmx empty-list test') -lt $spikesZmx.IndexOf('name: Save built pinned zmx')) `
+  "only pull requests may reuse a built zmx, keyed by its pins and saved after its test passed"
 foreach ($suffix in @(
     "`n          ValidationRunner.exe",
     "`n          ValidationRunner.Tests.ps1",

@@ -45,7 +45,8 @@
     { "id": "ps.tray-admission", "owner": "Host", "minimumCount": 16, "exactCount": 16 },
     { "id": "ps.ui-scenario", "owner": "Host", "minimumCount": 1 },
     { "id": "ps.ui-capture", "owner": "Host", "minimumCount": 73, "exactCount": 73 },
-    { "id": "ps.ui-capture-scenes", "owner": "Host", "minimumCount": 109, "exactCount": 109,
+    { "id": "ps.ui-capture-quick-chat", "owner": "Host", "minimumCount": 45, "exactCount": 45 },
+    { "id": "ps.ui-capture-scenes", "owner": "Host", "minimumCount": 64, "exactCount": 64,
       "requiredGroups": [
         "matched v12 fixture binds exact node type wiring reason and outcome fields",
         "matched v12 fixture refuses identity type wiring selection reason and outcome mutations",

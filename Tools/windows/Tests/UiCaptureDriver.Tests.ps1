@@ -31,7 +31,7 @@ param(
     [string]$Schema3JobPath = '',
     [switch]$SeedPathContractOnly,
     # CI runs the driver suite as two halves on two machines; All is still the whole suite.
-    [ValidateSet('All','Scenes','Commands')][string]$CaptureGroup = 'All',
+    [ValidateSet('All','Scenes','QuickChat','Commands')][string]$CaptureGroup = 'All',
     [ValidateSet('All','ExitWait')][string]$SeedPathCase = 'All',
     [ValidateSet('All','SceneContract','ActualAdmission','FixtureDirectory')][string]$DAdapterCase = 'All',
     [string]$PrebuiltFixtureManifest = '',
@@ -50,7 +50,7 @@ $ErrorActionPreference = 'Stop'
 if ($CaptureGroup -cne 'All' -and ($JournalContractOnly -or $LaunchContractOnly)) {
     throw 'CaptureGroup: only the whole driver suite can be split into groups.'
 }
-if ($CaptureGroup -ceq 'Scenes' -and $RequireRealSeed) {
+if ($CaptureGroup -cin @('Scenes','QuickChat') -and $RequireRealSeed) {
     throw 'CaptureGroup: the real-seed cases belong to the Commands group.'
 }
 $driverDirectory = Split-Path -Parent $PSScriptRoot
@@ -8350,20 +8350,20 @@ try {
         }
     } else {
     $cimRaceTarget = $prebuilt.CimRace
-    if (-not $LaunchContractOnly -and $CaptureGroup -cne 'Commands') {
+    if (-not $LaunchContractOnly -and $CaptureGroup -cin @('All','QuickChat')) { Invoke-CapDContracts }
+    if (-not $LaunchContractOnly -and $CaptureGroup -cin @('All','Scenes')) {
         Invoke-CapLiveNativeBindingContracts
         Invoke-CapTest 'held native lifetime excludes reused-parent unknown images before image refusal' { Invoke-CapDescendantLifetimeContract }
         Invoke-CapTest 'advisory older candidate excludes only with unavailable native access and proved native parent' { Invoke-CapAdvisoryOlderContract }
         Invoke-CapDescendantMetadataContracts
         Invoke-CapAppChildContracts
-        Invoke-CapDContracts
         Invoke-CapMatchedContracts
         Invoke-CapMatchedDpiContracts
         Invoke-CapSeedPathContracts
         Invoke-CapIdentityContracts
         Invoke-CapSelectorRefusalContracts
     }
-    if ($CaptureGroup -cne 'Scenes') {
+    if ($CaptureGroup -cin @('All','Commands')) {
     if (-not $LaunchContractOnly) {
         Invoke-CapTest 'prebuilt fixture binder accepts exact artifacts and refuses missing or tampered bytes' { Invoke-CapPrebuiltFixtureContract }
         Invoke-CapTest 'journal phase timing records open copy total without changing budget or retry limits' { Invoke-CapJournalTimingContract }
@@ -9382,7 +9382,7 @@ try {
     }
     $passed = @($results | Where-Object passed -EQ $true).Count
     $failed = @($results | Where-Object passed -EQ $false).Count
-    # One half is never the preflight receipt, so it must not carry the whole suite's name.
+    # One group is never the preflight receipt, so it must not carry the whole suite's name.
     $suiteName = if ($JournalContractOnly) { 'UiCaptureJournalContracts' }
         elseif ($CaptureGroup -cne 'All') { "UiCaptureDriver.$CaptureGroup" } else { 'UiCaptureDriver' }
     $report = [ordered]@{ suite = $suiteName; executed = $results.Count; passed = $passed; failed = $failed; skipped = 0
@@ -9398,7 +9398,7 @@ try {
 [ordered]@{ suite = $suiteName; executed = $results.Count; passed = $passed; failed = $failed; skipped = 0; artifacts = $scratch } |
     ConvertTo-Json -Compress
 $expectedCount = if ($JournalContractOnly) { 10 } elseif ($LaunchContractOnly) { 2 }
-    elseif ($CaptureGroup -ceq 'Scenes') { 109 } elseif ($CaptureGroup -ceq 'Commands') { if ($RequireRealSeed) { 76 } else { 73 } }
+    elseif ($CaptureGroup -ceq 'Scenes') { 64 } elseif ($CaptureGroup -ceq 'QuickChat') { 45 } elseif ($CaptureGroup -ceq 'Commands') { if ($RequireRealSeed) { 76 } else { 73 } }
     elseif ($RequireRealSeed) { 185 } else { 182 }
 if ($results.Count -ne $expectedCount -or $failed -ne 0 -or $passed -ne $results.Count) { exit 1 }
 exit 0

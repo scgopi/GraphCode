@@ -48,15 +48,15 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) ('root-runner-parts-' + [guid]::
 $verifier = Join-Path $RepositoryRoot 'Tools\windows\Test-ValidationRunnerParts.ps1'
 $manifests = Join-Path $scratch 'manifests'
 $null = New-Item -ItemType Directory -Path $manifests -Force
-@{ units = @(@{ id = 'a' }, @{ id = 'b' }) } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $manifests 'host.json')
+@{ units = @(@{ id = 'a' }, @{ id = 'b' }, @{ id = 'e' }) } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $manifests 'host.json')
 @{ units = @(@{ id = 'c' }) } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $manifests 'ui.json')
 @{ units = @(@{ id = 'd' }) } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $manifests 'ownership.json')
 foreach ($kind in @('complete', 'missing-part', 'missing-unit', 'repeated-unit', 'failed-unit', 'incomplete-report')) {
   Test-RootCase "runner-parts.$kind" {
-    $units = @{ capture = @('a'); 'capture-scenes' = @('b'); scenarios = @('c'); contracts = @('d') }
+    $units = @{ capture = @('a'); 'capture-scenes' = @('b'); 'capture-quick-chat' = @('e'); scenarios = @('c'); contracts = @('d') }
     if ($kind -eq 'missing-unit') { $units.scenarios = @() }
     if ($kind -eq 'repeated-unit') { $units.contracts = @('a', 'd') }
-    foreach ($part in @('capture', 'capture-scenes', 'scenarios', 'contracts')) {
+    foreach ($part in @('capture', 'capture-scenes', 'capture-quick-chat', 'scenarios', 'contracts')) {
       if ($kind -eq 'missing-part' -and $part -eq 'capture') { continue }
       $directory = Join-Path $scratch "$kind\$part"
       $null = New-Item -ItemType Directory -Path $directory -Force

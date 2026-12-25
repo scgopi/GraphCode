@@ -239,6 +239,20 @@ final class ZmxUnknownLivenessTests: XCTestCase {
     return String(decoding: data, as: UTF8.self)
   }
 
+  /// Every script is its own shell process and spends its time starting tools, so the tests
+  /// below run them side by side. Answers come back in the order of `work`.
+  private func sideBySide<Answer>(_ work: [() throws -> Answer]) throws -> [Answer] {
+    let lock = NSLock()
+    var answers = [Result<Answer, Error>?](repeating: nil, count: work.count)
+    DispatchQueue.concurrentPerform(iterations: work.count) { index in
+      let answer = Result { try work[index]() }
+      lock.lock()
+      answers[index] = answer
+      lock.unlock()
+    }
+    return try answers.map { try XCTUnwrap($0).get() }
+  }
+
   private func decideScript(agent: String?, stamp: String?, zmx: URL) -> String {
     // Forward slashes keep the path a plain word for either shell.
     let path = zmx.path.replacingOccurrences(of: "\\", with: "/")
@@ -252,13 +266,16 @@ final class ZmxUnknownLivenessTests: XCTestCase {
   private func decide(
     listing: String?, agent: String? = nil, stamp: String? = nil
   ) throws -> [[String]] {
-    try Self.variants.map { variant in
-      let fixture = try fixture(listing: listing)
-      try run(
-        decideScript(agent: agent, stamp: stamp, zmx: fixture.zmx), in: fixture,
-        shell: variant.shell, flags: variant.flags)
-      return fixture.calls
-    }
+    try sideBySide(
+      Self.variants.map { variant -> () throws -> [String] in
+        let fixture = try fixture(listing: listing)
+        return {
+          try self.run(
+            self.decideScript(agent: agent, stamp: stamp, zmx: fixture.zmx), in: fixture,
+            shell: variant.shell, flags: variant.flags)
+          return fixture.calls
+        }
+      })
   }
 
   private func expectDecision(
@@ -337,10 +354,11 @@ final class ZmxUnknownLivenessTests: XCTestCase {
 
   // MARK: - The remote ensure, executed against a fake zmx
 
+  /// Prepares one remote ensure. Running the result returns the calls the fake zmx saw.
   private func remoteCalls(
     listing: String?, backend: CLISessionBackendKind = .claudeCode,
     variant: (shell: URL, flags: [String])
-  ) throws -> [String] {
+  ) throws -> () throws -> [String] {
     let fixture = try fixture(listing: listing)
     let node = LoopNode(
       id: UUID(uuidString: "5E11BA5E-0001-4000-8000-000000000001") ?? UUID(),
@@ -352,33 +370,42 @@ final class ZmxUnknownLivenessTests: XCTestCase {
     let built = try XCTUnwrap(
       ZmxSessionLauncher.remoteEnsureDialScript(
         forNode: node, at: location, settings: GraphcodeSettings()))
-    try run(built.script, in: fixture, shell: variant.shell, flags: variant.flags)
-    // On a run that never reached the fake zmx, say what the shell printed.
-    return fixture.calls
-      + (fixture.calls.contains("ls") ? [] : ["stderr=" + fixture.stderr.prefix(800)])
+    return {
+      try self.run(built.script, in: fixture, shell: variant.shell, flags: variant.flags)
+      // On a run that never reached the fake zmx, say what the shell printed.
+      return fixture.calls
+        + (fixture.calls.contains("ls") ? [] : ["stderr=" + fixture.stderr.prefix(800)])
+    }
   }
 
   func testTheRemoteEnsureListsOnceAndNeverRunsForAnythingButADefinitelyAbsentSession() throws {
     let name = "graphcode-5E11BA5E-0001-4000-8000-000000000001"
-    let runless: [(String?, CLISessionBackendKind)] = [
-      (Self.error(name, "Timeout"), .claudeCode),
-      (nil, .claudeCode),
-      (Self.row(name), .claudeCode),
-      (Self.row(name, "\tagent=claudeCode"), .codex),
-      (Self.row(name, "\tagent=codexFoo"), .codex),
-      (Self.error(name, "Timeout") + Self.row(name), .claudeCode),
+    // What `zmx ls` prints (nil: it fails), the node's backend, and the `run` calls allowed.
+    let cases: [(listing: String?, backend: CLISessionBackendKind, runs: Int)] = [
+      (Self.error(name, "Timeout"), .claudeCode, 0),
+      (nil, .claudeCode, 0),
+      (Self.row(name), .claudeCode, 0),
+      (Self.row(name, "\tagent=claudeCode"), .codex, 0),
+      (Self.row(name, "\tagent=codexFoo"), .codex, 0),
+      (Self.error(name, "Timeout") + Self.row(name), .claudeCode, 0),
+      ("", .claudeCode, 1),
+      (Self.error(name, "ConnectionRefused"), .claudeCode, 1),
+      (Self.row(name, "\tended=5"), .claudeCode, 1),
     ]
+    var work: [() throws -> [String]] = []
     for variant in Self.variants {
-      for (listing, backend) in runless {
-        let calls = try remoteCalls(listing: listing, backend: backend, variant: variant)
-        XCTAssertEqual(calls.filter { $0 == "ls" }.count, 1, "\(listing ?? "ls fails") \(calls)")
-        XCTAssertFalse(calls.contains("run"), "\(listing ?? "ls fails") \(calls)")
+      for test in cases {
+        work.append(
+          try remoteCalls(listing: test.listing, backend: test.backend, variant: variant))
       }
-      for listing in ["", Self.error(name, "ConnectionRefused"), Self.row(name, "\tended=5")] {
-        let calls = try remoteCalls(listing: listing, variant: variant)
-        XCTAssertEqual(calls.filter { $0 == "ls" }.count, 1, "\(listing) \(calls)")
-        XCTAssertEqual(calls.filter { $0 == "run" }.count, 1, "\(listing) \(calls)")
-      }
+    }
+    let all = try sideBySide(work)
+    XCTAssertFalse(all.isEmpty)
+    for (index, calls) in all.enumerated() {
+      let test = cases[index % cases.count]
+      let context = "\(test.listing ?? "ls fails") \(calls)"
+      XCTAssertEqual(calls.filter { $0 == "ls" }.count, 1, context)
+      XCTAssertEqual(calls.filter { $0 == "run" }.count, test.runs, context)
     }
   }
 
@@ -436,16 +463,16 @@ final class ZmxUnknownLivenessTests: XCTestCase {
     let node = LoopNode(id: UUID(uuidString: "5E11BA5E-0001-4000-8000-000000000001")!, title: "x")
     // Under every shell variant, plain and `-e`: they must all agree.
     func probe(_ listing: String?) throws -> String {
-      var answers: [String] = []
-      var errors: [String] = []
-      for variant in Self.variants {
-        let fixture = try fixture(listing: listing)
-        let script = ZmxSessionLauncher.remoteStatusScript(forNode: node, label: "presence")
-        let answer = try run(script, in: fixture, shell: variant.shell, flags: variant.flags)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-        answers.append(answer)
-        errors.append(String(fixture.stderr.prefix(400)))
-      }
+      let script = ZmxSessionLauncher.remoteStatusScript(forNode: node, label: "presence")
+      let fixtures = try Self.variants.map { _ in try fixture(listing: listing) }
+      let answers = try sideBySide(
+        zip(Self.variants, fixtures).map { variant, fixture -> () throws -> String in
+          return {
+            try self.run(script, in: fixture, shell: variant.shell, flags: variant.flags)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+          }
+        })
+      let errors = fixtures.map { String($0.stderr.prefix(400)) }
       XCTAssertEqual(Set(answers).count, 1, "\(answers) stderr: \(errors)")
       return answers.first ?? ""
     }
