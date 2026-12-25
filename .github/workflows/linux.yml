@@ -32,6 +32,9 @@ jobs:
       - name: Test the macOS test runner
         shell: bash
         run: bash Tools/ci/tests/run-macos-tests.test.sh
+      - name: Test the Linux artifact scripts and workflow contract
+        shell: bash
+        run: bash Tools/linux/tests/linux-artifacts.test.sh
       - name: Classify changed paths
         id: classify
         shell: bash
@@ -68,6 +71,107 @@ jobs:
       # A runtime fault in the CLI passes every scheme build; this is what catches it.
       - run: scripts/cli-smoke.sh
 
+  artifacts:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.linux == 'true') }}
+    name: Linux artifacts (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Ubuntu 22.04 LTS (glibc 2.35) is the oldest distro supported by official Swift 6.2
+    # images and satisfies PTYProcessSession's glibc >= 2.34 openpty requirement.
+    container: swift:6.2-jammy
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Compute zmx cache key
+        id: zmx-key
+        shell: bash
+        env:
+          INPUTS_HASH: ${{ hashFiles('Tools/linux/build-zmx.sh', 'mise.toml') }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
+          echo "key=linux-zmx-v1-${{ matrix.arch }}-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
+
+      - name: Restore cached zmx binary
+        id: zmx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/linux-zmx/${{ matrix.arch }}
+          key: ${{ steps.zmx-key.outputs.key }}
+
+      - name: Build zmx (${{ matrix.arch }})
+        if: steps.zmx-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git submodule update --init ThirdParty/zmx
+          git config --global --add safe.directory "$PWD/ThirdParty/zmx"
+          bash Tools/linux/build-zmx.sh \
+            --arch "${{ matrix.arch }}" \
+            --output ".build/linux-zmx/${{ matrix.arch }}/zmx"
+
+      - name: Build graphcoded and graphcode (release, static Swift stdlib)
+        shell: bash
+        run: |
+          swift build -c release --static-swift-stdlib --product graphcoded
+          swift build -c release --static-swift-stdlib --product graphcode
+
+      - name: Package artifacts (${{ matrix.arch }})
+        shell: bash
+        run: |
+          bin_dir="$(swift build -c release --static-swift-stdlib --show-bin-path)"
+          bash Tools/linux/package-artifacts.sh \
+            --arch "${{ matrix.arch }}" \
+            --graphcoded "$bin_dir/graphcoded" \
+            --graphcode "$bin_dir/graphcode" \
+            --zmx ".build/linux-zmx/${{ matrix.arch }}/zmx" \
+            --out-dir ".build/linux-artifacts/${{ matrix.arch }}" \
+            --max-glibc 2.35
+
+      - name: Upload workflow artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: graphcode-linux-${{ matrix.arch }}
+          path: .build/linux-artifacts/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-artifacts:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
+    name: Verify Linux artifacts on Ubuntu 22.04 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Download workflow artifact (${{ matrix.arch }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-${{ matrix.arch }}
+          path: downloaded-artifact
+
+      - name: Verify binaries start on clean Ubuntu 22.04 (glibc 2.35)
+        shell: bash
+        run: bash Tools/linux/verify-artifacts.sh --arch "${{ matrix.arch }}" --artifact-dir downloaded-artifact
+
   loop-smoke:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.linux == 'true') }}
@@ -78,49 +182,37 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - name: Install zsh, curl, and xz-utils
+      - name: Install zsh
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends zsh curl ca-certificates xz-utils
+          apt-get install -y -qq --no-install-recommends zsh
 
       - name: Compute zmx cache key
         id: zmx-key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('mise.toml') }}
+          INPUTS_HASH: ${{ hashFiles('Tools/linux/build-zmx.sh', 'mise.toml') }}
         run: |
           git config --global --add safe.directory "$PWD"
           zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
-          echo "key=linux-loop-smoke-zmx-v1-x86_64-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
+          echo "key=linux-zmx-v1-x86_64-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
 
       - name: Restore cached zmx binary
         id: zmx-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .build/linux-smoke-zmx
+          path: .build/linux-zmx/x86_64
           key: ${{ steps.zmx-key.outputs.key }}
 
-      - name: Build zmx from ThirdParty/zmx
+      - name: Build zmx (x86_64)
         if: steps.zmx-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           git submodule update --init ThirdParty/zmx
           git config --global --add safe.directory "$PWD/ThirdParty/zmx"
-          ZIG_VERSION="0.15.2"
-          ZIG_SHA256="02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
-          work="$(mktemp -d /tmp/gc-zig-smoke.XXXXXX)"
-          trap 'rm -rf "$work"' EXIT
-          curl --fail --location --silent --show-error --retry 3 --retry-delay 2 \
-            -o "$work/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
-          actual="$(sha256sum "$work/zig.tar.xz" | awk '{print $1}')"
-          [[ "$actual" == "$ZIG_SHA256" ]] || { echo "zig sha256 mismatch: $actual" >&2; exit 1; }
-          tar -xJf "$work/zig.tar.xz" -C "$work"
-          (cd ThirdParty/zmx && "$work/zig-x86_64-linux-${ZIG_VERSION}/zig" build \
-            -Dtarget=x86_64-linux-musl -Doptimize=ReleaseFast \
-            --prefix "$work/out" --global-cache-dir "$work/cache")
-          mkdir -p .build/linux-smoke-zmx
-          cp "$work/out/bin/zmx" .build/linux-smoke-zmx/zmx
-          chmod 0755 .build/linux-smoke-zmx/zmx
+          bash Tools/linux/build-zmx.sh \
+            --arch x86_64 \
+            --output .build/linux-zmx/x86_64/zmx
 
       - name: Build graphcoded and graphcode
         run: |
@@ -134,4 +226,4 @@ jobs:
           bash scripts/linux-loop-smoke.sh \
             --graphcoded "$bin_dir/graphcoded" \
             --graphcode "$bin_dir/graphcode" \
-            --zmx .build/linux-smoke-zmx/zmx
+            --zmx .build/linux-zmx/x86_64/zmx
