@@ -11,7 +11,7 @@ public static class SuiteRegistration
             SourceContracts.Hardening, 7),
         new RootSuite("host.ci-partition", "Host\\CiContracts\\Partition.ps1", PartitionCases),
         new RootSuite("host.ci-aggregate", "Host\\CiContracts\\Aggregate.ps1", AggregateCases, SourceContracts.Aggregate, 8),
-        new RootSuite("host.ci-topology", null, [], SourceContracts.Topology, 39),
+        new RootSuite("host.ci-topology", null, [], SourceContracts.Topology, 42),
         new RootSuite("host.shell-section-gate", "Host\\CiContracts\\ShellSections.ps1", SectionCases),
         new RootSuite("host.zig-resolver", "Host\\CiContracts\\ZigResolver.ps1", ResolverCases)
     ];
@@ -28,7 +28,9 @@ public static class SuiteRegistration
     private static readonly string[] AggregateCases =
     [
         "required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped",
-        "not-required.failure", "not-required.classifier-failure", "invalid-requirement", "empty-parts"
+        "not-required.failure", "not-required.classifier-failure", "invalid-requirement", "empty-parts",
+        "runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit",
+        "runner-parts.failed-unit", "runner-parts.incomplete-report"
     ];
 
     private static readonly string[] PartitionCases =

@@ -33,22 +33,24 @@
     },
     {
       "unit": "host.ci-aggregate",
-      "expectedExpandedCount": 17,
+      "expectedExpandedCount": 23,
       "production": "Tools/windows/Assert-CiPartResults.ps1",
       "cases": [
         { "originalLines": "4434-4457", "ids": ["source.aggregate.windows-shell", "source.aggregate.windows-spikes"] },
         { "originalLines": "4459-4475", "ids": ["required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped", "not-required.failure", "not-required.classifier-failure"] },
         { "originalLines": null, "purpose": "Additional actual producer refusal cases", "ids": ["invalid-requirement", "empty-parts"] },
+        { "originalLines": null, "purpose": "Both parts of the compiled runner must together pass every required unit exactly once", "ids": ["runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit", "runner-parts.failed-unit", "runner-parts.incomplete-report"] },
         { "originalLines": null, "purpose": "New positive/mutation controls for compiled aggregate source contracts", "ids": ["control.aggregate.valid", "control.aggregate.missing-part", "control.aggregate.renamed-required-check", "control.aggregate.success-only", "control.aggregate.missing-needs-json", "control.aggregate.missing-required-argument"] }
       ]
     },
     {
       "unit": "host.ci-topology",
-      "expectedExpandedCount": 39,
+      "expectedExpandedCount": 42,
       "production": ".github/workflows/windows-*.yml and Tools/windows/Invoke-ValidationRunnerContract.ps1",
       "cases": [
         { "originalLines": "5233-5257", "ids": ["source.cold-cache.spikes-swift", "source.cold-cache.spikes-other", "source.cold-cache.packaging-real", "source.runner-topology-timeout"] },
         { "originalLines": null, "purpose": "Hosted artifact loss regression: exact compiled evidence root must opt into hidden files; both missing and explicit false options are rejected", "ids": ["source.runner-hidden-evidence-scoped", "control.evidence.hidden-files-missing", "control.evidence.hidden-files-false"] },
+        { "originalLines": null, "purpose": "The pull request runner is two parts whose union the aggregate proves; losing either is rejected", "ids": ["control.runner-parts.missing-part", "control.runner-parts.wrong-part-proof", "control.runner-parts.full-marker"] },
         { "originalLines": "5258-5273", "ids": ["source.warmer-key.zig", "source.warmer-key.providers", "source.warmer-events-and-build-only"] },
         { "originalLines": "5277-5282", "ids": ["source.uia-diagnostics.shell", "source.uia-diagnostics.port"] },
         { "originalLines": "5283-5291", "ids": ["source.pinned-swift.shell", "source.pinned-swift.port", "source.pinned-swift.hardening"] },

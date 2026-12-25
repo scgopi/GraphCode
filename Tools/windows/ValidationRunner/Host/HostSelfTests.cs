@@ -36,6 +36,28 @@ public static class HostSelfTests
         Check("filtered-never-full-mode", () => Assert(!Coverage.ForInvocation(Evaluate(), ["test"]).Complete &&
             !Coverage.ForInvocation(Evaluate(), ["test"]).FullInvocation,
             "a selected invocation was admitted as canonical proof even with every unit passed"));
+        Check("part-never-full-mode", () => Assert(Coverage.ForInvocation(Evaluate(), [], InvocationParts.Capture).Complete &&
+            !Coverage.ForInvocation(Evaluate(), [], InvocationParts.Capture).FullInvocation,
+            "one part of a split invocation was reported as a full run"));
+        IReadOnlyList<IValidationSuite> split = [suite, new StaticSuite("ps.ui-capture", ["ps.ui-capture"]),
+            new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
+        IReadOnlyList<RequiredUnit> splitUnits = [.. split.SelectMany(value => value.UnitIds)
+            .Append("test.orphan").Select(id => new RequiredUnit(id, "Host", 1))];
+        Check("parts-disjoint-and-whole", () => Assert(
+            InvocationParts.Suites(InvocationParts.Capture, split).Concat(InvocationParts.Suites(InvocationParts.Contracts, split))
+                .Select(value => value.Id).Order(StringComparer.Ordinal)
+                .SequenceEqual(split.Select(value => value.Id).Order(StringComparer.Ordinal)) &&
+            InvocationParts.Required(InvocationParts.Capture, splitUnits, split)
+                .Concat(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)).Count() == splitUnits.Count,
+            "the parts lost or repeated a suite or a required unit"));
+        Check("part-keeps-orphaned-unit", () => Assert(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)
+            .Any(value => value.Id == "test.orphan"), "a unit without an executor vanished from both parts"));
+        Check("unknown-part", () =>
+        {
+            try { InvocationParts.Suites("other", split); }
+            catch (ArgumentException) { return; }
+            throw new InvalidOperationException("an unknown part was admitted");
+        });
         Check("missing-result", () => Assert(!Evaluate(results: []).Complete, "missing result admitted"));
         Check("duplicate-result", () => Assert(!Evaluate(results: [passed, passed]).Complete, "duplicate result admitted"));
         Check("duplicate-required", () => Assert(!Evaluate(units: [unit, unit]).Complete, "duplicate manifest admitted"));

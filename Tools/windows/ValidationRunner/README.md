@@ -23,6 +23,12 @@ try {
 if ($LASTEXITCODE -ne 0) { throw "Compiled validation was not complete" }
 ```
 
+Pull requests split that run over two machines with `--part capture` and
+`--part contracts`. `Host/InvocationParts.cs` names the capture suites and the
+other part is everything else. A part never prints the full PASS marker:
+`Test-ValidationRunnerParts.ps1` proves in the required `windows-spikes` job that
+the two reports together pass every unit in the manifests exactly once.
+
 The host requires .NET 10 and Windows Desktop runtime support. Shared production
 bindings target `net8.0-windows`; ordinary PowerShell production consumers use
 the same file-backed assembly on PowerShell 7.4 or newer. Exclusive-directory
