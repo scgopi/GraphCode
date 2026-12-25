@@ -694,8 +694,7 @@ import GraphcodeKit
           // a newer CLI sent a command this daemon predates. Dropping the connection here
           // failed *silently* — the client just saw a hang-up — so answer instead and
           // keep serving the commands this daemon does understand.
-          let event = DaemonEvent.errorOccurred(
-            "unrecognized command — graphcoded may be older than the client that sent it")
+          let event = DaemonEvent.errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
           if let encoded = try? JSONEncoder().encode(event) {
             if let bufferedConnection {
               try? await bufferedConnection.sendFrame(encoded)
