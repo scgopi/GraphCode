@@ -24,6 +24,9 @@ function Assert-PartitionParts([string[]] $Lines) {
   $packaging = @($Lines | Where-Object { $_ -like 'task=packaging *' } | ForEach-Object { ($_ -split 'part=')[1] })
   Assert-Root ($packaging -contains 'all' -or ($packaging -contains 'contracts' -and
     $packaging -contains 'standalone-harness' -and $packaging -contains 'real')) 'Missing packaging part'
+  $production = @($Lines | Where-Object { $_ -like 'task=swift-production *' } | ForEach-Object { ($_ -split 'part=')[1] })
+  Assert-Root ($production -contains 'all' -or ($production -contains 'tests' -and
+    $production -contains 'release')) 'Missing Swift production part'
 }
 
 foreach ($file in @('windows-shell.yml', 'windows-port-validation.yml', 'windows-hardening.yml')) {
@@ -54,7 +57,8 @@ foreach ($file in @('windows-shell.yml', 'windows-port-validation.yml', 'windows
             switch ($name) {
               { $_ -in @('SkipTrayLive', 'SkipWslRemoteE2E') } { $arguments[$name] = $true }
               { $_ -in @('Task', 'SkipTask') } { $arguments[$name] = @($tokens[++$position] -split ',') }
-              { $_ -in @('ShellPart', 'ShellTestShard', 'ShellTestShardCount', 'ShellTestManifest', 'PackagingPart') } {
+              { $_ -in @('ShellPart', 'ShellTestShard', 'ShellTestShardCount', 'ShellTestManifest', 'PackagingPart',
+                  'SwiftProductionPart') } {
                 $arguments[$name] = $tokens[++$position]
               }
               default { throw "Unsupported dry-run parameter: $name" }
@@ -80,9 +84,11 @@ Test-RootCase 'coverage.all-parts' { Assert-PartitionParts $observed.ToArray() }
 $fixture = @(
   'task=windows-shell part=unit shard=0/3', 'task=windows-shell part=unit shard=1/3',
   'task=windows-shell part=unit shard=2/3', 'task=windows-shell part=integration shard=0/1',
-  'task=packaging part=contracts', 'task=packaging part=standalone-harness', 'task=packaging part=real'
+  'task=packaging part=contracts', 'task=packaging part=standalone-harness', 'task=packaging part=real',
+  'task=swift-production part=tests', 'task=swift-production part=release'
 )
-foreach ($kind in @('complete', 'missing-integration', 'missing-unit-shard', 'missing-packaging-real', 'missing-packaging-harness')) {
+foreach ($kind in @('complete', 'missing-integration', 'missing-unit-shard', 'missing-packaging-real', 'missing-packaging-harness',
+    'missing-swift-release')) {
   Test-RootCase "control.$kind" {
     $lines = switch ($kind) {
       'complete' { $fixture }
@@ -90,6 +96,7 @@ foreach ($kind in @('complete', 'missing-integration', 'missing-unit-shard', 'mi
       'missing-unit-shard' { $fixture | Where-Object { $_ -notmatch 'shard=2/3' } }
       'missing-packaging-real' { $fixture | Where-Object { $_ -cne 'task=packaging part=real' } }
       'missing-packaging-harness' { $fixture | Where-Object { $_ -cne 'task=packaging part=standalone-harness' } }
+      'missing-swift-release' { $fixture | Where-Object { $_ -cne 'task=swift-production part=release' } }
     }
     $accepted = $true
     try { Assert-PartitionParts @($lines) } catch { $accepted = $false }

@@ -231,7 +231,7 @@ internal static class SourceContracts
             !SourceCases.Match(port.Jobs["spikes-swift"], @"ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1|ValidationRunner\.exe"),
             "Port workflow must execute the full compiled runner exactly once, never the legacy program"));
         cases.Check("source.runner-aggregate-required", () => SourceCases.Require(SourceCases.Match(port.Jobs["windows-spikes"],
-            @"(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-production, spikes-zmx, spikes-other\]\s*$") &&
+            @"(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other\]\s*$") &&
             port.Jobs["windows-spikes"].Contains("run: ./Tools/windows/Test-ValidationRunnerParts.ps1 -Directory .ci-runner-parts", StringComparison.Ordinal),
             "Required aggregate must include the dedicated compiled runner and prove its parts are whole"));
         foreach (var (id, before, after) in new[]

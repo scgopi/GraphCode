@@ -845,8 +845,10 @@ part.
 | `windows-shell` | packaging contracts | `validate.ps1 -Task packaging -PackagingPart contracts` |
 | `windows-shell` | standalone packaging harness self-tests | `validate.ps1 -Task packaging -PackagingPart standalone-harness` |
 | `windows-shell` | real-product packaging | `validate.ps1 -Task packaging -PackagingPart real` |
-| `windows-spikes` | Swift spikes, format | `validate.ps1 -Task swift-portable,swift-contracts,swift-paths,swift-process,swift-named-pipe,swift-format` |
-| `windows-spikes` | Swift production tests, release build, smoke | `validate.ps1 -Task swift-production` |
+| `windows-spikes` | Swift spikes | `validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe` |
+| `windows-spikes` | Swift contracts, format | `validate.ps1 -Task swift-contracts,swift-format` |
+| `windows-spikes` | Swift production tests | `validate.ps1 -Task swift-production -SwiftProductionPart tests` |
+| `windows-spikes` | Swift release build, smoke | `validate.ps1 -Task swift-production -SwiftProductionPart release` |
 | `windows-spikes` | remaining tasks | `validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask <the Swift tasks>,windows-shell,packaging,hardening` |
 | `Deterministic hardening (...)` | hardening | `validate.ps1 -Task hardening` |
 

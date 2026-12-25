@@ -22,13 +22,13 @@
     },
     {
       "unit": "host.ci-partition",
-      "expectedExpandedCount": 21,
+      "expectedExpandedCount": 24,
       "production": "Tools/windows/validate.ps1 -List and -DryRun, with actual PR workflow invocations expanded over the declared matrix",
       "cases": [
-        { "originalLines": "4384-4403", "ids": ["workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1", "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3", "workflow.windows-shell.yml.shell-integration.0", "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0", "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0", "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-production.0", "workflow.windows-port-validation.yml.spikes-other.0", "workflow.windows-hardening.yml.deterministic.0"] },
+        { "originalLines": "4384-4403", "ids": ["workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1", "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3", "workflow.windows-shell.yml.shell-integration.0", "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0", "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0", "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-contracts.0", "workflow.windows-port-validation.yml.spikes-swift-production.0", "workflow.windows-port-validation.yml.spikes-swift-release.0", "workflow.windows-port-validation.yml.spikes-other.0", "workflow.windows-hardening.yml.deterministic.0"] },
         { "originalLines": "4404-4410", "ids": ["coverage.all-listed-tasks"] },
         { "originalLines": "4413-4432", "ids": ["coverage.all-parts"] },
-        { "originalLines": null, "purpose": "New positive and deletion controls for the migrated partition predicate", "ids": ["control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real", "control.missing-packaging-harness"] }
+        { "originalLines": null, "purpose": "New positive and deletion controls for the migrated partition predicate", "ids": ["control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real", "control.missing-packaging-harness", "control.missing-swift-release"] }
       ]
     },
     {

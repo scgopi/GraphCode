@@ -57,6 +57,10 @@ param(
   # packages the real products.
   [ValidateSet("all", "contracts", "standalone-harness", "real")]
   [string] $PackagingPart = "all",
+  # swift-production parts: "tests" runs the package tests; "release" builds the
+  # release products and runs the clean-runtime smoke on them.
+  [ValidateSet("all", "tests", "release")]
+  [string] $SwiftProductionPart = "all",
   [switch] $List,
   [switch] $DryRun,
   [switch] $SkipTrayLive,
@@ -906,6 +910,7 @@ function Invoke-Task([string] $name) {
     $detail = ""
     if ($name -eq "windows-shell") { $detail = " part=$ShellPart shard=$ShellTestShard/$ShellTestShardCount" }
     if ($name -eq "packaging") { $detail = " part=$PackagingPart" }
+    if ($name -eq "swift-production") { $detail = " part=$SwiftProductionPart" }
     Write-Output "task=$name$detail"
     return
   }
@@ -942,10 +947,13 @@ function Invoke-Task([string] $name) {
       }
     }
     "swift-production" {
-      Invoke-Native "Swift production Windows package tests" {
-        & (Join-Path $swiftBin "swift-test.exe") `
-          --package-path $repoRoot
+      if ($SwiftProductionPart -ne "release") {
+        Invoke-Native "Swift production Windows package tests" {
+          & (Join-Path $swiftBin "swift-test.exe") `
+            --package-path $repoRoot
+        }
       }
+      if ($SwiftProductionPart -eq "tests") { break }
       foreach ($product in @("graphcoded", "graphcode")) {
         Invoke-Native "Swift production release build: $product" {
           & (Join-Path $swiftBin "swift-build.exe") `

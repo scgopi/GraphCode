@@ -74,6 +74,11 @@ Write-StandaloneStage "gate-wait:begin"
 while (-not [IO.File]::Exists($launch.gate)) { [Threading.Thread]::Sleep(10) }
 Write-StandaloneStage "gate-wait:end"
 Write-StandaloneStage "stage-registration:begin"
+# Loaded by path: with an empty analysis cache, looking a command up by name makes Windows
+# PowerShell analyze every installed module first, about 20 seconds on hosted runners.
+foreach ($name in @("Microsoft.PowerShell.Management", "Microsoft.PowerShell.Utility")) {
+  Import-Module ([IO.Path]::Combine($PSHOME, "Modules", $name, "$name.psd1"))
+}
 $global:StandaloneDiagnosticScripts = $launch.scripts
 foreach ($name in @("Open-Package", "Verify-PackageContents", "Assert-Package", "Verify-Manifest",
     "Read-ProviderProvenance", "Verify-SignedPackage", "Invoke-PackageCommand", "Close-Package",
@@ -159,8 +164,7 @@ function Invoke-Setup(
   $start.WorkingDirectory = $fixture
   $start.Environment["PATH"] = Join-Path $env:SystemRoot "System32"
   $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "ModuleAnalysisCache"
-  # Only the host's own modules. Without a value the host takes the machine's list, and on
-  # hosted runners Windows PowerShell spends 20 seconds analyzing the Az modules on it.
+  # Only the host's own modules, not the ones this machine happens to have.
   $start.Environment["PSModulePath"] = Join-Path (Split-Path $hostPath -Parent) "Modules"
   foreach ($variable in @($start.Environment.Keys | Where-Object { $_ -like "GRAPHCODE_*" -or $_ -like "SWIFT*" -or $_ -like "ZIG*" })) {
     [void] $start.Environment.Remove($variable)
@@ -608,6 +612,8 @@ Write-Output "CASE PASS: $case"
     $start.WorkingDirectory = $fixture
     $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "$case-worker-cache"
     $start.Environment["PSModulePath"] = Join-Path $PSHOME "Modules"
+    # Otherwise every worker runs the validation build again.
+    $start.Environment["GRAPHCODE_VALIDATION_ASSEMBLY"] = $validationAssemblyPath
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand",
         [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))) {
       [void] $start.ArgumentList.Add($argument)

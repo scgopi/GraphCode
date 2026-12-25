@@ -316,7 +316,7 @@ Assert-Contract ((Get-CompiledInvocationCount $portWorkflow) -eq 0 -and
 
 $aggregate = $portJobs["windows-spikes"]
 Assert-Contract ($aggregate -match
-  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-production, spikes-zmx, spikes-other\]\s*$' -and
+  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other\]\s*$' -and
   $aggregate.Contains('run: ./Tools/windows/Test-ValidationRunnerParts.ps1 -Directory .ci-runner-parts') -and
   $aggregate -match
   'Assert-CiPartResults\.ps1 -NeedsJson \$env:NEEDS_JSON -Required \$env:WINDOWS_REQUIRED') `

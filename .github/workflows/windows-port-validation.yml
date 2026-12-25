@@ -242,7 +242,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The Swift spikes and the swift-format gate.
+  # The Swift spikes.
   spikes-swift:
     name: windows-spikes Swift
     needs: changes
@@ -286,13 +286,12 @@ jobs:
       - name: Run Swift Windows port validation
         shell: pwsh
         timeout-minutes: 35
-        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-contracts,swift-paths,swift-process,swift-named-pipe,swift-format
+        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe
 
-  # The production package tests, release build and clean-runtime smoke. They are
-  # over half of the Swift time and share no build output with the spikes. Swift
-  # and Git are all they use, so no Zig or provider bootstrap runs here.
-  spikes-swift-production:
-    name: windows-spikes Swift production
+  # The platform-contract tests and the swift-format gate. Swift and Git are all
+  # they use, so no Zig or provider bootstrap runs here.
+  spikes-swift-contracts:
+    name: windows-spikes Swift contracts
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-2022
@@ -310,10 +309,60 @@ jobs:
           swift-build: 6.3.3-RELEASE
           cache: true
 
-      - name: Run Swift production validation
+      - name: Run Swift contract and format validation
         shell: pwsh
         timeout-minutes: 25
-        run: ./Tools/windows/validate.ps1 -Task swift-production
+        run: ./Tools/windows/validate.ps1 -Task swift-contracts,swift-format
+
+  # The production package tests. The release build and clean-runtime smoke take
+  # as long again and share no build output with them, so they run beside them.
+  spikes-swift-production:
+    name: windows-spikes Swift production tests
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift production tests
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-production -SwiftProductionPart tests
+
+  spikes-swift-release:
+    name: windows-spikes Swift release build
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift release build and smoke
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-production -SwiftProductionPart release
 
   # Builds the pinned zmx and its own Swift test bundle, sharing nothing with
   # spikes-swift, so the two run in parallel.
@@ -345,10 +394,24 @@ jobs:
             .ci-tools/zig-0.16.0
           key: windows-zig-v1-${{ hashFiles('Tools/windows/bootstrap.ps1') }}
 
+      - name: Restore pinned provider build caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: |
+            .ci-providers
+            .ci-tools/zig-global
+          key: windows-providers-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}-emit-win32-host-x86_64-windows-gnu
+
       - name: Bootstrap exact Windows dependencies
         shell: pwsh
         timeout-minutes: 30
         run: ./Tools/windows/bootstrap.ps1 -ToolRoot .ci-tools -ProviderRoot .ci-providers
+
+      - name: Verify provider pins after cache restore
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./Tools/windows/Assert-ProviderCheckout.ps1 -ProviderRoot .ci-providers
 
       - name: Prefetch verified official gobject package
         shell: pwsh
@@ -360,7 +423,7 @@ jobs:
           $env:GRAPHCODE_VALIDATION_ASSEMBLY = & .\Tools\windows\Build-CompiledValidationRunner.ps1
           ./Tools/windows/Initialize-GobjectPackageCache.ps1 -PublishJobEnvironment
 
-      # The swift-production run in spikes-swift-production skips the real-zmx test (no zmx.exe). This step
+      # The tests in spikes-swift-production skip the real-zmx test (no zmx.exe). This step
       # builds the pinned zmx and fails unless that test executed and passed.
       - name: Run real zmx empty-list test (required, not skippable)
         shell: pwsh
@@ -440,7 +503,7 @@ jobs:
           retention-days: 7
 
   windows-spikes:
-    needs: [changes, validation-runner, spikes-swift, spikes-swift-production, spikes-zmx, spikes-other]
+    needs: [changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

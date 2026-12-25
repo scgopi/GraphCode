@@ -39,11 +39,12 @@ public static class SuiteRegistration
         "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3", "workflow.windows-shell.yml.shell-integration.0",
         "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0",
         "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0",
-        "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-production.0",
+        "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-contracts.0",
+        "workflow.windows-port-validation.yml.spikes-swift-production.0", "workflow.windows-port-validation.yml.spikes-swift-release.0",
         "workflow.windows-port-validation.yml.spikes-other.0",
         "workflow.windows-hardening.yml.deterministic.0", "coverage.all-listed-tasks", "coverage.all-parts",
         "control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real",
-        "control.missing-packaging-harness"
+        "control.missing-packaging-harness", "control.missing-swift-release"
     ];
 
     private static readonly string[] SectionCases =

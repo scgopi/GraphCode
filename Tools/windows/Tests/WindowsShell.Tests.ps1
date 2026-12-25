@@ -89,8 +89,8 @@ $sectionCostHints = @{
   "Sidebar executable tests" = 11
   "Canvas paint artifact codec contracts" = 28
   "Update offer dialog executable tests" = 13
-  "App shell executable tests, part 1" = 120
-  "App shell executable tests, part 2" = 120
+  "App shell executable tests, part 1" = 155
+  "App shell executable tests, part 2" = 75
 }
 # Only this section runs GraphModel's long allocation-failure sweeps. The modules that
 # import GraphModel would each repeat the same tests, so the other sections skip them.
