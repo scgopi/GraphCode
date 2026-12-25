@@ -1,0 +1,54 @@
+name: macOS runner retry
+
+# GitHub cancels a job it cannot find a Mac for after 15 minutes. On 2026-12-24 that was
+# 16 of 30 attempts of the macOS regression, each one waiting for a person to press re-run.
+# This presses it, only for that failure: a job that ran and failed is never retried.
+on:
+  workflow_run:
+    workflows: [macOS shared Swift regression, macOS cache warmer, Nod runtime]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Retry jobs that never got a Mac
+    # Six attempts wait about an hour and a half in all; past that a person should look.
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 6 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run if GitHub had no runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          starved=0
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
+          for job in $jobs; do
+            messages="$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')"
+            if grep -q 'was not acquired by Runner' <<<"$messages"; then starved=1; fi
+          done
+          if [[ $starved -eq 0 ]]; then
+            echo "No job was waiting for a runner; leaving run $RUN_ID alone."
+            exit 0
+          fi
+          # Re-running a superseded run would cancel the newer one in its concurrency group.
+          latest="$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')"
+          if [[ "$latest" != "$RUN_ID" ]]; then
+            echo "Run $latest is newer than $RUN_ID; not retrying."
+            exit 0
+          fi
+          gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Attempt $ATTEMPT never got a Mac; started another."
