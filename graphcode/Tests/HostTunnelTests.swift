@@ -15,7 +15,7 @@ struct HostTunnelTests {
   @Test
   func eachDaemonIsReachedFromTheOtherSide() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
       try #require(await settles { await isUp(tunnel) })
       #expect(GreetingListener.greeting(at: rig.localSocket) == "host")
@@ -33,7 +33,7 @@ struct HostTunnelTests {
   @Test
   func withTheRampOffNothingIsDialed() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await RemoteDaemons.$rampOverride.withValue(false) { await tunnel.start() }
       try await Task.sleep(for: .seconds(1))
       #expect(rig.sessions.isEmpty)
@@ -43,9 +43,85 @@ struct HostTunnelTests {
   }
 
   @Test
+  func aHostOutsideTheListIsNotDialed() async throws {
+    try await withRig { rig in
+      try rig.list.remove(macName: rig.location.projectPath)
+      try rig.list.add(macName: "ssh://dev@elsewhere/srv/app")
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
+      await start(tunnel)
+      try await Task.sleep(for: .seconds(1))
+      #expect(rig.sessions.isEmpty)
+      #expect(await tunnel.state == .idle)
+    }
+  }
+
+  @Test
+  func aHostThatLeavesTheListIsLetGo() async throws {
+    try await withRig { rig in
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
+      await start(tunnel)
+      try #require(await settles { await isUp(tunnel) })
+
+      try rig.list.remove(macName: rig.location.projectPath)
+
+      #expect(await settles(5) { await tunnel.state == .idle })
+      #expect(rig.clients().isEmpty)
+    }
+  }
+
+  /// A connection that is up keeps going; a new one needs the list.
+  @Test
+  func aDamagedListStopsNewDialsOnly() async throws {
+    try await withRig { rig in
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
+      await start(tunnel)
+      try #require(await settles { await isUp(tunnel) })
+      let intact = try Data(contentsOf: rig.list.fileURL)
+      try Data("{".utf8).write(to: rig.list.fileURL)
+      try await Task.sleep(for: .seconds(2))
+      #expect(await isUp(tunnel))
+      let dials = rig.sessions.count
+
+      kill(try #require(rig.sessions.last), SIGKILL)
+
+      #expect(await settles { await isDown(tunnel, .listUnreadable) })
+      #expect(rig.sessions.count == dials)
+      try intact.write(to: rig.list.fileURL)
+      #expect(await settles { await isUp(tunnel) })
+      await tunnel.stop()
+    }
+  }
+
+  /// The old forwarder's socket on the host leads back to this Mac's own daemon.
+  @Test
+  func nothingIsDialedWhileAForwarderStillServesTheHost() async throws {
+    try await withRig { rig in
+      let forwarder = RemoteSocketForwarder(
+        script: { location in
+          RemoteSocketForwarder.sshForwardScript(
+            claim: "printf free:/remote", check: "printf ino:5",
+            forward: "while :; do sleep 1; done",
+            host: RemoteSocketForwarder.logHost(location.authority), recheck: 1)
+        }, hostOwnsSocket: { _ in false })
+      await forwarder.ensureForwarding(to: rig.location)
+      try await Task.sleep(for: .seconds(1))
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
+      await start(tunnel)
+      #expect(await settles { await isDown(tunnel, .forwarderRunning) })
+      try await Task.sleep(for: .seconds(2))
+      #expect(rig.sessions.isEmpty)
+
+      await forwarder.release(rig.location)
+
+      #expect(await settles { await isUp(tunnel) })
+      await tunnel.stop()
+    }
+  }
+
+  @Test
   func aCutLinkIsReportedAndRestored() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       let seen = Seen(tunnel)
       await start(tunnel)
       try #require(await settles { await isUp(tunnel) })
@@ -68,7 +144,7 @@ struct HostTunnelTests {
   @Test
   func aLinkThatGoesSilentIsReplacedWhileTheHostStillHoldsTheOldOne() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
       try #require(await settles { await isUp(tunnel) })
       let first = LoopbackSSH.inode(rig.hubSocket)
@@ -99,7 +175,8 @@ struct HostTunnelTests {
       try LoopbackSSH.script(hung, "trap '' TERM; \(marker) & wait")
       var timing = Self.quick
       timing.sshLimit = .seconds(1)
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID, ssh: hung), timing: timing)
+      let tunnel = HostTunnel(
+        dial: rig.dial(hubID: hubID, ssh: hung), list: rig.list, timing: timing)
       await start(tunnel)
       #expect(await settles { await isDown(tunnel, .timedOut) })
 
@@ -112,7 +189,7 @@ struct HostTunnelTests {
   @Test
   func anSSHThatStopsRespondingIsKilledAndReplaced() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
       try #require(await settles { await isUp(tunnel) })
       let frozen = try #require(rig.clients().first)
@@ -134,7 +211,7 @@ struct HostTunnelTests {
       defer { other.stop() }
       try "\(UUID().uuidString) \(LoopbackSSH.inode(rig.hubSocket) ?? 0)\n".write(
         toFile: rig.home + "/.graphcode/hub.owner", atomically: true, encoding: .utf8)
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
       #expect(await settles { await isDown(tunnel, .hubTaken) })
       await tunnel.stop()
@@ -147,7 +224,7 @@ struct HostTunnelTests {
     try await withRig { rig in
       try GreetingListener.leaveDeadSocket(at: rig.hubSocket)
       let owner = rig.home + "/.graphcode/hub.owner"
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), timing: Self.quick)
+      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
       #expect(await settles { await isDown(tunnel, .hubTaken) })
       #expect(LoopbackSSH.inode(rig.hubSocket) != nil)
@@ -166,7 +243,8 @@ struct HostTunnelTests {
     try await withRig { rig in
       let refused = rig.directory.path + "/refused"
       try LoopbackSSH.script(refused, "echo 'Permission denied (publickey).' >&2; exit 255")
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID, ssh: refused), timing: Self.quick)
+      let tunnel = HostTunnel(
+        dial: rig.dial(hubID: hubID, ssh: refused), list: rig.list, timing: Self.quick)
       let seen = Seen(tunnel)
       await start(tunnel)
       #expect(
@@ -221,7 +299,8 @@ struct HostTunnelTests {
   func aStoppedCodespaceIsNotDialed() async throws {
     try await withFakeGh(state: "Shutdown") { directory, dial in
       let tunnel = HostTunnel(
-        dial: dial, timing: Self.quick, breaker: breaker(directory),
+        dial: dial, list: try codespaceList(directory), timing: Self.quick,
+        breaker: breaker(directory),
         isCodespaceRunning: { _ in false })
       await start(tunnel)
       #expect(await settles { await isDown(tunnel, .codespaceStopped) })
@@ -236,7 +315,8 @@ struct HostTunnelTests {
   func aCodespaceThatStopsJustBeforeTheDialIsNotStarted() async throws {
     try await withFakeGh(state: "Shutdown") { directory, dial in
       let tunnel = HostTunnel(
-        dial: dial, timing: Self.quick, breaker: breaker(directory),
+        dial: dial, list: try codespaceList(directory), timing: Self.quick,
+        breaker: breaker(directory),
         isCodespaceRunning: { _ in true })
       await start(tunnel)
       #expect(await settles { calls(directory).count >= 2 })
@@ -249,7 +329,7 @@ struct HostTunnelTests {
   func aCodespaceThatIsDownIsDialedAtTheBreakersPace() async throws {
     try await withFakeGh(state: "Available") { directory, dial in
       let tunnel = HostTunnel(
-        dial: dial, timing: Self.quick,
+        dial: dial, list: try codespaceList(directory), timing: Self.quick,
         breaker: CodespaceDialBreaker(
           schedule: CodespaceDialSchedule(
             freeRetryWindow: 1, holdUntil: 600, pauseAfter: 900, slowRetryInterval: 600),
@@ -340,6 +420,12 @@ struct HostTunnelTests {
 
   private func breaker(_ directory: URL) -> CodespaceDialBreaker {
     CodespaceDialBreaker(markerDirectory: directory)
+  }
+
+  private func codespaceList(_ directory: URL) throws -> DelegatedProjects {
+    let list = DelegatedProjects(directory: directory)
+    try list.add(macName: "codespace://fluffy-space/workspaces/app")
+    return list
   }
 
   private func calls(_ directory: URL) -> [String] {

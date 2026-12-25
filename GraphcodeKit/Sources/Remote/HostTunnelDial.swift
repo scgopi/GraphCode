@@ -55,6 +55,19 @@ struct HostTunnelDial: Sendable {
       }
   }
 
+  /// Answers `none` when no `RemoteSocketForwarder` loop for `location` is running as this
+  /// user, whichever process or version of graphcode started it. It is recognised by how its
+  /// script begins; the host goes in as an argument, so this shell never matches itself.
+  static func forwarderCheck(for location: RemoteProjectLocation) -> [String] {
+    let host = RemoteProjectLocation.shellQuoted(
+      RemoteSocketForwarder.logHost(location.authority))
+    let script = """
+      P=$(ps -axww -o command=) || exit 1; case $P in *"gc_host=$1; gc_f=;"*) W=some;; \
+      *) W=none;; esac; printf '\n\(marker)%s\n' "$W"
+      """
+    return ["/bin/sh", "-c", script, "sh", host]
+  }
+
   /// Never multiplexed: a shared master would outlive the daemon, and forwards handed to
   /// one stay bound after the ssh that asked for them has gone.
   private func invocation(flags: [String], remoteCommand: String) -> [String] {

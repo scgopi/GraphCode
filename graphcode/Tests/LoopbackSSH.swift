@@ -13,9 +13,12 @@ final class LoopbackSSH: @unchecked Sendable {
 
   let directory: URL
   let location: RemoteProjectLocation
+  let list: DelegatedProjects
   private let server = Process()
 
   var home: String { directory.path + "/h" }
+  /// `location` names it through a symlink.
+  var projectOnHost: String { "/private" + home + "/app" }
   var hubSocket: String { home + "/.graphcode/hub.sock" }
   var hostSocket: String { home + "/.graphcode/graphcoded.sock" }
   var macSocket: String { directory.path + "/mac.sock" }
@@ -27,8 +30,16 @@ final class LoopbackSSH: @unchecked Sendable {
     let path = directory.path
     try FileManager.default.createDirectory(
       atPath: path + "/h/.graphcode", withIntermediateDirectories: true)
+    // The host calls the project by the folder's real path, not by the one the Mac was given.
+    try FileManager.default.createDirectory(
+      atPath: path + "/h/app", withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(
+      atPath: path + "/h/link", withDestinationPath: path + "/h/app")
     let port = try Self.freePort()
-    location = RemoteProjectLocation(host: "loop", remotePath: "/srv/app")
+    let host = directory.lastPathComponent
+    location = RemoteProjectLocation(host: host, remotePath: directory.path + "/h/link")
+    list = DelegatedProjects(directory: directory)
+    try list.add(macName: location.projectPath)
     for key in ["host", "id"] {
       try Self.run(
         "/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", "\(path)/\(key)"])
@@ -55,7 +66,7 @@ final class LoopbackSSH: @unchecked Sendable {
 
     """.write(toFile: "\(path)/sshd_config", atomically: true, encoding: .utf8)
     try """
-    Host loop
+    Host \(host)
       HostName 127.0.0.1
       Port \(port)
       IdentityFile \(path)/id
@@ -195,7 +206,7 @@ final class GreetingListener: @unchecked Sendable {
     return count > 0 ? String(decoding: bytes.prefix(count), as: UTF8.self) : nil
   }
 
-  private static func bound(_ path: String) throws -> Int32 {
+  static func bound(_ path: String) throws -> Int32 {
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
     guard withAddress(path, { bind(descriptor, $0, $1) }) == 0 else {
       close(descriptor)

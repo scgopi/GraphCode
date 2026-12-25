@@ -8,6 +8,11 @@ import Foundation
 /// step has a time limit, and nothing it starts outlives this process (`SupervisedDial`).
 /// A codespace is only ever dialed while GitHub says it is running, at the pace
 /// `CodespaceDialBreaker` allows.
+///
+/// It and `RemoteSocketForwarder` go by the same `DelegatedProjects` list, and never serve
+/// one host at once: this dials only hosts in the list, once no forwarder for the host is
+/// left on this Mac, and ends when the host leaves the list. The socket a forwarder binds
+/// leads back to this Mac's own daemon.
 public actor HostTunnel {
   public enum Problem: Equatable, Sendable {
     /// ssh's or gh's own words, or empty when it said nothing.
@@ -18,6 +23,10 @@ public actor HostTunnel {
     case hubTaken
     /// A path ssh cannot carry as a forward.
     case unusablePath
+    /// A `RemoteSocketForwarder` for this host has not ended yet, in this or another process.
+    case forwarderRunning
+    /// The delegated list cannot be read, so nothing says this host is ours to dial.
+    case listUnreadable
   }
 
   public enum State: Equatable, Sendable {
@@ -36,6 +45,7 @@ public actor HostTunnel {
     var sshLimit: Duration = .seconds(30)
     /// gh opens its own tunnel first.
     var codespaceLimit: Duration = .seconds(90)
+    var listCheck: Duration = .seconds(1)
   }
 
   public static let directoryName = "tunnels"
@@ -47,6 +57,7 @@ public actor HostTunnel {
 
   private let publish: AsyncStream<State>.Continuation
   private let dial: HostTunnelDial
+  private let list: DelegatedProjects
   private let timing: Timing
   private let breaker: CodespaceDialBreaker
   private let isCodespaceRunning: @Sendable (RemoteProjectLocation) async -> Bool
@@ -64,16 +75,19 @@ public actor HostTunnel {
       dial: HostTunnelDial(
         location: location, hubID: hubID,
         localSocket: Self.localSocket(for: location, in: supportDirectory).path,
-        daemonSocket: daemonSocket.path))
+        daemonSocket: daemonSocket.path),
+      list: DelegatedProjects(directory: supportDirectory))
   }
 
   init(
-    dial: HostTunnelDial, timing: Timing = Timing(), breaker: CodespaceDialBreaker = .shared,
+    dial: HostTunnelDial, list: DelegatedProjects, timing: Timing = Timing(),
+    breaker: CodespaceDialBreaker = .shared,
     isCodespaceRunning: @escaping @Sendable (RemoteProjectLocation) async -> Bool = {
       await CodespaceRunningCheck.shared.isRunning($0.host)
     }
   ) {
     self.dial = dial
+    self.list = list
     location = dial.location
     self.timing = timing
     self.breaker = breaker
@@ -102,10 +116,13 @@ public actor HostTunnel {
       .appendingPathComponent("\(name).sock")
   }
 
-  /// Does nothing while the `remoteDaemons` ramp is off.
+  /// Does nothing while the `remoteDaemons` ramp is off, or for a host that is not in the
+  /// delegated list.
   public func start() {
     #if !os(Windows)
-      guard worker == nil, RemoteDaemons.isRampedOn else { return }
+      guard worker == nil, RemoteDaemons.isRampedOn, list.lists(location) != false else {
+        return
+      }
       worker = Task { await run() }
     #endif
   }
@@ -135,7 +152,7 @@ public actor HostTunnel {
   #if !os(Windows)
     private func run() async {
       var wait = timing.firstWait
-      while !Task.isCancelled {
+      while !Task.isCancelled, list.lists(location) != false {
         let started = ContinuousClock.now
         let problem = await attempt()
         if Task.isCancelled { break }
@@ -146,10 +163,18 @@ public actor HostTunnel {
         await sleep(wait)
         wait = min(wait * 2, timing.longestWait)
       }
+      guard !Task.isCancelled else { return }
+      worker = nil
+      change(to: .idle)
     }
 
     /// One connection from first dial to last breath, and why it ended.
     private func attempt() async -> Problem {
+      guard list.lists(location) != nil else { return .listUnreadable }
+      let (forwarder, looking) = await run(
+        HostTunnelDial.forwarderCheck(for: location), limit: .seconds(10))
+      await looking?.stop(grace: .zero)
+      guard forwarder == .line("none") else { return .forwarderRunning }
       if location.isCodespace {
         guard await isCodespaceRunning(location) else { return .codespaceStopped }
         guard await breaker.permits(location) else { return lastProblem ?? .timedOut }
@@ -189,7 +214,13 @@ public actor HostTunnel {
         return .timedOut
       }
       change(to: .up(socket: URL(fileURLWithPath: dial.localSocket)))
+      let watch = Task { [list, location, timing] in
+        while (try? await Task.sleep(for: timing.listCheck)) != nil {
+          if list.lists(location) == false { return await connection.stop() }
+        }
+      }
       _ = await connection.exit()
+      watch.cancel()
       current = nil
       _ = clearLocalSocket()
       return .unreachable(connection.complaint)
