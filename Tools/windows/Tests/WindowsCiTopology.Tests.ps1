@@ -261,9 +261,9 @@ Assert-CompleteProof $runnerJob
 Assert-Contract ($runnerJob -notmatch 'bootstrap\.ps1|\.ci-providers|validate\.ps1|continue-on-error') `
   "the source-only validation runner job must not bootstrap providers or hide failures"
 
-$spikesSwift = $portJobs["spikes-swift"]
-Assert-Contract (Test-GobjectSwiftRoute $spikesSwift) `
-  "the Swift job must compile existing bindings only and prefetch before its unchanged required real-empty test"
+$spikesZmx = $portJobs["spikes-zmx"]
+Assert-Contract (Test-GobjectSwiftRoute $spikesZmx) `
+  "the real zmx job must compile existing bindings only and prefetch before its unchanged required real-empty test"
 foreach ($suffix in @(
     "`n          ValidationRunner.exe",
     "`n          ValidationRunner.Tests.ps1",
@@ -272,14 +272,15 @@ foreach ($suffix in @(
     "`n          command --fixture owned",
     "`n          command --self-test"
   )) {
-  Assert-Contract (-not (Test-GobjectSwiftRoute ($spikesSwift + $suffix))) `
+  Assert-Contract (-not (Test-GobjectSwiftRoute ($spikesZmx + $suffix))) `
     "build-only preparation must not admit duplicate runner, test, contract, suite or fixture execution"
 }
-Assert-Contract ($spikesSwift.Contains('if: always()') -and
-  $spikesSwift.Contains('${{ runner.temp }}\gobject-prefetch-*\**') -and
-  $spikesSwift.Contains('include-hidden-files: true') -and
-  $spikesSwift -notmatch 'continue-on-error|permissions:') `
+Assert-Contract ($spikesZmx.Contains('if: always()') -and
+  $spikesZmx.Contains('${{ runner.temp }}\gobject-prefetch-*\**') -and
+  $spikesZmx.Contains('include-hidden-files: true') -and
+  $spikesZmx -notmatch 'continue-on-error|permissions:') `
   "prefetch failure evidence must be retained without waiving failure or adding permissions"
+$spikesSwift = $portJobs["spikes-swift"]
 Assert-Contract ($spikesSwift -notmatch
   'ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1|ValidationRunner\.exe') `
   "the sequential Swift job must not repeat the validation runner contract"
@@ -294,7 +295,7 @@ Assert-Contract ((Get-CompiledInvocationCount $portWorkflow) -eq 1 -and
 
 $aggregate = $portJobs["windows-spikes"]
 Assert-Contract ($aggregate -match
-  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-other\]\s*$' -and
+  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-zmx, spikes-other\]\s*$' -and
   $aggregate -match
   'Assert-CiPartResults\.ps1 -NeedsJson \$env:NEEDS_JSON -Required \$env:WINDOWS_REQUIRED') `
   "the required windows-spikes aggregate must fail closed over the dedicated runner job"
