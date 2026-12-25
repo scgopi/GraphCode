@@ -300,7 +300,7 @@ public actor GraphStore {
   /// Mail found in the file is kept and delivered even if the flag has since been turned off.
   private let loadedSavedMail: Bool
   private var isClosed = false
-  static let mailSaveDeadline: Duration = .seconds(5)
+  private let mailSaveDeadline: Duration
   private var unknownNotedAt: [UUID: Date] = [:]
   /// When the drain last resumed a session on behalf of queued work, so a resumed session
   /// that is still starting (and so still reads absent) is not resumed again every pass.
@@ -518,6 +518,7 @@ public actor GraphStore {
     followUps: FollowUpSink? = nil,
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
+    mailSaveDeadline: Duration = .seconds(5),
     drainLeaseDuration: Duration = .seconds(300),
     followUpPollInterval: Duration? = nil,
     followUpPollMaxInterval: Duration? = nil,
@@ -591,6 +592,7 @@ public actor GraphStore {
     self.followUps = followUps
     self.presenceReadDeadline = presenceReadDeadline
     self.livenessDeadline = livenessDeadline
+    self.mailSaveDeadline = mailSaveDeadline
     self.deliveryDeadline = deliveryDeadline
     self.drainLeaseDuration = drainLeaseDuration
     self.followUpPollIntervalOverride = followUpPollInterval
@@ -1617,7 +1619,7 @@ public actor GraphStore {
     }
     if command.isFollowUpMessage, await !secureQueuedMail() {
       announceError(
-        "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) will be lost "
+        "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) may be lost "
           + "if graphcoded restarts before it is delivered")
     }
     var errors: [String] = []
@@ -4623,7 +4625,7 @@ public actor GraphStore {
     writtenMail = mail
     let attempt = DeliveryAttempt()
     onSaveDurably(graph.carrying(mail)) { saved in Task { await attempt.complete(saved) } }
-    let saved = await withDeadline(Self.mailSaveDeadline) { await attempt.wait() } ?? false
+    let saved = await withDeadline(mailSaveDeadline) { await attempt.wait() } ?? false
     if saved {
       if writtenMail == mail { securedMail = mail }
     } else {
@@ -4645,15 +4647,19 @@ public actor GraphStore {
     }
     if !unrecordedRelays.contains(relayed.id) {
       if relayed.command.maySaveForLater {
-        let application = RelayApplication(id: relayed.id)
-        await RelayApplication.$current.withValue(application) {
+        let application = await RelayApplication.applying(relayed.id) {
           _ = await handle(relayed.command, broadcastErrors: false)
         }
         if let refusal = application.refusal { return .refused(refusal) }
       } else {
-        let result = await handle(relayed.command, broadcastErrors: false)
-        if case .rejected(let message, _) = result { return .refused(message) }
+        // Noted first, because the command saves the graph as it goes. A crash in here can
+        // leave the id without its result, never a result that a retry would add again.
         unrecordedRelayed.append(SavedMail.Relayed(id: relayed.id, posts: []))
+        let result = await handle(relayed.command, broadcastErrors: false)
+        if case .rejected(let message, _) = result {
+          forgetRelayed([relayed.id])
+          return .refused(message)
+        }
       }
     }
     guard await secureQueuedMail() else {
@@ -6160,20 +6166,36 @@ public actor GraphStore {
     onConnectionFailure?(connectionID)
   }
 }
+
 /// The relayed command the current task is applying. It follows the command into a
 /// composite's own store, and keeps its refusal apart from other commands' errors.
 private final class RelayApplication: @unchecked Sendable {
-  @TaskLocal static var current: RelayApplication?
+  @TaskLocal private static var bound: RelayApplication?
+
+  /// Nil once the command has been applied: a task started along the way, the follow-up
+  /// poller above all, inherits the binding and outlives it.
+  static var current: RelayApplication? { bound.flatMap { $0.isFinished ? nil : $0 } }
+
+  static func applying(_ id: UUID, _ body: () async -> Void) async -> RelayApplication {
+    let application = RelayApplication(id: id)
+    await $bound.withValue(application) { await body() }
+    application.finish()
+    return application
+  }
 
   let id: UUID
   private let lock = NSLock()
   private var firstRefusal: String?
+  private var finished = false
   private var writtenPosts: [MailroomPost] = []
 
-  init(id: UUID) { self.id = id }
+  private init(id: UUID) { self.id = id }
 
+  var isFinished: Bool { lock.withLock { finished } }
   var refusal: String? { lock.withLock { firstRefusal } }
   var posts: [MailroomPost] { lock.withLock { writtenPosts } }
+
+  private func finish() { lock.withLock { finished = true } }
 
   func refuse(_ message: String) {
     lock.withLock { firstRefusal = firstRefusal ?? message }

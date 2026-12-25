@@ -107,8 +107,35 @@ public struct ProjectPersistence: Sendable {
 
   private func decodeGraph(at url: URL, projectPath: String) -> LoopGraph? {
     guard let data = try? Data(contentsOf: url) else { return nil }
-    return decodeGraph(data: data, projectPath: projectPath)
+    let graph = decodeGraph(data: data, projectPath: projectPath)
+    if let graph, graph.savedMail == nil { Self.keepUnreadableMail(data, at: url) }
+    return graph
   }
+
+  private struct MailProbe: Decodable { let savedMail: SavedMail? }
+
+  /// `LoopGraph` loads without mail it cannot read, and the next save writes the file
+  /// without it. The copy is named for its contents: a file read twice is kept once.
+  private static func keepUnreadableMail(_ data: Data, at url: URL) {
+    guard data.range(of: Data(#""savedMail""#.utf8)) != nil else { return }
+    do {
+      _ = try JSONDecoder().decode(MailProbe.self, from: data)
+    } catch {
+      let copy = url.deletingLastPathComponent().appendingPathComponent(
+        "\(url.lastPathComponent)\(damagedInfix)\(GraphcodeSHA256.hex(data).prefix(12))")
+      guard !FileManager.default.fileExists(atPath: copy.path) else { return }
+      let kept = (try? DurableFile.replace(copy, with: data)) != nil
+      DaemonLog.shared.record(
+        "saved-mail-unreadable",
+        [
+          ("file", url.lastPathComponent),
+          ("kept", kept ? copy.lastPathComponent : "could not be copied"),
+          ("reason", "\(error)"),
+        ])
+    }
+  }
+
+  private static let damagedInfix = ".damaged-"
 
   private func decodeGraph(data: Data, projectPath: String) -> LoopGraph? {
     guard var graph = try? JSONDecoder().decode(LoopGraph.self, from: data) else { return nil }
@@ -236,6 +263,11 @@ public struct ProjectPersistence: Sendable {
     try? FileManager.default.removeItem(at: mailroomURL(forProjectPath: path))
     try? FileManager.default.removeItem(at: legacyFileURL(forProjectPath: path))
     try? FileManager.default.removeItem(at: legacyMailroomURL(forProjectPath: path))
+    let graphFile = fileURL(forProjectPath: path).lastPathComponent
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: projectsDirectory.path)) ?? []
+    where name.hasPrefix(graphFile + Self.damagedInfix) {
+      try? FileManager.default.removeItem(at: projectsDirectory.appendingPathComponent(name))
+    }
     // The digest cache is keyed by path and outlives the file. Left behind, a project
     // re-created at the same path whose room happens to match the deleted one would be
     // judged unchanged and never written.

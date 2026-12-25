@@ -66,5 +66,12 @@ public struct SavedMail: Codable, Equatable, Sendable {
     self.relayed = relayed
   }
 
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    followUps = try container.decodeIfPresent([FollowUp].self, forKey: .followUps) ?? []
+    sends = try container.decodeIfPresent([Send].self, forKey: .sends) ?? []
+    relayed = try container.decodeIfPresent([Relayed].self, forKey: .relayed) ?? []
+  }
+
   public var isEmpty: Bool { followUps.isEmpty && sends.isEmpty && relayed.isEmpty }
 }
