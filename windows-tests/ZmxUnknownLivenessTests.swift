@@ -143,6 +143,22 @@ final class ZmxUnknownLivenessTests: XCTestCase {
     }
   }
 
+  /// Retried like `put`: `createFile` reports a failure only by returning false, and the
+  /// open that followed it then failed on a missing file.
+  private static func emptyFileForWriting(at url: URL) throws -> FileHandle {
+    var attempt = 0
+    while true {
+      do {
+        try Data().write(to: url)
+        return try FileHandle(forWritingTo: url)
+      } catch {
+        attempt += 1
+        if attempt >= 20 { throw error }
+        Thread.sleep(forTimeInterval: 0.1)
+      }
+    }
+  }
+
   private static let shells: [URL] = {
     #if os(Windows)
       let paths = [
@@ -231,8 +247,7 @@ final class ZmxUnknownLivenessTests: XCTestCase {
     let pipe = Pipe()
     process.standardOutput = pipe
     let errorFile = fixture.directory.appendingPathComponent("stderr.txt")
-    FileManager.default.createFile(atPath: errorFile.path, contents: nil)
-    process.standardError = try FileHandle(forWritingTo: errorFile)
+    process.standardError = try Self.emptyFileForWriting(at: errorFile)
     try process.run()
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
