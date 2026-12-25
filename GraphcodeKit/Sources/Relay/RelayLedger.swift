@@ -43,6 +43,7 @@ public actor RelayLedger {
   public func record(_ command: RelayedCommand) throws {
     guard !applied.contains(command.id) else { return }
     let entry = Entry(id: command.id, origin: command.origin)
+    if journal.isTorn { try journal.rewrite(entries) }
     try journal.append(entry)
     entries.append(entry)
     applied.insert(entry.id)

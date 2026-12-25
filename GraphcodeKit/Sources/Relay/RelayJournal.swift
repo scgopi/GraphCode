@@ -11,12 +11,23 @@ struct RelayJournal<Record: Codable> {
   /// What was wrong with the file when it was opened, for a person to read.
   private(set) var damage: String?
   private(set) var recordCount: Int
+  /// An append failed, so nobody knows what the file ends with. It takes a `rewrite` to go on.
+  private(set) var isTorn = false
+  private let files: Files
 
-  static func open(_ url: URL) throws -> (journal: RelayJournal, records: [Record]) {
+  /// The two writes a journal makes, so that a test can have a disk that fails.
+  struct Files {
+    var append: (Data, URL) throws -> Void = { try DurableFile.append($0, to: $1) }
+    var replace: (URL, Data) throws -> Void = { try DurableFile.replace($0, with: $1) }
+  }
+
+  static func open(
+    _ url: URL, files: Files = Files()
+  ) throws -> (journal: RelayJournal, records: [Record]) {
     try DurableFile.createDirectory(url.deletingLastPathComponent())
     guard FileManager.default.fileExists(atPath: url.path) else {
       try DurableFile.replace(url, with: Data())
-      return (RelayJournal(url: url, damage: nil, recordCount: 0), [])
+      return (RelayJournal(url: url, damage: nil, recordCount: 0, files: files), [])
     }
     let data = try Data(contentsOf: url)
     var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
@@ -26,7 +37,8 @@ struct RelayJournal<Record: Codable> {
       lines.removeLast()
     }
     let records = lines.compactMap(decode)
-    var journal = RelayJournal(url: url, damage: nil, recordCount: records.count)
+    var journal = RelayJournal(
+      url: url, damage: nil, recordCount: records.count, files: files)
     let unreadable = lines.count - records.count
     if unreadable > 0 {
       let copy = url.deletingLastPathComponent().appendingPathComponent(
@@ -47,15 +59,30 @@ struct RelayJournal<Record: Codable> {
   }
 
   mutating func append(_ record: Record) throws {
-    try DurableFile.append(Self.encode(record), to: url)
+    guard !isTorn else {
+      throw DurableFile.Failure(description: "an earlier write to \(url.lastPathComponent) failed")
+    }
+    let data = try Self.encode(record)
+    let before = size
+    do {
+      try files.append(data, url)
+    } catch {
+      isTorn = size != before
+      throw error
+    }
     recordCount += 1
+  }
+
+  private var size: UInt64? {
+    try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64
   }
 
   mutating func rewrite(_ records: [Record]) throws {
     var data = Data()
     for record in records { data.append(try Self.encode(record)) }
-    try DurableFile.replace(url, with: data)
+    try files.replace(url, data)
     recordCount = records.count
+    isTorn = false
   }
 
   static func encode(_ record: Record) throws -> Data {
