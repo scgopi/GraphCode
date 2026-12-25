@@ -25,12 +25,12 @@ public static class InvocationParts
     // Run beside the capture scenes, which leave that machine room for them. Contracts
     // proves a composite unit from the ownership.mixed-* units, so their suites stay there.
     internal static readonly string[] BesideScenesSuites =
-        ["ownership.retention", "ownership.startup", "ownership.shell-scope-native",
+        ["host.missing-providers", "ownership.retention", "ownership.startup", "ownership.shell-scope-native",
          "ps.pester-version", "ps.isolated-process-environment", "ps.action-identity"];
 
     // The same for the Quick Chat machine.
     internal static readonly string[] BesideQuickChatSuites =
-        ["host.missing-providers", "ps.action-topology", "ps.wire-targeting", "ps.agent-command", "ps.fixture-directory"];
+        ["ps.action-topology", "ps.wire-targeting", "ps.agent-command", "ps.fixture-directory"];
 
     private static string PartOf(string suite) =>
         suite == "ps.ui-capture" ? Capture :
