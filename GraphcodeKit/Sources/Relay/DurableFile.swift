@@ -28,25 +28,42 @@ enum DurableFile {
     try syncDirectory(directory)
   }
 
+  /// After a failure the file may hold all of `data`, some of it or none.
   static func append(_ data: Data, to url: URL) throws {
     let handle = try FileHandle(forWritingTo: url)
     defer { try? handle.close() }
-    let end = try handle.seekToEnd()
-    do {
-      try handle.write(contentsOf: data)
-      try handle.synchronize()
-    } catch {
-      // Left in place, half a record would run into the next one.
-      try handle.truncate(atOffset: end)
-      throw error
-    }
+    try handle.seekToEnd()
+    try handle.write(contentsOf: data)
+    try flush(handle)
   }
 
   static func sync(_ url: URL) throws {
     let handle = try FileHandle(forUpdating: url)
     defer { try? handle.close() }
-    try handle.synchronize()
+    try flush(handle)
   }
+
+  private static func flush(_ handle: FileHandle) throws {
+    #if os(Windows)
+      try handle.synchronize()
+    #else
+      guard flush(handle.fileDescriptor) else {
+        throw Failure(description: "could not flush: \(String(cString: strerror(errno)))")
+      }
+    #endif
+  }
+
+  #if !os(Windows)
+    /// On macOS `fsync`, which is also what `FileHandle.synchronize` calls, stops at the
+    /// drive's own cache, and a power cut empties that. Some volumes, network ones mostly,
+    /// do not support the full flush.
+    private static func flush(_ descriptor: Int32) -> Bool {
+      #if canImport(Darwin)
+        if fcntl(descriptor, F_FULLFSYNC) == 0 { return true }
+      #endif
+      return fsync(descriptor) == 0
+    }
+  #endif
 
   static func createDirectory(_ url: URL) throws {
     guard !FileManager.default.fileExists(atPath: url.path) else { return }
@@ -61,7 +78,7 @@ enum DurableFile {
       let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
       guard descriptor >= 0 else { throw failure("open", url) }
       defer { close(descriptor) }
-      guard fsync(descriptor) == 0 else { throw failure("sync", url) }
+      guard flush(descriptor) else { throw failure("sync", url) }
     #endif
   }
 

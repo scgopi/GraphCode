@@ -12,9 +12,19 @@ public struct LaunchFailure: Codable, Equatable, Sendable {
     self.occurredAt = occurredAt
   }
 
-  public var title: String { "\(executable) is not on your PATH" }
+  public var title: String {
+    if executable == "zsh" {
+      return "zsh is required and not on your PATH"
+    }
+    return "\(executable) is not on your PATH"
+  }
 
   public var message: String {
+    if executable == "zsh" {
+      return
+        "GraphCode requires zsh to run loops, but no executable zsh was found at /bin/zsh or on "
+        + "PATH. Install zsh and ensure it is on PATH, then restart the loop."
+    }
     #if os(Windows)
       return
         "GraphCode couldn't find \(executable), the \(backend.displayName) command-line tool, "
