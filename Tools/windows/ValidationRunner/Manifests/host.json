@@ -28,7 +28,7 @@
     { "id": "host.hardening-source-and-diagnostics", "owner": "Host", "minimumCount": 22, "exactCount": 22 },
     { "id": "host.shell-prerequisite", "owner": "Host", "minimumCount": 4, "exactCount": 4 },
     { "id": "host.ci-partition", "owner": "Host", "minimumCount": 25, "exactCount": 25 },
-    { "id": "host.ci-aggregate", "owner": "Host", "minimumCount": 23, "exactCount": 23 },
+    { "id": "host.ci-aggregate", "owner": "Host", "minimumCount": 28, "exactCount": 28 },
     { "id": "host.ci-topology", "owner": "Host", "minimumCount": 42, "exactCount": 42 },
     { "id": "host.provider-task-boundary", "owner": "Host", "minimumCount": 5, "exactCount": 5 },
     { "id": "ui.root.source.line-5346", "owner": "Host", "minimumCount": 2, "exactCount": 2 },

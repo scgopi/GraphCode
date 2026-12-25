@@ -834,9 +834,23 @@ Each needs every part of its workflow and fails unless each part succeeded
 (`Tools/windows/Assert-CiPartResults.ps1`). The one exception is when the path
 classifier skipped the whole suite, in which case every part must be skipped.
 Between them, the parts run exactly what `validate.ps1 -Task all` runs.
-`ValidationRunner.Tests.ps1` dry-runs every pull-request `validate.ps1`
-invocation and fails if the union loses a task, a shell shard, or a packaging
+`CiContracts/Partition.ps1` dry-runs every `validate.ps1` invocation in the
+workflows and fails if the union loses a task, a shell shard, or a packaging
 part.
+
+Every part runs on each push to `main` that touches a Windows path. A pull request
+may leave out two groups, which `Tools/ci/classify-changes.sh` decides and the
+aggregate checks were really skipped:
+
+- **Release checks** (`windows_release`): integration, real-product packaging, and the
+  Swift release build. Each compiles the release first, so none fits in five minutes.
+  A pull request runs them only when it changes the pinned tools, the bootstrap, or the
+  classifier. To run them for any branch, start both workflows by hand on it.
+- **Self-tests** (`windows_selftests`): the shell unit shards, the compiled runner, and
+  the fixture-only packaging parts. A pull request leaves them out when its only Windows
+  changes are product Swift files that none of them reads by name.
+
+If a run on `main` fails, fix or revert the change that caused it.
 
 | Required check | Part | Command |
 |---|---|---|

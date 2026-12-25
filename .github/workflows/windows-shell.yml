@@ -3,6 +3,16 @@ name: Windows shell validation
 on:
   workflow_dispatch:
   pull_request:
+  # Everything runs after a merge, including the release checks and self-tests that a
+  # pull request may leave out. Paths no Windows check reads are ignored.
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "graphcode/**"
+      - "NodRuntime/**"
+      - "screenshots/**"
 
 permissions:
   contents: read
@@ -31,6 +41,8 @@ jobs:
       windows: ${{ steps.classify.outputs.windows }}
       macos: ${{ steps.classify.outputs.macos }}
       linux: ${{ steps.classify.outputs.linux }}
+      windows_selftests: ${{ steps.classify.outputs.windows_selftests }}
+      windows_release: ${{ steps.classify.outputs.windows_release }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -49,7 +61,7 @@ jobs:
   shell-unit:
     name: "windows-shell unit (shard ${{ matrix.shard }} of 5)"
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_selftests != 'false')) }}
     runs-on: windows-2022
     timeout-minutes: 25
     strategy:
@@ -109,7 +121,7 @@ jobs:
   shell-integration:
     name: windows-shell integration
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_release != 'false')) }}
     runs-on: windows-2022
     # A cold miss measured 40m08s end to end (setup/Swift 1m54s + bootstrap
     # 26m34s + build-only 4m01s + save 10s + gate 7m17s + ~12s restores/checks/
@@ -198,7 +210,7 @@ jobs:
   packaging-contracts:
     name: windows-shell packaging contracts
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_selftests != 'false')) }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -222,7 +234,7 @@ jobs:
   packaging-harness:
     name: windows-shell packaging harness
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_selftests != 'false')) }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -244,7 +256,7 @@ jobs:
   packaging-real:
     name: windows-shell packaging (real products)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_release != 'false')) }}
     runs-on: windows-2022
     timeout-minutes: 50
     steps:
@@ -306,16 +318,19 @@ jobs:
     timeout-minutes: 10
     env:
       WINDOWS_REQUIRED: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true' }}
+      # The same outputs that skip these parts above; the gate checks that they were skipped.
+      LEFT_OUT: ${{ format('{0}{1}', needs.changes.outputs.windows_release == 'false' && 'shell-integration,packaging-real,' || '', needs.changes.outputs.windows_selftests == 'false' && 'shell-unit,packaging-contracts,packaging-harness' || '') }}
+      SELF_TESTS_REQUIRED: ${{ needs.changes.outputs.windows_selftests != 'false' }}
       NEEDS_JSON: ${{ toJSON(needs) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Require every Windows shell part
         shell: pwsh
-        run: ./Tools/windows/Assert-CiPartResults.ps1 -NeedsJson $env:NEEDS_JSON -Required $env:WINDOWS_REQUIRED
+        run: ./Tools/windows/Assert-CiPartResults.ps1 -NeedsJson $env:NEEDS_JSON -Required $env:WINDOWS_REQUIRED -LeftOut $env:LEFT_OUT
 
       - name: Download section manifests
-        if: env.WINDOWS_REQUIRED == 'true'
+        if: env.WINDOWS_REQUIRED == 'true' && env.SELF_TESTS_REQUIRED == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: windows-shell-sections-*
@@ -323,6 +338,6 @@ jobs:
           merge-multiple: true
 
       - name: Verify every executable section ran exactly once
-        if: env.WINDOWS_REQUIRED == 'true'
+        if: env.WINDOWS_REQUIRED == 'true' && env.SELF_TESTS_REQUIRED == 'true'
         shell: pwsh
         run: ./Tools/windows/Test-ShellSectionManifests.ps1 -Directory .ci-sections -ShardCount 5

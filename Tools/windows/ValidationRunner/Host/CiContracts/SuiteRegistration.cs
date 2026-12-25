@@ -28,7 +28,9 @@ public static class SuiteRegistration
     private static readonly string[] AggregateCases =
     [
         "required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped",
-        "not-required.failure", "not-required.classifier-failure", "invalid-requirement", "empty-parts",
+        "not-required.failure", "not-required.classifier-failure", "invalid-requirement",
+        "left-out.skipped", "left-out.ran", "left-out.other-part-skipped", "left-out.unknown-part", "left-out.everything",
+        "empty-parts",
         "runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit",
         "runner-parts.failed-unit", "runner-parts.incomplete-report"
     ];

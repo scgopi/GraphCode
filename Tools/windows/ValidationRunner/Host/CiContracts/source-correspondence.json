@@ -39,6 +39,7 @@
         { "originalLines": "4434-4457", "ids": ["source.aggregate.windows-shell", "source.aggregate.windows-spikes"] },
         { "originalLines": "4459-4475", "ids": ["required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped", "not-required.failure", "not-required.classifier-failure"] },
         { "originalLines": null, "purpose": "Additional actual producer refusal cases", "ids": ["invalid-requirement", "empty-parts"] },
+        { "originalLines": null, "purpose": "A deliberately left-out part must really be skipped, and only that part", "ids": ["left-out.skipped", "left-out.ran", "left-out.other-part-skipped", "left-out.unknown-part", "left-out.everything"] },
         { "originalLines": null, "purpose": "Both parts of the compiled runner must together pass every required unit exactly once", "ids": ["runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit", "runner-parts.failed-unit", "runner-parts.incomplete-report"] },
         { "originalLines": null, "purpose": "New positive/mutation controls for compiled aggregate source contracts", "ids": ["control.aggregate.valid", "control.aggregate.missing-part", "control.aggregate.renamed-required-check", "control.aggregate.success-only", "control.aggregate.missing-needs-json", "control.aggregate.missing-required-argument"] }
       ]

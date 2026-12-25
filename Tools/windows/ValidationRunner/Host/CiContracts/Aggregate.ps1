@@ -24,6 +24,21 @@ foreach ($case in $cases) {
     Assert-Root ($accepted -eq $case.Pass) "Aggregate decision changed for $($case.Id)"
   }
 }
+foreach ($case in @(
+    @{ Id = 'skipped'; LeftOut = 'b'; A = 'success'; B = 'skipped'; Pass = $true }
+    @{ Id = 'ran'; LeftOut = 'b'; A = 'success'; B = 'failure'; Pass = $false }
+    @{ Id = 'other-part-skipped'; LeftOut = 'b'; A = 'skipped'; B = 'skipped'; Pass = $false }
+    @{ Id = 'unknown-part'; LeftOut = 'c'; A = 'success'; B = 'success'; Pass = $false }
+    @{ Id = 'everything'; LeftOut = 'a,b'; A = 'skipped'; B = 'skipped'; Pass = $false }
+  )) {
+  Test-RootCase "left-out.$($case.Id)" {
+    $needs = @{ changes = @{ result = 'success' }; a = @{ result = $case.A }; b = @{ result = $case.B } } |
+      ConvertTo-Json -Depth 4 -Compress
+    $accepted = $true
+    try { & $gate -NeedsJson $needs -Required true -LeftOut $case.LeftOut | Out-Null } catch { $accepted = $false }
+    Assert-Root ($accepted -eq $case.Pass) "Aggregate decision changed for left-out part: $($case.Id)"
+  }
+}
 Test-RootCase 'empty-parts' {
   $accepted = $true
   try { & $gate -NeedsJson '{"changes":{"result":"success"}}' -Required true | Out-Null } catch { $accepted = $false }
