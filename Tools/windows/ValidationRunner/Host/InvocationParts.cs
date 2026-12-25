@@ -22,13 +22,15 @@ public static class InvocationParts
     private static readonly string[] ScenarioSuites =
         ["ps.ui-scenario", "ps.action-worker", "host.legacy-ownership.shell-scope"];
 
-    // Run beside the capture scenes, which leave that machine room for them.
-    internal static readonly string[] OwnershipSuites =
-        ["ownership.controlled-capture", "ownership.mixed-receipt", "ownership.mixed-protocol", "ownership.retention"];
+    // Run beside the capture scenes, which leave that machine room for them. The
+    // ownership.mixed-* suites cannot move: contracts proves a composite unit from them.
+    internal static readonly string[] BesideScenesSuites =
+        ["ownership.controlled-capture", "ownership.retention", "ownership.startup", "ownership.shell-scope-native",
+         "ps.pester-version", "ps.isolated-process-environment", "ps.action-identity"];
 
     private static string PartOf(string suite) =>
         suite == "ps.ui-capture" ? Capture :
-        suite == "ps.ui-capture-scenes" || OwnershipSuites.Contains(suite, StringComparer.Ordinal) ? CaptureScenes :
+        suite == "ps.ui-capture-scenes" || BesideScenesSuites.Contains(suite, StringComparer.Ordinal) ? CaptureScenes :
         suite is "ps.ui-capture-quick-chat" or "host.missing-providers" ? CaptureQuickChat :
         ScenarioSuites.Contains(suite, StringComparer.Ordinal) ||
             suite.StartsWith("ui.", StringComparison.Ordinal) ? Scenarios : Contracts;
@@ -36,7 +38,7 @@ public static class InvocationParts
     public static IReadOnlyList<IValidationSuite> Suites(string part, IReadOnlyList<IValidationSuite> suites)
     {
         if (!All.Contains(part, StringComparer.Ordinal)) throw new ArgumentException($"Unknown invocation part: {part}");
-        var missing = ScenarioSuites.Concat(OwnershipSuites)
+        var missing = ScenarioSuites.Concat(BesideScenesSuites)
             .Concat(["ps.ui-capture", "ps.ui-capture-scenes", "ps.ui-capture-quick-chat", "host.missing-providers"])
             .Where(id => suites.All(suite => suite.Id != id)).ToArray();
         if (missing.Length != 0)

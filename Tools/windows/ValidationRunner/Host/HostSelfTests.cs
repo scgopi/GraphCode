@@ -44,7 +44,7 @@ public static class HostSelfTests
             new StaticSuite("ps.ui-capture-quick-chat", ["ps.ui-capture-quick-chat"]), new StaticSuite("ps.ui-scenario", ["ps.ui-scenario"]),
             new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("host.missing-providers", ["host.missing-providers"]),
             new StaticSuite("host.legacy-ownership.shell-scope", ["host.legacy-ownership.shell-scope"]),
-            .. InvocationParts.OwnershipSuites.Select(id => new StaticSuite(id, [id])),
+            .. InvocationParts.BesideScenesSuites.Select(id => new StaticSuite(id, [id])),
             new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
         IReadOnlyList<RequiredUnit> splitUnits = [.. split.SelectMany(value => value.UnitIds)
             .Append("test.orphan").Select(id => new RequiredUnit(id, "Host", 1))];
