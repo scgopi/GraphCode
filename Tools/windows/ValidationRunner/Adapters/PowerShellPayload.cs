@@ -53,7 +53,9 @@ public static class PowerShellPayload
         start.Environment["TEMP"] = temp;
         start.Environment["TMP"] = temp;
         start.Environment["GRAPHCODE_VALIDATION_ASSEMBLY"] = Assembly.GetExecutingAssembly().Location;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var result = await OwnedChildSupervisor.RunAsync(start, TimeSpan.FromMinutes(12), artifacts, cancellationToken);
+        Console.WriteLine(ConsoleReport.PayloadElapsed(id, elapsed.Elapsed));
         if (!result.Cleanup.CanRelease || !result.Cleanup.ResourcesClosed)
             throw new InvalidOperationException($"{id}: owned child cleanup is UNKNOWN; artifacts retained: {artifacts}");
         var unknown = false;

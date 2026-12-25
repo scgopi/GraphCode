@@ -130,7 +130,7 @@ Test-Case 'canonical adapter forwards input only to fresh preparation' {
     $adapter = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\ValidationRunner\Adapters\StandaloneSuites.cs'))
     Assert-True ($adapter.Contains('context.FixtureCompilerInput') -and
         $adapter.Contains('["-PrepareFixturesOnly", "-ScratchRoot", prebuilt, .. compilerArguments]') -and
-        $adapter.Contains('["-ScratchRoot", suiteRoot, "-PrebuiltFixtureManifest", manifest, "-PrebuiltFixtureManifestSha256", hash]'))
+        $adapter.Contains('["-CaptureGroup", group, "-ScratchRoot", suiteRoot, "-PrebuiltFixtureManifest", manifest, "-PrebuiltFixtureManifestSha256", hash]'))
     $entry = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\ValidationRunner\Program.cs'))
     Assert-True ($entry.Contains('case "--fixture-compiler-input":') -and
         $entry.Contains('case "--fixture-compiler-input-sha256":') -and

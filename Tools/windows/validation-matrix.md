@@ -834,18 +834,36 @@ Each needs every part of its workflow and fails unless each part succeeded
 (`Tools/windows/Assert-CiPartResults.ps1`). The one exception is when the path
 classifier skipped the whole suite, in which case every part must be skipped.
 Between them, the parts run exactly what `validate.ps1 -Task all` runs.
-`ValidationRunner.Tests.ps1` dry-runs every pull-request `validate.ps1`
-invocation and fails if the union loses a task, a shell shard, or a packaging
+`CiContracts/Partition.ps1` dry-runs every `validate.ps1` invocation in the
+workflows and fails if the union loses a task, a shell shard, or a packaging
 part.
+
+Every part runs on each push to `main` that touches a Windows path. A pull request
+may leave out two groups, which `Tools/ci/classify-changes.sh` decides and the
+aggregate checks were really skipped:
+
+- **Release checks** (`windows_release`): integration, real-product packaging, and the
+  Swift release build. Each compiles the release first, so none fits in five minutes.
+  A pull request runs them only when it changes the pinned tools, the bootstrap, or the
+  classifier. To run them for any branch, start both workflows by hand on it.
+- **Self-tests** (`windows_selftests`): the shell unit shards, the compiled runner, and
+  the fixture-only packaging parts. A pull request leaves them out when its only Windows
+  changes are product Swift files that none of them reads by name.
+
+If a run on `main` fails, fix or revert the change that caused it.
 
 | Required check | Part | Command |
 |---|---|---|
-| `windows-shell` | unit shard k of 3 | `validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard k -ShellTestShardCount 3 -ShellTestManifest ...` |
+| `windows-shell` | unit shard k of 5 | `validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard k -ShellTestShardCount 5 -ShellTestManifest ...` |
 | `windows-shell` | integration: release build, smoke, tray, UIA | `validate.ps1 -Task windows-shell -SkipTrayLive -ShellPart integration` |
 | `windows-shell` | packaging contracts | `validate.ps1 -Task packaging -PackagingPart contracts` |
+| `windows-shell` | standalone packaging harness self-tests | `validate.ps1 -Task packaging -PackagingPart standalone-harness` |
 | `windows-shell` | real-product packaging | `validate.ps1 -Task packaging -PackagingPart real` |
-| `windows-spikes` | Swift spikes, production, format | `validate.ps1 -Task swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format` |
-| `windows-spikes` | remaining tasks | `validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask <the Swift tasks>,windows-shell,packaging,hardening` |
+| `windows-spikes` | Swift spikes | `validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe` |
+| `windows-spikes` | Swift contracts, format, remote bridge | `validate.ps1 -Task swift-contracts,swift-format,remote-bridge` |
+| `windows-spikes` | Swift production tests | `validate.ps1 -Task swift-production -SwiftProductionPart tests` |
+| `windows-spikes` | Swift release build, smoke | `validate.ps1 -Task swift-production -SwiftProductionPart release` |
+| `windows-spikes` | remaining tasks | `validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask <the Swift tasks>,remote-bridge,windows-shell,packaging,hardening` |
 | `Deterministic hardening (...)` | hardening | `validate.ps1 -Task hardening` |
 
 The integration part also requires six native smoke-exit controls: failing
@@ -923,8 +941,14 @@ or visual parity evidence.
 - `WindowsShell.Tests.ps1` derives its section catalog from its own top-level
   `Invoke-Native "<name>"` calls.
 - It splits the sections into a deterministic longest-first partition using
-  measured cost hints. Sections that consume the prepared terminal VT library
-  stay in the same shard as the section that prepares it.
+  measured cost hints. The terminal input section stays in the shard that
+  prepares the terminal VT library.
+- The App binary's tests run as two sections, so two shards share them.
+  `graphcode-windows/test-runner.zig` runs every second test when
+  `GRAPHCODE_TEST_PART` is `1/2` or `2/2`, and every test without it.
+- GraphModel's long allocation-failure sweeps run only in its own section. Every
+  module that imports GraphModel would otherwise repeat them. A plain
+  `zig test` still runs them.
 - Every `zig test` in a section must print a positive passed count.
 - Each shard writes a manifest. `Test-ShellSectionManifests.ps1` then proves
   that every catalog section ran exactly once across the shards.
@@ -933,7 +957,10 @@ or visual parity evidence.
 **Packaging.** Real packaging rebuilds its own inputs on its runner: the Swift
 release products and runtime, the pinned Winghostty host library, and the zmx
 package fetch. It does not download artifacts from the shell integration job,
-so the two run in parallel.
+so the two run in parallel. In both jobs `Start-SwiftReleaseBuild.ps1` runs the
+Swift release build in the background while the Zig products build. `validate.ps1`
+waits for it before the first package or smoke and fails if it failed. Without that
+script, `validate.ps1` builds Swift in the foreground.
 
 **Caches.**
 - The pinned Zig toolchains are cached, keyed on `bootstrap.ps1`.

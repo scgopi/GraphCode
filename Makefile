@@ -1,5 +1,5 @@
 .PHONY: doctor generate build-app build-daemon run-app run-daemon \
-        daemon-install daemon-uninstall daemon-status test check format clean \
+        daemon-install daemon-uninstall daemon-status test test-ci test-ci-build check format clean \
         dev-generate dev-build-app dev-build-daemon dev-install-daemon \
         dev-install-zmx dev-run-app dev-status \
         third-party build-zmx install-zmx build-ghostty vendor-sdk zig-sdk \
@@ -320,6 +320,14 @@ test: generate
 		-default-test-execution-time-allowance 60 \
 		-maximum-test-execution-time-allowance 180 \
 		test | $(MISE) xcbeautify
+
+# CI's `make test`: the same tests, split over several processes on one machine.
+test-ci: generate
+	$(MISE) Tools/ci/run-macos-tests.sh $(WORKSPACE) $(SCHEME_APP) '$(DESTINATION)'
+
+# Only the build half, which fills the compilation cache on main.
+test-ci-build: generate
+	GRAPHCODE_TEST_BUILD_ONLY=1 $(MISE) Tools/ci/run-macos-tests.sh $(WORKSPACE) $(SCHEME_APP) '$(DESTINATION)'
 
 check:
 	$(MISE) swiftlint lint

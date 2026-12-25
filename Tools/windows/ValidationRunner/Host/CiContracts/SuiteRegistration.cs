@@ -11,7 +11,7 @@ public static class SuiteRegistration
             SourceContracts.Hardening, 7),
         new RootSuite("host.ci-partition", "Host\\CiContracts\\Partition.ps1", PartitionCases),
         new RootSuite("host.ci-aggregate", "Host\\CiContracts\\Aggregate.ps1", AggregateCases, SourceContracts.Aggregate, 8),
-        new RootSuite("host.ci-topology", null, [], SourceContracts.Topology, 39),
+        new RootSuite("host.ci-topology", null, [], SourceContracts.Topology, 42),
         new RootSuite("host.shell-section-gate", "Host\\CiContracts\\ShellSections.ps1", SectionCases),
         new RootSuite("host.zig-resolver", "Host\\CiContracts\\ZigResolver.ps1", ResolverCases)
     ];
@@ -28,25 +28,33 @@ public static class SuiteRegistration
     private static readonly string[] AggregateCases =
     [
         "required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped",
-        "not-required.failure", "not-required.classifier-failure", "invalid-requirement", "empty-parts"
+        "not-required.failure", "not-required.classifier-failure", "invalid-requirement",
+        "left-out.skipped", "left-out.ran", "left-out.other-part-skipped", "left-out.unknown-part", "left-out.everything",
+        "empty-parts",
+        "runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit",
+        "runner-parts.failed-unit", "runner-parts.incomplete-report"
     ];
 
     private static readonly string[] PartitionCases =
     [
         "workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1",
-        "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-integration.0",
+        "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3",
+        "workflow.windows-shell.yml.shell-unit.0.4", "workflow.windows-shell.yml.shell-integration.0",
         "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0",
-        "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0",
-        "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-other.0",
+        "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0",
+        "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-contracts.0",
+        "workflow.windows-port-validation.yml.spikes-swift-production.0", "workflow.windows-port-validation.yml.spikes-swift-release.0",
+        "workflow.windows-port-validation.yml.spikes-other.0",
         "workflow.windows-hardening.yml.deterministic.0", "coverage.all-listed-tasks", "coverage.all-parts",
-        "control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real"
+        "control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real",
+        "control.missing-packaging-harness", "control.missing-swift-release"
     ];
 
     private static readonly string[] SectionCases =
     [
         "section.reject.zero_all", "section.reject.failed", "section.reject.skipped_only",
         "section.positive-two-invocations", "section.reject.missing-second-summary", "section.reject.native-nonzero",
-        "plan.unsharded-catalog", "plan.complete-disjoint-three-shards", "plan.workflow-agreement",
+        "plan.unsharded-catalog", "plan.complete-disjoint-shards", "plan.workflow-agreement",
         "manifest.complete", "manifest.missing-section", "manifest.duplicate-section", "manifest.zero-tests",
         "manifest.skipped-assignment", "manifest.missing-shard"
     ];

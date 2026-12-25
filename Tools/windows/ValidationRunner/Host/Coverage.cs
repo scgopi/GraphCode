@@ -18,15 +18,18 @@ public sealed record CoverageReport(
     string Runner, bool Complete, int RequiredCount, int PassedCount,
     IReadOnlyList<UnitResult> Units, IReadOnlyList<string> Errors,
     long ActualExecutedCount = 0, int DerivedProofCount = 0,
-    bool FullInvocation = false, IReadOnlyList<string>? SelectedSuites = null);
+    bool FullInvocation = false, IReadOnlyList<string>? SelectedSuites = null,
+    string? Part = null);
 
 public static class Coverage
 {
-    public static CoverageReport ForInvocation(CoverageReport report, IReadOnlyCollection<string> selectedSuites) =>
+    public static CoverageReport ForInvocation(CoverageReport report, IReadOnlyCollection<string> selectedSuites,
+        string? part = null) =>
         report with
         {
             Complete = report.Complete && selectedSuites.Count == 0,
-            FullInvocation = selectedSuites.Count == 0,
+            FullInvocation = selectedSuites.Count == 0 && part is null,
+            Part = part,
             SelectedSuites = selectedSuites.Order(StringComparer.Ordinal).ToArray(),
             Errors = report.Complete && selectedSuites.Count != 0
                 ? [.. report.Errors, "A selected diagnostic invocation is not canonical full-run proof"]

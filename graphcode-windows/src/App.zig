@@ -15913,9 +15913,18 @@ fn sidebarScrollMessage(app: *App, operation: usize, argument: isize) !bool {
     return result == 1;
 }
 
-test "UIA scroll-into-view brings every sidebar element fully into the scroll region from any offset, 96 and 144 DPI, 820 to 300" {
+// One test per DPI: each takes about 20 seconds, and CI spreads the tests over two machines.
+test "UIA scroll-into-view brings every sidebar element fully into the scroll region from any offset, 96 DPI, 820 to 300" {
+    try expectScrollIntoViewReveals(96);
+}
+
+test "UIA scroll-into-view brings every sidebar element fully into the scroll region from any offset, 144 DPI, 820 to 300" {
+    try expectScrollIntoViewReveals(144);
+}
+
+fn expectScrollIntoViewReveals(dpi: u32) !void {
     var revealed: usize = 0;
-    for ([_]u32{ 96, 144 }) |dpi| for ([_]i32{ 820, 500, 400, 300 }) |logical_height| for ([_]bool{ false, true }) |update| {
+    for ([_]i32{ 820, 500, 400, 300 }) |logical_height| for ([_]bool{ false, true }) |update| {
         const case = FooterLayoutCase{ .dpi = dpi, .width = physicalCoordinate(960, dpi), .height = physicalCoordinate(logical_height, dpi) };
         var app = try footerLayoutApp(case, footer_layout_controls[0], update, false);
         defer deinitFooterLayoutApp(&app);
@@ -15957,7 +15966,7 @@ test "UIA scroll-into-view brings every sidebar element fully into the scroll re
             revealed += 1;
         };
     };
-    try std.testing.expect(revealed >= 1000);
+    try std.testing.expect(revealed >= 500);
 }
 
 test "UIA scroll requests move the one sidebar offset and refuse what they cannot do" {

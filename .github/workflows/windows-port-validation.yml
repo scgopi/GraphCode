@@ -3,6 +3,16 @@ name: Windows port validation
 on:
   workflow_dispatch:
   pull_request:
+  # Everything runs after a merge, including the release checks and self-tests that a
+  # pull request may leave out. Paths no Windows check reads are ignored.
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "graphcode/**"
+      - "NodRuntime/**"
+      - "screenshots/**"
 
 permissions:
   contents: read
@@ -21,7 +31,7 @@ env:
 # on every Windows-relevant pull request: windows-shell and packaging run in
 # windows-shell.yml (required check `windows-shell`), and hardening runs in
 # windows-hardening.yml (required `Deterministic hardening (...)` checks). The
-# remaining tasks and the compiled runner contract are split across three
+# remaining tasks and the compiled runner contract are split across
 # parallel parts behind the required
 # `windows-spikes` aggregate job.
 jobs:
@@ -33,6 +43,8 @@ jobs:
       windows: ${{ steps.classify.outputs.windows }}
       macos: ${{ steps.classify.outputs.macos }}
       linux: ${{ steps.classify.outputs.linux }}
+      windows_selftests: ${{ steps.classify.outputs.windows_selftests }}
+      windows_release: ${{ steps.classify.outputs.windows_release }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -63,18 +75,28 @@ jobs:
   # negative control. Run the full host once on Windows
   # 2022 in parallel instead of repeating it inside spikes-swift and both
   # deterministic hardening legs. Windows 2025 remains covered by hardening.
+  # The run is split over two machines: `capture` is the one suite that is over
+  # half of it, `contracts` is everything else. windows-spikes proves the union.
   validation-runner:
-    name: Validation runner contract
+    name: Validation runner contract (${{ matrix.part }})
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_selftests != 'false')) }}
     runs-on: windows-2022
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [capture, capture-scenes, scenarios, contracts]
+    env:
+      VALIDATION_PART: ${{ matrix.part }}
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 5
 
+      # Only the contracts part uses Swift: the real formatter is its negative control.
       - name: Install pinned Swift toolchain
+        if: matrix.part == 'contracts'
         uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
         timeout-minutes: 10
         with:
@@ -121,9 +143,20 @@ jobs:
           $loaded = @(Get-Module -Name Pester | Where-Object { $_.Version.Major -eq 5 })
           if ($loaded.Count -ne 1) { throw 'Compiled validation requires exactly one loaded Pester 5 module.' }
 
+      # The image lists its Az modules on PSModulePath. The suites start hundreds of
+      # PowerShell processes with fresh module caches, and each one would analyze them.
+      - name: Leave the preinstalled Az modules off the module path
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kept = @($env:PSModulePath -split ';' | Where-Object { $_ -and $_ -notmatch '\\Modules\\az_' })
+          Write-Host "Module path entries kept: $($kept -join '; ')"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PSModulePath=$($kept -join ';')`n", [Text.UTF8Encoding]::new($false))
+
       - name: Verify complete compiled validation runner contract
         shell: pwsh
-        # Normal full run measured 16m14s; allow 25m execution headroom.
+        # Each part takes under 5m; the cap still fits a whole run.
         timeout-minutes: 25
         run: |
           $ErrorActionPreference = 'Stop'
@@ -133,7 +166,7 @@ jobs:
           $output = [Collections.Generic.List[string]]::new()
           $exitCode = $null
           & {
-            .\Tools\windows\ValidationRunner\bin\Release\net10.0-windows\ValidationRunner.exe --repository-root $PWD --artifact-root .ci-validation-runner
+            .\Tools\windows\ValidationRunner\bin\Release\net10.0-windows\ValidationRunner.exe --repository-root $PWD --artifact-root .ci-validation-runner --part $env:VALIDATION_PART
             $script:exitCode = $LASTEXITCODE
           } 2>&1 | ForEach-Object {
             $line = "$_"
@@ -143,17 +176,18 @@ jobs:
           if ($exitCode -ne 0) { throw "Compiled validation failed: exit=$exitCode" }
           $report = Get-Content -LiteralPath .ci-validation-runner\coverage.json -Raw | ConvertFrom-Json
           if ($report.runner -cne 'CompiledValidationRunner' -or
+              $report.part -cne $env:VALIDATION_PART -or
               $report.complete -isnot [bool] -or -not $report.complete -or
               -not ($report.requiredCount -is [int] -or $report.requiredCount -is [long]) -or
               -not ($report.passedCount -is [int] -or $report.passedCount -is [long]) -or
               $report.requiredCount -le 0 -or $report.passedCount -ne $report.requiredCount -or
               @($report.units).Count -ne $report.requiredCount -or @($report.errors).Count -ne 0) {
-            throw 'Compiled validation did not report complete positive full coverage.'
+            throw 'Compiled validation did not report complete positive coverage of its part.'
           }
-          $passMarkers = @($output | Where-Object { $_ -ceq 'CompiledValidationRunner: PASS' }).Count
-          $executedMarkers = @($output | Where-Object { $_ -ceq 'VALIDATION_RUNNER_EXECUTED=1' }).Count
+          $passMarkers = @($output | Where-Object { $_ -ceq "CompiledValidationRunner: PART PASS part=$env:VALIDATION_PART" }).Count
+          $executedMarkers = @($output | Where-Object { $_ -ceq 'VALIDATION_RUNNER_PART_EXECUTED=1' }).Count
           if ($passMarkers -ne 1 -or $executedMarkers -ne 1) {
-            throw 'Compiled validation must report exactly one full PASS and one positive execution marker.'
+            throw 'Compiled validation must report exactly one part PASS and one positive execution marker.'
           }
 
       - name: Retain compiled validation evidence
@@ -161,10 +195,22 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         timeout-minutes: 5
         with:
-          name: compiled-validation-runner-${{ github.run_attempt }}
+          name: compiled-validation-runner-${{ matrix.part }}-${{ github.run_attempt }}
           path: .ci-validation-runner
           include-hidden-files: true
           if-no-files-found: warn
+          retention-days: 7
+
+      # Small copy for the aggregate, which proves the parts cover every unit.
+      - name: Upload part coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        timeout-minutes: 5
+        with:
+          name: validation-runner-part-${{ matrix.part }}
+          path: .ci-validation-runner/coverage.json
+          include-hidden-files: true
+          overwrite: true
+          if-no-files-found: error
           retention-days: 7
 
       - name: Resolve capture contract failure diagnostics root
@@ -189,7 +235,7 @@ jobs:
         if: ${{ failure() && steps.capture_temp.conclusion == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ui-capture-validation-runner-${{ github.run_attempt }}
+          name: ui-capture-validation-runner-${{ matrix.part }}-${{ github.run_attempt }}
           path: |
             ${{ steps.capture_temp.outputs.root }}\gc-ui-capture-*\suite\**\*.json
             ${{ steps.capture_temp.outputs.root }}\gc-ui-capture-*\suite\**\*.jsonl
@@ -208,8 +254,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The Swift spikes, production package tests and clean-runtime smoke, and the
-  # swift-format gate.
+  # The Swift spikes.
   spikes-swift:
     name: windows-spikes Swift
     needs: changes
@@ -253,7 +298,141 @@ jobs:
       - name: Run Swift Windows port validation
         shell: pwsh
         timeout-minutes: 35
-        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format
+        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe
+
+  # The platform-contract tests, the swift-format gate, and the Python bridge proof.
+  # Swift, Git and Python are all they use, so no Zig or provider bootstrap runs here.
+  spikes-swift-contracts:
+    name: windows-spikes Swift contracts
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift contract, format and remote bridge validation
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-contracts,swift-format,remote-bridge
+
+  # The production package tests. The release build and clean-runtime smoke take
+  # as long again and share no build output with them, so they run beside them.
+  spikes-swift-production:
+    name: windows-spikes Swift production tests
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift production tests
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-production -SwiftProductionPart tests
+
+  spikes-swift-release:
+    name: windows-spikes Swift release build
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_release != 'false')) }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift release build and smoke
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-production -SwiftProductionPart release
+
+  # Builds the pinned zmx and its own Swift test bundle, sharing nothing with
+  # spikes-swift, so the two run in parallel.
+  spikes-zmx:
+    name: windows-spikes real zmx
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Restore pinned Zig toolchains
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: |
+            .ci-tools/zig-0.15.2
+            .ci-tools/zig-0.16.0
+          key: windows-zig-v1-${{ hashFiles('Tools/windows/bootstrap.ps1') }}
+
+      - name: Restore pinned provider build caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: |
+            .ci-providers
+            .ci-tools/zig-global
+          key: windows-providers-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}-emit-win32-host-x86_64-windows-gnu
+
+      - name: Bootstrap exact Windows dependencies
+        shell: pwsh
+        timeout-minutes: 30
+        run: ./Tools/windows/bootstrap.ps1 -ToolRoot .ci-tools -ProviderRoot .ci-providers
+
+      - name: Verify provider pins after cache restore
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./Tools/windows/Assert-ProviderCheckout.ps1 -ProviderRoot .ci-providers
+
+      # Building zmx takes over two minutes and only changes with its pin. Zig checks the
+      # contents, so a restored build is only reused when it is current.
+      - name: Restore pinned zmx build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: .ci-providers/zmx/.zig-cache
+          key: windows-zmx-build-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
 
       - name: Prefetch verified official gobject package
         shell: pwsh
@@ -265,7 +444,7 @@ jobs:
           $env:GRAPHCODE_VALIDATION_ASSEMBLY = & .\Tools\windows\Build-CompiledValidationRunner.ps1
           ./Tools/windows/Initialize-GobjectPackageCache.ps1 -PublishJobEnvironment
 
-      # The swift-production run above skips the real-zmx test (no zmx.exe). This step
+      # The tests in spikes-swift-production skip the real-zmx test (no zmx.exe). This step
       # builds the pinned zmx and fails unless that test executed and passed.
       - name: Run real zmx empty-list test (required, not skippable)
         shell: pwsh
@@ -285,7 +464,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
-  # Everything else in -Task all: remote bridge and E2E, visual baseline, TDD
+
+  # Everything else in -Task all: remote E2E, visual baseline, TDD
   # evidence, privacy, and the pinned terminal gate.
   spikes-other:
     name: windows-spikes terminal and contracts
@@ -329,7 +509,7 @@ jobs:
       - name: Run Windows port validation
         shell: pwsh
         timeout-minutes: 30
-        run: ./Tools/windows/validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format,windows-shell,packaging,hardening
+        run: ./Tools/windows/validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format,remote-bridge,windows-shell,packaging,hardening
 
       - name: Retain UIA failure diagnostics
         if: always()
@@ -344,16 +524,31 @@ jobs:
           retention-days: 7
 
   windows-spikes:
-    needs: [changes, validation-runner, spikes-swift, spikes-other]
+    needs: [changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       WINDOWS_REQUIRED: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true' }}
+      # The same outputs that skip these parts above; the gate checks that they were skipped.
+      LEFT_OUT: ${{ format('{0}{1}', needs.changes.outputs.windows_release == 'false' && 'spikes-swift-release,' || '', needs.changes.outputs.windows_selftests == 'false' && 'validation-runner' || '') }}
+      SELF_TESTS_REQUIRED: ${{ needs.changes.outputs.windows_selftests != 'false' }}
       NEEDS_JSON: ${{ toJSON(needs) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Require every Windows spikes part
         shell: pwsh
-        run: ./Tools/windows/Assert-CiPartResults.ps1 -NeedsJson $env:NEEDS_JSON -Required $env:WINDOWS_REQUIRED
+        run: ./Tools/windows/Assert-CiPartResults.ps1 -NeedsJson $env:NEEDS_JSON -Required $env:WINDOWS_REQUIRED -LeftOut $env:LEFT_OUT
+
+      - name: Download validation runner part reports
+        if: env.WINDOWS_REQUIRED == 'true' && env.SELF_TESTS_REQUIRED == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: validation-runner-part-*
+          path: .ci-runner-parts
+
+      - name: Verify the validation runner parts cover every unit
+        if: env.WINDOWS_REQUIRED == 'true' && env.SELF_TESTS_REQUIRED == 'true'
+        shell: pwsh
+        run: ./Tools/windows/Test-ValidationRunnerParts.ps1 -Directory .ci-runner-parts

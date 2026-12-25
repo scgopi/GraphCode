@@ -3,10 +3,14 @@ param(
   [switch] $SelfTest,
   [switch] $DiagnosticSelfTest,
   [switch] $LauncherSelfTest,
+  [switch] $SkipSelfTest,
   [switch] $HelpersOnly
 )
 
 $ErrorActionPreference = "Stop"
+if ($SkipSelfTest -and ($SelfTest -or $DiagnosticSelfTest -or $LauncherSelfTest)) {
+  throw "-SkipSelfTest cannot be combined with a self-test selection"
+}
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $shellRoot = Join-Path $repoRoot "graphcode-windows"
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "graphcode-standalone-$([guid]::NewGuid())"
@@ -70,6 +74,11 @@ Write-StandaloneStage "gate-wait:begin"
 while (-not [IO.File]::Exists($launch.gate)) { [Threading.Thread]::Sleep(10) }
 Write-StandaloneStage "gate-wait:end"
 Write-StandaloneStage "stage-registration:begin"
+# Loaded by path: with an empty analysis cache, looking a command up by name makes Windows
+# PowerShell analyze every installed module first, about 20 seconds on hosted runners.
+foreach ($name in @("Microsoft.PowerShell.Management", "Microsoft.PowerShell.Utility")) {
+  Import-Module ([IO.Path]::Combine($PSHOME, "Modules", $name, "$name.psd1"))
+}
 $global:StandaloneDiagnosticScripts = $launch.scripts
 foreach ($name in @("Open-Package", "Verify-PackageContents", "Assert-Package", "Verify-Manifest",
     "Read-ProviderProvenance", "Verify-SignedPackage", "Invoke-PackageCommand", "Close-Package",
@@ -155,7 +164,8 @@ function Invoke-Setup(
   $start.WorkingDirectory = $fixture
   $start.Environment["PATH"] = Join-Path $env:SystemRoot "System32"
   $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "ModuleAnalysisCache"
-  [void] $start.Environment.Remove("PSModulePath")
+  # Only the host's own modules, not the ones this machine happens to have.
+  $start.Environment["PSModulePath"] = Join-Path (Split-Path $hostPath -Parent) "Modules"
   foreach ($variable in @($start.Environment.Keys | Where-Object { $_ -like "GRAPHCODE_*" -or $_ -like "SWIFT*" -or $_ -like "ZIG*" })) {
     [void] $start.Environment.Remove($variable)
   }
@@ -463,7 +473,8 @@ if ($case -like "launcher-*") {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $diagnosticArguments = @(if ($case -eq "diagnostic-success") { "-Label"; "fixture label with spaces" })
-    Invoke-Setup $testHostPath $diagnosticArguments "" $entry "Package verification: PASS" 60000 $case
+    $budget = if ($case -eq "diagnostic-timeout") { 20000 } else { 60000 }
+    Invoke-Setup $testHostPath $diagnosticArguments "" $entry "Package verification: PASS" $budget $case
   } catch { $actual = $_ }
   if ($case -eq "diagnostic-success") {
     if ($actual) { throw $actual }
@@ -499,7 +510,7 @@ if ($case -like "launcher-*") {
         $actual.Exception.Data["StandaloneOutput"] -notmatch "diagnostic-fixture-wait") {
       throw "Timeout stage, identity, output, or owned accounting was missing"
     }
-    if ($clock.ElapsedMilliseconds -gt 67000) { throw "Diagnostic timeout exceeded bounded teardown" }
+    if ($clock.ElapsedMilliseconds -gt 27000) { throw "Diagnostic timeout exceeded bounded teardown" }
   } else {
     if ($actual) { throw $actual }
     $completed = $setupCases.Completed
@@ -600,6 +611,9 @@ Write-Output "CASE PASS: $case"
     $start.RedirectStandardError = $true
     $start.WorkingDirectory = $fixture
     $start.Environment["PSModuleAnalysisCachePath"] = Join-Path $fixture "$case-worker-cache"
+    $start.Environment["PSModulePath"] = Join-Path $PSHOME "Modules"
+    # Otherwise every worker runs the validation build again.
+    $start.Environment["GRAPHCODE_VALIDATION_ASSEMBLY"] = $validationAssemblyPath
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand",
         [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))) {
       [void] $start.ArgumentList.Add($argument)
@@ -676,7 +690,9 @@ Write-Output "CASE PASS: $case"
 if ($HelpersOnly) { return }
 
 Invoke-StandaloneFixture {
-  Test-StandaloneHarness -diagnosticOnly:$DiagnosticSelfTest -launcherOnly:$LauncherSelfTest
+  if (-not $SkipSelfTest) {
+    Test-StandaloneHarness -diagnosticOnly:$DiagnosticSelfTest -launcherOnly:$LauncherSelfTest
+  }
   if ($SelfTest -or $DiagnosticSelfTest -or $LauncherSelfTest) { return }
   $root = Join-Path $fixture "extracted package\GraphCode"
   New-Item -ItemType Directory -Path (Join-Path $root "bin"), (Join-Path $root "licenses"), (Join-Path $root "assets") -Force | Out-Null

@@ -10,7 +10,9 @@ on:
       - Makefile
       - mise.toml
       - Tools/zig-sdk-shim/**
+      - Tuist/**
       - .github/actions/macos-third-party/**
+      - .github/actions/macos-swift-cache/**
       - .github/workflows/macos-cache-warmer.yml
   schedule:
     - cron: "41 4 * * 1,4"
@@ -21,16 +23,33 @@ permissions:
 
 jobs:
   warm:
-    name: Warm GhosttyKit and zmx
+    name: Warm GhosttyKit, zmx, and the Swift build
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          submodules: recursive
       - name: Install pinned mise tools
         run: |
           brew install mise
-          mise install
+          mise install tuist xcbeautify
       - name: Prepare GhosttyKit and zmx
         uses: ./.github/actions/macos-third-party
+      - name: Restore Swift dependencies and compiler outputs
+        id: swift-cache
+        uses: ./.github/actions/macos-swift-cache
+      - name: Build the app and its tests
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        run: |
+          mise exec -- tuist install
+          mise exec -- make test-ci-build -o build-ghostty
+      - name: Save Swift dependencies and compiler outputs
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Tuist/.build
+            .build/compilation-cache
+          key: ${{ steps.swift-cache.outputs.key }}

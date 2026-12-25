@@ -7,6 +7,9 @@ param(
   [string] $Zig0152 = "zig",
   [string] $Zig0160 = "zig",
   [string] $DaemonRuntimeDirectory,
+  # Runs after the shell is built and before the first smoke, so a daemon build in
+  # the background overlaps the Zig build but never a timed check.
+  [scriptblock] $CompleteDaemonBuild,
   [switch] $SkipBuild,
   [switch] $SkipTrayLive,
   [switch] $Stress,
@@ -527,6 +530,7 @@ try {
   if (-not (Test-Path -LiteralPath $app)) {
     throw "GraphCode Windows shell executable is missing: $app"
   }
+  if ($CompleteDaemonBuild) { & $CompleteDaemonBuild }
   $processScope = New-ShellProcessScope
   $versionProcess = Start-SmokeProcess $app @("--version") -CaptureOutput -CaptureError
   if (-not $versionProcess.WaitForExit(5000)) {

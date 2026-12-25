@@ -21,7 +21,8 @@ public static class StandaloneSuites
         new CaseScriptSuite("ui.cards-pilot-contracts", "Tools\\windows\\ValidationRunner\\Ui\\CardsPilotContracts.ps1",
             "UI_CASE_RESULT=", required.Where(unit => unit.Id.StartsWith("ui.cards-pilot.", StringComparison.Ordinal))
                 .Select(unit => unit.Id).ToArray()),
-        new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture")),
+        new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture"), "Commands"),
+        new CaptureSuite(required.Single(unit => unit.Id == "ps.ui-capture-scenes"), "Scenes"),
         new ScriptSuite("ps.action-worker", "ActionWorkerImport.Tests.ps1",
             output => EvidenceParser.Structured("ps.action-worker", "ActionWorkerImport", output, 20, 20)),
         new ScriptSuite("ps.action-identity", "ActionWindowIdentity.Tests.ps1",
@@ -100,21 +101,48 @@ public static class StandaloneSuites
         }
     }
 
-    private sealed class CaptureSuite(RequiredUnit required) : IValidationSuite
+    /// <summary>
+    /// One half of the capture driver's cases. The halves share no state, so each prepares
+    /// its own fixtures; the commands half also runs the contracts around the driver.
+    /// </summary>
+    private sealed class CaptureSuite(RequiredUnit required, string group) : IValidationSuite
     {
-        public string Id => "ps.ui-capture";
+        public string Id => required.Id;
         public IReadOnlyList<string> UnitIds => [Id];
         public async Task<IReadOnlyList<UnitResult>> RunAsync(ValidationContext context, CancellationToken cancellationToken)
         {
             const string script = "Tools\\windows\\Tests\\UiCaptureDriver.Tests.ps1";
             var captureRoot = PowerShellPayload.CreateScratchRoot(context.RepositoryRoot);
-            await File.WriteAllTextAsync(Path.Combine(context.ArtifactRoot, "capture-root.txt"), captureRoot, cancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(context.ArtifactRoot, $"capture-root-{group}.txt"), captureRoot, cancellationToken);
+            if (group == "Commands") await RunSurroundingContracts(context, script, captureRoot, cancellationToken);
+            var prebuilt = Path.Combine(captureRoot, "prebuilt");
+            string[] compilerArguments = context.FixtureCompilerInput is null ? [] :
+                ["-FixtureCompilerInput", context.FixtureCompilerInput,
+                 "-FixtureCompilerInputSha256", context.FixtureCompilerInputSha256!];
+            await PowerShellPayload.RunAsync(context, Id + ".prepare", script,
+                ["-PrepareFixturesOnly", "-ScratchRoot", prebuilt, .. compilerArguments], cancellationToken);
+            var manifest = Path.Combine(prebuilt, "fixtures.json");
+            var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(manifest, cancellationToken)));
+            var suiteRoot = Path.Combine(captureRoot, "suite");
+            var output = await PowerShellPayload.RunAsync(context, Id, script,
+                ["-CaptureGroup", group, "-ScratchRoot", suiteRoot, "-PrebuiltFixtureManifest", manifest, "-PrebuiltFixtureManifestSha256", hash],
+                cancellationToken, value => EvidenceParser.CaptureDiagnostics(value, suiteRoot, group));
+            var result = WithReceipt(EvidenceParser.Structured(Id, "UiCaptureDriver." + group, output.Output,
+                required.MinimumCount, required.ExactCount), output);
+            foreach (var line in EvidenceParser.SlowestCases(Path.Combine(suiteRoot, "report.json"), 25))
+                Console.WriteLine(line);
+            return [result with { Groups = EvidenceParser.CaptureGroups(Path.Combine(suiteRoot, "report.json"),
+                required.RequiredGroups ?? []) }];
+        }
+
+        private async Task RunSurroundingContracts(ValidationContext context, string script, string captureRoot,
+            CancellationToken cancellationToken)
+        {
             var peerContracts = await PowerShellPayload.RunAsync(context, Id + ".native-pipe-peer", script,
                 ["-NativePipePeerContractOnly", "-ScratchRoot", Path.Combine(captureRoot, "native-pipe-peer")],
                 cancellationToken);
             if (EvidenceParser.Structured(Id, "UiCaptureNativePipePeerContracts", peerContracts.Output, 5, 5).Status != UnitStatus.Passed)
                 throw new InvalidDataException("Native pipe peer contracts failed");
-            var prebuilt = Path.Combine(captureRoot, "prebuilt");
             var compilerContracts = await PowerShellPayload.RunAsync(context, Id + ".compiler-input",
                 "Tools\\windows\\Tests\\FixtureCompiler.Tests.ps1",
                 ["-ScratchRoot", Path.Combine(captureRoot, "compiler-contracts")], cancellationToken);
@@ -135,20 +163,6 @@ public static class StandaloneSuites
                 ["-ScratchRoot", Path.Combine(captureRoot, "native-image-contracts")], cancellationToken);
             if (EvidenceParser.Structured(Id, "NativeImageBuffer", imageContracts.Output, 9, 9).Status != UnitStatus.Passed)
                 throw new InvalidDataException("Native image buffer contracts failed");
-            string[] compilerArguments = context.FixtureCompilerInput is null ? [] :
-                ["-FixtureCompilerInput", context.FixtureCompilerInput,
-                 "-FixtureCompilerInputSha256", context.FixtureCompilerInputSha256!];
-            await PowerShellPayload.RunAsync(context, Id + ".prepare", script,
-                ["-PrepareFixturesOnly", "-ScratchRoot", prebuilt, .. compilerArguments], cancellationToken);
-            var manifest = Path.Combine(prebuilt, "fixtures.json");
-            var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(manifest, cancellationToken)));
-            var suiteRoot = Path.Combine(captureRoot, "suite");
-            var output = await PowerShellPayload.RunAsync(context, Id, script,
-                ["-ScratchRoot", suiteRoot, "-PrebuiltFixtureManifest", manifest, "-PrebuiltFixtureManifestSha256", hash],
-                cancellationToken, value => EvidenceParser.CaptureDiagnostics(value, suiteRoot));
-            var result = WithReceipt(EvidenceParser.Structured(Id, "UiCaptureDriver", output.Output, 182, 182), output);
-            return [result with { Groups = EvidenceParser.CaptureGroups(Path.Combine(suiteRoot, "report.json"),
-                required.RequiredGroups ?? []) }];
         }
     }
 

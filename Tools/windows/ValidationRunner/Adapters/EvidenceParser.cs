@@ -75,7 +75,20 @@ public static class EvidenceParser
         return required.ToArray();
     }
 
-    public static bool CaptureDiagnostics(string text, string suiteRoot)
+    /// The capture suite is one unit, so its slow cases are only visible here.
+    public static IReadOnlyList<string> SlowestCases(string reportPath, int count)
+    {
+        using var report = JsonDocument.Parse(File.ReadAllText(reportPath));
+        return report.RootElement.GetProperty("cases").EnumerateArray()
+            .Where(row => row.TryGetProperty("seconds", out _))
+            .Select(row => (Seconds: row.GetProperty("seconds").GetDouble(), Name: row.GetProperty("name").GetString()))
+            .OrderByDescending(row => row.Seconds).Take(count)
+            .Select(row => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"CASE_ELAPSED seconds={row.Seconds:F1} name={row.Name}"))
+            .ToArray();
+    }
+
+    public static bool CaptureDiagnostics(string text, string suiteRoot, string group)
     {
         var lines = Lines(text);
         if (lines.Count == 0) return true;
@@ -83,7 +96,12 @@ public static class EvidenceParser
         var denied = Path.Combine(suiteRoot, "manifest-creation-budget", "snapshots");
         var journal = "JournalObservationFailure while reporting JournalUnavailable: JournalObservationFailure: " +
             $"Exception calling \"Open\" with \"4\" argument(s): \"Access to the path '{denied}' is denied.\"";
-        return lines.Count == 3 && lines[0] == selector && lines[1] == selector && lines[2] == journal;
+        return group switch
+        {
+            "Scenes" => lines.Count == 2 && lines[0] == selector && lines[1] == selector,
+            "Commands" => lines.Count == 1 && lines[0] == journal,
+            _ => false
+        };
     }
 
     private static int Integer(JsonElement element, string property)

@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the older run, so it stops holding a Mac.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: Classify changed paths
@@ -32,25 +37,38 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.macos == 'true') }}
     runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # zig is a slow download that only a third-party cache miss needs; that step installs it.
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          submodules: recursive
-          fetch-depth: 0
       - name: Prepare portable Swift sources
         run: python3 Tools/portable-prepare.py
       - name: Install pinned mise tools
         run: |
           brew install mise
-          mise install
-      - name: Validate shared portable Swift package
-        run: mise exec -- swift test --package-path investigation/spikes/swift-portable
-      - name: Install Tuist dependencies
-        run: mise exec -- tuist install
-      - name: Prepare GhosttyKit and zmx
-        uses: ./.github/actions/macos-third-party
-      - name: Validate macOS app, daemon, and CLI
-        timeout-minutes: 30
-        run: mise exec -- make test -o build-ghostty
+          mise install tuist swiftlint xcbeautify
       - name: Validate macOS lint and formatting
         run: mise exec -- make check
+      - name: Validate shared portable Swift package
+        run: mise exec -- swift test --package-path investigation/spikes/swift-portable
+      - name: Prepare GhosttyKit and zmx
+        uses: ./.github/actions/macos-third-party
+      - name: Restore Swift dependencies and compiler outputs
+        id: swift-cache
+        uses: ./.github/actions/macos-swift-cache
+      - name: Install Tuist dependencies
+        run: mise exec -- tuist install
+      - name: Validate macOS app, daemon, and CLI
+        timeout-minutes: 30
+        run: mise exec -- make test-ci -o build-ghostty
+      - name: Save Swift dependencies and compiler outputs
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Tuist/.build
+            .build/compilation-cache
+          key: ${{ steps.swift-cache.outputs.key }}

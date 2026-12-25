@@ -52,10 +52,15 @@ param(
   [int] $ShellTestShardCount = 1,
   [string] $ShellTestManifest,
   # packaging parts: "contracts" are the fixture-only release, signing, scheduler,
-  # rollback, and standalone contracts; "real" builds its own release inputs and
+  # rollback, and standalone contracts; "standalone-harness" is that suite's own
+  # harness self-tests; "real" builds its own release inputs and
   # packages the real products.
-  [ValidateSet("all", "contracts", "real")]
+  [ValidateSet("all", "contracts", "standalone-harness", "real")]
   [string] $PackagingPart = "all",
+  # swift-production parts: "tests" runs the package tests; "release" builds the
+  # release products and runs the clean-runtime smoke on them.
+  [ValidateSet("all", "tests", "release")]
+  [string] $SwiftProductionPart = "all",
   [switch] $List,
   [switch] $DryRun,
   [switch] $SkipTrayLive,
@@ -561,7 +566,35 @@ function Invoke-WindowsShellValidationIsolation(
 # Builds the release graphcoded/graphcode products and stages the pinned Swift
 # runtime DLLs beside them. Both the shell integration smoke and real packaging
 # consume this, so a packaging-only run no longer depends on a prior shell run.
+# CI can start the release build in the background (Start-SwiftReleaseBuild.ps1).
+# Returns the staged products once that build has succeeded.
+function Wait-SwiftReleaseBuild([string] $stateRoot) {
+  $receipt = Join-Path $stateRoot "exit-code.txt"
+  $builder = [int] (Get-Content -LiteralPath (Join-Path $stateRoot "process-id.txt") -Raw)
+  $waited = [Diagnostics.Stopwatch]::StartNew()
+  while (-not (Test-Path -LiteralPath $receipt)) {
+    # The receipt can land between the two checks, so look again before failing.
+    if (-not (Get-Process -Id $builder -ErrorAction SilentlyContinue) -and
+        -not (Test-Path -LiteralPath $receipt)) {
+      throw "The background Swift release build ended without a result: $stateRoot"
+    }
+    if ($waited.Elapsed.TotalMinutes -ge 20) {
+      throw "The background Swift release build did not finish within 20 minutes: $stateRoot"
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  Get-Content -LiteralPath (Join-Path $stateRoot "build.log") | Out-Host
+  if ((Get-Content -LiteralPath $receipt -Raw) -cne "0") {
+    throw "The background Swift release build failed; its log is above"
+  }
+  Write-Host "SWIFT_RELEASE_BUILD_WAIT_SECONDS=$([Math]::Round($waited.Elapsed.TotalSeconds, 1))"
+  return (Resolve-Path -LiteralPath (Join-Path $repoRoot ".build\windows\release")).Path
+}
+
 function Build-SwiftReleaseRuntime([string] $swift, [string] $purpose) {
+  if ($env:GRAPHCODE_SWIFT_RELEASE_BUILD) {
+    return Wait-SwiftReleaseBuild $env:GRAPHCODE_SWIFT_RELEASE_BUILD
+  }
   $swiftBin = Split-Path $swift
   foreach ($product in @("graphcoded", "graphcode")) {
     Invoke-Native "Swift release build for ${purpose}: $product" {
@@ -605,7 +638,10 @@ function Assert-PinnedProvider([string] $root, [string] $expectedSha, [string] $
 function Initialize-PackagingInputs {
   $swift = Resolve-SwiftExecutable
   Initialize-SwiftEnvironment $swift
-  [void] (Build-SwiftReleaseRuntime $swift "packaging")
+  # A background build is waited for later, once the Zig products are built.
+  if (-not $env:GRAPHCODE_SWIFT_RELEASE_BUILD) {
+    [void] (Build-SwiftReleaseRuntime $swift "packaging")
+  }
   $depotRoot = Split-Path (Split-Path $repoRoot -Parent) -Parent
   $winghosttyRoot = if ($env:GRAPHCODE_WINGHOSTTY_ROOT) { $env:GRAPHCODE_WINGHOSTTY_ROOT } else {
     Join-Path $depotRoot "Winghostty-worktrees\host-integration"
@@ -874,6 +910,7 @@ function Invoke-Task([string] $name) {
     $detail = ""
     if ($name -eq "windows-shell") { $detail = " part=$ShellPart shard=$ShellTestShard/$ShellTestShardCount" }
     if ($name -eq "packaging") { $detail = " part=$PackagingPart" }
+    if ($name -eq "swift-production") { $detail = " part=$SwiftProductionPart" }
     Write-Output "task=$name$detail"
     return
   }
@@ -910,10 +947,13 @@ function Invoke-Task([string] $name) {
       }
     }
     "swift-production" {
-      Invoke-Native "Swift production Windows package tests" {
-        & (Join-Path $swiftBin "swift-test.exe") `
-          --package-path $repoRoot
+      if ($SwiftProductionPart -ne "release") {
+        Invoke-Native "Swift production Windows package tests" {
+          & (Join-Path $swiftBin "swift-test.exe") `
+            --package-path $repoRoot
+        }
       }
+      if ($SwiftProductionPart -eq "tests") { break }
       foreach ($product in @("graphcoded", "graphcode")) {
         Invoke-Native "Swift production release build: $product" {
           & (Join-Path $swiftBin "swift-build.exe") `
@@ -1306,7 +1346,12 @@ function Invoke-Task([string] $name) {
       if ($runShellIntegration) {
         $swift = Resolve-SwiftExecutable
         Initialize-SwiftEnvironment $swift
-        $daemonRuntime = Build-SwiftReleaseRuntime $swift "shell daemon handoff"
+        # A background build is waited for once the shell itself is built.
+        $daemonRuntime = if ($env:GRAPHCODE_SWIFT_RELEASE_BUILD) {
+          Join-Path $repoRoot ".build\windows\release"
+        } else {
+          Build-SwiftReleaseRuntime $swift "shell daemon handoff"
+        }
       }
       $bindingDirectory = Split-Path $env:GRAPHCODE_VALIDATION_ASSEMBLY -Parent
       $bindingPaths = @(
@@ -1374,6 +1419,11 @@ function Invoke-Task([string] $name) {
           -Zig0152 $zig0152 `
           -Zig0160 $zig0160 `
           -DaemonRuntimeDirectory $daemonRuntime `
+          -CompleteDaemonBuild {
+            if ($env:GRAPHCODE_SWIFT_RELEASE_BUILD) {
+              [void] (Wait-SwiftReleaseBuild $env:GRAPHCODE_SWIFT_RELEASE_BUILD)
+            }
+          } `
           -UseStubDaemon `
           -StubResponseDelayMilliseconds 150 `
           -SkipTrayLive:$SkipTrayLive `
@@ -1451,6 +1501,13 @@ function Invoke-Task([string] $name) {
       }
     }
     "packaging" {
+      # The standalone harness self-tests take as long as every other fixture
+      # contract together, so CI runs them on their own runner. `contracts` then
+      # leaves them out; `all` still runs both in one pass.
+      if ($PackagingPart -eq "standalone-harness") {
+        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1") -SelfTest
+        break
+      }
       if ($PackagingPart -ne "real") {
         & (Join-Path $repoRoot "Tools\windows\Tests\SourceCustody.Tests.ps1")
         if ($LASTEXITCODE -ne 0) {
@@ -1463,11 +1520,17 @@ function Invoke-Task([string] $name) {
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Scheduler.Tests.ps1")
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Rollback.Tests.ps1")
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Uninstall.Tests.ps1")
-        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1")
+        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1") `
+          -SkipSelfTest:($PackagingPart -eq "contracts")
       }
       if ($PackagingPart -ne "contracts") {
         Initialize-PackagingInputs
-        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Tests.ps1")
+        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Tests.ps1") `
+          -CompleteSwiftBuild {
+            if ($env:GRAPHCODE_SWIFT_RELEASE_BUILD) {
+              [void] (Wait-SwiftReleaseBuild $env:GRAPHCODE_SWIFT_RELEASE_BUILD)
+            }
+          }
         if ($LASTEXITCODE -ne 0) {
           throw "Windows packaging tests failed with exit code $LASTEXITCODE"
         }

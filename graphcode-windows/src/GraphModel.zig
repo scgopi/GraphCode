@@ -4255,6 +4255,7 @@ test "field scope owned strings survive temporary input and every allocation fai
 }
 
 test "field scope populated model replacements retain the parent transaction guarantee" {
+    try skipRepeatedSweep();
     const allocator = std.testing.allocator;
     const failed_frame = try std.mem.replaceOwned(u8, allocator, ownershipGraphFrame, "\"state\":\"running\"", "\"state\":\"failed\"");
     defer allocator.free(failed_frame);
@@ -4345,6 +4346,7 @@ fn checkScopeMalformed(allocator: std.mem.Allocator, json: []const u8, expected:
 }
 
 test "field scope malformed syntax and strings keep meaningful errors and old model data" {
+    try skipRepeatedSweep();
     const cases = [_]struct { json: []const u8, graph_error: anyerror, subgraph_error: anyerror }{
         .{ .json = "{\"nodes\":[}", .graph_error = error.MalformedGraph, .subgraph_error = error.MalformedSubgraph },
         .{ .json = "{\"nodes\":[{\"id\":\"x\"}]", .graph_error = error.MalformedGraph, .subgraph_error = error.MalformedSubgraph },
@@ -4586,6 +4588,12 @@ test "field scope sketch first instruction stays owned without metadata or child
     for (cases) |case| {
         try std.testing.checkAllAllocationFailures(std.testing.allocator, Probe.run, .{ case.field, case.expected });
     }
+}
+
+/// These sweeps take most of a minute, and every module that imports this one runs them
+/// again. WindowsShell.Tests.ps1 sets the variable in all sections but the graph model's own.
+fn skipRepeatedSweep() error{SkipZigTest}!void {
+    if (std.process.hasEnvVarConstant("GRAPHCODE_TEST_SKIP_MODEL_SWEEPS")) return error.SkipZigTest;
 }
 
 const ownershipGraphJson =
@@ -4970,6 +4978,7 @@ fn checkModelReplacementOwnership(
 }
 
 test "decoder ownership populated model replacements preserve coherent state at every allocation failure" {
+    try skipRepeatedSweep();
     const allocator = std.testing.allocator;
     const failed_frame = try std.mem.replaceOwned(u8, allocator, ownershipGraphFrame, "\"state\":\"running\"", "\"state\":\"failed\"");
     defer allocator.free(failed_frame);

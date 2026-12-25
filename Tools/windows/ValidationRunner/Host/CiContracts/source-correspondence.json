@@ -22,33 +22,36 @@
     },
     {
       "unit": "host.ci-partition",
-      "expectedExpandedCount": 17,
+      "expectedExpandedCount": 24,
       "production": "Tools/windows/validate.ps1 -List and -DryRun, with actual PR workflow invocations expanded over the declared matrix",
       "cases": [
-        { "originalLines": "4384-4403", "ids": ["workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1", "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-integration.0", "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0", "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-other.0", "workflow.windows-hardening.yml.deterministic.0"] },
+        { "originalLines": "4384-4403", "ids": ["workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1", "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3", "workflow.windows-shell.yml.shell-unit.0.4", "workflow.windows-shell.yml.shell-integration.0", "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0", "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0", "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-contracts.0", "workflow.windows-port-validation.yml.spikes-swift-production.0", "workflow.windows-port-validation.yml.spikes-swift-release.0", "workflow.windows-port-validation.yml.spikes-other.0", "workflow.windows-hardening.yml.deterministic.0"] },
         { "originalLines": "4404-4410", "ids": ["coverage.all-listed-tasks"] },
         { "originalLines": "4413-4432", "ids": ["coverage.all-parts"] },
-        { "originalLines": null, "purpose": "New positive and deletion controls for the migrated partition predicate", "ids": ["control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real"] }
+        { "originalLines": null, "purpose": "New positive and deletion controls for the migrated partition predicate", "ids": ["control.complete", "control.missing-integration", "control.missing-unit-shard", "control.missing-packaging-real", "control.missing-packaging-harness", "control.missing-swift-release"] }
       ]
     },
     {
       "unit": "host.ci-aggregate",
-      "expectedExpandedCount": 17,
+      "expectedExpandedCount": 23,
       "production": "Tools/windows/Assert-CiPartResults.ps1",
       "cases": [
         { "originalLines": "4434-4457", "ids": ["source.aggregate.windows-shell", "source.aggregate.windows-spikes"] },
         { "originalLines": "4459-4475", "ids": ["required.success", "required.skipped", "required.failure", "required.cancelled", "not-required.skipped", "not-required.failure", "not-required.classifier-failure"] },
         { "originalLines": null, "purpose": "Additional actual producer refusal cases", "ids": ["invalid-requirement", "empty-parts"] },
+        { "originalLines": null, "purpose": "A deliberately left-out part must really be skipped, and only that part", "ids": ["left-out.skipped", "left-out.ran", "left-out.other-part-skipped", "left-out.unknown-part", "left-out.everything"] },
+        { "originalLines": null, "purpose": "Both parts of the compiled runner must together pass every required unit exactly once", "ids": ["runner-parts.complete", "runner-parts.missing-part", "runner-parts.missing-unit", "runner-parts.repeated-unit", "runner-parts.failed-unit", "runner-parts.incomplete-report"] },
         { "originalLines": null, "purpose": "New positive/mutation controls for compiled aggregate source contracts", "ids": ["control.aggregate.valid", "control.aggregate.missing-part", "control.aggregate.renamed-required-check", "control.aggregate.success-only", "control.aggregate.missing-needs-json", "control.aggregate.missing-required-argument"] }
       ]
     },
     {
       "unit": "host.ci-topology",
-      "expectedExpandedCount": 39,
+      "expectedExpandedCount": 42,
       "production": ".github/workflows/windows-*.yml and Tools/windows/Invoke-ValidationRunnerContract.ps1",
       "cases": [
         { "originalLines": "5233-5257", "ids": ["source.cold-cache.spikes-swift", "source.cold-cache.spikes-other", "source.cold-cache.packaging-real", "source.runner-topology-timeout"] },
         { "originalLines": null, "purpose": "Hosted artifact loss regression: exact compiled evidence root must opt into hidden files; both missing and explicit false options are rejected", "ids": ["source.runner-hidden-evidence-scoped", "control.evidence.hidden-files-missing", "control.evidence.hidden-files-false"] },
+        { "originalLines": null, "purpose": "The pull request runner is two parts whose union the aggregate proves; losing either is rejected", "ids": ["control.runner-parts.missing-part", "control.runner-parts.wrong-part-proof", "control.runner-parts.full-marker"] },
         { "originalLines": "5258-5273", "ids": ["source.warmer-key.zig", "source.warmer-key.providers", "source.warmer-events-and-build-only"] },
         { "originalLines": "5277-5282", "ids": ["source.uia-diagnostics.shell", "source.uia-diagnostics.port"] },
         { "originalLines": "5283-5291", "ids": ["source.pinned-swift.shell", "source.pinned-swift.port", "source.pinned-swift.hardening"] },
@@ -65,7 +68,7 @@
         { "originalLines": "4739-4750", "ids": ["section.reject.zero_all", "section.reject.failed", "section.reject.skipped_only"] },
         { "originalLines": "4751-4761", "ids": ["section.positive-two-invocations"] },
         { "originalLines": null, "purpose": "Additional refusal cases against the actual section runner", "ids": ["section.reject.missing-second-summary", "section.reject.native-nonzero"] },
-        { "originalLines": "4764-4783", "ids": ["plan.unsharded-catalog", "plan.complete-disjoint-three-shards", "plan.workflow-agreement"] },
+        { "originalLines": "4764-4783", "ids": ["plan.unsharded-catalog", "plan.complete-disjoint-shards", "plan.workflow-agreement"] },
         { "originalLines": "4788-4825", "ids": ["manifest.complete", "manifest.missing-section", "manifest.duplicate-section", "manifest.zero-tests", "manifest.skipped-assignment", "manifest.missing-shard"] }
       ]
     },

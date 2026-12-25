@@ -220,18 +220,31 @@ internal static class SourceContracts
                 job.Contains("needs.changes.outputs.windows == 'true'", StringComparison.Ordinal) &&
                 job.Contains("needs.changes.result != 'success'", StringComparison.Ordinal) &&
                 SourceCases.Match(job, @"(?m)^    runs-on: windows-2022\s*$") &&
-                !SourceCases.Match(job, @"(?m)^\s+(strategy|matrix):"), "Dedicated runner job must execute once with the fail-closed Windows path gate");
+                Regex.Matches(job, @"(?m)^\s+(strategy|matrix):").Count == 2, "Dedicated runner job must execute each part once with the fail-closed Windows path gate");
         });
         cases.Check("source.runner-no-providers-or-hidden-failure", () => SourceCases.Require(
             !SourceCases.Match(port.Jobs["validation-runner"], @"bootstrap\.ps1|\.ci-providers|continue-on-error"),
             "Source-only runner job must not bootstrap providers or hide failure"));
-        cases.Check("source.runner-new-sdk-build-execution", () => AssertCanonicalJob(port.Jobs["validation-runner"]));
-        cases.Check("source.runner-port-exactly-once", () => SourceCases.Require(ExeInvocations(port.Text) == 1 &&
+        cases.Check("source.runner-new-sdk-build-execution", () => AssertCanonicalJob(FullForm(port.Jobs["validation-runner"])));
+        cases.Check("source.runner-port-exactly-once", () => SourceCases.Require(ExeInvocations(port.Text) == 0 &&
+            ExeInvocations(FullForm(port.Text)) == 1 &&
             !SourceCases.Match(port.Jobs["spikes-swift"], @"ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1|ValidationRunner\.exe"),
             "Port workflow must execute the full compiled runner exactly once, never the legacy program"));
         cases.Check("source.runner-aggregate-required", () => SourceCases.Require(SourceCases.Match(port.Jobs["windows-spikes"],
-            @"(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-other\]\s*$"),
-            "Required aggregate must include the dedicated compiled runner"));
+            @"(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other\]\s*$") &&
+            port.Jobs["windows-spikes"].Contains("run: ./Tools/windows/Test-ValidationRunnerParts.ps1 -Directory .ci-runner-parts", StringComparison.Ordinal),
+            "Required aggregate must include the dedicated compiled runner and prove its parts are whole"));
+        foreach (var (id, before, after) in new[]
+        {
+            ("missing-part", "part: [capture, capture-scenes, scenarios, contracts]", "part: [capture, capture-scenes, contracts]"),
+            ("wrong-part-proof", "$report.part -cne $env:VALIDATION_PART", "$report.part -ceq $env:VALIDATION_PART"),
+            ("full-marker", "CompiledValidationRunner: PART PASS part=$env:VALIDATION_PART", "CompiledValidationRunner: PASS")
+        })
+            cases.Check("control.runner-parts." + id, () =>
+            {
+                var mutant = Mutate(port.Jobs["validation-runner"], before, after);
+                Reject(() => FullForm(mutant));
+            });
         cases.Check("source.runner-hardening-single-fallback", () =>
         {
             var candidates = WorkflowText.Steps(hardening.Jobs["deterministic"])
@@ -291,6 +304,31 @@ internal static class SourceContracts
 
     internal static int ExeInvocations(string text) => Regex.Matches(text,
         @"(?m)^\s*(?:run:\s*)?\.\\Tools\\windows\\ValidationRunner\\bin\\Release\\net10\.0-windows\\ValidationRunner\.exe --repository-root \$PWD --artifact-root \.ci-validation-runner[ \t]*$").Count;
+
+    /// <summary>
+    /// The pull request job runs the host as a matrix of four parts. Checks every place the
+    /// part appears, then rewrites the job to the equivalent full run so the canonical
+    /// assertions apply to it unchanged.
+    /// </summary>
+    private static string FullForm(string text)
+    {
+        SourceCases.Require(SourceCases.Match(text, @"(?m)^        part: \[capture, capture-scenes, scenarios, contracts\][ \t]*$") &&
+            SourceCases.Match(text, @"(?m)^      VALIDATION_PART: \$\{\{ matrix\.part \}\}[ \t]*$"),
+            "The runner matrix must be exactly the four invocation parts");
+        foreach (var (split, full) in new[]
+        {
+            ("--artifact-root .ci-validation-runner --part $env:VALIDATION_PART", "--artifact-root .ci-validation-runner"),
+            ("$report.part -cne $env:VALIDATION_PART", "$false"),
+            ("\"CompiledValidationRunner: PART PASS part=$env:VALIDATION_PART\"", "'CompiledValidationRunner: PASS'"),
+            ("'VALIDATION_RUNNER_PART_EXECUTED=1'", "'VALIDATION_RUNNER_EXECUTED=1'")
+        })
+        {
+            SourceCases.Require(Regex.Matches(text, Regex.Escape(split), RegexOptions.CultureInvariant).Count == 1,
+                "The runner job must pass and prove its own part exactly once");
+            text = text.Replace(split, full, StringComparison.Ordinal);
+        }
+        return text;
+    }
 
     private static void AssertCanonicalJob(string job)
     {

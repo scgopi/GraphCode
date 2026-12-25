@@ -23,6 +23,7 @@ static async Task<int> RunAsync(string[] args)
     string? artifactRoot = null;
     string? fixtureCompilerInput = null;
     string? fixtureCompilerInputSha256 = null;
+    string? part = null;
     var selectedSuites = new HashSet<string>(StringComparer.Ordinal);
     for (var index = 0; index < args.Length; index++)
     {
@@ -38,12 +39,18 @@ static async Task<int> RunAsync(string[] args)
                 fixtureCompilerInput = Path.GetFullPath(value);
                 break;
             case "--fixture-compiler-input-sha256": fixtureCompilerInputSha256 = value; break;
+            case "--part":
+                if (part is not null) throw new ArgumentException("Duplicate invocation part");
+                part = value;
+                break;
             case "--suite":
                 if (!selectedSuites.Add(value)) throw new ArgumentException($"Duplicate suite selector: {value}");
                 break;
             default: throw new ArgumentException($"Unknown argument: {args[index - 1]}");
         }
     }
+    if (part is not null && selectedSuites.Count != 0)
+        throw new ArgumentException("--part cannot be combined with --suite");
     if (repositoryRoot is null || artifactRoot is null)
         throw new ArgumentException("--repository-root and --artifact-root are required");
     if ((fixtureCompilerInput is null) != (fixtureCompilerInputSha256 is null) ||
@@ -85,9 +92,15 @@ static async Task<int> RunAsync(string[] args)
         var registryErrors = Coverage.RegistryErrors(required, suites);
         if (registryErrors.Count != 0)
             throw new InvalidDataException("Registry admission failed: " + string.Join("; ", registryErrors));
+        if (part is not null)
+        {
+            required = InvocationParts.Required(part, required, suites);
+            suites = [.. InvocationParts.Suites(part, suites)];
+        }
         var context = new ValidationContext(repositoryRoot, artifactRoot, fixtureCompilerInput, fixtureCompilerInputSha256);
         foreach (var suite in suites.Where(suite => selectedSuites.Count == 0 || selectedSuites.Contains(suite.Id)))
         {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var observations = await suite.RunAsync(context, CancellationToken.None);
@@ -105,12 +118,13 @@ static async Task<int> RunAsync(string[] args)
                 Console.Error.WriteLine(ConsoleReport.SuiteFailure(suite.Id, error.GetType().FullName ?? error.GetType().Name));
                 break;
             }
+            finally { Console.WriteLine(ConsoleReport.SuiteElapsed(suite.Id, elapsed.Elapsed)); }
         }
     }
     catch (Exception error) { errors.Add(error.ToString()); }
     var report = Coverage.Evaluate(required, suites, results, errors,
         Path.Combine(repositoryRoot, "Tools", "windows", "ValidationRunner"));
-    report = Coverage.ForInvocation(report, selectedSuites);
+    report = Coverage.ForInvocation(report, selectedSuites, part);
     var reportPath = Path.Combine(artifactRoot, "coverage.json");
     await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report, Coverage.JsonOptions));
     foreach (var unit in report.Units)
@@ -118,6 +132,13 @@ static async Task<int> RunAsync(string[] args)
     for (var index = 0; index < report.Errors.Count; index++) Console.Error.WriteLine(ConsoleReport.Error(index + 1));
     Console.WriteLine($"COVERAGE required={report.RequiredCount} passed={report.PassedCount} actualExecuted={report.ActualExecutedCount} derivedProofs={report.DerivedProofCount} complete={report.Complete} report={JsonSerializer.Serialize(reportPath)}");
     if (!report.Complete) return 1;
+    if (part is not null)
+    {
+        // Never the full markers: only both parts together are a full run.
+        Console.WriteLine($"CompiledValidationRunner: PART PASS part={part}");
+        Console.WriteLine("VALIDATION_RUNNER_PART_EXECUTED=1");
+        return 0;
+    }
     Console.WriteLine("CompiledValidationRunner: PASS");
     Console.WriteLine("VALIDATION_RUNNER_EXECUTED=1");
     return 0;

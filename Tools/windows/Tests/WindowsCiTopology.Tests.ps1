@@ -39,6 +39,25 @@ function Get-CompiledInvocationCount([string] $Text) {
     '(?m)^\s*\.\\Tools\\windows\\ValidationRunner\\bin\\Release\\net10\.0-windows\\ValidationRunner\.exe --repository-root \$PWD --artifact-root \.ci-validation-runner[ \t]*$').Count
 }
 
+# The pull request job runs the host as four parts. Requires the part at each place
+# it matters, then returns the equivalent full run for the assertions below.
+function ConvertTo-FullRunner([string] $Text) {
+  Assert-Contract ($Text -match '(?m)^        part: \[capture, capture-scenes, scenarios, contracts\][ \t]*$' -and
+    $Text -match '(?m)^      VALIDATION_PART: \$\{\{ matrix\.part \}\}[ \t]*$') `
+    "the runner matrix must be exactly the four invocation parts"
+  foreach ($pair in @(
+      @('--artifact-root .ci-validation-runner --part $env:VALIDATION_PART', '--artifact-root .ci-validation-runner'),
+      @('$report.part -cne $env:VALIDATION_PART', '$false'),
+      @('"CompiledValidationRunner: PART PASS part=$env:VALIDATION_PART"', "'CompiledValidationRunner: PASS'"),
+      @("'VALIDATION_RUNNER_PART_EXECUTED=1'", "'VALIDATION_RUNNER_EXECUTED=1'")
+    )) {
+    Assert-Contract ([regex]::Matches($Text, [regex]::Escape($pair[0])).Count -eq 1) `
+      "the runner job must pass and prove its own part exactly once"
+    $Text = $Text.Replace($pair[0], $pair[1])
+  }
+  return $Text
+}
+
 function Assert-CompiledBuild([string] $Job) {
   Assert-Contract ($Job -match 'actions/setup-dotnet@[0-9a-f]{40}' -and
     $Job -match '(?m)^\s+dotnet-version: 10\.0\.403[ \t]*$') `
@@ -246,24 +265,25 @@ Assert-Contract ($runnerJob -match '(?m)^    needs: changes\s*$' -and
   $runnerJob -match "needs\.changes\.result != 'success'") `
   "the validation-runner job must use the fail-closed Windows path gate"
 Assert-Contract ($runnerJob -match '(?m)^    runs-on: windows-2022\s*$' -and
-  $runnerJob -notmatch '(?m)^\s+(strategy|matrix):') `
-  "the validation-runner job must execute exactly once on Windows 2022"
+  [regex]::Matches($runnerJob, '(?m)^\s+(strategy|matrix):').Count -eq 2) `
+  "the validation-runner job must execute each part once on Windows 2022"
+$fullRunnerJob = ConvertTo-FullRunner $runnerJob
 Assert-Contract ($runnerJob -match
   'compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6' -and
   $runnerJob -match 'swift-version: swift-6\.3\.3-release' -and
   $runnerJob -match 'swift-build: 6\.3\.3-RELEASE') `
   "the validation-runner job must install the pinned Swift formatter"
 Assert-CompiledBuild $runnerJob
-Assert-Contract ((Get-CompiledInvocationCount $runnerJob) -eq 1 -and
+Assert-Contract ((Get-CompiledInvocationCount $fullRunnerJob) -eq 1 -and
   $runnerJob -notmatch '--suite\b|--self-test\b|--fixture\b|ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1') `
   "the dedicated job must run the normal full compiled host exactly once, never a filtered, fixture, or legacy entry"
-Assert-CompleteProof $runnerJob
+Assert-CompleteProof $fullRunnerJob
 Assert-Contract ($runnerJob -notmatch 'bootstrap\.ps1|\.ci-providers|validate\.ps1|continue-on-error') `
   "the source-only validation runner job must not bootstrap providers or hide failures"
 
-$spikesSwift = $portJobs["spikes-swift"]
-Assert-Contract (Test-GobjectSwiftRoute $spikesSwift) `
-  "the Swift job must compile existing bindings only and prefetch before its unchanged required real-empty test"
+$spikesZmx = $portJobs["spikes-zmx"]
+Assert-Contract (Test-GobjectSwiftRoute $spikesZmx) `
+  "the real zmx job must compile existing bindings only and prefetch before its unchanged required real-empty test"
 foreach ($suffix in @(
     "`n          ValidationRunner.exe",
     "`n          ValidationRunner.Tests.ps1",
@@ -272,14 +292,15 @@ foreach ($suffix in @(
     "`n          command --fixture owned",
     "`n          command --self-test"
   )) {
-  Assert-Contract (-not (Test-GobjectSwiftRoute ($spikesSwift + $suffix))) `
+  Assert-Contract (-not (Test-GobjectSwiftRoute ($spikesZmx + $suffix))) `
     "build-only preparation must not admit duplicate runner, test, contract, suite or fixture execution"
 }
-Assert-Contract ($spikesSwift.Contains('if: always()') -and
-  $spikesSwift.Contains('${{ runner.temp }}\gobject-prefetch-*\**') -and
-  $spikesSwift.Contains('include-hidden-files: true') -and
-  $spikesSwift -notmatch 'continue-on-error|permissions:') `
+Assert-Contract ($spikesZmx.Contains('if: always()') -and
+  $spikesZmx.Contains('${{ runner.temp }}\gobject-prefetch-*\**') -and
+  $spikesZmx.Contains('include-hidden-files: true') -and
+  $spikesZmx -notmatch 'continue-on-error|permissions:') `
   "prefetch failure evidence must be retained without waiving failure or adding permissions"
+$spikesSwift = $portJobs["spikes-swift"]
 Assert-Contract ($spikesSwift -notmatch
   'ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1|ValidationRunner\.exe') `
   "the sequential Swift job must not repeat the validation runner contract"
@@ -288,13 +309,15 @@ Assert-Contract ([regex]::Matches(
     '(?m)^\s+run: \./Tools/windows/Tests/WindowsCiTopology\.Tests\.ps1\s*$'
   ).Count -eq 1) `
   "the Swift job must verify runner scheduling before expensive setup"
-Assert-Contract ((Get-CompiledInvocationCount $portWorkflow) -eq 1 -and
+Assert-Contract ((Get-CompiledInvocationCount $portWorkflow) -eq 0 -and
+  (Get-CompiledInvocationCount (ConvertTo-FullRunner $portWorkflow)) -eq 1 -and
   $portWorkflow -notmatch '(?m)^\s+run:.*(?:ValidationRunner\.Tests\.ps1|Invoke-ValidationRunnerContract\.ps1)') `
   "Windows port CI must declare exactly one direct compiled validation run and no legacy invocation"
 
 $aggregate = $portJobs["windows-spikes"]
 Assert-Contract ($aggregate -match
-  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-other\]\s*$' -and
+  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-contracts, spikes-swift-production, spikes-swift-release, spikes-zmx, spikes-other\]\s*$' -and
+  $aggregate.Contains('run: ./Tools/windows/Test-ValidationRunnerParts.ps1 -Directory .ci-runner-parts') -and
   $aggregate -match
   'Assert-CiPartResults\.ps1 -NeedsJson \$env:NEEDS_JSON -Required \$env:WINDOWS_REQUIRED') `
   "the required windows-spikes aggregate must fail closed over the dedicated runner job"

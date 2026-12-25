@@ -32,7 +32,15 @@ expect() {
   else
     got="$(printf '%s\n' "$@" | GITHUB_OUTPUT='' bash "$classifier" --event pull_request --stdin 2>/dev/null | flatten)"
   fi
-  check "$name" "$want" "$got"
+  check "$name" "$want" "${got%% windows_selftests=*}"
+}
+
+# expect_windows_parts NAME SELFTESTS RELEASE PATH...: how much of a Windows run a change needs.
+expect_windows_parts() {
+  local name="$1" want="windows_selftests=$2 windows_release=$3" got
+  shift 3
+  got="$(printf '%s\n' "$@" | GITHUB_OUTPUT='' bash "$classifier" --event pull_request --stdin 2>/dev/null | flatten)"
+  check "$name" "$want" "windows_selftests=${got##* windows_selftests=}"
 }
 
 expect_native() {
@@ -133,6 +141,26 @@ expect "macOS workflow" false true false \
   .github/workflows/macos-shared-regression.yml
 expect "macOS cache warmer workflow" false true false \
   .github/workflows/macos-cache-warmer.yml
+expect "macOS app source" false true true \
+  graphcode/Sources/GraphcodeApp.swift
+expect "shared kit source compiled on both" true true true \
+  GraphcodeKit/Sources/GraphStore.swift
+expect "shared kit source in a folder Windows compiles" true true true \
+  GraphcodeKit/Sources/Domain/LoopGraph.swift
+expect "kit source the Windows build does not list" false true true \
+  GraphcodeKit/Sources/WorkspaceStarter.swift
+expect "kit source the Windows build excludes" false true true \
+  GraphcodeKit/Sources/IPC/OutboundChannel.swift
+expect "Windows-only kit source" true false true \
+  GraphcodeKit/Sources/IPC/WindowsNamedPipeTransport.swift
+expect "Windows-only CLI source" true false true \
+  graphcode-cli/WindowsCardTransferCore/CardTransfer.swift
+expect "Mac-only and Windows-only sources together" true true true \
+  GraphcodeKit/Sources/WorkspaceStarter.swift GraphcodeKit/Sources/IPC/WindowsNamedPipeTransport.swift
+expect "macOS Swift cache action" false true false \
+  .github/actions/macos-swift-cache/action.yml
+expect "macOS runner retry workflow" false false false \
+  .github/workflows/macos-runner-retry.yml
 expect "macOS third-party action" false true false \
   .github/actions/macos-third-party/action.yml
 expect "Linux workflow" false false true \
@@ -179,7 +207,7 @@ got="$(
     flatten
 )"
 check "full-history docs-only diff is skipped" \
-  "windows=false macos=false linux=false native_a11y=false" "$got"
+  "windows=false macos=false linux=false native_a11y=false" "${got%% windows_selftests=*}"
 git -C "$fixture" checkout -q --detach "$base"
 mkdir -p "$fixture/graphcode-windows/src"
 printf 'base-only provider change\n' >"$fixture/graphcode-windows/src/AccessibilityProvider.cpp"
@@ -192,7 +220,7 @@ got="$(
     flatten
 )"
 check "base-only provider change is not a PR change" \
-  "windows=false macos=false linux=false native_a11y=false" "$got"
+  "windows=false macos=false linux=false native_a11y=false" "${got%% windows_selftests=*}"
 git -C "$fixture" checkout -q --detach "$head"
 mkdir -p "$fixture/Tools/windows/Tests"
 printf 'native fixture change\n' >"$fixture/Tools/windows/Tests/AccessibilityProvider.Native.Tests.cpp"
@@ -205,7 +233,7 @@ got="$(
     flatten
 )"
 check "PR-head native fixture change triggers native validation" \
-  "windows=true macos=false linux=false native_a11y=true" "$got"
+  "windows=true macos=false linux=false native_a11y=true" "${got%% windows_selftests=*}"
 rm -rf "$fixture"
 
 # A PR path classifier must have the merge base locally; zero is a literal
@@ -226,6 +254,12 @@ for workflow in \
   ' "$here/../../../$workflow")"
   check "$workflow changes checkout has full history" "fetch-depth: 0" "$depth"
 done
+
+# The kit sources treated as Windows-only by name must hold nothing for other platforms.
+while IFS= read -r source; do
+  check "$(basename "$source") starts with an os(Windows) guard" "#if os(Windows)" \
+    "$(grep -vE '^[[:space:]]*(//.*)?$|^import ' "$source" | head -1)"
+done < <(find "$here/../../../GraphcodeKit/Sources" "$here/../../../graphcode-cli/Sources" -name 'Windows*.swift')
 
 hardening="$here/../../../.github/workflows/windows-hardening.yml"
 native_job="$(awk '
@@ -251,27 +285,60 @@ check "hardening exposes native classifier output" "1" \
 check "both PR and full-pinned jobs verify harness failure attribution" "2" \
   "$(grep -Fc 'run: ./Tools/windows/Tests/AccessibilityProvider.Native.Tests.Harness.Tests.ps1' "$hardening")"
 
+# Product Swift skips the Zig and script self-tests, unless one of them reads that file.
+expect_windows_parts "product Swift skips the self-tests" false false \
+  GraphcodeKit/Sources/ProjectPersistence.swift graphcode-cli/Sources/WindowsCardTransfer.swift README.md
+expect_windows_parts "Windows Swift tests skip the self-tests" false false windows-tests/ZmxUnknownLivenessTests.swift
+expect_windows_parts "Swift that a self-test reads runs them" true false GraphcodeKit/Sources/GraphStore.swift
+expect_windows_parts "Swift and Zig together run the self-tests" true false \
+  GraphcodeKit/Sources/ProjectPersistence.swift graphcode-windows/src/App.zig
+expect_windows_parts "Windows script runs the self-tests" true false Tools/windows/validate.ps1
+expect_windows_parts "Windows workflow runs the self-tests" true false .github/workflows/windows-shell.yml
+expect_windows_parts "a Windows test fixture runs the self-tests" true false windows-tests/ui-scenarios/scenario.schema.json
+expect_windows_parts "Package.swift runs the self-tests" true false Package.swift
+expect_windows_parts "provider pins run the release checks" true true graphcode-windows/provider-pins.json
+expect_windows_parts "the bootstrap runs the release checks" true true Tools/windows/bootstrap.ps1
+expect_windows_parts "an unknown path runs everything" true true some-new-folder/file.txt
+expect_windows_parts "documentation runs no Windows part" false false docs/guide.md
+
+# Each workflow skips a part and excuses it at the gate through the same output.
+for entry in "windows-shell.yml windows_release shell-integration,packaging-real" \
+  "windows-shell.yml windows_selftests shell-unit,packaging-contracts,packaging-harness" \
+  "windows-port-validation.yml windows_release spikes-swift-release" \
+  "windows-port-validation.yml windows_selftests validation-runner"; do
+  read -r file output parts <<<"$entry"
+  workflow="$here/../../../.github/workflows/$file"
+  check "$file excuses $parts with $output" "1" \
+    "$(grep -Ec "LEFT_OUT:.*$output == 'false' && '$parts,?'" "$workflow")"
+  want="$(tr ',' '\n' <<<"$parts" | sort | tr '\n' ' ')"
+  got="$(awk -v key="$output != 'false'" '
+    /^  [a-zA-Z-]+:$/ { job=$1; sub(":", "", job) }
+    /^    if:/ && index($0, key) { print job }' "$workflow" | sort | tr '\n' ' ')"
+  check "$file skips exactly $parts with $output" "$want" "$got"
+  check "$file runs after every merge" "1" "$(grep -c '^    branches: \[main\]$' "$workflow")"
+done
+
 # Non-PR events always get full validation, whatever changed.
 for event in push merge_group workflow_dispatch schedule; do
   got="$(printf 'README.md\n' | GITHUB_OUTPUT='' bash "$classifier" --event "$event" --stdin 2>/dev/null | flatten)"
-  check "$event forces full validation" "windows=true macos=true linux=true native_a11y=true" "$got"
+  check "$event forces full validation" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true" "$got"
 done
 
 # A diff that cannot be computed fails safe to full validation.
 got="$(GITHUB_OUTPUT='' bash "$classifier" --event pull_request \
   --base 0000000000000000000000000000000000000000 \
   --head 1111111111111111111111111111111111111111 2>/dev/null | flatten)"
-check "unresolvable diff fails safe" "windows=true macos=true linux=true native_a11y=true" "$got"
+check "unresolvable diff fails safe" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true" "$got"
 
 # GITHUB_OUTPUT receives the same key=value lines.
 out="$(mktemp)"
 printf 'investigation/ui-parity-matrix.md\n' | GITHUB_OUTPUT="$out" bash "$classifier" --event pull_request --stdin >/dev/null 2>&1
-check "writes GITHUB_OUTPUT" "windows=false macos=false linux=false native_a11y=false" "$(flatten <"$out")"
+check "writes GITHUB_OUTPUT" "windows=false macos=false linux=false native_a11y=false windows_selftests=false windows_release=false" "$(flatten <"$out")"
 : >"$out"
 printf 'graphcode-windows/src/AccessibilityProvider.cpp\n' |
   GITHUB_OUTPUT="$out" bash "$classifier" --event pull_request --stdin >/dev/null 2>&1
 check "writes native provider GITHUB_OUTPUT" \
-  "windows=true macos=false linux=false native_a11y=true" "$(flatten <"$out")"
+  "windows=true macos=false linux=false native_a11y=true windows_selftests=true windows_release=false" "$(flatten <"$out")"
 rm -f "$out"
 
 # Linux runners' bash rejects CRLF scripts; .gitattributes must keep these LF.

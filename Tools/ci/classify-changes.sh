@@ -3,6 +3,12 @@
 #
 # Prints (and appends to $GITHUB_OUTPUT when set) one line per suite:
 #   windows=true|false  macos=true|false  linux=true|false  native_a11y=true|false
+#   windows_selftests=true|false  windows_release=true|false
+#
+# The last two narrow a Windows run. `windows_selftests` covers the Zig shell's unit
+# tests and the self-tests of the Windows scripts, which product Swift cannot affect.
+# `windows_release` covers the checks that compile the release first; pull requests leave
+# them to the run on main unless they change the pinned tools those checks also cache.
 #
 # Only pull_request events are narrowed. Every other event (push, merge_group,
 # workflow_dispatch, schedule) gets full validation. Anything the classifier cannot
@@ -34,10 +40,13 @@ windows=false
 macos=false
 linux=false
 native_a11y=false
+windows_selftests=false
+windows_release=false
 
 emit() {
   local line
-  for line in "windows=$windows" "macos=$macos" "linux=$linux" "native_a11y=$native_a11y"; do
+  for line in "windows=$windows" "macos=$macos" "linux=$linux" "native_a11y=$native_a11y" \
+    "windows_selftests=$windows_selftests" "windows_release=$windows_release"; do
     echo "$line"
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
       echo "$line" >>"$GITHUB_OUTPUT"
@@ -50,6 +59,8 @@ all() {
   macos=true
   linux=true
   native_a11y=true
+  windows_selftests=true
+  windows_release=true
 }
 
 if [[ "$event" != "pull_request" ]]; then
@@ -91,8 +102,73 @@ if [[ ${#paths[@]} -eq 0 ]]; then
   exit 0
 fi
 
+# Package.swift lists what the Windows build compiles from GraphcodeKit: whole folders and
+# single files under `sources:`, minus `exclude:`. Reading it here keeps the two in step.
+manifest="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/Package.swift"
+windows_kit_list() { # windows_kit_list sources|exclude
+  sed 's|//.*||' "$manifest" 2>/dev/null | awk -v list="$1" '
+    /^#if os\(Windows\)/ { on=1 }
+    /^#else/ { exit }
+    on && $0 ~ "^ *" list ": \\[" { inside=1 }
+    inside { line=$0; while (match(line, /"[^"]+"/)) { print substr(line, RSTART+1, RLENGTH-2); line=substr(line, RSTART+RLENGTH) } }
+    inside && /\]/ { exit }
+  '
+}
+windows_kit_sources="$(windows_kit_list sources)"
+windows_kit_excludes="$(windows_kit_list exclude)"
+
+listed() { # listed PATH LIST: PATH is an entry of LIST, or inside a folder that is
+  local entry
+  while IFS= read -r entry; do
+    [[ -n "$entry" && ( "$1" == "$entry" || "$1" == "$entry"/* ) ]] && return 0
+  done <<<"$2"
+  return 1
+}
+
+# True only for a GraphcodeKit source the Windows build certainly leaves out.
+outside_windows_kit() {
+  local source="${1#GraphcodeKit/Sources/}"
+  [[ "$source" != "$1" && "$source" == *.swift && -n "$windows_kit_sources" ]] || return 1
+  # The Windows checks also read some sources by name, as text.
+  if grep -rqF --exclude-dir=.build -- "$(basename "$source")" \
+    "$(dirname "$manifest")/Tools/windows" "$(dirname "$manifest")/windows-tests"; then
+    return 1
+  fi
+  listed "$source" "$windows_kit_excludes" || ! listed "$source" "$windows_kit_sources"
+}
+
+# True only for product Swift that no Windows self-test reads by name. A failed search
+# counts as a reader, so it fails safe.
+outside_windows_selftests() {
+  case "$1" in
+    GraphcodeKit/*.swift | MailroomKit/*.swift | graphcoded/*.swift | graphcode-cli/*.swift | \
+      windows-tests/*.swift) ;;
+    *) return 1 ;;
+  esac
+  local root found
+  root="$(dirname "$manifest")"
+  grep -rqF -- "$(basename "$1")" "$root/Tools/windows/Tests" \
+    "$root/Tools/windows/ValidationRunner" "$root/graphcode-windows/src" 2>/dev/null
+  found=$?
+  [[ $found -eq 1 ]]
+}
+
 for path in "${paths[@]}"; do
   matched=0
+
+  # Shared folders hold some sources that belong to one platform. Those run that
+  # platform's suite, plus Linux, which lints every Swift file.
+  case "$path" in
+    GraphcodeKit/Sources/IPC/Windows*.swift | GraphcodeKit/Sources/Platform/Windows*.swift | \
+      GraphcodeKit/Sources/Sessions/Windows*.swift | \
+      graphcode-cli/Sources/Windows*.swift | graphcode-cli/WindowsCardTransferCore/*)
+      windows=true; linux=true
+      outside_windows_selftests "$path" || windows_selftests=true
+      continue ;;
+  esac
+  if outside_windows_kit "$path"; then
+    macos=true; linux=true; continue
+  fi
 
   # The classifier governs every gated suite, so a change to it re-runs them all.
   case "$path" in
@@ -118,7 +194,11 @@ for path in "${paths[@]}"; do
       GraphcodeKit/* | MailroomKit/* | graphcoded/* | graphcode-cli/* | \
       Package.swift | Package.resolved | mise.toml | .gitattributes | \
       .github/workflows/windows-*.yml)
-      windows=true; matched=1 ;;
+      windows=true; matched=1
+      outside_windows_selftests "$path" || windows_selftests=true ;;
+  esac
+  case "$path" in
+    graphcode-windows/provider-pins.json | Tools/windows/bootstrap.ps1) windows_release=true ;;
   esac
 
   # macOS shared Swift regression: the app, kit, daemon, CLI, the portable Swift
@@ -131,7 +211,7 @@ for path in "${paths[@]}"; do
       Makefile | mise.toml | .swiftlint.yml | .swift-format | .gitattributes | \
       .gitmodules | ThirdParty/* | scripts/* | Tools/portable-prepare.py | \
       Tools/icon/* | Tools/zig-sdk-shim/* | \
-      .github/actions/macos-third-party/* | \
+      .github/actions/macos-third-party/* | .github/actions/macos-swift-cache/* | \
       .github/workflows/macos-shared-regression.yml | \
       .github/workflows/macos-cache-warmer.yml)
       macos=true; matched=1 ;;
@@ -155,7 +235,7 @@ for path in "${paths[@]}"; do
       investigation/macos-parity-evidence/evidence/* | \
       LICENSE | DCO | .env.example | .github/PULL_REQUEST_TEMPLATE.md | \
       .github/ISSUE_TEMPLATE/* | .github/workflows/dco.yml | \
-      .github/workflows/tdd-evidence.yml)
+      .github/workflows/tdd-evidence.yml | .github/workflows/macos-runner-retry.yml)
       continue ;;
   esac
 
