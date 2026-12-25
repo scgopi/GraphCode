@@ -68,6 +68,51 @@ import Testing
       await forwarder.release(location)
     }
 
+    /// It cannot tell any more whether the socket it serves is still its own to hold.
+    @Test(arguments: ["{", "", #"{"projects":[],"version":2}"#, #"{"projects":[],"version":1"#])
+    func aServingForwarderEndsWhenTheListIsDamaged(text: String) async throws {
+      let forwarder = forwarder()
+      await forwarder.ensureForwarding(to: location)
+      #expect(await settles { count("binds") == 1 })
+
+      try Data(text.utf8).write(to: list.fileURL)
+
+      #expect(await settles { self.count("ended") == 1 })
+      await forwarder.release(location)
+    }
+
+    /// Damage inside an entry, which only the full read notices.
+    @Test
+    func theNextEnsureEndsAForwarderTheListNoLongerAllows() async throws {
+      let forwarder = forwarder()
+      await forwarder.ensureForwarding(to: location)
+      #expect(await settles { count("binds") == 1 })
+      try Data(#"{"projects":[{"host":1}],"version":1}"#.utf8).write(to: list.fileURL)
+      try await Task.sleep(for: .seconds(2))
+      #expect(count("ended") == 0)
+
+      await forwarder.ensureForwarding(to: location)
+
+      #expect(await settles { self.count("ended") == 1 })
+      try FileManager.default.removeItem(at: list.fileURL)
+      await forwarder.ensureForwarding(to: location)
+      #expect(await settles { count("binds") == 2 })
+      await forwarder.release(location)
+    }
+
+    /// What the daemon writes for other hosts is not damage.
+    @Test
+    func aServingForwarderSurvivesAnotherHostsHandover() async throws {
+      let forwarder = forwarder()
+      await forwarder.ensureForwarding(to: location)
+      #expect(await settles { count("binds") == 1 })
+      try list.add(macName: "ssh://dev@elsewhere/srv/first")
+      try list.recordHostName("/srv/first", forMacName: "ssh://dev@elsewhere/srv/first")
+      try await Task.sleep(for: .seconds(3))
+      #expect(count("ended") == 0)
+      await forwarder.release(location)
+    }
+
     @Test
     func aStandbyEndsWhenItsHostIsDelegated() async throws {
       let forwarder = forwarder(claim: "live")

@@ -45,6 +45,8 @@ public struct DelegatedProjects: Sendable {
 
   public static let fileName = "remote-delegated.json"
   private static let version = 1
+  /// The one line `change` writes, for `grep`.
+  static let framePattern = #"^{"projects":\[.*\],"version":\#(version)}$"#
   private static let writeLock = NSLock()
 
   public let fileURL: URL
