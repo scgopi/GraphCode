@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [capture, contracts]
+        part: [capture, capture-scenes, scenarios, contracts]
     env:
       VALIDATION_PART: ${{ matrix.part }}
     steps:
@@ -144,7 +144,7 @@ jobs:
 
       - name: Verify complete compiled validation runner contract
         shell: pwsh
-        # Each part takes about 7m; the cap still fits a whole run.
+        # Each part takes under 5m; the cap still fits a whole run.
         timeout-minutes: 25
         run: |
           $ErrorActionPreference = 'Stop'
@@ -288,8 +288,8 @@ jobs:
         timeout-minutes: 35
         run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe
 
-  # The platform-contract tests and the swift-format gate. Swift and Git are all
-  # they use, so no Zig or provider bootstrap runs here.
+  # The platform-contract tests, the swift-format gate, and the Python bridge proof.
+  # Swift, Git and Python are all they use, so no Zig or provider bootstrap runs here.
   spikes-swift-contracts:
     name: windows-spikes Swift contracts
     needs: changes
@@ -309,10 +309,10 @@ jobs:
           swift-build: 6.3.3-RELEASE
           cache: true
 
-      - name: Run Swift contract and format validation
+      - name: Run Swift contract, format and remote bridge validation
         shell: pwsh
         timeout-minutes: 25
-        run: ./Tools/windows/validate.ps1 -Task swift-contracts,swift-format
+        run: ./Tools/windows/validate.ps1 -Task swift-contracts,swift-format,remote-bridge
 
   # The production package tests. The release build and clean-runtime smoke take
   # as long again and share no build output with them, so they run beside them.
@@ -413,6 +413,15 @@ jobs:
         timeout-minutes: 5
         run: ./Tools/windows/Assert-ProviderCheckout.ps1 -ProviderRoot .ci-providers
 
+      # Building zmx takes over two minutes and only changes with its pin. Zig checks the
+      # contents, so a restored build is only reused when it is current.
+      - name: Restore pinned zmx build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: .ci-providers/zmx/.zig-cache
+          key: windows-zmx-build-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
+
       - name: Prefetch verified official gobject package
         shell: pwsh
         timeout-minutes: 5
@@ -444,7 +453,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Everything else in -Task all: remote bridge and E2E, visual baseline, TDD
+  # Everything else in -Task all: remote E2E, visual baseline, TDD
   # evidence, privacy, and the pinned terminal gate.
   spikes-other:
     name: windows-spikes terminal and contracts
@@ -488,7 +497,7 @@ jobs:
       - name: Run Windows port validation
         shell: pwsh
         timeout-minutes: 30
-        run: ./Tools/windows/validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format,windows-shell,packaging,hardening
+        run: ./Tools/windows/validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format,remote-bridge,windows-shell,packaging,hardening
 
       - name: Retain UIA failure diagnostics
         if: always()

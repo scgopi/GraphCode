@@ -3180,8 +3180,8 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
     }
   }
 
-  $plans = @(0..3 | ForEach-Object {
-      & $pwsh -NoProfile -File $shellTests -PlanOnly -Shard $_ -ShardCount 4 | Out-String | ConvertFrom-Json
+  $plans = @(0..4 | ForEach-Object {
+      & $pwsh -NoProfile -File $shellTests -PlanOnly -Shard $_ -ShardCount 5 | Out-String | ConvertFrom-Json
     })
   $whole = & $pwsh -NoProfile -File $shellTests -PlanOnly | Out-String | ConvertFrom-Json
   $catalog = @($whole.catalog)
@@ -3195,9 +3195,9 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
     throw "RED: the Windows shell shard plan is not a complete disjoint partition"
   }
   $shellWorkflow = Get-Content (Join-Path $repoRoot ".github\workflows\windows-shell.yml") -Raw
-  if ($shellWorkflow -notmatch '(?m)^\s+shard: \[0, 1, 2, 3\]\s*$' -or
-      $shellWorkflow -notmatch '-ShellTestShardCount 4 ' -or
-      $shellWorkflow -notmatch 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 4') {
+  if ($shellWorkflow -notmatch '(?m)^\s+shard: \[0, 1, 2, 3, 4\]\s*$' -or
+      $shellWorkflow -notmatch '-ShellTestShardCount 5 ' -or
+      $shellWorkflow -notmatch 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 5') {
     throw "RED: the Windows shell shard matrix, plan, and coverage check disagree on the shard count"
   }
 
@@ -3225,7 +3225,7 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
           [pscustomobject]@{
             schemaVersion = 1
             shard = $_.shard
-            shardCount = 4
+            shardCount = 5
             catalog = @($_.catalog)
             assigned = @($_.assigned)
             executed = @($_.assigned | ForEach-Object {
@@ -3238,7 +3238,7 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
         $manifest | ConvertTo-Json -Depth 6 |
           Set-Content -LiteralPath (Join-Path $directory "shard-$($manifest.shard).json")
       }
-      & $pwsh -NoProfile -File $verifier -Directory $directory -ShardCount 4 *> $null
+      & $pwsh -NoProfile -File $verifier -Directory $directory -ShardCount 5 *> $null
       if (($LASTEXITCODE -eq 0) -ne $mutation.Pass) {
         throw "RED: Windows shell section coverage decided wrongly for the $($mutation.Name) case"
       }

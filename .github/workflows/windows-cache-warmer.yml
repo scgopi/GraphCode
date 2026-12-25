@@ -18,9 +18,9 @@ jobs:
     name: Warm pinned Windows dependencies
     runs-on: windows-2022
     # Outer cap = bootstrap step cap (40) + build-only step cap (15) + terminal VT
-    # step cap (10) + 5 for checkout, restores, pin check, save, and post steps
-    # (about 1.5m observed).
-    timeout-minutes: 70
+    # step cap (10) + zmx step caps (5 + 10) + 5 for checkout, restores, pin check,
+    # save, and post steps (about 1.5m observed).
+    timeout-minutes: 85
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -95,3 +95,33 @@ jobs:
           . ..\.ci-tools\environment.ps1
           & $env:GRAPHCODE_ZIG0152 build prepare-terminal-vt "-Dwinghostty-dir=$env:GRAPHCODE_WINGHOSTTY_ROOT"
           if ($LASTEXITCODE -ne 0) { throw "terminal VT preparation failed: exit=$LASTEXITCODE" }
+
+      # The real zmx job reads this cache. Its package cache variables apply to every
+      # later step, so this stays last.
+      - name: Restore pinned zmx build cache
+        id: zmx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        with:
+          path: .ci-providers/zmx/.zig-cache
+          key: windows-zmx-build-v1-${{ hashFiles('graphcode-windows/provider-pins.json', 'Tools/windows/bootstrap.ps1') }}
+
+      - name: Prefetch verified official gobject package
+        if: steps.zmx-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .\.ci-tools\environment.ps1
+          $env:GRAPHCODE_VALIDATION_ASSEMBLY = & .\Tools\windows\Build-CompiledValidationRunner.ps1
+          ./Tools/windows/Initialize-GobjectPackageCache.ps1 -PublishJobEnvironment
+
+      - name: Build pinned zmx
+        if: steps.zmx-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        timeout-minutes: 10
+        working-directory: .ci-providers/zmx
+        run: |
+          & ..\..\.ci-tools\zig-0.16.0\zig.exe build -Dtarget=x86_64-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw "zmx provider build failed: exit=$LASTEXITCODE" }

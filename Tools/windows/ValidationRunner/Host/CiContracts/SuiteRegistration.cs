@@ -36,7 +36,8 @@ public static class SuiteRegistration
     private static readonly string[] PartitionCases =
     [
         "workflow.windows-shell.yml.shell-unit.0.0", "workflow.windows-shell.yml.shell-unit.0.1",
-        "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3", "workflow.windows-shell.yml.shell-integration.0",
+        "workflow.windows-shell.yml.shell-unit.0.2", "workflow.windows-shell.yml.shell-unit.0.3",
+        "workflow.windows-shell.yml.shell-unit.0.4", "workflow.windows-shell.yml.shell-integration.0",
         "workflow.windows-shell.yml.shell-integration.1", "workflow.windows-shell.yml.packaging-contracts.0",
         "workflow.windows-shell.yml.packaging-harness.0", "workflow.windows-shell.yml.packaging-real.0", "workflow.windows-port-validation.yml.investigation-privacy.0",
         "workflow.windows-port-validation.yml.spikes-swift.0", "workflow.windows-port-validation.yml.spikes-swift-contracts.0",
@@ -51,7 +52,7 @@ public static class SuiteRegistration
     [
         "section.reject.zero_all", "section.reject.failed", "section.reject.skipped_only",
         "section.positive-two-invocations", "section.reject.missing-second-summary", "section.reject.native-nonzero",
-        "plan.unsharded-catalog", "plan.complete-disjoint-four-shards", "plan.workflow-agreement",
+        "plan.unsharded-catalog", "plan.complete-disjoint-shards", "plan.workflow-agreement",
         "manifest.complete", "manifest.missing-section", "manifest.duplicate-section", "manifest.zero-tests",
         "manifest.skipped-assignment", "manifest.missing-shard"
     ];

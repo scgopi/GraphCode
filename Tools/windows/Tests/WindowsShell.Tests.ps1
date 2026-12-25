@@ -74,23 +74,23 @@ $sectionCostHints = @{
   "Forms and navigation executable tests" = 5
   "Edge creation captured draft and scope pure tests" = 11
   "Native dialog message-loop executable tests" = 16
-  "Context menu and gate fixture message executable tests" = 13
+  "Context menu and gate fixture message executable tests" = 21
   "GDI+ asynchronous startup live test" = 15
   "Product Settings executable tests" = 12
   "Frame buffer executable tests" = 8
-  "Daemon client startup tests" = 14
-  "Terminal VT preparation and memory tests" = 20
-  "Graph model executable tests" = 57
+  "Daemon client startup tests" = 18
+  "Terminal VT preparation and memory tests" = 60
+  "Graph model executable tests" = 33
   "Graph canvas executable tests" = 19
   "Worktree Git process regression tests" = 25
   "Template library executable tests" = 9
   "Custody child data-only executable tests" = 21
-  "Workspace teardown executable tests" = 22
+  "Workspace teardown executable tests" = 16
   "Sidebar executable tests" = 11
   "Canvas paint artifact codec contracts" = 28
   "Update offer dialog executable tests" = 13
-  "App shell executable tests, part 1" = 155
-  "App shell executable tests, part 2" = 75
+  "App shell executable tests, part 1" = 180
+  "App shell executable tests, part 2" = 180
 }
 # Only this section runs GraphModel's long allocation-failure sweeps. The modules that
 # import GraphModel would each repeat the same tests, so the other sections skip them.

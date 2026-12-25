@@ -47,7 +47,7 @@ jobs:
   # Shell contracts and the Zig executable sections of WindowsShell.Tests.ps1,
   # split into a deterministic, complete partition (see Test-ShellSectionManifests.ps1).
   shell-unit:
-    name: "windows-shell unit (shard ${{ matrix.shard }} of 4)"
+    name: "windows-shell unit (shard ${{ matrix.shard }} of 5)"
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-2022
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -94,7 +94,7 @@ jobs:
 
       - name: Run shell contracts and executable sections
         shell: pwsh
-        run: ./Tools/windows/validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard ${{ matrix.shard }} -ShellTestShardCount 4 -ShellTestManifest .ci-sections/shard-${{ matrix.shard }}.json
+        run: ./Tools/windows/validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard ${{ matrix.shard }} -ShellTestShardCount 5 -ShellTestManifest .ci-sections/shard-${{ matrix.shard }}.json
 
       - name: Upload section manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -325,4 +325,4 @@ jobs:
       - name: Verify every executable section ran exactly once
         if: env.WINDOWS_REQUIRED == 'true'
         shell: pwsh
-        run: ./Tools/windows/Test-ShellSectionManifests.ps1 -Directory .ci-sections -ShardCount 4
+        run: ./Tools/windows/Test-ShellSectionManifests.ps1 -Directory .ci-sections -ShardCount 5

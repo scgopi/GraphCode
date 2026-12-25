@@ -88,7 +88,7 @@ public static class EvidenceParser
             .ToArray();
     }
 
-    public static bool CaptureDiagnostics(string text, string suiteRoot)
+    public static bool CaptureDiagnostics(string text, string suiteRoot, string group)
     {
         var lines = Lines(text);
         if (lines.Count == 0) return true;
@@ -96,7 +96,12 @@ public static class EvidenceParser
         var denied = Path.Combine(suiteRoot, "manifest-creation-budget", "snapshots");
         var journal = "JournalObservationFailure while reporting JournalUnavailable: JournalObservationFailure: " +
             $"Exception calling \"Open\" with \"4\" argument(s): \"Access to the path '{denied}' is denied.\"";
-        return lines.Count == 3 && lines[0] == selector && lines[1] == selector && lines[2] == journal;
+        return group switch
+        {
+            "Scenes" => lines.Count == 2 && lines[0] == selector && lines[1] == selector,
+            "Commands" => lines.Count == 1 && lines[0] == journal,
+            _ => false
+        };
     }
 
     private static int Integer(JsonElement element, string property)

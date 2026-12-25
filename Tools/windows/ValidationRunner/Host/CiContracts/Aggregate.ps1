@@ -38,10 +38,10 @@ $null = New-Item -ItemType Directory -Path $manifests -Force
 @{ units = @(@{ id = 'd' }) } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $manifests 'ownership.json')
 foreach ($kind in @('complete', 'missing-part', 'missing-unit', 'repeated-unit', 'failed-unit', 'incomplete-report')) {
   Test-RootCase "runner-parts.$kind" {
-    $units = @{ capture = @('a'); contracts = @('b', 'c', 'd') }
-    if ($kind -eq 'missing-unit') { $units.contracts = @('b', 'c') }
-    if ($kind -eq 'repeated-unit') { $units.contracts = @('a', 'b', 'c', 'd') }
-    foreach ($part in @('capture', 'contracts')) {
+    $units = @{ capture = @('a'); 'capture-scenes' = @('b'); scenarios = @('c'); contracts = @('d') }
+    if ($kind -eq 'missing-unit') { $units.scenarios = @() }
+    if ($kind -eq 'repeated-unit') { $units.contracts = @('a', 'd') }
+    foreach ($part in @('capture', 'capture-scenes', 'scenarios', 'contracts')) {
       if ($kind -eq 'missing-part' -and $part -eq 'capture') { continue }
       $directory = Join-Path $scratch "$kind\$part"
       $null = New-Item -ItemType Directory -Path $directory -Force

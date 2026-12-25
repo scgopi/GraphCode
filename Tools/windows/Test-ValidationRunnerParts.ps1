@@ -5,14 +5,14 @@ param(
   [string] $ManifestDirectory = (Join-Path $PSScriptRoot "ValidationRunner/Manifests")
 )
 
-# Aggregate gate for the compiled validation runner, which CI runs as two parts on
-# two machines. Each part must have reported complete coverage of its own units, and
+# Aggregate gate for the compiled validation runner, which CI runs as four parts on
+# four machines. Each part must have reported complete coverage of its own units, and
 # together they must have passed every unit in the manifests exactly once.
 $ErrorActionPreference = "Stop"
 
 function Fail([string] $message) { throw "Validation runner parts: $message" }
 
-$parts = @("capture", "contracts")
+$parts = @("capture", "capture-scenes", "scenarios", "contracts")
 $required = @(foreach ($name in @("host.json", "ui.json", "ownership.json")) {
     (Get-Content -LiteralPath (Join-Path $ManifestDirectory $name) -Raw | ConvertFrom-Json).units.id
   })
@@ -33,7 +33,7 @@ foreach ($file in $files) {
   }
   foreach ($unit in @($report.units)) {
     if ($unit.status -cne "Passed" -or $unit.executedCount -le 0) { Fail "unit '$($unit.id)' did not pass in '$part'" }
-    if ($passedBy.ContainsKey($unit.id)) { Fail "unit '$($unit.id)' ran in both parts" }
+    if ($passedBy.ContainsKey($unit.id)) { Fail "unit '$($unit.id)' ran in two parts" }
     $passedBy[$unit.id] = $part
   }
 }

@@ -840,16 +840,16 @@ part.
 
 | Required check | Part | Command |
 |---|---|---|
-| `windows-shell` | unit shard k of 4 | `validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard k -ShellTestShardCount 4 -ShellTestManifest ...` |
+| `windows-shell` | unit shard k of 5 | `validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard k -ShellTestShardCount 5 -ShellTestManifest ...` |
 | `windows-shell` | integration: release build, smoke, tray, UIA | `validate.ps1 -Task windows-shell -SkipTrayLive -ShellPart integration` |
 | `windows-shell` | packaging contracts | `validate.ps1 -Task packaging -PackagingPart contracts` |
 | `windows-shell` | standalone packaging harness self-tests | `validate.ps1 -Task packaging -PackagingPart standalone-harness` |
 | `windows-shell` | real-product packaging | `validate.ps1 -Task packaging -PackagingPart real` |
 | `windows-spikes` | Swift spikes | `validate.ps1 -Task swift-portable,swift-paths,swift-process,swift-named-pipe` |
-| `windows-spikes` | Swift contracts, format | `validate.ps1 -Task swift-contracts,swift-format` |
+| `windows-spikes` | Swift contracts, format, remote bridge | `validate.ps1 -Task swift-contracts,swift-format,remote-bridge` |
 | `windows-spikes` | Swift production tests | `validate.ps1 -Task swift-production -SwiftProductionPart tests` |
 | `windows-spikes` | Swift release build, smoke | `validate.ps1 -Task swift-production -SwiftProductionPart release` |
-| `windows-spikes` | remaining tasks | `validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask <the Swift tasks>,windows-shell,packaging,hardening` |
+| `windows-spikes` | remaining tasks | `validate.ps1 -Task all -SkipTrayLive -SkipWslRemoteE2E -SkipTask <the Swift tasks>,remote-bridge,windows-shell,packaging,hardening` |
 | `Deterministic hardening (...)` | hardening | `validate.ps1 -Task hardening` |
 
 The integration part also requires six native smoke-exit controls: failing

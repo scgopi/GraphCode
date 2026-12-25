@@ -23,11 +23,12 @@ try {
 if ($LASTEXITCODE -ne 0) { throw "Compiled validation was not complete" }
 ```
 
-Pull requests split that run over two machines with `--part capture` and
-`--part contracts`. `Host/InvocationParts.cs` names the capture suites and the
-other part is everything else. A part never prints the full PASS marker:
+Pull requests split that run over four machines with `--part capture`,
+`--part capture-scenes`, `--part scenarios` and `--part contracts`.
+`Host/InvocationParts.cs` assigns the suites, and contracts is everything that no
+other part claims. A part never prints the full PASS marker:
 `Test-ValidationRunnerParts.ps1` proves in the required `windows-spikes` job that
-the two reports together pass every unit in the manifests exactly once.
+the four reports together pass every unit in the manifests exactly once.
 
 The host requires .NET 10 and Windows Desktop runtime support. Shared production
 bindings target `net8.0-windows`; ordinary PowerShell production consumers use
@@ -70,8 +71,10 @@ hash the final JSON separately. Installation and SDK paths must be batch-safe.
 The compiler is derived from the installation and exact MSVC version; arbitrary
 executables or wrappers are not accepted.
 
-The capture adapter first executes the 27 controlled compiler-input contracts,
-then freshly prepares all 14 artifacts in its own new directory. Both compiler
+The capture adapter runs the driver as two halves, `ps.ui-capture` (73 command,
+journal and lease cases) and `ps.ui-capture-scenes` (109 scene, identity and
+selector cases), each with its own fixtures. The first half starts with the 27 controlled compiler-input contracts,
+and each half freshly prepares all 14 artifacts in its own new directory. Both compiler
 recipes call the selected, hash-verified `vcvars64.bat` with the explicit SDK and
 MSVC versions, retain the actual INCLUDE/LIB and tool/SDK observations in their
 compile logs, and reject different effective inputs or changed compiler/vcvars
@@ -223,8 +226,8 @@ presence, ErrorRecord identity, streams, and exit-code behavior. They do not
 extract or execute old monolith functions. Child output is retained in owned
 artifacts; root console summaries do not forward arbitrary child text.
 The capture suite alone admits its exact path-bound, deliberately injected
-negative-control diagnostics, while still requiring all 182 cases and the
-14 named groups.
+negative-control diagnostics for each half, while still requiring all 182 cases
+across the halves and the 14 named groups.
 Descendant-refusal diagnostics project only bounded scalar facts, preserving
 the raw context and original error in memory. Projection, JSON serialization
 or trace-write faults attach an explicit bounded secondary diagnostic and must

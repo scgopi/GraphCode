@@ -3,38 +3,51 @@ using System.IO;
 namespace GraphCode.Validation.Host;
 
 /// <summary>
-/// Splits one full invocation over two machines. Capture is every suite named here;
-/// contracts is everything else, so a new suite always lands in exactly one part.
-/// Test-ValidationRunnerParts.ps1 then proves the two reports cover every required unit.
+/// Splits one full invocation over several machines. Contracts is every suite that no
+/// other part claims, so a new suite always lands in exactly one part.
+/// Test-ValidationRunnerParts.ps1 then proves the reports cover every required unit.
 /// </summary>
 public static class InvocationParts
 {
     public const string Capture = "capture";
+    public const string CaptureScenes = "capture-scenes";
+    public const string Scenarios = "scenarios";
     public const string Contracts = "contracts";
 
-    // The capture suite is over half of a full run. The other two only balance it,
-    // and none of the three needs the Swift toolchain.
-    private static readonly string[] CaptureSuites =
-        ["ps.ui-capture", "ps.action-worker", "ui.cards-pilot-contracts"];
+    public static readonly IReadOnlyList<string> All = [Capture, CaptureScenes, Scenarios, Contracts];
+
+    // Chosen only to balance the parts. None of these needs the Swift toolchain, which
+    // CI installs for the contracts part alone.
+    private static readonly string[] ScenarioSuites =
+        ["ps.ui-scenario", "ps.action-worker", "host.missing-providers", "host.legacy-ownership.shell-scope"];
+
+    private static string PartOf(string suite) =>
+        suite == "ps.ui-capture" ? Capture :
+        suite == "ps.ui-capture-scenes" ? CaptureScenes :
+        ScenarioSuites.Contains(suite, StringComparer.Ordinal) ||
+            suite.StartsWith("ui.", StringComparison.Ordinal) ? Scenarios : Contracts;
 
     public static IReadOnlyList<IValidationSuite> Suites(string part, IReadOnlyList<IValidationSuite> suites)
     {
-        if (part is not (Capture or Contracts)) throw new ArgumentException($"Unknown invocation part: {part}");
-        var missing = CaptureSuites.Where(id => suites.All(suite => suite.Id != id)).ToArray();
+        if (!All.Contains(part, StringComparer.Ordinal)) throw new ArgumentException($"Unknown invocation part: {part}");
+        var missing = ScenarioSuites.Concat(["ps.ui-capture", "ps.ui-capture-scenes"])
+            .Where(id => suites.All(suite => suite.Id != id)).ToArray();
         if (missing.Length != 0)
-            throw new InvalidDataException("Capture part names unregistered suites: " + string.Join(", ", missing));
-        return suites.Where(suite => CaptureSuites.Contains(suite.Id, StringComparer.Ordinal) == (part == Capture)).ToArray();
+            throw new InvalidDataException("Invocation parts name unregistered suites: " + string.Join(", ", missing));
+        return suites.Where(suite => PartOf(suite.Id) == part).ToArray();
     }
 
     /// <summary>
     /// The units this part must prove. Contracts keeps composites and anything without
-    /// an executor, so an orphaned unit still fails instead of vanishing from both parts.
+    /// an executor, so an orphaned unit still fails instead of vanishing from every part.
     /// </summary>
     public static IReadOnlyList<RequiredUnit> Required(
         string part, IReadOnlyList<RequiredUnit> required, IReadOnlyList<IValidationSuite> suites)
     {
-        var captured = Suites(Capture, suites).SelectMany(suite => suite.UnitIds).ToHashSet(StringComparer.Ordinal);
-        _ = Suites(part, suites);
-        return required.Where(unit => captured.Contains(unit.Id) == (part == Capture)).ToArray();
+        var own = Suites(part, suites).SelectMany(suite => suite.UnitIds).ToHashSet(StringComparer.Ordinal);
+        if (part != Contracts) return required.Where(unit => own.Contains(unit.Id)).ToArray();
+        var claimed = All.Where(other => other != Contracts).SelectMany(other => Suites(other, suites))
+            .SelectMany(suite => suite.UnitIds).ToHashSet(StringComparer.Ordinal);
+        return required.Where(unit => !claimed.Contains(unit.Id)).ToArray();
     }
 }

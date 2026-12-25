@@ -236,7 +236,7 @@ internal static class SourceContracts
             "Required aggregate must include the dedicated compiled runner and prove its parts are whole"));
         foreach (var (id, before, after) in new[]
         {
-            ("missing-part", "part: [capture, contracts]", "part: [contracts]"),
+            ("missing-part", "part: [capture, capture-scenes, scenarios, contracts]", "part: [capture, capture-scenes, contracts]"),
             ("wrong-part-proof", "$report.part -cne $env:VALIDATION_PART", "$report.part -ceq $env:VALIDATION_PART"),
             ("full-marker", "CompiledValidationRunner: PART PASS part=$env:VALIDATION_PART", "CompiledValidationRunner: PASS")
         })
@@ -306,15 +306,15 @@ internal static class SourceContracts
         @"(?m)^\s*(?:run:\s*)?\.\\Tools\\windows\\ValidationRunner\\bin\\Release\\net10\.0-windows\\ValidationRunner\.exe --repository-root \$PWD --artifact-root \.ci-validation-runner[ \t]*$").Count;
 
     /// <summary>
-    /// The pull request job runs the host as a matrix of two parts. Checks every place the
+    /// The pull request job runs the host as a matrix of four parts. Checks every place the
     /// part appears, then rewrites the job to the equivalent full run so the canonical
     /// assertions apply to it unchanged.
     /// </summary>
     private static string FullForm(string text)
     {
-        SourceCases.Require(SourceCases.Match(text, @"(?m)^        part: \[capture, contracts\][ \t]*$") &&
+        SourceCases.Require(SourceCases.Match(text, @"(?m)^        part: \[capture, capture-scenes, scenarios, contracts\][ \t]*$") &&
             SourceCases.Match(text, @"(?m)^      VALIDATION_PART: \$\{\{ matrix\.part \}\}[ \t]*$"),
-            "The runner matrix must be exactly both invocation parts");
+            "The runner matrix must be exactly the four invocation parts");
         foreach (var (split, full) in new[]
         {
             ("--artifact-root .ci-validation-runner --part $env:VALIDATION_PART", "--artifact-root .ci-validation-runner"),

@@ -40,18 +40,22 @@ public static class HostSelfTests
             !Coverage.ForInvocation(Evaluate(), [], InvocationParts.Capture).FullInvocation,
             "one part of a split invocation was reported as a full run"));
         IReadOnlyList<IValidationSuite> split = [suite, new StaticSuite("ps.ui-capture", ["ps.ui-capture"]),
-            new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
+            new StaticSuite("ps.ui-capture-scenes", ["ps.ui-capture-scenes"]), new StaticSuite("ps.ui-scenario", ["ps.ui-scenario"]),
+            new StaticSuite("ps.action-worker", ["ps.action-worker"]), new StaticSuite("host.missing-providers", ["host.missing-providers"]),
+            new StaticSuite("host.legacy-ownership.shell-scope", ["host.legacy-ownership.shell-scope"]),
+            new StaticSuite("ui.cards-pilot-contracts", ["ui.pilot"])];
         IReadOnlyList<RequiredUnit> splitUnits = [.. split.SelectMany(value => value.UnitIds)
             .Append("test.orphan").Select(id => new RequiredUnit(id, "Host", 1))];
         Check("parts-disjoint-and-whole", () => Assert(
-            InvocationParts.Suites(InvocationParts.Capture, split).Concat(InvocationParts.Suites(InvocationParts.Contracts, split))
+            InvocationParts.All.SelectMany(part => InvocationParts.Suites(part, split))
                 .Select(value => value.Id).Order(StringComparer.Ordinal)
                 .SequenceEqual(split.Select(value => value.Id).Order(StringComparer.Ordinal)) &&
-            InvocationParts.Required(InvocationParts.Capture, splitUnits, split)
-                .Concat(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)).Count() == splitUnits.Count,
+            InvocationParts.All.SelectMany(part => InvocationParts.Required(part, splitUnits, split))
+                .Select(value => value.Id).Order(StringComparer.Ordinal)
+                .SequenceEqual(splitUnits.Select(value => value.Id).Order(StringComparer.Ordinal)),
             "the parts lost or repeated a suite or a required unit"));
         Check("part-keeps-orphaned-unit", () => Assert(InvocationParts.Required(InvocationParts.Contracts, splitUnits, split)
-            .Any(value => value.Id == "test.orphan"), "a unit without an executor vanished from both parts"));
+            .Any(value => value.Id == "test.orphan"), "a unit without an executor vanished from every part"));
         Check("unknown-part", () =>
         {
             try { InvocationParts.Suites("other", split); }
@@ -179,10 +183,15 @@ public static class HostSelfTests
             const string selector = "CAP_TRACE_FAILURE command=CapSelectorRefusal: Cannot find an overload for \"ToInt64\" and the argument count: \"0\".";
             var journal = "JournalObservationFailure while reporting JournalUnavailable: JournalObservationFailure: " +
                 "Exception calling \"Open\" with \"4\" argument(s): \"Access to the path 'D:\\owned\\suite\\manifest-creation-budget\\snapshots' is denied.\"";
-            var text = selector + "\n" + selector + "\n" + journal + "\n";
-            Assert(EvidenceParser.CaptureDiagnostics(text, root), "known controlled refusals were rejected");
-            Assert(!EvidenceParser.CaptureDiagnostics(text + "unexpected error\n", root), "unexpected diagnostic was admitted");
-            Assert(!EvidenceParser.CaptureDiagnostics(text.Replace("D:\\owned", "D:\\foreign"), root), "foreign-path diagnostic was admitted");
+            var scenes = selector + "\n" + selector + "\n";
+            var commands = journal + "\n";
+            Assert(EvidenceParser.CaptureDiagnostics(scenes, root, "Scenes") &&
+                EvidenceParser.CaptureDiagnostics(commands, root, "Commands"), "known controlled refusals were rejected");
+            Assert(!EvidenceParser.CaptureDiagnostics(scenes, root, "Commands") &&
+                !EvidenceParser.CaptureDiagnostics(commands, root, "Scenes"), "the other half's diagnostic was admitted");
+            Assert(!EvidenceParser.CaptureDiagnostics(scenes + "unexpected error\n", root, "Scenes") &&
+                !EvidenceParser.CaptureDiagnostics(commands + "unexpected error\n", root, "Commands"), "unexpected diagnostic was admitted");
+            Assert(!EvidenceParser.CaptureDiagnostics(commands.Replace("D:\\owned", "D:\\foreign"), root, "Commands"), "foreign-path diagnostic was admitted");
         });
         Check("registry-positive", () => Assert(Coverage.RegistryErrors([unit], [suite]).Count == 0,
             "valid registry rejected before execution"));

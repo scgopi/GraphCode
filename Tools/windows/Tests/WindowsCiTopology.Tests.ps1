@@ -39,12 +39,12 @@ function Get-CompiledInvocationCount([string] $Text) {
     '(?m)^\s*\.\\Tools\\windows\\ValidationRunner\\bin\\Release\\net10\.0-windows\\ValidationRunner\.exe --repository-root \$PWD --artifact-root \.ci-validation-runner[ \t]*$').Count
 }
 
-# The pull request job runs the host as two parts. Requires the part at each place
+# The pull request job runs the host as four parts. Requires the part at each place
 # it matters, then returns the equivalent full run for the assertions below.
 function ConvertTo-FullRunner([string] $Text) {
-  Assert-Contract ($Text -match '(?m)^        part: \[capture, contracts\][ \t]*$' -and
+  Assert-Contract ($Text -match '(?m)^        part: \[capture, capture-scenes, scenarios, contracts\][ \t]*$' -and
     $Text -match '(?m)^      VALIDATION_PART: \$\{\{ matrix\.part \}\}[ \t]*$') `
-    "the runner matrix must be exactly both invocation parts"
+    "the runner matrix must be exactly the four invocation parts"
   foreach ($pair in @(
       @('--artifact-root .ci-validation-runner --part $env:VALIDATION_PART', '--artifact-root .ci-validation-runner'),
       @('$report.part -cne $env:VALIDATION_PART', '$false'),
