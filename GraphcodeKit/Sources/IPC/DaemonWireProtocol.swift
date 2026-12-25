@@ -223,6 +223,9 @@ public enum DaemonClientFrame: Equatable, Sendable {
 public enum DaemonWireProtocol {
   public static let supportedVersions = [1, 2]
   public static let currentVersion = 2
+  /// What a v1 client reads when it sent a command this daemon predates.
+  public static let unrecognizedCommandMessage =
+    "unrecognized command — graphcoded may be older than the client that sent it"
 
   public static func decodeClientFrame(_ data: Data) throws -> DaemonClientFrame {
     let object = try JSONSerialization.jsonObject(with: data)
