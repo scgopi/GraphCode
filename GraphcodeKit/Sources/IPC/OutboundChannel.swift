@@ -50,7 +50,7 @@ final class OutboundChannel: @unchecked Sendable {
     let supersedingKey: String?
   }
 
-  private let fileDescriptor: Int32
+  fileprivate let fileDescriptor: Int32
   private let backlogBudget: Int
   /// Whether the descriptor takes socket calls. `send(2)` and `poll`-for-writability are
   /// how a socket is written without blocking, and they are meaningless on anything else —
@@ -372,7 +372,11 @@ final class OutboundChannel: @unchecked Sendable {
           #if canImport(Darwin)
             written = Darwin.send(fileDescriptor, pointer, remaining, MSG_DONTWAIT)
           #else
-            written = Glibc.send(fileDescriptor, pointer, remaining, Int32(MSG_DONTWAIT))
+            let flags =
+              RemoteDaemons.isRampedOn
+              ? Int32(MSG_DONTWAIT | MSG_NOSIGNAL)
+              : Int32(MSG_DONTWAIT)
+            written = Glibc.send(fileDescriptor, pointer, remaining, flags)
           #endif
         } else {
           written = write(fileDescriptor, pointer, remaining)
@@ -440,6 +444,78 @@ private func posixClose(_ fileDescriptor: Int32) {
 public enum OutboundChannels {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var channels: [Int32: OutboundChannel] = [:]
+  nonisolated(unsafe) private static var channelsByID: [UUID: OutboundChannel] = [:]
+
+  @discardableResult
+  static func openChannel(
+    connectionID: UUID,
+    fileDescriptor: Int32,
+    backlogBudget: Int? = nil,
+    tag: String? = nil
+  ) -> OutboundChannel {
+    lock.lock()
+    if let existing = channelsByID[connectionID], existing.isAlive,
+      existing.fileDescriptor == fileDescriptor,
+      existing.identity == FileIdentity(of: fileDescriptor)
+    {
+      lock.unlock()
+      return existing
+    }
+    let previous = channelsByID[connectionID]
+    let channel = OutboundChannel(
+      fileDescriptor: fileDescriptor,
+      backlogBudget: backlogBudget ?? OutboundChannel.maxBacklogBytes,
+      tag: tag ?? connectionID.tag)
+    channelsByID[connectionID] = channel
+    lock.unlock()
+    previous?.detach()
+    return channel
+  }
+
+  public static func open(
+    connectionID: UUID,
+    fileDescriptor: Int32,
+    backlogBudget: Int? = nil,
+    tag: String? = nil
+  ) {
+    _ = openChannel(
+      connectionID: connectionID,
+      fileDescriptor: fileDescriptor,
+      backlogBudget: backlogBudget,
+      tag: tag)
+  }
+
+  @discardableResult
+  public static func send(
+    _ data: Data,
+    toConnectionID connectionID: UUID,
+    supersedingKey: String? = nil
+  ) -> Bool {
+    lock.lock()
+    let channel = channelsByID[connectionID]
+    lock.unlock()
+    guard let channel else { return false }
+    return channel.send(data, supersedingKey: supersedingKey)
+  }
+
+  @discardableResult
+  static func unregister(connectionID: UUID) -> OutboundChannel? {
+    lock.lock()
+    let channel = channelsByID.removeValue(forKey: connectionID)
+    lock.unlock()
+    return channel
+  }
+
+  public static func shutdownAndDrain(connectionID: UUID) {
+    guard let channel = unregister(connectionID: connectionID) else { return }
+    channel.closeAndWait()
+  }
+
+  public static func close(connectionID: UUID) {
+    guard let channel = unregister(connectionID: connectionID) else { return }
+    channel.closeAndWait()
+    posixClose(channel.fileDescriptor)
+  }
 
   /// Ensures the descriptor has a live channel — called wherever a connection is
   /// registered.
@@ -537,3 +613,105 @@ struct FileIdentity: Equatable {
     type = UInt32(truncatingIfNeeded: info.st_mode) & UInt32(S_IFMT)
   }
 }
+
+#if canImport(Darwin) || canImport(Glibc)
+  /// Unix-socket connection whose outbound channel is keyed by connection UUID and whose
+  /// descriptor release can be deferred until the connection's reader loop has exited.
+  public final class BufferedUnixSocketConnection: @unchecked Sendable, DaemonConnection {
+    public let id: UUID
+    public let endpoint: DaemonEndpoint
+    private let fileDescriptor: Int32
+    private let closesDescriptorOnClose: Bool
+    private let channel: OutboundChannel?
+    private let stateLock = NSLock()
+    private var _isClosed = false
+    private var isDescriptorClosed = false
+
+    public init(
+      id: UUID = UUID(),
+      fileDescriptor: Int32,
+      endpoint: DaemonEndpoint = .unixSocket(URL(fileURLWithPath: "")),
+      backlogBudget: Int? = nil,
+      closesDescriptorOnClose: Bool = true
+    ) {
+      self.id = id
+      self.endpoint = endpoint
+      self.fileDescriptor = fileDescriptor
+      self.closesDescriptorOnClose = closesDescriptorOnClose
+      if fileDescriptor >= 0 {
+        self.channel = OutboundChannels.openChannel(
+          connectionID: id,
+          fileDescriptor: fileDescriptor,
+          backlogBudget: backlogBudget,
+          tag: id.tag)
+      } else {
+        self.channel = nil
+      }
+    }
+
+    public var isClosed: Bool {
+      stateLock.withLock { _isClosed }
+    }
+
+    public func receiveFrame() async throws -> Data {
+      guard !isClosed, fileDescriptor >= 0 else {
+        throw FramedMessageIO.IOError.connectionClosed
+      }
+      let descriptor = fileDescriptor
+      return try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+          do {
+            continuation.resume(returning: try FramedMessageIO.readFrame(from: descriptor))
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+
+    public func sendFrame(_ data: Data) async throws {
+      guard fileDescriptor >= 0 else { return }
+      guard OutboundChannels.send(data, toConnectionID: id) else {
+        throw FramedMessageIO.IOError.connectionClosed
+      }
+    }
+
+    public func close() async throws {
+      let shouldCloseDescriptor: Bool = stateLock.withLock {
+        _isClosed = true
+        return closesDescriptorOnClose
+      }
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+          self.shutdownAndDrainSync()
+          if shouldCloseDescriptor {
+            self.closeDescriptorOnly()
+          }
+          continuation.resume()
+        }
+      }
+    }
+
+    public func closeDescriptor() {
+      stateLock.withLock { _isClosed = true }
+      shutdownAndDrainSync()
+      closeDescriptorOnly()
+    }
+
+    private func shutdownAndDrainSync() {
+      _ = OutboundChannels.unregister(connectionID: id)
+      channel?.closeAndWait()
+    }
+
+    private func closeDescriptorOnly() {
+      let descriptorToClose: Int32? = stateLock.withLock {
+        guard !isDescriptorClosed, fileDescriptor >= 0 else { return nil }
+        isDescriptorClosed = true
+        return fileDescriptor
+      }
+      if let descriptorToClose {
+        posixClose(descriptorToClose)
+      }
+    }
+  }
+#endif

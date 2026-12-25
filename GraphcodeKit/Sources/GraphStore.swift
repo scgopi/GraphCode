@@ -938,10 +938,13 @@ public actor GraphStore {
     /// the store is still a `DaemonConnectionChannel`; the descriptor is wrapped at the
     /// transport boundary and never retained as an integer here.
     public func addConnection(id: UUID, fileDescriptor: Int32) async {
-      await addConnection(
-        id: id,
-        connection: UnixSocketConnection(
-          id: id, fileDescriptor: fileDescriptor, bufferedWrites: true))
+      let connection: any DaemonConnection =
+        RemoteDaemons.isRampedOn
+        ? BufferedUnixSocketConnection(
+          id: id, fileDescriptor: fileDescriptor, closesDescriptorOnClose: true)
+        : UnixSocketConnection(
+          id: id, fileDescriptor: fileDescriptor, bufferedWrites: true)
+      await addConnection(id: id, connection: connection)
     }
   #endif
 
