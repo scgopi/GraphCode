@@ -91,8 +91,55 @@ if [[ ${#paths[@]} -eq 0 ]]; then
   exit 0
 fi
 
+# Package.swift lists what the Windows build compiles from GraphcodeKit: whole folders and
+# single files under `sources:`, minus `exclude:`. Reading it here keeps the two in step.
+manifest="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/Package.swift"
+windows_kit_list() { # windows_kit_list sources|exclude
+  sed 's|//.*||' "$manifest" 2>/dev/null | awk -v list="$1" '
+    /^#if os\(Windows\)/ { on=1 }
+    /^#else/ { exit }
+    on && $0 ~ "^ *" list ": \\[" { inside=1 }
+    inside { line=$0; while (match(line, /"[^"]+"/)) { print substr(line, RSTART+1, RLENGTH-2); line=substr(line, RSTART+RLENGTH) } }
+    inside && /\]/ { exit }
+  '
+}
+windows_kit_sources="$(windows_kit_list sources)"
+windows_kit_excludes="$(windows_kit_list exclude)"
+
+listed() { # listed PATH LIST: PATH is an entry of LIST, or inside a folder that is
+  local entry
+  while IFS= read -r entry; do
+    [[ -n "$entry" && ( "$1" == "$entry" || "$1" == "$entry"/* ) ]] && return 0
+  done <<<"$2"
+  return 1
+}
+
+# True only for a GraphcodeKit source the Windows build certainly leaves out.
+outside_windows_kit() {
+  local source="${1#GraphcodeKit/Sources/}"
+  [[ "$source" != "$1" && "$source" == *.swift && -n "$windows_kit_sources" ]] || return 1
+  # The Windows checks also read some sources by name, as text.
+  if grep -rqF --exclude-dir=.build -- "$(basename "$source")" \
+    "$(dirname "$manifest")/Tools/windows" "$(dirname "$manifest")/windows-tests"; then
+    return 1
+  fi
+  listed "$source" "$windows_kit_excludes" || ! listed "$source" "$windows_kit_sources"
+}
+
 for path in "${paths[@]}"; do
   matched=0
+
+  # Shared folders hold some sources that belong to one platform. Those run that
+  # platform's suite, plus Linux, which lints every Swift file.
+  case "$path" in
+    GraphcodeKit/Sources/IPC/Windows*.swift | GraphcodeKit/Sources/Platform/Windows*.swift | \
+      GraphcodeKit/Sources/Sessions/Windows*.swift | \
+      graphcode-cli/Sources/Windows*.swift | graphcode-cli/WindowsCardTransferCore/*)
+      windows=true; linux=true; continue ;;
+  esac
+  if outside_windows_kit "$path"; then
+    macos=true; linux=true; continue
+  fi
 
   # The classifier governs every gated suite, so a change to it re-runs them all.
   case "$path" in
@@ -131,7 +178,7 @@ for path in "${paths[@]}"; do
       Makefile | mise.toml | .swiftlint.yml | .swift-format | .gitattributes | \
       .gitmodules | ThirdParty/* | scripts/* | Tools/portable-prepare.py | \
       Tools/icon/* | Tools/zig-sdk-shim/* | \
-      .github/actions/macos-third-party/* | \
+      .github/actions/macos-third-party/* | .github/actions/macos-swift-cache/* | \
       .github/workflows/macos-shared-regression.yml | \
       .github/workflows/macos-cache-warmer.yml)
       macos=true; matched=1 ;;
@@ -155,7 +202,7 @@ for path in "${paths[@]}"; do
       investigation/macos-parity-evidence/evidence/* | \
       LICENSE | DCO | .env.example | .github/PULL_REQUEST_TEMPLATE.md | \
       .github/ISSUE_TEMPLATE/* | .github/workflows/dco.yml | \
-      .github/workflows/tdd-evidence.yml)
+      .github/workflows/tdd-evidence.yml | .github/workflows/macos-runner-retry.yml)
       continue ;;
   esac
 

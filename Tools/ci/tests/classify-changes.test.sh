@@ -133,6 +133,26 @@ expect "macOS workflow" false true false \
   .github/workflows/macos-shared-regression.yml
 expect "macOS cache warmer workflow" false true false \
   .github/workflows/macos-cache-warmer.yml
+expect "macOS app source" false true true \
+  graphcode/Sources/GraphcodeApp.swift
+expect "shared kit source compiled on both" true true true \
+  GraphcodeKit/Sources/GraphStore.swift
+expect "shared kit source in a folder Windows compiles" true true true \
+  GraphcodeKit/Sources/Domain/LoopGraph.swift
+expect "kit source the Windows build does not list" false true true \
+  GraphcodeKit/Sources/WorkspaceStarter.swift
+expect "kit source the Windows build excludes" false true true \
+  GraphcodeKit/Sources/IPC/OutboundChannel.swift
+expect "Windows-only kit source" true false true \
+  GraphcodeKit/Sources/IPC/WindowsNamedPipeTransport.swift
+expect "Windows-only CLI source" true false true \
+  graphcode-cli/WindowsCardTransferCore/CardTransfer.swift
+expect "Mac-only and Windows-only sources together" true true true \
+  GraphcodeKit/Sources/WorkspaceStarter.swift GraphcodeKit/Sources/IPC/WindowsNamedPipeTransport.swift
+expect "macOS Swift cache action" false true false \
+  .github/actions/macos-swift-cache/action.yml
+expect "macOS runner retry workflow" false false false \
+  .github/workflows/macos-runner-retry.yml
 expect "macOS third-party action" false true false \
   .github/actions/macos-third-party/action.yml
 expect "Linux workflow" false false true \
@@ -226,6 +246,12 @@ for workflow in \
   ' "$here/../../../$workflow")"
   check "$workflow changes checkout has full history" "fetch-depth: 0" "$depth"
 done
+
+# The kit sources treated as Windows-only by name must hold nothing for other platforms.
+while IFS= read -r source; do
+  check "$(basename "$source") starts with an os(Windows) guard" "#if os(Windows)" \
+    "$(grep -vE '^[[:space:]]*(//.*)?$|^import ' "$source" | head -1)"
+done < <(find "$here/../../../GraphcodeKit/Sources" "$here/../../../graphcode-cli/Sources" -name 'Windows*.swift')
 
 hardening="$here/../../../.github/workflows/windows-hardening.yml"
 native_job="$(awk '

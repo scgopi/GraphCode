@@ -259,23 +259,36 @@ both. Both files are gitignored; `.env.example` is tracked and documents the
 ### macOS CI
 
 `.github/workflows/macos-shared-regression.yml` runs on `macos-26` for every
-pull request that touches macOS-relevant paths. It checks out submodules
-recursively, runs `python3 Tools/portable-prepare.py`, installs mise and the
-pinned tools, runs `swift test --package-path investigation/spikes/swift-portable`,
-then `tuist install`, `make test`, and `make check`.
+pull request that touches macOS-relevant paths. It runs
+`python3 Tools/portable-prepare.py`, installs mise and the pinned tools, then runs
+`make check`, `swift test --package-path investigation/spikes/swift-portable`,
+`tuist install`, and `make test-ci`.
+
+`make test-ci` runs the same tests as `make test`, split by
+`Tools/ci/run-macos-tests.sh` over three processes on the one Mac. Suites that wait out
+real timers are named there; everything else, new suites included, runs in the last group.
 
 GhosttyKit and zmx come from `.github/actions/macos-third-party`, which restores them
 from a cache keyed on the submodule commits, the Xcode version, and the build scripts,
 and builds them only on a miss. `.github/workflows/macos-cache-warmer.yml` fills that
 cache from `main`, the only place every pull request can read it from. A new input to
-either build belongs in that key.
+either build belongs in that key. Submodules and zig are fetched only on a miss.
+`.github/actions/macos-swift-cache` does the same for Tuist's checkouts and Xcode's
+compilation cache.
+
+When GitHub has no Mac free it cancels the job after 15 minutes without running it.
+`.github/workflows/macos-runner-retry.yml` re-runs that case, up to six attempts. A job
+that ran and failed is never re-run for you.
 
 ### Path-gated CI
 
 On pull requests, the Windows, macOS shared Swift, and Linux build jobs run only
 when `Tools/ci/classify-changes.sh` finds relevant changed paths, so a
 documentation-only change (for example `investigation/ui-parity-matrix.md`)
-skips them; skipped jobs still satisfy their required checks. DCO, TDD
+skips them. A change only one platform builds runs only that platform's suite: `graphcode/`
+is macOS, `graphcode-windows/` is Windows, and inside `GraphcodeKit/` the classifier reads
+`Package.swift` to see what the Windows build compiles. Code both platforms compile runs
+both. Skipped jobs still satisfy their required checks. DCO, TDD
 evidence, and the investigation privacy scan always run. Pushes, merge queue, schedules, manual dispatches, unknown
 paths, and classifier failures all get full validation. When you add a directory
 a suite builds or reads, add it to the classifier and its tests
