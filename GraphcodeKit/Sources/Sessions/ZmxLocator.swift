@@ -13,6 +13,7 @@ import Foundation
 public enum ZmxLocator {
   private static let probeMarker = "__GC_ZMX_PATH__"
   static let probeTimeoutSeconds: TimeInterval = 5
+  static let exitWaitTimeoutSeconds: TimeInterval = 1
   static let missCacheTTLSeconds: TimeInterval = 5
 
   final class FallbackCache: @unchecked Sendable {
@@ -207,9 +208,15 @@ public enum ZmxLocator {
       process.standardError = DiscardedStream.handle()
       process.standardInput = FileHandle.nullDevice
 
+      let exitWaiter = ExitWaiter()
+      process.terminationHandler = { _ in
+        exitWaiter.markExited()
+      }
+
       do {
         try process.run()
       } catch {
+        process.terminationHandler = nil
         try? stdout.fileHandleForWriting.close()
         try? stdout.fileHandleForReading.close()
         return nil
@@ -264,27 +271,25 @@ public enum ZmxLocator {
             break
           }
         }
-        if !process.isRunning {
+        if exitWaiter.hasExited || !process.isRunning {
           _ = drainReadable()
           break
         }
       }
 
       try? readHandle.close()
-      if process.isRunning {
-        // Interactive zsh ignores SIGTERM; give a shell that just printed the marker a brief
-        // chance to exit cleanly, then SIGKILL and reap so neither the shell nor a reader leaks.
+      if !exitWaiter.hasExited {
         if foundPath != nil {
-          let graceEnd = Date().addingTimeInterval(0.05)
-          while process.isRunning && Date() < graceEnd {
-            usleep(5_000)
-          }
+          _ = exitWaiter.wait(timeout: 0.05)
         }
-        if process.isRunning {
+        if !exitWaiter.hasExited, process.isRunning {
+          // Interactive zsh ignores SIGTERM; SIGKILL so neither the shell nor a reader leaks.
           _ = kill(process.processIdentifier, SIGKILL)
         }
+        // Wait through terminationHandler with a short bound rather than waitUntilExit(),
+        // which has parked indefinitely on an already-exited child in this codebase.
+        _ = exitWaiter.wait(timeout: exitWaitTimeoutSeconds)
       }
-      process.waitUntilExit()
 
       if let foundPath { return foundPath }
       guard let output = String(data: accumulated, encoding: .utf8) else { return nil }
@@ -334,5 +339,36 @@ public enum ZmxLocator {
 
   static func resetCacheForTesting() {
     FallbackCache.shared.reset()
+  }
+}
+
+private final class ExitWaiter: @unchecked Sendable {
+  private let condition = NSCondition()
+  private var exited = false
+
+  var hasExited: Bool {
+    condition.lock()
+    defer { condition.unlock() }
+    return exited
+  }
+
+  func markExited() {
+    condition.lock()
+    exited = true
+    condition.broadcast()
+    condition.unlock()
+  }
+
+  @discardableResult
+  func wait(timeout: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    condition.lock()
+    defer { condition.unlock() }
+    while !exited {
+      if !condition.wait(until: deadline) {
+        break
+      }
+    }
+    return exited
   }
 }
