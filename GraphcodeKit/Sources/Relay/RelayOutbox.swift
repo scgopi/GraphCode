@@ -57,8 +57,19 @@ public actor RelayOutbox {
   private var drainAgain = false
 
   public init(host: String, directory: URL) throws {
+    try self.init(host: host, directory: directory, append: nil, replace: nil)
+  }
+
+  init(
+    host: String, directory: URL,
+    append: ((Data, URL) throws -> Void)?, replace: ((URL, Data) throws -> Void)?
+  ) throws {
     let name = "outbox-\(GraphcodeSHA256.hex(Data(host.utf8))).log"
-    let opened = try RelayJournal<Record>.open(directory.appendingPathComponent(name))
+    var files = RelayJournal<Record>.Files()
+    if let append { files.append = append }
+    if let replace { files.replace = replace }
+    let opened = try RelayJournal<Record>.open(
+      directory.appendingPathComponent(name), files: files)
     self.host = host
     journal = opened.journal
     damage = opened.journal.damage
@@ -87,12 +98,30 @@ public actor RelayOutbox {
       throw SaveError.full(host: host, waiting: items.count)
     }
     do {
-      try journal.append(.saved(command))
+      try write(.saved(command))
     } catch {
-      throw SaveError.notWritten(host: host, reason: "\(error)")
+      throw journal.isTorn
+        ? SaveError.mayBeWritten(host: host, reason: "\(error)")
+        : SaveError.notWritten(host: host, reason: "\(error)")
     }
     items.append(Item(command: command, bytes: size))
     bytes += size
+  }
+
+  /// A failed append can leave its record behind. The file is written again without it, so
+  /// that a message its sender was told is not sent does not go out after a restart.
+  private func write(_ record: Record) throws {
+    if journal.isTorn { try rewriteJournal() }
+    do {
+      try journal.append(record)
+    } catch {
+      try? rewriteJournal()
+      throw error
+    }
+  }
+
+  private func rewriteJournal() throws {
+    try journal.rewrite(items.map { .saved($0.command) })
   }
 
   /// Sends what is waiting, oldest first, one at a time.
@@ -145,7 +174,7 @@ public actor RelayOutbox {
   private func settle(_ id: UUID) -> Bool {
     guard let index = items.firstIndex(where: { $0.command.id == id }) else { return true }
     do {
-      try journal.append(.settled(id))
+      try write(.settled(id))
     } catch {
       DaemonLog.shared.record(
         "relay-settle-failed", [("id", id.uuidString), ("error", "\(error)")])
@@ -154,7 +183,7 @@ public actor RelayOutbox {
     bytes -= items.remove(at: index).bytes
     if journal.recordCount > 2 * items.count + Self.compactionSlack {
       // The long file still says the same thing, so a failure here costs only space.
-      try? journal.rewrite(items.map { .saved($0.command) })
+      try? rewriteJournal()
     }
     return true
   }
@@ -164,6 +193,8 @@ public actor RelayOutbox {
     case tooLarge(bytes: Int, limit: Int)
     case full(host: String, waiting: Int)
     case notWritten(host: String, reason: String)
+    /// Neither the write nor taking it back worked.
+    case mayBeWritten(host: String, reason: String)
 
     public var description: String {
       switch self {
@@ -177,6 +208,10 @@ public actor RelayOutbox {
           + "They are all kept; send this one again once \(host) is back"
       case .notWritten(let host, let reason):
         return "not sent: the message for \(host) could not be saved: \(reason)"
+      case .mayBeWritten(let host, let reason):
+        return
+          "the message for \(host) may not be sent: the disk failed while saving it "
+          + "(\(reason)). If graphcoded restarts it may still go out"
       }
     }
   }
