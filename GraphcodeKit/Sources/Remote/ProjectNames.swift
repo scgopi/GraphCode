@@ -1,0 +1,246 @@
+import Foundation
+
+/// The two names of each project one host's daemon owns: the Mac's (`ssh://…` or
+/// `codespace://…`) and the absolute path the host's daemon returned when it opened it.
+///
+/// Neither is derived from the other: the host resolves symlinks, so `/srv/link` there may
+/// be called `/data/real`. Only a value that *is* a project's name is translated. Text a
+/// person or a loop wrote is never touched, even where it spells a name.
+public struct ProjectNames: Equatable, Sendable {
+  /// Whose names the result is to use.
+  public enum Side: Sendable {
+    case mac
+    case host
+  }
+
+  public struct Pair: Equatable, Sendable {
+    public var macName: String
+    public var hostName: String
+
+    public init(macName: String, hostName: String) {
+      self.macName = macName
+      self.hostName = hostName
+    }
+  }
+
+  public enum TranslationError: Error, Equatable {
+    /// The value names a project this host's daemon does not own.
+    case notDelegated(String)
+    /// A folder on the Mac whose path is also a delegated project's name on the host.
+    /// Passed on unchanged it would reach the wrong project.
+    case ambiguous(String)
+  }
+
+  private let hostNames: [String: String]
+  private let macNames: [String: String]
+
+  public init(_ pairs: [Pair]) {
+    hostNames = Dictionary(
+      pairs.map { (ProjectRegistry.canonicalize($0.macName), $0.hostName) },
+      uniquingKeysWith: { first, _ in first })
+    macNames = Dictionary(
+      pairs.map { ($0.hostName, ProjectRegistry.canonicalize($0.macName)) },
+      uniquingKeysWith: { first, _ in first })
+  }
+
+  public func hostName(forMacName name: String) -> String? {
+    guard RemoteProjectLocation.parse(projectPath: name) != nil else { return nil }
+    return hostNames[ProjectRegistry.canonicalize(name)]
+  }
+
+  public func macName(forHostName name: String) -> String? {
+    guard name.hasPrefix("/") else { return nil }
+    return macNames[RemoteProjectLocation.normalizedPath(name)]
+  }
+
+  /// For the host's own daemon: loops started before the handover know only the Mac's name.
+  public func hostName(forEither name: String) -> String? {
+    hostName(forMacName: name)
+      ?? (macName(forHostName: name) == nil ? nil : RemoteProjectLocation.normalizedPath(name))
+  }
+
+  // MARK: - Commands
+
+  /// `command` with every project named as `side` names it.
+  ///
+  /// Towards the host, a command must be about a project it owns. Towards the Mac, a name
+  /// this host does not own passes unchanged: the host is forwarding a command for a
+  /// project somewhere else, which it already calls by the Mac's name.
+  public func translate(_ command: DaemonCommand, to side: Side) throws -> DaemonCommand {
+    switch command {
+    case .openProject(let path):
+      return .openProject(path: try commandName(path, to: side))
+    case .projectSnapshot(let path, let token):
+      return .projectSnapshot(path: try commandName(path, to: side), token: token)
+    case .readProjectGraph(let path):
+      return .readProjectGraph(path: try commandName(path, to: side))
+    case .validateProjectTransfer(let path, let graphID, let token):
+      return .validateProjectTransfer(
+        path: try commandName(path, to: side), expectedGraphID: graphID, snapshotToken: token)
+    case .importProjectChecked(let path, let graphID, let token, let request):
+      return .importProjectChecked(
+        path: try commandName(path, to: side), expectedGraphID: graphID, snapshotToken: token,
+        request: try translate(request, to: side))
+    case .closeProject(let path):
+      return .closeProject(path: try commandName(path, to: side))
+    case .forgetProject(let path):
+      return .forgetProject(path: try commandName(path, to: side))
+    case .deleteProjectGraph(let path):
+      return .deleteProjectGraph(path: try commandName(path, to: side))
+    case .graphCommand(let path, let inner):
+      return .graphCommand(
+        projectPath: try commandName(path, to: side), command: try translate(inner, to: side))
+    case .mailbox(let path, let query):
+      return .mailbox(projectPath: try commandName(path, to: side), query: query)
+    case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
+      .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce:
+      return command
+    }
+  }
+
+  private func translate(_ command: GraphCommand, to side: Side) throws -> GraphCommand {
+    switch command {
+    case .createNode(var draft):
+      draft.worktree = draft.worktree.map { translate($0, to: side) }
+      draft.subGraph = try draft.subGraph.map { try translate($0, to: side) }
+      return .createNode(draft)
+    case .createEdge(let from, let to, let spec):
+      return .createEdge(from: from, to: to, spec: try translate(spec, to: side))
+    case .updateEdge(let id, let from, let to, let expected, let spec):
+      return .updateEdge(
+        id: id, from: from, to: to, expectedSpec: try translate(expected, to: side),
+        spec: try translate(spec, to: side))
+    case .subGraphCommand(let nodeID, let inner):
+      return .subGraphCommand(nodeID: nodeID, command: try translate(inner, to: side))
+    case .importNodes(let request):
+      return .importNodes(try translate(request, to: side))
+    case .retargetEdge, .nodeCheckApproved, .nodeCheckRejected, .renameNode,
+      .releaseTitleLaunchHold, .updateNode, .promoteNode, .detachTemplate, .memoNode,
+      .completeNode, .refineNode, .rollbackRefinement, .messageNode, .broadcastMessage,
+      .mailroomPost, .mailroomInbox, .mailroomWatch, .deleteNode, .deleteEdge, .stopNode,
+      .restartNode, .resumeSession, .restartSessions, .pilotComposite, .armComposite,
+      .refreshUsage:
+      return command
+    }
+  }
+
+  // MARK: - Events
+
+  /// `event` with every project named as `side` names it.
+  ///
+  /// Towards the Mac, an event about a project this host does not own is an error: a host
+  /// must not be able to replace the graph of a project on the Mac or on another host.
+  /// Lists of projects are filtered instead, so one entry never costs the reader the rest.
+  public func translate(_ event: DaemonEvent, to side: Side) throws -> DaemonEvent {
+    switch event {
+    case .graphChanged(let graph):
+      _ = try eventName(graph.project.path, to: side)
+      return .graphChanged(try translate(graph, to: side))
+    case .nodesChanged(let path, let revision, let nodes):
+      return .nodesChanged(
+        projectPath: try eventName(path, to: side), revision: revision,
+        nodes: try nodes.map { try translate($0, to: side) })
+    case .mailbox(let path, let mailbox):
+      return .mailbox(projectPath: try eventName(path, to: side), mailbox: mailbox)
+    case .recentProjectsListed(let projects):
+      return .recentProjectsListed(
+        projects.compactMap { project in
+          guard (try? eventName(project.path, to: side)) != nil else { return nil }
+          return translate(project, to: side)
+        })
+    case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
+      .errorOccurred:
+      return event
+    }
+  }
+
+  // MARK: - Values that carry a name
+
+  private func translate(_ request: GraphImportRequest, to side: Side) throws
+    -> GraphImportRequest
+  {
+    var copy = request
+    copy.snapshot = try translate(request.snapshot, to: side)
+    return copy
+  }
+
+  private func translate(_ graph: LoopGraph, to side: Side) throws -> LoopGraph {
+    var copy = graph
+    if name(graph.project.path, on: side) != nil {
+      copy.project = translate(graph.project, to: side)
+    }
+    for index in copy.edges.indices {
+      copy.edges[index].spawnTargetProjectPath = try reference(
+        copy.edges[index].spawnTargetProjectPath, to: side)
+    }
+    for index in copy.nodes.indices {
+      copy.nodes[index] = try translate(copy.nodes[index], to: side)
+    }
+    return copy
+  }
+
+  private func translate(_ node: LoopNode, to side: Side) throws -> LoopNode {
+    var copy = node
+    copy.worktreeBinding = node.worktreeBinding.map { translate($0, to: side) }
+    copy.subGraph = try node.subGraph.map { try translate($0, to: side) }
+    return copy
+  }
+
+  private func translate(_ spec: EdgeSpec, to side: Side) throws -> EdgeSpec {
+    var copy = spec
+    copy.spawnTargetProjectPath = try reference(spec.spawnTargetProjectPath, to: side)
+    return copy
+  }
+
+  /// `worktreePath` is a folder on the host under either name, so only the repository moves.
+  private func translate(_ worktree: WorktreeRef, to side: Side) -> WorktreeRef {
+    var copy = worktree
+    copy.repositoryPath = name(worktree.repositoryPath, on: side) ?? worktree.repositoryPath
+    return copy
+  }
+
+  /// The label is derived from the path on each side, so it changes with it.
+  private func translate(_ project: ProjectRef, to side: Side) -> ProjectRef {
+    guard let path = name(project.path, on: side) else { return project }
+    var copy = project
+    copy.path = path
+    copy.name =
+      RemoteProjectLocation.parse(projectPath: path)?.displayName
+      ?? path.split(separator: "/").last.map(String.init) ?? path
+    return copy
+  }
+
+  // MARK: - Names
+
+  private func name(_ path: String, on side: Side) -> String? {
+    switch side {
+    case .mac: return hostName(forEither: path).flatMap { macNames[$0] }
+    case .host: return hostName(forMacName: path)
+    }
+  }
+
+  private func commandName(_ path: String, to side: Side) throws -> String {
+    if let name = name(path, on: side) { return name }
+    if side == .mac { return path }
+    try refuseAmbiguous(path)
+    throw TranslationError.notDelegated(path)
+  }
+
+  private func eventName(_ path: String, to side: Side) throws -> String {
+    if let name = name(path, on: side) { return name }
+    if side == .mac { throw TranslationError.notDelegated(path) }
+    try refuseAmbiguous(path)
+    return path
+  }
+
+  private func reference(_ path: String?, to side: Side) throws -> String? {
+    guard let path else { return nil }
+    if let name = name(path, on: side) { return name }
+    if side == .host { try refuseAmbiguous(path) }
+    return path
+  }
+
+  private func refuseAmbiguous(_ path: String) throws {
+    if macName(forHostName: path) != nil { throw TranslationError.ambiguous(path) }
+  }
+}
