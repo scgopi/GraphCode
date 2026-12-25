@@ -318,16 +318,47 @@ public actor GraphStore {
   private var drainInFlight: PendingFollowUp?
   private var drainDeferred: [PendingFollowUp] = []
   private var followUpPoller: Task<Void, Never>?
+  private var followUpBackoffStep = 0
   public static let defaultFollowUpPollInterval: Duration = .seconds(5)
-  private let followUpPollInterval: Duration
+  public static let maxFollowUpPollInterval: Duration = .seconds(60)
+  private let followUpPollIntervalOverride: Duration?
+  private let followUpPollMaxIntervalOverride: Duration?
+  private let onCodespaceRunning: @Sendable (String) async -> Bool
 
   var isPollingPendingFollowUps: Bool {
     followUpPoller != nil
   }
 
+  var currentFollowUpBackoffStep: Int {
+    followUpBackoffStep
+  }
+
   private var hasWaitingFollowUps: Bool {
     !pendingFollowUps.isEmpty || !drainBatch.isEmpty || !drainDeferred.isEmpty
       || drainInFlight != nil
+  }
+
+  static func followUpPollBaseInterval(forProjectPath path: String) -> Duration {
+    if let remote = RemoteProjectLocation.parse(projectPath: path) {
+      if remote.isCodespace {
+        return ProjectRegistry.remoteLivenessSweepInterval * ProjectRegistry.codespaceSweepTicks
+      }
+      return ProjectRegistry.remoteLivenessSweepInterval
+    }
+    return defaultFollowUpPollInterval
+  }
+
+  static func followUpPollDelay(
+    forProjectPath path: String,
+    backoffStep: Int,
+    baseOverride: Duration? = nil,
+    maxOverride: Duration? = nil
+  ) -> Duration {
+    let base = baseOverride ?? followUpPollBaseInterval(forProjectPath: path)
+    let cap = maxOverride ?? max(base, maxFollowUpPollInterval)
+    let clampedStep = max(0, min(backoffStep, 16))
+    let scaled = base * (1 << clampedStep)
+    return scaled < cap ? scaled : cap
   }
 
   /// How long a presence read may take before the store stops waiting on it.
@@ -465,7 +496,9 @@ public actor GraphStore {
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
     drainLeaseDuration: Duration = .seconds(300),
-    followUpPollInterval: Duration = GraphStore.defaultFollowUpPollInterval,
+    followUpPollInterval: Duration? = nil,
+    followUpPollMaxInterval: Duration? = nil,
+    onCodespaceRunning: (@Sendable (String) async -> Bool)? = nil,
     titleLaunchHoldDuration: Duration = .seconds(10),
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
@@ -521,7 +554,12 @@ public actor GraphStore {
     self.livenessDeadline = livenessDeadline
     self.deliveryDeadline = deliveryDeadline
     self.drainLeaseDuration = drainLeaseDuration
-    self.followUpPollInterval = followUpPollInterval
+    self.followUpPollIntervalOverride = followUpPollInterval
+    self.followUpPollMaxIntervalOverride = followUpPollMaxInterval
+    self.onCodespaceRunning =
+      onCodespaceRunning ?? { host in
+        await CodespaceRunningCheck.shared.isRunning(host)
+      }
     self.titleLaunchHoldDuration = titleLaunchHoldDuration
   }
 
@@ -2088,13 +2126,7 @@ public actor GraphStore {
   }
 
   public func pollPresence() async {
-    if connections.isEmpty {
-      if RemoteDaemons.isRampedOn, onReadPresence != nil, !pendingFollowUps.isEmpty {
-        await drainPendingFollowUps()
-      }
-      return
-    }
-    guard onReadPresence != nil else { return }
+    guard !connections.isEmpty, onReadPresence != nil else { return }
     // Both, and in this order, because they are one answer to a human: the pill says a
     // loop is working and the line under it says what at. Reading the second only when
     // someone presses refresh left every card describing the tool call its session made
@@ -2681,7 +2713,7 @@ public actor GraphStore {
     // drain once the session reads idle. A session that turns out absent later is resumed
     // there (`resumesIfAbsent`).
     for message in remaining {
-      pendingFollowUps.append(
+      appendPendingFollowUp(
         PendingFollowUp(
           id: UUID(), nodeID: nodeID, text: message, watchedPostID: nil, resumesIfAbsent: true))
     }
@@ -2843,7 +2875,7 @@ public actor GraphStore {
     guard graph.nodes[id: nodeID]?.goal?.summary == node.goal?.summary else { return }
     let followUp = PendingFollowUp(
       id: UUID(), nodeID: nodeID, text: prompt, watchedPostID: nil, resumesIfAbsent: true)
-    pendingFollowUps.append(followUp)
+    appendPendingFollowUp(followUp)
     goalFollowUps[nodeID] = followUp.id
     await drainAndBroadcast()
   }
@@ -4166,7 +4198,7 @@ public actor GraphStore {
     // lost to a daemon restart delays the message to the next wake instead of
     // dropping it.
     if followUp, deliversLater(to: target) {
-      pendingFollowUps.append(
+      appendPendingFollowUp(
         PendingFollowUp(
           id: UUID(), nodeID: nodeID, text: message, watchedPostID: watchedPostID))
       return
@@ -4468,19 +4500,38 @@ public actor GraphStore {
     return recorded
   }
 
+  private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
+    pendingFollowUps.append(followUp)
+    if followUpBackoffStep > 0 {
+      followUpBackoffStep = 0
+      followUpPoller?.cancel()
+      followUpPoller = nil
+    }
+  }
+
+  private func nextFollowUpPollDelay() -> Duration {
+    Self.followUpPollDelay(
+      forProjectPath: graph.project.path,
+      backoffStep: followUpBackoffStep,
+      baseOverride: followUpPollIntervalOverride,
+      maxOverride: followUpPollMaxIntervalOverride)
+  }
+
   private func syncFollowUpPoller() {
     guard RemoteDaemons.isRampedOn, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
     else {
       followUpPoller?.cancel()
       followUpPoller = nil
+      followUpBackoffStep = 0
       return
     }
     guard followUpPoller == nil else { return }
-    let interval = followUpPollInterval
     followUpPoller = Task { [weak self] in
       while !Task.isCancelled {
-        try? await Task.sleep(for: interval)
-        guard !Task.isCancelled, let self else { return }
+        guard let self else { return }
+        let delay = await self.nextFollowUpPollDelay()
+        try? await Task.sleep(for: delay)
+        guard !Task.isCancelled else { return }
         await self.pollPendingFollowUpsTick()
       }
     }
@@ -4491,7 +4542,25 @@ public actor GraphStore {
       syncFollowUpPoller()
       return
     }
+    if let location = RemoteProjectLocation.parse(projectPath: graph.project.path),
+      location.isCodespace
+    {
+      let running = await onCodespaceRunning(location.host)
+      guard !Task.isCancelled, RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+        syncFollowUpPoller()
+        return
+      }
+      guard running else {
+        followUpBackoffStep = min(followUpBackoffStep + 1, 16)
+        syncFollowUpPoller()
+        return
+      }
+    }
+    let stepBefore = followUpBackoffStep
     await drainPendingFollowUps()
+    if hasWaitingFollowUps, followUpBackoffStep == stepBefore {
+      followUpBackoffStep = min(followUpBackoffStep + 1, 16)
+    }
     syncFollowUpPoller()
   }
 
