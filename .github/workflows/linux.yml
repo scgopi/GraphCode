@@ -67,3 +67,71 @@ jobs:
       # The built CLI against a throwaway daemon — exit 0 on the verbs that dial it.
       # A runtime fault in the CLI passes every scheme build; this is what catches it.
       - run: scripts/cli-smoke.sh
+
+  loop-smoke:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.linux == 'true') }}
+    name: Linux loop smoke (daemon + zmx + mail + predicate)
+    runs-on: ubuntu-24.04
+    container: swift:6.2
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh, curl, and xz-utils
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends zsh curl ca-certificates xz-utils
+
+      - name: Compute zmx cache key
+        id: zmx-key
+        shell: bash
+        env:
+          INPUTS_HASH: ${{ hashFiles('mise.toml') }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
+          echo "key=linux-loop-smoke-zmx-v1-x86_64-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
+
+      - name: Restore cached zmx binary
+        id: zmx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/linux-smoke-zmx
+          key: ${{ steps.zmx-key.outputs.key }}
+
+      - name: Build zmx from ThirdParty/zmx
+        if: steps.zmx-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git submodule update --init ThirdParty/zmx
+          git config --global --add safe.directory "$PWD/ThirdParty/zmx"
+          ZIG_VERSION="0.15.2"
+          ZIG_SHA256="02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
+          work="$(mktemp -d /tmp/gc-zig-smoke.XXXXXX)"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --silent --show-error --retry 3 --retry-delay 2 \
+            -o "$work/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          actual="$(sha256sum "$work/zig.tar.xz" | awk '{print $1}')"
+          [[ "$actual" == "$ZIG_SHA256" ]] || { echo "zig sha256 mismatch: $actual" >&2; exit 1; }
+          tar -xJf "$work/zig.tar.xz" -C "$work"
+          (cd ThirdParty/zmx && "$work/zig-x86_64-linux-${ZIG_VERSION}/zig" build \
+            -Dtarget=x86_64-linux-musl -Doptimize=ReleaseFast \
+            --prefix "$work/out" --global-cache-dir "$work/cache")
+          mkdir -p .build/linux-smoke-zmx
+          cp "$work/out/bin/zmx" .build/linux-smoke-zmx/zmx
+          chmod 0755 .build/linux-smoke-zmx/zmx
+
+      - name: Build graphcoded and graphcode
+        run: |
+          swift build --product graphcoded
+          swift build --product graphcode
+
+      - name: Run real daemon + zmx + stub agent + Mailroom + predicate smoke test
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          bash scripts/linux-loop-smoke.sh \
+            --graphcoded "$bin_dir/graphcoded" \
+            --graphcode "$bin_dir/graphcode" \
+            --zmx .build/linux-smoke-zmx/zmx

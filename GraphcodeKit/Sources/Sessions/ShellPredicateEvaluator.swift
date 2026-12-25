@@ -69,6 +69,13 @@ public enum ShellPredicateEvaluator {
   /// pipe output readable after exit, and nothing here needs a terminal — the command
   /// is a predicate or metric script, not an interactive session. The pipe also ends
   /// the PTY's `^D\b\b` prelude garbling single-line output.
+  static func shellExecutableURL() throws -> URL {
+    guard RemoteDaemons.isRampedOn else {
+      return URL(fileURLWithPath: ZshLocator.defaultPath)
+    }
+    return try ZshLocator.requireExecutableURL()
+  }
+
   private static func run(
     _ predicate: ShellPredicate, mergeStderr: Bool = false
   ) async -> (succeeded: Bool, output: String)? {
@@ -93,7 +100,15 @@ public enum ShellPredicateEvaluator {
         """,
       ]
     #else
-      process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+      do {
+        process.executableURL = try shellExecutableURL()
+      } catch {
+        DaemonLog.shared.record(
+          "missing-zsh",
+          [("caller", "ShellPredicateEvaluator"), ("error", error.localizedDescription)])
+        FileHandle.standardError.write(Data("graphcode: \(error.localizedDescription)\n".utf8))
+        return nil
+      }
       process.arguments = ["-l", "-c", "eval \"$GRAPHCODE_PREDICATE\""]
     #endif
     if let workingDirectory = predicate.workingDirectory {
