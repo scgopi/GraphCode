@@ -216,11 +216,59 @@ struct ProjectNamesTests {
 
   @Test
   func whatTheHostForwardsForOthersKeepsItsName() throws {
-    for path in [LoopGraphScope.globalPath, "/Users/someone/repo", "ssh://dev@other/srv/x"] {
-      let command = DaemonCommand.graphCommand(
-        projectPath: path, command: .messageNode(node, text: "hi", from: nil, followUp: nil))
-      #expect(try names.translate(command, to: .mac) == command)
+    for path in [LoopGraphScope.globalPath, "ssh://dev@other/srv/x", "codespace://box/srv/x"] {
+      #expect(try names.translate(message(path), to: .mac) == message(path))
     }
+    #expect(
+      try names.translate(message("/Users/someone/repo"), to: .mac, isHostOnly: { _ in false })
+        == message("/Users/someone/repo"))
+  }
+
+  /// `/srv/x` is a folder on the host. Passed on, it would mean the Mac's own `/srv/x`.
+  @Test
+  func aFolderOnlyTheHostHasNeverReachesTheMac() throws {
+    let path = "/srv/x"
+    let refused = ProjectNames.TranslationError.hostOnly(path)
+    let onHost: (String) -> Bool = { $0 == path }
+    let spawn = EdgeSpec(kind: .spawn, spawnTargetProjectPath: path)
+    let commands: [DaemonCommand] = [
+      .deleteProjectGraph(path: path), .forgetProject(path: path), .closeProject(path: path),
+      .openProject(path: path), message(path),
+      .relayedCommand(
+        RelayedCommand(origin: "build-box", projectPath: path, command: .refreshUsage)),
+      .graphCommand(
+        projectPath: LoopGraphScope.globalPath,
+        command: .createEdge(from: node, to: node, spec: spawn)),
+      .graphCommand(
+        projectPath: LoopGraphScope.globalPath,
+        command: .createNode(
+          NodeDraft(
+            title: "T", loopType: .goalBased,
+            worktree: WorktreeRef(
+              id: "w", repositoryPath: path, worktreePath: path, branch: "b")))),
+    ]
+    for command in commands {
+      #expect(throws: refused) {
+        try names.translate(command, to: .mac, isHostOnly: onHost)
+      }
+      // Nobody asked the host, so no folder is taken to be the Mac's.
+      #expect(throws: refused) { try names.translate(command, to: .mac) }
+    }
+    let spelled = "/srv/other/../x/"
+    #expect(throws: ProjectNames.TranslationError.hostOnly(spelled)) {
+      try names.translate(.deleteProjectGraph(path: spelled), to: .mac, isHostOnly: onHost)
+    }
+    // A graph the host shows may still mention its own folders.
+    var graph = LoopGraph(project: ProjectRef(path: Self.host, name: "real"))
+    graph.edges = [LoopEdge(from: node, to: node, kind: .spawn, spawnTargetProjectPath: path)]
+    guard case .graphChanged(let shown) = try names.translate(.graphChanged(graph), to: .mac)
+    else { return #expect(Bool(false)) }
+    #expect(shown.edges[0].spawnTargetProjectPath == path)
+  }
+
+  private func message(_ path: String) -> DaemonCommand {
+    .graphCommand(
+      projectPath: path, command: .messageNode(node, text: "hi", from: nil, followUp: nil))
   }
 
   @Test
