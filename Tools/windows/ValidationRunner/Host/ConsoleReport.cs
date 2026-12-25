@@ -12,6 +12,10 @@ public static class ConsoleReport
 
     public static string Error(int index) => $"ERROR {index}: details retained in coverage.json";
 
+    public static string SuiteElapsed(string suiteId, TimeSpan elapsed) =>
+        $"SUITE_ELAPSED id={(ValidId(suiteId) ? suiteId : "[invalid-id]")} seconds=" +
+        elapsed.TotalSeconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+
     public static string SuiteFailure(string suiteId, string exceptionType) =>
         $"SUITE_FAILURE id={(ValidId(suiteId) ? suiteId : "[invalid-id]")} " +
         $"exception={(Regex.IsMatch(exceptionType, "^[A-Za-z_][A-Za-z0-9_.+`]{0,255}\\z", RegexOptions.CultureInvariant) ? exceptionType : "[invalid-type]")}; details retained in coverage.json";

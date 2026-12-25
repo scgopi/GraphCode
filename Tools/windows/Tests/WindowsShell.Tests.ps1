@@ -71,21 +71,26 @@ function Get-ShellSectionCatalog([string] $path) {
 # balance the partition; they never decide whether a section runs.
 $sectionCostHints = @{
   "Wire executable tests" = 56
-  "Codespace ingress dialog executable tests" = 8
-  "Forms and navigation executable tests" = 56
-  "Native dialog message-loop executable tests" = 60
-  "Context menu and gate fixture message executable tests" = 62
-  "Frame buffer executable tests" = 56
-  "Daemon client startup tests" = 59
-  "Terminal VT preparation and memory tests" = 81
+  "Codespace ingress dialog executable tests" = 10
+  "Forms and navigation executable tests" = 58
+  "Edge creation captured draft and scope pure tests" = 11
+  "Native dialog message-loop executable tests" = 72
+  "Context menu and gate fixture message executable tests" = 71
+  "GDI+ asynchronous startup live test" = 15
+  "Product Settings executable tests" = 62
+  "Frame buffer executable tests" = 58
+  "Daemon client startup tests" = 68
+  "Terminal VT preparation and memory tests" = 76
   "Graph model executable tests" = 57
-  "Graph canvas executable tests" = 56
-  "Worktree Git process regression tests" = 19
-  "Template library executable tests" = 56
-  "Custody child data-only executable tests" = 20
-  "Workspace teardown executable tests" = 59
-  "Sidebar executable tests" = 60
-  "App shell executable tests" = 75
+  "Graph canvas executable tests" = 70
+  "Worktree Git process regression tests" = 25
+  "Template library executable tests" = 58
+  "Custody child data-only executable tests" = 21
+  "Workspace teardown executable tests" = 72
+  "Sidebar executable tests" = 61
+  "Canvas paint artifact codec contracts" = 28
+  "Update offer dialog executable tests" = 13
+  "App shell executable tests" = 267
 }
 # Sections that consume zig-out\lib\ghostty-vt-static.lib must share a shard
 # with the section that prepares it, and run after it (catalog order).

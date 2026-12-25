@@ -88,6 +88,7 @@ static async Task<int> RunAsync(string[] args)
         var context = new ValidationContext(repositoryRoot, artifactRoot, fixtureCompilerInput, fixtureCompilerInputSha256);
         foreach (var suite in suites.Where(suite => selectedSuites.Count == 0 || selectedSuites.Contains(suite.Id)))
         {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var observations = await suite.RunAsync(context, CancellationToken.None);
@@ -105,6 +106,7 @@ static async Task<int> RunAsync(string[] args)
                 Console.Error.WriteLine(ConsoleReport.SuiteFailure(suite.Id, error.GetType().FullName ?? error.GetType().Name));
                 break;
             }
+            finally { Console.WriteLine(ConsoleReport.SuiteElapsed(suite.Id, elapsed.Elapsed)); }
         }
     }
     catch (Exception error) { errors.Add(error.ToString()); }

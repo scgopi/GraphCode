@@ -2844,8 +2844,9 @@ function Assert-PartCoverage([string[]] $lines) {
   }
   if (-not $unitComplete) { throw "RED: pull request CI does not run every Windows shell unit shard" }
   $packaging = @($lines | Where-Object { $_ -like "task=packaging *" } | ForEach-Object { ($_ -split 'part=')[1] })
-  if ($packaging -notcontains "all" -and ($packaging -notcontains "contracts" -or $packaging -notcontains "real")) {
-    throw "RED: pull request CI does not run both packaging parts"
+  if ($packaging -notcontains "all" -and ($packaging -notcontains "contracts" -or
+      $packaging -notcontains "standalone-harness" -or $packaging -notcontains "real")) {
+    throw "RED: pull request CI does not run every packaging part"
   }
 }
 
@@ -3179,8 +3180,8 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
     }
   }
 
-  $plans = @(0..2 | ForEach-Object {
-      & $pwsh -NoProfile -File $shellTests -PlanOnly -Shard $_ -ShardCount 3 | Out-String | ConvertFrom-Json
+  $plans = @(0..3 | ForEach-Object {
+      & $pwsh -NoProfile -File $shellTests -PlanOnly -Shard $_ -ShardCount 4 | Out-String | ConvertFrom-Json
     })
   $whole = & $pwsh -NoProfile -File $shellTests -PlanOnly | Out-String | ConvertFrom-Json
   $catalog = @($whole.catalog)
@@ -3194,9 +3195,9 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
     throw "RED: the Windows shell shard plan is not a complete disjoint partition"
   }
   $shellWorkflow = Get-Content (Join-Path $repoRoot ".github\workflows\windows-shell.yml") -Raw
-  if ($shellWorkflow -notmatch '(?m)^\s+shard: \[0, 1, 2\]\s*$' -or
-      $shellWorkflow -notmatch '-ShellTestShardCount 3 ' -or
-      $shellWorkflow -notmatch 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 3') {
+  if ($shellWorkflow -notmatch '(?m)^\s+shard: \[0, 1, 2, 3\]\s*$' -or
+      $shellWorkflow -notmatch '-ShellTestShardCount 4 ' -or
+      $shellWorkflow -notmatch 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 4') {
     throw "RED: the Windows shell shard matrix, plan, and coverage check disagree on the shard count"
   }
 
@@ -3224,7 +3225,7 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
           [pscustomobject]@{
             schemaVersion = 1
             shard = $_.shard
-            shardCount = 3
+            shardCount = 4
             catalog = @($_.catalog)
             assigned = @($_.assigned)
             executed = @($_.assigned | ForEach-Object {
@@ -3237,7 +3238,7 @@ function Test-ShellSectionGate([string] $repoRoot, [string] $pwsh) {
         $manifest | ConvertTo-Json -Depth 6 |
           Set-Content -LiteralPath (Join-Path $directory "shard-$($manifest.shard).json")
       }
-      & $pwsh -NoProfile -File $verifier -Directory $directory -ShardCount 3 *> $null
+      & $pwsh -NoProfile -File $verifier -Directory $directory -ShardCount 4 *> $null
       if (($LASTEXITCODE -eq 0) -ne $mutation.Pass) {
         throw "RED: Windows shell section coverage decided wrongly for the $($mutation.Name) case"
       }
@@ -3734,17 +3735,17 @@ try {
     try { Assert-ShellHostPrerequisite $mutation } catch { $rejected = $true }
     if (-not $rejected) { throw "Host prerequisite contract accepted a deliberate missing-build control" }
   }
-  if ($runnerSource -notmatch '(?s)"packaging" \{\s*if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Signing\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
+  if ($runnerSource -notmatch '(?s)"packaging" \{.*?if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Signing\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
     throw "RED: packaging validation does not run signed catalog integrity contracts"
   }
-  if ($runnerSource -notmatch '(?s)"packaging" \{\s*if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Rollback\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
+  if ($runnerSource -notmatch '(?s)"packaging" \{.*?if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Rollback\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
     throw "RED: packaging validation does not run rollback preservation contracts"
   }
-  if ($runnerSource -notmatch '(?s)"packaging" \{\s*if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Standalone\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
+  if ($runnerSource -notmatch '(?s)"packaging" \{.*?if \(\$PackagingPart -ne "real"\) \{\s*& .*?Packaging\.Standalone\.Tests\.ps1.*?Packaging\.Tests\.ps1') {
     throw "RED: packaging validation does not run standalone setup contracts"
   }
   foreach ($contract in @("Packaging.ScriptSigning.Tests.ps1", "Packaging.Scheduler.Tests.ps1", "Packaging.Uninstall.Tests.ps1")) {
-    if ($runnerSource -notmatch ('(?s)"packaging" \{\s*if \(\$PackagingPart -ne "real"\) \{\s*& .*?' + [regex]::Escape($contract) + '.*?Packaging\.Tests\.ps1')) {
+    if ($runnerSource -notmatch ('(?s)"packaging" \{.*?if \(\$PackagingPart -ne "real"\) \{\s*& .*?' + [regex]::Escape($contract) + '.*?Packaging\.Tests\.ps1')) {
       throw "RED: packaging validation does not run $contract"
     }
   }

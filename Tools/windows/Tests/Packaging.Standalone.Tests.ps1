@@ -3,10 +3,14 @@ param(
   [switch] $SelfTest,
   [switch] $DiagnosticSelfTest,
   [switch] $LauncherSelfTest,
+  [switch] $SkipSelfTest,
   [switch] $HelpersOnly
 )
 
 $ErrorActionPreference = "Stop"
+if ($SkipSelfTest -and ($SelfTest -or $DiagnosticSelfTest -or $LauncherSelfTest)) {
+  throw "-SkipSelfTest cannot be combined with a self-test selection"
+}
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $shellRoot = Join-Path $repoRoot "graphcode-windows"
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "graphcode-standalone-$([guid]::NewGuid())"
@@ -676,7 +680,9 @@ Write-Output "CASE PASS: $case"
 if ($HelpersOnly) { return }
 
 Invoke-StandaloneFixture {
-  Test-StandaloneHarness -diagnosticOnly:$DiagnosticSelfTest -launcherOnly:$LauncherSelfTest
+  if (-not $SkipSelfTest) {
+    Test-StandaloneHarness -diagnosticOnly:$DiagnosticSelfTest -launcherOnly:$LauncherSelfTest
+  }
   if ($SelfTest -or $DiagnosticSelfTest -or $LauncherSelfTest) { return }
   $root = Join-Path $fixture "extracted package\GraphCode"
   New-Item -ItemType Directory -Path (Join-Path $root "bin"), (Join-Path $root "licenses"), (Join-Path $root "assets") -Force | Out-Null

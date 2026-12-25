@@ -52,9 +52,10 @@ param(
   [int] $ShellTestShardCount = 1,
   [string] $ShellTestManifest,
   # packaging parts: "contracts" are the fixture-only release, signing, scheduler,
-  # rollback, and standalone contracts; "real" builds its own release inputs and
+  # rollback, and standalone contracts; "standalone-harness" is that suite's own
+  # harness self-tests; "real" builds its own release inputs and
   # packages the real products.
-  [ValidateSet("all", "contracts", "real")]
+  [ValidateSet("all", "contracts", "standalone-harness", "real")]
   [string] $PackagingPart = "all",
   [switch] $List,
   [switch] $DryRun,
@@ -1451,6 +1452,13 @@ function Invoke-Task([string] $name) {
       }
     }
     "packaging" {
+      # The standalone harness self-tests take as long as every other fixture
+      # contract together, so CI runs them on their own runner. `contracts` then
+      # leaves them out; `all` still runs both in one pass.
+      if ($PackagingPart -eq "standalone-harness") {
+        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1") -SelfTest
+        break
+      }
       if ($PackagingPart -ne "real") {
         & (Join-Path $repoRoot "Tools\windows\Tests\SourceCustody.Tests.ps1")
         if ($LASTEXITCODE -ne 0) {
@@ -1463,7 +1471,8 @@ function Invoke-Task([string] $name) {
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Scheduler.Tests.ps1")
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Rollback.Tests.ps1")
         & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Uninstall.Tests.ps1")
-        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1")
+        & (Join-Path $repoRoot "Tools\windows\Tests\Packaging.Standalone.Tests.ps1") `
+          -SkipSelfTest:($PackagingPart -eq "contracts")
       }
       if ($PackagingPart -ne "contracts") {
         Initialize-PackagingInputs

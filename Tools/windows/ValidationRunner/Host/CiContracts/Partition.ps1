@@ -22,7 +22,8 @@ function Assert-PartitionParts([string[]] $Lines) {
   }
   Assert-Root $complete 'No complete shell unit shard partition'
   $packaging = @($Lines | Where-Object { $_ -like 'task=packaging *' } | ForEach-Object { ($_ -split 'part=')[1] })
-  Assert-Root ($packaging -contains 'all' -or ($packaging -contains 'contracts' -and $packaging -contains 'real')) 'Missing packaging part'
+  Assert-Root ($packaging -contains 'all' -or ($packaging -contains 'contracts' -and
+    $packaging -contains 'standalone-harness' -and $packaging -contains 'real')) 'Missing packaging part'
 }
 
 foreach ($file in @('windows-shell.yml', 'windows-port-validation.yml', 'windows-hardening.yml')) {
@@ -79,15 +80,16 @@ Test-RootCase 'coverage.all-parts' { Assert-PartitionParts $observed.ToArray() }
 $fixture = @(
   'task=windows-shell part=unit shard=0/3', 'task=windows-shell part=unit shard=1/3',
   'task=windows-shell part=unit shard=2/3', 'task=windows-shell part=integration shard=0/1',
-  'task=packaging part=contracts', 'task=packaging part=real'
+  'task=packaging part=contracts', 'task=packaging part=standalone-harness', 'task=packaging part=real'
 )
-foreach ($kind in @('complete', 'missing-integration', 'missing-unit-shard', 'missing-packaging-real')) {
+foreach ($kind in @('complete', 'missing-integration', 'missing-unit-shard', 'missing-packaging-real', 'missing-packaging-harness')) {
   Test-RootCase "control.$kind" {
     $lines = switch ($kind) {
       'complete' { $fixture }
       'missing-integration' { $fixture | Where-Object { $_ -notmatch 'part=integration' } }
       'missing-unit-shard' { $fixture | Where-Object { $_ -notmatch 'shard=2/3' } }
       'missing-packaging-real' { $fixture | Where-Object { $_ -cne 'task=packaging part=real' } }
+      'missing-packaging-harness' { $fixture | Where-Object { $_ -cne 'task=packaging part=standalone-harness' } }
     }
     $accepted = $true
     try { Assert-PartitionParts @($lines) } catch { $accepted = $false }

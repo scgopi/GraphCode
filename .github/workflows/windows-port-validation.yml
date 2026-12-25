@@ -21,7 +21,7 @@ env:
 # on every Windows-relevant pull request: windows-shell and packaging run in
 # windows-shell.yml (required check `windows-shell`), and hardening runs in
 # windows-hardening.yml (required `Deterministic hardening (...)` checks). The
-# remaining tasks and the compiled runner contract are split across four
+# remaining tasks and the compiled runner contract are split across
 # parallel parts behind the required
 # `windows-spikes` aggregate job.
 jobs:
@@ -208,8 +208,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The Swift spikes, production package tests and clean-runtime smoke, and the
-  # swift-format gate.
+  # The Swift spikes and the swift-format gate.
   spikes-swift:
     name: windows-spikes Swift
     needs: changes
@@ -253,7 +252,34 @@ jobs:
       - name: Run Swift Windows port validation
         shell: pwsh
         timeout-minutes: 35
-        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-contracts,swift-production,swift-paths,swift-process,swift-named-pipe,swift-format
+        run: ./Tools/windows/validate.ps1 -Task swift-portable,swift-contracts,swift-paths,swift-process,swift-named-pipe,swift-format
+
+  # The production package tests, release build and clean-runtime smoke. They are
+  # over half of the Swift time and share no build output with the spikes. Swift
+  # and Git are all they use, so no Zig or provider bootstrap runs here.
+  spikes-swift-production:
+    name: windows-spikes Swift production
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
+
+      - name: Install pinned Swift toolchain
+        uses: compnerd/gha-setup-swift@397094e75494a93fa8d81db0268dbc8f5d6cf7c6 # v0.4.1
+        timeout-minutes: 10
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+
+      - name: Run Swift production validation
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./Tools/windows/validate.ps1 -Task swift-production
 
   # Builds the pinned zmx and its own Swift test bundle, sharing nothing with
   # spikes-swift, so the two run in parallel.
@@ -300,7 +326,7 @@ jobs:
           $env:GRAPHCODE_VALIDATION_ASSEMBLY = & .\Tools\windows\Build-CompiledValidationRunner.ps1
           ./Tools/windows/Initialize-GobjectPackageCache.ps1 -PublishJobEnvironment
 
-      # The swift-production run in spikes-swift skips the real-zmx test (no zmx.exe). This step
+      # The swift-production run in spikes-swift-production skips the real-zmx test (no zmx.exe). This step
       # builds the pinned zmx and fails unless that test executed and passed.
       - name: Run real zmx empty-list test (required, not skippable)
         shell: pwsh
@@ -380,7 +406,7 @@ jobs:
           retention-days: 7
 
   windows-spikes:
-    needs: [changes, validation-runner, spikes-swift, spikes-zmx, spikes-other]
+    needs: [changes, validation-runner, spikes-swift, spikes-swift-production, spikes-zmx, spikes-other]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

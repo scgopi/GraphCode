@@ -62,8 +62,8 @@ Test-RootCase 'section.reject.native-nonzero' {
 }
 
 $plans = @()
-foreach ($index in 0..2) {
-  $plans += & $shell -PlanOnly -Shard $index -ShardCount 3 | Out-String | ConvertFrom-Json
+foreach ($index in 0..3) {
+  $plans += & $shell -PlanOnly -Shard $index -ShardCount 4 | Out-String | ConvertFrom-Json
 }
 $whole = & $shell -PlanOnly | Out-String | ConvertFrom-Json
 $catalog = @($whole.catalog)
@@ -71,7 +71,7 @@ Test-RootCase 'plan.unsharded-catalog' {
   Assert-Root ($catalog.Count -ge 40 -and (@($whole.assigned) -join "`n") -ceq ($catalog -join "`n")) `
     'Unsharded catalog is empty, truncated, or reordered'
 }
-Test-RootCase 'plan.complete-disjoint-three-shards' {
+Test-RootCase 'plan.complete-disjoint-four-shards' {
   $assigned = @($plans | ForEach-Object { $_.assigned })
   Assert-Root ($assigned.Count -eq $catalog.Count -and @($assigned | Sort-Object -Unique).Count -eq $catalog.Count -and
     @($catalog | Where-Object { $assigned -cnotcontains $_ }).Count -eq 0 -and
@@ -79,9 +79,9 @@ Test-RootCase 'plan.complete-disjoint-three-shards' {
 }
 Test-RootCase 'plan.workflow-agreement' {
   $text = Get-Content -LiteralPath (Join-Path $RepositoryRoot '.github\workflows\windows-shell.yml') -Raw
-  Assert-Root ($text -match '(?m)^\s+shard: \[0, 1, 2\]\s*$' -and
-    $text -match '-ShellTestShardCount 3 ' -and
-    $text -match 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 3') 'Workflow and section shard counts disagree'
+  Assert-Root ($text -match '(?m)^\s+shard: \[0, 1, 2, 3\]\s*$' -and
+    $text -match '-ShellTestShardCount 4 ' -and
+    $text -match 'Test-ShellSectionManifests\.ps1 -Directory \.ci-sections -ShardCount 4') 'Workflow and section shard counts disagree'
 }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('root-sections-' + [guid]::NewGuid().ToString('N'))
 $verifier = Join-Path $RepositoryRoot 'Tools\windows\Test-ShellSectionManifests.ps1'
@@ -89,7 +89,7 @@ foreach ($kind in @('complete', 'missing-section', 'duplicate-section', 'zero-te
   Test-RootCase "manifest.$kind" {
     $manifests = @($plans | ForEach-Object {
       [pscustomobject]@{
-        schemaVersion = 1; shard = $_.shard; shardCount = 3; catalog = @($_.catalog); assigned = @($_.assigned)
+        schemaVersion = 1; shard = $_.shard; shardCount = 4; catalog = @($_.catalog); assigned = @($_.assigned)
         executed = @($_.assigned | ForEach-Object {
           [pscustomobject]@{ name = $_; seconds = 1; zigTestInvocations = 1; positiveSummaries = 1 }
         })
@@ -116,7 +116,7 @@ foreach ($kind in @('complete', 'missing-section', 'duplicate-section', 'zero-te
       }
     }
     $accepted = $true
-    try { & $verifier -Directory $directory -ShardCount 3 | Out-Null } catch { $accepted = $false }
+    try { & $verifier -Directory $directory -ShardCount 4 | Out-Null } catch { $accepted = $false }
     Assert-Root ($accepted -eq ($kind -eq 'complete')) "Manifest verifier changed its decision for $kind"
   }
 }

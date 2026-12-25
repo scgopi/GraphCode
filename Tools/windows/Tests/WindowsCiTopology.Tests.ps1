@@ -295,7 +295,7 @@ Assert-Contract ((Get-CompiledInvocationCount $portWorkflow) -eq 1 -and
 
 $aggregate = $portJobs["windows-spikes"]
 Assert-Contract ($aggregate -match
-  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-zmx, spikes-other\]\s*$' -and
+  '(?m)^    needs: \[changes, validation-runner, spikes-swift, spikes-swift-production, spikes-zmx, spikes-other\]\s*$' -and
   $aggregate -match
   'Assert-CiPartResults\.ps1 -NeedsJson \$env:NEEDS_JSON -Required \$env:WINDOWS_REQUIRED') `
   "the required windows-spikes aggregate must fail closed over the dedicated runner job"

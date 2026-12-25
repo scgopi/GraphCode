@@ -47,7 +47,7 @@ jobs:
   # Shell contracts and the Zig executable sections of WindowsShell.Tests.ps1,
   # split into a deterministic, complete partition (see Test-ShellSectionManifests.ps1).
   shell-unit:
-    name: "windows-shell unit (shard ${{ matrix.shard }} of 3)"
+    name: "windows-shell unit (shard ${{ matrix.shard }} of 4)"
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-2022
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -85,7 +85,7 @@ jobs:
 
       - name: Run shell contracts and executable sections
         shell: pwsh
-        run: ./Tools/windows/validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard ${{ matrix.shard }} -ShellTestShardCount 3 -ShellTestManifest .ci-sections/shard-${{ matrix.shard }}.json
+        run: ./Tools/windows/validate.ps1 -Task windows-shell -ShellPart unit -ShellTestShard ${{ matrix.shard }} -ShellTestShardCount 4 -ShellTestManifest .ci-sections/shard-${{ matrix.shard }}.json
 
       - name: Upload section manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -179,6 +179,7 @@ jobs:
 
   # Fixture-only release, signing, script-signing, scheduler, rollback, and
   # standalone (PowerShell 5.1 and 7) contracts. They consume no build output.
+  # The standalone harness self-tests run beside them in packaging-harness.
   packaging-contracts:
     name: windows-shell packaging contracts
     needs: changes
@@ -200,6 +201,27 @@ jobs:
       - name: Validate release packaging contracts
         shell: pwsh
         run: ./Tools/windows/validate.ps1 -Task packaging -PackagingPart contracts
+
+  # Self-tests of the owned-process harness that packaging-contracts drives its
+  # standalone setup scenarios through.
+  packaging-harness:
+    name: windows-shell packaging harness
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install pinned compiled validation SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        timeout-minutes: 10
+        with:
+          dotnet-version: 10.0.403
+
+      - name: Validate standalone packaging harness
+        shell: pwsh
+        run: ./Tools/windows/validate.ps1 -Task packaging -PackagingPart standalone-harness
 
   # Real packaging rebuilds its own inputs (Swift release products and runtime,
   # pinned Winghostty host library, pinned zmx dependencies) on this runner, so
@@ -257,7 +279,7 @@ jobs:
         run: ./Tools/windows/validate.ps1 -Task packaging -PackagingPart real
 
   windows-shell:
-    needs: [changes, shell-unit, shell-integration, packaging-contracts, packaging-real]
+    needs: [changes, shell-unit, shell-integration, packaging-contracts, packaging-harness, packaging-real]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -282,4 +304,4 @@ jobs:
       - name: Verify every executable section ran exactly once
         if: env.WINDOWS_REQUIRED == 'true'
         shell: pwsh
-        run: ./Tools/windows/Test-ShellSectionManifests.ps1 -Directory .ci-sections -ShardCount 3
+        run: ./Tools/windows/Test-ShellSectionManifests.ps1 -Directory .ci-sections -ShardCount 4
