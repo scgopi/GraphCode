@@ -43,6 +43,20 @@ New files under `GraphcodeKit/Sources/Remote/`.
   may rewrite it. Once the host has its own daemon, no Mac may replace the real CLI, and
   loops already running must keep working with it.
 
+- Setup installs and tests, but does not take `~/.graphcode/graphcoded.sock`. Until the
+  first handover that path carries other projects' traffic to the Mac, so setup checks the
+  daemon's health in a private support directory. The first handover starts the service.
+- From then on the host is marked, in a file setup writes, as having its own daemon. Only
+  on a marked host, flag on or off, and in `main.swift` and `DaemonInstanceLock.swift`:
+  - holding `graphcoded.lock` wins over a live socket at start, which can only be a Mac's
+    forward;
+  - the daemon checks that the socket path is still its own and binds again when it is not,
+    in one step (bind beside it, then rename), without dropping connections, logged, and
+    with a growing wait so that it never fights another process in a tight loop;
+  - it removes the path on exit only if it is still its own.
+  Without the mark, startup and shutdown are what they were.
+- The CLI is a read-only launcher file, never a link.
+
 ## 4b. Ownership record (same loop, separate pull request)
 
 - One record per project on the host: project path, owner, and a number that rises with each
@@ -58,6 +72,11 @@ New files under `GraphcodeKit/Sources/Remote/`.
 
 ## 4c. Handover and rollback (branch `feat/remote-daemons-handover`, after 2d, 4a and 4b)
 
+- No released version can be blocked completely (`remote-daemons-released-macs.md`). So the
+  handover names the danger, asks for every Mac that has opened the project to be updated or
+  to have it removed, and waits for a person to confirm. It never edits a shell startup file.
+- After a handover the host's daemon looks for sessions it did not start in the project's
+  folder, and for its own loops running twice. It reports them and stops none.
 - Refuse, before anything changes, a project whose graph as sent over v2 is above 768 KiB:
   v2 frames stop at 1 MiB, and a graph that grew past it could not be opened from the Mac.
   Say how large it is. A graph that nears the limit after the handover is reported early.
