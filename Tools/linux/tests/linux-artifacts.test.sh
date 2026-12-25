@@ -68,6 +68,7 @@ check_contains "workflow builds Swift artifacts in older jammy container" "swift
 check_contains "workflow links Swift stdlib statically" "--static-swift-stdlib" "$workflow"
 check_contains "workflow builds graphcoded product" "--product graphcoded" "$workflow"
 check_contains "workflow builds graphcode product" "--product graphcode" "$workflow"
+check_contains "workflow marks container checkout safe for git" 'git config --global --add safe.directory "$PWD"' "$workflow"
 check_contains "workflow builds zmx via Tools/linux/build-zmx.sh" "Tools/linux/build-zmx.sh" "$workflow"
 check_contains "workflow packages artifacts via Tools/linux/package-artifacts.sh" "Tools/linux/package-artifacts.sh" "$workflow"
 check_contains "workflow uploads workflow artifacts" "actions/upload-artifact@" "$workflow"

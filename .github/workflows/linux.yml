@@ -97,6 +97,7 @@ jobs:
         env:
           INPUTS_HASH: ${{ hashFiles('Tools/linux/build-zmx.sh', 'mise.toml') }}
         run: |
+          git config --global --add safe.directory "$PWD"
           zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
           echo "key=linux-zmx-v1-${{ matrix.arch }}-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
 
