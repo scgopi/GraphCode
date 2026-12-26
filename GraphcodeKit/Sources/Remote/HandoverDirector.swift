@@ -31,6 +31,7 @@ public actor HandoverDirector: HandoverService {
   private let engine: HandoverEngine
   private let files: any HostFiles
   private let runner: any ProcessRunner
+  private let leftovers: HandoverLeftovers
   private let followHosts: @Sendable () async -> Void
   private let retry: Duration
   private let told: AsyncStream<Told>.Continuation
@@ -78,12 +79,18 @@ public actor HandoverDirector: HandoverService {
     records = HandoverRecords(directory: supportDirectory) { record, isWritten in
       if isWritten, let record { told.yield(.at(record)) }
     }
+    let leftovers = HandoverLeftovers(
+      supportDirectory: supportDirectory, runner: runner, retry: retry,
+      apply: { await registry.applyLeftover($0) },
+      onRefused: { await registry.tellSender(of: $0.command, $1) })
+    self.leftovers = leftovers
     engine = HandoverEngine(
       records: records,
       mac: HandoverOnMac(
         registry: registry, supportDirectory: supportDirectory, workspaces: workspaces),
       host: HandoverOnHost(
         supportDirectory: supportDirectory, files: files, runner: runner,
+        leftovers: leftovers,
         missingSettings: { await registry.missingSettings(on: $0) }, followHosts: follow,
         onDetached: { detached.insert($0) }),
       pause: pause)
@@ -156,6 +163,7 @@ public actor HandoverDirector: HandoverService {
   // MARK: - Requests
 
   public func underWay() -> [HandoverProgress] {
+    Task { await leftovers.follow() }
     let (known, damaged) = records.all()
     for name in damaged { DaemonLog.shared.record("handover", [("damaged_record", name)]) }
     for record in known { run(record) }
@@ -233,7 +241,10 @@ public actor HandoverDirector: HandoverService {
     if let reason = refusalToChange(host) { throw Refusal(reason) }
     changing.insert(host)
     defer { changing.remove(host) }
-    _ = try await HostSetup(location: location, runner: runner).remove()
+    let runner = self.runner
+    try await leftovers.removing(location) {
+      _ = try await HostSetup(location: location, runner: runner).remove()
+    }
     try DelegatedProjects(directory: supportDirectory).setStaysConnected(false, location)
     await followHosts()
   }
