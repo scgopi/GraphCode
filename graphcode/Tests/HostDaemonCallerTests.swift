@@ -27,7 +27,7 @@ struct HostDaemonCallerTests: HostLinkTesting {
       ).write(to: directory.appendingPathComponent(ProjectOwnership.fileName(forRealPath: path)))
     }
 
-    func daemon() throws -> HostDaemon {
+    func daemon(dropping: Int = 0) throws -> HostDaemon {
       let registry = ProjectRegistry(
         persistenceDirectory: support, ensureSession: { _, _ in }, restoreRebootedSessions: nil,
         terminateSession: { _, _ in }, restartSession: nil, evaluatePredicate: { _ in false },
@@ -38,7 +38,8 @@ struct HostDaemonCallerTests: HostLinkTesting {
         startQuickChat: { _, _ in .failure(.unavailable("test")) },
         terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
         enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
-      return try HostDaemon(at: socket.path, registry: registry, isServing: true)
+      return try HostDaemon(
+        at: socket.path, registry: registry, isServing: true, dropping: dropping)
     }
 
     func remove() { try? FileManager.default.removeItem(at: support) }
@@ -54,14 +55,15 @@ struct HostDaemonCallerTests: HostLinkTesting {
   }
 
   private func answer(
-    _ name: HandoverCall.Name, _ host: Host,
+    _ name: HandoverCall.Name, _ host: Host, isDown: Bool = false,
     restart: @escaping @Sendable (Duration) async -> String?
   ) async throws -> HandoverAnswer {
     let input = try call(name, 1, host)
     return try await Task.detached {
       let runner = HandoverCallRunner(
         supportDirectory: host.support,
-        daemon: HostDaemonCaller(socket: host.socket, restart: restart), expire: {})
+        daemon: HostDaemonCaller(
+          socket: host.socket, isDown: { _ in isDown }, restart: restart), expire: {})
       return try #require(HandoverAnswer.read(runner.answer(input, started: Date()))).answer
     }.value
   }
@@ -108,6 +110,41 @@ struct HostDaemonCallerTests: HostLinkTesting {
       #expect(second.reason?.contains("no space left") == true)
       #expect(restarts.value == 2)
     }
+  }
+
+  @Test
+  func aDaemonThatDropsOneConnectionIsAskedAgainAndNotReplaced() async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      let host = try Host()
+      defer { host.remove() }
+      let daemon = try host.daemon(dropping: 1)
+      defer { daemon.stop() }
+      let answered = try await answer(.start, host, isDown: true) { _ in
+        Issue.record("a daemon that lives was restarted")
+        return nil
+      }
+      #expect(answered == HandoverAnswer())
+      #expect(daemon.connections.value == 2)
+    }
+  }
+
+  @Test
+  func aDaemonThatDropsEveryConnectionIsReplacedOnlyWhenItIsDown() async throws {
+    let host = try Host()
+    defer { host.remove() }
+    let daemon = try host.daemon(dropping: .max)
+    defer { daemon.stop() }
+    let restarts = Counter()
+    let restart: @Sendable (Duration) async -> String? = { _ in
+      restarts.add()
+      return "no space left"
+    }
+    let alive = try await answer(.start, host, restart: restart)
+    #expect(alive.refusal == .busy)
+    #expect(alive.reason?.contains("runs, but") == true)
+    #expect(restarts.value == 0)
+    #expect(try await answer(.start, host, isDown: true, restart: restart).refusal == .failed)
+    #expect(restarts.value == 1)
   }
 
   @Test

@@ -179,7 +179,13 @@ no text of a loop outside the files themselves.
   a shorter limit in the request. For a step of 300 seconds: daemon 210, process 240, Mac 300.
 - **A lock that is taken** is waited for within the limit. Then the answer is `busy`: ask again.
 - **A daemon that does not run** is started once, through the setup script, and asked again. If it
-  does not come up, the answer says so in words.
+  does not come up, the answer says so in words. It counts as not running when nobody accepts on its
+  socket. When it closes a connection without an answer it is asked once more on a new one, and
+  after that it is started again only if the script finds no process of it: other projects may be
+  at work in it. Otherwise the answer is `busy`.
+- **Starting it while the call holds the lock is safe.** The script's verbs lock
+  `host-setup/lock` and `host-setup/keeper`, and none of them opens the lock of the handover,
+  `handover/lock`. The daemon only tries that one, and leaves the project alone when it is taken.
 - **`hostHandover`** is the command to the daemon. Only a daemon marked as a host takes it, and only
   over protocol v2. To any other it is an unknown command, as it is to an older version.
 - **`start`** needs a record that names this host and a graph that can be read, so that no empty
