@@ -18,6 +18,7 @@ import glob
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -337,7 +338,7 @@ class Mac:
         for folder in (self.support, self.local, f"{self.root}/h", f"{self.root}/z"):
             os.makedirs(folder)
         self.flag(True)
-        self.version, self.process = "1.0.0", None
+        self.version, self.process, self.died = "1.0.0", None, []
         self.lock, self.kills, self.undone = threading.Lock(), [], set()
 
     def flag(self, isOn):
@@ -360,7 +361,8 @@ class Mac:
             with open(f"{self.root}/out", "a") as out:
                 self.process = subprocess.Popen(
                     [f"{self.rig.files.bin}/graphcoded"], env=self.environment, cwd=self.root,
-                    stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY,) * 2))
         if waits and not until(self.answers, 30):
             raise Failed(f"the Mac's daemon did not start: {self.log()}")
 
@@ -370,8 +372,31 @@ class Mac:
             return True
         return False
 
+    def has_died(self):
+        with self.lock:
+            self.look_if_died()
+        return bool(self.died)
+
+    def look_if_died(self):
+        """Says once how a daemon ended that nobody here stopped."""
+        code = self.process.poll() if self.process else None
+        if code is None or self.process in self.died:
+            return
+        self.died.append(self.process)
+        how = signal.Signals(-code).name if code < 0 else f"exit {code}"
+        print(f"--- the Mac's daemon {self.process.pid} of {self.root} ended by itself, {how}, in {self.step()}", flush=True)
+        core = f"/tmp/core.{self.process.pid}"
+        run("sudo", "chmod", "a+r", core)
+        if os.path.exists(core):
+            if not shutil.which("gdb"):
+                run("sudo", "apt-get", "install", "-y", "-q", "gdb", limit=180)
+            print(run("gdb", "-batch", "-ex", "bt 40", "-ex", "info threads", "-ex", "thread apply all bt 12",
+                      f"{self.rig.files.bin}/graphcoded", core).stdout[:16000], flush=True)
+        print(self.log(8), flush=True)
+
     def stop(self, number=signal.SIGTERM):
         with self.lock:
+            self.look_if_died()
             if self.process:
                 if number == signal.SIGKILL:
                     self.kills.append(time.monotonic())
@@ -486,6 +511,7 @@ class Rig:
             "sudo", "install", "-m", "644", f"{self.root}/sshd.conf",
             "/etc/ssh/sshd_config.d/00-handover.conf")
         must("sudo", "systemctl", "restart", "ssh")
+        must("sudo", "sysctl", "-q", "-w", "kernel.core_pattern=/tmp/core.%p")
 
     def add_ssh_host(self, user):
         folder = os.path.expanduser("~/.ssh")
@@ -800,7 +826,9 @@ class World:
                     return next(iter(value["outcome"]))
             return None
 
-        until(lambda: self.mac.record() is None and self.mac.answers() or self.look_if_stuck(), limit)
+        until(lambda: self.mac.record() is None and self.mac.answers() or self.mac.has_died() or self.look_if_stuck(), limit)
+        if self.mac.has_died():
+            raise Failed("the Mac's daemon ended by itself")
         if record := self.mac.record():
             return f"still in {self.mac.step()}: {record.get('trouble')}"
         # A daemon that dies between its last step and the event tells nobody.
@@ -961,6 +989,7 @@ class World:
         if self.window:
             self.window.closed = True
         self.mac.stop()
+        self.expect("the Mac's daemon never ended by itself", not self.mac.died)
         if self.failures:
             print(f"--- {self.name}: the Mac's daemon\n{self.mac.log()}", flush=True)
             print(f"--- {self.name}: what the app was told", flush=True)
