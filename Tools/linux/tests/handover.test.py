@@ -1127,6 +1127,36 @@ def mac_gone(world):
     world.check("host", "after the Mac came back")
 
 
+def call_stuck(world):
+    """A call and the host's daemon stand still while ssh is well, so only the Mac's own limit of
+    290 s can end the wait. What wakes up afterwards changes nothing."""
+    world.make_project()
+    world.move("handOver")
+    user = world.host.user
+    calls = lambda: run("sudo", "pgrep", "-u", user, "-f", "graphcode handover-call").stdout.split()  # noqa: E731
+    must("sudo", "pkill", "-STOP", "-u", user, "-x", "graphcoded")
+    since = world.begin("takeBack")
+    try:
+        until(lambda: world.mac.place() in ("freeze", None), HANDOVER_LIMIT, 0.003)
+        began = time.monotonic()
+        stopped = until(calls, 60, 0.1) or []
+        if stopped:
+            run("sudo", "kill", "-STOP", *stopped)
+        place = world.mac.place()
+        world.expect(f"a call stands still in {place}", place == "freeze" and stopped, (place, stopped))
+        until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
+        took = time.monotonic() - began
+        world.expect(f"the Mac gives the call up by itself after {took:.0f} s", 280 <= took <= 320, world.mac.record())
+        world.expect("while the call still stands there", set(stopped) <= set(calls()), calls())
+        world.same("the host still owns the project", (world.host.owner() or ("mac",))[0], "host")
+    finally:
+        run("sudo", "pkill", "-CONT", "-u", user, "-x", "graphcoded")
+        run("sudo", "pkill", "-CONT", "-u", user, "-f", "graphcode handover-call")
+    world.same("the return goes on once they wake up", world.finish(since, 400) in ("finished", "over"), True)
+    time.sleep(10)
+    world.check("mac", "after a call that stood still")
+
+
 def host_clock(world):
     """The Mac is gone for good after the freeze. The host works again when its clock ends, and
     what is done there meanwhile gets to the Mac with a later copy."""
@@ -1204,10 +1234,11 @@ SCENARIOS = {
     "link_silent": (link_silent, "systemd"),
     "host_away": (host_away, "systemd"),
     "mac_gone": (mac_gone, "systemd"),
+    "call_stuck": (call_stuck, "systemd"),
     "host_clock": (host_clock, "systemd"),
 }
-# Waits for 15 real minutes, so it runs only when it is named.
-SLOW = {"host_clock"}
+# They wait for the real limits, 5 and 15 minutes.
+SLOW = ("call_stuck", "host_clock")
 
 
 def main():
@@ -1218,6 +1249,7 @@ def main():
     parser.add_argument(
         "--strict-alone", action="store_true", help="let the known gap of a host without its Mac fail")
     parser.add_argument("--list", action="store_true", help="only print the scenarios")
+    parser.add_argument("--slow", action="store_true", help="the scenarios that wait for real limits")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
     World.strict_order, World.strict_alone = options.strict_order, options.strict_alone
@@ -1229,7 +1261,7 @@ def main():
         sys.exit("handover: runs only on a disposable Linux CI machine")
     rig = Rig(os.path.abspath(options.artifacts))
     results = {}
-    chosen = options.only or [name for name in SCENARIOS if name not in SLOW]
+    chosen = options.only or [name for name in SCENARIOS if (name in SLOW) == options.slow]
 
     def go(number, name):
         scenario, service = SCENARIOS[name]
