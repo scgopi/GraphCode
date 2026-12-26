@@ -84,7 +84,7 @@ extension OrchestratorClient: DependencyKey {
 
   /// What this app can read. An announcement replaces the one before, so it is always whole.
   static var capabilities: [String] {
-    let hosts: [ClientCapability] = RemoteDaemons.isServing ? [.hostsV1] : []
+    let hosts: [ClientCapability] = RemoteDaemons.isServing ? [.hostsV1, .handoverV1] : []
     return ([.nodesChanged] + hosts).map(\.rawValue)
   }
 
