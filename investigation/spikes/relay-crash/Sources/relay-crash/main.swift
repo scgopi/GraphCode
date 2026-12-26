@@ -188,7 +188,7 @@ let composite = LoopNode(
   }
 
   unlink(socketPath)
-  let listener = socket(AF_UNIX, Int32(SOCK_STREAM_VALUE), 0)
+  let listener = socket(AF_UNIX, Int32(streamSocketType), 0)
   guard withAddress({ bind(listener, $0, $1) }) == 0, listen(listener, 8) == 0 else {
     fatalError("listen: \(errno)")
   }
@@ -214,7 +214,7 @@ let composite = LoopNode(
 }
 
 @Sendable func ask(_ relayed: RelayedCommand) -> RelayReply {
-  let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM_VALUE), 0)
+  let descriptor = socket(AF_UNIX, Int32(streamSocketType), 0)
   defer { close(descriptor) }
   guard withAddress({ connect(descriptor, $0, $1) }) == 0,
     let data = try? JSONEncoder().encode(relayed)
@@ -264,9 +264,9 @@ let composite = LoopNode(
 }
 
 #if canImport(Darwin)
-  let SOCK_STREAM_VALUE = SOCK_STREAM
+  let streamSocketType = SOCK_STREAM
 #else
-  let SOCK_STREAM_VALUE = SOCK_STREAM.rawValue
+  let streamSocketType = SOCK_STREAM.rawValue
 #endif
 
 signal(SIGPIPE, SIG_IGN)
