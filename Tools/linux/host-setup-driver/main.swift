@@ -1,74 +1,7 @@
 import Foundation
 import GraphcodeKit
-
-// Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
-// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|update FOLDER VERSION|delegate|restart|status|remove|owner
-//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|ask|unrecord ATTEMPT
-
-func finish(_ text: String, _ code: Int32) -> Never {
-  print(text)
-  exit(code)
-}
-
-let arguments = Array(CommandLine.arguments.dropFirst())
-guard arguments.count >= 2, let location = RemoteProjectLocation.parse(projectPath: arguments[0])
-else { finish("usage: host-setup-driver ssh://user@host/path STEP …", 2) }
-let setup = HostSetup(location: location)
-
-func show(_ answer: HostSetupAnswer) {
-  for (key, value) in answer.values.sorted(by: { $0.key < $1.key }) { print("\(key)=\(value)") }
-}
-
-do {
-  switch (arguments[1], arguments.count) {
-  case ("check", 2):
-    let check = try await setup.check()
-    show(check.answer)
-    print("refusal=\(check.refusal?.explanation ?? "")")
-  case ("install", 4):
-    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
-    let files = FolderHostFiles(folder: folder, version: arguments[3])
-    print("id=\(try await setup.install(files))")
-  case ("start", 3): show(try await setup.start(arguments[2]))
-  case ("update", 4):
-    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
-    show(try await setup.update(to: FolderHostFiles(folder: folder, version: arguments[3])))
-  case ("delegate", 2): try DelegatedProjects().add(macName: arguments[0])
-  case ("restart", 2): show(try await setup.restart())
-  case ("status", 2): show(try await setup.status())
-  case ("remove", 2): show(try await setup.remove())
-  case ("owner", 2):
-    let record = try await setup.owner()
-    print("record=\(record.map { "\($0.owner.rawValue) \($0.number)" } ?? "none")")
-    if let attempt = record?.attempt { print("by=\(attempt.uuidString)") }
-  case ("own", 5), ("raise", 5):
-    guard let owner = ProjectOwnership.Owner(rawValue: arguments[2]),
-      let number = Int(arguments[3]), let attempt = UUID(uuidString: arguments[4])
-    else { finish("bad arguments", 2) }
-    let record =
-      arguments[1] == "own"
-      ? try await setup.setOwner(owner, expecting: number, attempt: attempt)
-      : try await setup.raiseNumber(of: owner, expecting: number, attempt: attempt)
-    print("record=\(record.owner.rawValue) \(record.number)")
-  case ("unrecord", 3):
-    guard let attempt = UUID(uuidString: arguments[2]) else { finish("bad arguments", 2) }
-    try await setup.removeRecord(madeBy: attempt)
-    print("record=none")
-  case ("seen", 3):
-    try SeenOwnership().record(Int(arguments[2]) ?? 0, forMacName: arguments[0])
-  case ("ask", 2):
-    let answer = await ProjectOwnership.askHost(
-      location, try? SeenOwnership().number(ofMacName: arguments[0]))
-    print("may=\(answer.map(String.init) ?? "no answer")")
-  case ("mac-check", 2): print(ProjectOwnership.macCheckFragment(at: location))
-  default: finish("unknown step", 2)
-  }
-} catch let error as HostSetupError {
-  if case .failed(let failure) = error {
-    if let answer = failure.answer { show(answer) }
-    print("code=\(failure.code)")
-  }
-  finish("error=\(error.localizedDescription)", 1)
-} catch {
-  finish("error=\(error)", 1)
-}
+let data = Data(#"""
+{"project":{"lastOpenedAt":819991827.6844271,"path":"ssh:\/\/gh1.test\/home\/gh1\/proj","name":"proj @ gh1.test"},"nodes":[{"createdAt":819991827.9529079,"sessionRestarts":0,"backend":"claudeCode","metricHistory":[],"id":"B59E611A-7247-47DB-B5E6-088031EC2E06","state":{"running":{}},"loopType":"goalBased","title":"Busy","pilotState":"notPiloted","goal":{"summary":"STAYS-BUSY","pollIntervalSeconds":60,"metricDirection":"maximize","skipsUnchangedWorkspace":false},"pausesBeforeWritesOnly":false,"attachments":[]},{"createdAt":819991827.9664142,"sessionRestarts":0,"backend":"claudeCode","metricHistory":[],"id":"8A5CD018-ED7C-46B4-A74E-F55C34581B1E","state":{"idle":{}},"loopType":"proactive","title":"Group","pilotState":"piloted","subGraph":{"nodes":[{"createdAt":819991827.9752008,"sessionRestarts":0,"backend":"claudeCode","metricHistory":[],"id":"A99FD223-A1DB-450F-9158-E0C065DA5A8A","state":{"idle":{}},"loopType":"goalBased","title":"Inner","goal":{"skipsUnchangedWorkspace":false,"pollIntervalSeconds":60,"metricDirection":"maximize","summary":"waits for mail"},"pilotState":"notPiloted","pausesBeforeWritesOnly":false,"attachments":[]}],"id":"054930B5-76EE-4EDA-940B-8A821550E200","project":{"name":"Group","lastOpenedAt":819991827.9664137,"path":"Group-subgraph"},"edges":[],"mailroom":[{"at":819991832.3651574,"topic":"direct","wasWritten":true,"kind":"letter","id":1,"body":"@Inner: over, Mac to a loop 0001","author":"a human"},{"at":819991840.7183994,"topic":"direct","wasWritten":true,"kind":"letter","id":2,"body":"@Inner: over, Mac to a loop 0002","author":"a human"},{"at":819991843.7381647,"topic":"direct","wasWritten":true,"kind":"letter","id":3,"body":"@Inner: over, Mac to a loop 0003","author":"a human"},{"at":819991846.7584854,"topic":"direct","wasWritten":true,"kind":"letter","id":4,"body":"@Inner: over, Mac to a loop 0004","author":"a human"}]},"pausesBeforeWritesOnly":false,"attachments":[]}],"edges":[],"savedMail":{"relayed":[],"followUps":[{"resumesIfAbsent":false,"id":"76E70677-8D69-4066-9314-B1504F2653C3","nodeID":"B59E611A-7247-47DB-B5E6-088031EC2E06","text":"[graphcode] a letter that waits for the busy loop","recorded":true}],"sends":[]},"id":"AC3B5239-B439-4741-A35D-A6B2159C1DFF"}
+"""#.utf8)
+print("main thread:", HandoverBundle.tryOut(data).prefix(3000))
+print("in a task:", await Task.detached { HandoverBundle.tryOut(data) }.value.prefix(3000))
