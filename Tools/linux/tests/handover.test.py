@@ -477,7 +477,13 @@ class Sender:
 
     def got(self):
         pattern = re.compile(re.escape(self.title) + r" \d{4}")
-        return [m[0] for line in self.arrived() if (m := pattern.search(line))]
+        return [text for line in self.arrived() for text in pattern.findall(line)]
+
+    def beside(self, text):
+        """What arrived right after the message before `text`, as it came."""
+        lines, before = self.arrived(), f"{self.title} {int(text[-4:]) - 1:04}"
+        place = next((n for n, line in enumerate(lines) if before in line), 0)
+        return "\n        ".join(repr(line[-300:]) for line in lines[place:place + 6])
 
     def met_a_kill(self, began, ended):
         """A daemon says `posted` a moment before the post is on its disk, with or without a
@@ -534,7 +540,7 @@ class Sender:
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
         for text, *_, step, words in self.calls:
             if text in self.sent and text not in got:
-                self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}")
+                self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
 
@@ -741,6 +747,10 @@ class World:
     def look_if_stuck(self):
         """Shows both sides once for each step that takes over a minute. False, so it can be waited in."""
         place, now = self.mac.place(), time.monotonic()
+        trouble = (self.mac.record() or {}).get("trouble")
+        if trouble and (place, trouble) not in self.shown:
+            self.shown.add((place, trouble))
+            self.say(f"     {self.name}: waits in {place}: {trouble}")
         if place != self.stuck[0]:
             self.stuck = (place, now)
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
