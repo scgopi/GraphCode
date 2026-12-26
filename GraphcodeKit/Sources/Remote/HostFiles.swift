@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-  import FoundationNetworking
-#endif
-
 /// Where the Linux files come from. The Mac fetches and checks them; the host needs no
 /// internet access of its own.
 public protocol HostFiles: Sendable {
@@ -32,11 +28,20 @@ public struct FolderHostFiles: HostFiles {
 }
 
 /// The files attached to the GitHub release of exactly this version.
+///
+/// Fetched with the system's `curl`: URLSession would make the Linux daemon itself depend on
+/// libcurl, which a clean host does not have.
 public struct ReleaseHostFiles: HostFiles {
-  public let version: String
+  static let largestBytes = 300_000_000
 
-  public init(version: String = DaemonIdentity.version) {
+  public let version: String
+  private let runner: any ProcessRunner
+
+  public init(
+    version: String = DaemonIdentity.version, runner: any ProcessRunner = FoundationProcessRunner()
+  ) {
     self.version = version
+    self.runner = runner
   }
 
   /// Stable releases are tagged `v0.1.91`, betas `0.1.91-beta3`.
@@ -46,21 +51,41 @@ public struct ReleaseHostFiles: HostFiles {
     return URL(string: "https://github.com/scgopi/GraphCode/releases/download/\(tag)/\(name)")
   }
 
+  private static var curl: URL {
+    #if os(Windows)
+      return URL(fileURLWithPath: "C:\\Windows\\System32\\curl.exe")
+    #else
+      return URL(fileURLWithPath: "/usr/bin/curl")
+    #endif
+  }
+
+  /// Without the person's `.curlrc`, and only over https, redirects included.
+  static func arguments(for url: URL) -> [String] {
+    [
+      "-q", "-fsSL", "--proto", "=https", "--connect-timeout", "20", "--max-time", "600",
+      "--max-filesize", String(largestBytes), "--", url.absoluteString,
+    ]
+  }
+
   public func contents(of name: String) async throws -> Data {
     guard let url = Self.url(of: name, version: version) else {
       throw HostSetupError.filesUnavailable("this build of GraphCode is not a release")
     }
-    let request = URLRequest(url: url, timeoutInterval: 300)
-    let (data, response): (Data, URLResponse)
+    let result: ProcessResult
     do {
-      (data, response) = try await URLSession.shared.data(for: request)
+      result = try await runner.run(
+        ProcessRequest(executable: Self.curl, arguments: Self.arguments(for: url)),
+        timeout: .seconds(660))
     } catch {
-      throw HostSetupError.filesUnavailable(error.localizedDescription)
+      throw HostSetupError.filesUnavailable("the download did not finish")
     }
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-      throw HostSetupError.filesUnavailable("release \(version) has no \(name)")
+    switch result.exitCode {
+    case 0: return result.standardOutput
+    case 22: throw HostSetupError.filesUnavailable("release \(version) has no \(name)")
+    default:
+      let detail = String(decoding: result.standardError.prefix(300), as: UTF8.self)
+      throw HostSetupError.filesUnavailable(detail.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    return data
   }
 }
 

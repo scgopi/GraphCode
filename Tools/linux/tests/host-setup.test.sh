@@ -26,6 +26,7 @@ folder="${archive%.tar.gz}"
 work="$(mktemp -d /tmp/gchost.XXXXXX)"
 export GRAPHCODE_SUPPORT_DIR="$work/mac" ZMX_DIR="$work/zmx"
 mkdir -p "$GRAPHCODE_SUPPORT_DIR" "$ZMX_DIR"
+chmod 711 "$work"
 : >"$GRAPHCODE_SUPPORT_DIR/remote-daemons.on"
 
 failures=0
@@ -53,6 +54,7 @@ make_version 1.0.3 'mv graphcoded graphcoded.real
     "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded'
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
+chmod 644 "$work/host.sh"
 if command -v shellcheck >/dev/null; then
   case_name=script
   if out="$(shellcheck -s dash -S warning -e SC2015,SC2034,SC3043 "$work/host.sh")"; then ok shellcheck; else bad shellcheck "$out"; fi
@@ -102,6 +104,10 @@ whole_life() { # systemd|detached
   sudo install -m 755 "$work/files-1.0.0/u/$folder/zmx" /usr/local/bin/zmx
   new_session 00000000-0000-0000-0000-000000000001
   before="$(sessions)"
+  if [[ -z "$before" ]]; then
+    bad "a session runs before setup" "$(on_host 'exec zsh -l -i -c "type zmx; env | grep -E \"ZMX|XDG|TMP|HOME\"; zmx ls; echo rc=\$?; ls -la /run/user ~/.local ~/.local/state; zmx run probe -d sleep 5; echo rc=\$?"' 2>&1)"
+    return
+  fi
   clean="$(host_state)"
 
   out="$(drive check)"
@@ -109,6 +115,7 @@ whole_life() { # systemd|detached
   has "check counts the session" "$out" '^sessions=1$'
   first="$(install_version 1.0.0)"
   has "install tests the files" "$first" '^1\.0\.0-[0-9a-f]{8}$'
+  if [[ -z "$first" ]]; then drive install "$work/files-1.0.0" 1.0.0; return; fi
   expect "installing changes nothing but its own folders" "$(host_state)" "$clean"
   expect "installing starts nothing" "$(daemon_pid)" ""
   expect "installing again is accepted" "$(install_version 1.0.0)" "$first"

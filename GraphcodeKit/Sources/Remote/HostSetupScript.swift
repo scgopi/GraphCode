@@ -447,6 +447,6 @@ enum HostSetupScript {
       start) [ $# = 2 ] || fail bad-request; start "$2";;
       *) fail bad-request;;
     esac
-    say done yes
+    say "done" yes
     """#
 }
