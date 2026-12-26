@@ -516,9 +516,12 @@ class Sender:
         return any(began <= kill <= ended + 0.05 for kill in self.world.mac.kills)
 
     def held_by_mac(self):
-        """Sent while the project stood still and the Mac was connected: the Mac has them."""
-        still = TO_HOST[TO_HOST.index("freeze"):TO_HOST.index("service")]
-        return [text for text, *_, step, _ in self.calls if step in still]
+        """The ones in the Mac's own file of what it holds for the project."""
+        found = ""
+        for path in glob.glob(f"{self.world.mac.support}/handover/held/outbox-*.log"):
+            with contextlib.suppress(OSError), open(path, errors="replace") as file:
+                found += file.read()
+        return [text for text in self.sent if text in found]
 
     @staticmethod
     def is_two_ways(got):
@@ -563,8 +566,10 @@ class Sender:
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and {order}",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
-        for text, *_, step, words in self.calls:
+        for text, _, ended, _, step, words in self.calls:
             if text in self.sent and text not in got:
+                if later := [kill - ended for kill in self.world.mac.kills if kill >= ended]:
+                    self.world.say(f"     {self.world.name}: {text} was answered {min(later) * 1000:.0f} ms before a kill")
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
                 self.world.missing.append((self, text))
