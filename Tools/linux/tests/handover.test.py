@@ -714,6 +714,13 @@ class World:
             self.nodes(self.host if owner == "host" else None) & self.made, self.made)
         self.leftovers(title)
 
+    def traces(self):
+        """What a call of a handover could change: the Mac's step, the owner, marks and freezes."""
+        names = self.host.files(r"handover/.*")
+        return self.mac.place(), self.host.owner(), {
+            name: self.host.read(f".graphcode/{name}") for name in names if name.endswith((".mark", ".freeze"))
+        }, names
+
     def leftovers(self, title):
         self.same(f"{title}: no handover is under way", self.mac.record(), None)
         here = [
@@ -969,11 +976,63 @@ def link_silent(world):
             noticed = until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
             took = time.monotonic() - began
             world.expect(f"{name}: the silent call ends after {took:.0f} s", noticed, world.mac.record())
+            # Woken only now, so that the Mac has gone on by the time the late call gets to its work.
+            outcome = world.finish(since, 200)
+            goes_on = outcome in ("finished", "over")
+            world.expect(f"{name} goes on over a new connection", goes_on, outcome)
+            settled = world.traces()
         finally:
             silence("CONT")
-        world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
         time.sleep(10)
+        if goes_on:
+            world.same(f"{name}: the call that wakes up late changes nothing", world.traces(), settled)
+        else:
+            world.same(f"{name} finishes once it wakes up", world.finish(since) in ("finished", "over"), True)
         world.check(owner, f"{name}, silent in {place}")
+
+
+def host_clock(world):
+    """The Mac is gone for good after the freeze. The host works again when its clock ends, and
+    what is done there meanwhile gets to the Mac with a later copy."""
+    world.make_project()
+    world.move("handOver")
+    host, number = world.host, world.host.owner()[1]
+    since = world.begin("takeBack")
+    until(lambda: world.mac.place() in ("copy", None), HANDOVER_LIMIT, 0.003)
+    world.mac.stop(signal.SIGKILL)
+    began, place = time.monotonic(), world.mac.place()
+    frozen = lambda: host.files(r"handover/.*\.freeze")  # noqa: E731
+    world.expect(f"the Mac is gone in {place}, and the project is frozen", place == "copy" and frozen(), frozen())
+
+    def create(title):
+        return host.graphcode(
+            "node", "create", host.project, "--title", title, "--type", "goal", "--goal", "x",
+            "--backend", "claudeCode", session=world.loops[0])
+
+    early = create("Early")
+    world.expect("a frozen project takes no new loop", early.returncode != 0, early.text)
+    until(lambda: not frozen(), 1100, 2)
+    took = time.monotonic() - began
+    world.expect(f"the host waits 15 minutes for the Mac, here {took:.0f} s", 890 <= took <= 960, took)
+    owner = host.owner()
+    world.expect("then it raises the number and stays the owner", owner[0] == "host" and owner[1] > number, (number, owner))
+
+    known = world.nodes(host)
+    done = until(lambda: (lambda d: d if d.returncode == 0 else None)(create("Meanwhile")), 60, 2)
+    made = until(lambda: world.nodes(host) - known, 30, 1) or set()
+    world.expect("and a loop can be made there again", done and len(made) == 1, (done and done.text, made))
+    session = f"graphcode-{next(iter(made))}"
+    world.same("which starts", bool(until(lambda: host.launches()[session], 45, 1)), True)
+    world.loops.append(session)
+    world.made |= made
+    world.before = host.sessions()
+    posted = host.graphcode("mail", "post", host.project, "written meanwhile", session=world.loops[0])
+    world.same("and its loops can post", posted.returncode, 0)
+
+    world.mac.start()
+    world.same("the return goes on once the Mac is back", world.finish(since) in ("finished", "over"), True)
+    world.check("mac", "after the late return")
+    world.same("the post is on the Mac once", world.room(world.mac, world.path).count("written meanwhile"), 1)
 
 
 def host_away(world):
@@ -1007,7 +1066,10 @@ SCENARIOS = {
     "second_mac": (second_mac, "systemd"),
     "link_silent": (link_silent, "systemd"),
     "host_away": (host_away, "systemd"),
+    "host_clock": (host_clock, "systemd"),
 }
+# Waits for 15 real minutes, so it runs only when it is named.
+SLOW = {"host_clock"}
 
 
 def main():
@@ -1027,6 +1089,7 @@ def main():
         sys.exit("handover: runs only on a disposable Linux CI machine")
     rig = Rig(os.path.abspath(options.artifacts))
     results = {}
+    chosen = options.only or [name for name in SCENARIOS if name not in SLOW]
 
     def go(number, name):
         scenario, service = SCENARIOS[name]
@@ -1048,12 +1111,12 @@ def main():
 
     threads = [
         threading.Thread(target=go, args=(number, name))
-        for number, name in enumerate(options.only or SCENARIOS, 1)]
+        for number, name in enumerate(chosen, 1)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    failed = [n for n in (options.only or SCENARIOS) if n not in results or results[n].failures]
+    failed = [n for n in chosen if n not in results or results[n].failures]
     passed = sum(line.startswith("handover: ok") for w in results.values() for line in w.lines)
     for name, world in results.items():
         for gap in sorted(set(world.gaps)):
