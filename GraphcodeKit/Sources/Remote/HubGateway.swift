@@ -47,6 +47,12 @@ actor HubGateway {
 
   func drain() async { await sender.drain() }
 
+  /// Takes over a message that was held here for a project the Mac has back. `.applied` once it
+  /// is on this machine's disk, or at the Mac.
+  func pass(_ relayed: RelayedCommand) async -> RelayReply {
+    await sender.forward(relayed, limit: .seconds(5)).reply
+  }
+
   /// Runs `command` for a v1 client. Every answer goes through `deliver`. Without `mayOpen` an
   /// open shows what was last known: on the Mac, opening an unknown folder makes a project.
   func run(

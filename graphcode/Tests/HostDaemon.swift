@@ -67,6 +67,7 @@ final class HostDaemon: @unchecked Sendable {
   let registry: ProjectRegistry
   private let listener: HostListener
   private let received: Counter
+  let connections: Counter
   private let path: String
 
   /// Commands that arrived over any connection, the announcement and the opens included.
@@ -91,11 +92,13 @@ final class HostDaemon: @unchecked Sendable {
       at: rig.hostSocket, registry: registry, capabilities: capabilities, isServing: isServing)
   }
 
-  /// `registry` behind a socket at `path`: a Mac's, or a host's that another test made.
+  /// `registry` behind a socket at `path`: a Mac's, or a host's that another test made. The
+  /// first `dropping` connections are accepted and closed without a word.
   init(
     at path: String, registry: ProjectRegistry, capabilities: [String]? = ["relay.v1"],
-    isServing: Bool? = nil
+    isServing: Bool? = nil, dropping: Int = 0
   ) throws {
+    let taken = Counter()
     let replayStore = DaemonReplayStore()
     let received = Counter()
     var policy = DaemonConnectionSession.Policy.unix
@@ -103,7 +106,10 @@ final class HostDaemon: @unchecked Sendable {
     self.registry = registry
     self.received = received
     self.path = path
+    connections = taken
     listener = try HostListener(at: path) { [policy] client in
+      taken.add()
+      guard taken.value > dropping else { return }
       let connection = BufferedUnixSocketConnection(
         fileDescriptor: client, closesDescriptorOnClose: false)
       let session = DaemonConnectionSession(
