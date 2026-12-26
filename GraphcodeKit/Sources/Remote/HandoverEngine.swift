@@ -157,6 +157,7 @@ actor HandoverEngine {
         if record.direction == .toMac, record.step == .own, owner.owner == .host {
           // The host thawed itself and has worked since, so the copy is old.
           restarts += 1
+          record.round += 1
           record.step = .freeze
           record.firstNumber = owner.number
           record.manifest = nil
@@ -186,6 +187,7 @@ actor HandoverEngine {
 
   private func beginUndo(_ record: inout HandoverRecord, because reason: String) throws {
     record.undo = .init(reason: reason)
+    record.round += 1
     record.trouble = nil
     record.waitingSince = nil
     try records.save(record)
@@ -210,6 +212,8 @@ actor HandoverEngine {
     switch record.step {
     case .check: try await check(&record)
     case .hold: try await bounded(.seconds(600)) { [mac] in try await mac.hold(current) }
+    case .hostFiles:
+      try await bounded(.seconds(1_500)) { [host] in try await host.installFiles(current) }
     case .freeze: try await bounded(.seconds(300)) { try await source.freeze(current) }
     case .fence: try await fence(&record)
     case .copy:
@@ -246,6 +250,7 @@ actor HandoverEngine {
       if !toHost {
         try await bounded(.seconds(300)) { [host] in try await host.removeService(current) }
       }
+    case .close: try await bounded(limit) { [host] in try await host.close(current) }
     }
   }
 
@@ -368,6 +373,7 @@ actor HandoverEngine {
         found.owner == record.direction.newOwner
       {
         record.undo = nil
+        record.round += 1
         record.step = .own
         record.ownedNumber = found.number
         record.trouble = nil
@@ -432,6 +438,10 @@ actor HandoverEngine {
       guard record.hasReached(.copy) else { return }
       try await bounded(limit) { try await target.discard(current) }
     case .unfence: try await unfence(&record)
+    case .close:
+      // Before these the host has changed nothing that matters, and may be away for good.
+      guard record.hasReached(toHost ? .fence : .freeze) else { return }
+      try await bounded(limit) { [host] in try await host.close(current) }
     }
   }
 

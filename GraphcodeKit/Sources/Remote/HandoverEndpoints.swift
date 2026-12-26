@@ -1,17 +1,5 @@
 import Foundation
 
-/// What a project is made of while it travels, always under the host's name for it.
-struct HandoverBundle: Equatable, Sendable {
-  /// Relative path to contents.
-  var files: [String: Data]
-
-  /// Changes with any name or any byte.
-  var manifest: String {
-    let lines = files.keys.sorted().map { "\(GraphcodeSHA256.hex(files[$0] ?? Data())) \($0)\n" }
-    return GraphcodeSHA256.hex(Data(lines.joined().utf8))
-  }
-}
-
 /// The host's ownership record as it was read. `owner` is nil when there is none.
 struct HandoverOwner: Equatable, Sendable {
   var number: Int
@@ -54,6 +42,12 @@ enum HandoverFailure: Error, Equatable {
 
 /// The calls either machine answers. Each has its own time limit, can be repeated, and has
 /// done all of its work when it returns.
+///
+/// The engine stops waiting at the limit, and the call can still get to its work after that.
+/// So right before its effect, under the lock that guards it, every call that changes something
+/// compares `record.position`: on the Mac with the saved record, on the host with the highest
+/// one it has seen of `record.id`. It does nothing when it is behind, or the attempt is over.
+/// Only the ownership record is guarded by its number instead.
 protocol HandoverSide: Sendable {
   /// Stops everything that changes the project or starts its loops, waits for what is under
   /// way, and saves it. Lasts across a restart. Commands are held from here on.
@@ -104,6 +98,9 @@ protocol HandoverHost: HandoverSide {
   ) async throws -> Int
   /// Removes the ownership record if it is number 1 and `attempt` wrote it.
   func forgetOwner(attempt: UUID, _ record: HandoverRecord) async throws
+  /// Installs GraphCode's files for the host without starting anything, and refuses unless
+  /// they are exactly this Mac's version. An undo leaves them.
+  func installFiles(_ record: HandoverRecord) async throws
   func startService(_ record: HandoverRecord) async throws
   /// Gives the host's daemon this Mac's settings and keeps the ones it had. It must have them
   /// before it owns the project, because from then on it may open it by itself.
@@ -113,4 +110,6 @@ protocol HandoverHost: HandoverSide {
   func removeService(_ record: HandoverRecord) async throws
   /// Forgets the project and every name of it, and checks that the Mac's name is refused.
   func letGo(_ record: HandoverRecord) async throws
+  /// The attempt is over: no call of it has an effect any more, except this one again.
+  func close(_ record: HandoverRecord) async throws
 }
