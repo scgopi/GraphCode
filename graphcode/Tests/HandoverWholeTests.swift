@@ -111,6 +111,8 @@ struct HandoverWholeTests: ProjectHubTesting {
       try await world.director.handOver(world.project, confirmedProjects: [])
       #expect(await world.ended() == .finished)
       #expect(try world.host.owner()?.owner == .host)
+      let arrivals = HandoverArrivals(supportDirectory: world.host.support)
+      #expect(await settles { arrivals.allOwned().map(\.stage) == [.settled] })
       #expect(
         try SeenOwnership(directory: world.mac.rig.directory).number(ofMacName: world.project)
           == world.host.owner()?.number)
@@ -383,15 +385,6 @@ struct HandoverWholeTests: ProjectHubTesting {
       }
     }
   }
-
-  @Test
-  func versionsComeInTheOrderOfTheirRelease() {
-    let order = ["0.1.9", "0.1.91-beta9", "0.1.91", "0.1.92-beta1", "0.1.92-beta10", "0.1.92"]
-    let versions = order.compactMap { HostVersion($0) }
-    #expect(versions.count == order.count && versions == versions.sorted())
-    #expect(HostVersion(id: "0.1.92-beta1-0badc0de")?.description == "0.1.92-beta1")
-    #expect(HostVersion(id: "0.1.92-beta1") == nil && HostVersion("unversioned") == nil)
-  }
 }
 
 /// A daemon that was killed in a handover and finds its record when it starts again.
@@ -422,5 +415,14 @@ struct HandoverRestartTests: ProjectHubTesting {
           })
       }
     }
+  }
+
+  @Test
+  func versionsComeInTheOrderOfTheirRelease() {
+    let order = ["0.1.9", "0.1.91-beta9", "0.1.91", "0.1.92-beta1", "0.1.92-beta10", "0.1.92"]
+    let versions = order.compactMap { HostVersion($0) }
+    #expect(versions.count == order.count && versions == versions.sorted())
+    #expect(HostVersion(id: "0.1.92-beta1-0badc0de")?.description == "0.1.92-beta1")
+    #expect(HostVersion(id: "0.1.92-beta1") == nil && HostVersion("unversioned") == nil)
   }
 }
