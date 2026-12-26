@@ -13,15 +13,7 @@ public struct ProjectNames: Equatable, Sendable {
     case host
   }
 
-  public struct Pair: Equatable, Sendable {
-    public var macName: String
-    public var hostName: String
-
-    public init(macName: String, hostName: String) {
-      self.macName = macName
-      self.hostName = hostName
-    }
-  }
+  public typealias Pair = ProjectNamePair
 
   public enum TranslationError: Error, Equatable {
     /// The value names a project this host's daemon does not own.
@@ -38,10 +30,12 @@ public struct ProjectNames: Equatable, Sendable {
     case host
   }
 
+  let pairs: [Pair]
   private let hostNames: [String: String]
   private let macNames: [String: String]
 
   public init(_ pairs: [Pair]) {
+    self.pairs = pairs
     hostNames = Dictionary(
       pairs.map { (ProjectRegistry.canonicalize($0.macName), $0.hostName) },
       uniquingKeysWith: { first, _ in first })
@@ -122,7 +116,8 @@ public struct ProjectNames: Equatable, Sendable {
           projectPath: try commandName(relayed.projectPath, to: side),
           command: try translate(relayed.command, to: side)))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
-      .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce:
+      .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
+      .nameProjects:
       return command
     }
   }

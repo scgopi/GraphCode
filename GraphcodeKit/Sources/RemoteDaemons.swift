@@ -35,11 +35,16 @@ public enum RemoteDaemons {
   }
 
   static func isServing(directory: URL) -> Bool {
-    if FileManager.default.fileExists(atPath: hostMark(in: directory).path) { return true }
+    if isHost(directory: directory) { return true }
     let list = DelegatedProjects(directory: directory)
     guard FileManager.default.fileExists(atPath: list.fileURL.path) else { return false }
     // A list nobody can read may still name a project. `load` would log it on every save.
     return (try? list.read().isEmpty) != true
+  }
+
+  /// Whether this machine's daemon owns projects that a Mac shows.
+  static func isHost(directory: URL) -> Bool {
+    FileManager.default.fileExists(atPath: hostMark(in: directory).path)
   }
 
   /// Written on a host by setup: this machine's daemon owns projects.
