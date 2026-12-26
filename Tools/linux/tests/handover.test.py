@@ -712,6 +712,16 @@ class World:
         # A daemon that dies between its last step and the event tells nobody.
         return until(outcome, 5) or "over"
 
+    def unsent(self):
+        """The host's outboxes by name, with how many lines and which numbered messages they hold."""
+        found = {}
+        for name in self.host.files(r"(.*/)?[^/]*outbox[^/]*"):
+            lines = self.host.read(f".graphcode/{name}").splitlines()
+            numbers = sorted({m[0] for m in re.finditer(r"[^\"]*? \d{4}(?=\")", "\n".join(lines))})
+            if lines:
+                found[name] = (len(lines), numbers[:2] + ["..."] + numbers[-2:] if numbers else [])
+        return found
+
     def look_if_stuck(self):
         """Shows both sides once for each step that takes over a minute. False, so it can be waited in."""
         place, now = self.mac.place(), time.monotonic()
@@ -916,8 +926,10 @@ def disturbed(world, act):
         time.sleep(5)
         for sender in senders:
             sender.stop()
+        world.say(f"     {world.name}: unsent on the host right after {name}: {world.unsent()}")
         for sender in senders:
             sender.judge()
+        world.say(f"     {world.name}: unsent on the host at the end: {world.unsent()}")
         world.check(owner, f"after {name}")
 
 
