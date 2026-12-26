@@ -110,6 +110,13 @@ Owns `ProjectRegistry.swift`.
   Mac still owns, reach it there too. Everything they can do today must work through
   `hub.sock`, for the Python client and for the real CLI, live answers included.
 - Offline: clients keep the last graph. How the app marks it offline is phase 5.
+- `graphcoded/Sources/main.swift` still chooses protocol v2, the instance lock, the backlog and
+  the replay cleanup by the flag alone. Use `RemoteDaemons.isServing`, or a project handed over
+  is cut off when the flag goes off. Read it so that a list that gains its first entry works
+  without a restart, or say in the pull request that a restart is needed.
+- A command for a project whose owner is not settled gets a retry, never a final refusal.
+  The ownership check itself comes in phase 4.
+- Build the two-daemon proof below as a script that anyone can run again, in throwaway folders.
 
 ## Proof for the phase
 
