@@ -436,6 +436,58 @@ struct HostSupplyLinkTests: ProjectHubTesting {
   }
 
   @Test
+  func settingsCountOnlyOnceConfirmedOnTheConnectionThereIsNow() async throws {
+    try await withMac { mac in
+      try Data().write(to: RemoteDaemons.hostMark(in: hostDirectory(mac.rig)))
+      let location = mac.rig.location
+      func missing() async -> String? { await mac.registry.missingSettings(on: location) }
+      #expect(await missing()?.contains("is not connected") == true)
+
+      let daemon = try HostDaemon(mac.rig, capabilities: Self.current, isServing: true)
+      _ = await mac.window(restoring: true)
+      let isConfirmed = await settles { await missing() == nil }
+      #expect(isConfirmed)
+
+      // A change counts as missing until the host has it too.
+      choose(.acceptEdits, on: mac.rig)
+      #expect(await missing() != nil)
+      let isConfirmedAgain = await settles {
+        await mac.registry.followHosts()
+        return await missing() == nil
+      }
+      #expect(isConfirmedAgain)
+      #expect(mode(on: mac.rig) == .acceptEdits)
+
+      try Data("{".utf8).write(to: mac.rig.directory.appendingPathComponent("settings.json"))
+      let isUnreadable = await settles {
+        await mac.registry.followHosts()
+        return await missing()?.contains("cannot be read") == true
+      }
+      #expect(isUnreadable)
+      choose(.acceptEdits, on: mac.rig)
+
+      // What an earlier connection confirmed says nothing about this one.
+      daemon.stop()
+      let isLost = await settles { await missing() != nil }
+      #expect(isLost)
+    }
+  }
+
+  @Test
+  func anOlderHostNeverConfirmsTheSettings() async throws {
+    try await withMac { mac in
+      let daemon = try HostDaemon(mac.rig, isServing: true)
+      defer { daemon.stop() }
+      _ = await mac.window(restoring: true)
+      let isSaid = await settles {
+        await mac.registry.missingSettings(on: mac.rig.location)?
+          .contains("update graphcode there") == true
+      }
+      #expect(isSaid)
+    }
+  }
+
+  @Test
   func aDaemonThatIsNoHostTakesNeither() async throws {
     try await withMac { mac in
       let daemon = try HostDaemon(mac.rig, capabilities: Self.current, isServing: true)
