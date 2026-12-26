@@ -1189,6 +1189,50 @@ def return_called_off(world):
     given_up(world, "takeBack", lambda: world.window.ask("cancel", projectPath=world.path))
 
 
+def left_behind(world):
+    """The link breaks while the host's daemon runs and does not own the project yet. Its loops'
+    messages stay there, the handover is called off, and the Mac fetches them once the daemon is gone."""
+    world.make_project()
+    host, mac, ends = world.host, world.mac, threading.Event()
+
+    def cut():
+        # Only the link: the calls of the setup have connections of their own.
+        while not ends.wait(0.2):
+            run("sudo", "pkill", "-KILL", "-u", host.user, "-f", r'S="\$D/hub\.sock"')
+
+    def waiting():
+        return sum(int(re.search(r"(\d+) not", count)[1]) for count, _ in world.unsent().values())
+
+    senders = world.send_all_ways("left", 3)
+    cutter = threading.Thread(target=cut, daemon=True)
+    cutter.start()
+    try:
+        since = world.begin("handOver")
+        until(lambda: (world.mac.step() or "own") == "own", HANDOVER_LIMIT, 0.01)
+        until(lambda: waiting() >= 12 or mac.step() != "own", 60, 1)
+        # What is sent after the end goes straight to the Mac, ahead of these.
+        for sender in senders:
+            sender.stop()
+        left, step = waiting(), mac.step()
+        world.expect(f"{left} messages wait on the host, and the handover in {step}", left >= 12 and step == "own", world.unsent())
+        world.window.ask("cancel", projectPath=world.path)
+        world.same("it is undone without the link", world.finish(since), "undone")
+    finally:
+        ends.set()
+        cutter.join()
+    notes = lambda: glob.glob(f"{mac.support}/handover/leftovers/*.json")  # noqa: E731
+    world.expect("the Mac has fetched what was left", until(lambda: not notes(), 120, 1), notes())
+    files = [os.path.basename(name) for name in host.files(r"relay/outbox-.*")]
+    world.expect(
+        "the host's file is put aside", len(files) == 1 and re.search(r"\.log\.taken-[0-9a-f]{64}$", files[0]), files)
+    told = [line for line in mac.log(20000).splitlines() if "event=host-leftovers" in line]
+    world.expect("none of them was refused", told and "refused=0 unreadable=0" in told[-1], told)
+    world.say(f"     {world.name}: {told[-1][25:] if told else 'nothing in the log'}")
+    for sender in senders:
+        sender.judge()
+    world.check("mac", "called off with messages left behind")
+
+
 def flag_turned_off(world):
     """The feature is turned off in each step. A project can still be taken back."""
     world.make_project()
@@ -1437,6 +1481,8 @@ SCENARIOS = {
     "link_cut_detached": (link_cut, "detached"),
     "called_off": (called_off, "systemd"),
     "return_called_off": (return_called_off, "systemd"),
+    "left_behind": (left_behind, "systemd"),
+    "left_behind_detached": (left_behind, "detached"),
     "flag_turned_off": (flag_turned_off, "detached"),
     "second_mac": (second_mac, "systemd"),
     "link_silent": (link_silent, "systemd"),
