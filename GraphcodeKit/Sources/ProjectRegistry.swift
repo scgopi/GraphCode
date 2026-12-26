@@ -649,6 +649,8 @@ public actor ProjectRegistry {
     await followHosts()
     if RemoteDaemons.isHost(directory: persistenceDirectory) {
       Task { await gateway.drain() }
+      // So that a loop's first message to a project can wait when the Mac goes away.
+      Task { await gateway.recentProjects() }
     }
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
