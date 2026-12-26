@@ -104,7 +104,7 @@ extension WorkspaceClient: DependencyKey {
       GraphcodeSettingsStore.setDefaultBackend(backend)
       // Then the live model, so the Settings pane shows the choice and its next save
       // does not write back over it — the lesson `OnboardingView` records.
-      await MainActor.run { SettingsModel.shared.settings = GraphcodeSettingsStore.load() }
+      await MainActor.run { SettingsModel.shared.settings = GraphcodeSettingsStore.loadOwn() }
     },
     finishStarter: { WorkspaceStarter.clear() },
     otherOpen: {
