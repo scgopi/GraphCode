@@ -1772,6 +1772,7 @@ public actor ProjectRegistry {
     else { return false }
     let deadline = HubGateway.answerBy
     var command = command
+    var mayOpen = true
     switch command {
     case .listRecentProjects:
       let own = persistence.loadRecentProjects()
@@ -1788,7 +1789,9 @@ public actor ProjectRegistry {
         case .refused(let reason):
           await send(.errorOccurred(reason), to: connectionID)
           return true
-        case .name(let name):
+        // The Mac refuses to open an unknown name of a remote project, but not of a folder.
+        case .name(path, let isCurrent): mayOpen = isCurrent
+        case .name(let name, _):
           let names = ProjectNames([.init(macName: name, hostName: path)])
           do {
             command = try names.translate(command, to: .mac)
@@ -1800,7 +1803,7 @@ public actor ProjectRegistry {
         }
       }
     }
-    await gateway.run(command, for: connectionID, by: deadline) { data in
+    await gateway.run(command, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
       try? await channel.sendEncodedV1Event(data)
     }
     // It may have left while the Mac was thinking, and then nothing else ends its passage.
