@@ -6,79 +6,82 @@ import Foundation
   import Glibc
 #endif
 
-/// How far the host has seen each handover: `<support directory>/handover/<id>.mark`.
-///
-/// The Mac stops waiting for a call long before the call has to end, so one can get to its work
-/// after the Mac has gone on or given the handover up. Such a call has no effect.
-struct HandoverMarks: Sendable {
-  enum MarkError: Error, Equatable {
-    /// The Mac has gone on since this call was made.
-    case over
-    case damaged
-    case locked
-  }
-
-  private struct Mark: Codable {
-    var position: HandoverRecord.Position
-    var isClosed: Bool
-  }
-
-  /// A call has no effect once it is this old, so nothing can come after the mark is gone.
-  static let callsLast: TimeInterval = 3_600
-  static let marksLast: TimeInterval = 7 * 86_400
-
-  private let directory: URL
-  private let now: @Sendable () -> Date
-
-  init(supportDirectory: URL, now: @escaping @Sendable () -> Date = { Date() }) {
-    directory = supportDirectory.appendingPathComponent("handover", isDirectory: true)
-    self.now = now
-  }
-
-  /// Runs `effect` unless the call is late. One at a time on this machine, so a call that takes
-  /// the place of another starts after that one has ended.
+// A Windows machine is never the host of a handover, and has no `flock`.
+#if !os(Windows)
+  /// How far the host has seen each handover: `<support directory>/handover/<id>.mark`.
   ///
-  /// `started` is when this machine got the call.
-  func perform<Value>(
-    _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
-    _ effect: () throws -> Value
-  ) throws -> Value {
-    try DurableFile.createDirectory(directory)
-    let lock = open(
-      directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-    guard lock >= 0 else { throw MarkError.locked }
-    defer { close(lock) }
-    while flock(lock, LOCK_EX) != 0 {
-      guard errno == EINTR else { throw MarkError.locked }
+  /// The Mac stops waiting for a call long before the call has to end, so one can get to its work
+  /// after the Mac has gone on or given the handover up. Such a call has no effect.
+  struct HandoverMarks: Sendable {
+    enum MarkError: Error, Equatable {
+      /// The Mac has gone on since this call was made.
+      case over
+      case damaged
+      case locked
     }
-    let age = now().timeIntervalSince(started)
-    guard age >= 0, age < Self.callsLast else { throw MarkError.over }
-    removeOld()
 
-    let url = directory.appendingPathComponent("\(id.uuidString).mark")
-    if FileManager.default.fileExists(atPath: url.path) {
-      guard let mark = try? JSONDecoder().decode(Mark.self, from: Data(contentsOf: url)) else {
-        throw MarkError.damaged
+    private struct Mark: Codable {
+      var position: HandoverRecord.Position
+      var isClosed: Bool
+    }
+
+    /// A call has no effect once it is this old, so nothing can come after the mark is gone.
+    static let callsLast: TimeInterval = 3_600
+    static let marksLast: TimeInterval = 7 * 86_400
+
+    private let directory: URL
+    private let now: @Sendable () -> Date
+
+    init(supportDirectory: URL, now: @escaping @Sendable () -> Date = { Date() }) {
+      directory = supportDirectory.appendingPathComponent("handover", isDirectory: true)
+      self.now = now
+    }
+
+    /// Runs `effect` unless the call is late. One at a time on this machine, so a call that takes
+    /// the place of another starts after that one has ended.
+    ///
+    /// `started` is when this machine got the call.
+    func perform<Value>(
+      _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
+      _ effect: () throws -> Value
+    ) throws -> Value {
+      try DurableFile.createDirectory(directory)
+      let lock = open(
+        directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+      guard lock >= 0 else { throw MarkError.locked }
+      defer { close(lock) }
+      while flock(lock, LOCK_EX) != 0 {
+        guard errno == EINTR else { throw MarkError.locked }
       }
-      guard position >= mark.position, !mark.isClosed || closes else { throw MarkError.over }
-    }
-    // Before the effect: what is half done must keep an earlier call out too.
-    try DurableFile.replace(
-      url, with: JSONEncoder().encode(Mark(position: position, isClosed: closes)))
-    return try effect()
-  }
+      let age = now().timeIntervalSince(started)
+      guard age >= 0, age < Self.callsLast else { throw MarkError.over }
+      removeOld()
 
-  /// Both the marks of closed handovers and those whose Mac never came back.
-  private func removeOld() {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-    for name in names where name.hasSuffix(".mark") {
-      let url = directory.appendingPathComponent(name)
-      guard
-        let written = (try? FileManager.default.attributesOfItem(atPath: url.path))?[
-          .modificationDate] as? Date,
-        now().timeIntervalSince(written) > Self.marksLast
-      else { continue }
-      try? FileManager.default.removeItem(at: url)
+      let url = directory.appendingPathComponent("\(id.uuidString).mark")
+      if FileManager.default.fileExists(atPath: url.path) {
+        guard let mark = try? JSONDecoder().decode(Mark.self, from: Data(contentsOf: url)) else {
+          throw MarkError.damaged
+        }
+        guard position >= mark.position, !mark.isClosed || closes else { throw MarkError.over }
+      }
+      // Before the effect: what is half done must keep an earlier call out too.
+      try DurableFile.replace(
+        url, with: JSONEncoder().encode(Mark(position: position, isClosed: closes)))
+      return try effect()
+    }
+
+    /// Both the marks of closed handovers and those whose Mac never came back.
+    private func removeOld() {
+      let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+      for name in names where name.hasSuffix(".mark") {
+        let url = directory.appendingPathComponent(name)
+        guard
+          let written = (try? FileManager.default.attributesOfItem(atPath: url.path))?[
+            .modificationDate] as? Date,
+          now().timeIntervalSince(written) > Self.marksLast
+        else { continue }
+        try? FileManager.default.removeItem(at: url)
+      }
     }
   }
-}
+#endif
