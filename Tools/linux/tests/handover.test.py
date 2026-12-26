@@ -382,6 +382,29 @@ class Mac:
                     self.process.kill()
                     self.process.wait()
                 self.process = None
+                if number == signal.SIGKILL:
+                    self.keep_files()
+
+    def keep_files(self):
+        """What a killed daemon left on the disk, before the next one goes on with it."""
+        kept = f"{self.root}/kills/{len(self.kills)}"
+        for name in ("projects", "handover", "relay"):
+            with contextlib.suppress(OSError, shutil.Error):
+                shutil.copytree(f"{self.support}/{name}", f"{kept}/{name}")
+        with open(f"{kept}.txt", "w") as file:
+            step, now = self.step(), time.time()
+            file.write(f"killed in {step}\n")
+            for folder, _, names in os.walk(kept):
+                for name in names:
+                    path = f"{folder}/{name}"
+                    file.write(f"{os.path.relpath(path, kept)}, written {(now - os.stat(path).st_mtime) * 1000:.0f} ms before\n")
+            recent = [line for line in self.log(400).splitlines() if re.search(r"mailroomPost|persist|save|startup", line)]
+            file.write("\n".join(recent[-25:]) + "\n")
+
+    def at_kill(self, number):
+        with contextlib.suppress(OSError), open(f"{self.root}/kills/{number}.txt") as file:
+            return file.read()
+        return "nothing was kept"
 
     def graphcode(self, *arguments):
         return run(
@@ -566,10 +589,14 @@ class Sender:
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and {order}",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
-        for text, _, ended, _, step, words in self.calls:
+        for text, began, ended, _, step, words in self.calls:
             if text in self.sent and text not in got:
-                if later := [kill - ended for kill in self.world.mac.kills if kill >= ended]:
-                    self.world.say(f"     {self.world.name}: {text} was answered {min(later) * 1000:.0f} ms before a kill")
+                kills = self.world.mac.kills
+                if later := [n for n, kill in enumerate(kills, 1) if kill >= ended]:
+                    self.world.say(
+                        f"     {self.world.name}: {text} was answered {(kills[later[0] - 1] - ended) * 1000:.0f} ms before kill "
+                        f"{later[0]}, sent {(ended - began) * 1000:.0f} ms before that")
+                    print(f"    the Mac at that kill: {self.world.mac.at_kill(later[0])}", flush=True)
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
                 self.world.missing.append((self, text))
