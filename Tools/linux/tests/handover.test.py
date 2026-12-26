@@ -662,14 +662,20 @@ class World:
 
     def weigh(self, when):
         """Threads and open descriptors of both daemons. More at each look means that some are never closed."""
-        def count(pid, kind):
-            return len(run("sudo", "ls", f"/proc/{pid}/{kind}").stdout.split())
+        found = [
+            f"{side} {w[0]} threads {w[1]} descriptors {w[2]} MB" if w else f"{side} no daemon"
+            for side, w in self.weights().items()]
+        self.say(f"     {self.name}: weight {when}: {', '.join(found)}")
+
+    def weights(self):
+        """By side: threads, descriptors and the memory in use in MB, or None without a daemon."""
+        def of(pid):
+            count = [len(run("sudo", "ls", f"/proc/{pid}/{kind}").stdout.split()) for kind in ("task", "fd")]
+            memory = re.search(r"VmRSS:\s+(\d+)", run("sudo", "cat", f"/proc/{pid}/status").stdout)
+            return (*count, int(memory[1]) // 1024) if memory else None
 
         pids = {"Mac": self.mac.process and self.mac.process.pid, "host": self.host.daemon()}
-        found = [
-            f"{side} {count(pid, 'task')} threads {count(pid, 'fd')} descriptors" if pid else f"{side} no daemon"
-            for side, pid in pids.items()]
-        self.say(f"     {self.name}: weight {when}: {', '.join(found)}")
+        return {side: pid and of(pid) for side, pid in pids.items()}
 
     def make_project(self):
         """Two loops with sessions, one busy and one in a composite, started by the Mac."""
@@ -1165,6 +1171,40 @@ def link_cut(world):
     disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd"))
 
 
+def many_cuts(world):
+    """An hour in which every connection to the host breaks as soon as the Mac trusts it again, so
+    that it dials at once each time. Neither daemon may keep anything of a lost one."""
+    world.make_project()
+    world.move("handOver")
+    host, cuts, looks = world.host, 0, []
+    link = r'S="\$D/hub\.sock"'
+    started = up_since = time.monotonic()
+    before = world.weights(), host.daemon(), world.mac.process.pid
+    while (now := time.monotonic()) - started < 3600:
+        if world.mac.has_died():
+            raise Failed("the Mac's daemon ended by itself")
+        if not run("sudo", "pgrep", "-u", host.user, "-f", link).stdout:
+            up_since = now
+        elif now - up_since > 32:
+            run("sudo", "pkill", "-KILL", "-u", host.user, "-x", "sshd")
+            cuts, up_since = cuts + 1, now
+        if now - started > 60 * len(looks):
+            looks.append(world.weights())
+            world.weigh(f"after {len(looks) - 1} min and {cuts} cuts")
+            host.graphcode("mail", "post", world.mac.local, f"minute {len(looks):04}", session=world.loops[0])
+        time.sleep(1)
+    world.expect(f"the link was cut {cuts} times", cuts > 60, cuts)
+    world.same("both daemons are the ones from the start", (host.daemon(), world.mac.process.pid), before[1:])
+    for side in ("Mac", "host"):
+        for place, kind, most in ((0, "threads", 6), (1, "descriptors", 6), (2, "MB", 30)):
+            first, last = (sorted(look[side][place] for look in part)[5] for part in (looks[5:16], looks[-11:]))
+            world.expect(f"{side}: {first} {kind} in the first minutes, {last} in the last", last - first <= most)
+    until(lambda: any(f"minute {len(looks):04}" in t for t in world.room(world.mac, world.mac.local)), 120, 1)
+    posts = [int(m[1]) for t in world.room(world.mac, world.mac.local) if (m := re.search(r"minute (\d{4})", t))]
+    world.same("every minute's post arrived once and in order", posts, list(range(1, len(looks) + 1)))
+    world.check("host", "after an hour of cuts")
+
+
 def given_up(world, name, act, after=lambda: None):
     """One attempt for each step up to `own`, given up there. Once `own` has won it goes on."""
     order = TO_HOST if name == "handOver" else TO_MAC
@@ -1493,6 +1533,8 @@ SCENARIOS = {
     "host_killed": (host_killed, "systemd"),
     "link_cut": (link_cut, "systemd"),
     "link_cut_detached": (link_cut, "detached"),
+    "many_cuts": (many_cuts, "systemd"),
+    "many_cuts_detached": (many_cuts, "detached"),
     "called_off": (called_off, "systemd"),
     "return_called_off": (return_called_off, "systemd"),
     "left_behind": (left_behind, "systemd"),
@@ -1507,6 +1549,8 @@ SCENARIOS = {
 }
 # They wait for the real limits, 5 and 15 minutes.
 SLOW = ("call_stuck", "host_clock")
+# Longer than the job may take: only by name.
+BY_HAND = ("many_cuts", "many_cuts_detached")
 
 
 def main():
@@ -1524,7 +1568,8 @@ def main():
         sys.exit("handover: runs only on a disposable Linux CI machine")
     rig = Rig(os.path.abspath(options.artifacts))
     results = {}
-    chosen = options.only or [name for name in SCENARIOS if (name in SLOW) == options.slow]
+    chosen = options.only or [
+        name for name in SCENARIOS if (name in SLOW) == options.slow and name not in BY_HAND]
 
     # The same one can be asked for several times, to catch what happens rarely.
     labels = {n: name if chosen.count(name) == 1 else f"{name} {n}" for n, name in enumerate(chosen, 1)}
