@@ -88,7 +88,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
         ClaudeCodeTrust.ensureTrusted(directory: workingDirectory)
       }
     }
-    let view = TerminalSurfaceStore.shared.surface(for: surfaceID) {
+    let origin = remoteLocation.map {
+      TerminalOrigin(
+        projectPath: $0.projectPath, isRunByHost: DelegatedProjects().nameOnHost($0) != nil)
+    }
+    let view = TerminalSurfaceStore.shared.surface(for: surfaceID, origin: origin) {
       // A remote surface needs the daemon's socket present on its host before the
       // delivered CLI can reach the graph — same forward the daemon's own launches
       // keep alive, started here for the sessions only an attach ever creates.

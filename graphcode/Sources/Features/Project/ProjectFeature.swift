@@ -192,6 +192,11 @@ struct ProjectFeature {
     /// Cut, paste-to-move and the edge drag's refusals — see `ProjectFeature+Rewire`.
     var rewire = RewireState()
 
+    /// The machine whose daemon runs this project, `nil` when that is this Mac.
+    var host: HostStatus?
+    /// Counts what was asked for and held while the host is away, so the notice can answer.
+    var heldRequests = 0
+
     var id: String { graph.project.path }
 
     init(graph: LoopGraph) {
@@ -411,7 +416,8 @@ struct ProjectFeature {
           // Not this feature's concern: AppFeature routes the listing to `welcome`
           // and folds a delta into the snapshot it holds before routing it here.
           break
-        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
+          .handover, .hostsChanged:
           break  // Quick chats belong to no project — AppFeature owns them.
         }
         return .none

@@ -26,10 +26,12 @@ struct ProjectSettingsView: View {
   /// seeded-on-appear state showed one folder's numbers over another folder's name.
   @State private var gigabytesText: String
   @State private var countText: String
+  private let hostNotes: [String]
 
   init(projectPath: String, projectName: String) {
     self.projectPath = projectPath
     self.projectName = projectName
+    hostNotes = HostSupplyProblems.lines(forProjectPath: projectPath)
     let policy = SettingsModel.shared.settings.worktreePolicy(forProjectPath: projectPath)
     _gigabytesText = State(
       initialValue: String(Int((Double(policy.noticeSizeBytes) / Double(1 << 30)).rounded())))
@@ -50,6 +52,12 @@ struct ProjectSettingsView: View {
         Text("Changes apply as you make them — Done just closes.")
           .font(.system(size: 11))
           .foregroundStyle(.white.opacity(0.5))
+        ForEach(hostNotes, id: \.self) { note in
+          Text(note)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
 
       VStack(alignment: .leading, spacing: 11) {

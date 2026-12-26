@@ -3,6 +3,13 @@ import Dependencies
 import Foundation
 import GraphcodeKit
 
+/// For whom a remote pane's command was built: it differs with the machine that runs the
+/// project (`GhosttyTerminalView.hostScripts`).
+struct TerminalOrigin: Equatable {
+  let projectPath: String
+  let isRunByHost: Bool
+}
+
 /// Owns every live terminal surface, keyed by the `SurfaceRef.id` it belongs to.
 ///
 /// **Why the app owns these and not SwiftUI.** A `GhosttyTerminalNSView` used to be built
@@ -29,6 +36,7 @@ final class TerminalSurfaceStore {
   static let shared = TerminalSurfaceStore()
 
   private var surfaces: [UUID: GhosttyTerminalNSView] = [:]
+  private var origins: [UUID: TerminalOrigin] = [:]
   private var policy: SurfaceRetentionPolicy
   /// Text typed at a surface before it was built — a tab opened to receive a command.
   private var pendingText: [UUID: String] = [:]
@@ -43,13 +51,16 @@ final class TerminalSurfaceStore {
   /// `build` is a closure rather than a set of parameters because constructing a surface
   /// means constructing its whole command line, which `GhosttyTerminalView` already knows
   /// how to do and this has no business knowing.
-  func surface(for id: UUID, build: () -> GhosttyTerminalNSView) -> GhosttyTerminalNSView {
+  func surface(
+    for id: UUID, origin: TerminalOrigin? = nil, build: () -> GhosttyTerminalNSView
+  ) -> GhosttyTerminalNSView {
     let view: GhosttyTerminalNSView
     if let existing = surfaces[id] {
       view = existing
     } else {
       view = build()
       surfaces[id] = view
+      origins[id] = origin
       if let text = pendingText.removeValue(forKey: id) { type(text, into: view) }
     }
     // Only an unmounted surface may be aged out; see `SurfaceRetentionPolicy.touch`.
@@ -74,6 +85,20 @@ final class TerminalSurfaceStore {
   /// pane left alive would watch its process die and report it.
   func retireAll() {
     retire(Array(surfaces.keys))
+  }
+
+  /// Closes every surface whose project another machine runs than when it was built. Both of
+  /// its dials were fixed then, so it would go on asking the wrong one. `isRunByHost` is
+  /// `nil` when nobody can tell, which closes nothing.
+  func retireForNewOwner(isRunByHost: (String) -> Bool?) -> Set<UUID> {
+    let outdated = origins.filter { _, origin in
+      isRunByHost(origin.projectPath).map { $0 != origin.isRunByHost } ?? false
+    }
+    for id in outdated.keys {
+      policy.forget(id)
+      release(id)
+    }
+    return Set(outdated.keys)
   }
 
   /// Types `text` at the surface's prompt without pressing ⏎, now or once it is built.
@@ -106,7 +131,9 @@ final class TerminalSurfaceStore {
   /// long as the window lived. Eviction can't hit this (only unmounted surfaces are
   /// evictable) but explicit retirement can.
   private func release(_ id: UUID) {
+    origins[id] = nil
     guard let view = surfaces.removeValue(forKey: id) else { return }
+    view.isRetired = true
     if let window = view.window, window.firstResponder === view {
       window.makeFirstResponder(nil)
     }
@@ -132,6 +159,9 @@ struct TerminalSurfaceClient: Sendable {
   /// `projectPath` is the workspace's, so a remote project's shells are killed on their
   /// own host.
   var killSessions: @Sendable (_ ids: [UUID], _ projectPath: String?) -> Void
+  /// Closes every surface whose project another machine runs than when it was built, and
+  /// says which those were. Their sessions go on.
+  var retireForNewOwner: @Sendable () -> Set<UUID> = { [] }
   /// Puts text at a surface's prompt, unsent — Nod's "Open in zsh tab".
   var typeText: @Sendable (_ id: UUID, _ text: String) -> Void = { _, _ in }
 }
@@ -167,6 +197,12 @@ extension TerminalSurfaceClient: DependencyKey {
         for id in ids {
           await ZmxSessionLauncher.killSession(id: id, projectPath: projectPath)
         }
+      }
+    },
+    retireForNewOwner: {
+      MainActor.assumeIsolated {
+        let list = DelegatedProjects()
+        return TerminalSurfaceStore.shared.retireForNewOwner { list.isRunByHost($0) }
       }
     },
     typeText: { id, text in

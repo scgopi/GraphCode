@@ -83,6 +83,15 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// Mac to a host that listed `ClientCapability.relayV1`: loops that were running before
   /// the handover know their project by the Mac's name alone.
   case nameProjects([ProjectNamePair])
+  /// From an app that announced `ClientCapability.handoverV1`, answered with
+  /// `DaemonEvent.handover`.
+  case handover(HandoverRequest)
+  /// The settings of the Mac that this daemon's launches go by. Sent by the Mac to a host
+  /// that listed `ClientCapability.settingsV1`.
+  case hostSettings(HostSettings)
+  /// The Mac's own templates that loops of one project follow, all of them each time. Sent by
+  /// the Mac to a host that listed `ClientCapability.templatesV1`.
+  case followedTemplates(FollowedTemplates)
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
@@ -92,6 +101,14 @@ public enum ClientCapability: String, Sendable {
   case nodesChanged
   /// Speaks `DaemonCommand.relayedCommand`.
   case relayV1 = "relay.v1"
+  /// Reads `DaemonEvent.handover` and may send `DaemonCommand.handover` once it had one.
+  case handoverV1 = "handover.v1"
+  /// Reads `DaemonEvent.hostsChanged`.
+  case hostsV1 = "hosts.v1"
+  /// Takes `DaemonCommand.hostSettings`.
+  case settingsV1 = "settings.v1"
+  /// Takes `DaemonCommand.followedTemplates`.
+  case templatesV1 = "templates.v1"
 }
 
 extension DaemonEvent {
@@ -109,6 +126,8 @@ extension DaemonEvent {
       .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
       return nil
     case .nodesChanged: return .nodesChanged
+    case .handover: return .handoverV1
+    case .hostsChanged: return .hostsV1
     }
   }
 }
@@ -329,4 +348,10 @@ public enum DaemonEvent: Codable, Sendable, Equatable {
   /// snapshot to be superseded by a later one while a delta queued behind it still
   /// arrives — the delta is older than what the client has, and is dropped.
   case nodesChanged(projectPath: String, revision: Int, nodes: [LoopNode])
+  /// How handing a project to its host goes. Sent only to a connection that announced
+  /// `ClientCapability.handoverV1`.
+  case handover(HandoverEvent)
+  /// Every host that owns projects, whenever one of them changes. Sent only to a connection
+  /// that announced `ClientCapability.hostsV1`, and first as the answer to that.
+  case hostsChanged([HostStatus])
 }

@@ -135,7 +135,7 @@ func openProject(_ projectPath: String) throws -> LoopGraph? {
     switch $0 {
     case .graphChanged, .errorOccurred: return true
     case .recentProjectsListed, .mailbox, .nodesChanged, .quickChatsListed,
-      .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+      .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover, .hostsChanged:
       return false
     }
   }
@@ -154,16 +154,25 @@ func openProject(_ projectPath: String) throws -> LoopGraph? {
 /// Runs an export's async bundle build to completion from this synchronous top level —
 /// the `reap`/`importNodes` semaphore pattern — because a remote project's sessions
 /// arrive over ssh.
-func awaitBundle(_ build: @escaping @Sendable () async -> GraphExportBundle?) -> GraphExportBundle?
-{
-  final class Box: @unchecked Sendable { var bundle: GraphExportBundle? }
+func awaitBundle(
+  _ build: @escaping @Sendable () async throws -> GraphExportBundle?
+) -> GraphExportBundle? {
+  final class Box: @unchecked Sendable {
+    var bundle: GraphExportBundle?
+    var refusal: String?
+  }
   let box = Box()
   let built = DispatchSemaphore(value: 0)
   Task {
-    box.bundle = await build()
+    do {
+      box.bundle = try await build()
+    } catch {
+      box.refusal = error.localizedDescription
+    }
     built.signal()
   }
   built.wait()
+  if let refusal = box.refusal { fail(refusal) }
   return box.bundle
 }
 
@@ -190,6 +199,22 @@ func projectRef(_ opened: LoopGraph?, _ projectPath: String) -> ProjectRef {
   opened?.project ?? ProjectRef(path: projectPath, name: projectPath)
 }
 
+/// How the machine that owns `path` is, or `nil` when that is this Mac or nobody says. On a
+/// connection of its own, so that a daemon which does not know the question costs a second
+/// and nothing else.
+func hostLine(for path: String) -> String? {
+  guard RemoteDaemons.isServing, RemoteProjectLocation.parse(projectPath: path) != nil,
+    let asking = try? DaemonSocketClient(timeout: 1, dialAttempts: 1)
+  else { return nil }
+  defer { asking.closeConnection() }
+  try? asking.send(.announce(capabilities: [ClientCapability.hostsV1.rawValue]))
+  let answer = try? asking.waitForEvent {
+    if case .hostsChanged = $0 { return true } else { return false }
+  }
+  guard case .hostsChanged(let hosts) = answer else { return nil }
+  return hosts.first { $0.project(path) != nil }?.summary(of: path)
+}
+
 /// Every mutating verb waits for the `.graphChanged` broadcast its own command caused,
 /// then prints the resulting graph. That's the daemon's only acknowledgement — it has no
 /// request/response correlation — and it doubles as useful output.
@@ -200,12 +225,15 @@ func projectRef(_ opened: LoopGraph?, _ projectPath: String) -> ProjectRef {
 /// a busy project, where an unrelated broadcast — a presence or usage update from some
 /// other loop — would arrive and be mistaken for the acknowledgement, so `status`
 /// appeared to work and hung only on quiet projects.
-func runAndPrintGraph(projectPath: String, _ commands: [DaemonCommand]) throws {
+func runAndPrintGraph(
+  projectPath: String, _ commands: [DaemonCommand], hostLine showsHost: Bool = false
+) throws {
   let opened = try openProject(projectPath)
 
   guard !commands.isEmpty else {
     if let opened {
       print(GraphcodeCommand.render(opened, mailroomReader: mailroomReader))
+      if showsHost, let line = hostLine(for: opened.project.path) { print("  \(line)") }
     }
     return
   }
@@ -242,7 +270,7 @@ do {
     }
 
   case .status(let projectPath):
-    try runAndPrintGraph(projectPath: projectPath, [])
+    try runAndPrintGraph(projectPath: projectPath, [], hostLine: true)
 
   case .createNode(let projectPath, let draft, let into):
     // A loop that fans work out into more loops is the origin of them, and the graph
@@ -290,6 +318,21 @@ do {
     try runAndPrintGraph(
       projectPath: projectPath,
       [.graphCommand(projectPath: projectPath, command: .restartNode(nodeID))])
+
+  case .openNode(let projectPath, let nodeID):
+    guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }
+    if let reason = GraphcodeCommand.refusalToOpen(nodeID, in: opened) {
+      fail(reason, code: GraphcodeCommand.openRefusedExitCode)
+    }
+    try sendCommand(.graphCommand(projectPath: projectPath, command: .resumeSession(nodeID)))
+    phase = "waiting for the daemon to acknowledge the command"
+    let answer = try client.waitForEvent {
+      switch $0 {
+      case .graphChanged, .errorOccurred: return true
+      default: return false
+      }
+    }
+    if case .errorOccurred(let message) = answer { fail(message) }
 
   case .restartSessions(let projectPath):
     try runAndPrintGraph(
@@ -641,7 +684,7 @@ do {
     let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
     guard
       let bundle = awaitBundle({
-        await persistence.createExportBundle(
+        try await persistence.createExportBundle(
           for: [nodeID],
           from: graph,
           projectPath: projectPath,
@@ -666,7 +709,7 @@ do {
     let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
     guard
       let bundle = awaitBundle({
-        await persistence.createFullGraphExportBundle(
+        try await persistence.createFullGraphExportBundle(
           for: graph,
           projectPath: projectPath,
           createdBy: ProcessInfo.processInfo.environment["USER"]
@@ -687,6 +730,18 @@ do {
   case .importNodes(let projectPath, let fromZip, let asChildOf):
     guard let bundle = GraphExportBundle.readFromZip(at: fromZip) else {
       fail("couldn't read an export bundle from \(fromZip)")
+    }
+
+    let host: String?
+    do {
+      host = try HostedTransfer.owner(ofProjectPath: projectPath)
+        .map(HostedTransfer.displayName(of:))
+      if let host, let graph = try openProject(projectPath) {
+        try HostedTransfer.checkSize(
+          of: bundle.importRequest(asChildOf: asChildOf), into: graph, host: host)
+      }
+    } catch let error as HostedTransferError {
+      fail(error.localizedDescription)
     }
 
     // Re-identified here so any carried sessions install under the fresh ids before
@@ -710,13 +765,27 @@ do {
     guard let (request, resumingSessions) = box.value else {
       fail("the bundle contains no loops")
     }
-    try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(projectPath: projectPath, command: .importNodes(request)))
-    let verdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
+    let verdict: DaemonEvent?
+    if let host {
+      let confirming = try DaemonSocketClient(timeout: HostedTransfer.confirmationSeconds)
+      defer { confirming.closeConnection() }
+      do {
+        verdict = .graphChanged(
+          try HostedTransfer.deliver(
+            request, as: .importNodes(request), toProjectPath: projectPath, host: host,
+            over: confirming))
+      } catch let error as HostedTransferError {
+        fail(error.localizedDescription, code: ExitCode.ambiguous)
+      }
+    } else {
+      try openProject(projectPath)
+      try sendCommand(
+        .graphCommand(projectPath: projectPath, command: .importNodes(request)))
+      verdict = try client.waitForEvent { event in
+        switch event {
+        case .graphChanged, .errorOccurred: return true
+        default: return false
+        }
       }
     }
     if case .errorOccurred(let message) = verdict { fail(message) }

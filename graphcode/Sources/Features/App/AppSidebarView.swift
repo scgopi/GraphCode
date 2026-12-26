@@ -369,6 +369,7 @@ struct AppSidebarView: View {
           }
         }
       }
+      withoutRowGroup
     }
   }
 
