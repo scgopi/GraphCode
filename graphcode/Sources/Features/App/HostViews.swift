@@ -33,8 +33,19 @@ struct HostNotice: View {
   let path: String
   /// Changes each time something was asked for that has to wait.
   var heldRequests = 0
+  var hasOpenTerminal = false
 
   @State private var isAnswering = false
+
+  private func details(_ status: HostStatus) -> String {
+    let end = Self.end(of: status.state)
+    let limits =
+      hasOpenTerminal
+      ? "Nothing can be created or changed until \(end). The open terminal goes on as long as its "
+        + "own connection does."
+      : "Nothing can be created, changed or opened in a terminal until \(end)."
+    return "These are the last known loops. \(limits) Messages and posts are saved and go out then."
+  }
 
   static func end(of state: HostStatus.State) -> String {
     switch state {
@@ -55,13 +66,9 @@ struct HostNotice: View {
           Text(status.summary(of: path))
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.white.opacity(0.92))
-          Text(
-            "These are the last known loops. Nothing can be created, changed or opened in a "
-              + "terminal until \(Self.end(of: status.state)). Messages and posts are saved and "
-              + "go out then."
-          )
-          .font(.system(size: 11))
-          .foregroundStyle(.white.opacity(isAnswering ? 0.95 : 0.6))
+          Text(details(status))
+            .font(.system(size: 11))
+            .foregroundStyle(.white.opacity(isAnswering ? 0.95 : 0.6))
         }
         .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)

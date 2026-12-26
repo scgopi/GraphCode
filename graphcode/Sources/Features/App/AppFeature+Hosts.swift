@@ -18,6 +18,12 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       state.projects[id: path]?.isHostAway == true
     {
       state.projects[id: path]?.heldRequests += 1
+      if case .openLoop(.primarySurfaceExited) = action {
+        // Its own daemon knows whether the loop is over. Here only the dead terminal goes.
+        @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
+        let surfaces = state.openLoop?.layout.tabs.flatMap(\.surfaces) ?? []
+        terminalSurfaceClient.retire(surfaces.filter(\.launchesClaudeCode).map(\.id))
+      }
       return dismissal(for: action).map { base.reduce(into: &state, action: $0) } ?? .none
     }
     let effect = base.reduce(into: &state, action: action)
@@ -142,7 +148,7 @@ extension ProjectFeature.Action {
 extension LoopWorkspaceFeature.Action {
   fileprivate var needsHost: Bool {
     switch self {
-    case .newTabButtonTapped, .tabClosed, .splitButtonTapped, .paneClosed, .lastTabClosed,
+    case .newTabButtonTapped, .splitButtonTapped, .lastTabClosed, .primarySurfaceExited,
       .primaryExitAcknowledged, .stopLoopTapped, .restartLoopTapped, .nodHandoffTapped,
       .nodGoalSaved:
       return true

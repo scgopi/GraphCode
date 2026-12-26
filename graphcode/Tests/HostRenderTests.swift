@@ -105,14 +105,24 @@ struct HostRenderTests {
     #expect(none == answering)
   }
 
-  @Test func theWorkspacePaneWhileTheHostIsAway() throws {
-    let status = Self.status(Self.away)
+  @Test func theWorkspaceWhileTheHostIsAwayDialsNothing() throws {
+    let project = project(Self.status(Self.away))
+    let node = project.graph.nodes[0]
+    let store = Store(
+      initialState: LoopWorkspaceFeature.State(
+        node: node, layout: .defaultLayout(forNode: node.id), projectPath: Self.path,
+        projectName: "app @ build-box")
+    ) { EmptyReducer<LoopWorkspaceFeature.State, LoopWorkspaceFeature.Action>() }
     try render(
-      "terminal-away", CGSize(width: 760, height: 420),
-      VStack(spacing: 0) {
-        HostNotice(status: status, path: Self.path)
-        HostAwayPane(status: status, path: Self.path)
-      })
+      "terminal-away", CGSize(width: 900, height: 460),
+      LoopWorkspaceView(store: store, host: project.host))
+    #expect(!TerminalSurfaceStore.shared.isRetained(node.id))
+  }
+
+  @Test func theNoticeOverATerminalThatIsStillOpen() throws {
+    try render(
+      "notice-open-terminal", CGSize(width: 760, height: 80),
+      HostNotice(status: Self.status(Self.away), path: Self.path, hasOpenTerminal: true))
   }
 
   @Test func theSidebar() throws {

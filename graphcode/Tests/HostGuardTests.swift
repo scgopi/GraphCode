@@ -211,4 +211,49 @@ struct HostGuardTests {
     store.send(.daemonEvent(.graphChanged(graph(other))))
     #expect(store.withState { $0.projectsWithoutRow.isEmpty })
   }
+
+  @Test func aTerminalThatEndsWhileTheHostIsAwayIsNotAFinishedLoop() async {
+    for succeeded in [true, false] {
+      let sent = Sent()
+      let retired = LockIsolated<[UUID]>([])
+      let store = withDependencies {
+        $0.terminalSurfaceClient.retire = { ids in retired.withValue { $0 += ids } }
+      } operation: {
+        self.store(sent: sent)
+      }
+      store.send(.projects(.element(id: Self.path, action: .nodeTapped(first.id))))
+      let agent = store.withState {
+        $0.openLoop?.layout.tabs.flatMap(\.surfaces).first(where: \.launchesClaudeCode)?.id
+      }
+      store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
+      store.send(.openLoop(.primarySurfaceExited(succeeded: succeeded)))
+      await settle()
+      #expect(store.withState { $0.openLoop?.node.state } == first.state)
+      #expect(sent.all.isEmpty)
+      #expect(agent != nil && retired.value == [agent].compactMap { $0 })
+      store.send(.openLoop(.primaryExitAcknowledged))
+      #expect(store.withState { $0.openLoop?.node.id } == first.id)
+    }
+  }
+
+  @Test func panesStillCloseWhileTheHostIsAway() {
+    let store = store(sent: Sent())
+    store.send(.projects(.element(id: Self.path, action: .nodeTapped(first.id))))
+    store.send(.openLoop(.newTabButtonTapped))
+    let shell = store.withState { $0.openLoop?.layout.tabs.last }
+    #expect(store.withState { $0.openLoop?.layout.tabs.count } == 2)
+    store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
+    store.send(
+      .openLoop(.paneClosed(tabID: shell?.id ?? UUID(), surfaceID: shell?.surfaces[0].id ?? UUID()))
+    )
+    #expect(store.withState { $0.openLoop?.layout.tabs.count } == 1)
+  }
+
+  @Test func onlyAPaneWithoutASurfaceGivesWayWhileTheHostIsAway() {
+    typealias View = LoopWorkspaceView
+    #expect(View.showsHostAwayPane(isHostAway: true, isRetained: false))
+    #expect(!View.showsHostAwayPane(isHostAway: true, isRetained: true))
+    #expect(!View.showsHostAwayPane(isHostAway: false, isRetained: false))
+    #expect(!View.showsHostAwayPane(isHostAway: false, isRetained: true))
+  }
 }
