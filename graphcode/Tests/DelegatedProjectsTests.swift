@@ -56,7 +56,53 @@ struct DelegatedProjectsTests {
     #expect(!list.hostOwnsSocket(try location(Self.mac)))
   }
 
+  @Test
+  func aHostCanStayConnectedWithoutAProject() throws {
+    let host = try location(Self.mac)
+    try list.add(macName: Self.mac)
+    let before = try Data(contentsOf: list.fileURL)
+
+    try list.setStaysConnected(true, host)
+    try list.setStaysConnected(true, host)
+    try list.remove(macName: Self.mac)
+
+    #expect(try list.load().isEmpty)
+    #expect(try list.hosts() == ["ssh://dev@build-box:22"])
+    #expect(list.hostOwnsSocket(host))
+    #expect(list.lists(host) == true)
+    #expect(list.lists(try location(Self.codespace)) == false)
+    try RemoteDaemons.$rampOverride.withValue(nil) {
+      #expect(RemoteDaemons.isServing(directory: directory))
+      try list.setStaysConnected(false, host)
+      #expect(!RemoteDaemons.isServing(directory: directory))
+    }
+    #expect(!list.hostOwnsSocket(host))
+
+    try list.add(macName: Self.mac)
+    #expect(try Data(contentsOf: list.fileURL) == before)
+  }
+
+  /// The older forwarder's loop reads the file with `grep`.
+  @Test
+  func aForwarderAlreadyRunningSeesAHostThatStaysConnected() throws {
+    let host = try location(Self.mac)
+    let other = try location("ssh://dev@other/srv/app")
+    try list.setStaysConnected(true, host)
+    for (location, isTheirs) in [(host, true), (other, false)] {
+      let check = Process()
+      check.executableURL = URL(fileURLWithPath: "/bin/sh")
+      check.arguments = ["-c", RemoteSocketForwarder.delegatedCheck(for: location, in: list)]
+      let ended = DispatchSemaphore(value: 0)
+      check.terminationHandler = { _ in ended.signal() }
+      try check.run()
+      try #require(ended.wait(timeout: .now() + 10) == .success)
+      #expect((check.terminationStatus == 0) == isTheirs)
+    }
+  }
+
   @Test(arguments: [
+    #"{"version":1,"projects":[],"stayConnected":["ssh://-oProxyCommand=x"]}"#,
+    #"{"version":1,"projects":[],"stayConnected":["ssh://h/app"]}"#,
     "", "{", "[]", #"{"version":2,"projects":[]}"#,
     #"{"version":1,"projects":[{"host":"ssh://dev@other","macName":"ssh://dev@build-box:22/a"}]}"#,
     #"{"version":1,"projects":[{"host":"ssh://h","macName":"ssh://h/a","hostName":"a/../b"}]}"#,

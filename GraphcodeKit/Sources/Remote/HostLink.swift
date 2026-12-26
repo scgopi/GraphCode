@@ -128,12 +128,12 @@ public actor HostLink {
 
   // MARK: - Running
 
-  /// Does nothing for a host with no project in the delegated list. The `remoteDaemons` ramp
+  /// Does nothing for a host that is not in the delegated list. The `remoteDaemons` ramp
   /// has no say, as for `HostTunnel`.
   public func start() async {
     guard watcher == nil else { return }
     do {
-      guard try !projects().isEmpty else { return }
+      guard try list.hosts().contains(DelegatedProjects.host(of: location)) else { return }
     } catch {
       change(to: .refused(reason: "graphcode cannot read which projects \(host) owns"))
       return
