@@ -93,6 +93,7 @@ CONFIG
 on_host() { ssh -o BatchMode=yes "$user.test" "$1"; }
 login() { ssh -o BatchMode=yes "$user.test" "exec zsh -l -i -c $(printf %q "$1")" 2>/dev/null | grep -v 'talkative startup'; }
 drive() { "$driver" "ssh://$user.test/home/$user/proj" "$@" 2>&1; }
+drive_flag_off() { GRAPHCODE_SUPPORT_DIR="$work/mac-flag-off" drive "$@"; }
 value() { sed -n "s/^$1=//p" <<<"$2"; }
 install_version() { value id "$(drive install "$work/files-$1" "$1")"; }
 sessions() { login 'zmx ls | cat' | tr '\t' '\n' | sed 's/^[^a-z]*//' | awk '/^name=/{n=$0} /^pid=/{print n, $0}' | sort; }
@@ -187,15 +188,27 @@ whole_life() { # systemd|detached
   one="$(uuidgen | tr a-f A-F)" two="$(uuidgen | tr a-f A-F)"
   has "a project nobody handed over has no record" "$(drive owner)" '^record=none$'
   expect "and a Mac may launch it" "$(mac_may)" yes
+  has "a handover that stops early leaves a record" "$(drive own mac 0 "$one")" '^record=mac 1$'
+  has "and says which attempt wrote it" "$(drive owner)" "^by=$one\$"
+  has "raising cannot hand it over" "$(drive_flag_off raise host 1 "$two")" '^code=owner-changed$'
+  has "nor can the flag be left off for a handover" "$(drive_flag_off own host 1 "$two")" 'error='
+  has "the Mac still owns it, with the same number" "$(drive owner)" '^record=mac 1$'
+  has "another attempt may not remove it" "$(drive unrecord "$two")" '^code=owner-changed$'
+  has "the attempt that made it may" "$(drive unrecord "$one")" '^record=none$'
+  has "and may ask again" "$(drive unrecord "$one")" '^record=none$'
+  expect "the host is as it was" "$(sudo ls "/home/$user/.graphcode/ownership" 2>/dev/null; mac_may)" yes
   has "the host takes the project" "$(drive own host 0 "$one")" '^record=host 1$'
   has "the same attempt again is accepted" "$(drive own host 0 "$one")" '^record=host 1$'
   has "another attempt with the old number is not" "$(drive own host 0 "$two")" '^code=owner-changed$'
   has "nor is taking it back with the old number" "$(drive own mac 0 "$two")" '^code=owner-changed$'
   expect "no Mac may launch it now" "$(mac_may)" no
+  has "raising cannot take it back" "$(drive_flag_off raise mac 1 "$two")" '^code=owner-changed$'
+  has "a record of the host stays" "$(drive unrecord "$one")" '^code=owner-changed$'
   has "removal is refused while the host owns a project" "$(drive remove)" '^code=still-owns$'
   record="$(sudo -u "$user" sh -c "ls /home/$user/.graphcode/ownership/*.json")"
   sudo -u "$user" cp "$record" "/home/$user/record-aside"
   sudo -u "$user" sh -c "echo damaged >$record"
+  has "a damaged record is not removed" "$(drive unrecord "$one")" '^code=damaged-record$'
   has "a damaged record is reported" "$(drive owner)" '^code=damaged-record$'
   has "and not overwritten" "$(drive own mac 1 "$two")" '^code=damaged-record$'
   expect "and no Mac may launch the project" "$(mac_may)" no
@@ -203,11 +216,15 @@ whole_life() { # systemd|detached
   expect "a refused removal stops nothing" "$(daemon_pid)" "$after"
   sudo -u "$user" cp "/home/$user/record-aside" "$record"
   has "the Mac takes the project back" "$(drive own mac 1 "$two")" '^record=mac 2$'
+  has "a raised record stays" "$(drive unrecord "$two")" '^code=owner-changed$'
+  has "the number of the Mac's own project rises, flag off" "$(drive_flag_off raise mac 2 "$one")" '^record=mac 3$'
+  has "the same attempt again is accepted" "$(drive_flag_off raise mac 2 "$one")" '^record=mac 3$'
+  has "a request with the old number then fails" "$(drive own host 2 "$two")" '^code=owner-changed$'
   expect "a Mac with an old copy may not launch it" "$(mac_may)" no
-  drive seen 2
+  drive seen 3
   expect "the Mac that took it back may" "$(mac_may)" yes
   local number writer won="" refused=""
-  for number in 2 3 4 5 6; do
+  for number in 3 4 5 6 7; do
     local writers=()
     for writer in 1 2 3 4 5 6; do
       drive own mac "$number" "$(uuidgen | tr a-f A-F)" >"$work/writer-$writer" &
@@ -219,7 +236,10 @@ whole_life() { # systemd|detached
   done
   expect "of six Macs writing at once, one wins each time" "$won" "1 1 1 1 1 "
   expect "and the others are told the owner changed" "$refused" "5 5 5 5 5 "
-  has "and the number rose once each time" "$(drive owner)" '^record=mac 7$'
+  has "and the number rose once each time" "$(drive owner)" '^record=mac 8$'
+  has "the host takes it again" "$(drive own host 8 "$one")" '^record=host 9$'
+  has "the number of the host's own project rises, flag off" "$(drive_flag_off raise host 9 "$two")" '^record=host 10$'
+  has "and the Mac takes it back, flag off" "$(drive_flag_off own mac 10 "$one")" '^record=mac 11$'
   # It cannot answer a polite request to stop, so removal has to kill it.
   sudo kill -STOP "$after"
   has "removal succeeds" "$(drive remove)" '^removed=yes$'
