@@ -431,13 +431,18 @@ class Sender:
 
     One that is reported as sent must arrive exactly once and in order. One that is reported as
     failed may arrive once or not at all.
+
+    `ways` is 2 for posts of a loop to its own project. What it posts before the switch is held by
+    the Mac, and what it posts afterwards goes straight to the host's daemon, which may have it
+    first. That was accepted: it lasts seconds, and holding them on the host too would be one more
+    state that can hang. So there the early ones have to be in order, and the late ones.
     """
 
     # Slow enough that a room, which keeps 200 notices, still has the first one at the end.
-    def __init__(self, world, title, send, arrived, pause=1.2):
+    def __init__(self, world, title, send, arrived, pause=1.2, ways=1):
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
-        self.first = {}
+        self.first, self.ways, self.calls = {}, ways, []
         self.ends = threading.Event()
         self.thread = threading.Thread(target=self.go, daemon=True)
         self.thread.start()
@@ -448,7 +453,9 @@ class Sender:
             number += 1
             text = f"{self.title} {number:04}"
             step = self.world.mac.step()
+            began = time.monotonic()
             done = self.send(text)
+            self.calls.append((text, began, time.monotonic(), done.returncode, step, done.text[-80:]))
             if done.returncode == 0:
                 self.sent.append(text)
                 self.steps[step] += 1
@@ -464,14 +471,36 @@ class Sender:
         pattern = re.compile(re.escape(self.title) + r" \d{4}")
         return [m[0] for line in self.arrived() if (m := pattern.search(line))]
 
-    def judge(self):
+    def in_order(self, got):
+        """Whether `got` is in order, or for two ways can be split into early and late ones that are."""
+        splits = [""] if self.ways == 1 else ["", *got]
+        return any(
+            [t for t in got if t <= split] + [t for t in got if t > split] == sorted(got)
+            for split in splits)
+
+    def evidence(self, got):
+        """The posts that came before an earlier one, with when each was sent and answered."""
+        place = {text: index for index, text in enumerate(got)}
+        late = {t for t in got if any(place[u] < place[t] and u > t for u in got)}
+        early = {t for t in got if any(place[u] > place[t] and u < t for u in got)}
+        lines = [f"arrived as {runs(got)}"]
+        for text, began, ended, code, step, words in self.calls:
+            if text in late | early:
+                lines.append(
+                    f"{text[-4:]} sent at {began - self.world.started:.2f}, returned at "
+                    f"{ended - self.world.started:.2f} with {code} in {step}, place {place[text]}: {words}")
+        return "\n      ".join(lines[:60])
+
+    def judge(self, order_is_open=False):
         until(lambda: set(self.sent) <= set(self.got()), 90, 1)
         got = self.got()
         faults = {
             "lost": runs(t for t in self.sent if t not in got),
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
-            "out of order": runs(got) if got != sorted(got) else []}
+            "out of order": [] if self.in_order(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
+        if order_is_open and "out of order" in faults:
+            self.world.say(f"OPEN {self.world.name}: {self.title}: order changed: {faults.pop('out of order')}")
         self.world.expect(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and in order",
@@ -586,7 +615,7 @@ class World:
                 lambda text: mac.graphcode("mail", "post", self.path, text), project),
             Sender(
                 self, f"{title}, loop to its project",
-                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project),
+                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project, ways=2),
             Sender(
                 self, f"{title}, loop to a project of the Mac",
                 lambda text: host.graphcode("mail", "post", mac.local, text, session=busy),
@@ -603,6 +632,14 @@ class World:
         until(typed, 60, 1)
         time.sleep(3)
         self.same(f"{text} is typed once", (sent.returncode, len(typed())), (0, 1))
+
+    def send_between_loops(self, title):
+        """Direct messages of one loop to another. Whether they may change order is not decided."""
+        return Sender(
+            self, f"{title}, loop to another loop",
+            lambda text: self.host.graphcode(
+                "node", "send", self.path, self.busy, text, session=self.loops[1]),
+            lambda: self.host.typed(self.loops[0]))
 
     # Handing over
 
@@ -731,13 +768,15 @@ def there_and_back(world):
 
     world.preview()
     senders = world.send_all_ways("over")
+    between = world.send_between_loops("over")
     time.sleep(3)
     world.move("handOver")
     time.sleep(10)
-    for sender in senders:
+    for sender in [*senders, between]:
         sender.stop()
     for sender in senders:
         sender.judge()
+    between.judge(order_is_open=True)
     held = sum(n for step, n in senders[0].steps.items() if step in TO_HOST[2:13])
     world.expect("messages were sent during the freeze", held > 0, senders[0].steps)
     world.check("host", "after the handover")
@@ -754,13 +793,15 @@ def there_and_back(world):
     world.update("1.0.1")
 
     senders = world.send_all_ways("back")
+    between = world.send_between_loops("back")
     time.sleep(3)
     world.move("takeBack")
     time.sleep(10)
-    for sender in senders:
+    for sender in [*senders, between]:
         sender.stop()
     for sender in senders:
         sender.judge()
+    between.judge(order_is_open=True)
     world.check("mac", "after the return")
 
     world.update("1.0.2")
