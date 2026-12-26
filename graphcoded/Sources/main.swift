@@ -650,11 +650,13 @@ import GraphcodeKit
       ])
     let sequence = ManagedAtomic(0)
     let requests = ManagedAtomic(0)
+    var policy = DaemonConnectionSession.Policy.unix
+    policy.software = DaemonIdentity.announcedVersion
     let session = DaemonConnectionSession(
       connection: connection,
       registry: registry,
       replayStore: replayStore,
-      policy: .unix,
+      policy: policy,
       reader: DaemonConnectionSession.Reader(
         firstFrame: {
           try await connection.receiveFrame(

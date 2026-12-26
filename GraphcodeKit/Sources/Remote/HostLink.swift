@@ -24,6 +24,8 @@ public actor HostLink {
 
   public enum Update: Equatable, Sendable {
     case state(State)
+    /// Which GraphCode the host runs, if it says so. Also from one that is then refused.
+    case version(String?)
     case event(DaemonEvent)
     /// The host is connected but would not open this one project.
     case projectRefused(macName: String, reason: String)
@@ -367,6 +369,7 @@ public actor HostLink {
       connection.close()
       throw notRunning
     }
+    publish.yield(.version(HostLinkWire.version(in: answer)))
     if let objection = HostLinkWire.objection(to: answer, from: host) {
       throw Ending.refused(objection)
     }

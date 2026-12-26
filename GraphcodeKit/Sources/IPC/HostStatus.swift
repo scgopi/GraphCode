@@ -31,8 +31,14 @@ public struct HostStatus: Codable, Equatable, Sendable {
   /// Messages and posts saved on this Mac until the host takes them.
   public var waitingMessages: Int
   public var projects: [Project]
+  /// The version of GraphCode it last said it runs. Absent from one that does not say.
+  public var version: String?
 
-  public init(host: String, state: State, waitingMessages: Int = 0, projects: [Project] = []) {
+  public init(
+    host: String, state: State, waitingMessages: Int = 0, projects: [Project] = [],
+    version: String? = nil
+  ) {
+    self.version = version
     self.host = host
     self.state = state
     self.waitingMessages = waitingMessages

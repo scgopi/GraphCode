@@ -42,6 +42,8 @@ struct LoopCardView: View {
   var nod: NodCardDetail?
   /// Allow once for an ask answerable from the card; the ask id is the argument.
   var onAllowOnce: ((String) -> Void)?
+  /// Why the loop asks before everything it does, whatever its permission setting says.
+  var strictReason: String?
 
   enum Metrics {
     static let size = CGSize(width: 250, height: 96)
@@ -60,7 +62,8 @@ struct LoopCardView: View {
   private var needsAttention: Bool { reason != nil }
 
   var body: some View {
-    let card = LoopCardPresentation(node: node, now: now, reclaimOffer: reclaimOffer, nod: nod)
+    let card = LoopCardPresentation(
+      node: node, now: now, reclaimOffer: reclaimOffer, nod: nod, asksFirst: strictReason != nil)
     return VStack(alignment: .leading, spacing: 6) {
       titleRow
       if entryRole == .unwired {
@@ -275,6 +278,7 @@ struct LoopCardView: View {
         .foregroundStyle(.white.opacity(0.52))
         .lineLimit(1)
         .truncationMode(.middle)
+        .help(strictReason ?? "")
       if let follow = node.templateFollow {
         // The design puts `Detach` right beside the chip, not only in the context
         // menu: the fact and the way out of it belong together.

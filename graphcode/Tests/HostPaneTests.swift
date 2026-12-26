@@ -63,7 +63,9 @@ struct HostPaneTests {
   }
 
   /// `graphcode` runs `answer`. A session exists once the file `live` does.
-  private func withBox(_ answer: String?, _ body: (Box) throws -> Void) throws {
+  private func withBox(
+    _ answer: String?, attach: String = ":", _ body: (Box) throws -> Void
+  ) throws {
     let home = FileManager.default.temporaryDirectory
       .appendingPathComponent("gc-pane-\(UUID().uuidString.prefix(8))", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: home) }
@@ -71,7 +73,11 @@ struct HostPaneTests {
     try box.write(
       "bin/zmx",
       """
-      case "$1" in get) [ -e "$HOME/live" ]; exit $? ;; attach) exit 0 ;; esac
+      case "$1" in
+        get) [ -e "$HOME/live" ]; exit $? ;;
+        attach) \(attach) ;;
+        ls) [ -e "$HOME/live" ] && printf 'name=%s\\tpid=%s\\n' graphcode-\(nodeID.uuidString) "$(cat "$HOME/live")" ;;
+      esac
       """)
     try box.write("bin/sleep", ":")
     if let answer { try box.write(".graphcode/bin/graphcode", answer) }
@@ -99,7 +105,7 @@ struct HostPaneTests {
   @Test(arguments: [LoopType.turnBased, .sketch, .goalBased])
   func aLoopThatIsNotRunningIsAskedForAndThenJoined(type: LoopType) throws {
     for dial in [scripts(type).connect, scripts(type).reconnect] {
-      try withBox("touch \"$HOME/live\"") { box in
+      try withBox("echo 1 > \"$HOME/live\"") { box in
         let joined = try box.run(dial)
         #expect(joined.exit == 0)
         #expect(box.calls.filter { $0 == asked }.count == 1)
@@ -148,18 +154,101 @@ struct HostPaneTests {
     }
   }
 
-  @Test
-  func oneThatEndedWhileAwayIsNotStartedAgain() throws {
-    try withBox("touch \"$HOME/live\"") { box in
+  private var askedAgain: String { asked + " --unless-finished" }
+
+  /// The host's daemon may be replacing the session just then.
+  @Test(arguments: [LoopType.turnBased, .goalBased])
+  func oneThatIsGoneAfterADropIsTheDaemonsToJudge(type: LoopType) throws {
+    try withBox("echo 2 > \"$HOME/live\"") { box in
       let live = box.home.appendingPathComponent("live")
-      try Data().write(to: live)
-      let joined = try box.run(scripts().connect)
-      #expect(joined.exit == 0)
+      try Data("1".utf8).write(to: live)
+      _ = try box.run(scripts(type).connect)
       try FileManager.default.removeItem(at: live)
-      let done = try box.run(scripts().reconnect)
-      #expect(done.exit == 0)
-      #expect(done.text.contains("ended while disconnected"))
+      _ = try box.run(scripts(type).reconnect)
+      #expect(box.calls.filter { $0 == askedAgain }.count == 1)
+      #expect(box.calls.filter { $0 == attached }.count == 2)
+    }
+  }
+
+  /// Ending the pane would report a loop that its daemon already counts as over once more.
+  @Test
+  func aFinishedLoopIsSaidToBeFinishedAndEnterOpensItAgain() throws {
+    let answer =
+      "case \"$*\" in *--unless-finished) echo 'graphcode: this loop is finished' >&2; exit 3;; "
+      + "esac; echo 2 > \"$HOME/live\""
+    try withBox(answer) { box in
+      let live = box.home.appendingPathComponent("live")
+      try Data("1".utf8).write(to: live)
+      _ = try box.run(scripts().connect)
+      try FileManager.default.removeItem(at: live)
+      let done = try box.run(scripts().reconnect, typing: "\n")
+      #expect(done.exit == 255)
+      #expect(done.text.contains("── this loop is finished ──"))
+      _ = try box.run(scripts().reconnect)
+      #expect(box.calls.last { $0.hasPrefix("graphcode") } == asked)
+    }
+  }
+
+  /// A person who opens a finished loop wants its conversation, also when the first dial fails.
+  @Test
+  func aPaneThatNeverJoinedAsksPlainly() throws {
+    try withBox("exit 69") { box in
+      let live = box.home.appendingPathComponent("live")
+      try Data("1".utf8).write(to: live)
+      _ = try box.run(scripts().connect)
+      try FileManager.default.removeItem(at: live)
+      _ = try box.run(scripts().connect)
+      _ = try box.run(scripts().reconnect)
+      #expect(box.calls.filter { $0 == asked }.count == 2)
+      #expect(!box.calls.contains(askedAgain))
+    }
+  }
+
+  /// The Mac tells a reboot from a loop that ended by this file, also after a take back.
+  @Test
+  func theBootMarkerIsNeverRemoved() throws {
+    let refuse = "echo 'graphcode: this loop is finished' >&2; exit 3"
+    try withBox(refuse) { box in
+      let marker = box.home.appendingPathComponent(
+        ".graphcode/boots/graphcode-\(nodeID.uuidString)")
+      func boot() -> String? { try? String(contentsOf: marker, encoding: .utf8) }
+      try FileManager.default.createDirectory(
+        at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data("an earlier boot".utf8).write(to: marker)
+      for dial in [scripts().connect, scripts().reconnect] {
+        _ = try box.run(dial, typing: "\n")
+        #expect(boot() == "an earlier boot")
+      }
+      let live = box.home.appendingPathComponent("live")
+      try Data("1".utf8).write(to: live)
+      _ = try box.run(scripts().connect)
+      let now = boot()
+      #expect(now?.isEmpty == false && now != "an earlier boot")
+      try FileManager.default.removeItem(at: live)
+      _ = try box.run(scripts().reconnect, typing: "\n")
+      #expect(boot() == now)
+    }
+  }
+
+  /// `after` is what becomes of session 1 while the pane is in it, and `check` what the
+  /// daemon says about the loop then.
+  @Test(arguments: [
+    (LoopType.goalBased, "rm \"$HOME/live\"", "exit 0", Int32(255)),
+    (.goalBased, "echo 2 > \"$HOME/live\"", "exit 0", 255), (.goalBased, ":", "exit 0", 0),
+    (.turnBased, "echo 2 > \"$HOME/live\"", "exit 0", 255), (.turnBased, ":", "exit 0", 0),
+    (.turnBased, "rm \"$HOME/live\"", "exit 0", 0),
+    (.turnBased, "rm \"$HOME/live\"", "echo 'graphcode: this loop is stopped' >&2; exit 3", 255),
+    (.turnBased, "rm \"$HOME/live\"", "exit 69", 255),
+  ])
+  func aPaneEndsOnlyForALoopThatItsDaemonStillCountsAsOpen(
+    type: LoopType, after: String, check: String, exit: Int32
+  ) throws {
+    try withBox(check, attach: after) { box in
+      try Data("1".utf8).write(to: box.home.appendingPathComponent("live"))
+      let done = try box.run(scripts(type).connect, typing: "\n")
+      #expect(done.exit == exit)
       #expect(!box.calls.contains(asked))
+      #expect(done.text.contains("this loop is stopped") == check.contains("stopped"))
     }
   }
 
@@ -212,6 +301,10 @@ struct HostPaneTests {
     #expect(
       try GraphcodeCommand.parse(["node", "open", "/srv/app", nodeID.uuidString])
         == .openNode(projectPath: "/srv/app", nodeID: nodeID))
+    #expect(
+      try GraphcodeCommand.parse(
+        ["node", "open", "/srv/app", nodeID.uuidString, "--unless-finished"])
+        == .openNode(projectPath: "/srv/app", nodeID: nodeID, how: .unlessFinished))
     #expect(throws: (any Error).self) {
       try GraphcodeCommand.parse(["node", "open", "/srv/app"])
     }
@@ -241,6 +334,12 @@ struct HostPaneTests {
     #expect(refusal(inside.id).contains("composite"))
     #expect(refusal(composite.id).contains("composite"))
     #expect(refusal(UUID()).contains("no loop"))
+    func again(_ id: UUID) -> String {
+      GraphcodeCommand.refusalToOpen(id, in: graph, how: .check) ?? "none"
+    }
+    #expect(again(done.id).contains("finished"))
+    #expect(again(stopped.id).contains("stopped"))
+    #expect(again(fine.id) == "none")
   }
 }
 

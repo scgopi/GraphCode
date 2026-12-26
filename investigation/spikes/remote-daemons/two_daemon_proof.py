@@ -777,6 +777,22 @@ def opening(rig):
         rig.a.run("node", "stop", here, loop)
         said = rig.a.run("node", "open", here, loop)
         check("a stopped one is refused", said.returncode == 3 and "stopped" in said.text, said.text)
+    loop = make(theirs, "turnBased")
+    until(lambda: loop in rig.a.run("status", here).stdout, 40)
+    said = rig.a.run("node", "open", here, loop, "--check")
+    time.sleep(2)
+    check("asking whether a loop is over starts nothing",
+          said.returncode == 0 and launches(rig.a, loop) == 0, said.text)
+    # What the app sends when the loop's pane ends.
+    rig.mac.ask_as_app(
+        {"openProject": {"path": theirs}},
+        {"graphCommand": {"projectPath": theirs, "command": {"nodeCheckApproved": {"_0": loop}}}})
+    until(lambda: rig.a.run("node", "open", here, loop, "--check").returncode == 3, 20)
+    for option in ("--check", "--unless-finished"):
+        said = rig.a.run("node", "open", here, loop, option)
+        check(f"a finished one is not opened with {option}",
+              said.returncode == 3 and "finished" in said.text, said.text)
+    check("so nothing was started for it", launches(rig.a, loop) == 0)
     said = rig.a.run("node", "open", here, str(uuid.uuid4()))
     check("so is one that is not there", said.returncode == 3 and "no loop" in said.text, said.text)
     mine = make(rig.local, "turnBased")

@@ -10,13 +10,25 @@ struct HandoverState: Equatable {
   var isAvailable = false
   /// Whether a project may be handed over. Taking one back does not depend on it.
   var isRampedOn = false
+  /// Also what a host is brought to.
+  var macVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
   var underWay: [String: HandoverProgress] = [:]
   /// What was undone while nobody looked, until somebody does.
   var undone: [String: HandoverProgress] = [:]
+  /// Work on a host's daemon, by the project it was asked for. It outlives its sheet.
+  var chores: [String: Chore] = [:]
   var sheet: Sheet?
 
+  struct Chore: Equatable {
+    let purpose: Sheet.Purpose
+    /// Why it did not happen. Until then it is under way.
+    var refusal: String?
+
+    var isRunning: Bool { refusal == nil }
+  }
+
   struct Sheet: Equatable, Identifiable {
-    enum Purpose: Equatable { case handOver, takeBack, remove }
+    enum Purpose: Equatable { case handOver, takeBack, remove, update }
     enum Stage: Equatable {
       case asking
       case confirm(HandoverOffer?)
@@ -30,6 +42,13 @@ struct HandoverState: Equatable {
     var stage: Stage
     /// A refusal that ends nothing, such as a cancel that came too late.
     var note: String?
+    /// For an update: what the host runs and what this Mac has.
+    var versions: Versions?
+
+    struct Versions: Equatable {
+      let host: String
+      let mac: String
+    }
 
     var id: String { path }
   }
@@ -39,20 +58,26 @@ struct HandoverState: Equatable {
     case handOverTapped(String)
     case takeBackTapped(String)
     case removeTapped(String)
+    case updateTapped(String)
     case progressTapped(String)
     case confirmed
     case cancelTapped
     case closed
     case gaveUp(String, String)
+    case choreGaveUp(String, String)
   }
 
-  enum CancelID: Hashable { case answer(String) }
+  enum CancelID: Hashable {
+    case answer(String)
+    case chore(String)
+  }
 }
 
 extension AppFeature.State {
   func mayHandOver(_ path: String) -> Bool {
     guard handover.isAvailable, handover.isRampedOn, handover.underWay[path] == nil,
-      projects[id: path]?.host == nil, let remote = RemoteProjectLocation.parse(projectPath: path)
+      projects[id: path]?.host == nil, !hasRunningChore(path),
+      let remote = RemoteProjectLocation.parse(projectPath: path)
     else { return false }
     return !remote.isCodespace
   }
@@ -65,8 +90,44 @@ extension AppFeature.State {
 
   /// Our daemon is still on the project's host and runs nothing there any more.
   func mayRemoveFromHost(_ path: String) -> Bool {
-    handover.underWay[path] == nil
+    handover.underWay[path] == nil && !hasRunningChore(path)
       && hostsWithoutProject.contains { path.hasPrefix($0.host + "/") }
+  }
+
+  /// The host's version and this Mac's, when the host's is older.
+  func versionsToUpdate(_ path: String) -> HandoverState.Sheet.Versions? {
+    guard handover.isAvailable, handover.underWay[path] == nil,
+      !hasRunningChore(path), let host = hosts.first(where: { path.hasPrefix($0.host + "/") }),
+      let theirs = host.version, let old = AppVersion(theirs),
+      let new = AppVersion(handover.macVersion), old < new
+    else { return nil }
+    switch host.state {
+    // One that is too old to be connected needs it most.
+    case .connected, .refused: return .init(host: theirs, mac: handover.macVersion)
+    case .connecting, .away: return nil
+    }
+  }
+
+  /// Why our daemon cannot be taken off the host yet.
+  func removalObstacle(_ path: String) -> String? {
+    guard handover.isAvailable, let host = hosts.first(where: { $0.project(path) != nil })
+    else { return nil }
+    return host.projects.count == 1
+      ? "It still runs a project. Take it back first."
+      : "It still runs \(host.projects.count) projects. Take them back first."
+  }
+
+  /// A host's name, or a path on it.
+  func chore(on host: String) -> (path: String, chore: HandoverState.Chore)? {
+    let name =
+      RemoteProjectLocation.parse(projectPath: host).map(DelegatedProjects.host(of:)) ?? host
+    let there = handover.chores.filter { $0.key.hasPrefix(name + "/") }
+    return (there.first { $0.value.isRunning } ?? there.min { $0.key < $1.key })
+      .map { ($0.key, $0.value) }
+  }
+
+  private func hasRunningChore(_ path: String) -> Bool {
+    chore(on: path)?.chore.isRunning == true
   }
 
   /// Hosts our daemon is still on although it runs nothing there. Empty where nothing can
@@ -88,6 +149,8 @@ extension AppFeature {
       switch action {
       case .daemonEvent(.handover(let event)):
         return take(event, &state)
+      case .daemonEvent(.hostsChanged(let hosts)):
+        return settleChores(by: hosts, &state)
       case .handover(let action):
         return handle(action, &state)
       default:
@@ -113,6 +176,12 @@ extension AppFeature {
       state.handover.sheet = .init(path: path, purpose: .remove, stage: .confirm(nil))
       return .none
 
+    case .updateTapped(let path):
+      guard let versions = state.versionsToUpdate(path) else { return .none }
+      state.handover.sheet = .init(
+        path: path, purpose: .update, stage: .confirm(nil), versions: versions)
+      return .none
+
     case .progressTapped(let path):
       showProgress(of: path, &state)
       return .none
@@ -131,6 +200,10 @@ extension AppFeature {
       // What was just confirmed may still be on its way to the daemon.
       state.handover.sheet = nil
       return .none
+
+    case .choreGaveUp(let path, let reason):
+      guard let chore = state.handover.chores[path], chore.isRunning else { return .none }
+      return finish(chore.purpose, path, reason, &state)
 
     case .gaveUp(let path, let reason):
       guard state.handover.sheet?.path == path else { return .none }
@@ -152,6 +225,11 @@ extension AppFeature {
     {
       state.handover.sheet = .init(
         path: path, purpose: Self.purpose(of: progress), stage: .over(outcome))
+    } else if let (asked, chore) = state.chore(on: path) {
+      state.handover.sheet = .init(
+        path: asked, purpose: chore.purpose,
+        stage: chore.refusal.map { .failed($0) } ?? .running(nil))
+      if !chore.isRunning { state.handover.chores[asked] = nil }
     }
   }
 
@@ -168,7 +246,11 @@ extension AppFeature {
     case .takeBack:
       return ask(.takeBack(projectPath: sheet.path), answerWithin: .seconds(135))
     case .remove:
+      state.handover.chores[sheet.path] = .init(purpose: .remove)
       return ask(.removeFromHost(projectPath: sheet.path), answerWithin: .seconds(375))
+    case .update:
+      state.handover.chores[sheet.path] = .init(purpose: .update)
+      return ask(.updateHost(projectPath: sheet.path), answerWithin: .seconds(2_895))
     }
   }
 
@@ -217,12 +299,43 @@ extension AppFeature {
       guard state.handover.sheet?.path == path else { return .none }
       return .merge(answered(path), .send(.handover(.gaveUp(path, reason))))
 
-    case .removal(let path, let refusal):
-      guard state.handover.sheet?.path == path, state.handover.sheet?.purpose == .remove
-      else { return .none }
-      state.handover.sheet?.stage = refusal.map { .failed($0) } ?? .over(.finished)
-      return answered(path)
+    case .hostUpdate(let path, let refusal): return finish(.update, path, refusal, &state)
+
+    case .removal(let path, let refusal): return finish(.remove, path, refusal, &state)
     }
+  }
+
+  private func finish(
+    _ purpose: HandoverState.Sheet.Purpose, _ path: String, _ refusal: String?,
+    _ state: inout State
+  ) -> Effect<Action> {
+    let chore = state.handover.chores.removeValue(forKey: path)
+    if let sheet = state.handover.sheet, sheet.path == path, sheet.purpose == purpose,
+      case .running = sheet.stage
+    {
+      state.handover.sheet?.stage = refusal.map { .failed($0) } ?? .over(.finished)
+    } else if chore != nil, let refusal {
+      state.handover.chores[path] = .init(purpose: purpose, refusal: refusal)
+    }
+    return .cancel(id: HandoverState.CancelID.chore(path))
+  }
+
+  /// The answer goes to the connection that asked, and is lost with it. The host then still
+  /// shows that the work is done: by its version, or by being gone from the list.
+  private func settleChores(by hosts: [HostStatus], _ state: inout State) -> Effect<Action> {
+    let done = state.handover.chores.filter { path, chore in
+      let host = hosts.first { path.hasPrefix($0.host + "/") }
+      switch chore.purpose {
+      case .remove: return host == nil
+      case .update:
+        guard let now = host?.version.flatMap(AppVersion.init),
+          let wanted = AppVersion(state.handover.macVersion)
+        else { return false }
+        return now >= wanted
+      case .handOver, .takeBack: return false
+      }
+    }
+    return .merge(done.map { finish($0.value.purpose, $0.key, nil, &state) })
   }
 
   private static func purpose(of progress: HandoverProgress) -> HandoverState.Sheet.Purpose {
@@ -233,19 +346,27 @@ extension AppFeature {
   private func ask(_ request: HandoverRequest, answerWithin limit: Duration?) -> Effect<Action> {
     @Dependency(\.continuousClock) var clock
     let path = request.projectPath
+    let isChore: Bool
+    switch request {
+    case .removeFromHost, .updateHost: isChore = true
+    default: isChore = false
+    }
+    func gaveUp(_ reason: String) -> Action {
+      .handover(isChore ? .choreGaveUp(path, reason) : .gaveUp(path, reason))
+    }
     return .run { send in
       do {
         try await orchestratorClient.send(.handover(request))
         guard let limit else { return }
         try await clock.sleep(for: limit)
         await send(
-          .handover(
-            .gaveUp(path, "GraphCode's daemon on this Mac did not answer. Nothing more is known.")))
+          gaveUp("GraphCode's daemon on this Mac did not answer. Nothing more is known."))
       } catch is CancellationError {
       } catch {
-        await send(.handover(.gaveUp(path, "GraphCode's daemon on this Mac cannot be reached.")))
+        await send(gaveUp("GraphCode's daemon on this Mac cannot be reached."))
       }
     }
-    .cancellable(id: HandoverState.CancelID.answer(path), cancelInFlight: true)
+    .cancellable(
+      id: isChore ? HandoverState.CancelID.chore(path) : .answer(path), cancelInFlight: true)
   }
 }

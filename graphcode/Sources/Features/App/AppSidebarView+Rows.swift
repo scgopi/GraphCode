@@ -66,7 +66,8 @@ extension AppSidebarView {
       Text(project.graph.project.name).lineLimit(1)
       Spacer()
       HandoverMark(
-        progress: store.handover.underWay[project.id], undone: store.handover.undone[project.id]
+        progress: store.handover.underWay[project.id], undone: store.handover.undone[project.id],
+        chore: store.handover.chores[project.id]
       ) { store.send(.handover(.progressTapped(project.id))) }
       if let host = project.host, host.waitingMessages > 0 {
         Label("\(host.waitingMessages)", systemImage: "envelope")
@@ -131,20 +132,32 @@ extension AppSidebarView {
         .selectionDisabled()
       ForEach(paths, id: \.self) { path in
         if let host = store.hosts.first(where: { $0.project(path) != nil }) {
-          ProjectWithoutRow(status: host, path: path) { show(path) }
-            .contextMenu {
-              Button("Show") { show(path) }
-              HandoverMenuItems(store: store, path: path)
-            }
-            .selectionDisabled()
+          HStack(spacing: 6) {
+            ProjectWithoutRow(status: host, path: path) { show(path) }
+            mark(path, store.handover.chores[path])
+          }
+          .contextMenu {
+            Button("Show") { show(path) }
+            HandoverMenuItems(store: store, path: path, isInHostList: true)
+          }
+          .selectionDisabled()
         }
       }
       ForEach(idle, id: \.host) { host in
-        HostWithoutProject(status: host)
-          .contextMenu { HandoverMenuItems(store: store, path: store.state.pathOn(host)) }
-          .selectionDisabled()
+        HStack(spacing: 6) {
+          HostWithoutProject(status: host)
+          mark(store.state.pathOn(host), store.state.chore(on: host.host)?.chore)
+        }
+        .contextMenu { HandoverMenuItems(store: store, path: store.state.pathOn(host)) }
+        .selectionDisabled()
       }
     }
+  }
+
+  private func mark(_ path: String, _ chore: HandoverState.Chore?) -> some View {
+    HandoverMark(
+      progress: store.handover.underWay[path], undone: store.handover.undone[path], chore: chore
+    ) { store.send(.handover(.progressTapped(path))) }
   }
 
   private func show(_ path: String) {

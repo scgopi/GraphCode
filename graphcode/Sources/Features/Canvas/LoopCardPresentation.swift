@@ -56,7 +56,8 @@ struct LoopCardPresentation: Equatable {
 
   init(
     node: LoopNode, now: Date = Date(), reclaimOffer: WorktreeAssessment? = nil,
-    summarising: Bool = LoopSummaryPresentation.isProducing, nod: NodCardDetail? = nil
+    summarising: Bool = LoopSummaryPresentation.isProducing, nod: NodCardDetail? = nil,
+    asksFirst: Bool = false
   ) {
     showsNodGlyph = node.backend == .nod
     word = node.displayState.displayWord(for: node.loopType)
@@ -67,7 +68,7 @@ struct LoopCardPresentation: Equatable {
       liveLine = Self.liveLine(node, summarising: summarising)
       detail = Self.nodDetail(node, nod) ?? Self.detail(node, now: now)
     }
-    meta = Self.meta(node, now: now)
+    meta = Self.meta(node, now: now, asksFirst: asksFirst)
   }
 
   /// `"landed in main · 312 MB left behind"` — what happened, and what staying costs.
@@ -236,8 +237,9 @@ struct LoopCardPresentation: Equatable {
 
   // MARK: - Meta
 
-  private static func meta(_ node: LoopNode, now: Date) -> [String] {
+  private static func meta(_ node: LoopNode, now: Date, asksFirst: Bool) -> [String] {
     var parts = [node.loopType.displayName]
+    if asksFirst { parts.append("asks first") }
     if let branch = node.worktreeBinding?.branch { parts.append(branch) }
     // Only when it isn't the default — a badge on every card would be noise in the
     // overwhelmingly common single-backend graph. Unchanged rule, older than this card.

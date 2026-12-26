@@ -52,6 +52,9 @@ struct HandoverDeskTests {
     func removeFromHost(_ path: String) async throws {
       try await take(.removeFromHost(projectPath: path))
     }
+    func updateHost(_ path: String) async throws {
+      try await take(.updateHost(projectPath: path))
+    }
 
     private func take(_ request: HandoverRequest) async throws {
       calls.append(request)
@@ -342,6 +345,23 @@ extension HandoverDeskTests {
             await sees(app, [.underWay([]), .removal(projectPath: Self.project, refusal: refusal)]))
           #expect(await made.engine?.calls == [.removeFromHost(projectPath: Self.project)])
           #expect(await sees(other, [.underWay([])]))
+        }
+      }
+    }
+  }
+
+  @Test(arguments: [nil, "The host has no space left."])
+  func anUpdateOfTheHostIsAnsweredAlsoWithTheFeatureOff(refusal: String?) async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await RemoteDaemons.$rampOverride.withValue(false) {
+        try await withRegistry(engine: { Engine($0, failure: refusal) }) { registry, made in
+          let app = await window(registry, Self.v2)
+          await registry.handle(
+            .handover(.updateHost(projectPath: Self.project + "/")), connectionID: app.id)
+          #expect(
+            await sees(
+              app, [.underWay([]), .hostUpdate(projectPath: Self.project, refusal: refusal)]))
+          #expect(await made.engine?.calls == [.updateHost(projectPath: Self.project)])
         }
       }
     }
