@@ -46,11 +46,22 @@ public enum RemoteDaemons {
   }
 
   static func isServing(directory: URL) -> Bool {
-    if isHost(directory: directory) { return true }
+    if isHost(directory: directory) || hasLeftovers(directory: directory) { return true }
     let list = DelegatedProjects(directory: directory)
     guard FileManager.default.fileExists(atPath: list.fileURL.path) else { return false }
     // A list nobody can read may still name a project. `load` would log it on every save.
     return (try? list.hosts().isEmpty) != true
+  }
+
+  /// Whether messages of a host's removed daemon are still to be fetched. They are applied by
+  /// their ids like any others from a host, also with the flag off and nothing handed over.
+  public static func hasLeftovers(directory: URL) -> Bool {
+    !HandoverLeftovers.files(in: HandoverLeftovers.directory(in: directory)).isEmpty
+  }
+
+  /// False when at most a daemon was left on a host. A list nobody can read may name a project.
+  public static func mayHaveProjectOnHost(directory: URL = SupportDirectory.url) -> Bool {
+    (try? DelegatedProjects(directory: directory).read().isEmpty) != true
   }
 
   /// Whether this machine's daemon owns projects that a Mac shows. It does not depend on the

@@ -72,6 +72,8 @@ final class HandoverWorld: @unchecked Sendable {
   var damagesCopies = false
   /// Requests for this owner reach the host only when `arrive` is called.
   var delaysOwn: ProjectOwnership.Owner?
+  /// What the Mac held is on its way, and the host does not have it yet.
+  var heldIsUnderWay = false
   var lateBy: Int?
   private var late: [() -> Void] = []
   private var lateAt: Int?
@@ -490,7 +492,7 @@ extension HandoverWorld {
       }
     }
 
-    func deliver(_ record: HandoverRecord) async throws {
+    func deliver(_ record: HandoverRecord) async throws -> Bool {
       let toHost = record.direction == .toHost
       while let id = world.locked({ world.mac.held.first }) {
         try world.call("mac deliver", remote: toHost, .mac(record)) {
@@ -502,6 +504,7 @@ extension HandoverWorld {
         }
         world.locked { world.mac.held.removeAll { $0 == id } }
       }
+      return !world.heldIsUnderWay
     }
   }
 
@@ -636,6 +639,10 @@ extension HandoverWorld {
         guard world.owner.owner != .host else { return }
         world.hostRuns = false
       }
+    }
+
+    func delivered(_ record: HandoverRecord) async throws {
+      try world.call("host delivered", remote: true, .host(record)) {}
     }
 
     func letGo(_ record: HandoverRecord) async throws {

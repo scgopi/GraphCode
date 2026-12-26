@@ -99,13 +99,14 @@ struct HandoverOnMac: HandoverMac {
     }
   }
 
-  func deliver(_ record: HandoverRecord) async throws {
+  func deliver(_ record: HandoverRecord) async throws -> Bool {
     try await turn(record, .seconds(570)) { [registry] in
       if record.direction == .toHost {
-        try await registry.handOn(record.macName)
+        return try await registry.handOn(record.macName)
       } else {
         // Opens the project too: the daemon can have been started again since `start`.
         try await registry.thaw(record.macName)
+        return true
       }
     }
   }

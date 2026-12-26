@@ -52,10 +52,10 @@ struct HostSupplierTests {
     await supplier.connected(capabilities: Self.everything) { try await host.take($0) }
     #expect(await host.got == [.hostSettings(HostSettings())])
 
-    await supplier.refresh([graph])
-    await supplier.refresh([graph])
+    await supplier.refresh { [graph] }
+    await supplier.refresh { [graph] }
     settings.set(strict())
-    await supplier.refresh([graph])
+    await supplier.refresh { [graph] }
 
     let templates = FollowedTemplates(projectPath: graph.project.path, files: [])
     #expect(
@@ -72,7 +72,7 @@ struct HostSupplierTests {
     await supplier.connected(capabilities: Self.everything) { try await host.take($0) }
     #expect(await supplier.problems.settings?.contains(error.description) == true)
 
-    await supplier.refresh([])
+    await supplier.refresh { [] }
 
     #expect(await host.got.count == 2)
     #expect(await supplier.problems.settings == nil)
@@ -94,12 +94,12 @@ struct HostSupplierTests {
     let settings = Settings()
     let supplier = supplier(settings)
     await supplier.connected(capabilities: Self.everything) { try await host.take($0) }
-    await supplier.refresh([])
+    await supplier.refresh { [] }
     #expect(await host.got.count == 1)
     #expect(await supplier.problems.settings?.contains("the disk is full") == true)
 
     settings.set(strict())
-    await supplier.refresh([])
+    await supplier.refresh { [] }
     #expect(await host.got.last == .hostSettings(strict()))
   }
 
@@ -110,7 +110,7 @@ struct HostSupplierTests {
     let supplier = supplier(settings)
     await supplier.connected(capabilities: Self.everything) { try await host.take($0) }
     settings.set(nil)
-    await supplier.refresh([])
+    await supplier.refresh { [] }
     #expect(await host.got.count == 1)
     #expect(await supplier.problems.settings?.contains("settings.json cannot be read") == true)
   }
@@ -124,7 +124,7 @@ struct HostSupplierTests {
     node.templateFollow = TemplateFollow(id: UUID(), name: "Nightly")
     graph.nodes = [node]
     await supplier.connected(capabilities: ["relay.v1"]) { try await host.take($0) }
-    await supplier.refresh([graph])
+    await supplier.refresh { [graph] }
     #expect(await host.got.isEmpty)
     #expect(await supplier.problems.settings?.contains("update graphcode there") == true)
     #expect(
@@ -433,6 +433,51 @@ struct HostSupplyLinkTests: ProjectHubTesting {
       }
       #expect(isGone)
     }
+  }
+
+  /// The host takes the settings and never answers for the templates.
+  @Test
+  func stoppingTheLinkEndsWhatWaitsForAHostThatDoesNotAnswer() async throws {
+    let rig = try LoopbackSSH()
+    defer { rig.stop() }
+    let path = rig.projectOnHost
+    let asked = Counter()
+    let capabilities = Self.current
+    let daemon = try ScriptedDaemon(rig) { _, frame in
+      guard let sent = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: frame) else {
+        return []
+      }
+      let reply: DaemonWireEnvelope
+      switch (sent.requestID, sent.command) {
+      case (nil, _): reply = .helloResponse(selectedVersion: 2, capabilities: capabilities)
+      case (let id?, .openProject):
+        reply = .response(
+          id: id,
+          event: .graphChanged(LoopGraph(project: ProjectRef(path: path, name: "app"))))
+      case (_, .followedTemplates):
+        asked.add()
+        return []
+      case (let id?, _): reply = .success(id: id)
+      }
+      return (try? JSONEncoder().encode(reply)).map { [$0] } ?? []
+    }
+    defer { daemon.stop() }
+    let supplier = HostSupplier(host: "box", source: .files(in: rig.directory))
+    let link = link(rig, supplier: supplier)
+    await start(link)
+    try #require(await settles { await link.state == .connected })
+
+    let graph = LoopGraph(project: ProjectRef(path: rig.location.projectPath, name: "app"))
+    let first = Task { await link.supply { [graph] } }
+    try #require(await settles { asked.value == 1 })
+    let second = Task { await link.supply { [graph] } }
+    let begun = ContinuousClock.now
+    await link.stop()
+    await first.value
+    await second.value
+    // It would wait five seconds for each answer.
+    #expect(ContinuousClock.now - begun < .seconds(4))
+    #expect(asked.value == 1)
   }
 
   @Test

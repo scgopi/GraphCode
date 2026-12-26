@@ -13,10 +13,12 @@ struct HandoverState: Equatable {
   /// Also what a host is brought to.
   var macVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
   var underWay: [String: HandoverProgress] = [:]
-  /// What was undone while nobody looked, until somebody does.
-  var undone: [String: HandoverProgress] = [:]
+  /// What ended otherwise than a person wanted while nobody looked, until somebody does.
+  var unseen: [String: HandoverProgress] = [:]
   /// Work on a host's daemon, by the project it was asked for. It outlives its sheet.
   var chores: [String: Chore] = [:]
+  /// By project, because it outlives the sheet it was asked for in.
+  var callOffs: [String: CallOff] = [:]
   var sheet: Sheet?
 
   struct Chore: Equatable {
@@ -65,11 +67,14 @@ struct HandoverState: Equatable {
     case closed
     case gaveUp(String, String)
     case choreGaveUp(String, String)
+    /// With why it did not reach the daemon, or without news from it.
+    case callOffEnded(String, failure: String?)
   }
 
   enum CancelID: Hashable {
     case answer(String)
     case chore(String)
+    case callOff(String)
   }
 }
 
@@ -190,11 +195,7 @@ extension AppFeature {
       return confirm(&state)
 
     case .cancelTapped:
-      guard let sheet = state.handover.sheet, case .running(let progress?) = sheet.stage,
-        progress.mayCancel
-      else { return .none }
-      state.handover.sheet?.note = nil
-      return ask(.cancel(projectPath: sheet.path), answerWithin: nil)
+      return callOff(&state)
 
     case .closed:
       // What was just confirmed may still be on its way to the daemon.
@@ -205,14 +206,22 @@ extension AppFeature {
       guard let chore = state.handover.chores[path], chore.isRunning else { return .none }
       return finish(chore.purpose, path, reason, &state)
 
-    case .gaveUp(let path, let reason):
-      guard state.handover.sheet?.path == path else { return .none }
-      switch state.handover.sheet?.stage {
-      case .running(.some): state.handover.sheet?.note = reason
-      case .asking, .running(.none): state.handover.sheet?.stage = .failed(reason)
-      default: break
-      }
+    case .callOffEnded(let path, let failure):
+      callOffEnded(path, failure, &state)
       return .none
+
+    case .gaveUp(let path, let reason):
+      gaveUp(path, reason, &state)
+      return .none
+    }
+  }
+
+  private func gaveUp(_ path: String, _ reason: String, _ state: inout State) {
+    guard state.handover.sheet?.path == path else { return }
+    switch state.handover.sheet?.stage {
+    case .running(.some): state.handover.sheet?.note = reason
+    case .asking, .running(.none): state.handover.sheet?.stage = .failed(reason)
+    default: break
     }
   }
 
@@ -220,11 +229,12 @@ extension AppFeature {
     if let progress = state.handover.underWay[path] {
       state.handover.sheet = .init(
         path: path, purpose: Self.purpose(of: progress), stage: .running(progress))
-    } else if let progress = state.handover.undone.removeValue(forKey: path),
+    } else if let progress = state.handover.unseen.removeValue(forKey: path),
       let outcome = progress.outcome
     {
       state.handover.sheet = .init(
-        path: path, purpose: Self.purpose(of: progress), stage: .over(outcome))
+        path: path, purpose: Self.purpose(of: progress), stage: .over(outcome),
+        note: outcome == .finished ? HandoverState.tooLate(progress.direction) : nil)
     } else if let (asked, chore) = state.chore(on: path) {
       state.handover.sheet = .init(
         path: asked, purpose: chore.purpose,
@@ -238,6 +248,7 @@ extension AppFeature {
       offer?.obstacle == nil
     else { return .none }
     state.handover.sheet?.stage = .running(nil)
+    state.handover.callOffs[sheet.path] = nil
     switch sheet.purpose {
     case .handOver:
       return ask(
@@ -262,29 +273,21 @@ extension AppFeature {
     case .underWay(let all):
       state.handover.isAvailable = true
       state.handover.isRampedOn = RemoteDaemons.isRampedOn
-      state.handover.underWay = Dictionary(
-        all.map { ($0.projectPath, $0) }, uniquingKeysWith: { _, last in last })
-      // The daemon may have started again while the sheet was open.
-      if let path = state.handover.sheet?.path, let progress = state.handover.underWay[path] {
-        state.handover.sheet?.stage = .running(progress)
-        return answered(path)
-      }
-      return .none
+      state.handover.replaceUnderWay(all)
+      guard let path = state.handover.sheet?.path, state.handover.underWay[path] != nil
+      else { return .none }
+      return answered(path)
 
     case .changed(let progress):
       let path = progress.projectPath
-      let isShown = state.handover.sheet?.path == path
       if let outcome = progress.outcome {
-        state.handover.underWay[path] = nil
-        if isShown {
-          state.handover.sheet?.stage = .over(outcome)
-        } else if case .undone = outcome {
-          state.handover.undone[path] = progress
-        }
+        state.handover.end(progress, outcome)
       } else {
         state.handover.underWay[path] = progress
-        state.handover.undone[path] = nil
-        if isShown { state.handover.sheet?.stage = .running(progress) }
+        state.handover.unseen[path] = nil
+        if state.handover.sheet?.path == path {
+          state.handover.sheet?.stage = .running(progress)
+        }
       }
       return answered(path)
 
@@ -296,6 +299,9 @@ extension AppFeature {
       return answered(offer.projectPath)
 
     case .refused(let path, let reason):
+      if state.handover.callOffs[path] != nil {
+        state.handover.callOffs[path] = state.handover.underWay[path].map { _ in .refused }
+      }
       guard state.handover.sheet?.path == path else { return .none }
       return .merge(answered(path), .send(.handover(.gaveUp(path, reason))))
 

@@ -79,7 +79,8 @@ struct HostGuardTests {
     ]
   }
 
-  private func settle() async { try? await Task.sleep(for: .milliseconds(60)) }
+  /// For what must not come, which no condition can wait for.
+  private func pause() async { try? await Task.sleep(for: .milliseconds(60)) }
 
   @Test func whileTheHostIsAwayNothingThatNeedsItIsSentAndNoFormOpens() async {
     for state in [Self.away, .connecting, .refused(reason: "too old")] {
@@ -99,7 +100,7 @@ struct HostGuardTests {
       store.send(.stopNodeTapped(projectPath: Self.path, nodeID: first.id))
       store.send(.projectDeleteLoopsConfirmed(Self.path))
       #expect(store.withState { $0.pendingLoopRename == nil && $0.pendingLoopDeletion == nil })
-      await settle()
+      await pause()
       #expect(sent.all.isEmpty, "\(state): \(sent.all)")
       #expect(store.withState { $0.welcome.errorMessage } == nil)
     }
@@ -112,9 +113,9 @@ struct HostGuardTests {
     store.send(.projects(.element(id: Self.localPath, action: .stopNodeTapped(first.id))))
     store.send(
       .projects(.element(id: Self.localPath, action: .addNodeButtonTapped(parentBackend: nil))))
-    await settle()
-    #expect(
-      sent.all.contains(.graphCommand(projectPath: Self.localPath, command: .stopNode(first.id))))
+    let stop = DaemonCommand.graphCommand(
+      projectPath: Self.localPath, command: .stopNode(first.id))
+    await settle { sent.all.contains(stop) }
     let project = store.withState { $0.projects[id: Self.localPath] }
     #expect(project?.host == nil)
     #expect(project?.heldRequests == 0)
@@ -129,7 +130,8 @@ struct HostGuardTests {
     store.send(.daemonEvent(.hostsChanged([Self.status(.connected)])))
     #expect(store.withState { $0.projects[id: Self.path]?.heldRequests } == 0)
     store.send(.projects(.element(id: Self.path, action: .stopNodeTapped(first.id))))
-    await settle()
+    await settle { !sent.all.isEmpty }
+    await pause()
     #expect(sent.all == [.graphCommand(projectPath: Self.path, command: .stopNode(first.id))])
   }
 
@@ -147,7 +149,8 @@ struct HostGuardTests {
     #expect(store.withState { $0.openLoop?.node.id } == first.id)
     #expect(store.withState { $0.openLoop?.layout.tabs.count } == tabs)
     store.send(.openLoop(.mailroomPostSubmitted(text: "hello", topic: nil)))
-    await settle()
+    await settle { !sent.all.isEmpty }
+    await pause()
     #expect(
       sent.all == [
         .graphCommand(
@@ -162,7 +165,7 @@ struct HostGuardTests {
     store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
     store.send(.projects(.element(id: Self.path, action: .renameNodeConfirmed)))
     #expect(store.withState { $0.pendingLoopRename } == nil)
-    await settle()
+    await pause()
     #expect(sent.all.isEmpty)
   }
 
@@ -174,7 +177,7 @@ struct HostGuardTests {
       .projects(.element(id: Self.path, action: .binding(.set(\.draftGoal, "long words")))))
     store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
     store.send(.projects(.element(id: Self.path, action: .createNodeConfirmed)))
-    await settle()
+    await pause()
     let project = store.withState { $0.projects[id: Self.path] }
     #expect(project?.showingNewNodeForm == true)
     #expect(project?.draftGoal == "long words")
@@ -187,7 +190,8 @@ struct HostGuardTests {
     store.send(.daemonEvent(.graphChanged(graph(Self.localPath))))
     store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
     store.send(.sessionRestart(.allConfirmed))
-    await settle()
+    await settle { !sent.all.isEmpty }
+    await pause()
     #expect(sent.all == [.graphCommand(projectPath: Self.localPath, command: .restartSessions)])
   }
 
@@ -227,7 +231,8 @@ struct HostGuardTests {
       }
       store.send(.daemonEvent(.hostsChanged([Self.status(Self.away)])))
       store.send(.openLoop(.primarySurfaceExited(succeeded: succeeded)))
-      await settle()
+      await settle { !retired.value.isEmpty }
+      await pause()
       #expect(store.withState { $0.openLoop?.node.state } == first.state)
       #expect(sent.all.isEmpty)
       #expect(agent != nil && retired.value == [agent].compactMap { $0 })

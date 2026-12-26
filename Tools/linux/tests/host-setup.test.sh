@@ -113,6 +113,31 @@ kept_through() { # WHAT BEFORE: every session of BEFORE is still there with its 
   if [[ -n "$2" && -z "$missing" ]]; then ok "$1 keeps $(wc -l <<<"$2") sessions and their process ids"; else bad "$1 keeps the sessions" "$missing"; fi
 }
 
+left_messages() { # What a removed daemon had saved for the Mac. Leaves two files put aside.
+  local file sha out
+  file="/home/$user/.graphcode/relay/outbox-$(printf 'the Mac' | sha256sum | cut -d' ' -f1).log"
+  sudo rm -f "$file"
+  has "no messages are left" "$(as_script outbox)" '^gc:outbox=none$'
+  has "so none can be put aside" "$(as_script outbox-taken "$(printf '%064d' 0)")" '^gc:error=no-outbox$'
+  sudo -u "$user" sh -c 'mkdir -p "${1%/*}" && printf "one\ntwo\n" >"$1"' sh "$file"
+  sha="$(sudo cat "$file" | sha256sum | cut -d' ' -f1)"
+  out="$(as_script outbox)"
+  expect "left messages arrive whole" "$(sed -n 's/^gcdata://p' <<<"$out" | base64 -d)" $'one\ntwo'
+  has "with their checksum" "$out" "^gc:outbox=$sha\$"
+  echo three | sudo tee -a "$file" >/dev/null
+  has "a file that has changed is not put aside" "$(as_script outbox-taken "$sha")" '^gc:error=changed$'
+  sha="$(sudo cat "$file" | sha256sum | cut -d' ' -f1)"
+  has "one that was read is" "$(as_script outbox-taken "$sha")" '^gc:done=yes$'
+  has "and again after a lost answer" "$(as_script outbox-taken "$sha")" '^gc:done=yes$'
+  has "then none are left" "$(as_script outbox)" '^gc:outbox=none$'
+  sudo -u "$user" sh -c 'echo four >"$1"' sh "$file"
+  as_script outbox-taken "$(echo four | sha256sum | cut -d' ' -f1)" >/dev/null
+  expect "a second removal keeps the first file" "$(sudo ls "${file%/*}" | grep -c '\.log\.taken-')" 2
+  sudo -u "$user" ln -s /etc/hostname "$file"
+  has "a link is not followed" "$(as_script outbox)" '^gc:error=bad-outbox$'
+  sudo rm -f "$file"
+}
+
 whole_life() { # systemd|detached
   local service="$1" first second out before after clean
   sudo install -m 755 "$work/files-1.0.0/u/$folder/zmx" /usr/local/bin/zmx
@@ -263,9 +288,29 @@ whole_life() { # systemd|detached
   expect "of six Macs writing at once, one wins each time" "$won" "1 1 1 1 1 "
   expect "and the others are told the owner changed" "$refused" "5 5 5 5 5 "
   has "and the number rose once each time" "$(drive owner)" '^record=mac 8$'
-  has "the host takes it again" "$(drive own host 8 "$one")" '^record=host 9$'
+  local program began took
+  program="$(sudo readlink -f "/home/$user/.graphcode/current/graphcoded")"
+  sudo chmod -x "$program"
+  sudo kill -9 "$after"
+  began=$SECONDS
+  has "without a daemon that comes back it cannot take the project" "$(drive own host 8 "$one")" '^code=not-running$'
+  took=$((SECONDS - began))
+  if ((took >= 19 && took <= 45)); then ok "which it says after about 20 seconds"; else bad "which it says after about 20 seconds" "$took"; fi
+  has "and the Mac still owns it" "$(drive owner)" '^record=mac 8$'
+  sudo chmod +x "$program"
+  for ((took = 0; took < 20; took++)); do [[ -z "$(daemon_pid)" ]] || break; sleep 1; done
+  after="$(daemon_pid)"
+  sudo kill -9 "$after"
+  has "the host takes it again while its dead daemon is brought back" "$(drive own host 8 "$one")" '^record=host 9$'
+  after="$(daemon_pid)"
   has "the number of the host's own project rises, flag off" "$(drive_flag_off raise host 9 "$two")" '^record=host 10$'
   has "and the Mac takes it back, flag off" "$(drive_flag_off own mac 10 "$one")" '^record=mac 11$'
+  has "a running daemon sends its messages itself" "$(as_script outbox)" '^gc:error=daemon-runs$'
+  sudo kill -9 "$(daemon_pid)"
+  has "and so does one that is being brought back" "$(as_script outbox)" '^gc:error=daemon-runs$'
+  has "nothing of it is put aside" "$(as_script outbox-taken "$(printf '%064d' 0)")" '^gc:error=daemon-runs$'
+  for ((took = 0; took < 20; took++)); do [[ -z "$(daemon_pid)" ]] || break; sleep 1; done
+  after="$(daemon_pid)"
   # It cannot answer a polite request to stop, so removal has to kill it.
   sudo kill -STOP "$after"
   has "removal succeeds" "$(drive remove)" '^removed=yes$'
@@ -278,6 +323,7 @@ whole_life() { # systemd|detached
   has "the Mac's client is back" "$(on_host 'cat .graphcode/bin/graphcode .graphcode/bin/.shim-stamp')" 'client from a Mac'
   has "a removed host is not set up again by an update" "$(drive_flag_off update "$work/files-1.1.0" 1.1.0)" '^error=.*not installed on the host'
   has "nor by a caller that did not look first" "$(as_script receive 1.1.0-aaaaaaaa 1 aa update </dev/null)" '^gc:error=nothing-to-update$'
+  left_messages
   expect "and nothing is written" "$(sudo ls -d "/home/$user/.graphcode/host-setup" "/home/$user/.graphcode/versions" 2>/dev/null)" ""
   expect "no service is left" "$(sudo ls "/home/$user/.config/systemd/user/graphcoded.service" 2>/dev/null)" ""
 }
@@ -332,6 +378,7 @@ sleep 3
 has "is refused before any change" "$(drive install "$work/files-1.0.0" 1.0.0)" 'GraphCode did not install'
 sudo test -e /home/gcforeign/.graphcode/versions && bad "nothing was written" || ok "nothing was written"
 sudo pgrep -u gcforeign graphcoded >/dev/null && ok "and it still runs" || bad "and it still runs"
+has "left messages wait for it to go" "$(as_script outbox)" '^gc:error=foreign-daemon$'
 
 if [[ $failures -gt 0 ]]; then
   echo "host-setup: $failures FAILED"

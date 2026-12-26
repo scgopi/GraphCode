@@ -17,7 +17,7 @@ enum HostSetupScript {
 
   static let source = #"""
     # usage: check | receive ID BYTES SHA256 [update] | start ID [update] | restart | status | remove
-    #        owner PATH | own PATH mac|host NUMBER ATTEMPT
+    #        owner PATH | own PATH mac|host NUMBER ATTEMPT | outbox | outbox-taken SHA256
     set -u
     umask 077
     LC_ALL=C; export LC_ALL
@@ -507,7 +507,14 @@ enum HostSetupScript {
     own() {
       if find_number "$@"; then
         if [ "$2" = host ]; then
-          [ -e "$G/host-daemon.on" ] && daemon_pid >/dev/null || fail not-running
+          [ -e "$G/host-daemon.on" ] || fail not-running
+          # One that has just died is brought back within seconds. A refusal would undo the
+          # whole handover.
+          n=0
+          until daemon_pid >/dev/null; do
+            [ $n -lt 20 ] || fail not-running
+            sleep 1; n=$((n + 1))
+          done
         fi
         write_next "$2" "$4"
       fi
@@ -536,7 +543,44 @@ enum HostSetupScript {
       say_record
     }
 
+    # What the daemon had saved for the Mac (RelayOutbox). For after a removal: a daemon that
+    # runs, or that something can bring back, sends it itself.
+    find_outbox() {
+      if [ -d "$S" ]; then locked; fi
+      if daemon_pid >/dev/null || [ -e "$S/run" ] || [ -e "$G/host-daemon.on" ]; then
+        fail daemon-runs
+      fi
+      # One with another folder does not send these, but which folder it has cannot be seen.
+      if fd=$(foreign_daemon); then fail foreign-daemon "$fd"; fi
+      file=$G/relay/outbox-$(printf 'the Mac' | sha256sum | cut -d' ' -f1).log
+      [ -e "$file" ] || [ -L "$file" ] || return 1
+      if [ -L "$file" ] || [ ! -f "$file" ]; then fail bad-outbox "$file"; fi
+      size=$(stat -c %s "$file") || fail bad-outbox "$file"
+      [ "$size" -le 33554432 ] || fail too-large "$size"
+    }
+    sha_of() { sha256sum <"$1" | cut -d' ' -f1; }
+    outbox() {
+      if ! find_outbox; then say outbox none; return 0; fi
+      sha=$(sha_of "$file")
+      printf gcdata:; base64 -w0 <"$file"; echo
+      [ "$(sha_of "$file")" = "$sha" ] || fail changed
+      say outbox "$sha"
+    }
+    outbox_taken() {
+      case $1 in *[!0-9a-f]*) fail bad-request;; esac
+      [ ${#1} = 64 ] || fail bad-request
+      if ! find_outbox; then
+        [ -f "$file.taken-$1" ] || fail no-outbox
+        return 0
+      fi
+      [ "$(sha_of "$file")" = "$1" ] || fail changed
+      mv "$file" "$file.taken-$1" || fail not-writable "$file"
+      sync "$G/relay" 2>/dev/null || sync
+    }
+
     case ${1:-} in
+      outbox) [ $# = 1 ] || fail bad-request; outbox;;
+      outbox-taken) [ $# = 2 ] || fail bad-request; outbox_taken "$2";;
       owner) [ $# = 2 ] || fail bad-request; owner "$2";;
       unrecord) [ $# = 4 ] || fail bad-request; unrecord "$2" "$3" "$4";;
       own) [ $# = 5 ] || fail bad-request; own "$2" "$3" "$4" "$5";;
