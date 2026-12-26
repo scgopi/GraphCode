@@ -35,7 +35,7 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | 8 | **own** | `own host`, `n+1` to `n+2` | **Unknown until read.** The Mac stays frozen and asks again with the same attempt id | None from here on |
 | 9 | release | Note `n+2`, put the project on the delegated list with the host's path, `followHosts` | Host owns. The Mac shows it or is still frozen, and never acts | |
 | 10 | start | The host opens the project and adopts its sessions by name. Wait until it answers with this graph | Host owns; see question 3 | |
-| 11 | deliver | Held messages go to the host with their ids, then new ones may pass | Host owns. Repeats are recognised by id | |
+| 11 | deliver | Held messages go to the host with their ids, then new ones may pass. See "Order over the switch" | Host owns. Repeats are recognised by id | |
 | 12 | finish | Delete the staging folder. The Mac's own copy stays | Host owns | |
 | 13 | close | The host marks the attempt as over, then the Mac deletes its file | Host owns | |
 
@@ -238,6 +238,51 @@ What the host's daemon does by itself, on its 10 second pass:
   another host get "try again later", so they stay saved with their sender.
 - Everything else is refused at once with what is happening and that it can be repeated.
   It is not queued: a late "delete loop" could hit a changed graph.
+
+### Order over the switch
+
+Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until
+then a loop on the host can overtake itself on the way to the host. Its older messages are in two
+places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where they
+go to the Mac and back again, also after `close`. From `own` on the host's daemon takes the newer
+ones at once.
+Nothing is lost or doubled. On the way back it cannot happen: the host holds until `letGo` and
+hands on the oldest first.
+
+The host brings them into one order: what the Mac held, then its own outbox for the project,
+which it applies itself, then the new ones. From the start of its ownership it holds the new
+messages of its loops until `deliver` is done, for at most 60 seconds.
+
+1. They are saved on the host before their sender is told anything.
+2. The sender's command neither waits for this nor fails because of it.
+3. The 60 seconds count from the start of the ownership, also over a restart of the daemon.
+4. The end of `deliver`, the same call a second time, a take back and a removal all release
+   them, oldest first. `close` does not end the hold, and the outbox needs no Mac.
+5. It covers posts and direct messages. A command that carries no message does not wait.
+6. More messages than the queue takes, and a Mac that never comes back, each have a test.
+
+A message that the Mac applied before the freeze, and whose answer was lost, is still in the
+host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
+the Mac has applied for this host, under the manifest, and their number, length and form are
+checked on arrival. It carries all that the ledger keeps for the host, not the last 1,000: during
+the freeze the doubtful message has to wait, while those for other projects go on being applied.
+
+On the way back the bundle carries the ids the host has applied, of every origin. The Mac's own
+are never in doubt, because `hold` sends its outbox until nothing of the project is left. But a
+third machine can repeat to the Mac what the Mac had passed on and the host had applied.
+
+A host that does not know the call for the end of `deliver` ends its hold after the 60 seconds,
+and so does one whose Mac never sends it. A message that was answered as saved and cannot be
+applied later, because its loop is gone for example, is told to the loop that sent it, and is
+always written to the daemon's log, also when nobody is left to be told.
+
+Two cases stay open:
+
+- The message of an edge is not held. It may pass earlier messages of the same loop, for at most
+  those 60 seconds.
+- When the Mac is away for longer than that, what it still holds arrives after newer messages. A
+  possible addition is that such a message says when it was sent. It would explain the order and
+  not repair it, so it is not part of this.
 
 ## What is copied
 
