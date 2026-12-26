@@ -115,7 +115,7 @@ final class OutboundChannel: @unchecked Sendable {
     #else
       // Linux has no per-socket SO_NOSIGPIPE; ignoring it process-wide is the equivalent
       // armour, and makes the write return EPIPE the error path already handles.
-      signal(SIGPIPE, SIG_IGN)
+      ChildSignals.ignoreHere(SIGPIPE)
     #endif
   }
 

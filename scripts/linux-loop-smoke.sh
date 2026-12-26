@@ -161,6 +161,7 @@ set -euo pipefail
 state="$root/state"
 project="$root/proj"
 printf 'pid=%s\nsession=%s\npwd=%s\n' "\$\$" "\${ZMX_SESSION:-}" "\$PWD" >"\$state/agent-started.txt"
+grep '^Sig' /proc/self/status >"\$state/agent-signals.txt"
 if [[ -z "\${ZMX_SESSION:-}" || "\$ZMX_SESSION" != graphcode-* ]]; then
   echo "stub-agent: invalid ZMX_SESSION=\${ZMX_SESSION:-unset}" >&2
   exit 2
@@ -185,6 +186,19 @@ printf 'predicate-ok\n' >"\$project/done.flag"
 sleep 30
 EOF
   chmod 0755 "$root/agent-bin/claude"
+}
+
+# HUP, INT, PIPE, TERM and CHLD must be neither blocked nor ignored in what the daemon starts.
+check_open_signals() {
+  local label="$1" who="$2" file="$3" name value
+  for name in SigBlk SigIgn; do
+    value="$(awk -v name="$name:" '$1 == name { print $2 }' "$file")"
+    if [[ -z "$value" || $((16#$value & 0x15003)) -ne 0 ]]; then
+      echo "linux-loop-smoke: [$label] $who was started with $name=${value:-unknown}" >&2
+      exit 1
+    fi
+  done
+  echo "linux-loop-smoke: ok   [$label] $who gets HUP, INT, PIPE, TERM and CHLD"
 }
 
 zmx_session_pid() {
@@ -259,7 +273,7 @@ run_full_lifecycle_case() {
         --title SmokeWorker \
         --type goal \
         --goal "exchange mail and create done.flag" \
-        --predicate "test -f $active_root/proj/done.flag"
+        --predicate "grep '^Sig' /proc/self/status >$active_root/state/predicate-signals.txt; test -f $active_root/proj/done.flag"
   )"
   local node_id
   node_id="$(printf '%s\n' "$create_out" | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}' | head -n 1)"
@@ -281,6 +295,8 @@ run_full_lifecycle_case() {
     echo "linux-loop-smoke: [$label] stub agent never started or failed to post mail" >&2
     exit 1
   fi
+
+  check_open_signals "$label" "the agent" "$active_root/state/agent-signals.txt"
 
   local started_session agent_pid_before zmx_pid_before
   started_session="$(awk -F= '$1 == "session" { print $2 }' "$active_root/state/agent-started.txt")"
@@ -375,6 +391,7 @@ run_full_lifecycle_case() {
     exit 1
   fi
   echo "linux-loop-smoke: ok   [$label] restarted daemon evaluated predicate -> succeeded"
+  check_open_signals "$label" "the predicate" "$active_root/state/predicate-signals.txt"
 
   if [[ "$install_support_zmx" == "no" && -e "$active_root/sup/bin/zmx" ]]; then
     echo "linux-loop-smoke: [$label] unexpected $active_root/sup/bin/zmx" >&2

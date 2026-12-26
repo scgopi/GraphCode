@@ -125,6 +125,13 @@ import PackageDescription
       dependencies: ["GraphcodeKit"],
       path: "Tools/linux/host-setup-driver",
       swiftSettings: [.swiftLanguageMode(.v5)]
+    ),
+    // What a child process gets of our signals, measured on Linux in CI.
+    .executableTarget(
+      name: "child-signals-probe",
+      dependencies: ["GraphcodeKit"],
+      path: "Tools/linux/child-signals-probe",
+      swiftSettings: [.swiftLanguageMode(.v5)]
     )
   ]
 #endif

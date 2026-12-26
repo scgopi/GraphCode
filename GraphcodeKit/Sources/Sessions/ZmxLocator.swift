@@ -214,7 +214,7 @@ public enum ZmxLocator {
       }
 
       do {
-        try process.run()
+        try process.runWithOpenSignals()
       } catch {
         process.terminationHandler = nil
         try? stdout.fileHandleForWriting.close()
