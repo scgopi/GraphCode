@@ -82,6 +82,7 @@ actor HubGateway {
   // MARK: - The Mac's projects
 
   /// The projects the Mac knows, or knew when it last answered.
+  @discardableResult
   func recentProjects() async -> [ProjectRef] { await askForProjects() ?? lastRecents() }
 
   private func askForProjects() async -> [ProjectRef]? {
