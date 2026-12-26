@@ -2313,6 +2313,31 @@ public actor ProjectRegistry {
     try await release(path)
   }
 
+  /// On the Mac, before a project is taken back: holds new commands for it, and waits until
+  /// its host has the older ones. When that fails the project stays held.
+  func holdForHost(_ path: String, because reason: String, within limit: Duration) async throws {
+    let deadline = ContinuousClock.now + limit
+    holds.hold(path, because: reason)
+    await gate.hold(path, because: reason)
+    try await gate.quiet(path, until: deadline)
+    try await hub.sendAll(for: path, until: deadline)
+  }
+
+  /// Gives the messages held on this Mac to the project's host, then takes commands again.
+  func handOn(_ path: String) async throws {
+    guard releasing.insert(path).inserted else {
+      throw HandoverFailure.unreachable("the messages are being handed on already")
+    }
+    defer { releasing.remove(path) }
+    let hub = self.hub
+    try await gate.release(path) { held in
+      await hub.forward(held, to: path).reply
+    } onRefused: { [weak self] held, reason in
+      await self?.tellSender(of: held.command, reason)
+    }
+    holds.open(path)
+  }
+
   /// A daemon that died during a release left messages that nobody else comes back for.
   private func releaseUnfinished() async {
     guard gate.hasSavedAnything else { return }

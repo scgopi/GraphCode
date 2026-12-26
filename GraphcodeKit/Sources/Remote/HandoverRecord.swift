@@ -39,7 +39,8 @@ struct HandoverRecord: Codable, Equatable, Sendable {
     case settle
     /// The old owner works again.
     case thaw
-    case putBack, settings, service, discard, unfence, close
+    /// The files go before the service: without it nothing of ours is there to remove them.
+    case putBack, discard, settings, service, unfence, close
   }
 
   struct Undo: Codable, Equatable, Sendable {
@@ -190,8 +191,8 @@ struct HandoverRecords: Sendable {
     case damaged(String)
   }
 
-  /// For tests: called with the record before and after it is written, nil when it is removed.
-  /// Throwing stands for a daemon that dies there.
+  /// Called with the record before and after it is written, nil when it is removed. In tests,
+  /// throwing stands for a daemon that dies there.
   typealias Probe = @Sendable (_ record: HandoverRecord?, _ isWritten: Bool) throws -> Void
 
   let directory: URL
