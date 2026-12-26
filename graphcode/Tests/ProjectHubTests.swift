@@ -113,6 +113,20 @@ struct ProjectHubTests: ProjectHubTesting {
     }
   }
 
+  @Test
+  func aWindowThatIsThereBeforeTheListWasReadIsNotToldThatThereAreNoHosts() async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withMac(kept: waiting) { mac in
+        let window = await mac.window(restoring: false)
+        await mac.registry.handle(
+          .announce(capabilities: [ClientCapability.hostsV1.rawValue]), connectionID: window.id)
+        #expect(await settles { await !window.hosts.isEmpty })
+        let first = try #require(await window.hosts.first)
+        #expect(first.contains { $0.project(mac.remote) != nil })
+      }
+    }
+  }
+
   /// During a handover, and after the last project went back, loops on the host still reach
   /// the Mac's projects.
   @Test
