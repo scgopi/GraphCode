@@ -204,6 +204,9 @@ struct HandoverDeskTests {
     }
   }
 
+}
+
+extension HandoverDeskTests {
   // MARK: - Requests
 
   /// Each about a project of its own: one that has no answer yet takes only a cancel.
