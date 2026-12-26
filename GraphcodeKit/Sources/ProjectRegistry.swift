@@ -1957,6 +1957,15 @@ public actor ProjectRegistry {
       letGoPaths.remove(path)
       Task { await self.takeBack(path) }
     }
+    for path in ownership.takePostponed() { askOwner(of: path) }
+  }
+
+  /// A launch script on the project's host refused to act for this Mac (`OutdatedNotices`).
+  public func hostSaysOutdated(_ projectPath: String) {
+    let path = Self.canonicalize(projectPath, platformPaths: platformPaths)
+    guard hub.owner(of: path) == .mac, !removedRemotePaths.contains(path) else { return }
+    ownership.noteOutdated(path)
+    askOwner(of: path)
   }
 
   private func letGo(_ path: String) async {

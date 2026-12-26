@@ -138,6 +138,7 @@ import GraphcodeKit
     replayStore: replayStore,
     sessionLiveness: CLISessionBackend.sessionLiveness,
     askOwner: ProjectOwnership.askHost)
+  OutdatedNotices.shared.onNotice { path in Task { await registry.hostSaysOutdated(path) } }
   let replayCleanupTask = replayStore.startCleanup()
   let listener: WindowsNamedPipeListener = {
     do {
@@ -430,6 +431,7 @@ import GraphcodeKit
     sessionLiveness: CLISessionBackend.sessionLiveness,
     reapCondemnedSessions: true,
     askOwner: ProjectOwnership.askHost)
+  OutdatedNotices.shared.onNotice { path in Task { await registry.hostSaysOutdated(path) } }
 
   // Termination is handled on the main queue, not in signal context (#167). The handlers
   // this replaces called `exit(0)` from inside the signal handler itself, and `exit` is

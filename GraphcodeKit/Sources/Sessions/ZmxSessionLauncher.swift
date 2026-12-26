@@ -2175,7 +2175,7 @@ public enum ZmxSessionLauncher {
     let script =
       "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { "
       + ProjectOwnership.macCheckFragment(at: location)
-      + "if [ \"$gc_own\" = 0 ]; then \(skip("skipped-not-owner")); else \(rebootGate)"
+      + "if [ \"$gc_own\" = 0 ]; then \(skip("skipped-not-owner")); \(OutdatedNotices.fragment); else \(rebootGate)"
       + deliveryFragment(
         delivery, receipt: receipt, bridgeStateGeneration: bridgeState.map(\.generation))
       + promptDelivery + prepare + "\(claimed); fi; }"
@@ -2282,7 +2282,7 @@ public enum ZmxSessionLauncher {
       command, at: location,
       otherwise: DialLog.fragment(
         session: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, dial: dial,
-        event: "skipped-not-owner"))
+        event: "skipped-not-owner") + "; \(OutdatedNotices.fragment)")
   }
 
   /// How soon after a resume its agent must end for that to mean the conversation is gone:
@@ -2608,7 +2608,9 @@ public enum ZmxSessionLauncher {
       let session = try? PTYProcessSession(
         executable: invocation[0], arguments: Array(invocation.dropFirst()))
     else { return false }
-    return await session.waitUntilFinished()
+    let result = await session.waitCollectingOutput()
+    OutdatedNotices.shared.read(result.output, from: location)
+    return result.succeeded
   }
 
   /// What a remote session probe learned — and the three-way split is the point.
@@ -2934,6 +2936,7 @@ public enum ZmxSessionLauncher {
       let result = await runRemoteRetryingCollecting(
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
+      OutdatedNotices.shared.read(result.output, from: location)
       if result.succeeded {
         await CodespaceDialBreaker.shared.record(location, reached: true)
         await CodespaceSSHUser.shared.learnIfNeeded(location)
