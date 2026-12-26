@@ -18,7 +18,7 @@ final class LoopbackSSH: @unchecked Sendable {
 
   var home: String { directory.path + "/h" }
   /// `location` names it through a symlink.
-  var projectOnHost: String { "/private" + home + "/app" }
+  var projectOnHost: String { home + "/app" }
   var hubSocket: String { home + "/.graphcode/hub.sock" }
   var hostSocket: String { home + "/.graphcode/graphcoded.sock" }
   var macSocket: String { directory.path + "/mac.sock" }
@@ -241,7 +241,7 @@ extension HostTunnelTesting {
   }
 
   func start(_ tunnel: HostTunnel) async {
-    await RemoteDaemons.$rampOverride.withValue(true) { await tunnel.start() }
+    await tunnel.start()
   }
 
   func isUp(_ tunnel: HostTunnel) async -> Bool {
