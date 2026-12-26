@@ -1,0 +1,246 @@
+import Darwin
+import Foundation
+import MailroomKit
+import Testing
+
+@testable import GraphcodeKit
+
+/// What a loop on a host reaches through the Mac, with a real daemon session on both sides
+/// and real ssh between them.
+@Suite(.serialized, .enabled(if: LoopbackSSH.isAvailable), .timeLimit(.minutes(3)))
+struct HubPassageTests: ProjectHubTesting {
+  /// A loop's `graphcode`: one v1 connection to the daemon on its own machine.
+  private final class Loop {
+    private let connection: HostLinkConnection
+
+    init(_ rig: LoopbackSSH) throws {
+      connection = try HostLinkConnection(socket: URL(fileURLWithPath: rig.hostSocket))
+    }
+
+    deinit { connection.close() }
+
+    /// The first graph, mail, list or error after it, within the 10 seconds a client reads.
+    func ask(_ command: DaemonCommand) async -> DaemonEvent? {
+      guard let frame = try? JSONEncoder().encode(command) else { return nil }
+      connection.send(frame) { _ in }
+      let connection = self.connection
+      return await withDeadline(.seconds(10)) { () -> DaemonEvent? in
+        while let data = try? await connection.receive() {
+          let event = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+          switch event {
+          case .graphChanged, .errorOccurred, .mailbox, .recentProjectsListed: return event
+          default: continue
+          }
+        }
+        return nil
+      } ?? nil
+    }
+  }
+
+  private struct Machines {
+    let mac: Mac
+    let host: HostDaemon
+    let rig: LoopbackSSH
+    /// On the host, and still the Mac's.
+    let other: String
+    let otherFolder: String
+    let macDaemon: HostDaemon
+  }
+
+  private func hostDirectory(_ rig: LoopbackSSH) -> URL {
+    URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
+  }
+
+  private func withMachines(_ body: (Machines) async throws -> Void) async throws {
+    try await withMac { mac in
+      let rig = mac.rig
+      try Data().write(to: RemoteDaemons.hostMark(in: hostDirectory(rig)))
+      let folder = rig.home + "/other"
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+      let other = "ssh://\(rig.location.host)\(folder)"
+      let macDaemon = try HostDaemon(at: rig.macSocket, registry: mac.registry, isServing: true)
+      let host = try HostDaemon(rig, isServing: true)
+      defer {
+        host.stop()
+        macDaemon.stop()
+      }
+      let window = await mac.window(restoring: true)
+      _ = await mac.open(other, window)
+      try #require(await settles { FileManager.default.fileExists(atPath: rig.hubSocket) })
+      try #require(
+        await settles { HubNames(directory: hostDirectory(rig)).names.pairs.count == 1 })
+      try await body(
+        Machines(
+          mac: mac, host: host, rig: rig, other: other, otherFolder: folder, macDaemon: macDaemon))
+    }
+  }
+
+  private func post(_ text: String, in path: String) -> DaemonCommand {
+    .graphCommand(projectPath: path, command: .mailroomPost(text: text, topic: nil, from: nil))
+  }
+
+  private func room(_ mac: Mac, _ path: String) async -> [String] {
+    let window = await mac.window()
+    _ = await mac.open(path, window)
+    let answer = await mac.registry.apply(
+      .mailbox(projectPath: path, query: MailboxQuery(selection: .board)), connectionID: window.id)
+    await mac.registry.removeConnection(window.id)
+    guard case .mailbox(_, let mailbox)? = answer?.response else { return [] }
+    return mailbox.posts.map(\.body)
+  }
+
+  private func isGraph(_ event: DaemonEvent?, of path: String, with node: UUID? = nil) -> Bool {
+    guard case .graphChanged(let graph)? = event else { return false }
+    return graph.project.path == path && node.map { graph.nodes[id: $0] != nil } != false
+  }
+
+  private func isError(_ event: DaemonEvent?, _ words: String) -> Bool {
+    guard case .errorOccurred(let text)? = event else { return false }
+    return text.contains(words)
+  }
+
+  @Test(arguments: ["graphcode://global", "the Mac's name", "the folder"])
+  func aLoopWorksOnWhatTheMacOwns(spelling: String) async throws {
+    try await withMachines { both in
+      let (named, path) =
+        switch spelling {
+        case "the folder": (both.otherFolder, both.other)
+        case "the Mac's name": (both.other, both.other)
+        default: (spelling, spelling)
+        }
+      let loop = try Loop(both.rig)
+      #expect(isGraph(await loop.ask(.openProject(path: named)), of: path))
+
+      let made = UUID()
+      #expect(isGraph(await loop.ask(create(made, in: named)), of: path, with: made))
+
+      #expect(isGraph(await loop.ask(post("hello", in: named)), of: path))
+      #expect(await room(both.mac, path) == ["hello"])
+      let mail = await loop.ask(
+        .mailbox(projectPath: named, query: MailboxQuery(selection: .board)))
+      guard case .mailbox(path, let mailbox)? = mail else {
+        Issue.record("no mail: \(String(describing: mail))")
+        return
+      }
+      #expect(mailbox.posts.map(\.body) == ["hello"])
+    }
+  }
+
+  @Test
+  func itsOwnProjectNeverLeavesTheHost() async throws {
+    try await withMachines { both in
+      let before = both.macDaemon.commands
+      let loop = try Loop(both.rig)
+      let made = UUID()
+      _ = await loop.ask(.openProject(path: both.rig.projectOnHost))
+      let answer = await loop.ask(create(made, in: both.rig.projectOnHost))
+      #expect(isGraph(answer, of: both.rig.projectOnHost, with: made))
+      #expect(both.macDaemon.commands == before)
+    }
+  }
+
+  @Test
+  func postsWaitForTheMacAndArriveOnceInOrder() async throws {
+    try await withMachines { both in
+      _ = await (try Loop(both.rig)).ask(.openProject(path: both.other))
+      both.macDaemon.stop()
+
+      for text in ["one", "two"] {
+        let loop = try Loop(both.rig)
+        let opened = await loop.ask(.openProject(path: both.other))
+        guard case .graphChanged(let graph)? = opened else {
+          Issue.record("a project seen before did not open: \(String(describing: opened))")
+          return
+        }
+        #expect(graph.project.name.contains("not connected"))
+        #expect(isGraph(await loop.ask(post(text, in: both.other)), of: both.other))
+        let edit = await loop.ask(create(UUID(), in: both.other))
+        #expect(isError(edit, "is not connected") || isError(edit, "did not answer"))
+      }
+      #expect(await room(both.mac, both.other).isEmpty)
+
+      let back = try HostDaemon(
+        at: both.rig.macSocket, registry: both.mac.registry, isServing: true)
+      defer { back.stop() }
+      await both.host.registry.recoverSessions()
+      #expect(await settles { await room(both.mac, both.other) == ["one", "two"] })
+      await both.host.registry.recoverSessions()
+      try await Task.sleep(for: .seconds(1))
+      #expect(await room(both.mac, both.other) == ["one", "two"])
+    }
+  }
+
+  @Test
+  func aProjectNobodyKnowsIsRefusedAndMakesNothing() async throws {
+    try await withMachines { both in
+      let folder = both.rig.home + "/stray"
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+      let loop = try Loop(both.rig)
+      #expect(isError(await loop.ask(.openProject(path: folder)), "knows no project"))
+      let unknown = "ssh://elsewhere.example/srv/app"
+      #expect(isError(await loop.ask(.openProject(path: unknown)), "doesn't know"))
+      let opened = ProjectPersistence(baseDirectory: hostDirectory(both.rig)).loadOpenProjects()
+      #expect(opened == [both.rig.projectOnHost])
+    }
+  }
+
+  @Test
+  func theListOfProjectsHoldsBothMachinesAlsoWhileTheMacIsAway() async throws {
+    try await withMachines { both in
+      for isAway in [false, true] {
+        if isAway { both.macDaemon.stop() }
+        guard
+          case .recentProjectsListed(let listed)? = await (try Loop(both.rig)).ask(
+            .listRecentProjects)
+        else {
+          Issue.record("no list")
+          return
+        }
+        let paths = listed.map(\.path)
+        #expect(paths.contains(both.rig.projectOnHost))
+        #expect(paths.contains(both.other))
+      }
+    }
+  }
+
+  @Test
+  func aMacThatHangsIsReportedInTime() async throws {
+    try await withMachines { both in
+      let loop = try Loop(both.rig)
+      _ = await loop.ask(.openProject(path: both.other))
+      kill(try #require(both.rig.sessions.last), SIGSTOP)
+
+      let started = ContinuousClock.now
+      let answer = await loop.ask(create(UUID(), in: both.other))
+
+      #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
+      #expect(ContinuousClock.now - started < .seconds(10))
+    }
+  }
+
+  /// The host must not take the old name for its own once the project went back.
+  @Test
+  func theLastProjectTakenOffTheListTakesItsNameWithIt() async throws {
+    try await withMachines { both in
+      try both.rig.list.remove(macName: both.mac.remote)
+      await both.mac.registry.followHosts()
+      #expect(
+        await settles { HubNames(directory: hostDirectory(both.rig)).names.pairs.isEmpty })
+    }
+  }
+
+  @Test
+  func aMachineThatIsNoHostKeepsItsOwnGlobalGraph() async throws {
+    let rig = try LoopbackSSH()
+    defer { rig.stop() }
+    let daemon = try HostDaemon(rig)
+    defer { daemon.stop() }
+    let loop = try Loop(rig)
+    let global = LoopGraphScope.globalPath
+    _ = await loop.ask(.openProject(path: global))
+    let made = UUID()
+    #expect(isGraph(await loop.ask(create(made, in: global)), of: global, with: made))
+    let files = try FileManager.default.contentsOfDirectory(atPath: hostDirectory(rig).path)
+    #expect(!files.contains { $0.hasPrefix("hub") || $0 == "hosted" || $0 == "relay" })
+  }
+}

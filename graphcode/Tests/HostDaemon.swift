@@ -12,8 +12,8 @@ private final class HostListener: @unchecked Sendable {
   private var clients: [Int32] = []
   private var isStopped = false
 
-  init(_ rig: LoopbackSSH, serve: @escaping @Sendable (Int32) async -> Void) throws {
-    path = rig.hostSocket
+  init(at path: String, serve: @escaping @Sendable (Int32) async -> Void) throws {
+    self.path = path
     descriptor = try GreetingListener.bound(path)
     guard listen(descriptor, 16) == 0 else { throw POSIXError(.EADDRINUSE) }
     let listening = descriptor
@@ -72,11 +72,12 @@ final class HostDaemon: @unchecked Sendable {
   /// Commands that arrived over any connection, the announcement and the opens included.
   var commands: Int { received.value }
 
-  init(_ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"], isServing: Bool? = nil) throws {
-    let replayStore = DaemonReplayStore()
+  convenience init(
+    _ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"], isServing: Bool? = nil
+  ) throws {
     let root = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
     let registry = ProjectRegistry(
-      persistenceDirectory: root, replayStore: replayStore, ensureSession: { _, _ in },
+      persistenceDirectory: root, ensureSession: { _, _ in },
       restoreRebootedSessions: nil, terminateSession: { _, _ in }, restartSession: nil,
       evaluatePredicate: { _ in false }, checkPredicate: nil, deliverMessage: nil,
       awaitRenameWindow: nil, captureScript: nil, readUsage: nil, readGoalVerdict: nil,
@@ -86,13 +87,23 @@ final class HostDaemon: @unchecked Sendable {
       startQuickChat: { _, _ in .failure(.unavailable("test")) },
       terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
       enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
+    try self.init(
+      at: rig.hostSocket, registry: registry, capabilities: capabilities, isServing: isServing)
+  }
+
+  /// `registry` behind a socket at `path`: a Mac's, or a host's that another test made.
+  init(
+    at path: String, registry: ProjectRegistry, capabilities: [String]? = ["relay.v1"],
+    isServing: Bool? = nil
+  ) throws {
+    let replayStore = DaemonReplayStore()
     let received = Counter()
     var policy = DaemonConnectionSession.Policy.unix
     policy.capabilities = capabilities
     self.registry = registry
     self.received = received
-    path = rig.hostSocket
-    listener = try HostListener(rig) { [policy] client in
+    self.path = path
+    listener = try HostListener(at: path) { [policy] client in
       let connection = BufferedUnixSocketConnection(
         fileDescriptor: client, closesDescriptorOnClose: false)
       let session = DaemonConnectionSession(
@@ -137,7 +148,7 @@ final class ScriptedDaemon: @unchecked Sendable {
   private let listener: HostListener
 
   init(_ rig: LoopbackSSH, reply: @escaping @Sendable (Int, Data) -> [Data]) throws {
-    listener = try HostListener(rig) { client in
+    listener = try HostListener(at: rig.hostSocket) { client in
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         Thread.detachNewThread {
           var index = 0

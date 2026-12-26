@@ -23,19 +23,6 @@ actor ProjectHub {
     let returned: [String]
   }
 
-  enum Answer: Equatable, Sendable {
-    case done
-    /// On this machine's disk. It goes out when the host can take it.
-    case saved
-    case failed(String)
-  }
-
-  private enum Outcome: Sendable {
-    case reached
-    case refused(String)
-    case none
-  }
-
   private struct Host {
     let link: HostLink
     let watcher: Task<Void, Never>
@@ -49,10 +36,8 @@ actor ProjectHub {
   private let onConnectionFailure: @Sendable (UUID) -> Void
   private let onRefused: @Sendable (GraphCommand, String) async -> Void
   private let directory: URL
-  private var outboxes: [String: RelayOutbox] = [:]
-  private var waiting: [UUID: CheckedContinuation<Outcome, Never>] = [:]
-  /// Commands on the disk whose sender is still waiting.
-  private var saved: Set<UUID> = []
+  private var senders: [String: RelaySender] = [:]
+  private var marks: [UUID: CheckedContinuation<Void, Never>] = [:]
   private var hosts: [String: Host] = [:]
   private var projects: [String: HostedProject] = [:]
   private var refusals: [String: String] = [:]
@@ -127,7 +112,7 @@ actor ProjectHub {
     for (name, host) in hosts where !hostNames.contains(name) {
       hosts.removeValue(forKey: name)
       host.watcher.cancel()
-      Task { await host.link.stop() }
+      Task { await host.link.retire() }
     }
     for project in listed where hosts[project.host] == nil { connect(to: project) }
     for (name, host) in hosts {
@@ -136,7 +121,7 @@ actor ProjectHub {
         await host.link.start()
         if changed.contains(name) { await host.link.openNewProjects() }
         // A command the host asked to have again later is tried on every pass.
-        await self.drain(name)
+        await self.sender(to: name).drain()
       }
     }
     return Following(pass: pass, projects: projects, returned: Array(gone))
@@ -161,7 +146,7 @@ actor ProjectHub {
     switch update {
     case .state(let state):
       hosts[host]?.state = state
-      if state == .connected { Task { await self.drain(host) } }
+      if state == .connected { Task { await self.sender(to: host).drain() } }
     case .projectRefused(let path, let reason):
       refusals[path] = reason
       DaemonLog.shared.record("hub", [("project-refused", reason)])
@@ -171,7 +156,7 @@ actor ProjectHub {
     case .event(.nodesChanged(let path, let revision, let nodes)):
       await projects[path]?.show(
         .nodesChanged(projectPath: path, revision: revision, nodes: nodes))
-    case .reached(let id): finish(id, .reached)
+    case .reached(let id): marks.removeValue(forKey: id)?.resume()
     case .event: break
     }
   }
@@ -183,7 +168,9 @@ actor ProjectHub {
   ///
   /// Returns within `limit` and a little. A saved command that is not through by then stays
   /// saved, and one that was already sent may have been applied.
-  func run(_ command: GraphCommand, in path: String, limit: Duration) async -> Answer {
+  func run(_ command: GraphCommand, in path: String, limit: Duration) async
+    -> RelaySender.Answer
+  {
     guard let location = RemoteProjectLocation.parse(projectPath: path) else {
       return .failed("\(path) is not on another machine")
     }
@@ -196,47 +183,9 @@ actor ProjectHub {
       case .failure(let failure): return .failed(failure.reason)
       }
     }
-    let relayed: RelayedCommand
-    do {
-      relayed = RelayedCommand(
-        origin: try HostTunnel.hubID(in: directory).uuidString, projectPath: path,
-        command: command)
-    } catch {
-      return .failed("not sent: this machine has no name to send it under: \(error)")
-    }
-    // Waiting starts before the save: a pass that is already running may send it at once.
-    let outcome = await wait(for: relayed.id, limit: limit) {
-      await self.saveAndSend(relayed, to: host)
-    }
-    let isSaved = saved.remove(relayed.id) != nil
-    switch outcome {
-    case .refused(let reason): return .failed(reason)
-    case .none:
-      return isSaved
-        ? .saved
-        : .failed("the message for \(location.host) is not saved yet. It may still go out")
-    case .reached:
-      await catchUp(with: host)
-      return .done
-    }
-  }
-
-  private func saveAndSend(_ relayed: RelayedCommand, to host: String) async {
-    do {
-      try await outbox(for: host).save(relayed)
-    } catch let error as RelayOutbox.SaveError {
-      finish(relayed.id, .refused(error.description))
-      return
-    } catch {
-      finish(relayed.id, .refused("not sent: the message could not be saved: \(error)"))
-      return
-    }
-    if waiting[relayed.id] != nil { saved.insert(relayed.id) }
-    guard hosts[host]?.state == .connected else {
-      finish(relayed.id, .none)
-      return
-    }
-    await drain(host)
+    let answer = await sender(to: host).send(command, in: path, limit: limit)
+    if answer == .done { await catchUp(with: host) }
+    return answer
   }
 
   struct Failure: Error {
@@ -269,73 +218,32 @@ actor ProjectHub {
     }
   }
 
-  private func outbox(for host: String) throws -> RelayOutbox {
-    if let outbox = outboxes[host] { return outbox }
-    let outbox = try RelayOutbox(
-      host: host, directory: directory.appendingPathComponent("relay", isDirectory: true))
-    outboxes[host] = outbox
-    return outbox
-  }
-
-  private func drain(_ name: String) async {
-    guard let host = hosts[name], host.state == .connected else { return }
-    let outbox: RelayOutbox
-    do {
-      outbox = try self.outbox(for: name)
-    } catch {
-      DaemonLog.shared.record("hub", [("cannot-open-outbox", "\(error)")])
-      return
-    }
-    await outbox.drain(
-      send: { [weak self] command in
-        let reply = await host.link.relay(command)
-        switch reply {
-        case .applied: await self?.finish(command.id, .reached)
-        case .retryLater, .unreachable: await self?.finish(command.id, .none)
-        case .refused: break
-        }
-        return reply
+  private func sender(to name: String) -> RelaySender {
+    if let sender = senders[name] { return sender }
+    let sender = RelaySender(
+      to: name, directory: directory,
+      isReachable: { [weak self] in await self?.hosts[name]?.state == .connected },
+      transmit: { [weak self] command in
+        await self?.hosts[name]?.link.relay(command) ?? .retryLater("\(name) is not connected")
       },
-      onRefused: { [weak self] command, reason in
-        await self?.refused(command, reason)
-      })
-  }
-
-  /// The sender may be long gone, and then it has to be told another way.
-  private func refused(_ relayed: RelayedCommand, _ reason: String) async {
-    guard !finish(relayed.id, .refused(reason)) else { return }
-    DaemonLog.shared.record(
-      "relay-refused", [("id", relayed.id.uuidString), ("reason", reason)])
-    await onRefused(relayed.command, reason)
+      onRefused: onRefused)
+    senders[name] = sender
+    return sender
   }
 
   /// Waits until every event the host sent before its answer has been shown.
   private func catchUp(with host: String) async {
     guard let link = hosts[host]?.link else { return }
     let id = UUID()
-    _ = await wait(for: id, limit: .seconds(2)) { await link.mark(id) }
-  }
-
-  private func wait(
-    for id: UUID, limit: Duration, _ start: @escaping @Sendable () async -> Void
-  ) async -> Outcome {
-    let timer = Task { [weak self] in
-      guard (try? await Task.sleep(for: limit)) != nil else { return }
-      await self?.finish(id, .none)
+    let timer = Task {
+      try? await Task.sleep(for: .seconds(2))
+      marks.removeValue(forKey: id)?.resume()
     }
-    defer { timer.cancel() }
-    return await withCheckedContinuation { continuation in
-      waiting[id] = continuation
-      Task { await start() }
+    await withCheckedContinuation { continuation in
+      marks[id] = continuation
+      Task { await link.mark(id) }
     }
-  }
-
-  /// Whether anyone was still waiting for it.
-  @discardableResult
-  private func finish(_ id: UUID, _ outcome: Outcome) -> Bool {
-    guard let continuation = waiting.removeValue(forKey: id) else { return false }
-    continuation.resume(returning: outcome)
-    return true
+    timer.cancel()
   }
 }
 
