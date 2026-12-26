@@ -108,6 +108,12 @@ actor RelaySender {
     return await outbox.waiting.count
   }
 
+  /// Whether a command for `path` is still on this machine's disk. Unknown counts as yes.
+  func isWaiting(for path: String) async -> Bool {
+    guard let outbox = try? open() else { return true }
+    return await outbox.waiting.contains { $0.projectPath == path }
+  }
+
   /// Sends what is waiting, if the other machine can be reached. Whatever was saved before
   /// this is called has been tried, or is behind something that was, when it returns.
   func drain() async {

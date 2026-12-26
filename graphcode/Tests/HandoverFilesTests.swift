@@ -252,6 +252,19 @@ import Testing
     #expect(!bundle.files.values.contains(Data("secret".utf8)))
   }
 
+  /// The engine reads the project twice and takes a difference for work that went on meanwhile.
+  @Test
+  func readingAnUnchangedProjectAgainGivesTheSameBundle() throws {
+    let rig = try Rig()
+    defer { rig.remove() }
+    _ = try makeProject(rig)
+    var manifests: Set<String> = []
+    for _ in 0..<200 {
+      manifests.insert(try rig.mac.bundle().renamed(to: .host, rig.names).manifest)
+    }
+    #expect(manifests.count == 1)
+  }
+
   @Test
   func aBundleWithForeignFilesIsRefused() throws {
     let rig = try Rig()
