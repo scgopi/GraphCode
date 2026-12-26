@@ -687,6 +687,11 @@ class World:
             for name in names.split():
                 tail = "\n".join(self.host.read(f".graphcode/{name}").splitlines()[-60:])
                 print(f"--- {self.name}: {name} on the host\n{tail}", flush=True)
+            print(f"--- {self.name}: processes on the host", flush=True)
+            print(run("ps", "-u", self.host.user, "-o", "pid,ppid,etime,args", "-ww").stdout[:6000])
+            for session in list(self.host.sessions())[:3]:
+                shown = self.host.login(f"zmx history {session} | tail -c 2500")
+                print(f"--- {self.name}: {session}\n{shown}", flush=True)
 
 
 def there_and_back(world):
