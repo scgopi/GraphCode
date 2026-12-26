@@ -319,11 +319,14 @@ do {
       projectPath: projectPath,
       [.graphCommand(projectPath: projectPath, command: .restartNode(nodeID))])
 
-  case .openNode(let projectPath, let nodeID):
+  case .openNode(let projectPath, let nodeID, let how):
     guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }
-    if let reason = GraphcodeCommand.refusalToOpen(nodeID, in: opened) {
+    if let reason = GraphcodeCommand.refusalToOpen(
+      nodeID, in: opened, how: how)
+    {
       fail(reason, code: GraphcodeCommand.openRefusedExitCode)
     }
+    if how == .check { break }
     try sendCommand(.graphCommand(projectPath: projectPath, command: .resumeSession(nodeID)))
     phase = "waiting for the daemon to acknowledge the command"
     let answer = try client.waitForEvent {
