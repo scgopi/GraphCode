@@ -92,6 +92,9 @@ value() { sed -n "s/^$1=//p" <<<"$2"; }
 install_version() { value id "$(drive install "$work/files-$1" "$1")"; }
 sessions() { login 'zmx ls | cat' | tr '\t' '\n' | sed 's/^[^a-z]*//' | awk '/^name=/{n=$0} /^pid=/{print n, $0}' | sort; }
 new_session() { login "zmx run graphcode-$1 -d sleep 100000" >/dev/null; }
+mac_may() { # what the check at the head of a Mac's launch script answers on the host
+  if [[ "$(login "$(drive mac-check)echo own=\$gc_own")" == *own=1* ]]; then echo yes; else echo no; fi
+}
 daemon_pid() { value daemon_pid "$(drive status)"; }
 host_state() { sudo find "/home/$user" -not -path '*/.graphcode/host-setup*' -not -path '*/.graphcode/versions*' \
   -not -path '*/.local/state/zmx/logs/*' -not -name '.zcompdump*' -not -path '*/.cache*' -printf '%P %m %s %l\n' | sort; }
@@ -175,13 +178,29 @@ whole_life() { # systemd|detached
   expect "the daemon outlives every login" "$(daemon_pid)" "$after"
   kept_through "logging out" "$before"
 
-  sudo -u "$user" mkdir -p "/home/$user/.graphcode/ownership"
-  sudo -u "$user" sh -c "echo '{\"number\":1,\"owner\":\"host\"}' >/home/$user/.graphcode/ownership/a.json"
+  local record one two
+  one="$(uuidgen | tr a-f A-F)" two="$(uuidgen | tr a-f A-F)"
+  has "a project nobody handed over has no record" "$(drive owner)" '^record=none$'
+  expect "and a Mac may launch it" "$(mac_may)" yes
+  has "the host takes the project" "$(drive own host 0 "$one")" '^record=host 1$'
+  has "the same attempt again is accepted" "$(drive own host 0 "$one")" '^record=host 1$'
+  has "another attempt with the old number is not" "$(drive own host 0 "$two")" '^code=owner-changed$'
+  has "nor is taking it back with the old number" "$(drive own mac 0 "$two")" '^code=owner-changed$'
+  expect "no Mac may launch it now" "$(mac_may)" no
   has "removal is refused while the host owns a project" "$(drive remove)" '^code=still-owns$'
-  sudo -u "$user" sh -c "echo damaged >/home/$user/.graphcode/ownership/a.json"
+  record="$(sudo -u "$user" sh -c "ls /home/$user/.graphcode/ownership/*.json")"
+  sudo -u "$user" cp "$record" "/home/$user/record-aside"
+  sudo -u "$user" sh -c "echo damaged >$record"
+  has "a damaged record is reported" "$(drive owner)" '^code=damaged-record$'
+  has "and not overwritten" "$(drive own mac 1 "$two")" '^code=damaged-record$'
+  expect "and no Mac may launch the project" "$(mac_may)" no
   has "and while a record is damaged" "$(drive remove)" '^code=still-owns$'
   expect "a refused removal stops nothing" "$(daemon_pid)" "$after"
-  sudo -u "$user" sh -c "echo '{\"number\":2,\"owner\":\"mac\"}' >/home/$user/.graphcode/ownership/a.json"
+  sudo -u "$user" cp "/home/$user/record-aside" "$record"
+  has "the Mac takes the project back" "$(drive own mac 1 "$two")" '^record=mac 2$'
+  expect "a Mac with an old copy may not launch it" "$(mac_may)" no
+  drive seen 2
+  expect "the Mac that took it back may" "$(mac_may)" yes
   has "removal succeeds" "$(drive remove)" '^removed=yes$'
   kept_through "removal" "$before"
   if sudo kill -0 "$after" 2>/dev/null; then bad "the daemon is gone"; else ok "the daemon is gone"; fi
