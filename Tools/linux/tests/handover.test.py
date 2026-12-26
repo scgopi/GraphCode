@@ -307,7 +307,14 @@ for p in $(pgrep -u "$1"); do
   for t in /proc/$p/task/*; do echo "$(cat $t/comm):$(cat $t/wchan 2>/dev/null)"; done | sort | uniq -c | tr -s ' ' | tr '\n' ';'; echo
   ls -l /proc/$p/fd 2>/dev/null | awk '/pipe:|socket:|pts|ptmx/{printf "%s%s ", $(NF-2), $NF} END{print ""}' | cut -c1-600
 done"""
-        return run("sudo", "sh", "-c", look, "look", self.user).text[:30000]
+        return run("sudo", "sh", "-c", look, "look", self.user).text[:30000] + "\n" + self.trouble()
+
+    def trouble(self):
+        """What its daemon says about typing that was late, went elsewhere or never ended."""
+        lines = [
+            line for name in (".graphcode/graphcoded.log.1", ".graphcode/graphcoded.log") for line in self.read(name).splitlines()
+            if re.search(r"event=(send-(?!typed)|.*stall|.*deadline)|typed_ms=\d{4,}|handle_ms=\d{4,}|event=startup", line)]
+        return "the host's daemon on what was late:\n    " + "\n    ".join(line[:300] for line in lines[-60:])
 
     def typed(self, session):
         lines = (line.split("\t", 1) for line in self.read("typed").splitlines())
@@ -772,6 +779,7 @@ class World:
         ids -= {self.busy, *(session.removeprefix("graphcode-") for session in self.loops)}
         for found in sorted(ids)[:6]:
             lines += [f"by id {found}:", *look(found)[:20]]
+        print(f"--- {self.name}: {self.host.trouble()}", flush=True)
         return f"--- {self.name}: {text!r} on both disks\n    " + "\n    ".join(line[:700] for line in lines[:80])
 
     def look_if_stuck(self):
