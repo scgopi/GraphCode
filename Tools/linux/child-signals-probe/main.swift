@@ -110,6 +110,81 @@ import Foundation
     report.check("no descriptor is left open", after < before + 20, "\(before) then \(after)")
   }
 
+  private func openThreads() -> Int {
+    (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task").count) ?? .max
+  }
+
+  private func each(_ rounds: Int, _ body: @escaping @Sendable (Int) async -> Void) async {
+    await withTaskGroup(of: Void.self) { group in
+      for worker in 0..<12 {
+        group.addTask { for round in 0..<rounds { await body(worker * 1000 + round) } }
+      }
+    }
+  }
+
+  private func shortDial(_ round: Int) -> SupervisedDial? {
+    try? SupervisedDial([
+      "sh", "-c", "echo \(HostTunnelDial.marker)ready; sleep 0.0\(round % 9)",
+    ])
+  }
+
+  /// What a daemon does when a link is cut: children start and end while terminals are
+  /// stopped or dropped and dials break off. A crash ends the probe with a signal.
+  private func survivesManyEnds() async {
+    await each(400) { round in
+      switch round % 4 {
+      case 0:
+        let session = try? PTYProcessSession(executable: "/bin/echo", arguments: ["x"])
+        usleep(UInt32(round % 40) * 50)
+        session?.terminate()
+      case 1:
+        let session = try? PTYProcessSession(executable: "/bin/true", arguments: [])
+        usleep(UInt32(round % 40) * 50)
+        withExtendedLifetime(session) {}
+      default:
+        guard let dial = shortDial(round) else { return }
+        _ = await dial.answer(within: .seconds(5))
+        if round % 4 == 2 { await dial.stop(grace: .milliseconds(20)) }
+      }
+    }
+    report.check("the process survives many ends at once", true)
+  }
+
+  /// Foundation never frees a process here, so a pipe nobody closes stays open for good.
+  private func nothingStaysOpen(
+    after name: String, _ body: @escaping @Sendable (Int) async -> Void
+  ) async {
+    let before = (openDescriptors(), openThreads())
+    await each(25, body)
+    var after = (openDescriptors(), openThreads())
+    let limit = Date().addingTimeInterval(10)
+    while after.0 > before.0 + 20, Date() < limit {
+      try? await Task.sleep(for: .milliseconds(100))
+      after = (openDescriptors(), openThreads())
+    }
+    report.check(
+      "\(name) leaves nothing open", after.0 <= before.0 + 20 && after.1 <= before.1 + 40,
+      "descriptors \(before.0) then \(after.0), threads \(before.1) then \(after.1)")
+  }
+
+  private func nothingStaysOpen() async {
+    await nothingStaysOpen(after: "a dial that ended") { round in
+      _ = await shortDial(round)?.exit()
+    }
+    await nothingStaysOpen(after: "a dial that was stopped") { round in
+      await shortDial(round)?.stop(grace: .milliseconds(20))
+    }
+    await nothingStaysOpen(after: "a dial that was dropped") { round in
+      _ = await shortDial(round)?.answer(within: .seconds(5))
+    }
+    await nothingStaysOpen(after: "a goal check") { _ in
+      _ = await ShellPredicateEvaluator.evaluate(ShellPredicate(command: "true"))
+    }
+    await nothingStaysOpen(after: "a listing") { _ in
+      _ = await ZmxSessionLauncher.runCollectingOutput(URL(fileURLWithPath: "/bin/true"), [])
+    }
+  }
+
   private final class Heard: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -172,10 +247,12 @@ import Foundation
     }
     await dialEnds()
     await everyEndIsSeen()
+    await nothingStaysOpen()
+    await survivesManyEnds()
     await everyTermIsHeard(heard)
     withExtendedLifetime(shutdown) { report.finish() }
   }
-  DispatchQueue.global().asyncAfter(deadline: .now() + 300) {
+  DispatchQueue.global().asyncAfter(deadline: .now() + 480) {
     report.check("the probe ends in time", false)
     report.finish()
   }
