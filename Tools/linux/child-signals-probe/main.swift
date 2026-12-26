@@ -203,8 +203,10 @@ import Foundation
   private func grandchildrenHoldNothingUp() async {
     let missed = Heard()
     await each(10) { round in
-      let session = try? PTYProcessSession(
-        executable: "/bin/sh", arguments: ["-c", "trap '' HUP; sleep 20 & echo last \(round)"])
+      let command =
+        "trap '' HUP; (for f in /proc/self/fd/*; do n=${f##*/}; "
+        + "[ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done; exec sleep 15) & echo last \(round)"
+      let session = try? PTYProcessSession(executable: "/bin/bash", arguments: ["-c", command])
       let result = await withDeadline(.seconds(10)) { await session?.waitCollectingOutput() }
       if (result ?? nil)?.output.contains("last \(round)") != true { missed.add() }
     }
