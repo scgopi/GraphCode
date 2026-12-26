@@ -35,6 +35,8 @@ actor ProjectHub {
   private let replayStore: DaemonReplayStore
   private let onConnectionFailure: @Sendable (UUID) -> Void
   private let onRefused: @Sendable (GraphCommand, String) async -> Void
+  /// Something `statuses()` tells may be different now.
+  private let onChange: @Sendable () -> Void
   private let directory: URL
   private var senders: [String: RelaySender] = [:]
   private var marks: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -46,9 +48,11 @@ actor ProjectHub {
   init(
     directory: URL, graphs: HostedGraphs, replayStore: DaemonReplayStore, makeLink: MakeLink?,
     onConnectionFailure: @escaping @Sendable (UUID) -> Void,
-    onRefused: @escaping @Sendable (GraphCommand, String) async -> Void
+    onRefused: @escaping @Sendable (GraphCommand, String) async -> Void,
+    onChange: @escaping @Sendable () -> Void
   ) {
     self.directory = directory
+    self.onChange = onChange
     self.onRefused = onRefused
     list = DelegatedProjects(directory: directory)
     self.graphs = graphs
@@ -84,6 +88,35 @@ actor ProjectHub {
     }
   }
 
+  /// How the Mac stands with every host in the list, by name.
+  func statuses() async -> [HostStatus] {
+    var statuses: [HostStatus] = []
+    for (name, host) in hosts.sorted(by: { $0.key < $1.key }) {
+      let state: HostStatus.State
+      switch host.state {
+      case .connecting: state = .connecting
+      case .connected: state = .connected
+      case .offline(let since, let reason): state = .away(since: since, reason: reason)
+      case .refused(let reason): state = .refused(reason: reason)
+      }
+      let mine = projects.filter { path, _ in
+        RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host(of:)) == name
+      }
+      var shown: [HostStatus.Project] = []
+      for (path, project) in mine.sorted(by: { $0.key < $1.key }) {
+        let refusal = refusals[path]
+        let isLive = state == .connected && refusal == nil
+        shown.append(
+          .init(path: path, asOf: isLive ? nil : await project.asOf, refusal: refusal))
+      }
+      statuses.append(
+        HostStatus(
+          host: name, state: state, waitingMessages: await sender(to: name).waitingCount(),
+          projects: shown))
+    }
+    return statuses
+  }
+
   /// Goes by the list as it is now, or by the last one it could read. Never waits for a host.
   /// `lastKnown` is the Mac's own copy, for a project whose host has not been heard from yet.
   func follow(lastKnown: @Sendable (String) -> LoopGraph?) -> Following {
@@ -105,6 +138,8 @@ actor ProjectHub {
       changed.insert(project.host)
       projects[path] = HostedProject(
         path: path, lastKnown: graphs.load(path) ?? lastKnown(path)?.wireSnapshot(),
+        asOf: graphs.savedAt(path)
+          ?? ProjectPersistence(baseDirectory: directory).graphSavedAt(path: path),
         replayStore: replayStore, save: { [graphs] in graphs.save($0) },
         onConnectionFailure: onConnectionFailure)
     }
@@ -121,8 +156,10 @@ actor ProjectHub {
         if changed.contains(name) { await host.link.openNewProjects() }
         // A command the host asked to have again later is tried on every pass.
         await self.sender(to: name).drain()
+        self.onChange()
       }
     }
+    onChange()
     return Following(pass: pass, projects: projects, returned: Array(gone))
   }
 
@@ -143,13 +180,28 @@ actor ProjectHub {
   private func pass(on update: HostLink.Update, from host: String) async {
     switch update {
     case .state(let state):
+      if hosts[host]?.state == .connected, state != .connected {
+        for (path, project) in projects where refusals[path] == nil {
+          guard let location = RemoteProjectLocation.parse(projectPath: path),
+            DelegatedProjects.host(of: location) == host
+          else { continue }
+          await project.lostTouch()
+        }
+      }
       hosts[host]?.state = state
-      if state == .connected { Task { await self.sender(to: host).drain() } }
+      onChange()
+      if state == .connected {
+        Task {
+          await self.sender(to: host).drain()
+          self.onChange()
+        }
+      }
     case .projectRefused(let path, let reason):
       refusals[path] = reason
+      onChange()
       DaemonLog.shared.record("hub", [("project-refused", reason)])
     case .event(.graphChanged(let graph)):
-      refusals.removeValue(forKey: graph.project.path)
+      if refusals.removeValue(forKey: graph.project.path) != nil { onChange() }
       await projects[graph.project.path]?.show(.graphChanged(graph))
     case .event(.nodesChanged(let path, let revision, let nodes)):
       await projects[path]?.show(
@@ -182,6 +234,7 @@ actor ProjectHub {
       }
     }
     let answer = await sender(to: host).send(command, in: path, limit: limit)
+    onChange()
     if answer == .done { await catchUp(with: host) }
     return answer
   }
@@ -203,6 +256,7 @@ actor ProjectHub {
     let host = DelegatedProjects.host(of: location)
     // Short, because the sending host's other messages wait behind this one.
     let (reply, isWaiting) = await sender(to: host).forward(onward, limit: .seconds(2))
+    onChange()
     return (reply, isWaiting ? host : nil)
   }
 
@@ -301,6 +355,11 @@ final class HostedGraphs: @unchecked Sendable {
     var graph = lock.withLock { latest[path] } ?? writer.load(path: path)
     graph?.waitsForHost = nil
     return graph
+  }
+
+  /// When the graph `load` finds was written, or `nil` when it finds none.
+  func savedAt(_ path: String) -> Date? {
+    ProjectPersistence(baseDirectory: directory).graphSavedAt(path: path)
   }
 
   func flush() { lock.withLock { opened }?.flush() }

@@ -450,6 +450,42 @@ def quiet(rig):
     check("a loop that does not exist is refused", gone.returncode != 0, gone.text)
 
 
+def host_status(rig):
+    print("-- what graphcode status says of a host")
+    name = rig.name(rig.a)
+    CLOCK = r"\d\d:\d\d"
+
+    def line():
+        shown = rig.mac.run("status", name)
+        found = [text.strip() for text in shown.stdout.splitlines() if text.strip().startswith("a: ")]
+        return (found[0] if len(found) == 1 else f"{len(found)} lines: {shown.text}"), shown.seconds
+
+    text, seconds = line()
+    check("a host that is up is connected", text == "a: connected", text)
+    check("it is told at once", seconds < 1, seconds)
+    for title, machine, project in (
+            ("a project on this Mac", rig.mac, rig.local),
+            ("the host itself", rig.a, f"{rig.a.home}/app")):
+        shown = machine.run("status", project)
+        check(f"{title}: no such line", shown.returncode == 0 and " a: " not in shown.text, shown.text)
+    rig.a.kill()
+    away = rf"a: away since {CLOCK} \(.+\) · loops as of {CLOCK}"
+    check("without its daemon it is away", until(lambda: re.fullmatch(away, line()[0]), 30), line()[0])
+    for text in ("one", "two"):
+        rig.mac.run("mail", "post", name, text)
+    waits = until(lambda: re.fullmatch(away + " · 2 messages wait", line()[0]), 10)
+    check("what waits is counted", waits, line()[0])
+    rig.mac.kill()
+    rig.mac.start()
+    waits = until(lambda: re.fullmatch(away + " · 2 messages wait", line()[0]), 30)
+    check("also after the Mac's daemon restarts", waits, line()[0])
+    rig.a.start()
+    check("then it is connected and nothing waits", until(lambda: line()[0] == "a: connected", 60), line()[0])
+    check(
+        "both posts have arrived", until(lambda: rig.a.posts(f"{rig.a.home}/app") == ["one", "two"], 20),
+        rig.a.posts(f"{rig.a.home}/app"))
+
+
 def unknown_folder(rig):
     print("-- a folder nobody knows")
     os.makedirs(f"{rig.a.home}/stray", exist_ok=True)
@@ -641,7 +677,7 @@ def main():
     options = parser.parse_args()
     rounds = options.rounds
     parts = {
-        "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
+        "quiet": quiet, "status": host_status, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
         "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
         "kill-3": lambda rig: kills(rig, 2, rounds)}
     if not options.only:
