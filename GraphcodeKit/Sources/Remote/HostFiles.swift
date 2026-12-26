@@ -38,7 +38,7 @@ public struct ReleaseHostFiles: HostFiles {
   private let runner: any ProcessRunner
 
   public init(
-    version: String = DaemonIdentity.version, runner: any ProcessRunner = FoundationProcessRunner()
+    version: String, runner: any ProcessRunner = FoundationProcessRunner()
   ) {
     self.version = version
     self.runner = runner
