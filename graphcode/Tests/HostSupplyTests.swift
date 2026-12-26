@@ -435,6 +435,51 @@ struct HostSupplyLinkTests: ProjectHubTesting {
     }
   }
 
+  /// The host takes the settings and never answers for the templates.
+  @Test
+  func stoppingTheLinkEndsWhatWaitsForAHostThatDoesNotAnswer() async throws {
+    let rig = try LoopbackSSH()
+    defer { rig.stop() }
+    let path = rig.projectOnHost
+    let asked = Counter()
+    let capabilities = Self.current
+    let daemon = try ScriptedDaemon(rig) { _, frame in
+      guard let sent = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: frame) else {
+        return []
+      }
+      let reply: DaemonWireEnvelope
+      switch (sent.requestID, sent.command) {
+      case (nil, _): reply = .helloResponse(selectedVersion: 2, capabilities: capabilities)
+      case (let id?, .openProject):
+        reply = .response(
+          id: id,
+          event: .graphChanged(LoopGraph(project: ProjectRef(path: path, name: "app"))))
+      case (_, .followedTemplates):
+        asked.add()
+        return []
+      case (let id?, _): reply = .success(id: id)
+      }
+      return (try? JSONEncoder().encode(reply)).map { [$0] } ?? []
+    }
+    defer { daemon.stop() }
+    let supplier = HostSupplier(host: "box", source: .files(in: rig.directory))
+    let link = link(rig, supplier: supplier)
+    await start(link)
+    try #require(await settles { await link.state == .connected })
+
+    let graph = LoopGraph(project: ProjectRef(path: rig.location.projectPath, name: "app"))
+    let first = Task { await link.supply([graph]) }
+    try #require(await settles { asked.value == 1 })
+    let second = Task { await link.supply([graph]) }
+    let begun = ContinuousClock.now
+    await link.stop()
+    await first.value
+    await second.value
+    // It would wait five seconds for each answer.
+    #expect(ContinuousClock.now - begun < .seconds(4))
+    #expect(asked.value == 1)
+  }
+
   @Test
   func settingsCountOnlyOnceConfirmedOnTheConnectionThereIsNow() async throws {
     try await withMac { mac in
