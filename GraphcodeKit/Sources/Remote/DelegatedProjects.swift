@@ -96,6 +96,13 @@ public struct DelegatedProjects: Sendable {
     return (try? read().contains { $0.macName == macName }) ?? true
   }
 
+  /// Whether another machine owns the project, or `nil` while the list cannot be read.
+  public func isRunByHost(_ macName: String) -> Bool? {
+    guard RemoteProjectLocation.parse(projectPath: macName) != nil else { return false }
+    let macName = ProjectRegistry.canonicalize(macName)
+    return try? read().contains { $0.macName == macName }
+  }
+
   private func readFile() throws -> File {
     let data: Data
     do {
