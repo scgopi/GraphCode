@@ -13,6 +13,9 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   private var state: [String: String] = [:]
   private var running: HostDaemon?
   private var log: [String] = []
+  private var offline = false
+  private var held: String?
+  private let gate = DispatchSemaphore(value: 0)
 
   init(_ rig: LoopbackSSH, startDaemon: @escaping @Sendable () throws -> HostDaemon) {
     support = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
@@ -21,7 +24,22 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   }
 
   var daemon: HostDaemon? { lock.withLock { running } }
+  var healthy: String? { lock.withLock { state["healthy"] } }
   var steps: [String] { lock.withLock { log } }
+  func setOffline(_ isOffline: Bool) { lock.withLock { offline = isOffline } }
+  /// The next call of this name waits before its work until `letOn`.
+  func hold(_ name: String) { lock.withLock { held = name } }
+  func letOn() { gate.signal() }
+
+  private func note(_ name: String) {
+    let waits = lock.withLock {
+      log.append(name)
+      defer { if held == name { held = nil } }
+      return held == name
+    }
+    if waits { gate.wait() }
+  }
+
   func put(_ key: String, _ value: String?) { lock.withLock { state[key] = value } }
 
   func run(_ request: ProcessRequest, timeout: Duration?) async throws -> ProcessResult {
@@ -29,6 +47,10 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
     let input = request.standardInput ?? Data()
     // A thread of its own: on a host each call is a process, and it blocks.
     return try await onThread { [self] in
+      if lock.withLock({ offline }) {
+        return ProcessResult(
+          exitCode: 255, standardOutput: Data(), standardError: Data("no route to host".utf8))
+      }
       guard command.contains("handover-call") else {
         let step = command.components(separatedBy: " graphcode-host-setup ").last ?? ""
         return try setup(
@@ -40,7 +62,7 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
       guard isThere else { return Self.result("", HandoverOnHost.absentCode) }
       let name = (try? JSONDecoder().decode(HandoverCall.self, from: input.prefix { $0 != 10 }))?
         .name.rawValue
-      lock.withLock { log.append(name ?? "?") }
+      note("call \(name ?? "?")")
       let runner = HandoverCallRunner(
         supportDirectory: support,
         daemon: HostDaemonCaller(
@@ -89,7 +111,8 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
         running?.stop()
         running = nil
         state = [:]
-        try FileManager.default.removeItem(at: RemoteDaemons.hostMark(in: support))
+        // It may be there without ever having been started.
+        try? FileManager.default.removeItem(at: RemoteDaemons.hostMark(in: support))
         return said(["removed": "yes"])
       case "owner": return said(try record())
       case "own", "raise":
