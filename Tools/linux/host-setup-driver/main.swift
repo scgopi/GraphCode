@@ -3,7 +3,7 @@ import GraphcodeKit
 
 // Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
 // usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove|owner
-//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|unrecord ATTEMPT
+//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|ask|unrecord ATTEMPT
 
 func finish(_ text: String, _ code: Int32) -> Never {
   print(text)
@@ -52,6 +52,10 @@ do {
     print("record=none")
   case ("seen", 3):
     try SeenOwnership().record(Int(arguments[2]) ?? 0, forMacName: arguments[0])
+  case ("ask", 2):
+    let answer = await ProjectOwnership.askHost(
+      location, try? SeenOwnership().number(ofMacName: arguments[0]))
+    print("may=\(answer.map(String.init) ?? "no answer")")
   case ("mac-check", 2): print(ProjectOwnership.macCheckFragment(at: location))
   default: finish("unknown step", 2)
   }
