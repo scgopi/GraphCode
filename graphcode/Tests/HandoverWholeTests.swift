@@ -37,11 +37,14 @@ struct HandoverWholeTests: ProjectHubTesting {
     func ended() async -> HandoverProgress.Outcome? {
       for _ in 0..<600 {
         if let outcome = await told.outcome {
+          if outcome != .finished { Issue.record("ended with \(outcome) after \(host.steps)") }
           await told.clear()
           return outcome
         }
         try? await Task.sleep(for: .milliseconds(50))
       }
+      let last = await told.all.last
+      Issue.record("not over at \(String(describing: last)) after \(host.steps)")
       return nil
     }
   }
