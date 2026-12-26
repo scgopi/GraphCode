@@ -6,6 +6,11 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      handover:
+        description: Only these handover scenarios, by name with spaces between, repeated to run one more often
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +27,7 @@ jobs:
       windows: ${{ steps.classify.outputs.windows }}
       macos: ${{ steps.classify.outputs.macos }}
       linux: ${{ steps.classify.outputs.linux }}
+      handover: ${{ steps.classify.outputs.handover }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -206,6 +212,45 @@ jobs:
             --driver driver/host-setup-driver \
             --artifacts downloaded-artifact \
             --source GraphcodeKit/Sources/Remote/HostSetupScript.swift
+
+  # A whole handover between two real daemons. Like host-setup, on the machine itself.
+  handover:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.handover == 'true') }}
+    name: Handover over ssh (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The slow ones wait for limits of up to 15 minutes, too long for a pull request.
+        part: ${{ fromJSON(inputs.handover && '["chosen"]' || contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["scenarios", "slow"]' || '["scenarios"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh and sshd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh openssh-server
+          sudo systemctl start ssh
+
+      - name: Download the Linux files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-x86_64
+          path: downloaded-artifact
+
+      - name: Hand projects over and take them back, keeping every session
+        env:
+          PART: ${{ matrix.part }}
+          CHOSEN: ${{ inputs.handover }}
+        run: |
+          set -f
+          args=(--artifacts downloaded-artifact)
+          if [[ "$PART" == slow ]]; then args+=(--slow); fi
+          for name in $CHOSEN; do args+=(--only "$name"); done
+          python3 Tools/linux/tests/handover.test.py "${args[@]}"
 
   verify-artifacts:
     needs: [changes, artifacts]
