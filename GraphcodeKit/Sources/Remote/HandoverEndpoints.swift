@@ -88,8 +88,9 @@ protocol HandoverMac: HandoverSide {
   func note(_ number: Int, _ record: HandoverRecord) async throws
   /// Puts the project on the delegated list or takes it off, and has the hub follow at once.
   func follow(_ owner: ProjectOwnership.Owner, _ record: HandoverRecord) async throws
-  /// Hands what was held to the new owner, each with its id, then stops holding.
-  func deliver(_ record: HandoverRecord) async throws
+  /// Hands what was held to the new owner, each with its id, then stops holding. False when
+  /// some of it is still on its way.
+  func deliver(_ record: HandoverRecord) async throws -> Bool
 }
 
 protocol HandoverHost: HandoverSide {

@@ -284,6 +284,10 @@ On the way back the bundle carries the ids the host has applied, of every origin
 are never in doubt, because `hold` sends its outbox until nothing of the project is left. But a
 third machine can repeat to the Mac what the Mac had passed on and the host had applied.
 
+The Mac says that `deliver` is done only when the host has every message it held. With the link
+cut they lie in the Mac's own outbox for the host, so the Mac asks for up to 60 seconds and then
+goes on without a word. The host's 60 seconds are over by then.
+
 A host that does not know the call for the end of `deliver` ends its hold after the 60 seconds,
 and so does one whose Mac never sends it. A message that was answered as saved and cannot be
 applied later, because its loop is gone for example, is told to the loop that sent it, and is
