@@ -24,6 +24,7 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | # | Step | What it does | After a kill or a cut link here | Undo |
 | --- | --- | --- | --- | --- |
 | 1 | check | A person confirmed the warning. Host can run the daemon, folder exists, owner is the Mac, no other handover, graph as the host will name it is at most 768 KiB, host's daemon knows `settings.v1`, no other workspace of this Mac uses the host. The confirmation names the projects the host already runs, since this Mac's settings will apply to them; one that was not named is refused. Changes nothing | Mac owns, working | Forget the file |
+| 1b | host files | GraphCode's files are installed on the host and nothing is started, so a slow copy does not keep the project frozen. They must be exactly this Mac's version, and the step says so when they are not | Mac owns, working | Stay there; nothing runs them |
 | 2 | freeze | The Mac holds new commands, stops polls, sweeps and launches, waits for dials under way, saves the graph with its queued mail durably | Mac owns, frozen. It is still frozen after a restart | Thaw, deliver what was held |
 | 3 | fence | `own mac`, `n` to `n+1`, and the Mac does not note the new number. Every launch script of every updated Mac now finds itself outdated, and the host's daemon finds `theirs(mac)` | No updated Mac and no host daemon can launch; a released one still can, hence the warning. Sessions keep running | Note `n+1` as seen, or remove the record if `n` was 0 |
 | 4 | copy | Graph and Mailroom under the host's name, and each loop's memory folder, into `~/.graphcode/handover/<attempt>/` on the host | As 3, plus a folder nobody reads | Delete that folder |
@@ -35,7 +36,8 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | 9 | release | Note `n+2`, put the project on the delegated list with the host's path, `followHosts` | Host owns. The Mac shows it or is still frozen, and never acts | |
 | 10 | start | The host opens the project and adopts its sessions by name. Wait until it answers with this graph | Host owns; see question 3 | |
 | 11 | deliver | Held messages go to the host with their ids, then new ones may pass | Host owns. Repeats are recognised by id | |
-| 12 | finish | Delete the staging folder and the file. The Mac's own copy stays | Host owns | |
+| 12 | finish | Delete the staging folder. The Mac's own copy stays | Host owns | |
+| 13 | close | The host marks the attempt as over, then the Mac deletes its file | Host owns | |
 
 ## Rollback, host to Mac
 
@@ -54,7 +56,8 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | 9 | start | The Mac's store opens and adopts the sessions | Mac owns | |
 | 10 | deliver | Messages the Mac held reach its store with their ids, and the Mac works normally, also when the host has gone away again | Mac owns | |
 | 11 | let go | The host forgets the project, its pair in `hub-names.json` and the freeze file, and sends what it held. Check that it now refuses the Mac's name | Mac owns and works. The step stays recorded and is tried again, however long the host is away. The record already stops the host | |
-| 12 | finish | Delete staging and the file; see question 2 | Mac owns | |
+| 12 | finish | Delete staging; see question 2 | Mac owns | |
+| 13 | close | As in a handover | Mac owns | |
 
 ## Resume, undo, waiting
 
@@ -68,6 +71,30 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 - If the Mac goes away in rollback steps 3 to 6, the host would stay frozen. After 15
   minutes its daemon thaws by raising the number itself, still as the owner. The Mac's later
   `own` then fails with `owner-changed`, and it copies again. An old copy cannot win.
+
+## Late calls
+
+The engine stops waiting for a call long before the call has to end, so a freeze can come after
+the thaw. Every call therefore carries its position: the round and the step in it.
+
+- A position only rises. A new round starts whenever the steps do not simply go on: into an
+  undo, out of one when `own` turns out to have won, and back to the freeze after the host thawed
+  itself. The round is in the Mac's file before the first call of that round.
+- The same position again is a repeat and runs. A lower one has no effect.
+- The Mac compares with its own file: same attempt, same position. No file, no effect.
+- The host keeps `handover/<attempt>.mark` with the highest position seen and whether the
+  attempt is over (`HandoverMarks`). It is read and written under one lock, which is held
+  through the effect.
+- The ownership record goes by its number instead.
+- An undo closes the attempt too, once the host has been changed: from the fence on in a
+  handover, from the freeze on in a rollback.
+- **Cleaning up.** A call has no effect an hour after the host got it, by the host's clock. The
+  longest limit of the engine is 30 minutes. So a mark is useless soon after its last call. Each
+  call removes marks that are 7 days old, closed or not, which also covers a Mac that never
+  came back.
+
+What the real endpoints still have to keep to: `started` is taken before anything else is done,
+and an effect that outlives its process, such as starting a service, is not covered by the lock.
 
 ## Commands during a freeze
 
@@ -102,7 +129,8 @@ per loop, every message delivered once, and all data equal. Undo must give the s
 ## Pull requests
 
 1. Record, step engine, fakes and the tests above. New files only.
-2. The bundle: collect, manifest, stage, compare, install, put back. New files only.
+2. The bundle: collect, manifest, stage, compare, install, put back. New files only. Also the
+   host files step, rounds and late calls.
 3. After phase 2 arrives: the real endpoints, freeze and start in the daemon.
 4. The proof over the loopback ssh rig, and reports of foreign or doubled sessions.
 

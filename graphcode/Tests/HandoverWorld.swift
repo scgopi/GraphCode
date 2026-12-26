@@ -13,6 +13,18 @@ final class HandoverWorld: @unchecked Sendable {
     case killBefore, killAfter
     /// The link is cut before the request arrives, or after the work with the answer lost.
     case cutBefore, cutAfter
+    /// The engine gives up on the call, which gets to its work only when `arrive` is called
+    /// or after `lateBy` more points.
+    case late
+  }
+
+  /// What decides whether a call may still have its effect.
+  enum Guard {
+    case nothing
+    case mac(HandoverRecord)
+    case host(HandoverRecord)
+    /// The ownership number does, and the host has seen the position.
+    case number(HandoverRecord)
   }
 
   struct Killed: Error {}
@@ -60,7 +72,17 @@ final class HandoverWorld: @unchecked Sendable {
   var damagesCopies = false
   /// Requests for this owner reach the host only when `arrive` is called.
   var delaysOwn: ProjectOwnership.Owner?
+  var lateBy: Int?
   private var late: [() -> Void] = []
+  private var lateAt: Int?
+  private var lastRecord: HandoverRecord?
+  private(set) var macFrozen = false
+  private(set) var opened: ProjectOwnership.Owner?
+  private(set) var hostHasFiles = false
+  private(set) var closed: Set<UUID> = []
+  private var hostSaw: [UUID: HandoverRecord.Position] = [:]
+  /// Late calls that were left without effect.
+  private(set) var ignored: [String] = []
 
   private var fault: (index: Int, kind: Fault)?
   private var points = 0
@@ -109,7 +131,7 @@ final class HandoverWorld: @unchecked Sendable {
   func pass(_ seconds: TimeInterval) { locked { clock += seconds } }
 
   private func call<Value>(
-    _ name: String, remote: Bool, _ work: () throws -> Value
+    _ name: String, remote: Bool, _ guarded: Guard = .nothing, _ work: @escaping () throws -> Value
   ) throws -> Value {
     try locked {
       if isDead { throw Killed() }
@@ -118,6 +140,11 @@ final class HandoverWorld: @unchecked Sendable {
       if remote, !isLinked { throw HandoverFailure.unreachable("offline") }
       let index = points
       points += 1
+      if let lateAt, index >= lateAt { arrive() }
+      let work = { [self] in
+        try check(guarded, name)
+        return try work()
+      }
       guard let fault, fault.index == index else { return try work() }
       switch fault.kind {
       case .killBefore:
@@ -136,7 +163,34 @@ final class HandoverWorld: @unchecked Sendable {
         self.fault = nil
         _ = try work()
         throw HandoverFailure.unreachable("cut")
+      case .late:
+        if case .nothing = guarded { return try work() }
+        self.fault = nil
+        late.append { _ = try? work() }
+        lateAt = lateBy.map { index + $0 }
+        throw HandoverFailure.unreachable("no answer in time")
       }
+    }
+  }
+
+  private func check(_ guarded: Guard, _ name: String) throws {
+    switch guarded {
+    case .nothing: return
+    case .number(let record):
+      hostSaw[record.id] = max(hostSaw[record.id] ?? record.position, record.position)
+    case .mac(let record):
+      let current = try? plainRecords.load(Self.macName)
+      guard let current, current.id == record.id, current.position == record.position else {
+        ignored.append(name)
+        throw HandoverFailure.refused("this step is over")
+      }
+    case .host(let record):
+      let seen = hostSaw[record.id] ?? record.position
+      guard record.position >= seen, !closed.contains(record.id) || name == "host close" else {
+        ignored.append(name)
+        throw HandoverFailure.refused("this step is over")
+      }
+      hostSaw[record.id] = record.position
     }
   }
 
@@ -146,7 +200,10 @@ final class HandoverWorld: @unchecked Sendable {
     HandoverRecords(
       directory: directory,
       probe: { [self] record, isWritten in
-        guard !isWritten else { return }
+        guard !isWritten else {
+          if let record { checkPosition(record) }
+          return
+        }
         try call(
           "save \(record?.undo?.step.rawValue ?? record?.step.rawValue ?? "nothing")",
           remote: false
@@ -154,10 +211,25 @@ final class HandoverWorld: @unchecked Sendable {
       })
   }
 
+  private func checkPosition(_ record: HandoverRecord) {
+    locked {
+      if let last = lastRecord, last.id == record.id {
+        if record.position < last.position { violations.append("the position fell") }
+        if record.round == last.round, (record.undo == nil) != (last.undo == nil) {
+          violations.append("one round goes both ways")
+        }
+        if record.round == last.round, !record.hasReached(last.step) {
+          violations.append("an earlier step in the same round")
+        }
+      }
+      lastRecord = record
+    }
+  }
+
   private var plainRecords: HandoverRecords { HandoverRecords(directory: directory) }
 
   var macMayEdit: Bool {
-    locked { !isDelegated && !plainRecords.macHolds(Self.macName) && mac.live != nil }
+    locked { !macFrozen && !isDelegated && !plainRecords.macHolds(Self.macName) && mac.live != nil }
   }
 
   var macMayLaunch: Bool {
@@ -252,8 +324,13 @@ final class HandoverWorld: @unchecked Sendable {
   /// Delivers the requests that were on their way all along.
   func arrive() {
     locked {
-      for request in late { request() }
+      let arrived = late
       late = []
+      lateAt = nil
+      for request in arrived {
+        request()
+        checkOwners("a late call")
+      }
     }
   }
 
@@ -331,11 +408,11 @@ extension HandoverWorld {
     let world: HandoverWorld
 
     func freeze(_ record: HandoverRecord) async throws {
-      try world.call("mac freeze", remote: false) {}
+      try world.call("mac freeze", remote: false, .mac(record)) { world.macFrozen = true }
     }
 
     func thaw(_ record: HandoverRecord) async throws {
-      try world.call("mac thaw", remote: false) {
+      try world.call("mac thaw", remote: false, .mac(record)) {
         let held = world.mac.held
         if record.direction == .toHost {
           for id in held { world.apply(id, to: &world.mac) }
@@ -343,6 +420,7 @@ extension HandoverWorld {
           world.outbox += held.filter { !world.outbox.contains($0) }
         }
         world.mac.held = []
+        world.macFrozen = false
       }
     }
 
@@ -351,7 +429,7 @@ extension HandoverWorld {
     }
 
     func stage(_ bundle: HandoverBundle, _ record: HandoverRecord) async throws {
-      try world.call("mac stage", remote: false) {
+      try world.call("mac stage", remote: false, .mac(record)) {
         world.stage(bundle, record.id, on: &world.mac)
       }
     }
@@ -361,23 +439,28 @@ extension HandoverWorld {
     }
 
     func install(_ record: HandoverRecord) async throws {
-      try world.call("mac install", remote: false) {
+      try world.call("mac install", remote: false, .mac(record)) {
         try world.install(record.id, on: &world.mac)
       }
     }
 
     func putBack(_ record: HandoverRecord) async throws {
-      try world.call("mac put back", remote: false) {
+      try world.call("mac put back", remote: false, .mac(record)) {
         world.putBack(record.id, on: &world.mac)
       }
     }
 
     func discard(_ record: HandoverRecord) async throws {
-      try world.call("mac discard", remote: false) { world.mac.staged[record.id] = nil }
+      try world.call("mac discard", remote: false, .mac(record)) {
+        world.mac.staged[record.id] = nil
+      }
     }
 
     func start(_ record: HandoverRecord) async throws {
-      try world.call("mac start", remote: false) {}
+      try world.call("mac start", remote: false, .mac(record)) {
+        world.macFrozen = false
+        world.opened = .mac
+      }
     }
 
     func graphBytes(_ record: HandoverRecord) async throws -> Int {
@@ -389,15 +472,15 @@ extension HandoverWorld {
     }
 
     func hold(_ record: HandoverRecord) async throws {
-      try world.call("mac hold", remote: true) { try world.drainOutbox() }
+      try world.call("mac hold", remote: true, .mac(record)) { try world.drainOutbox() }
     }
 
     func note(_ number: Int, _ record: HandoverRecord) async throws {
-      try world.call("mac note", remote: false) { world.seen = number }
+      try world.call("mac note", remote: false, .mac(record)) { world.seen = number }
     }
 
     func follow(_ owner: ProjectOwnership.Owner, _ record: HandoverRecord) async throws {
-      try world.call("mac follow", remote: false) {
+      try world.call("mac follow", remote: false, .mac(record)) {
         world.isDelegated = owner == .host
         if owner == .host { world.hostKnowsMacName = true }
       }
@@ -406,7 +489,7 @@ extension HandoverWorld {
     func deliver(_ record: HandoverRecord) async throws {
       let toHost = record.direction == .toHost
       while let id = world.locked({ world.mac.held.first }) {
-        try world.call("mac deliver", remote: toHost) {
+        try world.call("mac deliver", remote: toHost, .mac(record)) {
           if toHost {
             world.apply(id, to: &world.host)
           } else {
@@ -422,11 +505,11 @@ extension HandoverWorld {
     let world: HandoverWorld
 
     func freeze(_ record: HandoverRecord) async throws {
-      try world.call("host freeze", remote: true) { world.hostFrozen = true }
+      try world.call("host freeze", remote: true, .host(record)) { world.hostFrozen = true }
     }
 
     func thaw(_ record: HandoverRecord) async throws {
-      try world.call("host thaw", remote: true) { world.thawHost() }
+      try world.call("host thaw", remote: true, .host(record)) { world.thawHost() }
     }
 
     func bundle(_ record: HandoverRecord) async throws -> HandoverBundle {
@@ -434,7 +517,7 @@ extension HandoverWorld {
     }
 
     func stage(_ bundle: HandoverBundle, _ record: HandoverRecord) async throws {
-      try world.call("host stage", remote: true) {
+      try world.call("host stage", remote: true, .host(record)) {
         world.stage(bundle, record.id, on: &world.host)
       }
     }
@@ -444,23 +527,25 @@ extension HandoverWorld {
     }
 
     func install(_ record: HandoverRecord) async throws {
-      try world.call("host install", remote: true) {
+      try world.call("host install", remote: true, .host(record)) {
         try world.install(record.id, on: &world.host)
       }
     }
 
     func putBack(_ record: HandoverRecord) async throws {
-      try world.call("host put back", remote: true) {
+      try world.call("host put back", remote: true, .host(record)) {
         world.putBack(record.id, on: &world.host)
       }
     }
 
     func discard(_ record: HandoverRecord) async throws {
-      try world.call("host discard", remote: true) { world.host.staged[record.id] = nil }
+      try world.call("host discard", remote: true, .host(record)) {
+        world.host.staged[record.id] = nil
+      }
     }
 
     func start(_ record: HandoverRecord) async throws {
-      try world.call("host start", remote: true) {}
+      try world.call("host start", remote: true, .host(record)) { world.opened = .host }
     }
 
     func inspect(_ record: HandoverRecord) async throws -> HandoverHostState {
@@ -473,7 +558,7 @@ extension HandoverWorld {
     }
 
     func owner(_ record: HandoverRecord) async throws -> HandoverOwner {
-      try world.call("host owner", remote: true) { world.owner }
+      try world.call("host owner", remote: true, .host(record)) { world.owner }
     }
 
     func setOwner(
@@ -481,7 +566,7 @@ extension HandoverWorld {
       _ record: HandoverRecord
     ) async throws -> Int {
       let isOwn = record.own == attempt
-      return try world.call(isOwn ? "host own" : "host fence", remote: true) {
+      return try world.call(isOwn ? "host own" : "host fence", remote: true, .number(record)) {
         if isOwn, world.delaysOwn == owner {
           world.late.append { [world] in
             _ = try? world.write(owner, expecting: number, attempt: attempt)
@@ -495,7 +580,7 @@ extension HandoverWorld {
     func raiseNumber(
       expecting number: Int, attempt: UUID, _ record: HandoverRecord
     ) async throws -> Int {
-      try world.call("host raise", remote: true) {
+      try world.call("host raise", remote: true, .number(record)) {
         guard let owner = world.owner.owner else {
           throw HandoverFailure.refused("there is no record to raise")
         }
@@ -504,33 +589,50 @@ extension HandoverWorld {
     }
 
     func forgetOwner(attempt: UUID, _ record: HandoverRecord) async throws {
-      try world.call("host forget owner", remote: true) {
+      try world.call("host forget owner", remote: true, .host(record)) {
         guard world.owner.number == 1, world.owner.by == attempt else { return }
         world.owner = HandoverOwner(number: 0)
       }
     }
 
+    func installFiles(_ record: HandoverRecord) async throws {
+      try world.call("host install files", remote: true, .host(record)) {
+        world.hostHasFiles = true
+      }
+    }
+
+    func close(_ record: HandoverRecord) async throws {
+      try world.call("host close", remote: true, .host(record)) { world.closed.insert(record.id) }
+    }
+
     func startService(_ record: HandoverRecord) async throws {
-      try world.call("host start service", remote: true) { world.hostRuns = true }
+      try world.call("host start service", remote: true, .host(record)) {
+        guard world.hostHasFiles else { throw HandoverFailure.refused("the files are missing") }
+        world.hostRuns = true
+      }
     }
 
     func sendSettings(_ record: HandoverRecord) async throws {
-      try world.call("host send settings", remote: true) { world.hostSettings = "the Mac's" }
+      try world.call("host send settings", remote: true, .host(record)) {
+        world.hostSettings = "the Mac's"
+      }
     }
 
     func restoreSettings(_ record: HandoverRecord) async throws {
-      try world.call("host restore settings", remote: true) { world.hostSettings = "its own" }
+      try world.call("host restore settings", remote: true, .host(record)) {
+        world.hostSettings = "its own"
+      }
     }
 
     func removeService(_ record: HandoverRecord) async throws {
-      try world.call("host remove service", remote: true) {
+      try world.call("host remove service", remote: true, .host(record)) {
         guard world.owner.owner != .host else { return }
         world.hostRuns = false
       }
     }
 
     func letGo(_ record: HandoverRecord) async throws {
-      try world.call("host let go", remote: true) {
+      try world.call("host let go", remote: true, .host(record)) {
         world.hostKnowsMacName = false
         world.hostFrozen = false
         let held = world.host.held

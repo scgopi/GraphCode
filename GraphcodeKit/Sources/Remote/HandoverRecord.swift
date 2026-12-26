@@ -14,20 +14,20 @@ struct HandoverRecord: Codable, Equatable, Sendable {
   }
 
   enum Step: String, Codable, Sendable {
-    case check, hold, freeze, fence, copy, compare, install, service, settings, own, take
-    case start, deliver, letGo, finish
+    case check, hold, hostFiles, freeze, fence, copy, compare, install, service, settings, own
+    case take, start, deliver, letGo, finish, close
 
     static func order(_ direction: Direction) -> [Step] {
       switch direction {
       case .toHost:
         return [
-          .check, .freeze, .fence, .copy, .compare, .install, .service, .settings, .own, .take,
-          .start, .deliver, .finish,
+          .check, .hostFiles, .freeze, .fence, .copy, .compare, .install, .service, .settings,
+          .own, .take, .start, .deliver, .finish, .close,
         ]
       case .toMac:
         return [
           .check, .hold, .freeze, .copy, .compare, .install, .own, .take, .start, .deliver,
-          .letGo, .finish,
+          .letGo, .finish, .close,
         ]
       }
     }
@@ -39,12 +39,23 @@ struct HandoverRecord: Codable, Equatable, Sendable {
     case settle
     /// The old owner works again.
     case thaw
-    case putBack, settings, service, discard, unfence
+    case putBack, settings, service, discard, unfence, close
   }
 
   struct Undo: Codable, Equatable, Sendable {
     var reason: String
     var step = UndoStep.settle
+  }
+
+  /// How far a call belongs. It only ever rises, so a machine can tell a call that comes after
+  /// its step is over, and leaves it without effect. The same position again is a repeat.
+  struct Position: Codable, Comparable, Sendable {
+    var round: Int
+    var step: Int
+
+    static func < (one: Position, other: Position) -> Bool {
+      (one.round, one.step) < (other.round, other.step)
+    }
   }
 
   let version: Int
@@ -58,6 +69,9 @@ struct HandoverRecord: Codable, Equatable, Sendable {
   let confirmedProjects: [String]
   var step = Step.check
   var undo: Undo?
+  /// Goes up each time the steps do not simply go on: into an undo, out of one, or back to an
+  /// earlier step.
+  var round = 0
 
   /// The project's real path on the host, once the host has said it.
   var hostPath: String?
@@ -104,6 +118,14 @@ struct HandoverRecord: Codable, Equatable, Sendable {
     let order = Step.order(direction)
     guard let index = order.firstIndex(of: step), index + 1 < order.count else { return nil }
     return order[index + 1]
+  }
+
+  var position: Position {
+    let index =
+      if let undo { UndoStep.allCases.firstIndex(of: undo.step) } else {
+        Step.order(direction).firstIndex(of: step)
+      }
+    return Position(round: round, step: index ?? 0)
   }
 
   func hasReached(_ other: Step) -> Bool {
