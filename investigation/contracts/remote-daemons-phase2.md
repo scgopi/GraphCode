@@ -45,11 +45,16 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
   `id` is made once by the first sender and reused on every retry. More than 2 hops is an error.
 - Capability `relay.v1`. A client announces it with the existing `announce(capabilities:)`.
   A daemon states it in an optional `capabilities` list in its v2 hello response: Unix
-  only, flag on only, left out otherwise so Windows and flag-off bytes do not change.
+  only, while `RemoteDaemons.isServing`, left out otherwise so those bytes do not change.
 - Send `relayedCommand` only on a connection whose hello listed `relay.v1`, checked again
   on every reconnect. When it is not listed, the host is refused with a reason (update
   GraphCode there) and saved messages stay saved.
 - Ignore names in the list that are not known. Accept the field in a hello response only.
+- The answer to a relayed command says whether it is final. A response means applied. An
+  error with the code `relay_refused` means the host will never apply it, and only that
+  removes a saved message without delivery. Any other error, known or not, means try again
+  later; no answer means the outcome is unknown, and the retry carries the same id. A command
+  too large to send at all is refused by the sender.
 - Only messages and Mailroom posts may be saved for later: `messageNode`,
   `broadcastMessage`, `mailroomPost`. Everything else is answered now or refused now with an
   error naming the offline machine.
