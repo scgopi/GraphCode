@@ -507,7 +507,14 @@ enum HostSetupScript {
     own() {
       if find_number "$@"; then
         if [ "$2" = host ]; then
-          [ -e "$G/host-daemon.on" ] && daemon_pid >/dev/null || fail not-running
+          [ -e "$G/host-daemon.on" ] || fail not-running
+          # One that has just died is brought back within seconds. A refusal would undo the
+          # whole handover.
+          n=0
+          until daemon_pid >/dev/null; do
+            [ $n -lt 20 ] || fail not-running
+            sleep 1; n=$((n + 1))
+          done
         fi
         write_next "$2" "$4"
       fi
