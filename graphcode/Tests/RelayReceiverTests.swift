@@ -40,7 +40,7 @@ private final class Disk: @unchecked Sendable {
       defer { held = [] }
       return held
     }
-    waiting.forEach { $0() }
+    for start in waiting { start() }
   }
 
   func save(_ graph: LoopGraph) { writer.save(graph) }
@@ -159,10 +159,11 @@ struct RelayReceiverTests {
       async let third = host.receiver.receive(command)
       await settle()
       #expect(await !host.ledger.contains(command.id))
+      #expect(disk.saves == 1)
+      #expect(await host.store.graph.mailroom.count == 1)
       disk.release()
       #expect(await [first, second, third] == [.applied, .applied, .applied])
       #expect(await host.store.graph.mailroom.map(\.body) == ["slow"])
-      #expect(disk.saves == 1)
     }
   }
 
@@ -256,6 +257,73 @@ struct RelayReceiverTests {
       await wait { await !sessions.typed.isEmpty }
       await settle()
       #expect(await sessions.typed == ["[graphcode] late"])
+    }
+  }
+
+  @Test
+  func aLocalFollowUpWhoseSaveIsLateIsStillDeliveredOnce() async throws {
+    try await onHost { directory, sessions, disk in
+      await sessions.set(.busy)
+      let host = try start(directory, sessions, disk, deadline: .milliseconds(100))
+      disk.hold()
+      let result = await host.store.handle(
+        .messageNode(target.id, text: "late", from: nil, followUp: true))
+      guard case .rejected(let message, _) = result else {
+        Issue.record("the sender was not told")
+        return
+      }
+      #expect(message.contains("may be lost"))
+      disk.release()
+      await wait { onDisk(directory)?.savedMail?.followUps.count == 1 }
+      await sessions.set(.idle)
+      await wait { await !sessions.typed.isEmpty }
+      await wait { onDisk(directory)?.savedMail == nil }
+      #expect(onDisk(directory)?.savedMail == nil)
+
+      _ = try start(directory, sessions, Disk(directory))
+      await settle()
+      #expect(await sessions.typed == ["[graphcode] late"])
+    }
+  }
+
+  @Test
+  func aHandedOverProjectIsServedWithTheFlagOff() async throws {
+    try await onHost { directory, sessions, disk in
+      try await RemoteDaemons.$rampOverride.withValue(false) {
+        try await RemoteDaemons.$servingOverride.withValue(true) {
+          await sessions.set(.busy)
+          let host = try start(directory, sessions, disk)
+          #expect(await host.receiver.receive(message("later", followUp: true)) == .applied)
+          #expect(onDisk(directory)?.savedMail?.followUps.map(\.text) == ["[graphcode] later"])
+          await sessions.set(.idle)
+          await wait { await !sessions.typed.isEmpty }
+          #expect(await sessions.typed == ["[graphcode] later"])
+        }
+      }
+    }
+  }
+
+  @Test
+  func whatIsHandedOverIsServedWhateverTheFlagSays() throws {
+    try RemoteDaemons.$rampOverride.withValue(false) {
+      let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("gc-serving-\(UUID().uuidString)", isDirectory: true)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      #expect(!RemoteDaemons.isServing(directory: directory))
+
+      let list = DelegatedProjects(directory: directory)
+      try list.add(macName: "ssh://me@build/srv/app")
+      #expect(RemoteDaemons.isServing(directory: directory))
+      try list.remove(macName: "ssh://me@build/srv/app")
+      #expect(!RemoteDaemons.isServing(directory: directory))
+
+      try Data("not a list".utf8).write(to: list.fileURL)
+      #expect(RemoteDaemons.isServing(directory: directory))
+      try FileManager.default.removeItem(at: list.fileURL)
+
+      try Data().write(to: RemoteDaemons.hostMark(in: directory))
+      #expect(RemoteDaemons.isServing(directory: directory))
     }
   }
 

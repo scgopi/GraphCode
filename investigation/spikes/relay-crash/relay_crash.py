@@ -27,6 +27,8 @@ import sys
 import tempfile
 import time
 
+import throwaway
+
 BINARY = os.path.abspath(sys.argv[1])
 RANDOM_RUNS = int(sys.argv[2]) if len(sys.argv) > 2 else 10
 COUNT = 6
@@ -47,6 +49,7 @@ class Side:
         env = dict(self.env)
         if kill_at:
             env["KILL_AT"] = kill_at
+        throwaway.require(env)
         self.process = subprocess.Popen(
             [BINARY, self.role, self.directory, self.sock, str(COUNT)], env=env,
             stdout=subprocess.DEVNULL, stderr=open(f"{self.directory}/err.log", "a"))
