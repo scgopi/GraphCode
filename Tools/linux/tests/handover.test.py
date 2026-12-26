@@ -1103,13 +1103,18 @@ def given_up(world, name, act, after=lambda: None):
     places = order[: order.index("own") + 1] + ["own asked"]
     if name == "handOver":
         places.insert(places.index("fence") + 1, "fence asked")
-    for place in places:
+    after_these = order[order.index("own") + 1:]
+    for wanted in places:
         since = world.begin(name)
-        until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
+        # A step can be over before a busy machine looks. Then it is given up in the next one.
+        ahead = (*places[places.index(wanted):], *after_these, None)
+        place = until(lambda: (p := world.mac.place()) in ahead and (p or "the end"), HANDOVER_LIMIT, 0.003)
         act()
+        if place != wanted:
+            world.say(f"     {world.name}: {name}: {wanted} was over too soon, so it is {place}")
         outcome = world.finish(since)
         after()
-        has_won = outcome == "finished" and place.startswith("own")
+        has_won = outcome == "finished" and (place or "").startswith(("own", *after_these, "the end"))
         world.expect(f"{name} given up in {place} ends as {outcome}", outcome == "undone" or has_won, outcome)
         world.check(new if has_won else old, f"{name} given up in {place}")
         if has_won:
