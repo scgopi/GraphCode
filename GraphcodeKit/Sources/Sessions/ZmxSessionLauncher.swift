@@ -2345,9 +2345,19 @@ public enum ZmxSessionLauncher {
   /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
   /// at which a claim counts as abandoned it may be somebody else's by now.
   private static func releaseRemoteClaimOnExit(_ claim: String) -> String {
-    let release = "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
-    return "gc_claimed=$(date +%s); trap '\(release)' EXIT; "
+    "gc_claimed=$(date +%s); trap '\(releaseOwnRemoteClaim(claim))' EXIT; "
       + "trap 'exit 129' HUP; trap 'exit 143' TERM; "
+  }
+
+  private static func releaseOwnRemoteClaim(_ claim: String) -> String {
+    "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
+  }
+
+  /// For a pane that waits for a person instead of launching. The claim may be somebody
+  /// else's by the time it ends, so its exit no longer removes it.
+  public static func remotePaneClaimRelease(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    return "[ -z \"$gc_claimed\" ] || { \(releaseOwnRemoteClaim(claim)); trap - EXIT; }; "
   }
 
   /// `paneClaimFragment` for a pane whose session is on another machine: held until the

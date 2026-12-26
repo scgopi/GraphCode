@@ -179,10 +179,14 @@ extension GhosttyTerminalView {
         + "\(joinLive); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
     }
+    // The app takes a pane that ends with 0 for a loop that finished, so this one says why
+    // and stays.
     let ownerCheck =
       ProjectOwnership.macCheckFragment(at: location)
       + "[ \"$gc_own\" = 1 ] || { \(log("restore", "skipped-not-owner"))"
-      + #"printf '\033[1;33m── Another machine runs this project now. ──\033[0m\r\n'; exit 0; }; "#
+      + ZmxSessionLauncher.remotePaneClaimRelease(sessionName: sessionName)
+      + #"printf '\033[1;33m── Another machine runs this project now. ──\033[0m\r\n"#
+      + #"Press Enter to try again, or close this pane.\r\n'; IFS= read -r gc_line; exit 255; }; "#
     let restorePreparation =
       ownerCheck + "if cd \(quoted(location.remotePath)); then " + hooksWrite
     let connectMissing: String
