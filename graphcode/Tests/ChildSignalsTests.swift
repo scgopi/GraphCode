@@ -3,7 +3,7 @@ import Testing
 
 @testable import GraphcodeKit
 
-/// The helper every process is started with. What it does on Linux is measured there, by
+/// The helper processes are started with. What it does on Linux is measured there, by
 /// `Tools/linux/child-signals-probe`.
 @Suite
 struct ChildSignalsTests {

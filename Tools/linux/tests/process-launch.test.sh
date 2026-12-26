@@ -1,26 +1,36 @@
 #!/usr/bin/env bash
-# Every process graphcode starts goes through Process.runWithOpenSignals(): on Linux the
-# plain run() hands the child a mask that blocks HUP, INT, TERM and CHLD.
+# What graphcode starts on Linux goes through Process.runWithOpenSignals(): the plain run()
+# hands the child a mask that blocks HUP, INT, TERM and CHLD. Code for Windows or a Mac only
+# may use the plain one.
 set -euo pipefail
 cd "${1:-$(dirname "$0")/../../..}"
 
-plain() {
-  grep -rnE '(try[?!]?[[:space:]]+[A-Za-z_][A-Za-z0-9_.!?]*\.run\(\)|Process\.run\(|\.launch\(\)|posix_spawnp?\()' \
-    GraphcodeKit/Sources graphcoded/Sources graphcode-cli --include='*.swift' \
-    | grep -vE '^GraphcodeKit/Sources/Platform/ProcessRunner\.swift:[0-9]+:[[:space:]]+posix_spawn\($' || true
-}
+python3 - <<'PY'
+import pathlib, re, sys
 
-found="$(plain)"
-if [[ -n "$found" ]]; then
-  echo "process-launch: start these with runWithOpenSignals():" >&2
-  printf '%s\n' "$found" >&2
-  exit 1
-fi
-# ProcessRunner's own posix_spawn is Darwin's, where nothing has to be opened.
-awk '/#elseif canImport\(Darwin\)/ { darwin = 1 } /^  #else$/ { darwin = 0 }
-  /^ +posix_spawn\($/ { seen++; if (!darwin) bad = 1 } END { exit !(seen == 1 && !bad) }' \
-  GraphcodeKit/Sources/Platform/ProcessRunner.swift || {
-  echo "process-launch: ProcessRunner.swift spawns outside its Darwin part" >&2
-  exit 1
-}
-echo "process-launch: ok"
+START = re.compile(
+    r"try[?!]?\s+[A-Za-z_][\w.!?]*\.run\(\)|Process\.run\(|\.launch\(\)|\bposix_spawnp?\(")
+ELSEWHERE = re.compile(r"^#(if|elseif) (os\((Windows|macOS)\)|canImport\(Darwin\))$")
+HELPER = "GraphcodeKit/Sources/Domain/ChildSignals.swift"
+
+found = []
+for root in ("GraphcodeKit/Sources", "graphcoded/Sources", "graphcode-cli"):
+    for path in sorted(pathlib.Path(root).rglob("*.swift")):
+        if path.as_posix() == HELPER:
+            continue
+        conditions = []
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            text = line.strip()
+            if text.startswith("#if"):
+                conditions.append(text)
+            elif text.startswith("#else"):
+                conditions[-1] = text
+            elif text.startswith("#endif"):
+                conditions.pop()
+            elif START.search(text) and not any(map(ELSEWHERE.match, conditions)):
+                found.append(f"{path}:{number}: {text}")
+if found:
+    print("process-launch: start these with runWithOpenSignals():", *found, sep="\n", file=sys.stderr)
+    sys.exit(1)
+print("process-launch: ok")
+PY

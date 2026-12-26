@@ -7,7 +7,7 @@ import Foundation
 #endif
 
 extension Process {
-  /// `run()`, for every process graphcode starts. `Tools/linux/tests/process-launch.test.sh`
+  /// `run()`, for every process graphcode starts on Linux. `Tools/linux/tests/process-launch.test.sh`
   /// refuses the plain one.
   ///
   /// Foundation resets nothing for the child on Linux. A child started from a Swift task or a

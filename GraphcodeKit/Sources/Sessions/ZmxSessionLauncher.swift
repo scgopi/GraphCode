@@ -973,7 +973,7 @@ public enum ZmxSessionLauncher {
           if let directory = workingDirectory(forNode: node, projectPath: projectPath) {
             process.currentDirectoryURL = URL(fileURLWithPath: directory)
           }
-          try process.runWithOpenSignals()
+          try process.run()
           spawnedProcess = process
         } catch {
           return .failure(.failed("zmx daemon launch failed: \(error)"))
@@ -3699,7 +3699,7 @@ public enum ZmxSessionLauncher {
       process.standardError = DiscardedStream.handle()
       var launched = false
       do {
-        try process.runWithOpenSignals()
+        try process.run()
         await Task.detached { process.waitUntilExit() }.value
         launched = process.terminationStatus == 0
       } catch {}

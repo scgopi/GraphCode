@@ -48,7 +48,7 @@ import Foundation
       }
       process.environment = environment
       do {
-        try process.runWithOpenSignals()
+        try process.run()
       } catch {
         throw SessionError.failedToLaunch
       }
