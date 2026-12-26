@@ -1713,6 +1713,7 @@ public actor ProjectRegistry {
     guard RemoteDaemons.isHost(directory: persistenceDirectory),
       let channel = connections[connectionID], case .v1 = channel.mode
     else { return false }
+    let deadline = HubGateway.answerBy
     var command = command
     switch command {
     case .listRecentProjects:
@@ -1742,7 +1743,7 @@ public actor ProjectRegistry {
         }
       }
     }
-    await gateway.run(command, for: connectionID) { data in
+    await gateway.run(command, for: connectionID, by: deadline) { data in
       try? await channel.sendEncodedV1Event(data)
     }
     // It may have left while the Mac was thinking, and then nothing else ends its passage.

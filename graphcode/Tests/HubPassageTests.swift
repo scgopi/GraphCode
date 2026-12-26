@@ -208,18 +208,35 @@ struct HubPassageTests: ProjectHubTesting {
     }
   }
 
-  @Test
-  func aMacThatHangsIsReportedInTime() async throws {
+  /// A client gives up after 10 seconds, whatever has to be looked up first.
+  @Test(arguments: [false, true], [false, true])
+  func aMacThatHangsIsReportedInTime(namesTheFolder: Bool, isPost: Bool) async throws {
     try await withMachines { both in
       let loop = try Loop(both.rig)
-      _ = await loop.ask(.openProject(path: both.other))
+      let path = namesTheFolder ? both.otherFolder : both.other
+      _ = await loop.ask(.openProject(path: path))
       kill(try #require(both.rig.sessions.last), SIGSTOP)
 
       let started = ContinuousClock.now
-      let answer = await loop.ask(create(UUID(), in: both.other))
+      let answer = await loop.ask(isPost ? post("late", in: path) : create(UUID(), in: path))
 
-      #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
-      #expect(ContinuousClock.now - started < .seconds(10))
+      #expect(ContinuousClock.now - started < .milliseconds(9500))
+      if isPost {
+        #expect(isGraph(answer, of: both.other))
+      } else {
+        #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
+      }
+    }
+  }
+
+  @Test
+  func aFolderIsNotCalledUnknownWhenTheMacCannotBeAsked() async throws {
+    try await withMachines { both in
+      both.macDaemon.stop()
+      let loop = try Loop(both.rig)
+      let answer = await loop.ask(.openProject(path: both.otherFolder))
+      #expect(isError(answer, "is not connected"))
+      #expect(!isError(answer, "knows no project"))
     }
   }
 

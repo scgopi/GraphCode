@@ -36,7 +36,9 @@ actor HubPassage {
     case unanswered
   }
 
+  /// Returns within `limit`, connecting included.
   func run(_ command: DaemonCommand, limit: Duration) async -> Outcome {
+    let deadline = ContinuousClock.now + limit
     guard let frame = try? JSONEncoder().encode(command), let connection = await connected(limit)
     else { return .notSent }
     if let path = command.pathToOpen, !projects.contains(path) { projects.append(path) }
@@ -48,7 +50,7 @@ actor HubPassage {
       lost(connection)
       return .notSent
     }
-    return await waitForAnswer(since: before, limit: limit) ? .answered : .unanswered
+    return await waitForAnswer(since: before, limit: deadline - .now) ? .answered : .unanswered
   }
 
   /// Whether the client was given an answer after `before`, now or within `limit`.

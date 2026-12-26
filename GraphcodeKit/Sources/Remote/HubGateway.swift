@@ -4,15 +4,15 @@ import Foundation
 /// global graph included. It is the Mac's to answer, or to pass on.
 ///
 /// Messages and posts are saved here first and wait for the Mac. The rest is answered by the
-/// Mac now, or refused with a reason. Every answer comes within `limit` and a little: the
-/// client reads for 10 seconds.
+/// Mac now, or refused with a reason. Every answer comes by `answerBy` or a second later:
+/// the client reads for 10 seconds from when it sent the command.
 actor HubGateway {
   enum Reach: Equatable, Sendable {
     case name(String)
     case refused(String)
   }
 
-  private static let limit: Duration = .seconds(8)
+  static var answerBy: ContinuousClock.Instant { .now + .seconds(8) }
   private static let recentsLimit: Duration = .seconds(3)
 
   private nonisolated let socket: URL
@@ -48,12 +48,13 @@ actor HubGateway {
 
   /// Runs `command` for a v1 client. Every answer goes through `deliver`.
   func run(
-    _ command: DaemonCommand, for id: UUID, deliver: @escaping @Sendable (Data) async -> Void
+    _ command: DaemonCommand, for id: UUID, by deadline: ContinuousClock.Instant,
+    deliver: @escaping @Sendable (Data) async -> Void
   ) async {
     let passage = passage(for: id, deliver: deliver)
     if case .graphCommand(let path, let inner) = command, inner.maySaveForLater {
       let before = await passage.answered
-      switch await sender.send(inner, in: path, limit: Self.limit) {
+      switch await sender.send(inner, in: path, limit: deadline - .now) {
       case .failed(let reason): await answer(.errorOccurred(reason), deliver)
       case .saved: await answer(.graphChanged(lastSeen(path)), deliver)
       case .done:
@@ -64,7 +65,7 @@ actor HubGateway {
       }
       return
     }
-    let outcome = await passage.run(command, limit: Self.limit)
+    let outcome = await passage.run(command, limit: deadline - .now)
     guard outcome != .answered else { return }
     if let path = command.pathToOpen, let graph = offlineGraph(path) {
       return await answer(.graphChanged(graph), deliver)
@@ -79,13 +80,15 @@ actor HubGateway {
   // MARK: - The Mac's projects
 
   /// The projects the Mac knows, or knew when it last answered.
-  func recentProjects() async -> [ProjectRef] {
+  func recentProjects() async -> [ProjectRef] { await askForProjects() ?? lastRecents() }
+
+  private func askForProjects() async -> [ProjectRef]? {
     let collected = Collected()
     let passage = HubPassage(
       socket: socket, deliver: { await collected.add($0) }, onGraph: { _ in })
     let outcome = await passage.run(.listRecentProjects, limit: Self.recentsLimit)
     await passage.close()
-    guard outcome == .answered, let listed = await collected.projects else { return lastRecents() }
+    guard outcome == .answered, let listed = await collected.projects else { return nil }
     if listed != lastRecents(), let data = try? JSONEncoder().encode(listed) {
       try? data.write(to: recentsFile, options: .atomic)
     }
@@ -97,13 +100,19 @@ actor HubGateway {
   /// that fits two of them is refused. Both sides are paths here, so both follow links.
   func reach(folder: String) async -> Reach {
     let here = ProjectRegistry.canonicalize(folder)
+    let current = await askForProjects()
     let matches = Set(
-      await recentProjects().map(\.path).filter { name in
+      (current ?? lastRecents()).map(\.path).filter { name in
         guard let there = RemoteProjectLocation.parse(projectPath: name) else { return false }
         let root = ProjectRegistry.canonicalize(there.remotePath)
         return here == root || here.hasPrefix(root + "/")
       })
     guard let match = matches.first else {
+      guard current != nil else {
+        return .refused(
+          "this machine has no project at \(folder), and \(HubRelay.peer), which may have one, "
+            + "is not connected to it")
+      }
       return .refused(
         "graphcode knows no project at \(folder) on this machine. Run `graphcode projects` "
           + "for the exact path; a remote repository or codespace is added in the app.")
