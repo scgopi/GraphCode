@@ -14,6 +14,12 @@ import Foundation
     static let leastAfterRestart: TimeInterval = 5
 
     var socket = DaemonSocketPath.url
+    /// Whether no process of our daemon is there. Unknown counts as no.
+    var isDown: @Sendable (_ limit: Duration) async -> Bool = {
+      guard let answer = await HostSetupScript.runHere(["status"], limit: $0), answer.isDone
+      else { return false }
+      return answer["daemon_pid"] == nil
+    }
     var restart: @Sendable (_ limit: Duration) async -> String? = {
       guard let answer = await HostSetupScript.runHere(["restart"], limit: $0) else {
         return "it could not be started in time"
@@ -29,7 +35,10 @@ import Foundation
     private enum Outcome: Sendable {
       case done
       case refused(String)
+      /// Nobody accepts.
       case notRunning
+      /// It accepted, and closed the connection without an answer.
+      case dropped
       case silent
     }
 
@@ -51,6 +60,9 @@ import Foundation
       switch answer.outcome {
       case .done: return
       case .refused(let reason): throw HandoverFailure.refused(reason)
+      case .dropped:
+        throw HandoverFailure.unreachable(
+          "GraphCode's daemon on the host runs, but it closed the connection twice.")
       case .notRunning, .silent:
         throw HandoverFailure.unreachable("GraphCode's daemon on the host did not answer in time.")
       }
@@ -60,15 +72,28 @@ import Foundation
       _ action: HostHandoverCommand.Action, _ project: String,
       _ deadline: ContinuousClock.Instant
     ) async -> Outcome {
-      let first = await askOnce(action, project, deadline)
-      guard case .notRunning = first else { return first }
+      var first = await askOnce(action, project, deadline)
+      if case .dropped = first {
+        // One lost connection says little about a daemon that other projects work with.
+        try? await Task.sleep(for: .milliseconds(500))
+        first = await askOnce(action, project, deadline)
+      }
+      switch first {
+      case .notRunning: break
+      case .dropped:
+        guard await isDown(min(deadline - .now, .seconds(20))) else { return .dropped }
+      case .done, .refused, .silent: return first
+      }
       let left = deadline - .now - .seconds(Self.leastAfterRestart)
       guard left > .zero else { return .silent }
       if let reason = await restart(left) {
         return .refused("GraphCode's daemon on the host is not running: \(reason).")
       }
       let second = await askOnce(action, project, deadline)
-      guard case .notRunning = second else { return second }
+      switch second {
+      case .notRunning, .dropped: break
+      case .done, .refused, .silent: return second
+      }
       return .refused("GraphCode's daemon on the host stopped again after it was started.")
     }
 
@@ -82,7 +107,7 @@ import Foundation
       let answer = await withDeadline(max(deadline - .now, .zero)) { () -> Outcome in
         guard
           let hello = (try? await HostLinkWire.greet(connection, clientID: UUID())) ?? nil
-        else { return .notRunning }
+        else { return .dropped }
         if let objection = HostLinkWire.objection(to: hello, from: "the host") {
           return .refused(objection)
         }
@@ -109,7 +134,7 @@ import Foundation
           }
         }
         // It died with the request. All of them can be repeated.
-        return .notRunning
+        return .dropped
       }
       return answer ?? .silent
     }
