@@ -5327,10 +5327,6 @@ public actor GraphStore {
 
   // MARK: - Recurrence for sub-graph loops
 
-  /// One poller tick, wherever the loop lives. Pollers are armed here on the project
-  /// store — including for loops inside composites, which per-command sub-graph stores
-  /// cannot hold — so the tick descends into the owning sub-graph when the id names no
-  /// loop of this graph's own.
   private func tickGoal(_ nodeID: UUID) async {
     await tick("a goal check") { await evaluateGoalDescending(nodeID) }
   }
@@ -5339,6 +5335,10 @@ public actor GraphStore {
     await tick("a heartbeat") { await deliverHeartbeatDescending(nodeID) }
   }
 
+  /// One poller tick, wherever the loop lives. Pollers are armed here on the project
+  /// store — including for loops inside composites, which per-command sub-graph stores
+  /// cannot hold — so the tick descends into the owning sub-graph when the id names no
+  /// loop of this graph's own.
   private func evaluateGoalDescending(_ nodeID: UUID) async {
     if graph.nodes[id: nodeID] != nil {
       await evaluateGoal(nodeID)
