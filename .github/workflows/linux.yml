@@ -144,6 +144,66 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Build the host setup driver
+        shell: bash
+        run: |
+          swift build -c release --static-swift-stdlib --product host-setup-driver
+          cp "$(swift build -c release --static-swift-stdlib --show-bin-path)/host-setup-driver" .build/
+
+      - name: Upload the host setup driver (${{ matrix.arch }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: host-setup-driver-${{ matrix.arch }}
+          path: .build/host-setup-driver
+          if-no-files-found: error
+          retention-days: 3
+
+  # On the machine itself, not in a container: it needs sshd, systemd and accounts.
+  host-setup:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
+    name: Host setup over ssh (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh and sshd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh openssh-server
+          sudo systemctl start ssh
+
+      - name: Download the Linux files (${{ matrix.arch }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-${{ matrix.arch }}
+          path: downloaded-artifact
+
+      - name: Download the driver (${{ matrix.arch }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: host-setup-driver-${{ matrix.arch }}
+          path: driver
+
+      - name: Set up, upgrade, restart and remove a daemon, keeping every session
+        shell: bash
+        run: |
+          chmod +x driver/host-setup-driver
+          bash Tools/linux/tests/host-setup.test.sh \
+            --driver driver/host-setup-driver \
+            --artifacts downloaded-artifact \
+            --source GraphcodeKit/Sources/Remote/HostSetupScript.swift
+
   verify-artifacts:
     needs: [changes, artifacts]
     if: ${{ !cancelled() && needs.artifacts.result == 'success' }}

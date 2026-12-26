@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Sets up, upgrades, restarts and removes a graphcoded over a real sshd, and checks that no
+# session ever loses its process. Needs a disposable Linux machine with sudo and systemd: it
+# creates accounts. Never run it on a machine somebody uses.
+#
+# usage: host-setup.test.sh --driver PATH --artifacts FOLDER --source PATH
+set -uo pipefail
+
+driver="" artifacts="" source_file=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --driver) driver="$(realpath "$2")"; shift 2 ;;
+    --artifacts) artifacts="$(realpath "$2")"; shift 2 ;;
+    --source) source_file="$(realpath "$2")"; shift 2 ;;
+    *) echo "host-setup: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ -x "$driver" && -d "$artifacts" && -f "$source_file" ]] || { echo "host-setup: missing argument" >&2; exit 2; }
+if [[ "$(uname -s)" != Linux || "${CI:-}" != true ]]; then
+  echo "host-setup: runs only on a disposable Linux CI machine" >&2
+  exit 2
+fi
+
+archive="$(basename "$(ls "$artifacts"/graphcode-linux-*.tar.gz)")"
+folder="${archive%.tar.gz}"
+work="$(mktemp -d /tmp/gchost.XXXXXX)"
+export GRAPHCODE_SUPPORT_DIR="$work/mac" ZMX_DIR="$work/zmx"
+mkdir -p "$GRAPHCODE_SUPPORT_DIR" "$ZMX_DIR"
+: >"$GRAPHCODE_SUPPORT_DIR/remote-daemons.on"
+
+failures=0
+ok() { echo "host-setup: ok   $case_name: $1"; }
+bad() { echo "host-setup: FAIL $case_name: $1"; failures=$((failures + 1)); [[ -z "${2:-}" ]] || sed 's/^/    /' <<<"$2"; }
+expect() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "expected: $3"$'\n'"got:      $2"; fi; }
+has() { if grep -qE -- "$3" <<<"$2"; then ok "$1"; else bad "$1" "wanted $3 in:"$'\n'"$2"; fi; }
+
+# Makes the files of another version out of the real ones.
+make_version() { # NAME [COMMANDS run inside the unpacked folder]
+  local at="$work/files-$1"
+  mkdir -p "$at/u"
+  tar -xzf "$artifacts/$archive" -C "$at/u"
+  (cd "$at/u/$folder" && echo "test version $1" >>COMPATIBILITY.txt && eval "${2:-}" \
+    && sha256sum graphcoded graphcode zmx >SHA256SUMS)
+  tar -czf "$at/$archive" -C "$at/u" "$folder"
+  (cd "$at" && sha256sum "$archive" >SHA256SUMS)
+}
+make_version 1.0.0
+make_version 1.0.1
+make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphcoded'
+# Passes the trial in a private directory, then fails as the host's daemon.
+make_version 1.0.3 'mv graphcoded graphcoded.real
+  printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
+    "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded'
+
+sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
+if command -v shellcheck >/dev/null; then
+  case_name=script
+  if out="$(shellcheck -s dash -S warning -e SC2015,SC2034,SC3043 "$work/host.sh")"; then ok shellcheck; else bad shellcheck "$out"; fi
+fi
+
+ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+mkdir -p ~/.ssh
+new_user() { # NAME: an account like a real host's, with zmx, an agent and a Mac's Python client
+  sudo useradd -m -s "$(command -v zsh)" "$1"
+  sudo install -d -o "$1" -g "$1" -m 700 "/home/$1/.ssh"
+  sudo install -o "$1" -g "$1" -m 600 "$work/key.pub" "/home/$1/.ssh/authorized_keys"
+  cat >>~/.ssh/config <<CONFIG
+Host $1.test
+  HostName 127.0.0.1
+  User $1
+  IdentityFile $work/key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $work/known
+CONFIG
+  chmod 600 ~/.ssh/config
+  sudo -u "$1" sh -c 'cd && mkdir -p tools proj .graphcode/bin && chmod 700 .graphcode &&
+    echo "export PATH=\$HOME/tools:\$PATH; echo a talkative startup file" >.zshrc &&
+    printf "#!/bin/sh\nexec sleep 100000\n" >tools/claude &&
+    printf "#!/usr/bin/env python3\n# client from a Mac\n" >.graphcode/bin/graphcode &&
+    echo stamp >.graphcode/bin/.shim-stamp && chmod 755 tools/claude .graphcode/bin/graphcode'
+  user="$1"
+}
+on_host() { ssh -o BatchMode=yes "$user.test" "$1"; }
+login() { ssh -o BatchMode=yes "$user.test" "exec zsh -l -i -c $(printf %q "$1")" 2>/dev/null | grep -v 'talkative startup'; }
+drive() { "$driver" "ssh://$user.test/home/$user/proj" "$@" 2>&1; }
+value() { sed -n "s/^$1=//p" <<<"$2"; }
+install_version() { value id "$(drive install "$work/files-$1" "$1")"; }
+sessions() { login 'zmx ls | cat' | tr '\t' '\n' | sed 's/^[^a-z]*//' | awk '/^name=/{n=$0} /^pid=/{print n, $0}' | sort; }
+new_session() { login "zmx run graphcode-$1 -d sleep 100000" >/dev/null; }
+daemon_pid() { value daemon_pid "$(drive status)"; }
+host_state() { sudo find "/home/$user" -not -path '*/.graphcode/host-setup*' -not -path '*/.graphcode/versions*' \
+  -not -name '.zcompdump*' -not -path '*/.cache*' -printf '%P %m %s %l\n' | sort; }
+
+kept_through() { # WHAT BEFORE: every session of BEFORE is still there with its process
+  local missing
+  missing="$(comm -23 <(echo "$2") <(sessions))"
+  if [[ -n "$2" && -z "$missing" ]]; then ok "$1 keeps $(wc -l <<<"$2") sessions and their process ids"; else bad "$1 keeps the sessions" "$missing"; fi
+}
+
+whole_life() { # systemd|detached
+  local service="$1" first second out before after clean
+  sudo install -m 755 "$work/files-1.0.0/u/$folder/zmx" /usr/local/bin/zmx
+  new_session 00000000-0000-0000-0000-000000000001
+  before="$(sessions)"
+  clean="$(host_state)"
+
+  out="$(drive check)"
+  has "check accepts the host" "$out" '^refusal=$'
+  has "check counts the session" "$out" '^sessions=1$'
+  first="$(install_version 1.0.0)"
+  has "install tests the files" "$first" '^1\.0\.0-[0-9a-f]{8}$'
+  expect "installing changes nothing but its own folders" "$(host_state)" "$clean"
+  expect "installing starts nothing" "$(daemon_pid)" ""
+  expect "installing again is accepted" "$(install_version 1.0.0)" "$first"
+  out="$(sudo -u "$user" env -i HOME="/home/$user" PATH=/usr/bin:/bin sh "$work/host.sh" receive cut-1 999999 "$(printf '0%.0s' {1..64})" <<<"short")"
+  has "a cut transfer is refused" "$out" '^gc:error=transfer-cut$'
+  expect "and leaves nothing behind" "$(sudo ls -A "/home/$user/.graphcode/versions")" "$first"
+
+  out="$(drive start "$first")"
+  has "start succeeds" "$out" "^running=$first\$"
+  expect "the service is $service" "$(value service "$out")" "$service"
+  kept_through "starting" "$before"
+  has "the host is marked" "$(drive status)" '^marked=yes$'
+  expect "the flag was written" "$(sudo ls "/home/$user/.graphcode/remote-daemons.on")" "/home/$user/.graphcode/remote-daemons.on"
+  has "the client is replaced by the real one" "$(on_host 'cat .graphcode/bin/graphcode; .graphcode/bin/graphcode projects >/dev/null && echo works')" '^works$'
+  out="$(on_host 'python3 -c "open(\".graphcode/bin/graphcode\", \"wb\")" 2>&1; head -c 9 .graphcode/bin/graphcode')"
+  has "a released Mac cannot overwrite it" "$out" 'PermissionError'
+
+  out="$(on_host "GRAPHCODE_SUPPORT_DIR= .graphcode/bin/graphcode node create /home/$user/proj --title OnHost --type goal --goal x --backend claudeCode" 2>&1)"
+  for _ in $(seq 30); do [[ "$(sessions | wc -l)" -ge 2 ]] && break; sleep 1; done
+  before="$(sessions)"
+  expect "the daemon's own loop runs beside the older one" "$(wc -l <<<"$before")" 2
+  [[ "$(wc -l <<<"$before")" == 2 ]] || echo "$out"
+
+  second="$(install_version 1.0.1)"
+  out="$(drive start "$second")"
+  has "the upgrade succeeds" "$out" "^running=$second\$"
+  expect "the upgrade reports no lost session" "$(value sessions_lost "$out")" ""
+  kept_through "the upgrade" "$before"
+  has "the old version is kept" "$(drive status)" "^previous=$first\$"
+
+  out="$(drive install "$work/files-1.0.2" 1.0.2)"
+  has "a version that does not run is refused" "$out" '^code=does-not-run$'
+  has "with its reason" "$out" 'broken build'
+  out="$(drive start "$(install_version 1.0.3)")"
+  has "a version that fails later goes back" "$out" '^code=went-back$'
+  has "with its reason" "$out" 'cannot start here'
+  has "to the version before" "$(drive status)" "^healthy=$second\$"
+  has "which answers" "$(on_host '.graphcode/bin/graphcode projects && echo works')" '^works$'
+  kept_through "a failed upgrade" "$before"
+
+  after="$(daemon_pid)"
+  has "restart succeeds" "$(drive restart)" "^running=$second\$"
+  if [[ "$(daemon_pid)" != "$after" && -n "$(daemon_pid)" ]]; then ok "restart replaces the daemon"; else bad "restart replaces the daemon"; fi
+  kept_through "restarting" "$before"
+
+  sudo kill -9 "$(daemon_pid)"
+  for _ in $(seq 20); do sleep 1; [[ -n "$(daemon_pid)" ]] && break; done
+  has "a killed daemon comes back" "$(daemon_pid)" '^[0-9]+$'
+  kept_through "a crash" "$before"
+
+  after="$(daemon_pid)"
+  for socket in "$GRAPHCODE_SUPPORT_DIR"/ssh/*; do [[ ! -S "$socket" ]] || ssh -O exit -o ControlPath="$socket" x 2>/dev/null; done
+  sleep 15
+  expect "the daemon outlives every login" "$(daemon_pid)" "$after"
+  kept_through "logging out" "$before"
+
+  sudo -u "$user" mkdir -p "/home/$user/.graphcode/ownership"
+  sudo -u "$user" sh -c "echo '{\"number\":1,\"owner\":\"host\"}' >/home/$user/.graphcode/ownership/a.json"
+  has "removal is refused while the host owns a project" "$(drive remove)" '^code=still-owns$'
+  sudo -u "$user" sh -c "echo damaged >/home/$user/.graphcode/ownership/a.json"
+  has "and while a record is damaged" "$(drive remove)" '^code=still-owns$'
+  expect "a refused removal stops nothing" "$(daemon_pid)" "$after"
+  sudo -u "$user" sh -c "echo '{\"number\":2,\"owner\":\"mac\"}' >/home/$user/.graphcode/ownership/a.json"
+  has "removal succeeds" "$(drive remove)" '^removed=yes$'
+  kept_through "removal" "$before"
+  if sudo kill -0 "$after" 2>/dev/null; then bad "the daemon is gone"; else ok "the daemon is gone"; fi
+  after="$(sudo ls -A "/home/$user/.graphcode")"
+  if grep -qE '^(host-setup|versions|current|host-daemon.on|remote-daemons.on)$' <<<"$after"; then bad "nothing of setup is left" "$after"; else ok "nothing of setup is left"; fi
+  has "the Mac's client is back" "$(on_host 'cat .graphcode/bin/graphcode .graphcode/bin/.shim-stamp')" 'client from a Mac'
+  expect "no service is left" "$(sudo ls "/home/$user/.config/systemd/user/graphcoded.service" 2>/dev/null)" ""
+}
+
+case_name=systemd
+new_user gcsystemd
+sudo loginctl enable-linger gcsystemd
+sleep 3
+whole_life systemd
+expect "lingering set by the owner stays" "$(loginctl show-user gcsystemd -p Linger --value)" yes
+
+case_name=detached
+new_user gcdetached
+# Hides the user's service manager, as in a container.
+sudo systemctl mask --quiet "user@$(id -u gcdetached).service"
+whole_life detached
+
+case_name="no zmx"
+sudo mv /usr/local/bin/zmx "$work/zmx-aside"
+new_user gcnozmx
+out="$(drive start "$(install_version 1.0.0)")"
+has "start brings its own zmx" "$out" '^running='
+on_host "test -x .graphcode/bin/zmx" && ok "in GraphCode's own folder" || bad "in GraphCode's own folder"
+has "removal succeeds" "$(drive remove)" '^removed=yes$'
+on_host "test ! -e .graphcode/bin/zmx" && ok "and takes it away again" || bad "and takes it away again"
+
+case_name="first start fails"
+sudo mv "$work/zmx-aside" /usr/local/bin/zmx
+new_user gcfails
+new_session 00000000-0000-0000-0000-000000000002
+before="$(sessions)"
+out="$(drive start "$(install_version 1.0.3)")"
+has "it says so" "$out" '^code=did-not-start$'
+has "the host is not marked" "$(drive status)" '^marked=no$'
+has "the Mac's client is back" "$(on_host 'cat .graphcode/bin/graphcode')" 'client from a Mac'
+kept_through "a failed first start" "$before"
+
+case_name="somebody else's daemon"
+new_user gcforeign
+sudo cp "$work/files-1.0.0/u/$folder/graphcoded" /usr/local/bin/graphcoded
+sudo -u gcforeign sh -c "HOME=/home/gcforeign setsid /usr/local/bin/graphcoded >/dev/null 2>&1 </dev/null &"
+sleep 3
+has "is refused before any change" "$(drive install "$work/files-1.0.0" 1.0.0)" 'GraphCode did not install'
+sudo test -e /home/gcforeign/.graphcode/versions && bad "nothing was written" || ok "nothing was written"
+sudo pgrep -u gcforeign graphcoded >/dev/null && ok "and it still runs" || bad "and it still runs"
+
+if [[ $failures -gt 0 ]]; then
+  echo "host-setup: $failures FAILED"
+  for name in gcsystemd gcdetached gcnozmx gcfails; do
+    echo "--- $name"
+    sudo sh -c "cat /home/$name/.graphcode/host-setup/state /home/$name/.graphcode/host-setup/start.log; tail -n 15 /home/$name/.graphcode/graphcoded.log" 2>/dev/null
+  done
+  sudo journalctl -n 40 --no-pager _SYSTEMD_USER_UNIT=graphcoded.service
+  exit 1
+fi
+echo "host-setup: PASS"
