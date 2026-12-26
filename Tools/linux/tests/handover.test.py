@@ -541,6 +541,7 @@ class Sender:
         for text, *_, step, words in self.calls:
             if text in self.sent and text not in got:
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
+                print(self.world.on_disk(text), flush=True)
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
 
@@ -743,6 +744,17 @@ class World:
             texts = [m[0] for line in left if (m := re.search(r"[a-zA-Z, ]+ \d{4}", line))]
             found[name[:20]] = (f"{len(saved)} saved, {len(left)} not settled", runs(texts))
         return found
+
+    def on_disk(self, text):
+        """Every line on either side that has the message or its id."""
+        folders = (self.mac.root, f"/home/{self.host.user}")
+        look = lambda what: run("sudo", "grep", "-raFn", "-e", what, *folders).stdout.splitlines()  # noqa: E731
+        lines = look(text)
+        ids = {i for line in lines if "/outbox-" in line or "/held/" in line for i in re.findall(r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", line)}
+        ids -= {self.busy, *(session.removeprefix("graphcode-") for session in self.loops)}
+        for found in sorted(ids)[:6]:
+            lines += [f"by id {found}:", *look(found)[:20]]
+        return f"--- {self.name}: {text!r} on both disks\n    " + "\n    ".join(line[:700] for line in lines[:80])
 
     def look_if_stuck(self):
         """Shows both sides once for each step that takes over a minute. False, so it can be waited in."""
