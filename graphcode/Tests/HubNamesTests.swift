@@ -18,6 +18,19 @@ struct HubNamesTests {
   }
 
   @Test
+  func aPairKeepsItsSpellingOnTheWireAndOnDisk() throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let command = DaemonCommand.nameProjects([
+      .init(macName: "ssh://box.example/srv/app", hostName: "/srv/app")
+    ])
+    #expect(
+      String(decoding: try encoder.encode(command), as: UTF8.self)
+        == #"{"nameProjects":{"_0":[{"hostName":"/srv/app","macName":"ssh://box.example/srv/app"}]}}"#
+    )
+  }
+
+  @Test
   func theMacsNameLeadsToTheProjectAlsoAfterARestart() throws {
     try withDirectory { directory in
       var names = HubNames(directory: directory)
