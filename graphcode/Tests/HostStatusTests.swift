@@ -16,7 +16,7 @@ struct HostStatusTests {
     now: Date = since + 600
   ) -> String {
     HostStatus(
-      host: "dev@box.example", state: state, waitingMessages: waiting,
+      host: "ssh://dev@box.example", state: state, waitingMessages: waiting,
       projects: [.init(path: Self.path, asOf: asOf, refusal: refusal)]
     ).summary(of: Self.path, now: now, timeZone: Self.utc)
   }

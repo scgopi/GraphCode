@@ -25,7 +25,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     }
   }
 
-  /// `user@host:port` as in the projects' paths.
+  /// As the projects' paths begin: `ssh://user@host:port`.
   public var host: String
   public var state: State
   /// Messages and posts saved on this Mac until the host takes them.
@@ -37,6 +37,11 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.state = state
     self.waitingMessages = waitingMessages
     self.projects = projects
+  }
+
+  /// The host without the way to reach it.
+  public var displayName: String {
+    host.range(of: "://").map { String(host[$0.upperBound...]) } ?? host
   }
 
   public func project(_ path: String) -> Project? { projects.first { $0.path == path } }
@@ -74,7 +79,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
       parts.append(waitingMessages == 1 ? "1 message waits" : "\(waitingMessages) messages wait")
     }
     // The reasons quote another machine, and this may go to a terminal.
-    let line = "\(host): " + parts.joined(separator: " · ")
+    let line = "\(displayName): " + parts.joined(separator: " · ")
     return String(
       String.UnicodeScalarView(
         line.unicodeScalars.map {
