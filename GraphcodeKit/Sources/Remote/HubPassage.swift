@@ -14,6 +14,9 @@ actor HubPassage {
   /// Answers to those second opens, which the client did not ask for.
   private var unasked = 0
   private var answers = 0
+  /// The project a message of this client is being sent to, and the last graph of it that
+  /// came meanwhile. The client would take that graph for the answer.
+  private var held: (project: String, missed: LoopGraph?)?
   private var waiting: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
 
   init(
@@ -66,6 +69,33 @@ actor HubPassage {
     return await withCheckedContinuation { waiting = (id, $0) }
   }
 
+  func hold(_ project: String) { held = (ProjectRegistry.canonicalize(project), nil) }
+
+  /// Ends `hold` and answers the client: an error before the graph it missed, or one graph.
+  func release(_ answer: Answer, lastSeen: @Sendable () -> LoopGraph) async {
+    let missed = held?.missed
+    held = nil
+    switch answer {
+    case .error(let reason):
+      await deliver(.errorOccurred(reason))
+      if let missed { await deliver(.graphChanged(missed)) }
+    case .graph(let waitsForHost):
+      var graph = missed ?? lastSeen()
+      graph.waitsForHost = waitsForHost
+      await deliver(.graphChanged(graph))
+    }
+  }
+
+  enum Answer: Sendable {
+    case error(String)
+    case graph(waitsForHost: String?)
+  }
+
+  private func deliver(_ event: DaemonEvent) async {
+    guard let data = try? JSONEncoder().encode(event) else { return }
+    await deliver(data)
+  }
+
   func close() {
     if let connection { lost(connection) }
   }
@@ -100,6 +130,13 @@ actor HubPassage {
     if unasked > 0, event?.isVerdict == true {
       unasked -= 1
       return
+    }
+    if case .graphChanged(let graph) = event, let project = held?.project,
+      ProjectRegistry.canonicalize(graph.project.path) == project
+    {
+      held?.missed = graph
+      answers += 1
+      return settle(true)
     }
     await deliver(data)
     guard event?.isVerdict == true else { return }

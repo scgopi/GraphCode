@@ -999,6 +999,16 @@ public enum RemoteGraphAccess {
         print(render(graph))
 
 
+    def waiting_line(graph):
+        # Matches GraphcodeCommand.renderWaiting: set only for a message or post that is
+        # saved for a machine that cannot be reached.
+        host = graph.get("waitsForHost")
+        if host:
+            return ("saved %s waiting for %s, it goes out when that machine can be reached"
+                    % (EM_DASH, host))
+        return None
+
+
     def run_with_verdict(project, inner, acknowledgement):
         daemon = Daemon()
         project = resolve_project(daemon, project)
@@ -1007,7 +1017,7 @@ public enum RemoteGraphAccess {
         key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
         if key == "errorOccurred":
             fail(value["_0"])
-        print(acknowledgement)
+        print(waiting_line(value["_0"]) or acknowledgement)
 
 
     def run_and_report(project, inner, report):
@@ -1021,7 +1031,7 @@ public enum RemoteGraphAccess {
         key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
         if key == "errorOccurred":
             fail(value["_0"])
-        print(report(value["_0"]))
+        print(waiting_line(value["_0"]) or report(value["_0"]))
 
 
     def folded_title(raw):
