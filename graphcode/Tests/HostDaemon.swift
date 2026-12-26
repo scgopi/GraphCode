@@ -72,7 +72,7 @@ final class HostDaemon: @unchecked Sendable {
   /// Commands that arrived over any connection, the announcement and the opens included.
   var commands: Int { received.value }
 
-  init(_ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"]) throws {
+  init(_ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"], isServing: Bool? = nil) throws {
     let replayStore = DaemonReplayStore()
     let root = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
     let registry = ProjectRegistry(
@@ -108,7 +108,9 @@ final class HostDaemon: @unchecked Sendable {
           received.add()
           try await operation()
         })
-      let outcome = await session.run()
+      let outcome = await RemoteDaemons.$servingOverride.withValue(isServing) {
+        await session.run()
+      }
       await registry.removeConnection(connection.id)
       if outcome == .refused { await connection.flush(timeout: 2) }
     }
