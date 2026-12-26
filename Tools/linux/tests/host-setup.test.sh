@@ -263,7 +263,9 @@ whole_life() { # systemd|detached
   expect "of six Macs writing at once, one wins each time" "$won" "1 1 1 1 1 "
   expect "and the others are told the owner changed" "$refused" "5 5 5 5 5 "
   has "and the number rose once each time" "$(drive owner)" '^record=mac 8$'
-  has "the host takes it again" "$(drive own host 8 "$one")" '^record=host 9$'
+  sudo kill -9 "$after"
+  has "the host takes it again while its dead daemon is brought back" "$(drive own host 8 "$one")" '^record=host 9$'
+  after="$(daemon_pid)"
   has "the number of the host's own project rises, flag off" "$(drive_flag_off raise host 9 "$two")" '^record=host 10$'
   has "and the Mac takes it back, flag off" "$(drive_flag_off own mac 10 "$one")" '^record=mac 11$'
   # It cannot answer a polite request to stop, so removal has to kill it.
