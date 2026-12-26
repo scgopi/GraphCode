@@ -188,6 +188,7 @@ whole_life() { # systemd|detached
   one="$(uuidgen | tr a-f A-F)" two="$(uuidgen | tr a-f A-F)"
   has "a project nobody handed over has no record" "$(drive owner)" '^record=none$'
   expect "and a Mac may launch it" "$(mac_may)" yes
+  expect "and is told so when it asks" "$(drive ask)" may=true
   has "a handover that stops early leaves a record" "$(drive own mac 0 "$one")" '^record=mac 1$'
   has "and says which attempt wrote it" "$(drive owner)" "^by=$one\$"
   has "raising cannot hand it over" "$(drive_flag_off raise host 1 "$two")" '^code=owner-changed$'
@@ -202,6 +203,7 @@ whole_life() { # systemd|detached
   has "another attempt with the old number is not" "$(drive own host 0 "$two")" '^code=owner-changed$'
   has "nor is taking it back with the old number" "$(drive own mac 0 "$two")" '^code=owner-changed$'
   expect "no Mac may launch it now" "$(mac_may)" no
+  expect "and a Mac that asks is told so" "$(drive ask)" may=false
   has "raising cannot take it back" "$(drive_flag_off raise mac 1 "$two")" '^code=owner-changed$'
   has "a record of the host stays" "$(drive unrecord "$one")" '^code=owner-changed$'
   has "removal is refused while the host owns a project" "$(drive remove)" '^code=still-owns$'
@@ -212,6 +214,7 @@ whole_life() { # systemd|detached
   has "a damaged record is reported" "$(drive owner)" '^code=damaged-record$'
   has "and not overwritten" "$(drive own mac 1 "$two")" '^code=damaged-record$'
   expect "and no Mac may launch the project" "$(mac_may)" no
+  expect "nor change it" "$(drive ask)" may=false
   has "and while a record is damaged" "$(drive remove)" '^code=still-owns$'
   expect "a refused removal stops nothing" "$(daemon_pid)" "$after"
   sudo -u "$user" cp "/home/$user/record-aside" "$record"
@@ -221,8 +224,10 @@ whole_life() { # systemd|detached
   has "the same attempt again is accepted" "$(drive_flag_off raise mac 2 "$one")" '^record=mac 3$'
   has "a request with the old number then fails" "$(drive own host 2 "$two")" '^code=owner-changed$'
   expect "a Mac with an old copy may not launch it" "$(mac_may)" no
+  expect "nor change it, by the host's answer" "$(drive ask)" may=false
   drive seen 3
   expect "the Mac that took it back may" "$(mac_may)" yes
+  expect "and is told so" "$(drive ask)" may=true
   local number writer won="" refused=""
   for number in 3 4 5 6 7; do
     local writers=()
