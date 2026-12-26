@@ -106,6 +106,8 @@ public struct HostCheck: Equatable, Sendable {
 
   /// Whether the service can come back by itself after the host restarts.
   public var hasUserServices: Bool { answer["systemd"] == "yes" }
+  /// Whether a version that GraphCode set up is this host's daemon, running or not.
+  public var hasOurDaemon: Bool { answer["marked"] == "yes" && answer["healthy"] != nil }
   public var sessionCount: Int { answer.number("sessions") ?? 0 }
 
   private static func refusal(_ answer: HostSetupAnswer, machine: Machine?) -> HostRefusal? {
