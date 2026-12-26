@@ -499,11 +499,13 @@ class Sender:
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
             "out of order": [] if got == sorted(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
+        order = "in order"
         if self.gap and "out of order" in faults and self.is_two_ways(got):
             self.world.known_gap(self.gap, f"{self.title}: {faults.pop('out of order')}")
+            order = "only the held ones and the direct ones in order, each by themselves"
         self.world.expect(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
-            f"{len(got)} arrived, once and in order",
+            f"{len(got)} arrived, once and {order}",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
