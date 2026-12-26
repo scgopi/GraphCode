@@ -209,6 +209,14 @@ extension HostRenderTests {
         "remove-refused",
         .init(path: Self.path, purpose: .remove, stage: .failed("The host is not connected.")), 150
       ),
+      ("remove-running", .init(path: Self.path, purpose: .remove, stage: .running(nil)), 190),
+      (
+        "update",
+        .init(
+          path: Self.path, purpose: .update, stage: .confirm(nil),
+          versions: .init(host: "0.1.91", mac: "0.1.92")), 220
+      ),
+      ("update-running", .init(path: Self.path, purpose: .update, stage: .running(nil)), 190),
     ]
     for (name, sheet, height) in sheets {
       try render(
@@ -222,10 +230,14 @@ extension HostRenderTests {
     var undone = progress(.copy, "")
     undone.outcome = done
     try render(
-      "handover-marks", CGSize(width: 200, height: 70),
+      "handover-marks", CGSize(width: 200, height: 120),
       VStack(spacing: 10) {
         HandoverMark(progress: progress(.copy, ""), undone: nil) {}
         HandoverMark(progress: nil, undone: undone) {}
+        HandoverMark(progress: nil, undone: nil, chore: .init(purpose: .update)) {}
+        HandoverMark(
+          progress: nil, undone: nil, chore: .init(purpose: .remove, refusal: "busy")
+        ) {}
       })
   }
 }

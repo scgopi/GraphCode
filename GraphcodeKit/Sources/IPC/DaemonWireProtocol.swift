@@ -46,6 +46,8 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   /// What the daemon understands beyond the base protocol (`ClientCapability` names). Only
   /// in a hello response, and absent when there is nothing to list.
   public var capabilities: [String]?
+  /// The version of GraphCode that answers. Only beside `capabilities`.
+  public var software: String?
 
   public init(
     version: Int,
@@ -61,9 +63,11 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
     event: DaemonEvent? = nil,
     error: DaemonWireError? = nil,
     success: Bool? = nil,
-    capabilities: [String]? = nil
+    capabilities: [String]? = nil,
+    software: String? = nil
   ) {
     self.version = version
+    self.software = software
     self.kind = kind
     self.supportedVersions = supportedVersions
     self.selectedVersion = selectedVersion
@@ -95,14 +99,15 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   }
 
   public static func helloResponse(
-    selectedVersion: Int, capabilities: [String]? = nil
+    selectedVersion: Int, capabilities: [String]? = nil, software: String? = nil
   ) -> Self {
     Self(
       version: DaemonWireProtocol.currentVersion,
       kind: .hello,
       supportedVersions: DaemonWireProtocol.supportedVersions,
       selectedVersion: selectedVersion,
-      capabilities: capabilities)
+      capabilities: capabilities,
+      software: software)
   }
 
   public static func request(id: UUID, command: DaemonCommand) -> Self {

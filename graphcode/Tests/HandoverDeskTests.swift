@@ -52,6 +52,9 @@ struct HandoverDeskTests {
     func removeFromHost(_ path: String) async throws {
       try await take(.removeFromHost(projectPath: path))
     }
+    func updateHost(_ path: String) async throws {
+      try await take(.updateHost(projectPath: path))
+    }
 
     private func take(_ request: HandoverRequest) async throws {
       calls.append(request)
@@ -343,6 +346,34 @@ extension HandoverDeskTests {
           #expect(await made.engine?.calls == [.removeFromHost(projectPath: Self.project)])
           #expect(await sees(other, [.underWay([])]))
         }
+      }
+    }
+  }
+
+  @Test(arguments: [nil, "The host has no space left."])
+  func anUpdateOfTheHostIsAnsweredAndNeedsTheFeature(refusal: String?) async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withRegistry(engine: { Engine($0, failure: refusal) }) { registry, made in
+        let app = await window(registry, Self.v2)
+        let update = DaemonCommand.handover(.updateHost(projectPath: Self.project + "/"))
+        await RemoteDaemons.$rampOverride.withValue(false) {
+          await registry.handle(update, connectionID: app.id)
+        }
+        let off = "Remote daemons are turned off on this Mac. You can still take a project back."
+        #expect(
+          await sees(app, [.underWay([]), .hostUpdate(projectPath: Self.project, refusal: off)]))
+        #expect(await made.engine?.calls == [])
+        await RemoteDaemons.$rampOverride.withValue(true) {
+          await registry.handle(update, connectionID: app.id)
+        }
+        #expect(
+          await sees(
+            app,
+            [
+              .underWay([]), .hostUpdate(projectPath: Self.project, refusal: off),
+              .hostUpdate(projectPath: Self.project, refusal: refusal),
+            ]))
+        #expect(await made.engine?.calls == [.updateHost(projectPath: Self.project)])
       }
     }
   }
