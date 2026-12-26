@@ -159,6 +159,32 @@ struct HandoverLeftoversTests: HostArrivalTesting {
     }
   }
 
+  /// No loop can be told then, so the app says it, and the log always does.
+  @Test
+  func aPersonHearsOfAMessageThatIsGivenUp() async throws {
+    try await withRig { rig, registry in
+      let app = await client(registry, .v1)
+      _ = await registry.apply(.restoreOpenProjects, connectionID: app.id)
+      let lines = LockIsolated<[String]>([])
+      let tap = DaemonLog.shared.tap { line in lines.withValue { $0.append(line) } }
+      defer { DaemonLog.shared.untap(tap) }
+      #expect("\(HandoverFailure.unreachable("in words"))" == "in words")
+      let senders = [nil, UUID(), rig.mac.node.id]
+      for sender in senders {
+        await registry.tellSender(
+          of: .mailroomPost(text: "x", topic: nil, from: sender), "the loop is gone \(rig.mac.root)"
+        )
+      }
+      #expect(await settles { await app.errors.count >= 2 })
+      let errors = await app.errors
+      #expect(errors.count == 2 && errors.allSatisfy { $0.contains("the loop is gone") })
+      let logged = lines.value.filter {
+        $0.contains("event=message-given-up") && $0.contains(rig.mac.root.path)
+      }
+      #expect(logged.count == senders.count)
+    }
+  }
+
   @Test
   func aMacKilledInTheMiddleGoesOnWithIt() async throws {
     try await withRig { rig, registry in

@@ -287,7 +287,7 @@ third machine can repeat to the Mac what the Mac had passed on and the host had 
 A host that does not know the call for the end of `deliver` ends its hold after the 60 seconds,
 and so does one whose Mac never sends it. A message that was answered as saved and cannot be
 applied later, because its loop is gone for example, is told to the loop that sent it, and is
-always written to the daemon's log, also when nobody is left to be told.
+always written to the daemon's log. When a person sent it, or the loop is gone, the app shows it.
 
 An older message that cannot be applied holds up the new ones for at most 5 minutes from when the
 daemon began to hold them. The log says once for each reason what they wait for and how many there
