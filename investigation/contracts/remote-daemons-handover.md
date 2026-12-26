@@ -1,6 +1,7 @@
 # Handover and rollback: design of part 4c
 
-Status: proposed, from reading the code. Nothing is built or measured yet. Scope is in
+Status: approved with the decisions at the end, which win over the text above them. The steps
+are built and tested against fakes; nothing is measured on real daemons yet. Scope is in
 `remote-daemons-phase4.md`. "Hub" is the code on `feat/remote-daemons-hub`.
 
 ## Principles
@@ -22,13 +23,14 @@ Status: proposed, from reading the code. Nothing is built or measured yet. Scope
 
 | # | Step | What it does | After a kill or a cut link here | Undo |
 | --- | --- | --- | --- | --- |
-| 1 | check | A person confirmed the warning. Host can run the daemon, folder exists, owner is the Mac, no other handover, graph as the host will name it is at most 768 KiB. Changes nothing | Mac owns, working | Forget the file |
+| 1 | check | A person confirmed the warning. Host can run the daemon, folder exists, owner is the Mac, no other handover, graph as the host will name it is at most 768 KiB, host's daemon knows `settings.v1`, no other workspace of this Mac uses the host. The confirmation names the projects the host already runs, since this Mac's settings will apply to them; one that was not named is refused. Changes nothing | Mac owns, working | Forget the file |
 | 2 | freeze | The Mac holds new commands, stops polls, sweeps and launches, waits for dials under way, saves the graph with its queued mail durably | Mac owns, frozen. It is still frozen after a restart | Thaw, deliver what was held |
 | 3 | fence | `own mac`, `n` to `n+1`, and the Mac does not note the new number. Every launch script of every updated Mac now finds itself outdated, and the host's daemon finds `theirs(mac)` | No updated Mac and no host daemon can launch; a released one still can, hence the warning. Sessions keep running | Note `n+1` as seen, or remove the record if `n` was 0 |
 | 4 | copy | Graph and Mailroom under the host's name, and each loop's memory folder, into `~/.graphcode/handover/<attempt>/` on the host | As 3, plus a folder nobody reads | Delete that folder |
 | 5 | compare | The host hashes what it has. The Mac hashes its own files again, and checks that the copied graph, translated back, equals its own | As 4 | As 4 |
 | 6 | install | On the host, moves the copy into `projects/` and `memory/`. What was there goes to `replaced/` | As 3. The fence keeps the host's daemon away from it | Put `replaced/` back |
 | 7 | service | Install and start the host's daemon if it has none | As 3 | Remove it, if this handover started it |
+| 7b | settings | This Mac's settings go to the host's daemon, which keeps the ones it had. Before `own`, because afterwards the host may open the project by itself | As 3 | Give it back the ones it had |
 | 8 | **own** | `own host`, `n+1` to `n+2` | **Unknown until read.** The Mac stays frozen and asks again with the same attempt id | None from here on |
 | 9 | release | Note `n+2`, put the project on the delegated list with the host's path, `followHosts` | Host owns. The Mac shows it or is still frozen, and never acts | |
 | 10 | start | The host opens the project and adopts its sessions by name. Wait until it answers with this graph | Host owns; see question 3 | |
@@ -50,8 +52,8 @@ Status: proposed, from reading the code. Nothing is built or measured yet. Scope
 | 7 | **own** | `own mac`, `m` to `m+1` | **Unknown until read.** Both stay frozen | None from here on |
 | 8 | take | Note `m+1`, then take the project off the list, `followHosts` | Mac owns. Until the number is noted its launches are refused | |
 | 9 | start | The Mac's store opens and adopts the sessions | Mac owns | |
-| 10 | let go | The host forgets the project, its pair in `hub-names.json` and the freeze file. Check that it now refuses the Mac's name | Mac owns. The record already stops the host | |
-| 11 | deliver | Held messages from both sides reach the Mac's store with their ids | Mac owns | |
+| 10 | deliver | Messages the Mac held reach its store with their ids, and the Mac works normally, also when the host has gone away again | Mac owns | |
+| 11 | let go | The host forgets the project, its pair in `hub-names.json` and the freeze file, and sends what it held. Check that it now refuses the Mac's name | Mac owns and works. The step stays recorded and is tried again, however long the host is away. The record already stops the host | |
 | 12 | finish | Delete staging and the file; see question 2 | Mac owns | |
 
 ## Resume, undo, waiting
@@ -125,3 +127,44 @@ per loop, every message delivered once, and all data equal. Undo must give the s
    Proposed: refuse at step 1 unless this Mac put it there in an earlier handover.
 6. **Who writes the raised number when the host thaws itself?** Proposed: its daemon runs the
    same `own` script, so there is still one writer.
+
+## Decisions
+
+1. **Launch under way at the fence.** No mark files: a host with nothing handed over must keep
+   the same files, and the first handover is exactly the case where no mark would exist yet.
+   Instead the launch script checks the owner a second time as the last thing before it starts
+   or types into a session, and `own` runs no earlier than 30 seconds after the fence was
+   answered. What is left is a process that was suspended for that long. The report of doubled
+   sessions covers it; say so in the file. HostSetup changes the script.
+2. **Host's other projects.** Yes. The Hub gets one entry point, "also keep these hosts
+   connected", read from the handover files, from step 7 until release and after the last
+   rollback until the host's daemon is gone. If `HostSetup.remove()` fails, the connection
+   stays and it is tried again. HostSetup and Hub each change their own files.
+3. **Mac dies right after `own`.** Yes, on its 10 second pass, only for a record that reads
+   `host` without doubt and whose installed graph file is there and readable. Otherwise report
+   it. Never start an empty graph for it.
+4. **Undo of a first handover.** Yes, a script action that removes the record, only if this
+   attempt made it and `own` was never sent. See condition A.
+5. **A graph already on the host.** Yes, refuse, and say what is there.
+6. **Host thaws itself.** Yes, through the same script. The 15 minutes count from the Mac's
+   last sign of life for this attempt, which the Mac renews during a long copy, and start
+   again when the host's daemon restarts.
+
+## Conditions
+
+A. **Reading the record does not settle an unknown `own`.** The request can still be waiting
+   on the host for the lock, and win after the Mac has read "mac" and undone. So before an undo
+   the Mac first raises the number itself (`own mac`, a new attempt id, from the number it
+   read). If that wins, the late request must fail; if it loses, read again. After `own` may
+   have been sent the record is never removed, only raised. The same in a rollback. Test it: a
+   delayed `own` that arrives after the undo.
+B. **An unknown fence.** When the Mac thaws without the host it cannot know whether the number
+   is `n` or `n+1`. It notes nothing until it has read it, or keeps both as possible for its
+   own attempt only. Launches are impossible without the host anyway. Test both cases.
+   A request has won only if the attempt and the number in the record are both its own. The
+   script gets an action that raises the number for the owner already there, flag on or off.
+C. Every wait has an end, and each state in which a project stays frozen has words for a person
+   and a way to cancel or go on.
+D. The held messages of a frozen project survive a restart of the Mac's daemon in every step.
+   Test a kill with messages held, in both directions, and count each delivered once.
+E. `replaced/` is kept after finish. Nothing that was a person's data is deleted; staging is.
