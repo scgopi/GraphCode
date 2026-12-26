@@ -13,15 +13,7 @@ public struct ProjectNames: Equatable, Sendable {
     case host
   }
 
-  public struct Pair: Codable, Equatable, Sendable {
-    public var macName: String
-    public var hostName: String
-
-    public init(macName: String, hostName: String) {
-      self.macName = macName
-      self.hostName = hostName
-    }
-  }
+  public typealias Pair = ProjectNamePair
 
   public enum TranslationError: Error, Equatable {
     /// The value names a project this host's daemon does not own.
