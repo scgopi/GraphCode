@@ -145,6 +145,8 @@ whole_life() { # systemd|detached
   out="$(on_host 'python3 -c "open(\".graphcode/bin/graphcode\", \"wb\")" 2>&1; head -c 9 .graphcode/bin/graphcode')"
   has "a released Mac cannot overwrite it" "$out" 'PermissionError'
 
+  # A handover brings the project first: a host opens no folder that it does not know.
+  sudo -u "$user" sh -c "echo '[\"/home/$user/proj\"]' >/home/$user/.graphcode/open-projects.json"
   out="$(on_host "GRAPHCODE_SUPPORT_DIR= .graphcode/bin/graphcode node create /home/$user/proj --title OnHost --type goal --goal x --backend claudeCode" 2>&1)"
   for _ in $(seq 30); do [[ "$(sessions | wc -l)" -ge 2 ]] && break; sleep 1; done
   before="$(sessions)"
