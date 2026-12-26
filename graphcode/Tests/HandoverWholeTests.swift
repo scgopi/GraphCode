@@ -166,6 +166,11 @@ struct HandoverWholeTests: ProjectHubTesting {
     #expect(try world.host.owner()?.owner != .host)
     #expect(world.mac.rig.list.isRunByHost(world.project) != true)
     #expect(HandoverRecords(directory: world.mac.rig.directory).all().records.isEmpty)
+    for support in [world.mac.rig.directory, world.host.support] {
+      let folder = support.appendingPathComponent("handover").path
+      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+      #expect(!left.contains { $0.hasSuffix(".applied") || $0.hasSuffix(".learned") })
+    }
     let window = await world.mac.window()
     #expect(await world.mac.open(world.project, window)?.error == nil)
     let answer = await world.mac.registry.apply(

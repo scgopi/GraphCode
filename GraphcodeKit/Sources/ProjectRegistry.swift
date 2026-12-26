@@ -1434,22 +1434,15 @@ public actor ProjectRegistry {
     guard case .v2 = mode else {
       return ProjectRegistryCommandResult(error: "relayed commands require daemon protocol v2.")
     }
-    let receiver: RelayReceiver
-    do {
-      receiver = try openRelayReceiver()
-    } catch {
-      return ProjectRegistryCommandResult(
-        error: "the record of applied commands could not be opened: \(error)")
-    }
     guard case .project(let project) = routing(for: relayed.projectPath, isSidebar: false) else {
-      return Self.result(of: await receiver.receive(relayed))
+      return Self.result(of: await self.receive(relayed))
     }
     do {
       return try await gate.work(on: project) {
         if await self.hub.owner(of: project) == .host {
           return await self.forward(relayed, to: project)
         }
-        return Self.result(of: await receiver.receive(relayed))
+        return Self.result(of: await self.receive(relayed))
       }
     } catch {
       return ProjectRegistryCommandResult(error: "\(error)")
@@ -1486,6 +1479,19 @@ public actor ProjectRegistry {
     case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
     case .unreachable: return ProjectRegistryCommandResult(error: "\(project) did not answer")
     }
+  }
+
+  /// Every relayed command goes through here, so none is applied before this machine knows what
+  /// the last owner of its project has applied.
+  private func receive(_ relayed: RelayedCommand) async -> RelayReply {
+    let receiver: RelayReceiver
+    do {
+      receiver = try openRelayReceiver()
+      try await learnApplied(Self.canonicalize(relayed.projectPath, platformPaths: platformPaths))
+    } catch {
+      return .retryLater("the record of applied commands could not be opened: \(error)")
+    }
+    return await receiver.receive(relayed)
   }
 
   private func openRelayReceiver() throws -> RelayReceiver {
@@ -2194,6 +2200,7 @@ public actor ProjectRegistry {
       })
     persistence.forgetProject(path: path)
     try arrivals.forget(path)
+    try? appliedRecord(path).forgetApplied()
     heldSince[path] = nil
     try hubNames.replace(with: hubNames.names.pairs.filter { $0.hostName != path })
   }
@@ -2353,9 +2360,9 @@ public actor ProjectRegistry {
     }
     guard
       case .relayedCommand(let here)? = try? arrival.names.translate(
-        .relayedCommand(relayed), to: .host), let receiver = try? openRelayReceiver()
+        .relayedCommand(relayed), to: .host)
     else { return .retryLater("\(arrival.project) cannot take it yet") }
-    return await receiver.receive(here)
+    return await receive(here)
   }
 
   /// Works again on projects whose Mac has not been heard of for too long.
@@ -2409,6 +2416,7 @@ public actor ProjectRegistry {
     await gate.hold(path, because: reason)
     do {
       try await gate.quiet(path, until: deadline)
+      try await noteApplied(path)
       guard let store = stores[path] else { return try await saveAgain(path) }
       try await store.settle(within: ContinuousClock.now.duration(to: deadline))
       stores.removeValue(forKey: path)
@@ -2436,11 +2444,35 @@ public actor ProjectRegistry {
     guard isSaved else { throw HandoverFailure.refused("the project could not be saved to disk") }
   }
 
+  private func appliedRecord(_ path: String) -> HandoverRelayed {
+    HandoverRelayed(supportDirectory: persistenceDirectory, project: path)
+  }
+
+  /// Once the project is quiet, so that nothing for it is still being applied. What the owner
+  /// before this one had applied goes on to the next.
+  private func noteApplied(_ path: String) async throws {
+    _ = try openRelayReceiver()
+    try await learnApplied(path)
+    guard let ids = await relayLedger?.idsByOrigin else { return }
+    try appliedRecord(path).saveApplied(ids)
+  }
+
+  /// The file goes last: a daemon killed before that reads it again, which changes nothing.
+  private func learnApplied(_ path: String) async throws {
+    guard let ids = try appliedRecord(path).learnedIDs() else { return }
+    _ = try openRelayReceiver()
+    guard let ledger = relayLedger else { return }
+    try await ledger.learn(ids)
+    try appliedRecord(path).forgetLearned()
+  }
+
   /// Opens a project that `freeze` kept still, from the disk. Commands are held until `release`.
   func start(_ path: String) async throws {
     // Read before the project is opened, or it would no longer count as held.
     _ = await gate.reason(path)
     if let refusal = ownership.refusal(path) { throw HandoverFailure.refused(refusal) }
+    // Failing here is no reason to keep the project closed: `receive` asks again.
+    try? await learnApplied(path)
     holds.open(path)
     guard stores[path] == nil else { return }
     let isOpen = persistence.loadOpenProjects().contains {
@@ -2458,10 +2490,9 @@ public actor ProjectRegistry {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
     defer { releasing.remove(path) }
-    let receiver = try openRelayReceiver()
     try await gate.release(path) { [weak self] held in
       guard let self else { return .unreachable }
-      if RemoteDaemons.isServing { return await receiver.receive(held) }
+      if RemoteDaemons.isServing { return await self.receive(held) }
       // The flag went off, and nothing else here takes commands under an id.
       guard let store = await self.stores[path] else { return .unreachable }
       if case .rejected(let reason, _) = await store.handle(held.command, broadcastErrors: false) {
@@ -2471,6 +2502,7 @@ public actor ProjectRegistry {
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
     }
+    try? appliedRecord(path).forgetApplied()
   }
 
   func thaw(_ path: String) async throws {
@@ -2500,6 +2532,7 @@ public actor ProjectRegistry {
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
     }
+    try? appliedRecord(path).forgetApplied()
     holds.open(path)
   }
 

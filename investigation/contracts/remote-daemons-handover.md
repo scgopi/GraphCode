@@ -274,7 +274,7 @@ project a little earlier, and from then on its name no longer leads to the host'
 a message sent before `letGo` is done is saved behind the held ones, and only when none is left
 does it go to the Mac directly.
 
-**The ids, in the next commit.** A message that the Mac applied before the freeze, and whose answer was lost, is still in the
+A message that the Mac applied before the freeze, and whose answer was lost, is still in the
 host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
 the Mac has applied for this host, under the manifest, and their number, length and form are
 checked on arrival. It carries all that the ledger keeps for the host, not the last 1,000: during
@@ -310,7 +310,7 @@ Two cases stay open:
 | Memory log, playbook and its snapshots, first-pass marker | Mac `memory/<slug>/<loop>/` | Yes. Without the marker a Copilot loop would get its first task twice |
 | Attachments of a remote project | Already on the host, by absolute path | No. Checked, and missing ones are reported |
 | Session ids | Already on the host, `sessions/` | No |
-| `RelayLedger` ids | Each daemon's own | No. Each is asked before the owner is |
+| `RelayLedger` ids | Each daemon's own | Yes, `relayed.json`: written down at the freeze, and laid into the new owner's ledger before it applies its first message for the project |
 
 The slug differs between the names, so the host's memory lands beside the folder that running
 sessions were pointed at. That folder stays, because their open prompts name it.
