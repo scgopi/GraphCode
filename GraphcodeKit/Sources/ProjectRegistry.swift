@@ -1658,12 +1658,15 @@ public actor ProjectRegistry {
       let result: ProjectRegistryCommandResult
       switch command {
       case .graphCommand(_, let inner):
+        await project.hold(connectionID)
         result = await run(inner, in: project, for: connectionID, mode: .v1)
       case .mailbox(_, let query):
         result = await read(query, in: project, for: connectionID, mode: .v1)
       default: return
       }
       if let error = result.error { await send(.errorOccurred(error), to: connectionID) }
+      // After the error, which a client that reads one frame has to read first.
+      await project.release(connectionID)
       if hostedTails[connectionID]?.id == id { hostedTails.removeValue(forKey: connectionID) }
     }
     hostedTails[connectionID] = (id, task)
@@ -1674,17 +1677,22 @@ public actor ProjectRegistry {
     _ command: GraphCommand, in project: HostedProject, for connectionID: UUID,
     mode: DaemonProtocolMode
   ) async -> ProjectRegistryCommandResult {
-    let frames = await project.framesSent(to: connectionID)
     // A message is saved before this waits, so its sender need not wait as long.
     let limit = command.maySaveForLater ? Self.v1HostLimit : Self.hostLimit(mode)
-    if case .failed(let reason) = await hub.run(command, in: project.path, limit: limit) {
-      return ProjectRegistryCommandResult(error: reason)
+    let waitsForHost: String?
+    switch await hub.run(command, in: project.path, limit: limit) {
+    case .failed(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .done: waitsForHost = nil
+    case .saved:
+      waitsForHost = RemoteProjectLocation.parse(projectPath: project.path)
+        .map(DelegatedProjects.host)
     }
-    let graph: LoopGraph?
+    var graph: LoopGraph?
     if case .v1 = mode {
-      graph = await project.answer(connectionID, unlessSentSince: frames)
+      graph = await project.answer(connectionID, waitsForHost: waitsForHost)
     } else {
       graph = await project.current
+      graph?.waitsForHost = waitsForHost
     }
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
   }

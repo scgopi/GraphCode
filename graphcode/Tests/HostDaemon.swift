@@ -147,8 +147,14 @@ final class HostDaemon: @unchecked Sendable {
 final class ScriptedDaemon: @unchecked Sendable {
   private let listener: HostListener
 
-  init(_ rig: LoopbackSSH, reply: @escaping @Sendable (Int, Data) -> [Data]) throws {
-    listener = try HostListener(at: rig.hostSocket) { client in
+  convenience init(
+    _ rig: LoopbackSSH, reply: @escaping @Sendable (Int, Data) -> [Data]
+  ) throws {
+    try self.init(at: rig.hostSocket, reply: reply)
+  }
+
+  init(at path: String, reply: @escaping @Sendable (Int, Data) -> [Data]) throws {
+    listener = try HostListener(at: path) { client in
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         Thread.detachNewThread {
           var index = 0
