@@ -68,6 +68,65 @@ struct ProjectHubTests: ProjectHubTesting {
     }
   }
 
+  @Test
+  func aWindowIsToldHowTheHostIsAndWhatWaitsForIt() async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withMac(kept: waiting) { mac in
+        let window = await mac.window(restoring: true)
+        await mac.registry.handle(
+          .announce(capabilities: [ClientCapability.hostsV1.rawValue]), connectionID: window.id)
+        func last() async -> HostStatus? { await window.hosts.last?.first }
+
+        #expect(
+          await settles {
+            if case .away = await last()?.state { return true } else { return false }
+          })
+        let away = try #require(await last())
+        #expect(away.host == DelegatedProjects.host(of: mac.rig.location))
+        #expect(away.project(mac.remote)?.asOf != nil)
+
+        await mac.registry.handle(
+          .graphCommand(
+            projectPath: mac.remote, command: .mailroomPost(text: "later", topic: nil, from: nil)),
+          connectionID: window.id)
+        #expect(await settles { await last()?.waitingMessages == 1 })
+
+        let daemon = try HostDaemon(mac.rig, isServing: true)
+        #expect(
+          await settles {
+            let now = await last()
+            return now?.state == .connected && now?.waitingMessages == 0
+              && now?.isLive(mac.remote) == true && now?.project(mac.remote)?.asOf == nil
+          })
+        let stopped = Date()
+        daemon.stop()
+        #expect(
+          await settles {
+            guard let asOf = await last()?.project(mac.remote)?.asOf else { return false }
+            return asOf > stopped - 30
+          })
+
+        try mac.rig.list.remove(macName: mac.remote)
+        await mac.registry.followHosts()
+        #expect(await settles { await window.hosts.last == [] })
+      }
+    }
+  }
+
+  @Test
+  func aWindowThatIsThereBeforeTheListWasReadIsNotToldThatThereAreNoHosts() async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withMac(kept: waiting) { mac in
+        let window = await mac.window(restoring: false)
+        await mac.registry.handle(
+          .announce(capabilities: [ClientCapability.hostsV1.rawValue]), connectionID: window.id)
+        #expect(await settles { await !window.hosts.isEmpty })
+        let first = try #require(await window.hosts.first)
+        #expect(first.contains { $0.project(mac.remote) != nil })
+      }
+    }
+  }
+
   /// During a handover, and after the last project went back, loops on the host still reach
   /// the Mac's projects.
   @Test
@@ -138,13 +197,13 @@ struct ProjectHubTests: ProjectHubTesting {
   }
 
   @Test
-  func deletingAHostsProjectIsRefusedAndClosingItKeepsIt() async throws {
+  func deletingLoopsOfAHostThatIsAwayIsRefusedAndClosingTheProjectKeepsIt() async throws {
     try await withMac(kept: waiting) { mac in
       let window = await mac.window(restoring: true)
 
       let deleted = await mac.registry.apply(
         .deleteProjectGraph(path: mac.remote), connectionID: window.id)
-      #expect(deleted?.succeeded == false)
+      #expect(deleted?.error?.hasPrefix("not done, ") == true)
       let persistence = ProjectPersistence(baseDirectory: mac.rig.directory)
       #expect(persistence.loadOpenProjects() == [mac.remote])
       #expect(persistence.loadGraph(path: mac.remote) != nil)

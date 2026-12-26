@@ -1823,7 +1823,9 @@ public enum ZmxSessionLauncher {
   /// The global graph's reserved `graphcode://` path names no directory and is dropped.
   /// A remote project contributes its *remote* path — the directory as the session
   /// running on that host sees it, which is the one a path-verifying backend needs.
-  static func workspacePaths(forNode node: LoopNode, projectPath: String?) -> [String] {
+  static func workspacePaths(
+    forNode node: LoopNode, projectPath: String?, supportDirectory: URL = SupportDirectory.url
+  ) -> [String] {
     var paths: [String] = []
     if let projectPath, !projectPath.hasPrefix("graphcode://") {
       if let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
@@ -1834,6 +1836,17 @@ public enum ZmxSessionLauncher {
           RemoteGraphAccess.memoryDirectory(forProjectPath: remote.projectPath, nodeID: node.id))
       } else {
         paths.append(projectPath)
+        // On a host that runs its own projects, images still arrive from a Mac.
+        if FileManager.default.fileExists(
+          atPath: RemoteDaemons.hostMark(in: supportDirectory).path)
+        {
+          let attachments = NodeMemory.attachmentsDirectory(
+            forProjectPath: projectPath, nodeID: node.id, baseURL: supportDirectory)
+          try? FileManager.default.createDirectory(
+            at: attachments, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+          paths.append(attachments.deletingLastPathComponent().path)
+        }
       }
     }
     if let worktree = node.worktreeBinding?.worktreePath { paths.append(worktree) }
@@ -2345,9 +2358,19 @@ public enum ZmxSessionLauncher {
   /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
   /// at which a claim counts as abandoned it may be somebody else's by now.
   private static func releaseRemoteClaimOnExit(_ claim: String) -> String {
-    let release = "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
-    return "gc_claimed=$(date +%s); trap '\(release)' EXIT; "
+    "gc_claimed=$(date +%s); trap '\(releaseOwnRemoteClaim(claim))' EXIT; "
       + "trap 'exit 129' HUP; trap 'exit 143' TERM; "
+  }
+
+  private static func releaseOwnRemoteClaim(_ claim: String) -> String {
+    "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
+  }
+
+  /// For a pane that waits for a person instead of launching. The claim may be somebody
+  /// else's by the time it ends, so its exit no longer removes it.
+  public static func remotePaneClaimRelease(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    return "[ -z \"$gc_claimed\" ] || { \(releaseOwnRemoteClaim(claim)); trap - EXIT; }; "
   }
 
   /// `paneClaimFragment` for a pane whose session is on another machine: held until the

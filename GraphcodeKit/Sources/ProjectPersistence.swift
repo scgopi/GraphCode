@@ -167,6 +167,7 @@ public struct ProjectPersistence: Sendable {
   public func saveGraph(_ graph: LoopGraph, durably: Bool = false) -> Bool {
     var slim = graph
     slim.mailroom = []
+    slim.strictReasons = nil
     guard let data = try? JSONEncoder().encode(slim) else { return false }
     do {
       try Self.write(data, to: fileURL(forProjectPath: graph.project.path), durably: durably)
@@ -271,6 +272,11 @@ public struct ProjectPersistence: Sendable {
     // re-created at the same path whose room happens to match the deleted one would be
     // judged unchanged and never written.
     Self.roomDigests.forget(mailroomURL(forProjectPath: path).path)
+  }
+
+  func graphSavedAt(path: String) -> Date? {
+    let file = fileURL(forProjectPath: path).path
+    return (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
   }
 
   /// Filenames are versioned hashes of the canonical project path. A path-derived filename

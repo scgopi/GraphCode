@@ -42,6 +42,8 @@ struct AppFeature {
     /// Canonicalized on the way in, because the daemon names the project by the path it
     /// resolved, not the one the picker handed us.
     var pendingOpenPaths: Set<String> = []
+    /// Projects whose loops another machine was asked to delete. Their rows stay until then.
+    var deletingAtHost: Set<String> = []
 
     /// The selected *folder*, when the selection is one. Every caller that only ever
     /// deals in projects — opening one, closing one, following a node tap — keeps
@@ -89,6 +91,9 @@ struct AppFeature {
     /// `AppFeature+Workspaces.swift`.
     var workspaces = WorkspacesState()
     var transfers = TransferTrayFeature.State()
+    /// The machines that run loops of their own — see `AppFeature+Hosts.swift`.
+    var hosts: [HostStatus] = []
+    var handover = HandoverState()
 
     /// Up on first launch (`.task` checks the persisted flag) and whenever the
     /// sidebar's help button asks for it again.
@@ -246,6 +251,7 @@ struct AppFeature {
     /// with a relaunch prompt. See `BundleSwap.Action`.
     case bundleSwap(BundleSwap.Action)
     case sessionRestart(SessionRestart.Action)
+    case handover(HandoverState.Action)
     case updateDownloadTapped
     case updateReleaseNotesTapped
     case updateAlertDismissed
@@ -302,7 +308,10 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> {
+  var body: some ReducerOf<Self> { HostGuard(base: online) }
+
+  @ReducerBuilder<State, Action>
+  private var online: some ReducerOf<Self> {
     Scope(state: \.welcome, action: \.welcome) {
       WelcomeFeature()
     }
@@ -314,7 +323,9 @@ struct AppFeature {
     updatesReducer
     historyReducer
     loopSessionsReducer
+    handoverReducer
     loopDropReducer
+    terminalOwnersReducer
     // Before the main Reduce on purpose: its `.graphChanged` diff needs the previous
     // graph, which the main reducer replaces. See `AppFeature+Worktrees.swift`.
     AppWorktreesReducer()
@@ -330,7 +341,7 @@ struct AppFeature {
         switch event {
         case .recentProjectsListed(let projects):
           state.welcome.recentProjects = projects
-          return .none
+          return removeDeleted(&state, listed: projects)
 
         case .graphChanged(let graph):
           // A broadcast means the daemon is alive and answering — whatever failure
@@ -413,7 +424,8 @@ struct AppFeature {
           return foldDelta(state, path: path, revision: revision, nodes: nodes)
         // Only the Windows shell learns about quick chats from the daemon; this app owns
         // them locally through `quickChatStore`, so the broadcast is redundant here.
-        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
+          .handover, .hostsChanged:
           return .none
         }
 
@@ -443,6 +455,10 @@ struct AppFeature {
 
       case .projectDeleteLoopsConfirmed(let path):
         guard !isGlobal(path) else { return .none }
+        if remoteHostClient.isRunByHost(path) {
+          state.deletingAtHost.insert(path)
+          return .run { _ in try? await orchestratorClient.send(.deleteProjectGraph(path: path)) }
+        }
         removeFromSidebar(&state, path: path)
         state.welcome.recentProjects.removeAll { $0.path == path }
         return .run { [host = hostToRelease(state, removing: path)] _ in
@@ -526,7 +542,7 @@ struct AppFeature {
 
       // Stop and restart are handled by `loopSessionsReducer`, in
       // `AppFeature+LoopSessions.swift` — listed here so this switch stays exhaustive.
-      case .stopNodeTapped, .sessionRestart:
+      case .stopNodeTapped, .sessionRestart, .handover:
         return .none
 
       // Both handled by `historyReducer`, in `AppFeature+History.swift` — listed here
@@ -702,7 +718,13 @@ extension AppFeature {
       // "up to date" — a launch must never raise an alert about updates.
       // Ramps refresh once per launch, silently — the cached copy answers reads
       // until this lands, and a failure keeps the last good configuration.
-      .run { _ in await FeatureRamps.refresh() },
+      .run { _ in
+        await FeatureRamps.refresh()
+        // The connection was announced before the ramps were known.
+        guard RemoteDaemons.isServing else { return }
+        try? await orchestratorClient.send(
+          .announce(capabilities: OrchestratorClient.capabilities))
+      },
       // A fresh install has an empty template library, and an empty ⌘T picker teaches
       // nothing about what the five loop types are for. Writes the shipped briefs
       // once and never again, so a starter somebody deleted stays deleted.
@@ -757,7 +779,7 @@ extension AppFeature {
     recordVisit(.loop(projectPath: path, nodeID: nodeID), &state)
     // A finished loop's session may have been ended to free the machine. The daemon brings
     // the conversation back — the pane of a Codex, remote, or unbanked loop waits for it.
-    guard node.isResolved, node.state != .stopped else { return .none }
+    guard node.isResolved, node.state != .stopped, !state.isHostAway(path) else { return .none }
     return .run { _ in
       try? await orchestratorClient.send(
         .graphCommand(projectPath: path, command: .resumeSession(nodeID)))
@@ -918,7 +940,7 @@ extension AppFeature {
     return nil
   }
 
-  private func removeFromSidebar(_ state: inout State, path: String) {
+  func removeFromSidebar(_ state: inout State, path: String) {
     state.projects.remove(id: path)
     if state.openLoop?.projectPath == path {
       closeOpenWorkspace(&state)
