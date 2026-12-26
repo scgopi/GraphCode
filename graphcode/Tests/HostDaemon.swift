@@ -134,13 +134,13 @@ final class HostDaemon: @unchecked Sendable {
 final class ScriptedDaemon: @unchecked Sendable {
   private let listener: HostListener
 
-  init(_ rig: LoopbackSSH, reply: @escaping @Sendable (Int) -> [Data]) throws {
+  init(_ rig: LoopbackSSH, reply: @escaping @Sendable (Int, Data) -> [Data]) throws {
     listener = try HostListener(rig) { client in
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         Thread.detachNewThread {
           var index = 0
-          while (try? FramedMessageIO.readFrame(from: client)) != nil {
-            for data in reply(index) { try? FramedMessageIO.writeFrame(data, to: client) }
+          while let frame = try? FramedMessageIO.readFrame(from: client) {
+            for data in reply(index, frame) { try? FramedMessageIO.writeFrame(data, to: client) }
             index += 1
           }
           done.resume()
