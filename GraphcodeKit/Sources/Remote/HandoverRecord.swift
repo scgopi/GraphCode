@@ -196,6 +196,9 @@ struct HandoverRecords: Sendable {
 
   let directory: URL
   var probe: Probe?
+  /// Off only for tests in which a daemon dies and the machine does not: they write thousands of
+  /// records, and nearly all of their time was the drive's.
+  var flushes = true
 
   init(directory: URL = SupportDirectory.url, probe: Probe? = nil) {
     self.directory = directory.appendingPathComponent("handover", isDirectory: true)
@@ -258,8 +261,14 @@ struct HandoverRecords: Sendable {
     try probe?(record, false)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    try DurableFile.createDirectory(directory)
-    try DurableFile.replace(url(forMacName: record.macName), with: try encoder.encode(record))
+    let data = try encoder.encode(record)
+    if flushes {
+      try DurableFile.createDirectory(directory)
+      try DurableFile.replace(url(forMacName: record.macName), with: data)
+    } else {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try data.write(to: url(forMacName: record.macName), options: .atomic)
+    }
     try probe?(record, true)
   }
 
@@ -268,7 +277,7 @@ struct HandoverRecords: Sendable {
     let url = url(forMacName: macName)
     if FileManager.default.fileExists(atPath: url.path) {
       try FileManager.default.removeItem(at: url)
-      try DurableFile.syncDirectory(directory)
+      if flushes { try DurableFile.syncDirectory(directory) }
     }
     try probe?(nil, true)
   }
