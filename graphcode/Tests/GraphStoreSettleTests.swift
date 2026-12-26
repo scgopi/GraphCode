@@ -266,14 +266,20 @@ struct GraphStoreSettleTests {
   @Test
   func aDetachedLaunchCountsFromTheMomentItIsAskedFor() async {
     let work = DetachedSessionWork()
-    let world = SettleWorld(blocking: true)
-    for _ in 0..<2 { work.run("/a") {} }
-    work.run("/b") { _ = await world.deliver("") }
+    let launches = (0..<3).map { _ in SettleWorld(blocking: true) }
+    for (launch, project) in zip(launches, ["/a", "/a", "/b"]) {
+      work.run(project) { _ = await launch.deliver("") }
+    }
     #expect(work.isRunning("/a"))
     #expect(work.isRunning("/b"))
-    #expect(await wait { !work.isRunning("/a") && work.isRunning("/b") })
-    #expect(await wait { await world.isBlocked })
-    await world.unblock()
+    for launch in launches { #expect(await wait { await launch.isBlocked }) }
+    await launches[0].unblock()
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(work.isRunning("/a"))
+    await launches[1].unblock()
+    #expect(await wait { !work.isRunning("/a") })
+    #expect(work.isRunning("/b"))
+    await launches[2].unblock()
     #expect(await wait { !work.isRunning("/b") })
   }
 }

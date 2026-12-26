@@ -125,6 +125,42 @@ What the endpoints have to do with them, in this order:
    since only that lets go of the lock. That is a process made for the one call, never the daemon. Effects done by the host's daemon need a limit in the
    request to it as well: ending the caller does not stop the daemon.
 
+### In the daemon
+
+`ProjectRegistry` has four calls, the same on both sides. The endpoints use nothing else of it.
+
+| Call | What it does |
+| --- | --- |
+| `freeze(path, reason, limit)` | No store is made for the project from here on. Commands are held, and what is under way ends. `GraphStore.settle` stops what a timer or poll could start, in composites at any depth too, and saves durably. Then the store is given up |
+| `start(path)` | Loads the graph from the disk and joins the clients again. Commands are still held |
+| `release(path)` | Hands the held messages to the store, oldest first, and takes commands again |
+| `thaw(path)` | `start`, then `release` |
+
+- **One limit** covers all of a freeze, and it is shorter than the engine's. When something still
+  runs at its end the freeze fails, its reason names what that was, and the project goes on with
+  the store it had. A goal check that can take minutes is not waited for: it is cancelled, changes
+  nothing, and the next owner asks again.
+- **A settled store never works again.** It refuses commands, saves nothing and launches nothing,
+  so a task that wakes late finds nothing to do. A thaw always makes a new store from the disk.
+- **A repeated freeze** finds no store and writes the graph again. If that fails the project stays
+  held, because only an undo may let it go.
+- **Launches** are counted before their task is made, so none slips between the look and the save.
+- **A window** that opens a held project is shown the last graph and is joined once there is a store.
+- **At the start** a daemon opens no project that the disk says is held, and releases messages that
+  a killed one left behind before it takes anything newer.
+
+### Sessions during a freeze
+
+A freeze does not stop agent sessions. What one does meanwhile:
+
+| What it does | What becomes of it |
+| --- | --- |
+| Works on files | Goes on. The files are on the host either way |
+| Sends a message or a post | Saved, and handed on after the freeze |
+| Runs any other command, `node done` and `node create` included | Refused with the reason, and told that it can be repeated. A loop that does not repeat `node done` stays open until its goal is checked or a person closes it |
+| Sets its presence, title or activity through its hooks | Kept as labels of its zmx session and in its own log, on the host. No daemon has to be there; the new owner reads them on its next poll |
+| Ends | Found by the new owner, as after any restart of a daemon |
+
 ## Commands during a freeze
 
 - Messages and Mailroom posts are saved to disk, in a `RelayOutbox` of their own, and

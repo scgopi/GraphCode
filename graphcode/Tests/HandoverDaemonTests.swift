@@ -15,6 +15,7 @@ struct HandoverDaemonTests: HostLinkTesting {
     private var isBlocked: Bool
     init(blocked: Bool = false) { isBlocked = blocked }
     func unblock() { isBlocked = false }
+    func block() { isBlocked = true }
     func deliver(_ text: String) async -> Bool {
       while isBlocked { try? await Task.sleep(for: .milliseconds(10)) }
       texts.append(text)
@@ -28,6 +29,7 @@ struct HandoverDaemonTests: HostLinkTesting {
     let project: String
     let launches = Counter()
     let typed: Typed
+    let recovery = Typed()
     var support: URL { root.appendingPathComponent("support") }
 
     init(isHost: Bool, _ nodes: [LoopNode], typed: Typed = Typed()) throws {
@@ -65,6 +67,7 @@ struct HandoverDaemonTests: HostLinkTesting {
       await registry.setRecoveryHooks(
         recover: { _, _, _ in
           launches.add()
+          _ = await recovery.deliver("")
           return .settled
         }, observe: { ids in Dictionary(uniqueKeysWithValues: ids.map { ($0, .gone) }) })
       return registry
@@ -296,6 +299,28 @@ struct HandoverDaemonTests: HostLinkTesting {
       #expect(answer?.succeeded == true)
       await typed.unblock()
       #expect(await settles { await texts(machine) == ["slow", "held"] })
+    }
+  }
+
+  /// Its ssh or its agent may take minutes. A second one must not start it on the other side.
+  @Test
+  func aFreezeWaitsForALoopThatIsBeingRecovered() async throws {
+    try await serving(isHost: true, [runs]) { machine in
+      try machine.sessionsRan(runs)
+      let registry = await machine.registry()
+      await registry.adoptLedger(boot: "now")
+      let window = await window(registry)
+      _ = await registry.apply(.openProject(path: machine.project), connectionID: window.id)
+      await machine.recovery.block()
+      let before = machine.launches.value
+      let recovering = Task { await registry.recoverSessions() }
+      try #require(await settles { machine.launches.value > before })
+      await #expect(throws: HandoverFailure.self) {
+        try await registry.freeze(machine.project, because: "It moves.", within: .seconds(1))
+      }
+      await machine.recovery.unblock()
+      await recovering.value
+      try await registry.freeze(machine.project, because: "It moves.", within: .seconds(5))
     }
   }
 
