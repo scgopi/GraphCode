@@ -2325,6 +2325,8 @@ public actor ProjectRegistry {
   }
 
   private func trySettling(_ path: String, givingUpOnOlder: Bool = false) async {
+    // Another pass is at it, which is no trouble unless it lasts.
+    if !givingUpOnOlder, settling.contains(path) || releasing.contains(path) { return }
     do {
       try await settleArrival(path, givingUpOnOlder: givingUpOnOlder)
       settlingTrouble[path] = nil
