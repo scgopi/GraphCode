@@ -221,7 +221,8 @@ enum HostSetupScript {
     # Without systemd nothing else brings it back after a crash. Asked to stop, it exits 0.
     exec 8>>"$S/keeper"
     flock -w 5 8 || exit 0
-    until [ -e "$S/stop" ] || "$(daemon)" 2>"$S/start.log" 8>&-; do sleep 2; done
+    # A removal takes this file away, and the stop file with it.
+    until [ ! -e "$S/run" ] || [ -e "$S/stop" ] || "$(daemon)" 2>"$S/start.log" 8>&-; do sleep 2; done
     RUN
     }
     write_unit() {
@@ -235,6 +236,7 @@ enum HostSetupScript {
     ExecStart=/bin/sh %h/.graphcode/host-setup/run
     # The loops' sessions are started by the daemon and must outlive it.
     KillMode=process
+    TimeoutStopSec=15
     IgnoreSIGPIPE=no
     OOMPolicy=continue
     TasksMax=infinity
@@ -272,13 +274,17 @@ enum HostSetupScript {
     stop_daemon() {
       : >"$S/stop"
       if unit_is_ours && has_systemd; then timeout 40 systemctl --user stop $unit >/dev/null 2>&1; fi
-      dp=$(daemon_pid) || return 0
-      kill "$dp" 2>/dev/null; n=0
-      while daemon_pid >/dev/null; do
-        [ $n -lt 20 ] || { kill -9 "$dp" 2>/dev/null; sleep 1; break; }
-        sleep 1; n=$((n + 1))
-      done
-      ! daemon_pid >/dev/null
+      if dp=$(daemon_pid); then
+        kill "$dp" 2>/dev/null; n=0
+        while daemon_pid >/dev/null; do
+          [ $n -lt 20 ] || { kill -9 "$dp" 2>/dev/null; sleep 1; break; }
+          sleep 1; n=$((n + 1))
+        done
+      fi
+      ! daemon_pid >/dev/null || return 1
+      # The keep-alive of a killed daemon is still asleep. Let it see the stop file.
+      (flock -w 5 8) 8>>"$S/keeper"
+      return 0
     }
     run_version() {
       stop_daemon && point "$G/current" "versions/$1" || return 1
@@ -381,9 +387,9 @@ enum HostSetupScript {
       fi
       reason=$(tail -n 1 "$S/start.log" 2>/dev/null)
       if [ -z "$healthy" ]; then
-        undo_start; put phase installed
+        if undo_start; then put phase installed; failure=did-not-start; else put phase down; failure=undo-failed; fi
         report_sessions "$before"
-        fail did-not-start "$reason"
+        fail $failure "$reason"
       fi
       if run_version "$healthy"; then
         put phase running
