@@ -316,6 +316,9 @@ struct HandoverOnHost: HandoverHost {
   func install(_ record: HandoverRecord) async throws { try await need(.install, record, .medium) }
   func putBack(_ record: HandoverRecord) async throws { try await need(.putBack, record, .medium) }
   func start(_ record: HandoverRecord) async throws { try await need(.start, record, .medium) }
+  func delivered(_ record: HandoverRecord) async throws {
+    try await need(.delivered, record, .short)
+  }
   func letGo(_ record: HandoverRecord) async throws { try await need(.letGo, record, .short) }
 
   func discard(_ record: HandoverRecord) async throws { try await unlessGone(.discard, record) }

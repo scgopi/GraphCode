@@ -638,6 +638,10 @@ extension HandoverWorld {
       }
     }
 
+    func delivered(_ record: HandoverRecord) async throws {
+      try world.call("host delivered", remote: true, .host(record)) {}
+    }
+
     func letGo(_ record: HandoverRecord) async throws {
       try world.call("host let go", remote: true, .host(record)) {
         world.hostKnowsMacName = false
