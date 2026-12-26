@@ -1,0 +1,168 @@
+import Foundation
+import Testing
+
+@testable import GraphcodeKit
+
+private actor Client: DaemonConnection {
+  nonisolated let id = UUID()
+  nonisolated let endpoint: DaemonEndpoint = .loopbackTCP(host: "test", port: 0)
+  private var isGone = false
+  private(set) var frames: [Data] = []
+
+  var events: [DaemonEvent] {
+    frames.compactMap { data in
+      (try? JSONDecoder().decode(DaemonEvent.self, from: data))
+        ?? (try? JSONDecoder().decode(DaemonWireEnvelope.self, from: data))?.event
+    }
+  }
+
+  func receiveFrame() async throws -> Data { throw CancellationError() }
+  func sendFrame(_ data: Data) async throws {
+    if isGone { throw FramedMessageIO.IOError.connectionClosed }
+    frames.append(data)
+  }
+  func close() async throws {}
+  func hangUp() { isGone = true }
+}
+
+@Suite
+struct HostedProjectTests {
+  private static let path = "ssh://box.example/srv/app"
+  private let node = LoopNode(title: "Worker", loopType: .turnBased, checkDescription: "?")
+
+  private func graph(revision: Int, title: String = "Worker") -> LoopGraph {
+    var node = node
+    node.title = title
+    var graph = LoopGraph(project: ProjectRef(path: Self.path, name: "app"), nodes: [node])
+    graph.revision = revision
+    return graph
+  }
+
+  private func project(
+    lastKnown: LoopGraph? = nil, saved: Counter = Counter(), failed: Counter = Counter()
+  ) -> HostedProject {
+    HostedProject(
+      path: Self.path, lastKnown: lastKnown, replayStore: DaemonReplayStore(),
+      save: { _ in saved.add() }, onConnectionFailure: { _ in failed.add() })
+  }
+
+  private func join(
+    _ project: HostedProject, _ client: Client, mode: DaemonProtocolMode = .v1,
+    capabilities: Set<String> = ["nodesChanged"]
+  ) async -> LoopGraph? {
+    await project.join(
+      client.id, channel: DaemonConnectionChannel(connection: client, mode: mode),
+      capabilities: capabilities)
+  }
+
+  private func revisions(_ client: Client) async -> [Int] {
+    await client.events.compactMap {
+      switch $0 {
+      case .graphChanged(let graph): return graph.revision
+      case .nodesChanged(_, let revision, _): return revision
+      default: return nil
+      }
+    }
+  }
+
+  @Test
+  func aClientSeesTheLastKnownGraphBeforeItsHostAnswers() async {
+    let saved = Counter()
+    let project = project(lastKnown: graph(revision: 90), saved: saved)
+    let client = Client()
+
+    #expect(await join(project, client)?.nodes.first?.title == "Worker")
+
+    #expect(await client.events.count == 1)
+    #expect(saved.value == 0)
+  }
+
+  @Test
+  func aClientThatCameTooEarlyGetsTheGraphWhenItArrives() async {
+    let project = project()
+    let client = Client()
+    #expect(await join(project, client) == nil)
+    #expect(await client.events.isEmpty)
+
+    await project.show(.graphChanged(graph(revision: 1)))
+
+    #expect(await client.events.count == 1)
+  }
+
+  /// The host counts from the start again when its daemon restarts, and a client drops a
+  /// change that is numbered below what it holds.
+  @Test
+  func theNumbersRiseThroughAHostsRestart() async {
+    let project = project(lastKnown: graph(revision: 500))
+    let client = Client()
+    _ = await join(project, client)
+    await project.show(.graphChanged(graph(revision: 40)))
+    await project.show(.nodesChanged(projectPath: Self.path, revision: 41, nodes: [node]))
+    await project.show(.graphChanged(graph(revision: 1)))
+    await project.show(.nodesChanged(projectPath: Self.path, revision: 2, nodes: [node]))
+
+    let seen = await revisions(client)
+    #expect(seen.count == 5)
+    #expect(zip(seen, seen.dropFirst()).allSatisfy { $0 < $1 })
+  }
+
+  @Test
+  func anOldChangeAndOneWithoutItsGraphAreNotShown() async {
+    let project = project(lastKnown: graph(revision: 3))
+    let client = Client()
+    _ = await join(project, client)
+    await project.show(.nodesChanged(projectPath: Self.path, revision: 9, nodes: [node]))
+    #expect(await client.events.count == 1)
+
+    await project.show(.graphChanged(graph(revision: 7)))
+    await project.show(.nodesChanged(projectPath: Self.path, revision: 7, nodes: [node]))
+    #expect(await client.events.count == 2)
+  }
+
+  @Test
+  func aClientThatCannotReadAChangeGetsTheWholeGraph() async {
+    let project = project()
+    let old = Client()
+    let new = Client()
+    let second = Client()
+    _ = await join(project, old, capabilities: [])
+    _ = await join(project, new)
+    _ = await join(project, second, mode: .v2(version: 2))
+    await project.show(.graphChanged(graph(revision: 1)))
+    var renamed = node
+    renamed.title = "Renamed"
+
+    await project.show(.nodesChanged(projectPath: Self.path, revision: 2, nodes: [renamed]))
+
+    guard case .graphChanged(let whole) = await old.events.last else {
+      Issue.record("a client without the capability was sent a change")
+      return
+    }
+    #expect(whole.nodes.first?.title == "Renamed")
+    for client in [new, second] {
+      guard case .nodesChanged(Self.path, whole.revision, let nodes) = await client.events.last
+      else {
+        Issue.record("a client that reads changes was not sent one")
+        continue
+      }
+      #expect(nodes.first?.title == "Renamed")
+    }
+  }
+
+  @Test
+  func oneClientThatHungUpDoesNotCostTheOthers() async {
+    let failed = Counter()
+    let project = project(failed: failed)
+    let gone = Client()
+    let here = Client()
+    _ = await join(project, gone)
+    _ = await join(project, here)
+    await gone.hangUp()
+
+    await project.show(.graphChanged(graph(revision: 1)))
+    await project.show(.graphChanged(graph(revision: 2)))
+
+    #expect(failed.value == 1)
+    #expect(await here.events.count == 2)
+  }
+}

@@ -53,6 +53,7 @@ public actor ProjectRegistry {
   /// For tests that read the file straight after a command: every save is flushed
   /// before the store's turn ends, so the disk is exactly what the store holds.
   private let persistsSynchronously: Bool
+  private nonisolated let hostedGraphs: HostedGraphs
   private let quickChatStore: QuickChatStore
   private let platformPaths: any PlatformPaths
   private let replayStore: DaemonReplayStore
@@ -204,6 +205,7 @@ public actor ProjectRegistry {
       persistence.sweepAbandonedTempFiles()
     #endif
     writer = GraphWriter(persistence: persistence)
+    hostedGraphs = HostedGraphs(directory: persistenceDirectory)
     self.persistsSynchronously = persistsSynchronously
     quickChatStore = QuickChatStore(baseDirectory: persistenceDirectory)
     self.replayStore = replayStore
@@ -267,6 +269,7 @@ public actor ProjectRegistry {
   /// applied a moment before `SIGTERM` is on disk when launchd restarts it.
   public nonisolated func flushPersistence() {
     writer.flush()
+    hostedGraphs.flush()
   }
 
   // MARK: - Connections
@@ -283,6 +286,14 @@ public actor ProjectRegistry {
     var committed = false
   }
   private var transferOpens: [String: TransferOpen] = [:]
+  private var makeHostLink: ProjectHub.MakeLink?
+  /// Projects a daemon on another machine owns. None of them has a store here.
+  private lazy var hub = ProjectHub(
+    directory: persistenceDirectory, graphs: hostedGraphs, replayStore: replayStore,
+    makeLink: makeHostLink,
+    onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } })
+  private var hostedProjects: [String: HostedProject] = [:]
+  private var hubPass = 0
 
   public func addConnection(
     id: UUID,
@@ -336,6 +347,7 @@ public actor ProjectRegistry {
       connectionCapabilities.removeValue(forKey: id)
       while let path = connectionProjectPaths[id]?.first {
         connectionProjectPaths[id]?.remove(path)
+        await hostedProjects[path]?.leave(id)
         guard let store = stores[path] else { continue }
         await store.removeConnection(id)
       }
@@ -464,6 +476,7 @@ public actor ProjectRegistry {
   /// `RemoteEnsureGate`: one ensure per node at a time, so a slow tick cannot pile a
   /// second dial onto the same session.
   func sweepRemoteSessions() async {
+    await followHosts()
     remoteSweepTick += 1
     for (path, store) in stores {
       guard !removedRemotePaths.contains(path),
@@ -525,7 +538,8 @@ public actor ProjectRegistry {
   private func openCodespaces() -> [(path: String, location: RemoteProjectLocation)] {
     prunedOpenProjects().compactMap { stored in
       let path = Self.canonicalize(stored, platformPaths: platformPaths)
-      guard let location = RemoteProjectLocation.parse(projectPath: path), location.isCodespace
+      guard let location = RemoteProjectLocation.parse(projectPath: path), location.isCodespace,
+        hub.owner(of: path) == .mac
       else { return nil }
       return (path, location)
     }
@@ -595,7 +609,7 @@ public actor ProjectRegistry {
   private func loadStillOpen(
     _ path: String, forward: @Sendable (RemoteProjectLocation) async -> Void
   ) async {
-    guard stores[path] == nil, !closingProjectPaths.contains(path),
+    guard stores[path] == nil, !closingProjectPaths.contains(path), hub.owner(of: path) == .mac,
       !removedRemotePaths.contains(path),
       persistence.loadOpenProjects().contains(where: {
         Self.canonicalize($0, platformPaths: platformPaths) == path
@@ -621,6 +635,7 @@ public actor ProjectRegistry {
   /// One pass. Launches go one at a time: a machine that has just booted is at its
   /// slowest, and thirty agents starting together is how launches come to be missed.
   func recoverSessions() async {
+    await followHosts()
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
     var home: [UUID: String] = [:]
@@ -840,10 +855,9 @@ public actor ProjectRegistry {
     case .openProject(let path):
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
-        if let snapshot = await open(canonicalPath, for: connectionID, channel: channel) {
-          response = .graphChanged(snapshot)
-        } else {
-          error = "The project or connection changed while opening; open it again."
+        switch await openAnywhere(canonicalPath, for: connectionID, channel: channel) {
+        case .success(let snapshot): response = .graphChanged(snapshot)
+        case .failure(let refusal): error = refusal.reason
         }
       case .refused(let reason):
         error = reason
@@ -966,15 +980,20 @@ public actor ProjectRegistry {
       // it is joined to projects *other* clients open, so `graphcode status <new folder>`
       // puts a row in a running app instead of one that only appears next launch.
       sidebarConnections.insert(connectionID)
+      var ownerUnknown: String?
       for path in prunedOpenProjects()
       where Self.isWellFormedProjectPath(path, platformPaths: platformPaths)
         && !closingProjectPaths.contains(Self.canonicalize(path, platformPaths: platformPaths))
       {
-        _ = await open(
+        let opened = await openAnywhere(
           Self.canonicalize(path, platformPaths: platformPaths),
           for: connectionID,
           channel: channel)
+        if case .failure(let refusal) = opened, refusal.ownerUnknown {
+          ownerUnknown = refusal.reason
+        }
       }
+      if let ownerUnknown { await send(.errorOccurred(ownerUnknown), to: connectionID) }
       response = .recentProjectsListed(persistence.loadRecentProjects())
       error = nil
 
@@ -1008,11 +1027,14 @@ public actor ProjectRegistry {
       _ = await close(canonicalPath, for: connectionID)
       persistence.forgetProject(path: canonicalPath)
       if path != canonicalPath { persistence.forgetProject(path: path) }
-      await releaseHost(of: canonicalPath)
+      if hub.owner(of: canonicalPath) == .mac { await releaseHost(of: canonicalPath) }
       error = nil
 
     case .deleteProjectGraph(let path):
       let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
+      if let refusal = await refusalToChange(canonicalPath) {
+        return ProjectRegistryCommandResult(error: refusal)
+      }
       guard closingProjectPaths.insert(canonicalPath).inserted else {
         return ProjectRegistryCommandResult(error: "The project is already closing.")
       }
@@ -1130,6 +1152,9 @@ public actor ProjectRegistry {
       // silently, which is how a `node create` could look like it hung.
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
+        if let refusal = await refusalToChange(canonicalPath) {
+          return ProjectRegistryCommandResult(error: refusal)
+        }
         guard let store = stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
         }
@@ -1160,6 +1185,7 @@ public actor ProjectRegistry {
       connectionCapabilities[connectionID] = announced
       for path in connectionProjectPaths[connectionID] ?? [] {
         await stores[path]?.setCapabilities(announced, for: connectionID)
+        await hostedProjects[path]?.setCapabilities(announced, for: connectionID)
       }
       response = nil
       error = nil
@@ -1173,6 +1199,9 @@ public actor ProjectRegistry {
       // opened is answered the way a command against one is.
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
+        if let refusal = await refusalToChange(canonicalPath) {
+          return ProjectRegistryCommandResult(error: refusal)
+        }
         guard let store = stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
         }
@@ -1279,6 +1308,9 @@ public actor ProjectRegistry {
     case .project(let project):
       guard !closingProjectPaths.contains(project) else {
         return .notNow("\(path) is closing")
+      }
+      guard hub.owner(of: project) == .mac else {
+        return .notNow("\(path) is on another machine")
       }
       if let store = stores[project] { return .store(store) }
       // Loading a project starts its loops, so one that a person closed stays closed.
@@ -1456,6 +1488,8 @@ public actor ProjectRegistry {
     if let store = stores[canonicalPath] {
       await store.invalidateProjectTransfer()
       snapshot = await store.removeConnection(connectionID, leaveReplay: true)
+    } else if let project = hostedProjects[canonicalPath] {
+      snapshot = await project.leave(connectionID, leaveReplay: true)
     }
     connectionProjectPaths[connectionID]?.remove(canonicalPath)
     // Compared canonically, not literally: a project added before remote paths were
@@ -1511,6 +1545,148 @@ public actor ProjectRegistry {
     open.append(canonicalPath)
     persistence.saveOpenProjects(open)
     return true
+  }
+
+  // MARK: - Projects on another machine
+
+  private enum Place {
+    case here
+    case hosted(HostedProject)
+    case unknown(String)
+  }
+
+  private struct OpenRefusal: Error {
+    let reason: String
+    var ownerUnknown = false
+  }
+
+  /// Test seam: how a host is reached. Set before the first project is opened.
+  func setHostLinkMaker(_ make: @escaping ProjectHub.MakeLink) { makeHostLink = make }
+
+  private func place(of path: String) async -> Place {
+    switch hub.owner(of: path) {
+    case .mac:
+      if hostedProjects[path] != nil { await followHosts() }
+      return .here
+    case .host:
+      if hostedProjects[path] == nil || stores[path] != nil { await followHosts() }
+    case .unknown:
+      // Only this process changes the list, so what it was when last read still holds.
+      if stores[path] != nil { return .here }
+    }
+    if let project = hostedProjects[path] { return .hosted(project) }
+    return .unknown(
+      "graphcode cannot read which projects other machines own (\(DelegatedProjects.fileName)), "
+        + "so it will not open \(path).")
+  }
+
+  private func refusalToChange(_ path: String) async -> String? {
+    switch await place(of: path) {
+    case .here: return nil
+    case .hosted: return "\(path) is run by its own machine and cannot be changed from here yet."
+    case .unknown(let reason): return reason
+    }
+  }
+
+  /// Follows the list of handed-over projects: one that a host now owns gives up its store,
+  /// and one that came back gets a store again. Costs one look for the file while nothing
+  /// was ever handed over, and never waits for a host.
+  func followHosts() async {
+    guard !hostedProjects.isEmpty || hub.hasList else { return }
+    let writer = self.writer
+    let now = await hub.follow { writer.load(path: $0) }
+    if now.pass > hubPass {
+      hubPass = now.pass
+      hostedProjects = now.projects
+    }
+    for (path, project) in hostedProjects {
+      if let store = stores.removeValue(forKey: path) { await move(path, from: store, to: project) }
+    }
+    for path in now.returned {
+      // Loading a remote project dials its host.
+      Task { await self.takeBack(path) }
+    }
+  }
+
+  private func move(_ path: String, from store: GraphStore, to project: HostedProject) async {
+    for id in clients(of: path) {
+      await store.removeConnection(id)
+      await join(id, to: project)
+    }
+    Task { await store.finishQueuedCommands() }
+  }
+
+  private func takeBack(_ path: String) async {
+    guard hub.owner(of: path) == .mac, !closingProjectPaths.contains(path),
+      persistence.loadOpenProjects().contains(where: {
+        Self.canonicalize($0, platformPaths: platformPaths) == path
+      })
+    else { return }
+    let store = await store(forProjectPath: path)
+    for id in clients(of: path) {
+      guard stores[path] === store, let channel = connections[id] else { continue }
+      await store.addConnection(
+        id: id, channel: channel, capabilities: connectionCapabilities[id] ?? [])
+      if connections[id] !== channel { await store.removeConnection(id) }
+    }
+  }
+
+  private func clients(of path: String) -> [UUID] {
+    connectionProjectPaths.filter { $0.value.contains(path) }.map(\.key)
+  }
+
+  @discardableResult
+  private func join(_ id: UUID, to project: HostedProject) async -> LoopGraph? {
+    guard let channel = connections[id] else { return nil }
+    let graph = await project.join(
+      id, channel: channel, capabilities: connectionCapabilities[id] ?? [])
+    guard connections[id] === channel, connectionProjectPaths[id]?.contains(project.path) == true
+    else {
+      _ = await project.leave(id)
+      return nil
+    }
+    // It may have announced them while it was joining.
+    await project.setCapabilities(connectionCapabilities[id] ?? [], for: id)
+    return graph
+  }
+
+  private func openAnywhere(
+    _ path: String, for connectionID: UUID, channel: DaemonConnectionChannel
+  ) async -> Result<LoopGraph, OpenRefusal> {
+    let changed = OpenRefusal(
+      reason: "The project or connection changed while opening; open it again.")
+    switch await place(of: path) {
+    case .unknown(let reason):
+      return .failure(OpenRefusal(reason: reason, ownerUnknown: true))
+    case .here:
+      return await open(path, for: connectionID, channel: channel).map(Result.success)
+        ?? .failure(changed)
+    case .hosted(let project):
+      guard !closingProjectPaths.contains(path), connections[connectionID] === channel else {
+        return .failure(changed)
+      }
+      connectionProjectPaths[connectionID, default: []].insert(path)
+      let graph = await join(connectionID, to: project)
+      guard connections[connectionID] === channel,
+        connectionProjectPaths[connectionID]?.contains(path) == true
+      else { return .failure(changed) }
+      persistence.recordOpened(
+        ProjectRef(
+          path: path, name: graph?.project.name ?? Self.displayName(for: path),
+          lastOpenedAt: Date()))
+      if rememberOpen(path) {
+        for id in sidebarConnections where id != connectionID && connections[id] != nil {
+          connectionProjectPaths[id, default: []].insert(path)
+          await join(id, to: project)
+        }
+      }
+      guard let graph else {
+        let trouble = await hub.trouble(with: path)
+        return .failure(
+          OpenRefusal(reason: trouble ?? "\(path) has not been sent by its machine yet."))
+      }
+      return .success(graph)
+    }
   }
 
   // MARK: - Which project a named path belongs to
@@ -1612,6 +1788,7 @@ public actor ProjectRegistry {
         Self.canonicalize($0.path, platformPaths: platformPaths)
       })
     paths.formUnion(stores.keys)
+    paths.formUnion(hostedProjects.keys)
     return paths
   }
 
