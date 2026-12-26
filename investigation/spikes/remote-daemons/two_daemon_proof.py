@@ -3,7 +3,9 @@
 driven only through the real `graphcode`.
 
 Usage: two_daemon_proof.py <folder with graphcode and graphcoded> [--before <graphcoded>]
-                           [--only <word>] [--rounds <n>]
+                           [--only <part>] [--rounds <n>]
+
+The parts run side by side, each with three daemons and folders of its own.
 
 A send that `graphcode` reports as done must arrive exactly once and in order. One it reports
 as failed may arrive once or not at all. That is the rule every check here uses.
@@ -80,6 +82,7 @@ class Machine:
             GRAPHCODE_SUPPORT_DIR=support, ZMX_DIR=f"{rig.root}/z-{name}", HOME=self.home,
             PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         self.process = None
+        self.unread = []
 
     def start(self):
         throwaway.require(self.env)
@@ -131,8 +134,10 @@ class Machine:
                     pass
 
     def posts(self, project):
+        """`None` when the room could not be read, which says nothing about what is in it."""
         listed = self.run("mail", "list", project, "--json")
         if listed.returncode != 0:
+            self.unread.append(f"{listed.seconds:.1f} s, exit {listed.returncode}: {listed.text}")
             return None
         found = json.loads(listed.stdout)
         found = found if isinstance(found, list) else found.get("posts", [])
@@ -309,7 +314,7 @@ class Burst:
     def __init__(self, title, sender, project, owner, owners_name, count):
         self.title, self.sender, self.project = title, sender, project
         self.owner, self.owners_name, self.count = owner, owners_name, count
-        self.sent, self.failed, self.slowest = [], [], 0
+        self.sent, self.failed, self.slowest = [], {}, 0
         self.words = collections.Counter()
         self.thread = threading.Thread(target=self.send)
 
@@ -319,8 +324,10 @@ class Burst:
             done = self.sender.run("mail", "post", self.project, text)
             self.slowest = max(self.slowest, done.seconds)
             self.words[re.sub(r"#\d+", "#n", done.text)[:80]] += 1
-            (self.sent if done.returncode == 0 else self.failed).append(text)
-            if done.returncode != 0:
+            if done.returncode == 0:
+                self.sent.append(text)
+            else:
+                self.failed[text] = f"exit {done.returncode}: {done.text}"
                 time.sleep(0.2)
 
     def arrived(self):
@@ -331,25 +338,49 @@ class Burst:
 
     @classmethod
     def judge_again(cls):
+        """The whole rule once more. Only a message reported as failed may still have come."""
         time.sleep(SECOND_COPY)
-        changed = [b.title for b in cls.judged if b.arrived() != b.got]
-        check(f"{SECOND_COPY} s later nothing more has come, in {len(cls.judged)} bursts", not changed, changed)
+        faults = []
+        for burst in cls.judged:
+            before = burst.got
+            after = burst.read()
+            if after != before:
+                print(f"NOTE {burst.title} changed: before {before} after {after} failed {burst.failed}")
+            missing = [t for t in before or [] if t not in (after or [])]
+            if after is None or missing or burst.faults(after):
+                faults.append(f"{burst.title}: gone {missing}, {burst.faults(after or [])}")
+        check(
+            f"{SECOND_COPY} s later the rule still holds, in {len(cls.judged)} bursts", not faults,
+            faults)
         cls.judged.clear()
+
+    def read(self):
+        """What arrived. A room that cannot be read is read again; each failure is printed."""
+        self.owner.unread.clear()
+        deadline = time.monotonic() + 30
+        while (found := self.arrived()) is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+        for reason in self.owner.unread:
+            print(f"NOTE {self.title}: the room could not be read: {reason}")
+        return found
+
+    def faults(self, got):
+        lost = [t for t in self.sent if t not in got]
+        twice = [t for t, n in collections.Counter(got).items() if n > 1]
+        order = got if got != sorted(got) else []
+        return {k: v for k, v in (("lost", lost), ("twice", twice), ("order", order)) if v}
 
     def judge(self, limit=90, within=CLIENT_LIMIT):
         wanted = set(self.sent)
         until(lambda: wanted <= set(self.arrived() or []), limit)
-        self.got = self.arrived()
+        self.got = self.read()
         self.judged.append(self)
         got = self.got or []
-        lost = [t for t in self.sent if t not in got]
-        twice = [t for t, n in collections.Counter(got).items() if n > 1]
-        moved = got != sorted(got)
         check(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and in order",
-            self.sent and not (lost or twice or moved),
-            f"lost {lost} twice {twice} order {got if moved else 'kept'} said {dict(self.words)}")
+            self.sent and self.got is not None and not self.faults(got),
+            f"{self.faults(got)} failed {self.failed} said {dict(self.words)}")
         check(
             f"{self.title}: every command done within {within} s", self.slowest < within,
             f"{self.slowest:.1f} s")
@@ -464,10 +495,12 @@ def link_cut(rig):
         burst.judge()
 
 
-def kills(rig, rounds):
+def kills(rig, first, rounds):
+    """Every machine in turn, so that what one burst left is still judged after later kills."""
     print("-- kill -9 of each daemon during a send")
+    order = [(rig.mac, "the Mac"), (rig.a, "host a"), (rig.b, "host b")]
     for turn in range(rounds):
-        for machine, title in ((rig.mac, "the Mac"), (rig.a, "host a"), (rig.b, "host b")):
+        for machine, title in order[first:] + order[:first]:
 
             def act(bursts, machine=machine):
                 halfway(bursts)
@@ -600,31 +633,55 @@ def main():
     parser.add_argument("--only", default="")
     parser.add_argument("--rounds", type=int, default=1)
     options = parser.parse_args()
-    parts = [
-        ("quiet", quiet), ("unknown", unknown_folder), ("cut", link_cut),
-        ("kill", lambda rig: kills(rig, options.rounds)), ("slow", slow_mac)]
-    chosen = [part for name, part in parts if name.startswith(options.only)]
-    if chosen:
-        rig = Rig(options.binaries)
-        try:
-            rig.start_sshd()
-            rig.hand_over()
-            joined = until(rig.is_joined, 60)
-            check("three daemons are joined", joined)
-            if joined:
-                for part in chosen:
-                    part(rig)
-                    if Burst.judged:
-                        Burst.judge_again()
-        finally:
-            for machine in rig.machines:
-                if machine.process:
-                    machine.signal(signal.SIGCONT)
-            rig.stop()
-    if "off".startswith(options.only):
+    rounds = options.rounds
+    parts = {
+        "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
+        "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
+        "kill-3": lambda rig: kills(rig, 2, rounds)}
+    if not options.only:
+        return side_by_side([*parts, "off"])
+    if options.only == "off":
         flag_off(options.binaries, options.before)
-    print(f"\n{len(failures)} failed" if failures else "\nall passed")
+    elif options.only in parts:
+        joined(options.binaries, parts[options.only])
+    else:
+        parser.error(f"--only takes one of {', '.join([*parts, 'off'])}")
     return 1 if failures else 0
+
+
+def joined(binaries, part):
+    rig = Rig(binaries)
+    try:
+        rig.start_sshd()
+        rig.hand_over()
+        is_joined = until(rig.is_joined, 60)
+        check("three daemons are joined", is_joined)
+        if is_joined:
+            part(rig)
+            if Burst.judged:
+                Burst.judge_again()
+    finally:
+        for machine in rig.machines:
+            if machine.process:
+                machine.signal(signal.SIGCONT)
+        rig.stop()
+
+
+def side_by_side(names):
+    """A part that ends in any other way than by its own verdict counts as failed."""
+    started = time.monotonic()
+    runs = [
+        (name, subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), *sys.argv[1:], "--only", name],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        for name in names]
+    failed = []
+    for name, run in runs:
+        print(run.communicate()[0], end="", flush=True)
+        if run.returncode != 0:
+            failed.append(name)
+    print(f"\n{time.monotonic() - started:.0f} s, " + (f"failed: {', '.join(failed)}" if failed else "all passed"))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
