@@ -312,12 +312,15 @@ extension CLISessionBackend {
 
   // MARK: - The hooks `GraphStore` is wired with
 
+  /// Launches and kills that nobody awaits.
+  static let detached = DetachedSessionWork()
+
   /// Fire-and-forget, matching `GraphStore.onEnsureSession`'s synchronous shape — the
   /// caller is an actor applying a graph command and shouldn't block on process
   /// spawning. Routing through `backend(for:)` is what makes a node's chosen backend
   /// mean something at runtime rather than only in the picker.
   public static let ensureSession: @Sendable (LoopNode, String?) -> Void = { node, path in
-    Task.detached { await backend(for: node).launch(node, path) }
+    detached.run(path) { await backend(for: node).launch(node, path) }
   }
 
   public static let restoreRebootedSessions: @Sendable ([LoopNode], String) async -> Void = {
@@ -332,7 +335,7 @@ extension CLISessionBackend {
     }
 
   public static let terminateSession: @Sendable (LoopNode, String?) -> Void = { node, path in
-    Task.detached { await backend(for: node).terminate(node, path) }
+    detached.run(path) { await backend(for: node).terminate(node, path) }
   }
 
   /// Ends a resolved loop's session, keeping its transcript resumable. Session-level like

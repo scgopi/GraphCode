@@ -32,7 +32,7 @@ func withDeadline<T: Sendable>(
 
 /// Whichever of the two tasks arrives first wins; the other's answer is dropped rather
 /// than resuming a continuation twice.
-private actor DeadlineRelay<T: Sendable> {
+actor DeadlineRelay<T: Sendable> {
   private var answer: T??
   private var waiter: CheckedContinuation<T?, Never>?
 
