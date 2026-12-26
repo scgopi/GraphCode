@@ -747,7 +747,13 @@ import GraphcodeKit
   }
 
   // Without waiting for an app: after a reboot nobody may open this workspace's window.
-  Task { await registry.startSessionRecovery() }
+  Task {
+    await registry.startSessionRecovery()
+    // Goes on with a handover that the last daemon left unfinished.
+    if !isHostWithOwnDaemon {
+      await registry.connectHandover { HandoverDirector(registry: registry, report: $0) }
+    }
+  }
 
   withExtendedLifetime(instanceLock) {
     dispatchMain()
