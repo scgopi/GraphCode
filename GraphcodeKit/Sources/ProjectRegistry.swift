@@ -281,6 +281,7 @@ public actor ProjectRegistry {
   private var connectionCapabilities: [UUID: Set<String>] = [:]
   private var closingProjectPaths: Set<String> = []
   private var relayReceiver: RelayReceiver?
+  private var relayLedger: RelayLedger?
   private final class TransferOpen {
     let lease = ProjectTransferLease()
     var inFlight = 0
@@ -297,6 +298,11 @@ public actor ProjectRegistry {
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
+  /// On a host, the way to what this machine does not own.
+  private lazy var gateway = HubGateway(
+    directory: persistenceDirectory, graphs: hostedGraphs,
+    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
+  private lazy var hubNames = HubNames(directory: persistenceDirectory)
   private var hubPass = 0
 
   public func addConnection(
@@ -345,6 +351,7 @@ public actor ProjectRegistry {
   #endif
 
   public func removeConnection(_ id: UUID) async {
+    if RemoteDaemons.isHost(directory: persistenceDirectory) { await gateway.leave(id) }
     if RemoteDaemons.isServing {
       sidebarConnections.remove(id)
       let channel = connections.removeValue(forKey: id)
@@ -640,6 +647,11 @@ public actor ProjectRegistry {
   /// slowest, and thirty agents starting together is how launches come to be missed.
   func recoverSessions() async {
     await followHosts()
+    if RemoteDaemons.isHost(directory: persistenceDirectory) {
+      Task { await gateway.drain() }
+      // So that a loop's first message to a project can wait when the Mac goes away.
+      Task { await gateway.recentProjects() }
+    }
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
     var home: [UUID: String] = [:]
@@ -798,7 +810,9 @@ public actor ProjectRegistry {
   // MARK: - Commands
 
   public func handle(_ command: DaemonCommand, connectionID: UUID) async {
+    let command = (try? hubNames.translate(command)) ?? command
     if runApart(command, connectionID: connectionID) { return }
+    if await runThroughHub(command, connectionID: connectionID) { return }
     guard let result = await apply(command, connectionID: connectionID),
       let message = result.error,
       let channel = connections[connectionID],
@@ -835,10 +849,17 @@ public actor ProjectRegistry {
   /// concurrent disconnect or command from turning a rejected mutation into a stale
   /// successful graph response.
   public func apply(
-    _ command: DaemonCommand,
+    _ named: DaemonCommand,
     connectionID: UUID
   ) async -> ProjectRegistryCommandResult? {
     guard let channel = connections[connectionID] else { return nil }
+    let command: DaemonCommand
+    do {
+      command = try hubNames.translate(named)
+    } catch {
+      return ProjectRegistryCommandResult(
+        error: "this names a project that is not on this machine: \(error)")
+    }
     let broadcastErrors: Bool
     if case .v2 = channel.mode {
       broadcastErrors = false
@@ -1201,6 +1222,16 @@ public actor ProjectRegistry {
     case .relayedCommand(let relayed):
       return await relay(relayed, mode: channel.mode)
 
+    case .nameProjects(let pairs):
+      guard case .v2 = channel.mode, RemoteDaemons.isHost(directory: persistenceDirectory) else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      do {
+        try hubNames.replace(with: pairs)
+      } catch {
+        return ProjectRegistryCommandResult(error: "the names could not be taken: \(error)")
+      }
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1270,7 +1301,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand:
+      .importProjectChecked, .relayedCommand, .nameProjects:
       return nil
     }
   }
@@ -1293,12 +1324,39 @@ public actor ProjectRegistry {
       return ProjectRegistryCommandResult(
         error: "the record of applied commands could not be opened: \(error)")
     }
+    if case .project(let project) = routing(for: relayed.projectPath, isSidebar: false),
+      hub.owner(of: project) == .host
+    {
+      return await forward(relayed, to: project)
+    }
     switch await receiver.receive(relayed) {
     case .applied: return ProjectRegistryCommandResult()
     case .refused(let reason):
       return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
     case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
     case .unreachable: return ProjectRegistryCommandResult(error: "the command was not applied")
+    }
+  }
+
+  /// A message from one host to a project another one owns. It is on this Mac's disk before
+  /// the sending host hears that it arrived.
+  private func forward(
+    _ relayed: RelayedCommand, to project: String
+  ) async -> ProjectRegistryCommandResult {
+    // Applied here before the project was handed over, and the answer was lost. The host
+    // that owns it now has never seen the id.
+    if await relayLedger?.contains(relayed.id) == true { return ProjectRegistryCommandResult() }
+    let (reply, waitsFor) = await hub.forward(relayed, to: project)
+    switch reply {
+    case .applied:
+      guard let waitsFor else { return ProjectRegistryCommandResult() }
+      var graph = LoopGraph.unseen(relayed.projectPath)
+      graph.waitsForHost = waitsFor
+      return ProjectRegistryCommandResult(response: .graphChanged(graph))
+    case .refused(let reason):
+      return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
+    case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .unreachable: return ProjectRegistryCommandResult(error: "\(project) did not answer")
     }
   }
 
@@ -1310,6 +1368,7 @@ public actor ProjectRegistry {
       await self?.relayDestination(path) ?? .notNow("the daemon is stopping")
     }
     relayReceiver = receiver
+    relayLedger = ledger
     return receiver
   }
 
@@ -1326,9 +1385,10 @@ public actor ProjectRegistry {
       if let store = stores[project] { return .store(store) }
       // Loading a project starts its loops, so one that a person closed stays closed.
       guard
-        persistence.loadOpenProjects().contains(where: {
-          Self.canonicalize($0, platformPaths: platformPaths) == project
-        })
+        project == LoopGraphScope.globalPath
+          || persistence.loadOpenProjects().contains(where: {
+            Self.canonicalize($0, platformPaths: platformPaths) == project
+          })
       else { return .notNow("\(path) isn't open on this machine") }
       return .store(await store(forProjectPath: project))
     }
@@ -1629,12 +1689,15 @@ public actor ProjectRegistry {
       let result: ProjectRegistryCommandResult
       switch command {
       case .graphCommand(_, let inner):
+        await project.hold(connectionID)
         result = await run(inner, in: project, for: connectionID, mode: .v1)
       case .mailbox(_, let query):
         result = await read(query, in: project, for: connectionID, mode: .v1)
       default: return
       }
       if let error = result.error { await send(.errorOccurred(error), to: connectionID) }
+      // After the error, which a client that reads one frame has to read first.
+      await project.release(connectionID)
       if hostedTails[connectionID]?.id == id { hostedTails.removeValue(forKey: connectionID) }
     }
     hostedTails[connectionID] = (id, task)
@@ -1645,17 +1708,23 @@ public actor ProjectRegistry {
     _ command: GraphCommand, in project: HostedProject, for connectionID: UUID,
     mode: DaemonProtocolMode
   ) async -> ProjectRegistryCommandResult {
-    let frames = await project.framesSent(to: connectionID)
     // A message is saved before this waits, so its sender need not wait as long.
     let limit = command.maySaveForLater ? Self.v1HostLimit : Self.hostLimit(mode)
-    if case .failed(let reason) = await hub.run(command, in: project.path, limit: limit) {
-      return ProjectRegistryCommandResult(error: reason)
+    let waitsForHost: String?
+    switch await hub.run(command, in: project.path, limit: limit) {
+    case .failed(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .done: waitsForHost = nil
+    case .waitsFor(let host): waitsForHost = host
+    case .saved:
+      waitsForHost = RemoteProjectLocation.parse(projectPath: project.path)
+        .map(DelegatedProjects.host)
     }
-    let graph: LoopGraph?
+    var graph: LoopGraph?
     if case .v1 = mode {
-      graph = await project.answer(connectionID, unlessSentSince: frames)
+      graph = await project.answer(connectionID, waitsForHost: waitsForHost)
     } else {
       graph = await project.current
+      graph?.waitsForHost = waitsForHost
     }
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
   }
@@ -1678,7 +1747,58 @@ public actor ProjectRegistry {
     }
   }
 
-  /// Tells a loop on this machine that a message it sent earlier will never arrive.
+  /// On a host, answers a v1 client's command about anything this machine does not own.
+  /// The Mac's own link speaks v2 and never comes here.
+  private func runThroughHub(_ command: DaemonCommand, connectionID: UUID) async -> Bool {
+    guard RemoteDaemons.isHost(directory: persistenceDirectory),
+      let channel = connections[connectionID], case .v1 = channel.mode
+    else { return false }
+    let deadline = HubGateway.answerBy
+    var command = command
+    switch command {
+    case .listRecentProjects:
+      let own = persistence.loadRecentProjects()
+      let known = Set(own.map(\.path))
+      let theirs = await gateway.recentProjects().filter { !known.contains($0.path) }
+      await send(.recentProjectsListed(own + theirs), to: connectionID)
+      return true
+    case .openGlobalGraph: break
+    default:
+      guard let path = command.projectPath else { return false }
+      if !HubGateway.isForeign(path) {
+        guard !sidebarConnections.contains(connectionID), !isKnownHere(path) else { return false }
+        switch await gateway.reach(folder: path) {
+        case .refused(let reason):
+          await send(.errorOccurred(reason), to: connectionID)
+          return true
+        case .name(let name):
+          let names = ProjectNames([.init(macName: name, hostName: path)])
+          do {
+            command = try names.translate(command, to: .mac)
+          } catch {
+            await send(
+              .errorOccurred("this cannot be sent to the Mac: \(error)"), to: connectionID)
+            return true
+          }
+        }
+      }
+    }
+    await gateway.run(command, for: connectionID, by: deadline) { data in
+      try? await channel.sendEncodedV1Event(data)
+    }
+    // It may have left while the Mac was thinking, and then nothing else ends its passage.
+    if connections[connectionID] !== channel { await gateway.leave(connectionID) }
+    return true
+  }
+
+  private func isKnownHere(_ path: String) -> Bool {
+    let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
+    let known = knownProjectPaths()
+    return known.contains(canonicalPath)
+      || Self.project(containing: canonicalPath, in: known) != nil
+  }
+
+  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive.
   private func tellSender(of command: GraphCommand, _ reason: String) async {
     guard let sender = command.sendingLoop else { return }
     for (path, store) in stores
@@ -1686,6 +1806,16 @@ public actor ProjectRegistry {
       NodeMemory.append(
         "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
         nodeID: sender)
+      return
+    }
+    for (path, project) in hostedProjects {
+      guard await project.current?.nodesAtAnyDepth.contains(where: { $0.id == sender }) == true
+      else { continue }
+      let notice = GraphCommand.messageNode(
+        sender, text: "A message you sent to another machine was not delivered: \(reason)",
+        from: nil, followUp: true)
+      // Not awaited: the caller is an outbox in the middle of a pass, perhaps this host's own.
+      Task { await hub.run(notice, in: path, limit: Self.v1HostLimit) }
       return
     }
   }
@@ -1928,15 +2058,37 @@ public actor ProjectRegistry {
   /// Non-recursive by construction — the global graph spawns into project graphs, and
   /// nothing spawns back. Enforced here rather than trusted: a project graph naming the
   /// global path as its spawn target is refused.
-  private func spawnIntoProject(_ targetPath: String, draft: NodeDraft) async {
+  private func spawnIntoProject(
+    _ targetPath: String, draft: NodeDraft, from source: String
+  ) async {
     let canonicalPath = Self.canonicalize(targetPath, platformPaths: platformPaths)
     guard canonicalPath != LoopGraphScope.globalPath else { return }
-    guard case .here = await place(of: canonicalPath) else {
-      DaemonLog.shared.record("spawn-dropped", [("reason", "another machine owns the project")])
+    switch await place(of: canonicalPath) {
+    case .here: break
+    case .unknown(let reason):
+      return await spawnFailed(draft, into: canonicalPath, from: source, reason)
+    case .hosted(let project):
+      if case .failed(let reason) = await hub.run(
+        .createNode(draft), in: project.path, limit: Self.v2HostLimit)
+      {
+        await spawnFailed(draft, into: canonicalPath, from: source, reason)
+      }
       return
     }
     guard let store = stores[canonicalPath] else { return }
     await store.handle(.createNode(draft))
+  }
+
+  /// Nobody waits for a spawn's answer, so its own graph's Mailroom says that it failed.
+  private func spawnFailed(
+    _ draft: NodeDraft, into target: String, from source: String, _ reason: String
+  ) async {
+    DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
+    guard GraphcodeSettingsStore.load().mailroomEnabled, let store = stores[source] else { return }
+    let title = draft.title.prefix(80)
+    let text =
+      "The loop \"\(title)\" was not started in \(target.prefix(300)): \(reason.prefix(300))"
+    await store.handle(.mailroomPost(text: text, topic: nil, from: nil))
   }
 
   // MARK: - Store lookup
@@ -1951,7 +2103,7 @@ public actor ProjectRegistry {
     // `Task` is what lets this actor re-enter itself to reach a *different* store without
     // deadlocking on its own isolation.
     let spawnIntoProject: @Sendable (String, NodeDraft) -> Void = { [weak self] target, draft in
-      Task { await self?.spawnIntoProject(target, draft: draft) }
+      Task { await self?.spawnIntoProject(target, draft: draft, from: path) }
     }
     let onConnectionFailure: @Sendable (UUID) -> Void = { [weak self] connectionID in
       Task { await self?.removeConnection(connectionID) }

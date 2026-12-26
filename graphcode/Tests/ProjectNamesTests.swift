@@ -155,6 +155,21 @@ struct ProjectNamesTests {
   }
 
   @Test
+  func aGraphKeepsTheDateItWasLastOpened() throws {
+    let opened = Date(timeIntervalSince1970: 1_000_000)
+    let graph = LoopGraph(
+      scope: .project(ProjectRef(path: Self.host, name: "real", lastOpenedAt: opened)))
+    let shown = try names.translate(.graphChanged(graph), to: .mac)
+    for event in [shown, try names.translate(shown, to: .host)] {
+      guard case .graphChanged(let translated) = event else {
+        Issue.record("wrong event")
+        return
+      }
+      #expect(translated.project.lastOpenedAt == opened)
+    }
+  }
+
+  @Test
   func deltasAndMailboxRepliesArriveUnderTheMacsName() throws {
     let nodes = try nested(project: Self.host, spawn: Self.otherHost).nodes
     guard

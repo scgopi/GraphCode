@@ -247,7 +247,8 @@ struct HostLinkTests: HostLinkTesting {
       let daemon = try HostDaemon(rig)
       defer { daemon.stop() }
       await start(link)
-      try #require(await settles { await link.state == .connected })
+      // The announcement, one open, and the names, which go out just after `.connected`.
+      try #require(await settles { daemon.commands == 3 })
       let before = daemon.commands
       await #expect(throws: ProjectNames.TranslationError.notDelegated("/Users/someone/repo")) {
         try await link.send(.deleteProjectGraph(path: "/Users/someone/repo"))

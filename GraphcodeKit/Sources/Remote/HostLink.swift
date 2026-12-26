@@ -91,8 +91,6 @@ public actor HostLink {
   public nonisolated let updates: AsyncStream<Update>
   public private(set) var state: State = .connecting
 
-  private static let framesBeforeHello = 64
-
   private let publish: AsyncStream<Update>.Continuation
   private let tunnel: HostTunnel
   private let list: DelegatedProjects
@@ -130,12 +128,12 @@ public actor HostLink {
 
   // MARK: - Running
 
-  /// Does nothing for a host with no project in the delegated list. The `remoteDaemons` ramp
+  /// Does nothing for a host that is not in the delegated list. The `remoteDaemons` ramp
   /// has no say, as for `HostTunnel`.
   public func start() async {
     guard watcher == nil else { return }
     do {
-      guard try !projects().isEmpty else { return }
+      guard try list.hosts().contains(DelegatedProjects.host(of: location)) else { return }
     } catch {
       change(to: .refused(reason: "graphcode cannot read which projects \(host) owns"))
       return
@@ -153,11 +151,20 @@ public actor HostLink {
     await tunnel.stop()
   }
 
-  /// Opens projects added to the delegated list since the host was connected to.
+  /// Stops for a host that owns nothing any more, and tells it so first. The tunnel ends by
+  /// itself within a second of the list changing, so this has to follow the change at once.
+  public func retire() async {
+    if isReady { await sendNames(limit: .seconds(2)) }
+    await stop()
+  }
+
+  /// Opens projects added to the delegated list since the host was connected to, and tells
+  /// the host which are its own now.
   public func openNewProjects() async {
     guard isReady, !isOpening else { return }
     do {
       try await openProjects()
+      tellNames()
     } catch {
       // Events held for a project whose answer never came are lost with it.
       connection?.close()
@@ -187,14 +194,9 @@ public actor HostLink {
     do {
       _ = try await request(names.translate(.relayedCommand(command), to: .host), limit: limit)
       return .applied
-    } catch LinkError.refusedForGood(let reason) {
-      return .refused(reason)
-    } catch LinkError.outcomeUnknown, LinkError.timedOut {
-      return .unreachable
-    } catch let error as LinkError {
-      return .retryLater(error.description)
     } catch {
-      return .retryLater("\(host) does not own that project")
+      return HostLinkWire.relayReply(for: error)
+        ?? .retryLater("\(host) does not own that project")
     }
   }
 
@@ -325,17 +327,9 @@ public actor HostLink {
     guard !Task.isCancelled else { return connection.close() }
     self.connection = connection
 
-    let hello = try JSONEncoder().encode(
-      DaemonWireEnvelope.hello(supportedVersions: [2], clientID: clientID))
-    let answer = await withDeadline(timing.hello) { () -> Data? in
-      connection.send(hello) { _ in }
-      // The daemon registers a client before it answers, so a broadcast can come first.
-      for _ in 0..<Self.framesBeforeHello {
-        guard let data = try? await connection.receive() else { return nil }
-        let envelope = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: data)
-        if envelope?.kind != .event { return data }
-      }
-      return nil
+    let clientID = self.clientID
+    let answer = await withDeadline(timing.hello) {
+      (try? await HostLinkWire.greet(connection, clientID: clientID)) ?? nil
     }
     guard let answer else {
       connection.close()
@@ -345,7 +339,9 @@ public actor HostLink {
       connection.close()
       throw notRunning
     }
-    try checkHello(answer)
+    if let objection = HostLinkWire.objection(to: answer, from: host) {
+      throw Ending.refused(objection)
+    }
 
     lastHeard = .now
     let reader = Task { await read(connection) }
@@ -362,25 +358,8 @@ public actor HostLink {
     guard !Task.isCancelled, self.connection === connection else { return }
     isReady = true
     change(to: .connected)
+    tellNames()
     await reader.value
-  }
-
-  private func checkHello(_ data: Data) throws {
-    guard let envelope = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: data),
-      (try? envelope.validated()) != nil
-    else {
-      throw Ending.refused("graphcode on \(host) is too old, or has remote daemons turned off")
-    }
-    if envelope.kind == .error {
-      throw Ending.refused(
-        "graphcoded on \(host) refused the connection: \(printable(envelope.error?.message))")
-    }
-    guard envelope.kind == .hello, envelope.selectedVersion == 2 else {
-      throw Ending.refused("graphcoded on \(host) answered in a way graphcode does not know")
-    }
-    guard envelope.capabilities?.contains(ClientCapability.relayV1.rawValue) == true else {
-      throw Ending.refused("graphcode on \(host) cannot carry messages between machines yet")
-    }
   }
 
   private func openProjects() async throws {
@@ -400,7 +379,7 @@ public actor HostLink {
         refusals[project.macName] = nil
         continue
       } catch LinkError.refused(let text) {
-        reason = printable(text)
+        reason = HostLinkWire.printable(text)
       } catch let error as DelegatedProjects.ListError {
         reason = describe(error)
       }
@@ -409,6 +388,21 @@ public actor HostLink {
       guard refusals[project.macName] != reason else { continue }
       refusals[project.macName] = reason
       publish.yield(.projectRefused(macName: project.macName, reason: reason))
+    }
+  }
+
+  /// The host works without them, so nothing waits for the answer.
+  private func tellNames() {
+    Task { [weak self, timing] in await self?.sendNames(limit: timing.open) }
+  }
+
+  private func sendNames(limit: Duration) async {
+    guard let pairs = try? list.names(onHost: DelegatedProjects.host(of: location)).pairs
+    else { return }
+    do {
+      _ = try await request(.nameProjects(pairs), limit: limit)
+    } catch {
+      DaemonLog.shared.record("host-link", [("names-not-taken", "\(error)")])
     }
   }
 
@@ -462,19 +456,10 @@ public actor HostLink {
         continue
       }
       switch envelope.kind {
-      case .response:
-        if let id = envelope.requestID { settle(id, .success(envelope.event)) }
-      case .error:
-        let isTooLarge = envelope.error?.code == DaemonWireErrorCode.payloadTooLarge.rawValue
-        if let id = envelope.requestID {
-          let reason =
-            isTooLarge
-            ? "the answer is over the 1 MiB limit for one message from \(host)"
-            : printable(envelope.error?.message)
-          let isFinal = envelope.error?.code == DaemonWireErrorCode.relayRefused.rawValue
-          settle(
-            id, .failure(isFinal ? LinkError.refusedForGood(reason) : LinkError.refused(reason)))
-        } else if isTooLarge {
+      case .response, .error:
+        if let answer = HostLinkWire.answer(in: envelope, from: host) {
+          settle(answer.id, answer.result)
+        } else if HostLinkWire.isTooLarge(envelope) {
           missedAnEvent = true
         }
       case .event:
@@ -578,14 +563,6 @@ public actor HostLink {
     case .damaged, .invalidMacName, .unknownProject:
       return "graphcode cannot read which projects \(host) owns"
     }
-  }
-
-  /// Text from another machine, fit for one line.
-  private func printable(_ text: String?) -> String {
-    let scalars = (text ?? "").unicodeScalars.filter {
-      !CharacterSet.controlCharacters.contains($0)
-    }
-    return String(String.UnicodeScalarView(scalars.prefix(500)))
   }
 }
 
