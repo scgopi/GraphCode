@@ -239,15 +239,21 @@ What the host's daemon does by itself, on its 10 second pass:
 - Everything else is refused at once with what is happening and that it can be repeated.
   It is not queued: a late "delete loop" could hit a changed graph.
 
+### Names on the host
+
+Loops that were started before a handover call the project what the Mac calls it. `install` leaves
+that name on the host (`HandoverArrivals`), and it counts from the moment the ownership record
+names the host. So the host's loops reach their project without the Mac, also when it goes away
+right after `own`, and a list of the Mac without the project does not take the name away. It goes
+with an undo, with `letGo` after the held messages are passed on under it, and when the project is
+deleted there or forgotten. An update of the host keeps it.
+
 ### Order over the switch
 
-Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until
-then a loop on the host can overtake itself on the way to the host. Its older messages are in two
-places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where they
-go to the Mac and back again, also after `close`. From `own` on the host's daemon takes the newer
-ones at once.
-Nothing is lost or doubled. On the way back it cannot happen: the host holds until `letGo` and
-hands on the oldest first.
+Without this a loop on the host overtakes itself on the way to the host. Its older messages are in
+two places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where
+they go to the Mac and back again. From `own` on the host's daemon could take the newer ones at
+once.
 
 The host brings them into one order: what the Mac held, then its own outbox for the project,
 which it applies itself, then the new ones. From the start of its ownership it holds the new
@@ -255,13 +261,20 @@ messages of its loops until `deliver` is done, for at most 60 seconds.
 
 1. They are saved on the host before their sender is told anything.
 2. The sender's command neither waits for this nor fails because of it.
-3. The 60 seconds count from the start of the ownership, also over a restart of the daemon.
+3. The 60 seconds count from the start of the ownership, also over a restart of the daemon. A
+   clock that was changed cannot make them longer: they also end after 60 seconds of the daemon's
+   own running time, and at once when the start lies in the future.
 4. The end of `deliver`, the same call a second time, a take back and a removal all release
    them, oldest first. `close` does not end the hold, and the outbox needs no Mac.
 5. It covers posts and direct messages. A command that carries no message does not wait.
 6. More messages than the queue takes, and a Mac that never comes back, each have a test.
 
-A message that the Mac applied before the freeze, and whose answer was lost, is still in the
+On the way back the host holds until `letGo` and hands on the oldest first. The Mac owns the
+project a little earlier, and from then on its name no longer leads to the host's own project. So
+a message sent before `letGo` is done is saved behind the held ones, and only when none is left
+does it go to the Mac directly.
+
+**The ids, in the next commit.** A message that the Mac applied before the freeze, and whose answer was lost, is still in the
 host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
 the Mac has applied for this host, under the manifest, and their number, length and form are
 checked on arrival. It carries all that the ledger keeps for the host, not the last 1,000: during
@@ -275,6 +288,10 @@ A host that does not know the call for the end of `deliver` ends its hold after 
 and so does one whose Mac never sends it. A message that was answered as saved and cannot be
 applied later, because its loop is gone for example, is told to the loop that sent it, and is
 always written to the daemon's log, also when nobody is left to be told.
+
+An older message that cannot be applied holds up the new ones for at most 5 minutes from when the
+daemon began to hold them. The log says once for each reason what they wait for and how many there
+are. The older one stays saved and comes later.
 
 Two cases stay open:
 
