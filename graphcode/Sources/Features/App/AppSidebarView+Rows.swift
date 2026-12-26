@@ -65,6 +65,9 @@ extension AppSidebarView {
       }
       Text(project.graph.project.name).lineLimit(1)
       Spacer()
+      HandoverMark(
+        progress: store.handover.underWay[project.id], undone: store.handover.undone[project.id]
+      ) { store.send(.handover(.progressTapped(project.id))) }
       if let host = project.host, host.waitingMessages > 0 {
         Label("\(host.waitingMessages)", systemImage: "envelope")
           .font(.caption2)
@@ -156,6 +159,7 @@ extension AppSidebarView {
     Divider()
     FolderHygieneMenuItems(store: store, projectPath: project.id)
     RemoteConnectionMenuItems(store: store, projectPath: project.id)
+    HandoverMenuItems(store: store, path: project.id)
     Divider()
     Button("Close") { store.send(.projectCloseTapped(project.id)) }
     Button("Remove from GraphCode") { store.send(.projectRemoveTapped(project.id)) }

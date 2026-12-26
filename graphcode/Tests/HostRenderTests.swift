@@ -147,3 +147,74 @@ struct HostRenderTests {
       NodeDraftForm(store: Store(initialState: state) { EmptyReducer() }))
   }
 }
+
+extension HostRenderTests {
+  private func progress(
+    _ phase: HandoverProgress.Phase, _ words: String, mayCancel: Bool = true,
+    trouble: String? = nil
+  ) -> HandoverProgress {
+    HandoverProgress(
+      projectPath: Self.path, direction: .toHost, phase: phase, explanation: words,
+      mayCancel: mayCancel, trouble: trouble)
+  }
+
+  @Test func everyStageOfAHandover() throws {
+    let offer = HandoverOffer(
+      projectPath: Self.path,
+      otherProjects: ["ssh://dev@build-box/srv/website", "ssh://dev@build-box/srv/docs"],
+      warnings: [HandoverOffer.noStartAfterReboot, HandoverOffer.olderMacs])
+    let copying = progress(.copy, "Copying 14 loops and comparing them.")
+    let sheets: [(String, HandoverState.Sheet, CGFloat)] = [
+      ("confirm", .init(path: Self.path, purpose: .handOver, stage: .confirm(offer)), 430),
+      (
+        "obstacle",
+        .init(
+          path: Self.path, purpose: .handOver,
+          stage: .confirm(
+            HandoverOffer(projectPath: Self.path, obstacle: "the host has 40 MB of space left."))),
+        230
+      ),
+      ("asking", .init(path: Self.path, purpose: .handOver, stage: .asking), 150),
+      ("running", .init(path: Self.path, purpose: .handOver, stage: .running(copying)), 370),
+      (
+        "too-late",
+        .init(
+          path: Self.path, purpose: .handOver,
+          stage: .running(
+            progress(
+              .switchOwner, "Asking the host who runs the project.", mayCancel: false,
+              trouble: "The host does not answer."))), 390
+      ),
+      (
+        "undone",
+        .init(
+          path: Self.path, purpose: .handOver,
+          stage: .over(.undone(reason: "The copy on the host differs from the one here."))), 190
+      ),
+      ("finished", .init(path: Self.path, purpose: .handOver, stage: .over(.finished)), 170),
+      ("take-back", .init(path: Self.path, purpose: .takeBack, stage: .confirm(nil)), 190),
+      ("remove", .init(path: Self.path, purpose: .remove, stage: .confirm(nil)), 200),
+      (
+        "remove-refused",
+        .init(path: Self.path, purpose: .remove, stage: .failed("The host is not connected.")), 150
+      ),
+    ]
+    for (name, sheet, height) in sheets {
+      try render(
+        "handover-\(name)", CGSize(width: 460, height: height), HandoverSheet(sheet: sheet) { _ in }
+      )
+    }
+  }
+
+  @Test func theMarkOnARow() throws {
+    let done = HandoverProgress.Outcome.undone(reason: "r")
+    var undone = progress(.copy, "")
+    undone.outcome = done
+    try render(
+      "handover-marks", CGSize(width: 200, height: 70),
+      VStack(spacing: 10) {
+        HandoverMark(progress: progress(.copy, ""), undone: nil) {}
+        HandoverMark(progress: nil, undone: undone) {}
+      })
+  }
+}
