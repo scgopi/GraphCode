@@ -660,6 +660,17 @@ class World:
 
     # What a person does first
 
+    def weigh(self, when):
+        """Threads and open descriptors of both daemons. More at each look means that some are never closed."""
+        def count(pid, kind):
+            return len(run("sudo", "ls", f"/proc/{pid}/{kind}").stdout.split())
+
+        pids = {"Mac": self.mac.process and self.mac.process.pid, "host": self.host.daemon()}
+        found = [
+            f"{side} {count(pid, 'task')} threads {count(pid, 'fd')} descriptors" if pid else f"{side} no daemon"
+            for side, pid in pids.items()]
+        self.say(f"     {self.name}: weight {when}: {', '.join(found)}")
+
     def make_project(self):
         """Two loops with sessions, one busy and one in a composite, started by the Mac."""
         self.mac.start()
@@ -679,6 +690,7 @@ class World:
         self.made = self.nodes()
         self.before = self.host.sessions()
         self.same("both loops run on the host, started by the Mac", set(self.before), set(self.loops))
+        self.weigh("at the start")
 
     def create(self, *options):
         known = self.nodes()
@@ -878,6 +890,7 @@ class World:
 
     def check(self, owner, title):
         """Exactly one side may act, nothing was lost and nothing is left over."""
+        self.weigh(title)
         # Without a record the project is the Mac's.
         self.same(f"{title}: the record names the {owner}", (self.host.owner() or ("mac",))[0], owner)
         listed = self.path in [p["macName"] for p in self.mac.delegated()["projects"]]
@@ -938,6 +951,7 @@ class World:
         self.say(f"     {self.name}: the host still has {self.host.files(r'[^/]+(/[^/]+)?')}")
 
     def close(self):
+        self.weigh("at the end")
         logs = [self.host.read(f".graphcode/graphcoded.log{end}") for end in (".1", "")] + [self.mac.log(20000)]
         gave_up = [line[:240] for log in logs for line in log.splitlines() if re.search(r"reason=deadline|presence-stall|drain-stall|event=arrival-waits", line)]
         if self.may_hang:
