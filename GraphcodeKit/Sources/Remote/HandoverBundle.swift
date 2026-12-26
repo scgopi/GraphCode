@@ -78,6 +78,8 @@ struct HandoverBundle: Equatable, Sendable {
       throw BundleError.damaged(HandoverFiles.graphName)
     }
     let encoder = JSONEncoder()
+    // The manifest covers these bytes, and the order of keys differs from one time to the next.
+    encoder.outputFormatting = .sortedKeys
     // A newer version's file can hold more than this one reads, and it would be gone.
     guard try isSameJSON(try encoder.encode(graph), data) else {
       throw BundleError.damaged("the graph holds something this version of GraphCode cannot read")

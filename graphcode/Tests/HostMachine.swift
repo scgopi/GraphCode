@@ -27,7 +27,8 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   func run(_ request: ProcessRequest, timeout: Duration?) async throws -> ProcessResult {
     let command = request.arguments.last ?? ""
     let input = request.standardInput ?? Data()
-    return try await Task.detached { [self] in
+    // A thread of its own: on a host each call is a process, and it blocks.
+    return try await onThread { [self] in
       guard command.contains("handover-call") else {
         let step = command.components(separatedBy: " graphcode-host-setup ").last ?? ""
         return try setup(
@@ -47,7 +48,15 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
           restart: { _ in "the test does not restart it" }), expire: {})
       return ProcessResult(
         exitCode: 0, standardOutput: runner.answer(input, started: Date()), standardError: Data())
-    }.value
+    }
+  }
+
+  private func onThread(
+    _ body: @escaping @Sendable () throws -> ProcessResult
+  ) async throws -> ProcessResult {
+    try await withCheckedThrowingContinuation { continuation in
+      Thread.detachNewThread { continuation.resume(with: Result(catching: body)) }
+    }
   }
 
   private static func result(_ text: String, _ code: Int32 = 0) -> ProcessResult {
