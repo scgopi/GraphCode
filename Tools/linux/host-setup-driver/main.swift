@@ -3,7 +3,7 @@ import GraphcodeKit
 
 // Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
 // usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove|owner
-//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|disown ATTEMPT
+//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|unrecord ATTEMPT
 
 func finish(_ text: String, _ code: Int32) -> Never {
   print(text)
@@ -46,7 +46,7 @@ do {
       ? try await setup.setOwner(owner, expecting: number, attempt: attempt)
       : try await setup.raiseNumber(of: owner, expecting: number, attempt: attempt)
     print("record=\(record.owner.rawValue) \(record.number)")
-  case ("disown", 3):
+  case ("unrecord", 3):
     guard let attempt = UUID(uuidString: arguments[2]) else { finish("bad arguments", 2) }
     try await setup.removeRecord(madeBy: attempt)
     print("record=none")
