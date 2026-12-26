@@ -1377,6 +1377,9 @@ def main():
     results = {}
     chosen = options.only or [name for name in SCENARIOS if (name in SLOW) == options.slow]
 
+    # The same one can be asked for several times, to catch what happens rarely.
+    labels = {n: name if chosen.count(name) == 1 else f"{name} {n}" for n, name in enumerate(chosen, 1)}
+
     def go(number, name):
         scenario, service = SCENARIOS[name]
         world = None
@@ -1393,7 +1396,7 @@ def main():
         finally:
             if world:
                 world.close()
-                results[name] = world
+                results[labels[number]] = world
 
     threads = [
         threading.Thread(target=go, args=(number, name))
@@ -1402,7 +1405,7 @@ def main():
         thread.start()
     for thread in threads:
         thread.join()
-    failed = [n for n in chosen if n not in results or results[n].failures]
+    failed = [n for n in labels.values() if n not in results or results[n].failures]
     passed = sum(line.startswith("handover: ok") for w in results.values() for line in w.lines)
     for name, world in results.items():
         for gap in sorted(set(world.gaps)):
