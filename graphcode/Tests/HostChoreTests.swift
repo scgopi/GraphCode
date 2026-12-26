@@ -202,4 +202,44 @@ struct HostChoreTests {
   func aHostsDaemonKnowsItsVersionFromItsFolder(path: String, version: String?) {
     #expect(DaemonIdentity.installedVersion(executable: path) == version)
   }
+
+  @Test func aDaemonWithoutAVersionLeavesItOutOfTheGreeting() throws {
+    #expect(DaemonIdentity.readable("unversioned") == nil)
+    let hello = try JSONEncoder().encode(
+      DaemonWireEnvelope.helloResponse(
+        selectedVersion: 2, capabilities: ["relay.v1"],
+        software: DaemonIdentity.readable("unversioned")))
+    #expect(!String(decoding: hello, as: UTF8.self).contains("software"))
+    #expect(HostLinkWire.objection(to: hello, from: "box") == nil)
+    let version = HostLinkWire.version(in: hello)
+    #expect(version == nil)
+    #expect(store(version: version).withState { $0.versionsToUpdate(Self.path) } == nil)
+  }
+
+  @Test(
+    arguments: [
+      ("0.1.91", "0.1.91"), ("0.1.92-beta1", "0.1.92-beta1"),
+      ("0." + String(repeating: "1", count: 39), nil), ("0.1.91\n0.1.92", nil), ("0.1.91 ", nil),
+      ("\u{1B}[31m0.1.91", nil), ("0.1.91/../..", nil), ("0.1.\u{0669}", nil), ("", nil),
+      ("v0.1.91", nil),
+    ] as [(String, String?)])
+  func anOddVersionInAGreetingIsDroppedAndTheHostStillWorks(sent: String, read: String?) throws {
+    let hello = try JSONEncoder().encode(
+      DaemonWireEnvelope.helloResponse(
+        selectedVersion: 2, capabilities: ["relay.v1"], software: sent))
+    #expect(HostLinkWire.version(in: hello) == read)
+    #expect(HostLinkWire.objection(to: hello, from: "box") == nil)
+  }
+
+  @Test func aVersionThatIsNoTextDoesNotCostTheConnection() throws {
+    var fields = try #require(
+      try JSONSerialization.jsonObject(
+        with: JSONEncoder().encode(
+          DaemonWireEnvelope.helloResponse(selectedVersion: 2, capabilities: ["relay.v1"])))
+        as? [String: Any])
+    fields["software"] = 7
+    let hello = try JSONSerialization.data(withJSONObject: fields)
+    #expect(HostLinkWire.version(in: hello) == nil)
+    #expect(HostLinkWire.objection(to: hello, from: "box") == nil)
+  }
 }
