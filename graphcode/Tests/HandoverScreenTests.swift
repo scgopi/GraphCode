@@ -67,23 +67,10 @@ struct HandoverScreenTests {
       mayCancel: mayCancel, outcome: outcome)
   }
 
-  private func settle(
-    _ location: SourceLocation = #_sourceLocation, until condition: () async -> Bool
-  ) async {
-    let deadline = ContinuousClock.now + .seconds(20)
-    while await !condition() {
-      guard ContinuousClock.now < deadline else {
-        Issue.record("this never came", sourceLocation: location)
-        return
-      }
-      try? await Task.sleep(for: .milliseconds(5))
-    }
-  }
-
   /// Each request goes out in a task of its own, so two that are sent at once may arrive in
   /// either order.
-  private func settle(
-    _ request: HandoverRequest, _ location: SourceLocation = #_sourceLocation
+  private func arrival(
+    of request: HandoverRequest, _ location: SourceLocation = #_sourceLocation
   ) async {
     await settle(location) { sent.all.contains(request) }
   }
@@ -98,11 +85,6 @@ struct HandoverScreenTests {
     task.cancel()
     await task.finish()
     #expect(sent.all == before, sourceLocation: location)
-  }
-
-  private func isAsleep() async -> Bool {
-    do { try await clock.checkSuspension() } catch { return true }
-    return false
   }
 
   private func sheet(_ store: StoreOf<AppFeature>) -> HandoverState.Sheet? {
@@ -133,7 +115,7 @@ struct HandoverScreenTests {
     let store = store()
     store.send(.handover(.handOverTapped(Self.path)))
     #expect(sheet(store)?.stage == .asking)
-    await settle(.preview(projectPath: Self.path))
+    await arrival(of: .preview(projectPath: Self.path))
     #expect(sent.all == [.preview(projectPath: Self.path)])
     let offer = HandoverOffer(
       projectPath: Self.path, otherProjects: ["ssh://dev@build-box/srv/b"],
@@ -141,8 +123,8 @@ struct HandoverScreenTests {
     store.send(.daemonEvent(.handover(.offer(offer))))
     #expect(sheet(store)?.stage == .confirm(offer))
     store.send(.handover(.confirmed))
-    await settle(
-      .handOver(projectPath: Self.path, confirmedProjects: ["ssh://dev@build-box/srv/b"]))
+    await arrival(
+      of: .handOver(projectPath: Self.path, confirmedProjects: ["ssh://dev@build-box/srv/b"]))
     #expect(sent.all.count == 2)
     store.send(.daemonEvent(.handover(.changed(progress(.copy)))))
     #expect(sheet(store)?.stage == .running(progress(.copy)))
@@ -155,7 +137,7 @@ struct HandoverScreenTests {
   @Test func anObstacleCannotBeConfirmed() async {
     let store = store()
     store.send(.handover(.handOverTapped(Self.path)))
-    await settle(.preview(projectPath: Self.path))
+    await arrival(of: .preview(projectPath: Self.path))
     store.send(
       .daemonEvent(
         .handover(.offer(HandoverOffer(projectPath: Self.path, obstacle: "no space left")))))
@@ -166,14 +148,14 @@ struct HandoverScreenTests {
   @Test func closingTheSheetStopsNothingAndTheRowBringsItBack() async {
     let store = store()
     store.send(.handover(.handOverTapped(Self.path)))
-    await settle(.preview(projectPath: Self.path))
+    await arrival(of: .preview(projectPath: Self.path))
     store.send(.daemonEvent(.handover(.offer(HandoverOffer(projectPath: Self.path)))))
     store.send(.handover(.confirmed))
     let closing = store.send(.handover(.closed))
     closing.cancel()
     await closing.finish()
     let handOver = HandoverRequest.handOver(projectPath: Self.path, confirmedProjects: [])
-    await settle(handOver)
+    await arrival(of: handOver)
     #expect(sent.all == [.preview(projectPath: Self.path), handOver])
     store.send(.daemonEvent(.handover(.changed(progress(.pause)))))
     #expect(sheet(store) == nil)
@@ -189,7 +171,7 @@ struct HandoverScreenTests {
     #expect(sent.all.isEmpty)
     store.send(.daemonEvent(.handover(.changed(progress(.copy)))))
     store.send(.handover(.cancelTapped))
-    await settle(.cancel(projectPath: Self.path))
+    await arrival(of: .cancel(projectPath: Self.path))
     #expect(sent.all == [.cancel(projectPath: Self.path)])
     store.send(.daemonEvent(.handover(.refused(projectPath: Self.path, reason: "too late"))))
     await settle { sheet(store)?.note == "too late" }
@@ -207,7 +189,7 @@ struct HandoverScreenTests {
   @Test func aDaemonThatDoesNotAnswerIsNotWaitedForForever() async {
     let store = store()
     store.send(.handover(.handOverTapped(Self.path)))
-    await settle { await isAsleep() }
+    await settle { await clock.isAwaited() }
     await clock.advance(by: .seconds(134))
     #expect(sheet(store)?.stage == .asking)
     await clock.advance(by: .seconds(2))
@@ -244,14 +226,14 @@ struct HandoverScreenTests {
     #expect(store.withState { !$0.mayRemoveFromHost(Self.path) })
     store.send(.handover(.takeBackTapped(Self.path)))
     store.send(.handover(.confirmed))
-    await settle(.takeBack(projectPath: Self.path))
+    await arrival(of: .takeBack(projectPath: Self.path))
     #expect(sent.all == [.takeBack(projectPath: Self.path)])
     store.send(.handover(.closed))
     store.send(.daemonEvent(status([])))
     #expect(store.withState { $0.mayRemoveFromHost(Self.path) && !$0.mayHandOver(Self.path) })
     await sendsNothing(.removeTapped(Self.path), store)
     store.send(.handover(.confirmed))
-    await settle(.removeFromHost(projectPath: Self.path))
+    await arrival(of: .removeFromHost(projectPath: Self.path))
     #expect(sent.all.count == 2)
     store.send(.daemonEvent(.handover(.removal(projectPath: Self.path, refusal: "it is busy"))))
     #expect(sheet(store)?.stage == .failed("it is busy"))
@@ -278,7 +260,7 @@ struct HandoverScreenTests {
     #expect(store.withState { $0.mayTakeBack(other) && !$0.mayHandOver(other) })
     store.send(.handover(.takeBackTapped(other)))
     store.send(.handover(.confirmed))
-    await settle(.takeBack(projectPath: other))
+    await arrival(of: .takeBack(projectPath: other))
     #expect(sent.all == [.takeBack(projectPath: other)])
   }
 
