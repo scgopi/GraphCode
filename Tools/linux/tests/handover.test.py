@@ -631,7 +631,7 @@ class World:
         self.window = None
         self.stuck, self.shown, self.missing = (None, 0), set(), []
         # Set where a scenario itself makes the host or the link stand still.
-        self.slow, self.may_hang = False, False
+        self.slow, self.may_hang, self.longest_freeze = False, False, 0
 
     def say(self, text):
         line = f"handover: {text}"
@@ -838,6 +838,8 @@ class World:
         if trouble and (place, trouble) not in self.shown:
             self.shown.add((place, trouble))
             self.say(f"     {self.name}: waits in {place}: {trouble}")
+        if place == self.stuck[0] == "freeze" and record.get("direction") == "toHost":
+            self.longest_freeze = max(self.longest_freeze, now - self.stuck[1])
         if place != self.stuck[0]:
             self.stuck = (place, now)
         elif place == "freeze" and now - self.stuck[1] > 8 and "a long freeze" not in self.shown:
@@ -1511,6 +1513,9 @@ def main():
         thread.join()
     failed = [n for n in labels.values() if n not in results or results[n].failures]
     passed = sum(line.startswith("handover: ok") for w in results.values() for line in w.lines)
+    slowest = max(results, key=lambda name: results[name].longest_freeze, default=None)
+    if slowest:
+        print(f"handover: the Mac's longest freeze took {results[slowest].longest_freeze:.1f} s, in {slowest}")
     for name, world in results.items():
         for gap in sorted(set(world.gaps)):
             print(f"handover: KNOWN GAP, not passed, in {name}: {gap}")
