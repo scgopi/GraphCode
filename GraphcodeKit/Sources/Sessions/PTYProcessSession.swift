@@ -201,7 +201,6 @@ public final class PTYProcessSession: @unchecked Sendable {
       masterHandle.close()
       continuation.yield(.terminated(succeeded: process.terminationStatus == 0))
       continuation.finish()
-      process.terminationHandler = nil
     }
 
     do {
@@ -246,8 +245,9 @@ public final class PTYProcessSession: @unchecked Sendable {
     isSetUp.signal()
   }
 
+  /// Leaves the termination handler alone: Foundation on Linux may be reading it on its own
+  /// thread at this moment, and clearing it then crashes the process.
   deinit {
-    process.terminationHandler = nil
     master.close()
     if process.isRunning { process.terminate() }
     eventContinuation.finish()
