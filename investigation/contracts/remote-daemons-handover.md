@@ -305,7 +305,8 @@ in its outbox that it had answered as saved. The Mac fetches them.
 - Before the removal the Mac writes a note, `handover/leftovers/<hash of the host>.json`. It goes
   when the daemon stays, and when the messages are in.
 - The removal does not wait for them. The Mac fetches in the background, also after a restart of
-  its daemon and with the flag off, for at most 30 days. Its log says what it waits for.
+  its daemon and with the flag off, for at most 30 days. Its log says what it waits for. When the
+  30 days are over the app names the host once.
 - All messages count: for the project, for other projects, for a third machine. Each takes the
   way of a message over the link, with the same checks and the same ids, so none has more rights
   and none is applied twice. One that is refused is logged and told to its sender.

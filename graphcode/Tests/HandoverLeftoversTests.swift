@@ -95,7 +95,8 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       HandoverLeftovers(
         supportDirectory: mac.support, runner: machine, retry: retry,
         apply: apply ?? { await registry.applyLeftover($0) },
-        onRefused: { await registry.tellSender(of: $0.command, $1) })
+        onRefused: { await registry.tellSender(of: $0.command, $1) },
+        onGivenUp: { await registry.leftoversGivenUp(on: $0) })
     }
 
     func remove(_ leftovers: HandoverLeftovers) async throws {
@@ -392,14 +393,19 @@ struct HandoverLeftoversTests: HostArrivalTesting {
   func afterAMonthNobodyAsksAnyMore() async throws {
     try await withRig { rig, registry in
       rig.machine.trouble.setValue(["outbox": ""])
+      let app = await client(registry, .v1)
+      _ = await registry.apply(.restoreOpenProjects, connectionID: app.id)
       let leftovers = rig.leftovers(registry, retry: .milliseconds(20))
       let first = rig.leftovers(registry, retry: .seconds(3_600))
       try await rig.remove(first)
       await leftovers.follow { Date(timeIntervalSinceNow: 29 * 24 * 3_600) }
       #expect(await settles { rig.machine.calls.value.count > 4 })
       #expect(rig.isWaiting)
+      #expect(await app.errors.isEmpty)
       await rig.leftovers(registry).follow { Date(timeIntervalSinceNow: 31 * 24 * 3_600) }
       #expect(await settles { !rig.isWaiting })
+      #expect(await settles { await app.errors.count == 1 })
+      #expect(await app.errors.first?.contains("dev@box") == true)
     }
   }
 
