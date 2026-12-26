@@ -14,6 +14,7 @@ usage: handover.test.py --artifacts FOLDER [--only SCENARIO]...
 import argparse
 import collections
 import contextlib
+import datetime
 import glob
 import json
 import os
@@ -500,6 +501,18 @@ class Mac:
 
 
 class Rig:
+    def log_between(self, began, ended):
+        """What the daemon wrote around one call, by the two readings of `time.monotonic`."""
+        stamp = lambda at: datetime.datetime.fromtimestamp(  # noqa: E731
+            at + time.time() - time.monotonic(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+        first, last, typed, lines = stamp(began - 0.5), stamp(ended + 5), stamp(ended + 60), []
+        for path in (f"{self.support}/graphcoded.log.1", f"{self.support}/graphcoded.log"):
+            with contextlib.suppress(OSError), open(path, errors="replace") as file:
+                lines += [line.rstrip()[:300] for line in file
+                          if first <= line[:26] <= last or " event=send-" in line and first <= line[:26] <= typed]
+        return (f"--- {self.name}: the Mac's daemon around that call, {stamp(began)} to {stamp(ended)}\n    "
+                + "\n    ".join(lines[:200]))
+
     def __init__(self, artifacts):
         self.root = tempfile.mkdtemp(prefix="gch", dir="/tmp")
         os.chmod(self.root, 0o711)
@@ -643,6 +656,7 @@ class Sender:
                     print(f"    the Mac at that kill: {self.world.mac.at_kill(later[0])}", flush=True)
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
+                print(self.world.mac.log_between(began, ended), flush=True)
                 self.world.missing.append((self, text))
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
