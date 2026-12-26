@@ -845,6 +845,34 @@ class World:
                 print(f"--- {self.name}: {session}\n{shown}", flush=True)
 
 
+def made_on_host(world):
+    """A loop that the host's own daemon starts is like one that the Mac started there."""
+    world.make_project()
+    host = world.host
+    masks = lambda: {  # noqa: E731
+        pid: run("sudo", "grep", "SigBlk", f"/proc/{pid}/status").stdout.split()[-1:]
+        for pid in run("sudo", "pgrep", "-u", host.user, "-f", "tools/claude").stdout.split()}
+    from_mac = masks()
+    world.move("handOver")
+    known = world.nodes(host)
+    done = host.graphcode(
+        "node", "create", world.path, "--title", "Here", "--type", "goal", "--goal", "x",
+        "--backend", "claudeCode", session=world.loops[0])
+    made = until(lambda: world.nodes(host) - known, 30, 1) or set()
+    world.expect("a loop of the host can make another", done.returncode == 0 and len(made) == 1, done.text)
+    session = f"graphcode-{next(iter(made))}"
+    world.same("which starts", bool(until(lambda: host.launches()[session], 45, 1)), True)
+    new = {pid: mask for pid, mask in until(lambda: len(masks()) > len(from_mac) and masks(), 20, 1).items() if pid not in from_mac}
+    world.same("no signal is blocked in it", list(new.values()), list(from_mac.values())[:1])
+    world.loops.append(session)
+    world.made |= made
+    world.before = host.sessions()
+    world.reaches(next(iter(made)), session, "to the loop made here")
+    world.move("takeBack")
+    world.check("mac", "with a loop made on the host")
+    world.reaches(next(iter(made)), session, "to it from the Mac")
+
+
 def there_and_back(world):
     """Nothing fails: over, work on the host, an update, back, and off the host again."""
     world.make_project()
@@ -1223,6 +1251,7 @@ def host_away(world):
 SCENARIOS = {
     "there_and_back": (there_and_back, "systemd"),
     "without_systemd": (there_and_back, "detached"),
+    "made_on_host": (made_on_host, "systemd"),
     "mac_killed": (mac_killed, "systemd"),
     "host_killed": (host_killed, "systemd"),
     "link_cut": (link_cut, "systemd"),
