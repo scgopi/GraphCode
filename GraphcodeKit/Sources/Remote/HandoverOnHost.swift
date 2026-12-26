@@ -277,6 +277,8 @@ struct HandoverOnHost: HandoverHost {
   func restoreSettings(_ record: HandoverRecord) async throws {}
 
   func removeService(_ record: HandoverRecord) async throws {
+    // Now, because the program that closes the attempt goes with the service.
+    do { try await close(record) } catch HandoverFailure.refused {}
     do {
       let location = try location(record)
       try await leftovers.removing(location) {
