@@ -159,6 +159,14 @@ actor HandoverLeftovers {
       var waiting: [String: String] = [:]
       for command in commands
       where waiting[command.projectPath] == nil && !refused.contains(command.id) {
+        guard RelayOutbox.saves(command) else {
+          refused.insert(command.id)
+          log([
+            ("host", host), ("id", command.id.uuidString),
+            ("refused", "an outbox does not save \(command.command.kindName) like this"),
+          ])
+          continue
+        }
         switch await apply(command) {
         case .applied: break
         case .refused(let reason):

@@ -94,6 +94,19 @@ public actor RelayOutbox {
     }
   }
 
+  /// Whether it can have come from `save`. A file of another machine can hold anything.
+  static func saves(_ command: RelayedCommand) -> Bool {
+    guard command.command.maySaveForLater, let data = try? JSONEncoder().encode(command) else {
+      return false
+    }
+    return data.count <= maxCommandBytes
+  }
+
+  /// As `save` writes it.
+  static func line(saving command: RelayedCommand) throws -> Data {
+    try RelayJournal.encode(Record.saved(command))
+  }
+
   /// What waits in the file of another machine's outbox, and how many of its lines cannot be
   /// read. A last line that was never finished is one of them.
   static func waiting(in file: Data) -> (commands: [RelayedCommand], unreadable: Int) {

@@ -547,9 +547,11 @@ enum HostSetupScript {
     # runs, or that something can bring back, sends it itself.
     find_outbox() {
       if [ -d "$S" ]; then locked; fi
-      if daemon_pid >/dev/null || foreign_daemon >/dev/null || [ -e "$S/run" ] || [ -e "$G/host-daemon.on" ]; then
+      if daemon_pid >/dev/null || [ -e "$S/run" ] || [ -e "$G/host-daemon.on" ]; then
         fail daemon-runs
       fi
+      # One with another folder does not send these, but which folder it has cannot be seen.
+      if fd=$(foreign_daemon); then fail foreign-daemon "$fd"; fi
       file=$G/relay/outbox-$(printf 'the Mac' | sha256sum | cut -d' ' -f1).log
       [ -e "$file" ] || [ -L "$file" ] || return 1
       if [ -L "$file" ] || [ ! -f "$file" ]; then fail bad-outbox "$file"; fi

@@ -305,10 +305,13 @@ in its outbox that it had answered as saved. The Mac fetches them.
 - All messages count: for the project, for other projects, for a third machine. Each takes the
   way of a message over the link, with the same checks and the same ids, so none has more rights
   and none is applied twice. One that is refused is logged and told to its sender.
+- Only messages and posts are taken from the file, and none longer than an outbox saves. Anything
+  else in it, an edit for example, is logged and never applied.
 - The host's file is put aside, never deleted, as `outbox-....log.taken-<checksum>`, and only when
   every message in it is applied and saved, or refused for good. The checksum has to be the one of
   the bytes the Mac has read. Broken lines stay in it and their number is logged.
-- The host gives the file out only when no daemon of GraphCode runs there or can come back.
+- The host gives the file out only when no daemon of GraphCode runs there or can come back. While
+  somebody else's `graphcoded` runs there the Mac waits.
 
 Two cases stay open:
 

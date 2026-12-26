@@ -159,6 +159,50 @@ struct HandoverLeftoversTests: HostArrivalTesting {
     }
   }
 
+  /// An outbox never holds such lines, and a host's file is not to be trusted.
+  @Test
+  func onlyWhatAnOutboxSavesIsTakenFromTheFile() async throws {
+    try await withRig { rig, registry in
+      let lines = LockIsolated<[String]>([])
+      let tap = DaemonLog.shared.tap { line in lines.withValue { $0.append(line) } }
+      defer { DaemonLog.shared.untap(tap) }
+      let delete = RelayedCommand(
+        origin: "the host", projectPath: rig.mac.project, command: .deleteNode(rig.mac.node.id))
+      let long = message(
+        String(repeating: "x", count: RelayOutbox.maxCommandBytes), in: rig.mac.project)
+      let last = message("last", in: rig.mac.project)
+      let file = rig.machine.outbox.file
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      var data = Data()
+      for command in [delete, long, last] { data += try RelayOutbox.line(saving: command) }
+      try data.write(to: file)
+      try await rig.remove(rig.leftovers(registry))
+      #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
+      let graph = rig.mac.persistence.loadGraph(path: rig.mac.project)
+      #expect(graph?.nodes[id: rig.mac.node.id] != nil)
+      #expect(graph?.mailroom.map(\.body) == ["last"])
+      for id in [delete.id, long.id] {
+        #expect(lines.value.contains { $0.contains("refused=") && $0.contains(id.uuidString) })
+      }
+    }
+  }
+
+  /// It never sends the messages of GraphCode's own.
+  @Test
+  func anotherDaemonOnTheHostDoesNotEndTheWait() async throws {
+    try await withRig { rig, registry in
+      try await leave([message("one", in: rig.mac.project)], on: rig.machine)
+      rig.machine.trouble.withValue { $0["outbox"] = "foreign-daemon" }
+      try await rig.remove(rig.leftovers(registry))
+      #expect(await settles { rig.machine.calls.value.filter { $0 == "outbox" }.count > 1 })
+      #expect(rig.isWaiting)
+      rig.machine.trouble.withValue { $0["outbox"] = nil }
+      #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
+      #expect(posts(rig.mac) == ["one"])
+    }
+  }
+
   /// No loop can be told then, so the app says it, and the log always does.
   @Test
   func aPersonHearsOfAMessageThatIsGivenUp() async throws {
