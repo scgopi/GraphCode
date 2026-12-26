@@ -97,6 +97,9 @@ public actor GraphStore {
   private let onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])?
   private let onConnectionFailure: (@Sendable (UUID) -> Void)?
   private let onEnsureSession: (@Sendable (LoopNode, String?) -> Void)?
+  /// Whether a launch or a kill that `onEnsureSession` or `onTerminateSession` began is still
+  /// running.
+  private let onHasSessionWork: (@Sendable () -> Bool)?
   private let onRestoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)?
   private let onTerminateSession: (@Sendable (LoopNode, String?) -> Void)?
   /// Kills a loop's session and, for an unattended loop, relaunches it on the same
@@ -262,6 +265,11 @@ public actor GraphStore {
   /// (which are built per command and would otherwise forget all three between
   /// one-shot evaluations) via `goalCache`.
   private let goalCache: GoalEvaluationCache
+  /// Shared with the stores of composites, at any depth.
+  private let work: StoreWork
+  /// Set by `settle`, once and for all: another store, here or on another machine, has the
+  /// project from here on.
+  private var isRetired = false
   /// `node send --follow-up` messages waiting for their target to finish its current
   /// turn — drained whenever the store settles (`drainAndBroadcast`) and on each
   /// presence poll. The content is in the target's memory log from the moment it was
@@ -473,6 +481,7 @@ public actor GraphStore {
     onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])? = nil,
     onConnectionFailure: (@Sendable (UUID) -> Void)? = nil,
     onEnsureSession: (@Sendable (LoopNode, String?) -> Void)? = nil,
+    onHasSessionWork: (@Sendable () -> Bool)? = nil,
     onRestoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)? = nil,
     onFindMissingProvider: (@Sendable (LoopNode, String?) async -> LaunchFailure?)? = nil,
     onTerminateSession: (@Sendable (LoopNode, String?) -> Void)? = nil,
@@ -514,6 +523,7 @@ public actor GraphStore {
     onResolveTemplate: (@Sendable (UUID, String?) -> PromptTemplate?)? = nil,
     onMailroomEnabled: (@Sendable () -> Bool)? = nil,
     goalCache: GoalEvaluationCache? = nil,
+    work: StoreWork? = nil,
     recurrence: RecurrenceSink? = nil,
     followUps: FollowUpSink? = nil,
     presenceReadDeadline: Duration = .seconds(45),
@@ -549,6 +559,7 @@ public actor GraphStore {
     self.onGraphEvent = onGraphEvent
     self.onConnectionFailure = onConnectionFailure
     self.onEnsureSession = onEnsureSession
+    self.onHasSessionWork = onHasSessionWork
     self.onRestoreRebootedSessions = onRestoreRebootedSessions
     self.onFindMissingProvider = onFindMissingProvider
     self.onTerminateSession = onTerminateSession
@@ -588,6 +599,7 @@ public actor GraphStore {
     self.onResolveTemplate = onResolveTemplate
     self.onMailroomEnabled = onMailroomEnabled
     self.goalCache = goalCache ?? GoalEvaluationCache()
+    self.work = work ?? StoreWork()
     self.recurrence = recurrence
     self.followUps = followUps
     self.presenceReadDeadline = presenceReadDeadline
@@ -603,9 +615,11 @@ public actor GraphStore {
       }
     self.titleLaunchHoldDuration = titleLaunchHoldDuration
     if loadedSavedMail {
+      let id = self.work.begin("saved messages being delivered")
       Task {
         await self.startSavedSends()
         await self.drainPendingFollowUps()
+        self.work.end(id)
       }
     }
   }
@@ -701,9 +715,10 @@ public actor GraphStore {
   /// session opens on the current brief and the node's stored snapshot is refreshed with
   /// it; see `resolvedForLaunch`.
   private func ensureSession(_ node: LoopNode) {
+    guard !isRetired else { return }
     onEnsureSession?(resolvedForLaunch(node), graph.project.path)
     guard onFindMissingProvider != nil else { return }
-    Task { await self.stopIfProviderMissing(node) }
+    track("a look for an agent's program") { await self.stopIfProviderMissing(node) }
   }
 
   /// Whether the node's backend CLI is missing from the launch shell's PATH
@@ -1151,6 +1166,11 @@ public actor GraphStore {
     // A loop inside a composite addresses itself by its own id; route it through the
     // composite that owns it before previewing or applying the command.
     let command = routeIntoSubGraph(command) ?? command
+    guard !isRetired else {
+      return .rejected(message: "The project is changing its owner. Try again.", graph: graph)
+    }
+    let id = work.begin("a command")
+    defer { work.end(id) }
     let serializes =
       v2PayloadLimit != nil
       || (serializeCommands && !Self.allowsDrainRecoveryWhileHandling(command))
@@ -1200,6 +1220,87 @@ public actor GraphStore {
     pendingFollowUps = []
     savedSends = []
     syncFollowUpPoller()
+  }
+
+  // MARK: - Settling
+
+  /// Runs `body` in a task of its own that `settle` waits for.
+  private func track(_ name: String, _ body: @escaping @Sendable () async -> Void) {
+    let id = work.begin(name)
+    Task { [work] in
+      await body()
+      work.end(id)
+    }
+  }
+
+  /// Everything a timer or a poll starts comes through here, so that nothing does once the
+  /// store settles, however late it wakes.
+  @discardableResult
+  private func tick(_ name: String, _ body: () async -> Void) async -> Bool {
+    guard let id = work.beginUnlessClosed(name) else { return false }
+    await body()
+    work.end(id)
+    return true
+  }
+
+  /// A timer that fires once keeps trying: a store that failed to settle still owes its work.
+  private func once(
+    after delay: Duration, _ name: String,
+    _ body: @escaping @Sendable (isolated GraphStore) async -> Void
+  ) -> Task<Void, Never> {
+    Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      while !Task.isCancelled {
+        guard let self, await !self.tick(name, { await body(self) }), await !self.isRetired
+        else { return }
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
+
+  /// Ends what is under way, saves the graph with its queued mail durably, and leaves this
+  /// store unable to change or start anything. When that takes longer than `limit` it throws
+  /// what was still running, and the store goes on as before.
+  ///
+  /// The caller has stopped sending commands.
+  func settle(within limit: Duration) async throws {
+    let deadline = ContinuousClock.now + limit
+    work.close()
+    var isDone = false
+    defer {
+      if !isDone {
+        isRetired = false
+        work.reopen()
+        syncFollowUpPoller()
+      }
+    }
+    while !unsettled.isEmpty {
+      guard ContinuousClock.now < deadline else {
+        throw HandoverFailure.refused(
+          "the project did not come to rest: \(unsettled.joined(separator: ", ")) still running")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    // No wait since the last look.
+    isRetired = true
+    let final = graph.carrying(queuedMail)
+    if let onSaveDurably {
+      let attempt = DeliveryAttempt()
+      onSaveDurably(final) { saved in Task { await attempt.complete(saved) } }
+      let left = max(ContinuousClock.now.duration(to: deadline), .seconds(1))
+      guard await withDeadline(left, { await attempt.wait() }) == true else {
+        throw HandoverFailure.refused("the project could not be saved to disk")
+      }
+    } else {
+      onGraphChanged?(final)
+    }
+    isDone = true
+  }
+
+  private var unsettled: [String] {
+    work.names + (sessionTyping.isEmpty ? [] : ["a message being typed"])
+      + (drainOwner == nil ? [] : ["queued messages being delivered"])
+      + (onHasSessionWork?() == true ? ["a session being started or ended"] : [])
   }
 
   private static func allowsDrainRecoveryWhileHandling(_ command: GraphCommand) -> Bool {
@@ -1796,6 +1897,7 @@ public actor GraphStore {
       // which is why forwarding, not a nil-means-on reading, is the fix.
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
+      work: work,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
@@ -2081,8 +2183,7 @@ public actor GraphStore {
         group.addTask {
           (
             candidate.node.id,
-            await onComposeBoard(
-              candidate.node, candidate.summary, self.lastClosing[candidate.node.id], path)
+            await self.compose(candidate.node, candidate.summary, path, with: onComposeBoard)
           )
         }
       }
@@ -2100,6 +2201,16 @@ public actor GraphStore {
       changed = true
     }
     return changed
+  }
+
+  private func compose(
+    _ node: LoopNode, _ summary: LoopSummary, _ path: String,
+    with compose:
+      @escaping @Sendable (LoopNode, LoopSummary, String?, String?) async
+      -> SummaryBoard?
+  ) async -> SummaryBoard? {
+    let closing = lastClosing[node.id]
+    return await work.check { await compose(node, summary, closing, path) } ?? nil
   }
 
   /// Asks each session what it is doing, the third reading on the same channel and the
@@ -2121,7 +2232,7 @@ public actor GraphStore {
   private func refreshPresence() async -> Bool {
     guard onReadPresence != nil else { return false }
     var changed = false
-    for node in graph.nodes where readsPresence(of: node) {
+    for node in graph.nodes where readsPresence(of: node) && !work.isClosed {
       guard let reading = await presenceReading(of: node) else { continue }
       guard graph.nodes[id: node.id]?.presence != reading else { continue }
       graph.nodes[id: node.id]?.presence = reading
@@ -2134,7 +2245,7 @@ public actor GraphStore {
       if reading.exitCode == ProviderPath.commandNotFoundStatus, onFindMissingProvider != nil,
         !node.isResolved
       {
-        Task { await self.stopIfProviderMissing(node) }
+        track("a look for an agent's program") { await self.stopIfProviderMissing(node) }
       }
     }
     if refreshActiveDependents() { changed = true }
@@ -2197,6 +2308,10 @@ public actor GraphStore {
 
   public func pollPresence() async {
     guard !connections.isEmpty, onReadPresence != nil else { return }
+    await tick("a look at the sessions") { await readSessions() }
+  }
+
+  private func readSessions() async {
     // Both, and in this order, because they are one answer to a human: the pill says a
     // loop is working and the line under it says what at. Reading the second only when
     // someone presses refresh left every card describing the tool call its session made
@@ -2273,10 +2388,8 @@ public actor GraphStore {
 
   private func armTitleLaunchHold(for nodeID: UUID, duration: Duration) {
     pendingTitleLaunches[nodeID]?.cancel()
-    pendingTitleLaunches[nodeID] = Task { [weak self] in
-      try? await Task.sleep(for: duration)
-      guard !Task.isCancelled else { return }
-      await self?.releaseTitleLaunchHold(for: nodeID, broadcastChange: true)
+    pendingTitleLaunches[nodeID] = once(after: duration, "a loop being started") {
+      await $0.releaseTitleLaunchHold(for: nodeID, broadcastChange: true)
     }
   }
 
@@ -2334,7 +2447,7 @@ public actor GraphStore {
     let path = graph.project.path
     let window = node.backend == .copilotCLI ? onAwaitRenameWindow : nil
     guard subGraphDepth == 0 else {
-      Task {
+      track("a session being renamed") {
         if let window, await !window(node, path) { return }
         _ = await onDeliverMessage(node, command, path)
       }
@@ -2349,7 +2462,11 @@ public actor GraphStore {
         open = await window(node, path) && graph.nodes[id: node.id]?.title == node.title
       }
       if open {
-        _ = await withDeadline(deliveryDeadline) { await onDeliverMessage(node, command, path) }
+        let id = work.begin("a session being renamed")
+        _ = await withDeadline(deliveryDeadline) { [work] in
+          defer { work.end(id) }
+          return await onDeliverMessage(node, command, path)
+        }
       }
       if sessionTyping[node.id]?.token == token {
         sessionTyping.removeValue(forKey: node.id)
@@ -2556,7 +2673,9 @@ public actor GraphStore {
     let changes = (sessionFacing + observerSide).joined(separator: "; ")
     recordMemory(nodeID, "instructions updated by \(author): \(changes)")
     if reopens, let prompt = node.sessionPrompt {
-      Task { await self.deliverReopenedGoal(nodeID, prompt: prompt) }
+      track("a new goal being delivered") {
+        await self.deliverReopenedGoal(nodeID, prompt: prompt)
+      }
     } else if !sessionFacing.isEmpty {
       pendingNudges.append(
         (
@@ -2715,7 +2834,7 @@ public actor GraphStore {
       if node.runsUnattended { ensureSession(node) }
       return
     }
-    Task {
+    track("new instructions being delivered") { [node] in
       await self.deliverRetype(
         nodeID, messages: Self.retypeMessages(for: node, from: source, formerGoal: formerGoal))
     }
@@ -2848,7 +2967,7 @@ public actor GraphStore {
     if let predicate = node.goal?.effectivePredicate {
       recordMemory(
         nodeID, "done reported\(detail.map { ": \($0)" } ?? "") — `\(predicate)` decides")
-      Task { await self.evaluateGoal(nodeID, forcePredicate: true) }
+      track("a goal check") { await self.evaluateGoal(nodeID, forcePredicate: true) }
       return
     }
     // A human at the shell is overriding, not reporting: only the loop's own report waits.
@@ -3038,10 +3157,8 @@ public actor GraphStore {
     }
     let wait = confirming ? min(grace, Self.sessionEndConfirmation) : grace
     resolvedSessionEnders[nodeID]?.cancel()
-    resolvedSessionEnders[nodeID] = Task { [weak self] in
-      try? await Task.sleep(for: wait)
-      guard !Task.isCancelled else { return }
-      await self?.endResolvedSession(nodeID)
+    resolvedSessionEnders[nodeID] = once(after: wait, "a finished session being ended") {
+      await $0.endResolvedSession(nodeID)
     }
   }
 
@@ -3302,6 +3419,9 @@ public actor GraphStore {
     let current = graph.nodes[id: readerID]?.lastMailroomRead ?? 0
     let delivered = mailbox.highestDeliveredID ?? current
     guard delivered > current else { return mailbox }
+    guard !isRetired else {
+      throw MailboxRefusal(message: "The project is changing its owner. Try again.")
+    }
     graph.nodes[id: readerID]?.lastMailroomRead = delivered
     persistGraph()
     return mailbox
@@ -4373,8 +4493,10 @@ public actor GraphStore {
     _ message: String, to nodeID: UUID, resolved: Bool, context: [(String, String)]
   ) async {
     let started = Date()
-    let outcome = await withDeadline(deliveryDeadline) {
-      await self.typeAdHocMessage(message, to: nodeID, resolved: resolved)
+    let id = work.begin("a message being typed")
+    let outcome = await withDeadline(deliveryDeadline) { [work] in
+      defer { work.end(id) }
+      return await self.typeAdHocMessage(message, to: nodeID, resolved: resolved)
     }
     let fields =
       context + [
@@ -4602,6 +4724,7 @@ public actor GraphStore {
   }
 
   private func persistGraph() {
+    guard !isRetired else { return }
     guard savesQueuedMail else {
       onGraphChanged?(graph)
       return
@@ -4642,7 +4765,7 @@ public actor GraphStore {
   /// result and its id are on the disk together. `RelayReceiver` calls this: it is what
   /// keeps one id from being applied twice at the same time.
   func applyRelayed(_ relayed: RelayedCommand) async -> RelayReply {
-    guard savesQueuedMail, RemoteDaemons.isServing else {
+    guard savesQueuedMail, !isRetired, RemoteDaemons.isServing else {
       return .retryLater("this daemon is not taking commands from other machines")
     }
     if !unrecordedRelays.contains(relayed.id) {
@@ -4670,10 +4793,10 @@ public actor GraphStore {
 
   /// Starts typing what `applyRelayed` saved, and shows it to this store's clients.
   func deliverRelayed() {
-    Task {
-      startSavedSends()
-      await broadcast()
-      await drainAndBroadcast(unlessStillAt: graph)
+    track("saved messages being delivered") {
+      await self.startSavedSends()
+      await self.broadcast()
+      await self.drainAndBroadcast(unlessStillAt: self.graph)
     }
   }
 
@@ -4770,7 +4893,8 @@ public actor GraphStore {
   }
 
   private func syncFollowUpPoller() {
-    guard RemoteDaemons.isServing, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
+    guard RemoteDaemons.isServing, subGraphDepth == 0, !isRetired, onReadPresence != nil,
+      hasWaitingFollowUps
     else {
       followUpPoller?.cancel()
       followUpPoller = nil
@@ -4784,7 +4908,9 @@ public actor GraphStore {
         let delay = await self.nextFollowUpPollDelay()
         try? await Task.sleep(for: delay)
         guard !Task.isCancelled else { return }
-        await self.pollPendingFollowUpsTick()
+        await self.tick("queued messages being delivered") {
+          await self.pollPendingFollowUpsTick()
+        }
       }
     }
   }
@@ -4900,7 +5026,7 @@ public actor GraphStore {
     var livenessReadings: [UUID: SessionLiveness] = [:]
     var resumedThisPass: Set<UUID> = []
     var resumeFailedThisPass: Set<UUID> = []
-    while index < batch.count {
+    while index < batch.count, !work.isClosed {
       guard drainOwner == owner else { return }
       let pending = batch[index]
       index += 1
@@ -5038,12 +5164,12 @@ public actor GraphStore {
       guard let delivered else {
         remaining.append(pending)
         drainDeferred = remaining
-        Task { [self] in
+        track("a message being typed") {
           let result = await attempt.wait()
-          finishTimedOutDelivery(pending.id, confirmed: result)
+          await self.finishTimedOutDelivery(pending.id, confirmed: result)
           // A failure learned this late has no command to ride the drain of; without
           // its own it waits for the next poll to retry, or for good if none comes.
-          if result { await secureQueuedMail() } else { await drainPendingFollowUps() }
+          if result { await self.secureQueuedMail() } else { await self.drainPendingFollowUps() }
         }
         DaemonLog.shared.record(
           "delivery-stall",
@@ -5181,7 +5307,7 @@ public actor GraphStore {
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(interval))
         guard !Task.isCancelled else { return }
-        await self?.evaluateGoalDescending(nodeID)
+        await self?.tickGoal(nodeID)
       }
     }
   }
@@ -5205,6 +5331,14 @@ public actor GraphStore {
   /// store — including for loops inside composites, which per-command sub-graph stores
   /// cannot hold — so the tick descends into the owning sub-graph when the id names no
   /// loop of this graph's own.
+  private func tickGoal(_ nodeID: UUID) async {
+    await tick("a goal check") { await evaluateGoalDescending(nodeID) }
+  }
+
+  private func tickHeartbeat(_ nodeID: UUID) async {
+    await tick("a heartbeat") { await deliverHeartbeatDescending(nodeID) }
+  }
+
   private func evaluateGoalDescending(_ nodeID: UUID) async {
     if graph.nodes[id: nodeID] != nil {
       await evaluateGoal(nodeID)
@@ -5274,6 +5408,7 @@ public actor GraphStore {
       onAnnounceError: effects.errors.append,
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
+      work: work,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
@@ -5432,10 +5567,16 @@ public actor GraphStore {
 
     let outcome: PredicateOutcome
     if let onCheckPredicate {
-      guard let checked = await onCheckPredicate(shellPredicate) else { return }
+      guard let answer = await work.check({ await onCheckPredicate(shellPredicate) }) else {
+        return goalCache.clear(for: nodeID)
+      }
+      guard let checked = answer else { return }
       outcome = checked
     } else if let onEvaluatePredicate {
-      outcome = PredicateOutcome(passed: await onEvaluatePredicate(shellPredicate))
+      guard let passed = await work.check({ await onEvaluatePredicate(shellPredicate) }) else {
+        return goalCache.clear(for: nodeID)
+      }
+      outcome = PredicateOutcome(passed: passed)
     } else {
       return
     }
@@ -5630,7 +5771,7 @@ public actor GraphStore {
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(beat))
         guard !Task.isCancelled else { return }
-        await self?.deliverHeartbeatDescending(nodeID)
+        await self?.tickHeartbeat(nodeID)
       }
     }
   }
@@ -5685,6 +5826,10 @@ public actor GraphStore {
   /// existing session first — `zmx run` itself is *not* idempotent, and re-running it
   /// against a live session types the prompt in a second time.
   public func ensureUnattendedSessions() async {
+    await tick("sessions being started") { await ensureUnattendedNodes() }
+  }
+
+  private func ensureUnattendedNodes() async {
     // Reconcile any pre-upgrade in-session `/rename` before resuming unattended Claude
     // sessions with `--name`, so boot resume never overwrites an unnoticed `/rename`.
     let reconciledTitles = await refreshSessionTitles()
@@ -5757,6 +5902,10 @@ public actor GraphStore {
   /// heartbeat, no state change. Attended loops — Main, turn-based — are brought back the
   /// same way with no pane open, resumed or not at all; an open pane restores its own.
   public func ensureUnattendedSessionsAlive() async {
+    await tick("sessions being started") { await ensureUnattendedNodesAlive() }
+  }
+
+  private func ensureUnattendedNodesAlive() async {
     for node in graph.nodes
     where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
       ensureSession(node)
@@ -5770,7 +5919,11 @@ public actor GraphStore {
     let interrupted = graph.nodesAtAnyDepth.compactMap(Self.rebootRestore)
     if let onRestoreRebootedSessions, !interrupted.isEmpty {
       let path = graph.project.path
-      Task.detached { await onRestoreRebootedSessions(interrupted, path) }
+      let id = work.begin("sessions being brought back")
+      Task.detached { [work] in
+        await onRestoreRebootedSessions(interrupted, path)
+        work.end(id)
+      }
     }
     await broadcastIfTemplatesRefreshed()
   }
