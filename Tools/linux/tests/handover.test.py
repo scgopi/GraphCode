@@ -211,7 +211,7 @@ class Host:
 
     def __init__(self, rig, user, service):
         self.rig, self.user, self.home, self.service = rig, user, f"/home/{user}", service
-        self.project = f"{self.home}/proj"
+        self.project, self.kills = f"{self.home}/proj", []
         must("sudo", "useradd", "-m", "-s", shutil.which("zsh"), user, limit=300)
         self.uid = int(must("id", "-u", user))
         must(
@@ -283,6 +283,26 @@ class Host:
     def daemon(self):
         found = run("sudo", "pgrep", "-u", self.user, "-x", "graphcoded").stdout.split()
         return int(found[0]) if found else None
+
+    def kill(self):
+        """Kills the daemon, and keeps what it left on the disk before the service starts another."""
+        kept = f"/tmp/{self.user}-kill-{len(self.kills) + 1}"
+        folders = " ".join(f"{self.home}/.graphcode/{name}" for name in ("projects", "ownership", "handover", "relay"))
+        done = run(
+            "sudo", "sh", "-c", f"mkdir {kept}; pkill -KILL -u {self.user} -x graphcoded; date +%s.%N; "
+            f"cp -a {folders} {kept}/ 2>/dev/null; chmod -R a+rX {kept}")
+        self.kills.append((float(done.stdout.split()[0]), kept))
+
+    def was_unwritten(self, text, ended):
+        """See `Mac.was_unwritten`. Only for a project that was the host's own at the kill."""
+        answered = ended + time.time() - time.monotonic()
+        kept = next((folder for killed, folder in self.kills if killed >= answered - 0.05), None)
+        rooms = glob.glob(f"{kept}/projects/*.mailroom.json")
+        if not kept or not rooms or run("grep", "-rqF", '"owner":"host"', f"{kept}/ownership").returncode != 0:
+            return False
+        if run("grep", "-raqF", "-e", text, kept).returncode != 1:
+            return False
+        return all(os.stat(room).st_mtime < answered for room in rooms)
 
     def launches(self):
         return collections.Counter(line.split()[0] for line in self.read("launches").splitlines())
@@ -596,7 +616,8 @@ class Sender:
         lost = [t for t in self.sent if t not in got]
         died = {
             t: words for t, _, ended, _, _, words in self.calls
-            if t in lost and not words.startswith("saved") and self.world.mac.was_unwritten(t, ended)}
+            if t in lost and not words.startswith("saved")
+            and (self.world.mac.was_unwritten(t, ended) or self.world.host.was_unwritten(t, ended))}
         for text, words in died.items():
             self.world.say(f"NOT THE HANDOVER {self.world.name}: {text} is gone, the daemon was killed before it had written it: {words}")
         faults = {
@@ -1163,7 +1184,7 @@ def mac_killed(world):
 
 def host_killed(world):
     """The host's daemon dies in each step. Its service brings it back."""
-    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "graphcoded"))
+    disturbed(world, world.host.kill)
 
 
 def link_cut(world):
@@ -1404,12 +1425,11 @@ def mac_gone(world):
         text = f"alone, by {title}"
         done = world.host.graphcode("mail", "post", name, text, session=world.loops[0])
         until(lambda: text in there[posts[1]](), 10, 1)
-        judge = world.alone if name == world.path else world.expect
-        judge(f"without the Mac a loop can post to its project, by {title}", text in there[posts[1]](), done.text)
+        world.expect(f"without the Mac a loop can post to its project, by {title}", text in there[posts[1]](), done.text)
         text = f"typed alone, by {title}"
         done = world.host.graphcode("node", "send", name, world.busy, text, session=world.loops[1])
         until(lambda: any(text in line for line in there[between]()), 15, 1)
-        judge(
+        world.expect(
             f"without the Mac a loop can reach another, by {title}",
             any(text in line for line in there[between]()), done.text)
     status = world.host.graphcode("status", world.host.project)
@@ -1508,12 +1528,18 @@ def host_clock(world):
 def host_away(world):
     """The host cannot be reached once it has given the project up, and comes back later."""
     world.make_project()
-    world.move("handOver")
     keys = f"{world.host.home}/.ssh/authorized_keys"
-    since = world.begin("takeBack")
-    until(lambda: world.mac.place() in ("take", "start", None), HANDOVER_LIMIT, 0.003)
-    must("sudo", "mv", keys, f"{keys}.aside")
-    run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd")
+    cut = f"mv {keys} {keys}.aside; pkill -KILL -u {world.host.user} -x sshd"
+    # The steps after `own` take milliseconds: it can be over before the host is gone.
+    for _ in range(6):
+        world.move("handOver")
+        since = world.begin("takeBack")
+        until(lambda: world.mac.place() in (*TO_MAC[7:], None), HANDOVER_LIMIT, 0.001)
+        run("sudo", "sh", "-c", cut)
+        if world.mac.step():
+            break
+        must("sudo", "mv", f"{keys}.aside", keys)
+        world.finish(since)
     time.sleep(40)
     step = world.mac.step()
     world.expect("the last steps wait for the host", step in TO_MAC[7:], step)
