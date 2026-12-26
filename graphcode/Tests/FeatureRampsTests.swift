@@ -295,3 +295,61 @@ struct RemoteDaemonsRampTests {
     #expect(!RemoteDaemons.isRampedOn(flag: remoteDaemonsFlag))
   }
 }
+
+/// `remote-daemons.trial`: the one file a person makes by hand.
+@Suite
+struct RemoteDaemonsTrialTests {
+  private struct NoNetwork: Error {}
+
+  private func withFolder(
+    _ body: (_ flag: URL, _ trial: URL, _ refresh: (Int?) async throws -> Void) async throws -> Void
+  ) async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-trial-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "gc-trial-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let flag = root.appendingPathComponent("remote-daemons.on")
+    let trial = root.appendingPathComponent("remote-daemons.trial")
+    try await body(flag, trial) { percent in
+      await FeatureRamps.refresh(
+        defaults: defaults, version: "0.2.0",
+        codespaceMultiplexFlag: root.appendingPathComponent("multiplex"),
+        nodFlag: root.appendingPathComponent("nod"),
+        sessionNamingFlag: root.appendingPathComponent("naming"), remoteDaemonsFlag: flag,
+        fetch: { request in
+          guard let percent, let url = request.url,
+            let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+          else { throw NoNetwork() }
+          let json = #"{"features":{"remoteDaemons":{"beta":\#(percent),"stable":\#(percent)}}}"#
+          return (Data(json.utf8), ok)
+        })
+    }
+  }
+
+  @Test(arguments: [0, 100, nil])
+  func anAppLaunchLeavesItAlone(percent: Int?) async throws {
+    try await withFolder { flag, trial, refresh in
+      try Data("mine".utf8).write(to: trial)
+      try await refresh(percent)
+      #expect(try Data(contentsOf: trial) == Data("mine".utf8))
+      #expect(RemoteDaemons.isRampedOn(flag: flag))
+
+      try FileManager.default.removeItem(at: trial)
+      try await refresh(percent)
+      #expect(!FileManager.default.fileExists(atPath: trial.path))
+      #expect(RemoteDaemons.isRampedOn(flag: flag) == (percent == 100))
+    }
+  }
+
+  @Test
+  func aTestsOwnAnswerStillWins() async throws {
+    try await withFolder { flag, trial, _ in
+      try Data().write(to: trial)
+      #expect(
+        !RemoteDaemons.$rampOverride.withValue(false) { RemoteDaemons.isRampedOn(flag: flag) })
+    }
+  }
+}
