@@ -1,5 +1,51 @@
 import Foundation
 
+/// Which projects this daemon must not open, by their paths. What is on the disk counts the
+/// first time it is asked, and after that what the daemon was told.
+final class HandoverHolds: @unchecked Sendable {
+  private let records: HandoverRecords
+  private let freezes: HandoverFreezes
+  private let directory: URL
+  private let lock = NSLock()
+  private var reasons: [String: String?] = [:]
+
+  init(supportDirectory: URL) {
+    records = HandoverRecords(directory: supportDirectory)
+    freezes = HandoverFreezes(supportDirectory: supportDirectory)
+    directory = supportDirectory.appendingPathComponent("handover", isDirectory: true)
+  }
+
+  func reason(_ project: String) -> String? {
+    lock.withLock {
+      if let known = reasons[project] { return known }
+      let reason = reasonOnDisk(project)
+      reasons[project] = .some(reason)
+      return reason
+    }
+  }
+
+  func hold(_ project: String, because reason: String) {
+    lock.withLock { reasons[project] = .some(reason) }
+  }
+
+  func open(_ project: String) {
+    lock.withLock { reasons[project] = .some(nil) }
+  }
+
+  private func reasonOnDisk(_ project: String) -> String? {
+    guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+    guard RemoteProjectLocation.parse(projectPath: project) != nil else {
+      return freezes.isFrozen(project) ? "The project is being taken back by a Mac." : nil
+    }
+    do {
+      guard let record = try records.load(project), record.macHoldsProject else { return nil }
+      return record.explanation
+    } catch {
+      return "The record of the project's handover cannot be read: \(error)."
+    }
+  }
+}
+
 /// What a daemon asks before it changes a project or starts one of its loops. The same on the
 /// Mac and on the host.
 ///
@@ -20,7 +66,7 @@ actor HandoverGate {
     var isUnfinished = false
   }
 
-  private let directory: URL
+  private nonisolated let directory: URL
   private let whyHeld: @Sendable (String) -> String?
   private var states: [String: State] = [:]
   private var outboxes: [String: RelayOutbox] = [:]
@@ -29,6 +75,10 @@ actor HandoverGate {
   init(supportDirectory: URL, whyHeld: @escaping @Sendable (String) -> String?) {
     directory = supportDirectory.appendingPathComponent("handover/held", isDirectory: true)
     self.whyHeld = whyHeld
+  }
+
+  nonisolated var hasSavedAnything: Bool {
+    FileManager.default.fileExists(atPath: directory.path)
   }
 
   /// Every decision reads `states` after this, with no wait in between.
@@ -46,7 +96,7 @@ actor HandoverGate {
   /// A daemon can die after what held a project is gone and before its messages were handed on.
   /// They still come before anything newer.
   private func reasonFromLeftovers(_ project: String) async -> String? {
-    guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+    guard hasSavedAnything else { return nil }
     do {
       guard try await !outbox(project).waiting.isEmpty else { return nil }
       return "Messages saved during a handover are still being handed on."
@@ -113,8 +163,15 @@ actor HandoverGate {
   }
 
   /// Returns once nothing that began before `hold` is still running.
-  func quiet(_ project: String) async throws {
-    while (states[project]?.working ?? 0) > 0 { try await Task.sleep(for: .milliseconds(20)) }
+  func quiet(
+    _ project: String, until deadline: ContinuousClock.Instant? = nil
+  ) async throws {
+    while (states[project]?.working ?? 0) > 0 {
+      if let deadline, ContinuousClock.now >= deadline {
+        throw HandoverFailure.refused("the project did not come to rest: a command still running")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
   }
 
   /// Hands on what was saved, oldest first, and stops holding in the same moment as the last
