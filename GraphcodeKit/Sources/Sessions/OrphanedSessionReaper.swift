@@ -162,6 +162,7 @@ public enum OrphanedSessionReaper {
     process.standardError = DiscardedStream.handle()
     do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
     return String(data: data, encoding: .utf8)
