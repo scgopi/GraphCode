@@ -118,6 +118,15 @@ struct HostLinkTests {
       await start(link)
       #expect(await settles { await isOffline(link, "did not answer in time") })
       #expect(await seen.connected == 0)
+      // Loops there whose projects the Mac still owns go on using the same tunnel.
+      let dials = rig.sessions.count
+      let mac = try GreetingListener(path: rig.macSocket, greeting: "mac")
+      defer { mac.stop() }
+      for _ in 0..<3 {
+        try await Task.sleep(for: .seconds(2))
+        #expect(GreetingListener.greeting(at: rig.hubSocket) == "mac")
+      }
+      #expect(rig.sessions.count == dials)
     }
   }
 
