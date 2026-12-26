@@ -23,6 +23,8 @@
     private var onData: ((Data) -> Void)?
     #if canImport(Darwin)
       private let handle: FileHandle
+      private let closing = NSLock()
+      private var isClosed = false
     #else
       private var wakeUp: [Int32] = [-1, -1]
       private var isPolled = false
@@ -72,25 +74,51 @@
         guard !isStopped else { return }
         _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
         while case .data(let data) = readOnce() { onData?(data) }
-        stop()
-      }
-    }
-
-    /// On Linux only asks the reading thread, which closes: a number that is still polled
-    /// must not become another file.
-    func stop() {
-      lock.withLock {
-        guard !isStopped else { return }
-        isStopped = true
-        onData = nil
         #if canImport(Darwin)
-          handle.readabilityHandler = nil
-          closeDescriptor(descriptor)
+          isStopped = true
+          onData = nil
         #else
-          if isPolled { _ = systemWrite(wakeUp[1]) } else { closeDescriptor(descriptor) }
+          stop()
         #endif
       }
+      #if canImport(Darwin)
+        closeHandle()
+      #endif
     }
+
+    #if canImport(Darwin)
+      func stop() {
+        lock.withLock {
+          isStopped = true
+          onData = nil
+        }
+        closeHandle()
+      }
+
+      /// Through the handle, which knows then that its number is gone, and not under the
+      /// lock: a handler that is still running may want it.
+      private func closeHandle() {
+        guard
+          closing.withLock({
+            defer { isClosed = true }
+            return !isClosed
+          })
+        else { return }
+        handle.readabilityHandler = nil
+        try? handle.close()
+      }
+    #else
+      /// Only asks the reading thread, which closes: a number that is still polled must not
+      /// become another file.
+      func stop() {
+        lock.withLock {
+          guard !isStopped else { return }
+          isStopped = true
+          onData = nil
+          if isPolled { _ = systemWrite(wakeUp[1]) } else { closeDescriptor(descriptor) }
+        }
+      }
+    #endif
 
     /// Writes to the far end of a terminal. Not under the lock, as it can wait for its reader.
     func write(_ data: Data) {
