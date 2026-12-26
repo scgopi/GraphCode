@@ -10,6 +10,8 @@ public struct ProjectRegistryCommandResult: Equatable, Sendable {
   public let succeeded: Bool
   /// What a v2 client is told `error` means.
   public let errorCode: DaemonWireErrorCode
+  /// Refused before any store saw the command, so none has told its clients.
+  var isHeld = false
 
   public init(
     response: DaemonEvent? = nil,
@@ -56,6 +58,8 @@ public actor ProjectRegistry {
   private let persistsSynchronously: Bool
   private nonisolated let hostedGraphs: HostedGraphs
   private nonisolated let ownership: OwnershipCheck
+  private nonisolated let holds: HandoverHolds
+  private nonisolated let gate: HandoverGate
   private let quickChatStore: QuickChatStore
   private let platformPaths: any PlatformPaths
   private let replayStore: DaemonReplayStore
@@ -198,6 +202,9 @@ public actor ProjectRegistry {
     askOwner: (@Sendable (RemoteProjectLocation, Int?) async -> Bool?)? = nil
   ) {
     ownership = OwnershipCheck(directory: persistenceDirectory, ask: askOwner)
+    let holds = HandoverHolds(supportDirectory: persistenceDirectory)
+    self.holds = holds
+    gate = HandoverGate(supportDirectory: persistenceDirectory) { holds.reason($0) }
     self.releaseRemoteHost = releaseRemoteHost
     self.admitRemoteHost = admitRemoteHost
     self.platformPaths = platformPaths
@@ -310,6 +317,10 @@ public actor ProjectRegistry {
   private var hubPass = 0
   /// Projects whose store was given up because the other side owns them (`OwnershipCheck`).
   private var letGoPaths: Set<String> = []
+  /// Projects whose store was given up by `freeze`.
+  private var settledPaths: Set<String> = []
+  /// Projects whose held messages are being handed to their store.
+  private var releasing: Set<String> = []
 
   public func addConnection(
     id: UUID,
@@ -629,7 +640,8 @@ public actor ProjectRegistry {
     _ path: String, forward: @Sendable (RemoteProjectLocation) async -> Void
   ) async {
     guard stores[path] == nil, !closingProjectPaths.contains(path), hub.owner(of: path) == .mac,
-      ownership.refusal(path) == nil, !removedRemotePaths.contains(path),
+      ownership.refusal(path) == nil, holds.reason(path) == nil,
+      !removedRemotePaths.contains(path),
       persistence.loadOpenProjects().contains(where: {
         Self.canonicalize($0, platformPaths: platformPaths) == path
       }),
@@ -660,6 +672,7 @@ public actor ProjectRegistry {
       // So that a loop's first message to a project can wait when the Mac goes away.
       Task { await gateway.recentProjects() }
     }
+    await releaseUnfinished()
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
     var home: [UUID: String] = [:]
@@ -682,38 +695,45 @@ public actor ProjectRegistry {
         if allLoaded { ledger?.settle(id) }
         continue
       }
-      guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil else { continue }
-      guard observed[id] == .gone, await !LaunchesInFlight.shared.contains(id) else { continue }
-      if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
-        ledger?.settle(id)
-        continue
-      }
-      let outcome: ZmxSessionLauncher.StartOutcome
-      let node: LoopNode
-      switch await store.rebootRecovery(for: id) {
-      case .never:
-        ledger?.settle(id)
-        continue
-      case .later: continue
-      case .relaunch(let loop):
-        node = loop
-        outcome = await recoverSession(loop, path, false)
-      case .resume(let loop):
-        node = loop
-        outcome = await recoverSession(loop, path, true)
-      }
-      switch outcome {
-      case .settled, .notStarted: ledger?.noteLaunch(id)
-      case .directoryMissing: break
-      case .nothingToResume: ledger?.settle(id)
-      }
-      // Deleted while its session was coming up: the delete found nothing to end.
-      let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
-      if !survives {
-        ledger?.settle(id)
-        terminateSession?(node, path)
-      }
-      saveLedger()
+      guard observed[id] == .gone else { continue }
+      // A freeze waits for this, or comes first and it does not run.
+      try? await gate.work(on: path) { await self.recover(id, in: path, store) }
+    }
+    saveLedger()
+  }
+
+  private func recover(_ id: UUID, in path: String, _ store: GraphStore) async {
+    guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil,
+      stores[path] === store, await !LaunchesInFlight.shared.contains(id)
+    else { return }
+    if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
+      ledger?.settle(id)
+      return
+    }
+    let outcome: ZmxSessionLauncher.StartOutcome
+    let node: LoopNode
+    switch await store.rebootRecovery(for: id) {
+    case .never:
+      ledger?.settle(id)
+      return
+    case .later: return
+    case .relaunch(let loop):
+      node = loop
+      outcome = await recoverSession(loop, path, false)
+    case .resume(let loop):
+      node = loop
+      outcome = await recoverSession(loop, path, true)
+    }
+    switch outcome {
+    case .settled, .notStarted: ledger?.noteLaunch(id)
+    case .directoryMissing: break
+    case .nothingToResume: ledger?.settle(id)
+    }
+    // Deleted while its session was coming up: the delete found nothing to end.
+    let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
+    if !survives {
+      ledger?.settle(id)
+      terminateSession?(node, path)
     }
     saveLedger()
   }
@@ -757,7 +777,7 @@ public actor ProjectRegistry {
       // Loading a project suspends, and another may be closed or deleted meanwhile.
       guard persistence.loadOpenProjects().contains(stored) else { continue }
       guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil,
-        Self.isOpenable(path, platformPaths: platformPaths)
+        holds.reason(path) == nil, Self.isOpenable(path, platformPaths: platformPaths)
       else {
         allLoaded = false
         continue
@@ -826,7 +846,7 @@ public actor ProjectRegistry {
       let channel = connections[connectionID],
       case .v1 = channel.mode
     else { return }
-    if case .graphCommand(let path, _) = command,
+    if !result.isHeld, case .graphCommand(let path, _) = command,
       stores[Self.canonicalize(path, platformPaths: platformPaths)] != nil
     {
       // GraphStore has already emitted this rejection to its v1 subscribers.
@@ -915,6 +935,12 @@ public actor ProjectRegistry {
         break
       }
       let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
+      if holds.reason(canonicalPath) != nil, path == canonicalPath,
+        connectionProjectPaths[connectionID]?.contains(canonicalPath) == true
+      {
+        response = .graphChanged(await lastGraph(canonicalPath))
+        break
+      }
       guard path == canonicalPath, !closingProjectPaths.contains(canonicalPath),
         connectionProjectPaths[connectionID]?.contains(canonicalPath) == true,
         let store = stores[canonicalPath]
@@ -1040,6 +1066,7 @@ public actor ProjectRegistry {
 
     case .closeProject(let path):
       let root = Self.canonicalize(path, platformPaths: platformPaths)
+      if let held = await heldRefusal(root) { return held }
       guard closingProjectPaths.insert(root).inserted else {
         return ProjectRegistryCommandResult(error: "The project is already closing.")
       }
@@ -1053,6 +1080,7 @@ public actor ProjectRegistry {
 
     case .forgetProject(let path):
       let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
+      if let held = await heldRefusal(canonicalPath) { return held }
       guard closingProjectPaths.insert(canonicalPath).inserted else {
         return ProjectRegistryCommandResult(error: "The project is already closing.")
       }
@@ -1069,6 +1097,7 @@ public actor ProjectRegistry {
       if let refusal = await refusalToChange(canonicalPath) {
         return ProjectRegistryCommandResult(error: refusal)
       }
+      if let held = await heldRefusal(canonicalPath) { return held }
       guard closingProjectPaths.insert(canonicalPath).inserted else {
         return ProjectRegistryCommandResult(error: "The project is already closing.")
       }
@@ -1187,28 +1216,28 @@ public actor ProjectRegistry {
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
         switch await place(of: canonicalPath) {
-        case .here: break
+        case .here, .held: break
         case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
         case .hosted(let project):
           return await run(inner, in: project, for: connectionID, mode: channel.mode)
         }
-        guard let store = stores[canonicalPath] else {
-          return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
-        }
-        let v2PayloadLimit: Int? =
-          if case .v2 = channel.mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }
-        let requester: UUID? = if case .v1 = channel.mode { connectionID } else { nil }
-        let result = await store.handle(
-          inner, from: requester,
-          serializeCommands: true,
-          broadcastErrors: broadcastErrors,
-          v2PayloadLimit: v2PayloadLimit)
-        switch result {
-        case .applied(let graph):
-          response = .graphChanged(graph)
-          error = nil
-        case .rejected(let message, _):
-          error = message
+        return await gated(inner, in: canonicalPath, for: connectionID, mode: channel.mode) {
+          guard let store = await self.stores[canonicalPath] else {
+            return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
+          }
+          let v2PayloadLimit: Int? =
+            if case .v2 = channel.mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }
+          let requester: UUID? = if case .v1 = channel.mode { connectionID } else { nil }
+          let result = await store.handle(
+            inner, from: requester,
+            serializeCommands: true,
+            broadcastErrors: broadcastErrors,
+            v2PayloadLimit: v2PayloadLimit)
+          switch result {
+          case .applied(let graph):
+            return ProjectRegistryCommandResult(response: .graphChanged(graph))
+          case .rejected(let message, _): return ProjectRegistryCommandResult(error: message)
+          }
         }
       case .refused(let reason):
         error = reason
@@ -1249,6 +1278,9 @@ public actor ProjectRegistry {
         switch await place(of: canonicalPath) {
         case .here: break
         case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .held(let reason):
+          return ProjectRegistryCommandResult(
+            error: HandoverGate.Held(reason: reason).description)
         case .hosted(let project):
           return await read(query, in: project, for: connectionID, mode: channel.mode)
         }
@@ -1332,12 +1364,23 @@ public actor ProjectRegistry {
       return ProjectRegistryCommandResult(
         error: "the record of applied commands could not be opened: \(error)")
     }
-    if case .project(let project) = routing(for: relayed.projectPath, isSidebar: false),
-      hub.owner(of: project) == .host
-    {
-      return await forward(relayed, to: project)
+    guard case .project(let project) = routing(for: relayed.projectPath, isSidebar: false) else {
+      return Self.result(of: await receiver.receive(relayed))
     }
-    switch await receiver.receive(relayed) {
+    do {
+      return try await gate.work(on: project) {
+        if await self.hub.owner(of: project) == .host {
+          return await self.forward(relayed, to: project)
+        }
+        return Self.result(of: await receiver.receive(relayed))
+      }
+    } catch {
+      return ProjectRegistryCommandResult(error: "\(error)")
+    }
+  }
+
+  private static func result(of reply: RelayReply) -> ProjectRegistryCommandResult {
+    switch reply {
     case .applied: return ProjectRegistryCommandResult()
     case .refused(let reason):
       return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
@@ -1390,7 +1433,10 @@ public actor ProjectRegistry {
       guard hub.owner(of: project) == .mac else {
         return .notNow("\(path) is on another machine")
       }
-      if let refusal = ownership.refusal(project) { return .notNow(refusal) }
+      if releasing.contains(project), let store = stores[project] { return .store(store) }
+      if let refusal = ownership.refusal(project) ?? holds.reason(project) {
+        return .notNow(refusal)
+      }
       if let store = stores[project], !ownership.isUnsettled(project) { return .store(store) }
       // Loading a project starts its loops, so one that a person closed stays closed.
       guard
@@ -1446,6 +1492,7 @@ public actor ProjectRegistry {
       }
       await admitRemoteHost?(location)
     }
+    guard holds.reason(canonicalPath) == nil else { return nil }
     let store = await store(forProjectPath: canonicalPath)
     guard
       currentOpen(
@@ -1636,6 +1683,8 @@ public actor ProjectRegistry {
   private enum Place {
     case here
     case hosted(HostedProject)
+    /// It is being handed over. No store may be made for it.
+    case held(String)
     case unknown(String)
   }
 
@@ -1655,7 +1704,7 @@ public actor ProjectRegistry {
         await letGo(path)
         return .unknown(refusal)
       }
-      return .here
+      return holds.reason(path).map(Place.held) ?? .here
     case .host:
       if hostedProjects[path] == nil || stores[path] != nil { await followHosts() }
     case .unknown:
@@ -1671,6 +1720,7 @@ public actor ProjectRegistry {
   private func refusalToChange(_ path: String) async -> String? {
     switch await place(of: path) {
     case .here: return nil
+    case .held(let reason): return HandoverGate.Held(reason: reason).description
     case .hosted: return "\(path) is run by its own machine and cannot be deleted from here yet."
     case .unknown(let reason): return reason
     }
@@ -1722,6 +1772,15 @@ public actor ProjectRegistry {
   }
 
   private func run(
+    _ command: GraphCommand, in project: HostedProject, for connectionID: UUID,
+    mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    await gated(command, in: project.path, for: connectionID, mode: mode) {
+      await self.runThere(command, in: project, for: connectionID, mode: mode)
+    }
+  }
+
+  private func runThere(
     _ command: GraphCommand, in project: HostedProject, for connectionID: UUID,
     mode: DaemonProtocolMode
   ) async -> ProjectRegistryCommandResult {
@@ -1850,7 +1909,11 @@ public actor ProjectRegistry {
       hostedProjects = now.projects
     }
     for (path, project) in hostedProjects {
-      if let store = stores.removeValue(forKey: path) { await move(path, from: store, to: project) }
+      if let store = stores.removeValue(forKey: path) {
+        await move(path, from: store, to: project)
+      } else if settledPaths.remove(path) != nil {
+        for id in clients(of: path) { await join(id, to: project) }
+      }
     }
     for path in now.returned {
       // Loading a remote project dials its host.
@@ -1867,12 +1930,16 @@ public actor ProjectRegistry {
   }
 
   private func takeBack(_ path: String) async {
-    guard hub.owner(of: path) == .mac, ownership.refusal(path) == nil,
+    guard hub.owner(of: path) == .mac, ownership.refusal(path) == nil, holds.reason(path) == nil,
       !closingProjectPaths.contains(path),
       persistence.loadOpenProjects().contains(where: {
         Self.canonicalize($0, platformPaths: platformPaths) == path
       })
     else { return }
+    await openForClients(path)
+  }
+
+  private func openForClients(_ path: String) async {
     let store = await store(forProjectPath: path)
     for id in clients(of: path) {
       guard stores[path] === store, let channel = connections[id] else { continue }
@@ -1910,7 +1977,8 @@ public actor ProjectRegistry {
   private func askOwner(of path: String) {
     Task {
       let before = ownership.refusal(path)
-      await ownership.askHost(about: path)
+      // Not during a handover, which changes the answer.
+      try? await gate.work(on: path) { await self.ownership.askHost(about: path) }
       let refusal = ownership.refusal(path)
       guard refusal != before else { return }
       await followOwners()
@@ -1919,6 +1987,154 @@ public actor ProjectRegistry {
         await send(.errorOccurred(refusal), to: id)
       }
     }
+  }
+
+  // MARK: - Handing a project over
+
+  /// Keeps `path` still: ends its work, saves it durably, and gives its store up. What says
+  /// so after a restart is on the disk already.
+  ///
+  /// It throws when the project does not come to rest within `limit`, and the project then
+  /// goes on as before. Again on a project that is still already, it writes the graph again.
+  func freeze(_ path: String, because reason: String, within limit: Duration) async throws {
+    let deadline = ContinuousClock.now + limit
+    guard !closingProjectPaths.contains(path), !releasing.contains(path) else {
+      throw HandoverFailure.refused("\(path) is being closed or released")
+    }
+    // First, and with no wait before it: from here on nobody makes a store for the project.
+    holds.hold(path, because: reason)
+    invalidateTransfer(path)
+    await gate.hold(path, because: reason)
+    do {
+      try await gate.quiet(path, until: deadline)
+      guard let store = stores[path] else { return try await saveAgain(path) }
+      try await store.settle(within: ContinuousClock.now.duration(to: deadline))
+      stores.removeValue(forKey: path)
+      settledPaths.insert(path)
+      for id in clients(of: path) { await store.removeConnection(id) }
+    } catch {
+      // Without a store it was still already, and only an undo may let it go.
+      if stores[path] != nil {
+        holds.open(path)
+        try? await release(path)
+      }
+      throw error
+    }
+  }
+
+  /// A file written by an older version lacks fields, and the copy would be refused.
+  private func saveAgain(_ path: String) async throws {
+    guard let graph = writer.load(path: path) else {
+      throw HandoverFailure.refused("\(path) has no graph on the disk that can be read")
+    }
+    let writer = self.writer
+    let isSaved = await withCheckedContinuation { continuation in
+      writer.saveDurably(graph) { continuation.resume(returning: $0) }
+    }
+    guard isSaved else { throw HandoverFailure.refused("the project could not be saved to disk") }
+  }
+
+  /// Opens a project that `freeze` kept still, from the disk. Commands are held until `release`.
+  func start(_ path: String) async throws {
+    // Read before the project is opened, or it would no longer count as held.
+    _ = await gate.reason(path)
+    if let refusal = ownership.refusal(path) { throw HandoverFailure.refused(refusal) }
+    holds.open(path)
+    guard stores[path] == nil else { return }
+    let isOpen = persistence.loadOpenProjects().contains {
+      Self.canonicalize($0, platformPaths: platformPaths) == path
+    }
+    // One that a person closed before a restart stays closed, unless it has mail to take.
+    let hasMail = try await !gate.saved(path).isEmpty
+    guard settledPaths.remove(path) != nil || isOpen || hasMail, stores[path] == nil else { return }
+    await openForClients(path)
+  }
+
+  /// Gives the messages held on this machine to the project's store, then takes commands again.
+  func release(_ path: String) async throws {
+    guard releasing.insert(path).inserted else {
+      throw HandoverFailure.unreachable("the messages are being handed on already")
+    }
+    defer { releasing.remove(path) }
+    let receiver = try openRelayReceiver()
+    try await gate.release(path) { [weak self] held in
+      guard let self else { return .unreachable }
+      if RemoteDaemons.isServing { return await receiver.receive(held) }
+      // The flag went off, and nothing else here takes commands under an id.
+      guard let store = await self.stores[path] else { return .unreachable }
+      if case .rejected(let reason, _) = await store.handle(held.command, broadcastErrors: false) {
+        return .refused(reason)
+      }
+      return .applied
+    } onRefused: { [weak self] held, reason in
+      await self?.tellSender(of: held.command, reason)
+    }
+  }
+
+  func thaw(_ path: String) async throws {
+    try await start(path)
+    try await release(path)
+  }
+
+  /// A daemon that died during a release left messages that nobody else comes back for.
+  private func releaseUnfinished() async {
+    guard gate.hasSavedAnything else { return }
+    let open = prunedOpenProjects().map { Self.canonicalize($0, platformPaths: platformPaths) }
+    for path in Set(open).union(stores.keys)
+    where !releasing.contains(path) && hub.owner(of: path) == .mac
+      && ownership.refusal(path) == nil
+    {
+      // Beside this pass: a host that is down holds a load up.
+      if await gate.isUnfinished(path) { Task { try? await self.thaw(path) } }
+    }
+  }
+
+  /// Runs `body` unless the project is held. A message is then saved here, and anything else
+  /// is refused.
+  private func gated(
+    _ command: GraphCommand, in path: String, for connectionID: UUID, mode: DaemonProtocolMode,
+    _ body: @Sendable () async -> ProjectRegistryCommandResult
+  ) async -> ProjectRegistryCommandResult {
+    do {
+      let relayed = RelayedCommand(origin: "handover", projectPath: path, command: command)
+      if let result = try await gate.perform(relayed, body) { return result }
+    } catch {
+      var refused = ProjectRegistryCommandResult(error: "\(error)")
+      refused.isHeld = true
+      return refused
+    }
+    var graph = await lastGraph(path)
+    graph.waitsForHost =
+      RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host) ?? HubRelay.peer
+    if case .v1 = mode { await send(.graphChanged(graph), to: connectionID) }
+    return ProjectRegistryCommandResult(response: .graphChanged(graph))
+  }
+
+  private func heldRefusal(_ path: String) async -> ProjectRegistryCommandResult? {
+    let reason = await gate.reason(path)
+    guard let reason = reason ?? holds.reason(path) else { return nil }
+    return ProjectRegistryCommandResult(error: HandoverGate.Held(reason: reason).description)
+  }
+
+  /// What to show of a project that has no store here.
+  private func lastGraph(_ path: String) async -> LoopGraph {
+    if let graph = await hostedProjects[path]?.current { return graph }
+    let scope = LoopGraphScope(projectPath: path, name: Self.displayName(for: path))
+    return (writer.load(path: path) ?? LoopGraph(scope: scope)).wireSnapshot()
+  }
+
+  /// Joins a window to a project that is held. It gets the store once there is one.
+  private func show(
+    _ path: String, to connectionID: UUID, _ channel: DaemonConnectionChannel
+  ) async -> LoopGraph {
+    connectionProjectPaths[connectionID, default: []].insert(path)
+    let graph = await lastGraph(path)
+    await channel.join(projectPath: path)
+    try? await channel.sendConnectionSnapshot(.graphChanged(graph))
+    persistence.recordOpened(
+      ProjectRef(path: path, name: graph.project.name, lastOpenedAt: Date()))
+    rememberOpen(path)
+    return graph
   }
 
   private func clients(of path: String) -> [UUID] {
@@ -1951,6 +2167,11 @@ public actor ProjectRegistry {
     case .here:
       return await open(path, for: connectionID, channel: channel).map(Result.success)
         ?? .failure(changed)
+    case .held:
+      guard !closingProjectPaths.contains(path), connections[connectionID] === channel else {
+        return .failure(changed)
+      }
+      return .success(await show(path, to: connectionID, channel))
     case .hosted(let project):
       guard !closingProjectPaths.contains(path), connections[connectionID] === channel else {
         return .failure(changed)
@@ -2123,19 +2344,28 @@ public actor ProjectRegistry {
     let canonicalPath = Self.canonicalize(targetPath, platformPaths: platformPaths)
     guard canonicalPath != LoopGraphScope.globalPath else { return }
     switch await place(of: canonicalPath) {
-    case .here: break
+    case .here, .held: break
     case .unknown(let reason):
       return await spawnFailed(draft, into: canonicalPath, from: source, reason)
     case .hosted(let project):
-      if case .failed(let reason) = await hub.run(
-        .createNode(draft), in: project.path, limit: Self.v2HostLimit)
-      {
+      do {
+        let answer = try await gate.work(on: canonicalPath) {
+          await self.hub.run(.createNode(draft), in: project.path, limit: Self.v2HostLimit)
+        }
+        guard case .failed(let reason) = answer else { return }
         await spawnFailed(draft, into: canonicalPath, from: source, reason)
+      } catch {
+        await spawnFailed(draft, into: canonicalPath, from: source, "\(error)")
       }
       return
     }
-    guard let store = stores[canonicalPath] else { return }
-    await store.handle(.createNode(draft))
+    do {
+      try await gate.work(on: canonicalPath) {
+        _ = await self.stores[canonicalPath]?.handle(.createNode(draft))
+      }
+    } catch {
+      await spawnFailed(draft, into: canonicalPath, from: source, "\(error)")
+    }
   }
 
   /// Nobody waits for a spawn's answer, so its own graph's Mailroom says that it failed.
@@ -2192,6 +2422,7 @@ public actor ProjectRegistry {
           if ownership.refusal(path) == nil { ensure(node, project) }
         }
       },
+      onHasSessionWork: { CLISessionBackend.detached.isRunning(path) },
       onRestoreRebootedSessions: restoreRebootedSessions.map { restore in
         { [ownership] nodes, project in
           if ownership.refusal(path) == nil { await restore(nodes, project) }
