@@ -9,6 +9,7 @@ import SwiftUI
 struct LoopWorkspaceView: View {
   @Bindable var store: StoreOf<LoopWorkspaceFeature>
   var host: HostStatus?
+  var strictReason: String?
   var heldRequests = 0
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
@@ -182,6 +183,7 @@ struct LoopWorkspaceView: View {
       HostNotice(
         status: host, path: store.projectPath, heldRequests: heldRequests,
         hasOpenTerminal: hasOpenTerminal)
+      if !isHostAway, let strictReason { StrictNotice(reason: strictReason) }
       // Every tab's surface(s) stay mounted, all the time — only the selected tab's
       // is visible/hittable. Rendering just the selected tab (as this used to) tears
       // the terminal down and rebuilds it on every switch: `GhosttyTerminalView`
