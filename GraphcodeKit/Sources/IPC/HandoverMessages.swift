@@ -17,11 +17,13 @@ public enum HandoverRequest: Codable, Equatable, Sendable {
   /// Takes GraphCode's daemon off the project's host, which owns no project any more. A step
   /// of its own: a later handover would have to set everything up again.
   case removeFromHost(projectPath: String)
+  /// Brings the daemon on the project's host to this Mac's version.
+  case updateHost(projectPath: String)
 
   public var projectPath: String {
     switch self {
     case .preview(let path), .handOver(let path, _), .takeBack(let path), .cancel(let path),
-      .removeFromHost(let path):
+      .removeFromHost(let path), .updateHost(let path):
       return path
     }
   }
@@ -29,7 +31,7 @@ public enum HandoverRequest: Codable, Equatable, Sendable {
   /// A project that is handed over must not be stranded when the feature is turned off.
   public var needsFeature: Bool {
     switch self {
-    case .preview, .handOver: return true
+    case .preview, .handOver, .updateHost: return true
     case .takeBack, .cancel, .removeFromHost: return false
     }
   }
@@ -47,6 +49,8 @@ public enum HandoverEvent: Codable, Equatable, Sendable {
   /// The answer to `removeFromHost`: the daemon is gone, or why it is not. Only to the
   /// connection that asked.
   case removal(projectPath: String, refusal: String?)
+  /// The answer to `updateHost`, in the same way.
+  case hostUpdate(projectPath: String, refusal: String?)
 }
 
 /// What a person is told before a project is handed over.
