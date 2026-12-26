@@ -27,6 +27,8 @@ public actor HostLink {
     case event(DaemonEvent)
     /// The host is connected but would not open this one project.
     case projectRefused(macName: String, reason: String)
+    /// Everything that arrived before `mark(_:)` was called has been seen.
+    case reached(UUID)
   }
 
   public enum LinkError: Error, Equatable, CustomStringConvertible {
@@ -195,6 +197,10 @@ public actor HostLink {
       return .retryLater("\(host) does not own that project")
     }
   }
+
+  /// Puts `.reached(id)` in `updates`. An answer comes back on another path than the events
+  /// before it, so this is how the reader of both knows that it has caught up.
+  public func mark(_ id: UUID) { publish.yield(.reached(id)) }
 
   private var unavailable: String {
     switch state {
