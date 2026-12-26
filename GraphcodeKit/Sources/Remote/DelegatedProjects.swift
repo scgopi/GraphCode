@@ -82,6 +82,20 @@ public struct DelegatedProjects: Sendable {
 
   func read() throws -> [DelegatedProject] { try readFile().projects }
 
+  /// What `location`'s own daemon calls the project when it owns it, or may own it, and `nil`
+  /// when this Mac runs it.
+  public func nameOnHost(_ location: RemoteProjectLocation) -> String? {
+    let macName = ProjectRegistry.canonicalize(location.projectPath)
+    guard mayInclude(macName) else { return nil }
+    return (try? read().first { $0.macName == macName })?.hostName ?? location.remotePath
+  }
+
+  /// Whether another machine owns the project, or may: a list nobody can read says nothing.
+  public func mayInclude(_ macName: String) -> Bool {
+    guard RemoteProjectLocation.parse(projectPath: macName) != nil else { return false }
+    return (try? read().contains { $0.macName == macName }) ?? true
+  }
+
   private func readFile() throws -> File {
     let data: Data
     do {

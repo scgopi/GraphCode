@@ -300,6 +300,21 @@ do {
       projectPath: projectPath,
       [.graphCommand(projectPath: projectPath, command: .restartNode(nodeID))])
 
+  case .openNode(let projectPath, let nodeID):
+    guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }
+    if let reason = GraphcodeCommand.refusalToOpen(nodeID, in: opened) {
+      fail(reason, code: GraphcodeCommand.openRefusedExitCode)
+    }
+    try sendCommand(.graphCommand(projectPath: projectPath, command: .resumeSession(nodeID)))
+    phase = "waiting for the daemon to acknowledge the command"
+    let answer = try client.waitForEvent {
+      switch $0 {
+      case .graphChanged, .errorOccurred: return true
+      default: return false
+      }
+    }
+    if case .errorOccurred(let message) = answer { fail(message) }
+
   case .restartSessions(let projectPath):
     try runAndPrintGraph(
       projectPath: projectPath,

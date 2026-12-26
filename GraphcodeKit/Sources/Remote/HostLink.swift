@@ -176,6 +176,15 @@ public actor HostLink {
     }
   }
 
+  /// Opens a project again that the host has forgotten.
+  func reopen(_ macName: String) async {
+    while isReady, isOpening {
+      guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+    }
+    opened.remove(macName)
+    await openNewProjects()
+  }
+
   /// Sends the host what changed of the Mac's settings and of the templates that loops of
   /// these projects follow.
   func supply(_ graphs: [LoopGraph]) async {

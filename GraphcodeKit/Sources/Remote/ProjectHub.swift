@@ -262,6 +262,30 @@ actor ProjectHub {
 
   struct Failure: Error {
     let reason: String
+    /// Whether the host may have done it all the same.
+    var isUnknown = false
+  }
+
+  /// Has the host delete the loops of `path`, which it goes on owning. Returns why that is not
+  /// done, or not known. Never saved for later: loops may have been added by then.
+  func deleteLoops(of path: String, limit: Duration) async -> String? {
+    guard let location = RemoteProjectLocation.parse(projectPath: path) else {
+      return "\(path) is not on another machine"
+    }
+    if case .failure(let failure) = await ask(
+      .deleteProjectGraph(path: path), about: path, limit: limit)
+    {
+      return failure.isUnknown
+        ? "\(location.host) may have deleted the loops; open the project to see" : failure.reason
+    }
+    await projects[path]?.empty()
+    graphs.delete(path)
+    let host = DelegatedProjects.host(of: location)
+    await sender(to: host).discard(
+      projectPath: path, because: "the loops of \(path) were deleted")
+    let link = hosts[host]?.link
+    Task { await link?.reopen(path) }
+    return nil
   }
 
   /// Sends one command that cannot wait, and returns what the host answered.
@@ -280,7 +304,8 @@ actor ProjectHub {
       case .offline(let reason):
         return .failure(Failure(reason: "not done, \(location.host) is offline: \(reason)"))
       case .outcomeUnknown(let reason), .timedOut(let reason):
-        return .failure(Failure(reason: "\(reason). It may still have been applied"))
+        return .failure(
+          Failure(reason: "\(reason). It may still have been applied", isUnknown: true))
       case .refused(let reason), .refusedForGood(let reason):
         return .failure(Failure(reason: reason))
       }
@@ -356,6 +381,12 @@ final class HostedGraphs: @unchecked Sendable {
     var graph = lock.withLock { latest[path] } ?? writer.load(path: path)
     graph?.waitsForHost = nil
     return graph
+  }
+
+  func delete(_ path: String) {
+    lock.withLock { _ = latest.removeValue(forKey: path) }
+    writer.forget(path: path)
+    ProjectPersistence(baseDirectory: directory).deleteGraph(path: path)
   }
 
   func flush() { lock.withLock { opened }?.flush() }
