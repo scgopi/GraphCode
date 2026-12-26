@@ -263,7 +263,21 @@ whole_life() { # systemd|detached
   expect "of six Macs writing at once, one wins each time" "$won" "1 1 1 1 1 "
   expect "and the others are told the owner changed" "$refused" "5 5 5 5 5 "
   has "and the number rose once each time" "$(drive owner)" '^record=mac 8$'
-  has "the host takes it again" "$(drive own host 8 "$one")" '^record=host 9$'
+  local program began took
+  program="$(sudo readlink -f "/home/$user/.graphcode/current/graphcoded")"
+  sudo chmod -x "$program"
+  sudo kill -9 "$after"
+  began=$SECONDS
+  has "without a daemon that comes back it cannot take the project" "$(drive own host 8 "$one")" '^code=not-running$'
+  took=$((SECONDS - began))
+  if ((took >= 19 && took <= 45)); then ok "which it says after about 20 seconds"; else bad "which it says after about 20 seconds" "$took"; fi
+  has "and the Mac still owns it" "$(drive owner)" '^record=mac 8$'
+  sudo chmod +x "$program"
+  for ((took = 0; took < 20; took++)); do [[ -z "$(daemon_pid)" ]] || break; sleep 1; done
+  after="$(daemon_pid)"
+  sudo kill -9 "$after"
+  has "the host takes it again while its dead daemon is brought back" "$(drive own host 8 "$one")" '^record=host 9$'
+  after="$(daemon_pid)"
   has "the number of the host's own project rises, flag off" "$(drive_flag_off raise host 9 "$two")" '^record=host 10$'
   has "and the Mac takes it back, flag off" "$(drive_flag_off own mac 10 "$one")" '^record=mac 11$'
   # It cannot answer a polite request to stop, so removal has to kill it.
