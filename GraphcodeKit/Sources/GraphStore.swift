@@ -530,8 +530,8 @@ public actor GraphStore {
     followUpPollMaxInterval: Duration? = nil,
     onCodespaceRunning: (@Sendable (String) async -> Bool)? = nil,
     titleLaunchHoldDuration: Duration = .seconds(10),
-    subGraphDepth: Int = 0,
     remoteProjectPath: String? = nil,
+    subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
   ) {
     let savedMail = graph.savedMail ?? SavedMail()
@@ -1851,8 +1851,8 @@ public actor GraphStore {
       goalCache: goalCache,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
-      subGraphDepth: subGraphDepth + 1,
-      remoteProjectPath: remoteProjectPathForSubGraphs)
+      remoteProjectPath: remoteProjectPathForSubGraphs,
+      subGraphDepth: subGraphDepth + 1)
     // A loop added inside a composite with no backend named runs on the composite's —
     // a Copilot composite must produce Copilot workers, the same rule `createNode`
     // applies to a loop fanning out from inside its own session. A creator the tree
@@ -5338,8 +5338,8 @@ public actor GraphStore {
       goalCache: goalCache,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
-      subGraphDepth: subGraphDepth + 1,
-      remoteProjectPath: remoteProjectPathForSubGraphs)
+      remoteProjectPath: remoteProjectPathForSubGraphs,
+      subGraphDepth: subGraphDepth + 1)
   }
 
   /// Writes a tick's mutations back into the persisted tree, rolls the composite up,
