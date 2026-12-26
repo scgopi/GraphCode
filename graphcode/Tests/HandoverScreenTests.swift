@@ -206,10 +206,10 @@ struct HandoverScreenTests {
     store.send(.daemonEvent(.handover(.changed(progress(.copy)))))
     let undone = HandoverProgress.Outcome.undone(reason: "the copy differs")
     store.send(.daemonEvent(.handover(.changed(progress(.copy, outcome: undone)))))
-    #expect(store.withState { $0.handover.undone[Self.path] } != nil)
+    #expect(store.withState { $0.handover.unseen[Self.path] } != nil)
     store.send(.handover(.progressTapped(Self.path)))
     #expect(sheet(store)?.stage == .over(undone))
-    #expect(store.withState { $0.handover.undone.isEmpty })
+    #expect(store.withState { $0.handover.unseen.isEmpty })
   }
 
   @Test func whatIsUnderWayIsKnownAfterTheAppStartsAgain() {

@@ -350,6 +350,19 @@ Every scenario also has to fail once with its safeguard taken out, or it proves 
    freeze and start in the daemon.
 4. The proof over the loopback ssh rig, and reports of foreign or doubled sessions.
 
+## Still open, for after the beta
+
+- **The host's projects changed since a person was asked.** `HandoverDirector.handOver` refuses and
+  says "Look at the new list and confirm it", but the sheet then has only **Close**. The person has to
+  choose **Hand Over to Its Host…** again to see the list. Better: the sheet asks for the offer again
+  by itself and shows it.
+- **An outcome that nobody was there for.** The outcome of a handover is told once, to the apps that
+  are connected then, and its record is gone. When the app was closed, a handover that was undone
+  leaves no mark on the project's row, and neither does its reason. Who runs the project can be seen
+  at any time: with **Take Back to This Mac…** in the project's menu its host runs it, and otherwise
+  this Mac does. A sheet that was open while the daemon was not connected says so. Better: the daemon
+  keeps the last outcome of each project until an app has shown it.
+
 ## Questions for the orchestrator
 
 1. **Launches already under way.** A launch script checks the owner and acts seconds later.
