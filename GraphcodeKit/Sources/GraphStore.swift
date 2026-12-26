@@ -512,6 +512,7 @@ public actor GraphStore {
     )? = nil,
     onBoardsEnabled: (@Sendable () -> Bool)? = nil,
     onResolveTemplate: (@Sendable (UUID, String?) -> PromptTemplate?)? = nil,
+    onReadStrictReason: (@Sendable (CLISessionBackendKind) -> String?)? = nil,
     onMailroomEnabled: (@Sendable () -> Bool)? = nil,
     goalCache: GoalEvaluationCache? = nil,
     recurrence: RecurrenceSink? = nil,
@@ -586,6 +587,7 @@ public actor GraphStore {
     self.onComposeBoard = onComposeBoard
     self.onBoardsEnabled = onBoardsEnabled
     self.onResolveTemplate = onResolveTemplate
+    self.onReadStrictReason = onReadStrictReason
     self.onMailroomEnabled = onMailroomEnabled
     self.goalCache = goalCache ?? GoalEvaluationCache()
     self.recurrence = recurrence
@@ -760,6 +762,11 @@ public actor GraphStore {
   /// production wiring reads home + the project's own `.graphcode/templates`,
   /// project winning on a filename collision.
   private var onResolveTemplate: (@Sendable (UUID, String?) -> PromptTemplate?)?
+  /// Why loops of a backend ask before everything although nobody chose that. Only a host has
+  /// a reason (`HostSettingsFile`).
+  private let onReadStrictReason: (@Sendable (CLISessionBackendKind) -> String?)?
+  /// Whether some client may hold a reason that no longer counts.
+  private var hasSentStrictReasons = false
 
   /// Re-reads a following loop's template at a run boundary and returns the node to
   /// launch with — the design's "they re-read it and pick up edits on the next run",
@@ -809,6 +816,45 @@ public actor GraphStore {
     guard templatesRefreshed else { return }
     templatesRefreshed = false
     await broadcast()
+  }
+
+  /// For a host, whose settings have just arrived.
+  func recheckStrictReasons() async {
+    let reasons = strictReasons()
+    guard hasSentStrictReasons || reasons != nil else { return }
+    hasSentStrictReasons = false
+    revision += 1
+    let event = DaemonEvent.graphChanged(snapshotToSend())
+    _ = await notifyClients(event, envelopes: onGraphEvent?(event) ?? [:])
+  }
+
+  private func snapshotToSend() -> LoopGraph {
+    var snapshot = graph.wireSnapshot(revision: revision)
+    snapshot.strictReasons = strictReasons()
+    if snapshot.strictReasons != nil { hasSentStrictReasons = true }
+    return snapshot
+  }
+
+  private func strictReasons() -> [String: String]? {
+    guard let onReadStrictReason else { return nil }
+    var reasons: [String: String] = [:]
+    for backend in Set(graph.nodesAtAnyDepth.map(\.backend)) {
+      reasons[backend.rawValue] = onReadStrictReason(backend)
+    }
+    return reasons.isEmpty ? nil : reasons
+  }
+
+  /// For a host, whose templates can arrive after the loop that follows them.
+  func recheckMissingTemplates() async {
+    for node in graph.nodesAtAnyDepth {
+      guard let follow = node.templateFollow, follow.missing,
+        onResolveTemplate?(follow.id, graph.project.path) != nil, var found = stored(node.id)
+      else { continue }
+      found.templateFollow?.missing = false
+      store(found)
+      templatesRefreshed = true
+    }
+    await broadcastIfTemplatesRefreshed()
   }
 
   /// The node a template's current contents would launch — or the unchanged node
@@ -970,7 +1016,7 @@ public actor GraphStore {
     connections[id] = channel
     connectionCapabilities[id] = capabilities
     await channel.join(projectPath: graph.project.path)
-    let snapshot = graph.wireSnapshot(revision: revision)
+    let snapshot = snapshotToSend()
     let event = DaemonEvent.graphChanged(snapshot)
     do {
       try await channel.sendConnectionSnapshot(event)
@@ -1041,7 +1087,7 @@ public actor GraphStore {
     else {
       return .rejected(message: "The project is not joined by this v2 connection.", graph: graph)
     }
-    let snapshot = graph.wireSnapshot(revision: revision)
+    let snapshot = snapshotToSend()
     guard Self.v2GraphChangeFits(snapshot, limit: FramedMessageIO.v2MaxPayloadBytes) else {
       return .rejected(message: "Project snapshot exceeds the v2 payload limit.", graph: graph)
     }
@@ -1057,7 +1103,7 @@ public actor GraphStore {
       let channel = connections[connectionID], case .v2 = channel.mode,
       expectedChannel == nil || expectedChannel === channel
     else { return refusal }
-    let snapshot = graph.wireSnapshot(revision: revision)
+    let snapshot = snapshotToSend()
     guard Self.v2GraphChangeFits(snapshot, limit: FramedMessageIO.v2MaxPayloadBytes) else {
       return .rejected(message: "Project snapshot exceeds the v2 payload limit.", graph: graph)
     }
@@ -1080,7 +1126,7 @@ public actor GraphStore {
     guard hasTransferAuthorization(checked) else {
       return .rejected(message: "Project transfer snapshot is no longer current.", graph: graph)
     }
-    let snapshot = graph.wireSnapshot(revision: revision)
+    let snapshot = snapshotToSend()
     guard Self.v2GraphChangeFits(snapshot, limit: FramedMessageIO.v2MaxPayloadBytes) else {
       return .rejected(message: "Project validation exceeds the v2 payload limit.", graph: graph)
     }
@@ -1286,7 +1332,7 @@ public actor GraphStore {
       {
         return await reject(
           "heartbeat loops need the Daemon heartbeat experiment enabled in Settings "
-            + "(daemonHeartbeatEnabled in ~/.graphcode/settings.json)",
+            + GraphcodeSettingsStore.place(of: "daemonHeartbeatEnabled"),
           broadcastErrors: broadcastErrors)
       }
 
@@ -1929,7 +1975,11 @@ public actor GraphStore {
       let working =
         node.presence?.presence == .busy
         || (node.backend == .nod && node.presence?.presence == .awaitingInput)
-      let reported = working ? await onReadActivity(node, graph.project.path) : nil
+      let asks = node.presence?.presence == .awaitingInput && !node.isResolved
+      let reported =
+        working
+        ? await onReadActivity(node, graph.project.path)
+        : asks ? onReadStrictReason?(node.backend) : nil
       guard graph.nodes[id: node.id]?.activity != reported else { continue }
       graph.nodes[id: node.id]?.activity = reported
       changed = true
@@ -3148,7 +3198,7 @@ public actor GraphStore {
     guard mailroomIsOn() else {
       announceError(
         "the Mailroom is off — enable Mailroom in Settings "
-          + "(mailroomEnabled in ~/.graphcode/settings.json)")
+          + GraphcodeSettingsStore.place(of: "mailroomEnabled"))
       return
     }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3291,7 +3341,7 @@ public actor GraphStore {
     guard mailroomIsOn() else {
       throw MailboxRefusal(
         message: "the Mailroom is off — enable Mailroom in Settings "
-          + "(mailroomEnabled in ~/.graphcode/settings.json)")
+          + GraphcodeSettingsStore.place(of: "mailroomEnabled"))
     }
     guard graph.nodes[id: readerID] != nil else {
       throw MailboxRefusal(
@@ -3330,7 +3380,7 @@ public actor GraphStore {
     guard mailroomIsOn() else {
       announceError(
         "the Mailroom is off — enable Mailroom in Settings "
-          + "(mailroomEnabled in ~/.graphcode/settings.json)")
+          + GraphcodeSettingsStore.place(of: "mailroomEnabled"))
       return
     }
     guard let watcherID, graph.nodes[id: watcherID] != nil else {
@@ -5878,7 +5928,7 @@ public actor GraphStore {
         ("ms", DaemonLog.milliseconds(Date().timeIntervalSince(started))),
       ])
     revision += 1
-    let event = DaemonEvent.graphChanged(graph.wireSnapshot(revision: revision))
+    let event = DaemonEvent.graphChanged(snapshotToSend())
     let v1Data = try? JSONEncoder().encode(event)
     let envelopes = onGraphEvent?(event) ?? [:]
     let encoded = Date()
@@ -5934,7 +5984,7 @@ public actor GraphStore {
     let started = Date()
     let delta = DaemonEvent.nodesChanged(
       projectPath: graph.project.path, revision: revision, nodes: nodes)
-    let snapshot = DaemonEvent.graphChanged(graph.wireSnapshot(revision: revision))
+    let snapshot = DaemonEvent.graphChanged(snapshotToSend())
     let deltaData = try? JSONEncoder().encode(delta)
     let snapshotData = try? JSONEncoder().encode(snapshot)
     let envelopes = onGraphEvent?(delta) ?? [:]

@@ -40,7 +40,10 @@ public struct DaemonConnectionSession: Sendable {
 
     public static let unix = Policy(
       legacyDecodeFailureMessage: DaemonWireProtocol.unrecognizedCommandMessage,
-      capabilities: [ClientCapability.relayV1.rawValue],
+      capabilities: [
+        ClientCapability.relayV1.rawValue, ClientCapability.settingsV1.rawValue,
+        ClientCapability.templatesV1.rawValue,
+      ],
       reportsOversizedFrames: true, reportsTransportFailures: false)
   }
 

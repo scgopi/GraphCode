@@ -114,6 +114,9 @@ actor HostedProject {
       revision += 1
       next.revision = revision
       next.waitsForHost = nil
+      next.strictReasons = next.strictReasons?.filter {
+        CLISessionBackendKind(rawValue: $0.key) != nil
+      }.mapValues(HostLinkWire.printable)
       graph = next
       save(next)
       await send(.graphChanged(next))
@@ -131,6 +134,16 @@ actor HostedProject {
       .quickChatDeleted, .quickChatActivity, .errorOccurred:
       return
     }
+  }
+
+  /// Its host has deleted the loops. What the host sends next starts from nothing.
+  func empty() async {
+    revision += 1
+    var none = LoopGraph.unseen(path)
+    none.revision = revision
+    hostRevision = nil
+    graph = none
+    await send(.graphChanged(none))
   }
 
   /// `wholeGraph` goes instead to a client that never said it can read `event`.

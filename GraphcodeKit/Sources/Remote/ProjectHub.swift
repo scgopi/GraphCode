@@ -6,7 +6,7 @@ import Foundation
 /// It goes by the `DelegatedProjects` list alone and does nothing while that is empty. The
 /// Mac runs no store for a project in it, so nothing here polls, sweeps or launches.
 actor ProjectHub {
-  typealias MakeLink = @Sendable (RemoteProjectLocation) throws -> HostLink
+  typealias MakeLink = @Sendable (RemoteProjectLocation, HostSupplier) throws -> HostLink
 
   enum Owner: Equatable, Sendable {
     case mac
@@ -41,6 +41,9 @@ actor ProjectHub {
   private var hosts: [String: Host] = [:]
   private var projects: [String: HostedProject] = [:]
   private var refusals: [String: String] = [:]
+  private var problems = HostSupplyProblems()
+  /// The templates each project's loops followed when its host last sent the graph.
+  private var followed: [String: Set<UUID>] = [:]
   private var pass = 0
 
   init(
@@ -55,11 +58,11 @@ actor ProjectHub {
     self.replayStore = replayStore
     self.onConnectionFailure = onConnectionFailure
     self.makeLink =
-      makeLink ?? { location in
+      makeLink ?? { location, supplier in
         HostLink(
           tunnel: HostTunnel(
             to: location, hubID: try HostTunnel.hubID(in: directory), supportDirectory: directory),
-          list: DelegatedProjects(directory: directory))
+          list: DelegatedProjects(directory: directory), supplier: supplier)
       }
   }
 
@@ -96,6 +99,7 @@ actor ProjectHub {
     for path in gone {
       projects.removeValue(forKey: path)
       refusals.removeValue(forKey: path)
+      followed.removeValue(forKey: path)
     }
     var changed = Set(
       gone.compactMap { RemoteProjectLocation.parse(projectPath: $0) }
@@ -112,6 +116,7 @@ actor ProjectHub {
       hosts.removeValue(forKey: name)
       host.watcher.cancel()
       Task { await host.link.retire() }
+      show(nil, of: name)
     }
     for host in hostNames where hosts[host] == nil { connect(to: host) }
     for (name, host) in hosts {
@@ -121,6 +126,7 @@ actor ProjectHub {
         if changed.contains(name) { await host.link.openNewProjects() }
         // A command the host asked to have again later is tried on every pass.
         await self.sender(to: name).drain()
+        await self.supply(name)
       }
     }
     return Following(pass: pass, projects: projects, returned: Array(gone))
@@ -129,7 +135,11 @@ actor ProjectHub {
   private func connect(to host: String) {
     guard let location = DelegatedProjects.location(ofHost: host) else { return }
     do {
-      let link = try makeLink(location)
+      let supplier = HostSupplier(host: location.host, source: .files(in: directory)) {
+        [weak self] problems in
+        Task { await self?.show(problems, of: host) }
+      }
+      let link = try makeLink(location, supplier)
       hosts[host] = Host(
         link: link,
         watcher: Task { [weak self] in
@@ -144,19 +154,63 @@ actor ProjectHub {
     switch update {
     case .state(let state):
       hosts[host]?.state = state
-      if state == .connected { Task { await self.sender(to: host).drain() } }
+      show(problems.hosts[host] ?? .init(), of: host)
+      if state == .connected {
+        Task { await self.sender(to: host).drain() }
+        Task { await self.supply(host) }
+      }
     case .projectRefused(let path, let reason):
       refusals[path] = reason
       DaemonLog.shared.record("hub", [("project-refused", reason)])
     case .event(.graphChanged(let graph)):
       refusals.removeValue(forKey: graph.project.path)
       await projects[graph.project.path]?.show(.graphChanged(graph))
+      let now = Set(graph.nodesAtAnyDepth.compactMap { $0.templateFollow?.id })
+      if followed.updateValue(now, forKey: graph.project.path) != now {
+        Task { await self.supply(host) }
+      }
     case .event(.nodesChanged(let path, let revision, let nodes)):
       await projects[path]?.show(
         .nodesChanged(projectPath: path, revision: revision, nodes: nodes))
     case .reached(let id): marks.removeValue(forKey: id)?.resume()
     case .event: break
     }
+  }
+
+  // MARK: - Settings and templates
+
+  /// Why `location`'s machine has not confirmed the Mac's settings, as they are now, on the
+  /// connection there is now, or `nil` when it has. No project may be handed over before.
+  func missingSettings(on location: RemoteProjectLocation) async -> String? {
+    let name = DelegatedProjects.host(of: location)
+    guard let host = hosts[name] else { return "\(location.host) is not connected" }
+    if await host.link.hasConfirmedSettings() { return nil }
+    switch await host.link.state {
+    case .offline(_, let reason), .refused(let reason): return reason
+    case .connecting, .connected:
+      return problems.hosts[name]?.settings
+        ?? "\(location.host) has not confirmed your settings yet"
+    }
+  }
+
+  private func supply(_ name: String) async {
+    guard let host = hosts[name], host.state == .connected else { return }
+    var graphs: [LoopGraph] = []
+    for (path, project) in projects {
+      guard let location = RemoteProjectLocation.parse(projectPath: path),
+        DelegatedProjects.host(of: location) == name, let graph = await project.current
+      else { continue }
+      graphs.append(graph)
+    }
+    await host.link.supply(graphs)
+  }
+
+  private func show(_ host: HostSupplyProblems.Host?, of name: String) {
+    var host = hosts[name] == nil ? nil : host
+    host?.isAway = hosts[name]?.state != .connected
+    guard problems.hosts[name] != host else { return }
+    problems.hosts[name] = host
+    problems.save(in: directory)
   }
 
   // MARK: - Commands
@@ -208,6 +262,30 @@ actor ProjectHub {
 
   struct Failure: Error {
     let reason: String
+    /// Whether the host may have done it all the same.
+    var isUnknown = false
+  }
+
+  /// Has the host delete the loops of `path`, which it goes on owning. Returns why that is not
+  /// done, or not known. Never saved for later: loops may have been added by then.
+  func deleteLoops(of path: String, limit: Duration) async -> String? {
+    guard let location = RemoteProjectLocation.parse(projectPath: path) else {
+      return "\(path) is not on another machine"
+    }
+    if case .failure(let failure) = await ask(
+      .deleteProjectGraph(path: path), about: path, limit: limit)
+    {
+      return failure.isUnknown
+        ? "\(location.host) may have deleted the loops; open the project to see" : failure.reason
+    }
+    await projects[path]?.empty()
+    graphs.delete(path)
+    let host = DelegatedProjects.host(of: location)
+    await sender(to: host).discard(
+      projectPath: path, because: "the loops of \(path) were deleted")
+    let link = hosts[host]?.link
+    Task { await link?.reopen(path) }
+    return nil
   }
 
   /// Sends one command that cannot wait, and returns what the host answered.
@@ -226,7 +304,8 @@ actor ProjectHub {
       case .offline(let reason):
         return .failure(Failure(reason: "not done, \(location.host) is offline: \(reason)"))
       case .outcomeUnknown(let reason), .timedOut(let reason):
-        return .failure(Failure(reason: "\(reason). It may still have been applied"))
+        return .failure(
+          Failure(reason: "\(reason). It may still have been applied", isUnknown: true))
       case .refused(let reason), .refusedForGood(let reason):
         return .failure(Failure(reason: reason))
       }
@@ -293,6 +372,7 @@ final class HostedGraphs: @unchecked Sendable {
   func save(_ graph: LoopGraph) {
     var graph = graph
     graph.waitsForHost = nil
+    graph.strictReasons = nil
     lock.withLock { latest[graph.project.path] = graph }
     writer.save(graph)
   }
@@ -301,6 +381,12 @@ final class HostedGraphs: @unchecked Sendable {
     var graph = lock.withLock { latest[path] } ?? writer.load(path: path)
     graph?.waitsForHost = nil
     return graph
+  }
+
+  func delete(_ path: String) {
+    lock.withLock { _ = latest.removeValue(forKey: path) }
+    writer.forget(path: path)
+    ProjectPersistence(baseDirectory: directory).deleteGraph(path: path)
   }
 
   func flush() { lock.withLock { opened }?.flush() }

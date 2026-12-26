@@ -52,7 +52,7 @@ struct NodeClipboardTests {
     let graph = LoopGraph(project: project, nodes: [parent, child])
     let persistence = ProjectPersistence(baseDirectory: root)
     let bundle = try #require(
-      await persistence.createExportBundle(
+      try await persistence.createExportBundle(
         for: [parent.id], from: graph, projectPath: project.path))
 
     let zip = try #require(NodeClipboard.freshZipURL(named: parent.title, under: root))

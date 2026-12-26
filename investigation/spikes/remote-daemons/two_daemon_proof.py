@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "relay-crash"))
 import throwaway  # noqa: E402
@@ -122,7 +123,8 @@ class Machine:
         return done
 
     def ask_as_app(self, *commands):
-        """What the app does, which `graphcode` cannot: add a project."""
+        """What the app does, which `graphcode` cannot: add a project. Returns what it is told."""
+        told = b""
         with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as client:
             client.connect(f"{self.support}/graphcoded.sock")
             client.settimeout(1)
@@ -130,8 +132,9 @@ class Machine:
                 data = json.dumps(command).encode()
                 client.sendall(struct.pack(">I", len(data)) + data)
             with contextlib.suppress(OSError):
-                while client.recv(1 << 16):
-                    pass
+                while data := client.recv(1 << 16):
+                    told += data
+        return told.decode(errors="replace")
 
     def posts(self, project):
         """`None` when the room could not be read, which says nothing about what is in it."""
@@ -553,6 +556,201 @@ def slow_mac(rig):
     burst.judge(within=BOTH_ANSWERS)
 
 
+def supplies(rig):
+    """A host's daemon looks at these files for each launch, so the files are what counts."""
+    print("-- settings and followed templates")
+    chosen, sent = f"{rig.mac.support}/settings.json", f"{rig.a.support}/settings-from-mac.json"
+    secret = "PROOF_TOKEN=do-not-send"
+
+    def text(path):
+        with contextlib.suppress(OSError):
+            with open(path) as file:
+                return file.read()
+        return ""
+
+    def choose(mode):
+        write(chosen, json.dumps(
+            {"claudePermissionMode": mode, "nod": {"shellAllowlist": [secret]}}))
+
+    def has(mode):
+        return f'"{mode}"' in text(sent)
+
+    def problems():
+        return text(f"{rig.mac.support}/host-supplies.json")
+
+    check("the settings came with the connection", has("auto"), text(sent))
+    choose("manual")
+    check("a change reaches the host", until(lambda: has("manual"), 40), text(sent))
+    rig.sshd.send_signal(signal.SIGSTOP)
+    rig.cut(rig.a)
+    choose("acceptEdits")
+    time.sleep(12)
+    check("nothing arrives while the link is cut", has("manual"), text(sent))
+    check("the Mac says that the host is away", '"isAway":true' in problems(), problems())
+    rig.sshd.send_signal(signal.SIGCONT)
+    check("the change arrives after the cut", until(lambda: has("acceptEdits"), 90), text(sent))
+    rig.a.kill()
+    choose("dontAsk")
+    time.sleep(1)
+    rig.a.start()
+    check("and after the host's daemon was killed", until(lambda: has("dontAsk"), 90), text(sent))
+    write(chosen, "{")
+    check(
+        "a damaged settings.json is reported",
+        until(lambda: "settings.json cannot be read" in problems(), 40), problems())
+    check("and does not become the defaults", has("dontAsk"), text(sent))
+    choose("dontAsk")
+    check("the host's own settings.json was not made", not os.path.exists(f"{rig.a.support}/settings.json"))
+
+    followed, private = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    folder = f"{rig.mac.support}/templates"
+    os.makedirs(folder, exist_ok=True)
+
+    def template(name, identity, body):
+        write(f"{folder}/{name}.md", f"---\nid: {identity}\nname: {name}\nshape: composite\n---\n\n{body}\n")
+
+    def kept():
+        base = f"{rig.a.support}/templates-from-mac"
+        return {
+            name: text(os.path.join(where, name))
+            for where, _, names in os.walk(base) for name in names}
+
+    template("Nightly", followed, "first text")
+    template("Mine", private, secret)
+    project = rig.name(rig.a)
+    draft = {
+        "title": "Follows", "loopType": "proactive",
+        "templateFollow": {"id": followed, "name": "Nightly", "missing": False}}
+    rig.mac.ask_as_app(
+        {"openProject": {"path": project}},
+        {"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+    file = f"{followed}.md"
+    check(
+        "a followed template arrives, and only that one",
+        until(lambda: "first text" in kept().get(file, "") and len(kept()) == 1, 40), kept())
+    found = subprocess.run(["grep", "-rls", secret, rig.a.home], capture_output=True, text=True).stdout
+    check("nothing private is on the host", not found, found)
+    template("Nightly", followed, "second text")
+    check("an edit follows", until(lambda: "second text" in kept().get(file, ""), 40), kept())
+    write(f"{folder}/Nightly.md", "")
+    check(
+        "a template that cannot be read is reported",
+        until(lambda: "Nightly.md cannot be read" in problems(), 40), problems())
+    time.sleep(12)
+    check("and the host keeps its copy", "second text" in kept().get(file, ""), kept())
+    os.remove(f"{folder}/Nightly.md")
+    check("one that is deleted goes", until(lambda: not kept(), 40), kept())
+    check("nothing is left to report", until(lambda: "cannot" not in problems(), 20), problems())
+
+
+def deletion(rig):
+    print("-- Delete Loops on a host's project")
+    project, owned = rig.name(rig.a), f"{rig.mac.support}/remote-delegated.json"
+
+    def loops(machine, name):
+        return machine.run("status", name).stdout
+
+    def ask(command):
+        return rig.mac.ask_as_app({"openProject": {"path": project}}, command)
+
+    def make(title):
+        draft = {"title": title, "loopType": "turnBased", "firstInstruction": "Look"}
+        ask({"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+
+    with open(owned) as file:
+        before = file.read()
+    make("Oldloop")
+    check("a loop made on the Mac is on the host",
+          until(lambda: "Oldloop" in loops(rig.a, f"{rig.a.home}/app"), 40))
+    rig.sshd.send_signal(signal.SIGSTOP)
+    rig.cut(rig.a)
+    said = ask({"deleteProjectGraph": {"path": project}})
+    check("while the host is away the Mac refuses",
+          "not done, " in said and "recentProjectsListed" not in said, said[-400:])
+    rig.sshd.send_signal(signal.SIGCONT)
+    check("the loop is still there after the cut",
+          until(lambda: rig.is_joined() and "Oldloop" in loops(rig.mac, project), 90))
+    said = ask({"deleteProjectGraph": {"path": project}})
+    check("the answer is a list without the project",
+          project not in said.partition("recentProjectsListed")[2] and "recentProjectsListed" in said, said[-400:])
+    check("the host has deleted it",
+          until(lambda: "Oldloop" not in loops(rig.a, f"{rig.a.home}/app"), 40))
+    check("the Mac shows none", "Oldloop" not in loops(rig.mac, project))
+    with open(owned) as file:
+        check("the host still owns the project", file.read() == before)
+    make("Newloop")
+    check("a new loop goes to the host",
+          until(lambda: "Newloop" in loops(rig.a, f"{rig.a.home}/app"), 40))
+
+
+def stand_in(machine):
+    """A zmx that only notes what it is asked. A daemon looks in its own folder first."""
+    write(
+        f"{machine.support}/bin/zmx",
+        f"""#!/bin/sh
+cd {machine.support} && touch sessions && echo "$*" >> zmx-calls
+case "$1" in
+  run) echo "$2" >> sessions ;;
+  get) grep -qx "$2" sessions ;;
+  kill) grep -vx "$2" sessions > left; mv left sessions ;;
+  ls) while read -r name; do printf 'name=%s\\tpid=999999\\tclients=0\\n' "$name"; done < sessions ;;
+esac
+""", 0o755)
+
+
+def opening(rig):
+    print("-- graphcode node open")
+    for machine in (rig.mac, rig.a):
+        for folder in (f"{machine.support}/bin", f"{machine.home}/agents"):
+            os.makedirs(folder, exist_ok=True)
+        stand_in(machine)
+        # The daemon stops a loop whose agent it cannot find. This one is found and never run.
+        write(f"{machine.home}/agents/claude", "#!/bin/sh\nexit 1\n", 0o755)
+        write(f"{machine.home}/.zshrc", f"export PATH={machine.home}/agents:$PATH\n")
+
+    def launches(machine, loop):
+        with contextlib.suppress(OSError):
+            with open(f"{machine.support}/zmx-calls") as file:
+                return sum(line.startswith(f"run graphcode-{loop} ") for line in file)
+        return 0
+
+    def make(project, kind):
+        loop = str(uuid.uuid4()).upper()
+        draft = {"id": loop, "title": "Look", "loopType": kind, "firstInstruction": "Look"}
+        rig.mac.ask_as_app(
+            {"openProject": {"path": project}},
+            {"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+        return loop
+
+    theirs, here = rig.name(rig.a), f"{rig.a.home}/app"
+    for kind in ("turnBased", "sketch"):
+        loop = make(theirs, kind)
+        check(f"a {kind} loop is on the host", until(lambda: loop in rig.a.run("status", here).stdout, 40))
+        time.sleep(2)
+        check("making it starts nothing", launches(rig.a, loop) == 0)
+        said = rig.a.run("node", "open", here, loop)
+        check("opening it is answered", said.returncode == 0, said.text)
+        check("and starts it once", until(lambda: launches(rig.a, loop) == 1, 20), launches(rig.a, loop))
+        said = rig.a.run("node", "open", theirs, loop)
+        time.sleep(2)
+        check("the Mac's name works too, and a running loop is left alone",
+              said.returncode == 0 and launches(rig.a, loop) == 1, said.text)
+        rig.a.run("node", "stop", here, loop)
+        said = rig.a.run("node", "open", here, loop)
+        check("a stopped one is refused", said.returncode == 3 and "stopped" in said.text, said.text)
+    said = rig.a.run("node", "open", here, str(uuid.uuid4()))
+    check("so is one that is not there", said.returncode == 3 and "no loop" in said.text, said.text)
+    mine = make(rig.local, "turnBased")
+    said = rig.mac.run("node", "open", rig.local, mine)
+    time.sleep(2)
+    check("a daemon that is no host leaves it to the pane",
+          said.returncode == 0 and launches(rig.mac, mine) == 0, said.text)
+    rig.a.kill()
+    said = rig.a.run("node", "open", here, mine)
+    check("without a daemon it can be asked again", said.returncode in (69, 75), said.text)
+    rig.a.start()
+
+
 def plain(text, rig):
     """`text` without what differs from run to run. Project files are named by a hash of a
     path in the throwaway folder."""
@@ -582,7 +780,7 @@ def raw_replies(binary, binaries):
                     "mailroomPost": {"text": "hello"}}}},
                 {"mailbox": room}, {"openGlobalGraph": {}},
                 {"openProject": {"path": "codespace://a/srv/app"}},
-                {"nameProjects": {"_0": []}}, {"listRecentProjects": {}},
+                {"nameProjects": {"_0": []}}, {"hostSettings": {"_0": {}}}, {"listRecentProjects": {}},
             ):
                 data = json.dumps(command).encode()
                 client.sendall(struct.pack(">I", len(data)) + data)
@@ -614,7 +812,7 @@ def flag_off(binaries, before):
         Burst.judge_again()
         new = [
             name for name in os.listdir(rig.mac.support)
-            if name.startswith("hub") or name in ("relay", "hosted", "t", "remote-delegated.json")]
+            if name.startswith(("hub", "host-")) or name in ("relay", "hosted", "t", "remote-delegated.json")]
         check("no file of this feature appears, also after a sweep", not new, new)
         ssh = subprocess.run(
             ["pgrep", "-f", f"ssh -F {rig.root}"], capture_output=True, text=True).stdout
@@ -639,6 +837,7 @@ def main():
     rounds = options.rounds
     parts = {
         "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
+        "supplies": supplies, "deletion": deletion, "opening": opening,
         "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
         "kill-3": lambda rig: kills(rig, 2, rounds)}
     if not options.only:
