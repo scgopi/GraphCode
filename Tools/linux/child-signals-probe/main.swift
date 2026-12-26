@@ -199,20 +199,28 @@ import Foundation
     }
   }
 
-  /// The end counts, not the grandchild that still holds the terminal.
+  /// Foundation hears of an end when a socket closes that every descendant inherits. One that
+  /// let go of it holds nothing up, though it still has the terminal; one that kept it delays
+  /// the end until it is over itself.
   private func grandchildrenHoldNothingUp() async {
-    let missed = Heard()
-    await each(10) { round in
-      let command =
-        "trap '' HUP; (for f in /proc/self/fd/*; do n=${f##*/}; "
-        + "[ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done; exec sleep 15) & echo last \(round)"
-      let session = try? PTYProcessSession(executable: "/bin/bash", arguments: ["-c", command])
-      let result = await withDeadline(.seconds(10)) { await session?.waitCollectingOutput() }
-      if (result ?? nil)?.output.contains("last \(round)") != true { missed.add() }
+    let letGo = """
+      for open in /proc/$BASHPID/fd/*; do open=${open##*/}; \
+      [ $open -le 2 ] || eval "exec $open>&-"; done 2>/dev/null
+      """
+    for (name, script) in [
+      ("only the terminal", "(\(letGo); exec sleep 20) &"), ("everything", "sleep 1 &"),
+    ] {
+      let missed = Heard()
+      await each(10) { round in
+        let session = try? PTYProcessSession(
+          executable: "/bin/bash", arguments: ["-c", "trap '' HUP; \(script) echo last \(round)"])
+        let result = await withDeadline(.seconds(10)) { await session?.waitCollectingOutput() }
+        if (result ?? nil)?.output.contains("last \(round)") != true { missed.add() }
+      }
+      report.check(
+        "a grandchild with \(name) loses no end", missed.total == 0,
+        "missed=\(missed.total) of 120")
     }
-    report.check(
-      "a grandchild with the terminal holds nothing up", missed.total == 0,
-      "missed=\(missed.total) of 120")
   }
 
   private func nothingStaysOpen() async {
