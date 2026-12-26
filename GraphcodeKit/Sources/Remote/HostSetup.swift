@@ -228,7 +228,7 @@ public enum HostSetupError: Error, Equatable, LocalizedError {
     switch self {
     case .notEnabled: return "Remote daemons are not turned on in this version of GraphCode."
     case .notListed:
-      return "This Mac has no project on a GraphCode daemon there. Nothing was sent to the host."
+      return "This Mac has no project on a GraphCode daemon there, so it does not update the host."
     case .nothingToUpdate:
       return "GraphCode's daemon is not installed on the host. Nothing was changed there."
     case .codespace: return "GraphCode cannot set up its own daemon in a codespace."

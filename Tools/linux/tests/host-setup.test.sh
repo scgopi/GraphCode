@@ -128,7 +128,7 @@ whole_life() { # systemd|detached
   has "check accepts the host" "$out" '^refusal=$'
   has "check counts the session" "$out" '^sessions=1$'
   has "without the flag it is not set up" "$(drive_flag_off install "$work/files-1.0.0" 1.0.0)" '^error=.*not turned on'
-  has "nor updated before it is in the list" "$(drive_flag_off update "$work/files-1.0.0" 1.0.0)" '^error=.*Nothing was sent'
+  has "nor updated before it is in the list" "$(drive_flag_off update "$work/files-1.0.0" 1.0.0)" '^error=.*does not update the host'
   drive_flag_off delegate
   has "nor when it has no daemon to update" "$(drive_flag_off update "$work/files-1.0.0" 1.0.0)" '^error=.*not installed on the host'
   has "nor by a caller that did not look first" "$(as_script receive 1.0.0-aaaaaaaa \
