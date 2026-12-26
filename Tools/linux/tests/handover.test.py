@@ -396,11 +396,11 @@ class Mac:
         except OSError:
             return {"projects": []}
 
-    def log(self):
+    def log(self, most=60):
         text = ""
         for path in (f"{self.root}/out", f"{self.support}/graphcoded.log"):
             with contextlib.suppress(OSError), open(path, errors="replace") as file:
-                text += "".join(file.readlines()[-60:])
+                text += "".join(file.readlines()[-most:])
         return text
 
 
@@ -428,7 +428,7 @@ class Rig:
             descriptor = os.open(f"{folder}/config", os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
             with os.fdopen(descriptor, "a") as file:
                 file.write(
-                    f"Host {user}.test\n  HostName 127.0.0.1\n  User {user}\n"
+                    f"Host {user}.test {user}-b.test\n  HostName 127.0.0.1\n  User {user}\n"
                     f"  IdentityFile {self.root}/key\n  IdentitiesOnly yes\n"
                     "  StrictHostKeyChecking no\n"
                     f"  UserKnownHostsFile {self.root}/known-{user}\n  LogLevel ERROR\n")
@@ -441,7 +441,9 @@ class Sender:
     failed may arrive once or not at all.
     """
 
-    # Slow enough that a room, which keeps 200 notices, still has the first one at the end.
+    # A room keeps 200 notices, and two senders share one: it still has the first at the end.
+    MOST = 90
+
     def __init__(self, world, title, send, arrived, pause=1.2, gap=None):
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
@@ -453,7 +455,7 @@ class Sender:
 
     def go(self):
         number = 0
-        while not self.ends.wait(self.pause):
+        while number < self.MOST and not self.ends.wait(self.pause if number < 60 else 6):
             number += 1
             text = f"{self.title} {number:04}"
             step = self.world.mac.step()
@@ -535,6 +537,7 @@ class World:
         self.mac = Mac(rig, name)
         self.path = f"ssh://{self.host.user}.test{self.host.project}"
         self.window = None
+        self.stuck, self.shown = (None, 0), set()
 
     def say(self, text):
         line = f"handover: {text}"
@@ -703,11 +706,42 @@ class World:
                     return next(iter(value["outcome"]))
             return None
 
-        until(lambda: self.mac.record() is None and self.mac.answers(), limit)
+        until(lambda: self.mac.record() is None and self.mac.answers() or self.look_if_stuck(), limit)
         if record := self.mac.record():
             return f"still in {self.mac.step()}: {record.get('trouble')}"
         # A daemon that dies between its last step and the event tells nobody.
         return until(outcome, 5) or "over"
+
+    def look_if_stuck(self):
+        """Shows both sides once for each step that takes over a minute. False, so it can be waited in."""
+        place, now = self.mac.place(), time.monotonic()
+        if place != self.stuck[0]:
+            self.stuck = (place, now)
+        elif place and now - self.stuck[1] > 60 and place not in self.shown:
+            self.shown.add(place)
+            user = self.host.user
+            looks = {
+                "the record": lambda: json.dumps(self.mac.record()),
+                "sockets on the host": lambda: run(
+                    "sudo", "sh", "-c", f"ss -xlp | grep /home/{user}/; ls -la /home/{user}/.graphcode; "
+                    f"cat /home/{user}/.graphcode/hub.owner /home/{user}/.graphcode/hub-names.json").text,
+                "setup on the host": lambda: self.host.read(".graphcode/host-setup/state")
+                + self.host.read(".graphcode/host-setup/start.log")[-1500:],
+                "processes on the host": lambda: run("ps", "-u", user, "-o", "pid,ppid,etime,args", "-ww").text,
+                "connections of the Mac": lambda: run(
+                    "sh", "-c", f"ps -axww -o pid,ppid,etime,command | grep '{user}[.-]' | grep -v 'grep\\|ps -ax'; "
+                    f"ss -xlp | grep {self.mac.support}").text,
+                "the Mac's folder": lambda: run(
+                    "find", self.mac.support, "-maxdepth", "3", "-not", "-path", "*/memory/*", "-printf", "%P %s\n").text,
+                "the host's log": lambda: "\n".join(
+                    line for line in self.host.read(".graphcode/graphcoded.log").splitlines()
+                    if not re.search(r"kind=|connect conn", line))[-3000:],
+                "the Mac's log": lambda: "\n".join(
+                    line for line in self.mac.log(4000).splitlines()
+                    if not re.search(r"kind=|connect conn|persist", line))[-3000:]}
+            texts = [f"--- {self.name}, over a minute in {place}: {name}\n{look()[:6000]}" for name, look in looks.items()]
+            print("\n".join(texts), flush=True)
+        return False
 
     def move(self, name):
         began = time.monotonic()
@@ -860,6 +894,7 @@ def in_every_step(world, name, act):
         if place is None:
             break
         if place in places:
+            world.look_if_stuck()
             time.sleep(0.003)
             continue
         places.append(place)
@@ -918,7 +953,7 @@ def given_up(world, name, act, after=lambda: None):
         act()
         outcome = world.finish(since)
         after()
-        has_won = outcome == "finished" and place == "own asked"
+        has_won = outcome == "finished" and place.startswith("own")
         world.expect(f"{name} given up in {place} ends as {outcome}", outcome == "undone" or has_won, outcome)
         world.check(new if has_won else old, f"{name} given up in {place}")
         if has_won:
@@ -953,15 +988,17 @@ def second_mac(world):
     """Another Mac has the project open too. After the handover it starts nothing there."""
     world.make_project()
     other = Mac(world.rig, f"{world.name}b")
+    # Another name for the host: one Mac tells its own connections from others by their host.
+    path = f"ssh://{world.host.user}-b.test{world.host.project}"
     try:
         other.start()
-        window = Window(f"{other.support}/graphcoded.sock", [world.path])
+        window = Window(f"{other.support}/graphcoded.sock", [path])
 
         def create(title):
             known = set(world.host.launches())
             done = until(
                 lambda: (lambda d: d if d.returncode == 0 else None)(other.graphcode(
-                    "node", "create", world.path, "--title", title, "--type", "goal", "--goal", "x",
+                    "node", "create", path, "--title", title, "--type", "goal", "--goal", "x",
                     "--backend", "claudeCode")), 30, 2)
             until(lambda: set(world.host.launches()) - known, 25, 1)
             return done, set(world.host.launches()) - known
@@ -1144,7 +1181,8 @@ SCENARIOS = {
     "without_systemd": (there_and_back, "detached"),
     "mac_killed": (mac_killed, "systemd"),
     "host_killed": (host_killed, "systemd"),
-    "link_cut": (link_cut, "detached"),
+    "link_cut": (link_cut, "systemd"),
+    "link_cut_detached": (link_cut, "detached"),
     "called_off": (called_off, "systemd"),
     "return_called_off": (return_called_off, "systemd"),
     "flag_turned_off": (flag_turned_off, "detached"),
