@@ -116,7 +116,15 @@ import PackageDescription
     swiftSettings: [.swiftLanguageMode(.v5)]
   )
   let cliDependencies: [Target.Dependency] = ["GraphcodeKit", "MailroomKit"]
-  let platformTestTargets: [Target] = []
+  let platformTestTargets: [Target] = [
+    // Runs host setup against a real sshd in CI. Built only when asked for by name.
+    .executableTarget(
+      name: "host-setup-driver",
+      dependencies: ["GraphcodeKit"],
+      path: "Tools/linux/host-setup-driver",
+      swiftSettings: [.swiftLanguageMode(.v5)]
+    )
+  ]
 #endif
 
 let package = Package(

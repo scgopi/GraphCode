@@ -167,6 +167,9 @@ public enum RemoteGraphAccess {
       + "a=sys.argv[1]; m=json.loads(\(decode)); "
       + "exec('def w(p,c):\\n"
       + " d=os.path.dirname(os.path.expanduser(p))\\n"
+      // `HostDaemonMark`: a host with its own daemon has the real CLI there, read-only.
+      + " if p.endswith(\"/graphcode\") and "
+      + "os.path.exists(os.path.dirname(d)+\"/host-daemon.on\"): return\\n"
       + " os.makedirs(d,exist_ok=True)\\n"
       + " b=c.encode()\\n"
       + " if p.endswith(\"/bridge-state.json\"):\\n"

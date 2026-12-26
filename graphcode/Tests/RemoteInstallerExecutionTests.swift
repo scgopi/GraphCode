@@ -80,6 +80,29 @@ struct RemoteInstallerExecutionTests {
   }
 
   @Test(.enabled(if: hasPython3))
+  func aHostWithItsOwnDaemonKeepsItsCLIAndGetsTheRest() throws {
+    let home = try scratchHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let support = home.appendingPathComponent(".graphcode")
+    let shim = support.appendingPathComponent("bin/graphcode")
+    try FileManager.default.createDirectory(
+      at: shim.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: support.appendingPathComponent(HostDaemonMark.fileName))
+    try "the host's own".write(to: shim, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shim.path)
+    let briefing = RemoteGraphAccess.briefingPath(forProjectPath: "/home/dev/widget")
+    let script = try #require(
+      RemoteGraphAccess.installerScript(
+        files: [RemoteGraphAccess.cliInstallPath: "a client", briefing: "briefing text"],
+        neutered: false))
+
+    #expect(try run(script, home: home) == 0)
+    #expect(try String(contentsOf: shim, encoding: .utf8) == "the host's own")
+    let landed = home.appendingPathComponent(String(briefing.dropFirst(2)))
+    #expect(try String(contentsOf: landed, encoding: .utf8) == "briefing text")
+  }
+
+  @Test(.enabled(if: hasPython3))
   func aDeliveredShimIsAProgramPythonCanRun() throws {
     // The shim is delivered as source and then run as a command. A manifest that lands
     // it byte-perfect is still useless if the bytes do not parse.
