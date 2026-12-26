@@ -29,6 +29,13 @@ public struct ProjectNames: Equatable, Sendable {
     /// A folder on the Mac whose path is also a delegated project's name on the host.
     /// Passed on unchanged it would reach the wrong project.
     case ambiguous(String)
+    /// A folder on the host that the Mac would take for its own folder of the same path.
+    case hostOnly(String)
+  }
+
+  private enum Destination {
+    case mac(isHostOnly: (String) -> Bool)
+    case host
   }
 
   private let hostNames: [String: String]
@@ -66,7 +73,23 @@ public struct ProjectNames: Equatable, Sendable {
   /// Towards the host, a command must be about a project it owns. Towards the Mac, a name
   /// this host does not own passes unchanged: the host is forwarding a command for a
   /// project somewhere else, which it already calls by the Mac's name.
-  public func translate(_ command: DaemonCommand, to side: Side) throws -> DaemonCommand {
+  ///
+  /// A bare path is the exception, because it means a different folder on each machine and
+  /// only the host can tell which one was meant. So the host must be asked before a command
+  /// leaves it: `isHostOnly` gets each such path, canonically spelled, and answers whether
+  /// the host has a project or a folder there, in which case the command is refused. On the
+  /// host, `ProjectNames([])` is enough to ask. The Mac may pass `{ _ in false }` for a
+  /// command from a host that did so. Left out, every bare path is refused.
+  public func translate(
+    _ command: DaemonCommand, to side: Side, isHostOnly: @escaping (String) -> Bool = { _ in true }
+  ) throws -> DaemonCommand {
+    switch side {
+    case .mac: return try translate(command, to: .mac(isHostOnly: isHostOnly))
+    case .host: return try translate(command, to: .host)
+    }
+  }
+
+  private func translate(_ command: DaemonCommand, to side: Destination) throws -> DaemonCommand {
     switch command {
     case .openProject(let path):
       return .openProject(path: try commandName(path, to: side))
@@ -104,10 +127,10 @@ public struct ProjectNames: Equatable, Sendable {
     }
   }
 
-  private func translate(_ command: GraphCommand, to side: Side) throws -> GraphCommand {
+  private func translate(_ command: GraphCommand, to side: Destination) throws -> GraphCommand {
     switch command {
     case .createNode(var draft):
-      draft.worktree = draft.worktree.map { translate($0, to: side) }
+      draft.worktree = try draft.worktree.map { try translate($0, to: side) }
       draft.subGraph = try draft.subGraph.map { try translate($0, to: side) }
       return .createNode(draft)
     case .createEdge(let from, let to, let spec):
@@ -138,6 +161,8 @@ public struct ProjectNames: Equatable, Sendable {
   /// must not be able to replace the graph of a project on the Mac or on another host.
   /// Lists of projects are filtered instead, so one entry never costs the reader the rest.
   public func translate(_ event: DaemonEvent, to side: Side) throws -> DaemonEvent {
+    // What the host shows of its own graph may mention its own folders.
+    let side: Destination = side == .mac ? .mac(isHostOnly: { _ in false }) : .host
     switch event {
     case .graphChanged(let graph):
       _ = try eventName(graph.project.path, to: side)
@@ -162,7 +187,7 @@ public struct ProjectNames: Equatable, Sendable {
 
   // MARK: - Values that carry a name
 
-  private func translate(_ request: GraphImportRequest, to side: Side) throws
+  private func translate(_ request: GraphImportRequest, to side: Destination) throws
     -> GraphImportRequest
   {
     var copy = request
@@ -170,7 +195,7 @@ public struct ProjectNames: Equatable, Sendable {
     return copy
   }
 
-  private func translate(_ graph: LoopGraph, to side: Side) throws -> LoopGraph {
+  private func translate(_ graph: LoopGraph, to side: Destination) throws -> LoopGraph {
     var copy = graph
     if name(graph.project.path, on: side) != nil {
       copy.project = translate(graph.project, to: side)
@@ -185,28 +210,32 @@ public struct ProjectNames: Equatable, Sendable {
     return copy
   }
 
-  private func translate(_ node: LoopNode, to side: Side) throws -> LoopNode {
+  private func translate(_ node: LoopNode, to side: Destination) throws -> LoopNode {
     var copy = node
-    copy.worktreeBinding = node.worktreeBinding.map { translate($0, to: side) }
+    copy.worktreeBinding = try node.worktreeBinding.map { try translate($0, to: side) }
     copy.subGraph = try node.subGraph.map { try translate($0, to: side) }
     return copy
   }
 
-  private func translate(_ spec: EdgeSpec, to side: Side) throws -> EdgeSpec {
+  private func translate(_ spec: EdgeSpec, to side: Destination) throws -> EdgeSpec {
     var copy = spec
     copy.spawnTargetProjectPath = try reference(spec.spawnTargetProjectPath, to: side)
     return copy
   }
 
   /// `worktreePath` is a folder on the host under either name, so only the repository moves.
-  private func translate(_ worktree: WorktreeRef, to side: Side) -> WorktreeRef {
+  private func translate(_ worktree: WorktreeRef, to side: Destination) throws -> WorktreeRef {
     var copy = worktree
-    copy.repositoryPath = name(worktree.repositoryPath, on: side) ?? worktree.repositoryPath
+    if let name = name(worktree.repositoryPath, on: side) {
+      copy.repositoryPath = name
+    } else {
+      try refuseHostOnly(worktree.repositoryPath, to: side)
+    }
     return copy
   }
 
   /// The label is derived from the path on each side, so it changes with it.
-  private func translate(_ project: ProjectRef, to side: Side) -> ProjectRef {
+  private func translate(_ project: ProjectRef, to side: Destination) -> ProjectRef {
     guard let path = name(project.path, on: side) else { return project }
     var copy = project
     copy.path = path
@@ -218,32 +247,46 @@ public struct ProjectNames: Equatable, Sendable {
 
   // MARK: - Names
 
-  private func name(_ path: String, on side: Side) -> String? {
+  private func name(_ path: String, on side: Destination) -> String? {
     switch side {
     case .mac: return hostName(forEither: path).flatMap { macNames[$0] }
     case .host: return hostName(forMacName: path)
     }
   }
 
-  private func commandName(_ path: String, to side: Side) throws -> String {
+  private func commandName(_ path: String, to side: Destination) throws -> String {
     if let name = name(path, on: side) { return name }
-    if side == .mac { return path }
+    guard case .host = side else {
+      try refuseHostOnly(path, to: side)
+      return path
+    }
     try refuseAmbiguous(path)
     throw TranslationError.notDelegated(path)
   }
 
-  private func eventName(_ path: String, to side: Side) throws -> String {
+  private func eventName(_ path: String, to side: Destination) throws -> String {
     if let name = name(path, on: side) { return name }
-    if side == .mac { throw TranslationError.notDelegated(path) }
+    guard case .host = side else { throw TranslationError.notDelegated(path) }
     try refuseAmbiguous(path)
     return path
   }
 
-  private func reference(_ path: String?, to side: Side) throws -> String? {
+  private func reference(_ path: String?, to side: Destination) throws -> String? {
     guard let path else { return nil }
     if let name = name(path, on: side) { return name }
-    if side == .host { try refuseAmbiguous(path) }
+    switch side {
+    case .mac: try refuseHostOnly(path, to: side)
+    case .host: try refuseAmbiguous(path)
+    }
     return path
+  }
+
+  private func refuseHostOnly(_ path: String, to side: Destination) throws {
+    guard case .mac(let isHostOnly) = side, path != LoopGraphScope.globalPath,
+      RemoteProjectLocation.parse(projectPath: path) == nil,
+      isHostOnly(ProjectRegistry.canonicalize(path))
+    else { return }
+    throw TranslationError.hostOnly(path)
   }
 
   private func refuseAmbiguous(_ path: String) throws {
