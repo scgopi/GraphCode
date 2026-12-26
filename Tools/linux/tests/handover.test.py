@@ -567,6 +567,7 @@ class Sender:
             if text in self.sent and text not in got:
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
+                self.world.missing.append((self, text))
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
 
@@ -583,7 +584,7 @@ class World:
         self.mac = Mac(rig, name)
         self.path = f"ssh://{self.host.user}.test{self.host.project}"
         self.window = None
-        self.stuck, self.shown = (None, 0), set()
+        self.stuck, self.shown, self.missing = (None, 0), set(), []
 
     def say(self, text):
         line = f"handover: {text}"
@@ -895,6 +896,9 @@ class World:
         self.say(f"     {self.name}: the host still has {self.host.files(r'[^/]+(/[^/]+)?')}")
 
     def close(self):
+        for sender, text in self.missing:
+            came = "came after all, late" if text in sender.got() else "never came"
+            self.say(f"     {self.name}: {text} {came}")
         if self.window:
             self.window.closed = True
         self.mac.stop()
