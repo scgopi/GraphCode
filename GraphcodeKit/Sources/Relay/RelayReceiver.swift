@@ -50,9 +50,13 @@ public actor RelayReceiver {
       do {
         try await ledger.record(relayed)
       } catch {
+        await store.deliverRelayed()
         return .retryLater("applied, but the record of it could not be saved: \(error)")
       }
       await store.forgetRelayed(ledger.known(among: store.unrecordedRelays))
+      // Not before the record: its flush would hold up the save that follows the typing, and
+      // a crash in between types the message again.
+      await store.deliverRelayed()
       return .applied
     }
   }

@@ -203,11 +203,10 @@ public struct ProjectPersistence: Sendable {
   }
 
   private static func write(_ data: Data, to url: URL, durably: Bool) throws {
-    if durably {
-      try DurableFile.replace(url, with: data)
-    } else {
-      try data.write(to: url, options: .atomic)
-    }
+    // Durable or not: this much outlives the process, and the flush takes milliseconds in
+    // which a crash would have a message typed again.
+    try data.write(to: url, options: .atomic)
+    if durably { try DurableFile.replace(url, with: data) }
   }
 
   /// The room did not change, but the save that wrote it may not have been a durable one.
