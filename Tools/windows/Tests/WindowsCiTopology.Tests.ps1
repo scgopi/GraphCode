@@ -326,6 +326,58 @@ Assert-Contract ($aggregate -match
   'Assert-CiPartResults\.ps1 -NeedsJson \$env:NEEDS_JSON -Required \$env:WINDOWS_REQUIRED') `
   "the required windows-spikes aggregate must fail closed over the dedicated runner job"
 
+# windows-shell has no part left when the classifier leaves out both the self-tests and
+# the release checks. Its own requirement expression is evaluated here and handed to the
+# real gate, so the two cannot disagree about such a run.
+$shellWorkflow = (Get-Content (Join-Path $repoRoot ".github\workflows\windows-shell.yml") -Raw).Replace("`r`n", "`n")
+$shellAggregate = (Get-WorkflowJobs $shellWorkflow)["windows-shell"]
+$requirement = [regex]::Match($shellAggregate, '(?m)^      WINDOWS_REQUIRED: \$\{\{ (.+) \}\}[ \t]*$')
+Assert-Contract $requirement.Success "windows-shell must state when it is required"
+$gateScript = Join-Path $repoRoot "Tools/windows/Assert-CiPartResults.ps1"
+$selfTestParts = @("shell-unit", "packaging-contracts", "packaging-harness")
+$releaseParts = @("shell-integration", "packaging-real")
+foreach ($case in @(
+    @{ Name = "everything left out"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "false"; Release = "false"; Pass = $true },
+    @{ Name = "everything left out, but one part failed"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "false"; Release = "false"; Odd = "failure"; Pass = $false },
+    @{ Name = "everything left out, but one part ran"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "false"; Release = "false"; Odd = "success"; Pass = $false },
+    @{ Name = "self-tests required"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "true"; Release = "false"; Pass = $true },
+    @{ Name = "a required self-test was skipped"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "true"; Release = "false"; Odd = "skipped"; Pass = $false },
+    @{ Name = "a required self-test was cancelled"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "true"; Release = "false"; Odd = "cancelled"; Pass = $false },
+    @{ Name = "only the release checks required"; Event = "pull_request"; Changes = "success"; Windows = "true"; Self = "false"; Release = "true"; Pass = $true },
+    @{ Name = "no Windows path changed"; Event = "pull_request"; Changes = "success"; Windows = "false"; Self = "false"; Release = "false"; Pass = $true },
+    @{ Name = "the classifier failed and a part was skipped"; Event = "pull_request"; Changes = "failure"; Windows = ""; Self = ""; Release = ""; Odd = "skipped"; Pass = $false },
+    @{ Name = "a part was skipped on main"; Event = "push"; Changes = "success"; Windows = "true"; Self = "true"; Release = "true"; Odd = "skipped"; Pass = $false })) {
+  $expression = $requirement.Groups[1].Value
+  foreach ($pair in @(
+      @("github.event_name", $case.Event), @("needs.changes.result", $case.Changes),
+      @("needs.changes.outputs.windows_selftests", $case.Self),
+      @("needs.changes.outputs.windows_release", $case.Release),
+      @("needs.changes.outputs.windows", $case.Windows))) {
+    $expression = $expression.Replace($pair[0], "'$($pair[1])'")
+  }
+  $expression = $expression.Replace("==", "-eq").Replace("!=", "-ne").Replace("&&", "-and").Replace("||", "-or")
+  Assert-Contract ($expression -match "^(?:'[a-z_]*'|-eq|-ne|-and|-or|[() ])+$") `
+    "the windows-shell requirement uses something this check cannot evaluate: $expression"
+  # GitHub binds && tighter than ||; PowerShell does not, so the grouping must be written out.
+  Assert-Contract ($expression -notmatch "-and[^()]*-or|-or[^()]*-and") `
+    "the windows-shell requirement must group && and || with parentheses: $expression"
+  $required = if (& ([scriptblock]::Create($expression))) { "true" } else { "false" }
+  $leftOut = @()
+  if ($case.Release -eq "false") { $leftOut += $releaseParts }
+  if ($case.Self -eq "false") { $leftOut += $selfTestParts }
+  $needs = [ordered]@{ changes = @{ result = $case.Changes } }
+  foreach ($part in $selfTestParts + $releaseParts) {
+    $needs[$part] = @{ result = if ($leftOut -ccontains $part -or $case.Windows -eq "false") { "skipped" } else { "success" } }
+  }
+  if ($case.Odd) { $needs["shell-unit"].result = $case.Odd }
+  $passed = $true
+  try {
+    & $gateScript -NeedsJson ($needs | ConvertTo-Json -Compress) -Required $required -LeftOut ($leftOut -join ",") | Out-Null
+  } catch { $passed = $false }
+  Assert-Contract ($passed -eq $case.Pass) `
+    "windows-shell decided wrongly for '$($case.Name)' (required=$required, passed=$passed)"
+}
+
 $hardeningRunnerStep = [regex]::Match(
   $hardeningJobs["deterministic"],
   '(?ms)^      - name: Verify complete compiled validation runner contract\s+.*?(?=^      - |\z)'
