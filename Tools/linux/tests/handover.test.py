@@ -476,6 +476,8 @@ class Sender:
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and in order",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
+        for text, reason in self.failed.items():
+            self.world.say(f"     {self.world.name}: {text} was refused {reason}")
 
 
 class World:
