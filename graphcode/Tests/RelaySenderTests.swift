@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+
+@testable import GraphcodeKit
+
+@Suite(.timeLimit(.minutes(1)))
+struct RelaySenderTests {
+  private actor Peer {
+    var reply: RelayReply
+    var delay: Duration = .zero
+    private(set) var texts: [String] = []
+
+    init(_ reply: RelayReply) { self.reply = reply }
+
+    func take(_ command: RelayedCommand) async -> RelayReply {
+      let answer = reply
+      try? await Task.sleep(for: delay)
+      if answer == .applied, case .mailroomPost(let text, _, _) = command.command {
+        texts.append(text)
+      }
+      return answer
+    }
+
+    func now(_ reply: RelayReply, after delay: Duration = .zero) {
+      self.reply = reply
+      self.delay = delay
+    }
+  }
+
+  private func withSender(
+    _ reply: RelayReply, _ body: (RelaySender, Peer) async throws -> Void
+  ) async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-sender-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let peer = Peer(reply)
+    let sender = RelaySender(
+      to: "box", directory: directory, isReachable: { true },
+      transmit: { await peer.take($0) }, onRefused: { _, _ in })
+    try await body(sender, peer)
+  }
+
+  private func post(_ text: String, _ sender: RelaySender) async -> RelaySender.Answer {
+    await sender.send(
+      .mailroomPost(text: text, topic: nil, from: nil), in: "ssh://box/srv/app",
+      limit: .seconds(8))
+  }
+
+  /// The older message ends the pass, so the newer one is never tried.
+  @Test(arguments: [RelayReply.unreachable, .retryLater("closed")])
+  func aSenderBehindAnOlderMessageIsToldAtOnce(reply: RelayReply) async throws {
+    try await withSender(reply) { sender, peer in
+      let started = ContinuousClock.now
+      #expect(await post("one", sender) == .saved)
+      #expect(await post("two", sender) == .saved)
+      #expect(ContinuousClock.now - started < .seconds(2))
+
+      await peer.now(.applied)
+      await sender.drain()
+      #expect(await peer.texts == ["one", "two"])
+    }
+  }
+
+  /// One that comes while a pass is running is sent by it, and must not be told it waits.
+  @Test
+  func sendersAtTheSameTimeAreAllToldItArrived() async throws {
+    try await withSender(.applied) { sender, peer in
+      await peer.now(.applied, after: .milliseconds(20))
+      let answers = await withTaskGroup(of: RelaySender.Answer.self) { group in
+        for index in 0..<20 { group.addTask { await post("\(index)", sender) } }
+        return await group.reduce(into: [RelaySender.Answer]()) { $0.append($1) }
+      }
+      #expect(answers.allSatisfy { $0 == .done })
+      #expect(await peer.texts.count == 20)
+    }
+  }
+}

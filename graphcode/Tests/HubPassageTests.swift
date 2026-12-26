@@ -153,7 +153,9 @@ struct HubPassageTests: ProjectHubTesting {
           return
         }
         #expect(graph.project.name.contains("not connected"))
+        let started = ContinuousClock.now
         #expect(isGraph(await loop.ask(post(text, in: both.other)), of: both.other))
+        #expect(ContinuousClock.now - started < .seconds(3))
         let edit = await loop.ask(create(UUID(), in: both.other))
         #expect(isError(edit, "is not connected") || isError(edit, "did not answer"))
       }

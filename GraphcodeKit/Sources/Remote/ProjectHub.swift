@@ -254,6 +254,8 @@ final class HostedGraphs: @unchecked Sendable {
   private let directory: URL
   private let lock = NSLock()
   private var opened: GraphWriter?
+  /// A save on its way to the disk is in neither the writer's queue nor the file.
+  private var latest: [String: LoopGraph] = [:]
 
   init(directory: URL) {
     self.directory = directory.appendingPathComponent("hosted", isDirectory: true)
@@ -269,9 +271,14 @@ final class HostedGraphs: @unchecked Sendable {
     }
   }
 
-  func save(_ graph: LoopGraph) { writer.save(graph) }
+  func save(_ graph: LoopGraph) {
+    lock.withLock { latest[graph.project.path] = graph }
+    writer.save(graph)
+  }
 
-  func load(_ path: String) -> LoopGraph? { writer.load(path: path) }
+  func load(_ path: String) -> LoopGraph? {
+    lock.withLock { latest[path] } ?? writer.load(path: path)
+  }
 
   func flush() { lock.withLock { opened }?.flush() }
 }
