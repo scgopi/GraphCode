@@ -8,6 +8,12 @@ import Foundation
 
 // A Windows machine is never the host of a handover, and has no `flock`.
 #if !os(Windows)
+  extension Duration {
+    var inSeconds: TimeInterval {
+      TimeInterval(components.seconds) + TimeInterval(components.attoseconds) / 1e18
+    }
+  }
+
   /// How far the host has seen each handover: `<support directory>/handover/<id>.mark`.
   ///
   /// The Mac stops waiting for a call long before the call has to end, so one can get to its work
@@ -18,6 +24,8 @@ import Foundation
       case over
       case damaged
       case locked
+      /// Another call held the lock until this one had no time left.
+      case busy
     }
 
     private struct Mark: Codable {
@@ -40,13 +48,14 @@ import Foundation
     /// Runs `effect` unless the call is late. One at a time on this machine, so a call that takes
     /// the place of another starts after that one has ended.
     ///
-    /// `started` is when this machine got the call. `limit` is for the effect alone and has to be
-    /// shorter than the Mac's: one that hangs would keep the lock from every other handover here.
+    /// `started` is when this machine got the call. `limit` is for the wait and the effect, and has
+    /// to be shorter than the Mac's: one that hangs would keep the lock from every other handover
+    /// here. An effect does not begin with less than `least` left.
     /// Only the end of the process lets go of the lock then, so `expire` is `_exit`, and only a
     /// process made for this one call may do that: never the daemon.
     func perform<Value>(
       _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
-      limit: TimeInterval, expire: @escaping @Sendable () -> Void,
+      limit: TimeInterval, least: TimeInterval = 0, expire: @escaping @Sendable () -> Void,
       _ effect: () throws -> Value
     ) throws -> Value {
       try DurableFile.createDirectory(directory)
@@ -54,8 +63,11 @@ import Foundation
         directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
       guard lock >= 0 else { throw MarkError.locked }
       defer { close(lock) }
-      while flock(lock, LOCK_EX) != 0 {
-        guard errno == EINTR else { throw MarkError.locked }
+      let deadline = ContinuousClock.now + .seconds(limit)
+      while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+        guard errno == EINTR || errno == EWOULDBLOCK else { throw MarkError.locked }
+        guard ContinuousClock.now + .seconds(least) < deadline else { throw MarkError.busy }
+        Thread.sleep(forTimeInterval: 0.05)
       }
       let age = now().timeIntervalSince(started)
       guard age >= 0, age < Self.callsLast else { throw MarkError.over }
@@ -72,9 +84,22 @@ import Foundation
       try DurableFile.replace(
         url, with: JSONEncoder().encode(Mark(position: position, isClosed: closes)))
       let timer = DispatchWorkItem(block: expire)
-      DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: timer)
+      DispatchQueue.global().asyncAfter(
+        deadline: .now() + (deadline - ContinuousClock.now).inSeconds, execute: timer)
       defer { timer.cancel() }
       return try effect()
+    }
+
+    /// Runs `body` while no call of a handover does. Nil at once when one is under way: the
+    /// daemon asks for this, and that call may be waiting for the daemon.
+    func whileIdle<Value: Sendable>(_ body: @Sendable () async -> Value) async -> Value? {
+      guard (try? DurableFile.createDirectory(directory)) != nil else { return nil }
+      let lock = open(
+        directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+      guard lock >= 0 else { return nil }
+      defer { close(lock) }
+      guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return nil }
+      return await body()
     }
 
     /// Both the marks of closed handovers and those whose Mac never came back.
