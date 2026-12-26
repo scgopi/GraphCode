@@ -99,6 +99,7 @@ final class HostDaemon: @unchecked Sendable {
     let replayStore = DaemonReplayStore()
     let received = Counter()
     var policy = DaemonConnectionSession.Policy.unix
+    policy.software = DaemonIdentity.announcedVersion
     policy.capabilities = capabilities
     self.registry = registry
     self.received = received

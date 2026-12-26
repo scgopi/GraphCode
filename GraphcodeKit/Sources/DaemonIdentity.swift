@@ -14,6 +14,11 @@ public enum DaemonIdentity {
       ?? installed ?? "unversioned"
   }
 
+  /// What other machines are told, and nobody while remote daemons are not in use.
+  public static var announcedVersion: String? {
+    RemoteDaemons.isServing ? readable(version) : nil
+  }
+
   /// The version in the folder `HostSetup` installed this daemon into,
   /// `versions/<version>-<digest>`. A Linux program has no Info.plist to say it.
   static func installedVersion(executable: String) -> String? {
