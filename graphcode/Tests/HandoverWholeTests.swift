@@ -269,6 +269,37 @@ struct HandoverWholeTests: ProjectHubTesting {
   }
 
   @Test
+  func aCallOffThatCannotBeWrittenIsTriedAgainInPeace() async throws {
+    try await withWorld { world in
+      try await handOver(world)
+      world.host.setOffline(true)
+      try await world.director.takeBack(world.project)
+      #expect(await settles { await world.told.all.last?.trouble != nil })
+
+      let records = world.mac.rig.directory.appendingPathComponent("handover").path
+      let mayWrite = { (yes: Bool) in
+        try FileManager.default.setAttributes(
+          [.posixPermissions: yes ? 0o700 : 0o500], ofItemAtPath: records)
+      }
+      let stops = Counter()
+      let tap = DaemonLog.shared.tap { line in
+        if line.contains("event=handover"), line.contains("stopped=") { stops.add() }
+      }
+      defer { DaemonLog.shared.untap(tap) }
+      try mayWrite(false)
+      defer { try? mayWrite(true) }
+      try await world.director.cancel(world.project)
+      #expect(await settles { stops.value > 1 })
+      try await Task.sleep(for: .seconds(1))
+      #expect(stops.value < 12)
+
+      try mayWrite(true)
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+    }
+  }
+
+  @Test
   func aHostThatOwnsAProjectKeepsItsDaemon() async throws {
     try await withWorld { world in
       try await handOver(world)
@@ -360,5 +391,36 @@ struct HandoverWholeTests: ProjectHubTesting {
     #expect(versions.count == order.count && versions == versions.sorted())
     #expect(HostVersion(id: "0.1.92-beta1-0badc0de")?.description == "0.1.92-beta1")
     #expect(HostVersion(id: "0.1.92-beta1") == nil && HostVersion("unversioned") == nil)
+  }
+}
+
+/// A daemon that was killed in a handover and finds its record when it starts again.
+@Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: LoopbackSSH.isAvailable))
+struct HandoverRestartTests: ProjectHubTesting {
+  @Test
+  func aRestartInTheMiddleOfDeliveringLeavesNoMessageBehind() async throws {
+    let node = LoopNode(title: "Runs", loopType: .turnBased)
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withMac(handedOver: false, kept: node) { mac in
+        var record = HandoverRecord(direction: .toMac, macName: mac.remote)
+        record.step = .deliver
+        try HandoverRecords(directory: mac.rig.directory).save(record)
+        let window = await mac.window()
+        let answer = await mac.registry.apply(
+          .graphCommand(
+            projectPath: mac.remote, command: .mailroomPost(text: "held", topic: nil, from: nil)),
+          connectionID: window.id)
+        #expect(answer?.error == nil)
+
+        let side = HandoverOnMac(
+          registry: mac.registry, supportDirectory: mac.rig.directory, workspaces: nil)
+        try await side.deliver(record)
+        let there = ProjectPersistence(baseDirectory: mac.rig.directory)
+        #expect(
+          await settles {
+            there.loadGraph(path: mac.remote)?.mailroom.map(\.body) == ["held"]
+          })
+      }
+    }
   }
 }
