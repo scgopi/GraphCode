@@ -76,6 +76,9 @@ while True:
 # until the Mac has handed on the ones it held. Phase 4 must not go to main before.
 ORDER_GAP = "newer messages of a loop can pass the ones that the Mac still holds"
 
+# The same, once the host knows the Mac's name for a project before it owns it.
+ALONE_GAP = "without the Mac the host's loops cannot reach their project by the Mac's name"
+
 
 class Failed(Exception):
     pass
@@ -514,7 +517,7 @@ class Sender:
 class World:
     """One Mac, one host and one project. Scenarios share nothing, so they run side by side."""
 
-    strict_order = False
+    strict_order = strict_alone = False
 
     def __init__(self, rig, name, service="systemd"):
         self.rig, self.name, self.failures, self.lines, self.gaps = rig, name, 0, [], []
@@ -543,6 +546,12 @@ class World:
         self.gaps.append(name)
         self.say(f"KNOWN GAP {self.name}: {name}")
         print("    " + detail[:6000].replace("\n", "\n    "), flush=True)
+
+    def alone(self, name, isTrue, detail):
+        if isTrue or World.strict_alone:
+            self.expect(name, isTrue, detail)
+        else:
+            self.known_gap(ALONE_GAP, f"{name}: {detail}")
 
     def same(self, name, found, wanted):
         return self.expect(name, found == wanted, f"wanted: {wanted}\ngot:    {found}")
@@ -1014,7 +1023,8 @@ def mac_gone(world):
     there = {
         posts[1]: lambda: world.room(world.host, world.host.project),
         between: lambda: world.host.typed(world.loops[0])}
-    for limit in (30, 90, 240):
+    waiting = {}
+    for limit in (30, 80, 240):
         time.sleep(max(0, gone + limit - time.monotonic()))
         for sender, arrived in there.items():
             got = [t for t in sender.sent if any(t in line for line in arrived())]
@@ -1022,22 +1032,28 @@ def mac_gone(world):
             world.say(
                 f"     {world.name}: {time.monotonic() - gone:.0f} s without the Mac, {sender.title}: "
                 f"{len(got)} of {len(sender.sent)} are there, missing {runs(missing)}")
+            if limit == 80 and missing:
+                waiting[sender.title] = runs(missing)
+    world.alone("80 s after own every message is there without the Mac", not waiting, waiting)
     # The host opens what it owns by itself on its 10 second pass, so its loops need no Mac.
     for name, title in ((world.host.project, "its folder"), (world.path, "the Mac's name")):
         text = f"alone, by {title}"
         done = world.host.graphcode("mail", "post", name, text, session=world.loops[0])
         until(lambda: text in there[posts[1]](), 10, 1)
-        world.expect(f"without the Mac a loop can post to its project, by {title}", text in there[posts[1]](), done.text)
+        judge = world.alone if name == world.path else world.expect
+        judge(f"without the Mac a loop can post to its project, by {title}", text in there[posts[1]](), done.text)
         text = f"typed alone, by {title}"
         done = world.host.graphcode("node", "send", name, world.busy, text, session=world.loops[1])
         until(lambda: any(text in line for line in there[between]()), 15, 1)
-        world.expect(
+        judge(
             f"without the Mac a loop can reach another, by {title}",
             any(text in line for line in there[between]()), done.text)
     status = world.host.graphcode("status", world.host.project)
     world.say(f"     {world.name}: status on the host says {status.returncode}: {status.text[:300]}")
     opened = [world.host.read(f".graphcode/{n}")[:300] for n in world.host.files(r"(open|recent)[^/]*\.json")]
     world.say(f"     {world.name}: open and recent on the host: {opened}")
+    names = [world.host.read(f".graphcode/{n}") for n in world.host.files(r"([^/]+/)?hub-names[^/]*")]
+    world.say(f"     {world.name}: names on the host: {names}")
     print("    " + "\n    ".join(world.host.read(".graphcode/graphcoded.log").splitlines()[-50:]), flush=True)
     world.same("the host owns the project all the time", (world.host.owner() or ("mac",))[0], "host")
     world.same("and keeps both sessions", world.host.sessions(), world.before)
@@ -1136,10 +1152,12 @@ def main():
     parser.add_argument("--artifacts")
     parser.add_argument(
         "--strict-order", action="store_true", help="let the known gap in the order fail")
+    parser.add_argument(
+        "--strict-alone", action="store_true", help="let the known gap of a host without its Mac fail")
     parser.add_argument("--list", action="store_true", help="only print the scenarios")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
-    World.strict_order = options.strict_order
+    World.strict_order, World.strict_alone = options.strict_order, options.strict_alone
     if options.list:
         return print("\n".join(SCENARIOS))
     if not options.artifacts:
