@@ -167,6 +167,52 @@ import Foundation
       "descriptors \(before.0) then \(after.0), threads \(before.1) then \(after.1)")
   }
 
+  private func residentBytes() -> Int {
+    let status = (try? String(contentsOfFile: "/proc/self/status", encoding: .utf8)) ?? ""
+    let line = status.split(separator: "\n").first { $0.hasPrefix("VmRSS") } ?? ""
+    return (Int(line.split(whereSeparator: \.isWhitespace).dropFirst().first ?? "") ?? 0) * 1024
+  }
+
+  /// A daemon starts thousands of children a day and runs for weeks.
+  private func memoryIsGivenBack(
+    after name: String, _ body: @escaping @Sendable (Int) async -> Void
+  ) async {
+    await each(170, body)
+    try? await Task.sleep(for: .seconds(1))
+    let before = residentBytes()
+    await each(340, body)
+    try? await Task.sleep(for: .seconds(1))
+    let perChild = (residentBytes() - before) / (12 * 340)
+    report.check("\(name) gives its memory back", perChild < 400, "\(perChild) bytes per child")
+  }
+
+  private func memoryIsGivenBack() async {
+    await memoryIsGivenBack(after: "a terminal child") { _ in
+      _ = await (try? PTYProcessSession(executable: "/bin/true", arguments: []))?
+        .waitUntilFinished()
+    }
+    await memoryIsGivenBack(after: "a listing") { _ in
+      _ = await ZmxSessionLauncher.runCollectingOutput(URL(fileURLWithPath: "/bin/true"), [])
+    }
+    await memoryIsGivenBack(after: "a goal check") { _ in
+      _ = await ShellPredicateEvaluator.evaluate(ShellPredicate(command: "true"))
+    }
+  }
+
+  /// The end counts, not the grandchild that still holds the terminal.
+  private func grandchildrenHoldNothingUp() async {
+    let missed = Heard()
+    await each(10) { round in
+      let session = try? PTYProcessSession(
+        executable: "/bin/sh", arguments: ["-c", "trap '' HUP; sleep 20 & echo last \(round)"])
+      let result = await withDeadline(.seconds(10)) { await session?.waitCollectingOutput() }
+      if (result ?? nil)?.output.contains("last \(round)") != true { missed.add() }
+    }
+    report.check(
+      "a grandchild with the terminal holds nothing up", missed.total == 0,
+      "missed=\(missed.total) of 120")
+  }
+
   private func nothingStaysOpen() async {
     await nothingStaysOpen(after: "a dial that ended") { round in
       _ = await shortDial(round)?.exit()
@@ -248,6 +294,8 @@ import Foundation
     await dialEnds()
     await everyEndIsSeen()
     await nothingStaysOpen()
+    await memoryIsGivenBack()
+    await grandchildrenHoldNothingUp()
     await survivesManyEnds()
     await everyTermIsHeard(heard)
     withExtendedLifetime(shutdown) { report.finish() }
