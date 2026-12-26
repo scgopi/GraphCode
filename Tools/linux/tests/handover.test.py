@@ -1022,6 +1022,23 @@ def mac_gone(world):
             world.say(
                 f"     {world.name}: {time.monotonic() - gone:.0f} s without the Mac, {sender.title}: "
                 f"{len(got)} of {len(sender.sent)} are there, missing {runs(missing)}")
+    # The host opens what it owns by itself on its 10 second pass, so its loops need no Mac.
+    for name, title in ((world.host.project, "its folder"), (world.path, "the Mac's name")):
+        text = f"alone, by {title}"
+        done = world.host.graphcode("mail", "post", name, text, session=world.loops[0])
+        until(lambda: text in there[posts[1]](), 10, 1)
+        world.expect(f"without the Mac a loop can post to its project, by {title}", text in there[posts[1]](), done.text)
+        text = f"typed alone, by {title}"
+        done = world.host.graphcode("node", "send", name, world.busy, text, session=world.loops[1])
+        until(lambda: any(text in line for line in there[between]()), 15, 1)
+        world.expect(
+            f"without the Mac a loop can reach another, by {title}",
+            any(text in line for line in there[between]()), done.text)
+    status = world.host.graphcode("status", world.host.project)
+    world.say(f"     {world.name}: status on the host says {status.returncode}: {status.text[:300]}")
+    opened = [world.host.read(f".graphcode/{n}")[:300] for n in world.host.files(r"(open|recent)[^/]*\.json")]
+    world.say(f"     {world.name}: open and recent on the host: {opened}")
+    print("    " + "\n    ".join(world.host.read(".graphcode/graphcoded.log").splitlines()[-50:]), flush=True)
     world.same("the host owns the project all the time", (world.host.owner() or ("mac",))[0], "host")
     world.same("and keeps both sessions", world.host.sessions(), world.before)
 
