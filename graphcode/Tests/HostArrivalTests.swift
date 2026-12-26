@@ -36,6 +36,185 @@ struct HostArrivalTests: HostLinkTesting {
     ).waiting
   }
 
+  /// Moves the start of the ownership, which is when its record was written.
+  private func written(_ host: Host, secondsAgo: TimeInterval) throws {
+    let path = try #require(ProjectOwnership.realPath(host.project))
+    let file = ProjectOwnership.directory(in: host.support)
+      .appendingPathComponent(ProjectOwnership.fileName(forRealPath: path))
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -secondsAgo)], ofItemAtPath: file.path)
+  }
+
+  private func arrived(_ host: Host) throws -> HandoverArrivals {
+    let arrivals = HandoverArrivals(supportDirectory: host.support)
+    try arrivals.expect(host.project, macName: macName)
+    return arrivals
+  }
+
+  private func delivered(_ registry: ProjectRegistry, _ host: Host) async -> String? {
+    let mac = await client(registry, .v2(version: 2))
+    return await registry.apply(
+      .hostHandover(.init(action: .delivered, projectPath: host.project, limit: 5)),
+      connectionID: mac.id)?.error
+  }
+
+  private func fromTheMac(_ text: String, _ host: Host, id: UUID = UUID()) -> DaemonCommand {
+    .relayedCommand(
+      RelayedCommand(
+        id: id, origin: "mac", projectPath: host.project,
+        command: .mailroomPost(text: text, topic: nil, from: nil)))
+  }
+
+  /// What the Mac held, what waited here for the Mac, and then what is new.
+  @Test
+  func messagesComeInTheOrderTheyWereSent() async throws {
+    try await serving { host in
+      let arrivals = try arrived(host)
+      try host.own("mac", 1)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      await registry.handle(post("2 saved for the Mac", in: macName), connectionID: loop.id)
+      try host.own("host", 2)
+      await registry.handle(post("3 new", in: macName), connectionID: loop.id)
+      let mac = await client(registry, .v2(version: 2))
+      _ = await registry.apply(
+        .hostHandover(.init(action: .start, projectPath: host.project, limit: 5)),
+        connectionID: mac.id)
+      await registry.handle(post("4 new", in: host.project), connectionID: loop.id)
+      _ = await registry.apply(.openProject(path: host.project), connectionID: mac.id)
+      let made = await registry.apply(create(UUID(), in: host.project), connectionID: mac.id)
+      #expect(made?.succeeded == true)
+      #expect(await registry.apply(fromTheMac("1 held", host), connectionID: mac.id)?.error == nil)
+      #expect(await settles { posts(host) == ["1 held"] })
+      await registry.recoverSessions()
+      #expect(posts(host) == ["1 held"])
+
+      let order = ["1 held", "2 saved for the Mac", "3 new", "4 new"]
+      for _ in 0..<2 {
+        #expect(await delivered(registry, host) == nil)
+        #expect(await settles { posts(host) == order })
+      }
+      #expect(await settles { arrivals.load(host.project)?.stage == .settled })
+      await registry.handle(post("5 late", in: macName), connectionID: loop.id)
+      _ = await registry.apply(fromTheMac("6 later still", host), connectionID: mac.id)
+      #expect(await settles { posts(host) == order + ["5 late", "6 later still"] })
+      #expect(await loop.errors.isEmpty)
+      // A record written again begins no new wait.
+      try host.own("host", 3)
+      await registry.handle(post("7", in: macName), connectionID: loop.id)
+      #expect(await settles { posts(host).last == "7" })
+    }
+  }
+
+  @Test
+  func theWaitCountsFromTheStartOfTheOwnership() async throws {
+    try await serving { host in
+      let arrivals = try arrived(host)
+      try host.own("host", 2)
+      let first = await host.registry()
+      let loop = await client(first, .v1)
+      await first.handle(post("a", in: macName), connectionID: loop.id)
+      try written(host, secondsAgo: 50)
+      #expect(!arrivals.hasWaitedLongEnough(host.project))
+      await first.recoverSessions()
+      #expect(posts(host).isEmpty)
+      // Also over a restart, and with a clock that was set back.
+      #expect(arrivals.hasWaitedLongEnough(host.project, now: Date(timeIntervalSinceNow: 10)))
+      #expect(arrivals.hasWaitedLongEnough(host.project, now: Date(timeIntervalSinceNow: -99)))
+      try written(host, secondsAgo: 60)
+      let second = await host.registry()
+      let again = await client(second, .v1)
+      await second.handle(post("b", in: macName), connectionID: again.id)
+      await second.recoverSessions()
+      #expect(await settles { posts(host) == ["a", "b"] })
+    }
+  }
+
+  @Test
+  func takingTheProjectBackDuringTheWaitLosesNothing() async throws {
+    try await serving { host in
+      let arrivals = try arrived(host)
+      try host.own("mac", 1)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      await registry.handle(post("1", in: macName), connectionID: loop.id)
+      try host.own("host", 2)
+      await registry.handle(post("2", in: macName), connectionID: loop.id)
+      let mac = await client(registry, .v2(version: 2))
+      let frozen = await registry.apply(
+        .hostHandover(.init(action: .freeze, projectPath: host.project, limit: 5)),
+        connectionID: mac.id)
+      #expect(frozen?.error == nil)
+      #expect(posts(host) == ["1", "2"])
+      #expect(arrivals.load(host.project)?.stage == .settled)
+      #expect(try await waiting(host).isEmpty)
+    }
+  }
+
+  /// Killed at the two places where one queue is empty and the next is not.
+  @Test(arguments: [HandoverArrivals.Stage.waiting, .delivered])
+  func aHostKilledWhileItBringsThemInOrderGoesOn(_ stage: HandoverArrivals.Stage) async throws {
+    try await serving { host in
+      let arrivals = try arrived(host)
+      try host.own("mac", 1)
+      let first = await host.registry()
+      let loop = await client(first, .v1)
+      for text in ["1", "2"] {
+        await first.handle(post(text, in: macName), connectionID: loop.id)
+      }
+      try host.own("host", 2)
+      for text in ["3", "4"] {
+        await first.handle(post(text, in: macName), connectionID: loop.id)
+      }
+      if stage == .delivered {
+        // The first of the outbox is applied, and the daemon dies before the outbox knows.
+        let done = try #require(try await waiting(host).first)
+        let mac = await client(first, .v2(version: 2))
+        _ = await first.apply(
+          .hostHandover(.init(action: .start, projectPath: host.project, limit: 5)),
+          connectionID: mac.id)
+        let names = ProjectNames([.init(macName: macName, hostName: host.project)])
+        _ = await first.apply(
+          try names.translate(.relayedCommand(done), to: .host), connectionID: mac.id)
+        #expect(await settles { posts(host) == ["1"] })
+      }
+      try arrivals.reach(stage, for: host.project)
+      if stage == .waiting { try written(host, secondsAgo: 61) }
+      let second = await host.registry()
+      await second.recoverSessions()
+      #expect(await settles { posts(host) == ["1", "2", "3", "4"] })
+      #expect(await settles { arrivals.load(host.project)?.stage == .settled })
+    }
+  }
+
+  @Test
+  func moreMessagesThanFitAreRefusedAndTheRestIsKept() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("host", 2)
+      let held = try RelayOutbox(
+        host: host.project, directory: host.support.appendingPathComponent("handover/held"))
+      for number in 1...RelayOutbox.maxItems {
+        try await held.save(
+          RelayedCommand(
+            origin: "handover", projectPath: host.project,
+            command: .mailroomPost(text: "\(number)", topic: nil, from: nil)))
+      }
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      await registry.handle(post("too many", in: macName), connectionID: loop.id)
+      #expect(await loop.errors.first?.contains("not sent: 1000 messages already wait") == true)
+      try written(host, secondsAgo: 61)
+      await registry.recoverSessions()
+      #expect(
+        await settles {
+          HandoverArrivals(supportDirectory: host.support).load(host.project)?.stage == .settled
+        })
+      await registry.handle(post("fits", in: macName), connectionID: loop.id)
+      #expect(await settles { posts(host).suffix(3) == ["999", "1000", "fits"] })
+    }
+  }
+
   /// Loops from before the handover use the Mac's name, and the Mac has not told it yet.
   @Test
   func theHostKnowsTheMacsNameFromTheMomentItOwnsTheProject() async throws {
@@ -52,7 +231,12 @@ struct HostArrivalTests: HostLinkTesting {
       try host.own("host", 2)
       await registry.handle(post("by the Mac's name", in: macName), connectionID: loop.id)
       await registry.handle(post("by its own", in: host.project), connectionID: loop.id)
-      #expect(await settles { posts(host).suffix(2) == ["by the Mac's name", "by its own"] })
+      #expect(await loop.errors.isEmpty)
+      try written(host, secondsAgo: 61)
+      await registry.recoverSessions()
+      #expect(
+        await settles { posts(host) == ["before", "by the Mac's name", "by its own"] })
+      #expect(try await waiting(host).isEmpty)
       #expect(host.persistence.loadOpenProjects() == [host.project])
 
       // The Mac's list, sent once more before the project is in it.

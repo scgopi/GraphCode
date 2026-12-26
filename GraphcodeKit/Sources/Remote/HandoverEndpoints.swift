@@ -110,6 +110,8 @@ protocol HandoverHost: HandoverSide {
   func restoreSettings(_ record: HandoverRecord) async throws
   /// Does nothing while the host owns any project.
   func removeService(_ record: HandoverRecord) async throws
+  /// Every message this Mac held is there, so the host need not hold back newer ones.
+  func delivered(_ record: HandoverRecord) async throws
   /// Forgets the project and every name of it, and checks that the Mac's name is refused.
   func letGo(_ record: HandoverRecord) async throws
   /// The attempt is over: no call of it has an effect any more, except this one again.

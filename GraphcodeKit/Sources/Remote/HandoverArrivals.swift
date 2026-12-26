@@ -6,13 +6,25 @@ import Foundation
 /// It counts from the moment the ownership record names the host, so the host can work on the
 /// project under both its names even when its Mac goes away right then.
 struct HandoverArrivals: Sendable {
+  enum Stage: String, Codable, Sendable {
+    /// The Mac may still hold messages that are older than the ones the loops send here.
+    case waiting
+    case delivered
+    /// Everything older has reached the project.
+    case settled
+  }
+
   struct Arrival: Codable, Equatable, Sendable {
     var version = 1
     var project: String
     var macName: String
+    var stage = Stage.waiting
 
     var names: ProjectNames { ProjectNames([.init(macName: macName, hostName: project)]) }
   }
+
+  /// How long a host waits for its Mac before new messages may pass older ones.
+  static let longestWait: TimeInterval = 60
 
   private static let suffix = ".arrival"
   private let supportDirectory: URL
@@ -30,6 +42,13 @@ struct HandoverArrivals: Sendable {
   func expect(_ project: String, macName: String) throws {
     let pair = try DelegatedProject(macName: macName, hostName: project)
     try save(Arrival(project: project, macName: pair.macName))
+  }
+
+  func reach(_ stage: Stage, for project: String) throws {
+    guard var arrival = load(project), arrival.stage != stage, arrival.stage != .settled
+    else { return }
+    arrival.stage = stage
+    try save(arrival)
   }
 
   func forget(_ project: String) throws {
@@ -56,6 +75,19 @@ struct HandoverArrivals: Sendable {
     return names.sorted().filter { $0.hasSuffix(Self.suffix) }
       .compactMap { read(directory.appendingPathComponent($0)) }
       .filter { record(of: $0.project)?.owner == .host }
+  }
+
+  /// Counts from when the ownership record was written, so a restart does not begin again. A
+  /// clock that was set back ends the wait.
+  func hasWaitedLongEnough(_ project: String, now: Date = Date()) -> Bool {
+    guard let real = ProjectOwnership.realPath(project) else { return true }
+    let file = ProjectOwnership.directory(in: supportDirectory)
+      .appendingPathComponent(ProjectOwnership.fileName(forRealPath: real))
+    guard
+      let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[
+        .modificationDate] as? Date
+    else { return true }
+    return !(0..<Self.longestWait).contains(now.timeIntervalSince(written))
   }
 
   private func record(of project: String) -> ProjectOwnership? {

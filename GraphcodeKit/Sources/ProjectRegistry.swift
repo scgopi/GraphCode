@@ -334,9 +334,14 @@ public actor ProjectRegistry {
   /// On a host, the way to what this machine does not own.
   private lazy var gateway = HubGateway(
     directory: persistenceDirectory, graphs: hostedGraphs,
+    ownsAnything: { [arrivals] in !arrivals.allOwned().isEmpty },
+    applyHere: { [weak self] in await self?.applyHere($0) },
     onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
   private lazy var hubNames = HubNames(directory: persistenceDirectory)
   private lazy var arrivals = HandoverArrivals(supportDirectory: persistenceDirectory)
+  /// When this daemon first held back messages for a project that had just arrived.
+  private var heldSince: [String: ContinuousClock.Instant] = [:]
+  private var settling: Set<String> = []
   private var hubPass = 0
   /// Projects whose store was given up because the other side owns them (`OwnershipCheck`).
   private var letGoPaths: Set<String> = []
@@ -706,6 +711,7 @@ public actor ProjectRegistry {
       // Beside this pass, which has other projects to look after.
       Task { await followHandovers() }
       adoptOwned()
+      await followArrivals()
     }
     await releaseUnfinished()
     let allLoaded = await loadOpenProjects()
@@ -2120,12 +2126,17 @@ public actor ProjectRegistry {
     do {
       switch command.action {
       case .freeze:
+        try await settleArrival(path, within: .seconds(min(max(command.limit, 1), 3_600)))
         try await freeze(
           path, because: "The project is being taken back by a Mac.",
           within: .seconds(min(max(command.limit, 1), 3_600)))
       case .thaw: try await thaw(path)
       case .start: try await startOwned(path)
       case .letGo: try await handBack(path)
+      case .delivered:
+        guard arrivals.owned(path) != nil else { break }
+        try arrivals.reach(.delivered, for: path)
+        Task { try? await settleArrival(path) }
       }
       return ProjectRegistryCommandResult()
     } catch HandoverFailure.refused(let reason) {
@@ -2144,7 +2155,8 @@ public actor ProjectRegistry {
       throw HandoverFailure.refused("\(path) has no graph on this machine that can be read.")
     }
     remember(path)
-    try await thaw(path)
+    guard await holdBackMessages(path) else { return try await thaw(path) }
+    try await start(path)
   }
 
   private func remember(_ path: String) {
@@ -2179,6 +2191,7 @@ public actor ProjectRegistry {
       })
     persistence.forgetProject(path: path)
     try arrivals.forget(path)
+    heldSince[path] = nil
     try hubNames.replace(with: hubNames.names.pairs.filter { $0.hostName != path })
   }
 
@@ -2217,12 +2230,79 @@ public actor ProjectRegistry {
       RemoteDaemons.isHost(directory: persistenceDirectory)
     else { return }
     let path = Self.canonicalize(named, platformPaths: platformPaths)
+    await holdBackMessages(path)
     guard stores[path] == nil, !isKnownHere(path), arrivals.owned(path) != nil else { return }
     adoptOwned()
     guard isKnownHere(path), holds.reason(path) == nil, ownership.refusal(path) == nil else {
       return
     }
     await openForClients(path)
+  }
+
+  /// From the moment this host owns a project until everything older has reached it. False when
+  /// that is over, or there is nothing to wait for.
+  @discardableResult
+  private func holdBackMessages(_ path: String) async -> Bool {
+    guard let arrival = arrivals.owned(path), arrival.stage != .settled else { return false }
+    if heldSince[path] == nil { heldSince[path] = .now }
+    await gate.saveMessages(path)
+    return true
+  }
+
+  private func followArrivals() async {
+    for arrival in arrivals.allOwned() where arrival.stage != .settled {
+      let path = arrival.project
+      guard await holdBackMessages(path), holds.reason(path) == nil, isReadyToSettle(arrival)
+      else { continue }
+      // Beside this pass, which has other projects to look after.
+      Task { try? await settleArrival(path) }
+    }
+  }
+
+  /// By the clock of the wall, so that a restart does not begin again, and by this daemon's own
+  /// time, so that a wrong clock does not make it longer. Whichever ends first.
+  private func isReadyToSettle(_ arrival: HandoverArrivals.Arrival) -> Bool {
+    if arrival.stage != .waiting || arrivals.hasWaitedLongEnough(arrival.project) { return true }
+    guard let since = heldSince[arrival.project] else { return false }
+    return since.duration(to: .now) >= .seconds(HandoverArrivals.longestWait)
+  }
+
+  /// Brings what loops sent to the Mac before this host owned the project, and then what they
+  /// sent since. Everything it rests on is on the disk, so a killed daemon goes on with it.
+  private func settleArrival(_ path: String, within limit: Duration = .zero) async throws {
+    let deadline = ContinuousClock.now + limit
+    while settling.contains(path) {
+      guard ContinuousClock.now < deadline else {
+        throw HandoverFailure.unreachable("the messages are being handed on already")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    guard let arrival = arrivals.owned(path), arrival.stage != .settled else { return }
+    settling.insert(path)
+    defer { settling.remove(path) }
+    try arrivals.reach(.delivered, for: path)
+    try await start(path)
+    await gateway.drain()
+    guard await !gateway.isWaiting(for: arrival.macName) else {
+      throw HandoverFailure.unreachable("older messages could not be handed on yet")
+    }
+    try await release(path)
+    try arrivals.reach(.settled, for: path)
+    heldSince[path] = nil
+  }
+
+  /// A message that was saved for the Mac about a project this host owns by now. Nil when it is
+  /// for the Mac.
+  private func applyHere(_ relayed: RelayedCommand) async -> RelayReply? {
+    guard let arrival = arrivals.owned(macName: relayed.projectPath) else { return nil }
+    guard arrival.stage != .waiting else {
+      return .retryLater("the Mac may still bring older messages")
+    }
+    guard
+      case .relayedCommand(let here)? = try? arrival.names.translate(
+        .relayedCommand(relayed), to: .host), let receiver = try? openRelayReceiver()
+    else { return .retryLater("\(arrival.project) cannot take it yet") }
+    return await receiver.receive(here)
   }
 
   /// Works again on projects whose Mac has not been heard of for too long.
@@ -2398,8 +2478,10 @@ public actor ProjectRegistry {
       return refused
     }
     var graph = await lastGraph(path)
-    graph.waitsForHost =
-      RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host) ?? HubRelay.peer
+    if await gate.reason(path) != nil {
+      graph.waitsForHost =
+        RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host) ?? HubRelay.peer
+    }
     if case .v1 = mode { await send(.graphChanged(graph), to: connectionID) }
     return ProjectRegistryCommandResult(response: .graphChanged(graph))
   }
