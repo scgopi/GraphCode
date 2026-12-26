@@ -1084,9 +1084,10 @@ public actor ProjectRegistry {
       // callbacks and queued save before writer.forget, or it could resurrect the file.
       await stores[canonicalPath]?.finishQueuedCommands()
       let graph = await stores[canonicalPath]?.graph ?? writer.load(path: canonicalPath)
+      let removeMemory = memoryRemover
       for node in graph?.nodesAtAnyDepth ?? [] {
         terminateSession?(node, canonicalPath)
-        NodeMemory.remove(projectPath: canonicalPath, nodeID: node.id)
+        removeMemory(node.id, canonicalPath)
         RemoteAttachmentUpload.removeRemoteMemory(projectPath: canonicalPath, nodeID: node.id)
       }
       // Drop the in-memory store too, or a later reopen would resurrect the graph we
@@ -2172,6 +2173,7 @@ public actor ProjectRegistry {
     let onConnectionFailure: @Sendable (UUID) -> Void = { [weak self] connectionID in
       Task { await self?.removeConnection(connectionID) }
     }
+    let removeMemory = memoryRemover
     let newStore = GraphStore(
       graph: graph,
       onGraphChanged: { [weak self, writer, persistsSynchronously] updatedGraph in
@@ -2224,7 +2226,7 @@ public actor ProjectRegistry {
         NodeMemory.append(entry, projectPath: path, nodeID: nodeID)
       },
       onRemoveMemory: { nodeID in
-        NodeMemory.remove(projectPath: path, nodeID: nodeID)
+        removeMemory(nodeID, path)
         RemoteAttachmentUpload.removeRemoteMemory(projectPath: path, nodeID: nodeID)
       },
       onSyncSessionTitle: { nodeID, title in
@@ -2267,7 +2269,10 @@ public actor ProjectRegistry {
       },
       // Read fresh per command, the way the heartbeat toggle is: the app resolving
       // the beta ramp (or a hand edit) applies to the next post with no restart.
-      onMailroomEnabled: { GraphcodeSettingsStore.load().mailroomEnabled })
+      onMailroomEnabled: { GraphcodeSettingsStore.load().mailroomEnabled },
+      // A Mac's pane for a project of this host only joins sessions.
+      panesLaunchAttendedSessions: GraphStore.platformPanesLaunchAttendedSessions
+        && !RemoteDaemons.isHost(directory: persistenceDirectory))
     stores[path] = newStore
     // Only on first load of this project — a time-based node's session outlives the app
     // but not a reboot, so something has to restart it, and this is the moment the
@@ -2280,6 +2285,18 @@ public actor ProjectRegistry {
     // reboots on its own schedule, so its loops need a repeating check as well.
     if RemoteProjectLocation.parse(projectPath: path) != nil { startRemoteLivenessSweep() }
     return newStore
+  }
+
+  /// Removes a loop's memory folder. On a host also the one under the Mac's name for the
+  /// project, which holds images from before the handover.
+  private var memoryRemover: @Sendable (UUID, String) -> Void {
+    { [persistenceDirectory] nodeID, path in
+      NodeMemory.remove(projectPath: path, nodeID: nodeID)
+      guard RemoteDaemons.isHost(directory: persistenceDirectory),
+        let macName = HubNames(directory: persistenceDirectory).names.macName(forHostName: path)
+      else { return }
+      NodeMemory.remove(projectPath: macName, nodeID: nodeID)
+    }
   }
 
   /// The global graph's reserved path is a `graphcode://` URL, and a remote project's

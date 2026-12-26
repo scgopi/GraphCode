@@ -21,6 +21,7 @@ import PackageDescription
     sources: [
       "Domain",
       "CLI/GraphcodeCommand.swift",
+      "CLI/GraphcodeCommand+Open.swift",
       "IPC",
       "Platform",
       "Relay",
