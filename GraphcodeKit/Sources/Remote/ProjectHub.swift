@@ -179,6 +179,20 @@ actor ProjectHub {
 
   // MARK: - Settings and templates
 
+  /// Why `location`'s machine has not confirmed the Mac's settings, as they are now, on the
+  /// connection there is now, or `nil` when it has. No project may be handed over before.
+  func missingSettings(on location: RemoteProjectLocation) async -> String? {
+    let name = DelegatedProjects.host(of: location)
+    guard let host = hosts[name] else { return "\(location.host) is not connected" }
+    if await host.link.hasConfirmedSettings() { return nil }
+    switch await host.link.state {
+    case .offline(_, let reason), .refused(let reason): return reason
+    case .connecting, .connected:
+      return problems.hosts[name]?.settings
+        ?? "\(location.host) has not confirmed your settings yet"
+    }
+  }
+
   private func supply(_ name: String) async {
     guard let host = hosts[name], host.state == .connected else { return }
     var graphs: [LoopGraph] = []

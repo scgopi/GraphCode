@@ -95,6 +95,11 @@ actor HostSupplier {
     for graph in graphs { await supplyTemplates(of: graph) }
   }
 
+  func hasConfirmedSettings() -> Bool {
+    guard let settings = try? source.settings() else { return false }
+    return confirmed[.settings] == .hostSettings(settings)
+  }
+
   private func supplySettings() async {
     guard understood.contains(ClientCapability.settingsV1.rawValue) else {
       return note(
