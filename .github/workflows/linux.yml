@@ -213,8 +213,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The clock waits for 15 real minutes, too long for a pull request.
-        part: ${{ fromJSON(contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["scenarios", "host_clock"]' || '["scenarios"]') }}
+        # The slow ones wait for limits of up to 15 minutes, too long for a pull request.
+        part: ${{ fromJSON(contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["scenarios", "slow"]' || '["scenarios"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -234,7 +234,7 @@ jobs:
           path: downloaded-artifact
 
       - name: Hand projects over and take them back, keeping every session
-        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact ${{ matrix.part != 'scenarios' && format('--only {0}', matrix.part) || '' }}
+        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact ${{ matrix.part == 'slow' && '--slow' || '' }}
 
   verify-artifacts:
     needs: [changes, artifacts]
