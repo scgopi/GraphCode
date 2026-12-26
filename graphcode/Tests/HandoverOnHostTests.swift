@@ -32,7 +32,7 @@ struct HandoverOnHostTests {
       supportDirectory: nowhere, files: NoFiles(), runner: runner,
       leftovers: HandoverLeftovers(
         supportDirectory: nowhere, runner: runner, retry: .seconds(1),
-        apply: { _ in .applied }, onRefused: { _, _ in }),
+        apply: { _ in .applied }, onRefused: { _, _ in }, onGivenUp: { _ in }),
       missingSettings: { _ in nil }, followHosts: {},
       onDetached: { _ in })
   }
