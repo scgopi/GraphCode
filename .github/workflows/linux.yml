@@ -204,6 +204,32 @@ jobs:
             --artifacts downloaded-artifact \
             --source GraphcodeKit/Sources/Remote/HostSetupScript.swift
 
+  # A whole handover between two real daemons. Like host-setup, on the machine itself.
+  handover:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
+    name: Handover over ssh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh and sshd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh openssh-server
+          sudo systemctl start ssh
+
+      - name: Download the Linux files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-x86_64
+          path: downloaded-artifact
+
+      - name: Hand projects over and take them back, keeping every session
+        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact
+
   verify-artifacts:
     needs: [changes, artifacts]
     if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
