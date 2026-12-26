@@ -155,18 +155,21 @@ struct SavedMailWireTests {
       let persistence = ProjectPersistence(baseDirectory: world)
       let writer = GraphWriter(persistence: persistence)
       let target = LoopNode(title: "Target", loopType: .turnBased, checkDescription: "?")
+      let (begun, begin) = AsyncStream<Void>.makeStream()
       let store = GraphStore(
         graph: LoopGraph(project: ProjectRef(path: "/tmp/gone", name: "p"), nodes: [target]),
         onGraphChanged: { writer.save($0) },
         onSaveDurably: { writer.saveDurably($0, completion: $1) },
         onDeliverMessage: { _, _, _ in
+          begin.yield()
           try? await Task.sleep(for: .milliseconds(200))
           return true
         },
         onReadPresence: { _, _ in PresenceReading(presence: .idle, confidence: .reported) })
       async let sending = store.handle(
         .messageNode(target.id, text: "x", from: nil, followUp: true))
-      try? await Task.sleep(for: .milliseconds(80))
+      let hasBegun = await withDeadline(.seconds(20)) { await begun.first { _ in true } != nil }
+      #expect(hasBegun == true)
       await store.finishQueuedCommands()
       writer.forget(path: "/tmp/gone")
       persistence.deleteGraph(path: "/tmp/gone")

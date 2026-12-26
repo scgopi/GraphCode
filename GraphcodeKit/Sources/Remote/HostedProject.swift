@@ -9,7 +9,10 @@ actor HostedProject {
   private struct Client {
     let channel: DaemonConnectionChannel
     var capabilities: Set<String>
-    var frames = 0
+    /// While a command of its own runs. A v1 client takes the next graph as the answer, so
+    /// a change by someone else must not reach it first.
+    var isHeld = false
+    var missedAChange = false
   }
 
   nonisolated let path: String
@@ -46,11 +49,7 @@ actor HostedProject {
     clients[id] = Client(channel: channel, capabilities: capabilities)
     await channel.join(projectPath: path)
     guard let graph else { return nil }
-    do {
-      try await channel.sendConnectionSnapshot(.graphChanged(graph))
-    } catch {
-      drop(id)
-    }
+    await send(graph, to: id)
     return graph
   }
 
@@ -65,20 +64,38 @@ actor HostedProject {
     clients[id]?.capabilities = capabilities
   }
 
-  /// How many frames this client was sent, or `nil` when it does not have the project open.
-  func framesSent(to id: UUID) -> Int? { clients[id]?.frames }
+  /// Keeps changes from this client until its command is answered: `answer`, or `release`
+  /// after an error.
+  func hold(_ id: UUID) { clients[id]?.isHeld = true }
 
-  /// The graph as it is now, sent to this client if it got nothing since `frames`. A v1
-  /// client takes the next graph as the answer to its command, and must not get two.
-  func answer(_ id: UUID, unlessSentSince frames: Int?) async -> LoopGraph? {
-    guard let graph, let client = clients[id], client.frames == frames else { return graph }
-    clients[id]?.frames += 1
+  /// Sends the whole graph if a change was kept back: the next change would not fit the
+  /// graph this client holds.
+  func release(_ id: UUID) async {
+    guard let client = clients[id], client.isHeld else { return }
+    clients[id]?.isHeld = false
+    clients[id]?.missedAChange = false
+    guard client.missedAChange, let graph else { return }
+    await send(graph, to: id)
+  }
+
+  /// The graph as it is now, sent to this client and returned. A sender whose message waits
+  /// is told so even when the host has never shown its graph.
+  func answer(_ id: UUID, waitsForHost: String?) async -> LoopGraph? {
+    clients[id]?.isHeld = false
+    clients[id]?.missedAChange = false
+    guard var graph = graph ?? waitsForHost.map({ _ in LoopGraph.unseen(path) }) else { return nil }
+    graph.waitsForHost = waitsForHost
+    await send(graph, to: id)
+    return graph
+  }
+
+  private func send(_ graph: LoopGraph, to id: UUID) async {
+    guard let client = clients[id] else { return }
     do {
       try await client.channel.sendConnectionSnapshot(.graphChanged(graph))
     } catch {
       drop(id)
     }
-    return graph
   }
 
   var current: LoopGraph? { graph }
@@ -96,6 +113,7 @@ actor HostedProject {
       hostRevision = next.revision
       revision += 1
       next.revision = revision
+      next.waitsForHost = nil
       graph = next
       save(next)
       await send(.graphChanged(next))
@@ -119,8 +137,11 @@ actor HostedProject {
   private func send(_ event: DaemonEvent, wholeGraph: DaemonEvent? = nil) async {
     var envelopes = replayStore.append(event: event, projectPath: path)
     for (id, client) in clients {
+      guard !client.isHeld else {
+        clients[id]?.missedAChange = true
+        continue
+      }
       let channel = client.channel
-      clients[id]?.frames += 1
       do {
         if case .v1 = channel.mode {
           let readsChanges = client.capabilities.contains(ClientCapability.nodesChanged.rawValue)
@@ -137,5 +158,15 @@ actor HostedProject {
         drop(id)
       }
     }
+  }
+}
+
+extension LoopGraph {
+  /// Stands in for a project of another machine whose graph was never received.
+  static func unseen(_ path: String) -> LoopGraph {
+    let name =
+      RemoteProjectLocation.parse(projectPath: path)?.displayName
+      ?? URL(fileURLWithPath: path).lastPathComponent
+    return LoopGraph(scope: LoopGraphScope(projectPath: path, name: name))
   }
 }

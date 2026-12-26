@@ -92,9 +92,10 @@ final class LoopbackSSH: @unchecked Sendable {
     throw POSIXError(.ETIMEDOUT)
   }
 
-  func dial(hubID: UUID, ssh: String? = nil) -> HostTunnelDial {
+  func dial(hubID: UUID, ssh: String? = nil, daemonSocket: String? = nil) -> HostTunnelDial {
     HostTunnelDial(
-      location: location, hubID: hubID, localSocket: localSocket, daemonSocket: macSocket,
+      location: location, hubID: hubID, localSocket: localSocket,
+      daemonSocket: daemonSocket ?? macSocket,
       ssh: ssh ?? self.ssh)
   }
 
