@@ -95,6 +95,35 @@ the thaw. Every call therefore carries its position: the round and the step in i
 
 What the real endpoints still have to keep to: `started` is taken before anything else is done,
 and an effect that outlives its process, such as starting a service, is not covered by the lock.
+Each effect under the lock has a limit of its own, shorter than the Mac's, and its process ends
+there.
+
+## The freeze on each side
+
+| Part | Mac | Host |
+| --- | --- | --- |
+| What says that a project is held, also after a restart | `HandoverRecord.macHoldsProject` | `HandoverFreezes`, one file per project |
+| What the daemon asks before it changes a project or starts a loop | `HandoverGate` | `HandoverGate` |
+| What keeps late calls out | `HandoverTurns`, against the record | `HandoverMarks`, against the mark |
+| What ends it without the other side | Undo, or a person | `HandoverThawClock`, 15 minutes after the last sign of life |
+
+What the endpoints have to do with them, in this order:
+
+1. **Freeze:** write the file (host; the Mac's record already says it), `gate.hold`, `gate.quiet`,
+   then save the graph and the Mailroom durably. Always save, even when nothing changed: a graph
+   file last written by an older version lacks fields and would be refused by the copy.
+2. **Thaw, deliver, let go:** `gate.release` hands on what was saved and stops holding in the same
+   moment. On the host the freeze file goes first for a thaw, so that a restart does not hold again.
+   A daemon killed between the two finds the saved messages when it starts: the gate then holds the
+   project by itself, and the daemon asks `isUnfinished` for each of its projects and releases
+   those before anything else. On the Mac the record holds until the release is done, so this is
+   left only when a person removes a damaged record.
+3. **The host by itself:** raise the ownership number, then `thawItself` with the sign it saw, then
+   `gate.release`. If the raise is refused, the Mac has won and the project stays frozen for
+   `letGo`.
+4. **Limits:** an effect on the Mac ends before the engine's limit. One on the host ends its process,
+   since only that lets go of the lock. That is a process made for the one call, never the daemon. Effects done by the host's daemon need a limit in the
+   request to it as well: ending the caller does not stop the daemon.
 
 ## Commands during a freeze
 
@@ -126,12 +155,48 @@ directions and while undoing: killed before, killed after, link cut before, link
 the work but before the answer. After each: resume, then check one owner, at most one launch
 per loop, every message delivered once, and all data equal. Undo must give the start state.
 
+## Proof over loopback ssh
+
+The rig is the one in `graphcode/Tests` that comes with phase 2 (`LoopbackSSH`, `HostDaemon`); the
+skill `loopback-ssh-tests` lists it. No second rig is built. What it still needs: a second Mac (its
+own support folder and list, same host), a fake `zmx` on both sides that logs each launch with the
+loop's id and refuses nothing, and a daemon on the Mac's side that can be killed, which has to be a
+process of its own because the test host cannot kill itself.
+
+A run starts from a project with a composite, three loops with sessions, a Mailroom, memory with an
+older playbook, one attachment that is missing on the host, and one message waiting in each queue.
+
+| # | Scenario | How it is caused | What is checked besides the list below |
+| --- | --- | --- | --- |
+| 1 | Handover, work on the host, rollback | Nothing fails | Every file equal, the host's work included |
+| 2 | Mac's daemon killed in each step, both directions | SIGKILL when the record names the step | Goes on by itself after the restart |
+| 3 | Host's daemon killed in each step, both directions | SIGKILL as above | Frozen stays frozen after its restart |
+| 4 | Link cut in each step, both directions | SIGKILL to the rig's sshd process of that connection | |
+| 5 | Link silent in each step | SIGSTOP to the same process | Ends at the call's limit. A late call changes nothing |
+| 6 | Called off in each step | `cancel` after 2 and 4 | Everything as at the start, or finished if `own` had won |
+| 7 | A second Mac opens the project | Before the fence, after it, after `own` | It launches nothing after the fence |
+| 8 | A launch under way at the fence | Fake `zmx` waits between its two owner checks | It starts nothing |
+| 9 | Flag turned off in each step | The ramp's override | Undone, or finished if `own` had won. Rollback goes through |
+| 10 | Mac away during a rollback | Mac's daemon stopped, the clock's limit shortened | The host works again, and the later rollback has its new work |
+| 11 | Host away for good after `own` in a rollback | sshd stopped | The Mac works and the last steps stay recorded |
+
+After every run:
+
+- Exactly one side may act, by the ownership record, the Mac's list and the freeze.
+- Each loop's id was launched at most once while its session lived.
+- Every message sent, before, during and after, was delivered once.
+- Nothing is left in `staged`, no freeze, no record, and the mark is closed.
+- Nothing was written outside the throwaway folders.
+
+Every scenario also has to fail once with its safeguard taken out, or it proves nothing.
+
 ## Pull requests
 
 1. Record, step engine, fakes and the tests above. New files only.
 2. The bundle: collect, manifest, stage, compare, install, put back. New files only. Also the
    host files step, rounds and late calls.
-3. After phase 2 arrives: the real endpoints, freeze and start in the daemon.
+3. The freeze state on both sides, new files only. After phase 2 arrives: the real endpoints,
+   freeze and start in the daemon.
 4. The proof over the loopback ssh rig, and reports of foreign or doubled sessions.
 
 ## Questions for the orchestrator
