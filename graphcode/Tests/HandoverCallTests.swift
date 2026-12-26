@@ -27,6 +27,9 @@ struct HandoverCallTests {
     func thaw(_ project: String, limit: TimeInterval) throws { try note("thaw", project, limit) }
     func start(_ project: String, limit: TimeInterval) throws { try note("start", project, limit) }
     func letGo(_ project: String, limit: TimeInterval) throws { try note("letGo", project, limit) }
+    func delivered(_ project: String, limit: TimeInterval) throws {
+      try note("delivered", project, limit)
+    }
   }
 
   private struct Host {

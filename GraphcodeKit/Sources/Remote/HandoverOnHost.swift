@@ -106,7 +106,8 @@ struct HandoverOnHost: HandoverHost {
       throw HandoverFailure.refused("the project's folder on the host is not known")
     }
     let request = try HandoverCall(
-      name: name, id: record.id, position: record.position, project: path, limit: limit.there
+      name: name, id: record.id, position: record.position, project: path,
+      macName: record.macName, limit: limit.there
     ).encoded(body: body)
     let argv = try location(record).sshInvocation(
       remoteCommand: Self.command(record.direction == .toHost ? "installed" : "healthy"))
@@ -315,6 +316,9 @@ struct HandoverOnHost: HandoverHost {
   func install(_ record: HandoverRecord) async throws { try await need(.install, record, .medium) }
   func putBack(_ record: HandoverRecord) async throws { try await need(.putBack, record, .medium) }
   func start(_ record: HandoverRecord) async throws { try await need(.start, record, .medium) }
+  func delivered(_ record: HandoverRecord) async throws {
+    try await need(.delivered, record, .short)
+  }
   func letGo(_ record: HandoverRecord) async throws { try await need(.letGo, record, .short) }
 
   func discard(_ record: HandoverRecord) async throws { try await unlessGone(.discard, record) }

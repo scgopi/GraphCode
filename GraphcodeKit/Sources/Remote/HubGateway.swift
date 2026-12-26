@@ -24,17 +24,32 @@ actor HubGateway {
 
   init(
     directory: URL, graphs: HostedGraphs,
+    ownsAnything: @escaping @Sendable () -> Bool = { false },
+    applyHere: @escaping @Sendable (RelayedCommand) async -> RelayReply? = { _ in nil },
     onRefused: @escaping @Sendable (GraphCommand, String) async -> Void
   ) {
     let socket = directory.appendingPathComponent("hub.sock")
     let relay = HubRelay(socket: socket)
+    // Nil except in tests, whose override would not reach the tasks that `withDeadline` makes.
+    let serving = RemoteDaemons.servingOverride
     self.socket = socket
     self.graphs = graphs
     recentsFile = directory.appendingPathComponent("hub-recents.json")
     sender = RelaySender(
       to: HubRelay.peer, directory: directory,
-      isReachable: { FileManager.default.fileExists(atPath: socket.path) },
-      transmit: { await relay.relay($0) },
+      isReachable: { FileManager.default.fileExists(atPath: socket.path) || ownsAnything() },
+      transmit: { command in
+        let reply = await RemoteDaemons.$servingOverride.withValue(serving) {
+          await applyHere(command)
+        }
+        if let reply { return .init(reply: reply) }
+        var sent = await relay.relay(command)
+        // The Mac being away must not hold up what this machine applies itself.
+        if sent.reply == .unreachable, ownsAnything() {
+          sent.reply = .retryLater("\(HubRelay.peer) is not connected")
+        }
+        return sent
+      },
       onRefused: onRefused)
   }
 
@@ -46,6 +61,10 @@ actor HubGateway {
   func leave(_ id: UUID) async { await passages.removeValue(forKey: id)?.close() }
 
   func drain() async { await sender.drain() }
+
+  func isWaiting(for path: String) async -> Bool { await sender.isWaiting(for: path) }
+
+  func waitingCount(for path: String) async -> Int? { await sender.waitingCount(for: path) }
 
   /// Takes over a message that was held here for a project the Mac has back. `.applied` once it
   /// is on this machine's disk, or at the Mac.

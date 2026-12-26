@@ -31,6 +31,9 @@ import Foundation
     func thaw(_ project: String, limit: TimeInterval) throws { try ask(.thaw, project, limit) }
     func start(_ project: String, limit: TimeInterval) throws { try ask(.start, project, limit) }
     func letGo(_ project: String, limit: TimeInterval) throws { try ask(.letGo, project, limit) }
+    func delivered(_ project: String, limit: TimeInterval) throws {
+      try ask(.delivered, project, limit)
+    }
 
     private enum Outcome: Sendable {
       case done
