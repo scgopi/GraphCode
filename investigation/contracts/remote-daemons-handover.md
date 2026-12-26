@@ -250,13 +250,10 @@ deleted there or forgotten. An update of the host keeps it.
 
 ### Order over the switch
 
-Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until
-then a loop on the host can overtake itself on the way to the host. Its older messages are in two
-places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where they
-go to the Mac and back again, also after `close`. From `own` on the host's daemon takes the newer
-ones at once.
-Nothing is lost or doubled. On the way back it cannot happen: the host holds until `letGo` and
-hands on the oldest first.
+Without this a loop on the host overtakes itself on the way to the host. Its older messages are in
+two places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where
+they go to the Mac and back again. From `own` on the host's daemon could take the newer ones at
+once.
 
 The host brings them into one order: what the Mac held, then its own outbox for the project,
 which it applies itself, then the new ones. From the start of its ownership it holds the new
@@ -264,13 +261,20 @@ messages of its loops until `deliver` is done, for at most 60 seconds.
 
 1. They are saved on the host before their sender is told anything.
 2. The sender's command neither waits for this nor fails because of it.
-3. The 60 seconds count from the start of the ownership, also over a restart of the daemon.
+3. The 60 seconds count from the start of the ownership, also over a restart of the daemon. A
+   clock that was changed cannot make them longer: they also end after 60 seconds of the daemon's
+   own running time, and at once when the start lies in the future.
 4. The end of `deliver`, the same call a second time, a take back and a removal all release
    them, oldest first. `close` does not end the hold, and the outbox needs no Mac.
 5. It covers posts and direct messages. A command that carries no message does not wait.
 6. More messages than the queue takes, and a Mac that never comes back, each have a test.
 
-A message that the Mac applied before the freeze, and whose answer was lost, is still in the
+On the way back the host holds until `letGo` and hands on the oldest first. The Mac owns the
+project a little earlier, and from then on its name no longer leads to the host's own project. So
+a message sent before `letGo` is done is saved behind the held ones, and only when none is left
+does it go to the Mac directly.
+
+**The ids, in the next commit.** A message that the Mac applied before the freeze, and whose answer was lost, is still in the
 host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
 the Mac has applied for this host, under the manifest, and their number, length and form are
 checked on arrival. It carries all that the ledger keeps for the host, not the last 1,000: during
