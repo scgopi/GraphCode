@@ -70,7 +70,7 @@ struct HostSupplyRefreshTests: HostLinkTesting {
   }
 
   private func refresh(_ supplier: HostSupplier, _ loops: Loops) async {
-    await supplier.refresh(loops.read())
+    await supplier.refresh { loops.read() }
   }
 
   @Test
