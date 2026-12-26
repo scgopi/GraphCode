@@ -125,6 +125,7 @@ struct HostHandoverTests: HostLinkTesting {
       #expect(await ask(registry, .start, host, id)?.succeeded == false)
       try host.own("mac", 1)
       #expect(await ask(registry, .start, host, id)?.succeeded == false)
+      #expect(host.persistence.loadOpenProjects().isEmpty)
       try host.own("host", 2)
       #expect(await ask(registry, .start, host, id)?.succeeded == true)
       #expect(await ask(registry, .letGo, host, id)?.succeeded == false)

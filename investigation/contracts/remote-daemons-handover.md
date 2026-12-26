@@ -161,6 +161,39 @@ A freeze does not stop agent sessions. What one does meanwhile:
 | Sets its presence, title or activity through its hooks | Kept as labels of its zmx session and in its own log, on the host. No daemon has to be there; the new owner reads them on its next poll |
 | Ends | Found by the new owner, as after any restart of a daemon |
 
+### On the host: one process for each call
+
+The Mac runs `graphcode handover-call` over ssh. It is not in the help. One JSON line goes in on
+stdin, followed by the files when there are any, and one marked line comes back, followed by the
+files. Nothing of it is on the command line, which anybody on the machine can read, and it holds
+no text of a loop outside the files themselves.
+
+| Call | Who does it |
+| --- | --- |
+| `bundle`, `stage`, `manifest`, `install`, `putBack`, `discard`, `close` | The process itself |
+| `freeze`, `thaw`, `start`, `letGo` | The running daemon, asked over its own socket while the process holds the lock |
+
+- **Format, not version.** A host is used when it knows the format of the call. An unknown one is
+  refused, and the words name the way out: Update GraphCode on This Host.
+- **The process may end itself** at its limit, since only that lets go of the lock. The daemon gets
+  a shorter limit in the request. For a step of 300 seconds: daemon 210, process 240, Mac 300.
+- **A lock that is taken** is waited for within the limit. Then the answer is `busy`: ask again.
+- **A daemon that does not run** is started once, through the setup script, and asked again. If it
+  does not come up, the answer says so in words.
+- **`hostHandover`** is the command to the daemon. Only a daemon marked as a host takes it, and only
+  over protocol v2. To any other it is an unknown command, as it is to an older version.
+- **`start`** needs a record that names this host and a graph that can be read, so that no empty
+  project appears in place of the real one. It also lists the project as open.
+- **`letGo`** needs a record that names the Mac. Messages held on the host are first saved on its
+  disk for the Mac, with their ids. Only then are the project and its two names forgotten.
+
+What the host's daemon does by itself, on its 10 second pass:
+
+| What | When |
+| --- | --- |
+| Opens a project that it owns and that nobody opened there | The record names the host without doubt, nothing holds the project, and its graph can be read. A graph that cannot be read is reported in the log. A project that a person closed there stays closed |
+| Goes on with a frozen project | 15 minutes after the Mac's last sign of life. No call may be under way, and under the same lock the record has to name the host with the number seen before. Then it raises the number. If that is refused the project stays frozen |
+
 ## Commands during a freeze
 
 - Messages and Mailroom posts are saved to disk, in a `RelayOutbox` of their own, and

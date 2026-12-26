@@ -323,6 +323,7 @@ public actor ProjectRegistry {
   private var releasing: Set<String> = []
   private var thawClock = HandoverThawClock()
   private var isFollowingHandovers = false
+  private var unreadableOwned: Set<String> = []
   /// Raises a project's ownership number for this host, if it still is the one given.
   private var raiseNumber: @Sendable (_ project: String, _ number: Int) async -> Bool = {
     let answer = await HostSetupScript.runHere(
@@ -2090,8 +2091,13 @@ public actor ProjectRegistry {
     let known = Set(persistence.loadRecentProjects().map(\.path) + persistence.loadOpenProjects())
     for record in ProjectOwnership.ownedByHost(in: persistenceDirectory) {
       let path = Self.canonicalize(record.path, platformPaths: platformPaths)
-      guard !known.contains(path), holds.reason(path) == nil, writer.load(path: path) != nil
-      else { continue }
+      guard !known.contains(path) else { continue }
+      guard writer.load(path: path) != nil else {
+        if unreadableOwned.insert(path).inserted {
+          DaemonLog.shared.record("handover", [("owned_without_graph", path)])
+        }
+        continue
+      }
       remember(path)
     }
   }
