@@ -255,6 +255,51 @@ extension HostRenderTests {
     }
   }
 
+  @Test func whatAPersonSeesAfterCallOff() throws {
+    let words = "The project is being handed to its host. You can call this off."
+    let sheets: [(String, HandoverState.CallOff?, HandoverState.Sheet)] = [
+      ("offered", nil, running(progress(.prepare, words))),
+      ("asked", .asked, running(progress(.prepare, words))),
+      ("unanswered", .unanswered, running(progress(.prepare, words))),
+      ("refused", .refused, running(progress(.prepare, words), "It is being undone already.")),
+      ("forgotten", nil, running(progress(.prepare, words), HandoverState.mayBeForgotten)),
+      (
+        "won", .asked,
+        running(
+          progress(
+            .start, "The host owns the project. The last steps are being finished.",
+            mayCancel: false))
+      ),
+      (
+        "finished", nil,
+        .init(
+          path: Self.path, purpose: .handOver, stage: .over(.finished),
+          note: HandoverState.tooLate(.toHost))
+      ),
+      (
+        "ended-unseen", nil,
+        .init(path: Self.path, purpose: .handOver, stage: .failed(HandoverState.endedUnseen))
+      ),
+    ]
+    for (name, callOff, sheet) in sheets {
+      try render(
+        "call-off-\(name)", CGSize(width: 460, height: 400),
+        HandoverSheet(sheet: sheet, callOff: callOff) { _ in })
+    }
+    var finished = progress(.start, "")
+    finished.outcome = .finished
+    try render(
+      "call-off-marks", CGSize(width: 200, height: 70),
+      VStack(spacing: 10) {
+        HandoverMark(progress: progress(.copy, ""), unseen: nil, callOff: .asked) {}
+        HandoverMark(progress: nil, unseen: finished) {}
+      })
+  }
+
+  private func running(_ progress: HandoverProgress, _ note: String? = nil) -> HandoverState.Sheet {
+    .init(path: Self.path, purpose: .handOver, stage: .running(progress), note: note)
+  }
+
   @Test func theMarkOnARow() throws {
     let done = HandoverProgress.Outcome.undone(reason: "r")
     var undone = progress(.copy, "")
@@ -262,11 +307,11 @@ extension HostRenderTests {
     try render(
       "handover-marks", CGSize(width: 200, height: 120),
       VStack(spacing: 10) {
-        HandoverMark(progress: progress(.copy, ""), undone: nil) {}
-        HandoverMark(progress: nil, undone: undone) {}
-        HandoverMark(progress: nil, undone: nil, chore: .init(purpose: .update)) {}
+        HandoverMark(progress: progress(.copy, ""), unseen: nil) {}
+        HandoverMark(progress: nil, unseen: undone) {}
+        HandoverMark(progress: nil, unseen: nil, chore: .init(purpose: .update)) {}
         HandoverMark(
-          progress: nil, undone: nil, chore: .init(purpose: .remove, refusal: "busy")
+          progress: nil, unseen: nil, chore: .init(purpose: .remove, refusal: "busy")
         ) {}
       })
   }
