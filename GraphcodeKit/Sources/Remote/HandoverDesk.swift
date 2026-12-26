@@ -11,6 +11,8 @@ public protocol HandoverService: Sendable {
   func handOver(_ projectPath: String, confirmedProjects: [String]) async throws
   func takeBack(_ projectPath: String) async throws
   func cancel(_ projectPath: String) async throws
+  /// Returns when the daemon is off the host.
+  func removeFromHost(_ projectPath: String) async throws
 }
 
 /// Stands between the apps connected to this daemon and the one `HandoverService`.
@@ -64,7 +66,7 @@ actor HandoverDesk {
     }
     let path = ProjectRegistry.canonicalize(request.projectPath)
     if let reason = refusal(of: request, path) {
-      tell(window, .refused(projectPath: path, reason: reason))
+      tell(window, Self.refused(request, path, reason))
       return nil
     }
     guard let service else { return nil }
@@ -95,9 +97,19 @@ actor HandoverDesk {
     return asking.contains(path) ? "The last request for this project has no answer yet." : nil
   }
 
+  private static func refused(
+    _ request: HandoverRequest, _ path: String, _ reason: String
+  ) -> HandoverEvent {
+    if case .removeFromHost = request { return .removal(projectPath: path, refusal: reason) }
+    return .refused(projectPath: path, reason: reason)
+  }
+
   private func answer(
     _ request: HandoverRequest, _ path: String, _ service: any HandoverService, to window: UUID
   ) async {
+    var limit = limit
+    // It stops a service on the host, which may take four minutes by itself.
+    if case .removeFromHost = request { limit *= 3 }
     let event = await withDeadline(limit) { () -> HandoverEvent? in
       do {
         switch request {
@@ -106,19 +118,25 @@ actor HandoverDesk {
           try await service.handOver(path, confirmedProjects: confirmed)
         case .takeBack: try await service.takeBack(path)
         case .cancel: try await service.cancel(path)
+        case .removeFromHost:
+          try await service.removeFromHost(path)
+          return .removal(projectPath: path, refusal: nil)
         }
         return nil
       } catch {
         let reason = (error as? any LocalizedError)?.errorDescription ?? "\(error)"
-        return .refused(projectPath: path, reason: reason)
+        return Self.refused(request, path, reason)
       }
     }
     switch event {
     case .some(.some(let event)): tell(window, event)
     case .some(.none): break
     case .none:
-      let reason = "There was no answer in time. If it still begins, it is shown here."
-      tell(window, .refused(projectPath: path, reason: reason))
+      let reason =
+        if case .removeFromHost = request {
+          "There was no answer in time. The daemon may still be removed."
+        } else { "There was no answer in time. If it still begins, it is shown here." }
+      tell(window, Self.refused(request, path, reason))
     }
   }
 
