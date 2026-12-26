@@ -3,130 +3,130 @@ import Testing
 
 @testable import GraphcodeKit
 
+private actor Typed {
+  private(set) var texts: [String] = []
+  private var isBlocked: Bool
+  init(blocked: Bool = false) { isBlocked = blocked }
+  func unblock() { isBlocked = false }
+  func block() { isBlocked = true }
+  func deliver(_ text: String) async -> Bool {
+    while isBlocked { try? await Task.sleep(for: .milliseconds(10)) }
+    texts.append(text)
+    return true
+  }
+}
+
+private struct Machine {
+  let isHost: Bool
+  let root = URL(fileURLWithPath: "/tmp/gc-still-\(UUID().uuidString.prefix(8))")
+  let project: String
+  let launches = Counter()
+  let typed: Typed
+  let recovery = Typed()
+  var support: URL { root.appendingPathComponent("support") }
+
+  init(isHost: Bool, _ nodes: [LoopNode], typed: Typed = Typed()) throws {
+    self.isHost = isHost
+    self.typed = typed
+    let folder = root.appendingPathComponent("app")
+    let support = root.appendingPathComponent("support")
+    for directory in [support, folder] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    if isHost { try Data().write(to: RemoteDaemons.hostMark(in: support)) }
+    project = isHost ? ProjectRegistry.canonicalize(folder.path) : "ssh://box/srv/app"
+    let persistence = ProjectPersistence(baseDirectory: support)
+    persistence.saveGraph(
+      LoopGraph(
+        project: ProjectRef(path: project, name: "app"),
+        nodes: .init(uniqueElements: nodes)))
+    persistence.recordOpened(ProjectRef(path: project, name: "app"))
+    persistence.saveOpenProjects([project])
+  }
+
+  /// Each one is a daemon that has just started.
+  func registry() async -> ProjectRegistry {
+    let registry = ProjectRegistry(
+      persistenceDirectory: support, ensureSession: { _, _ in launches.add() },
+      restoreRebootedSessions: nil, terminateSession: { _, _ in launches.add() },
+      restartSession: nil, evaluatePredicate: { _ in false }, checkPredicate: nil,
+      deliverMessage: { _, text, _ in await typed.deliver(text) }, awaitRenameWindow: nil,
+      captureScript: nil, readUsage: nil, readGoalVerdict: nil, readActivity: nil,
+      readSummary: nil, readSessionTitle: nil, readCurrentSessionTitle: nil, readPresence: nil,
+      sessionAlive: nil, sessionLiveness: nil, composeBoard: nil,
+      startQuickChat: { _, _ in .failure(.unavailable("test")) },
+      terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
+      enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
+    await registry.setRecoveryHooks(
+      recover: { _, _, _ in
+        launches.add()
+        _ = await recovery.deliver("")
+        return .settled
+      }, observe: { ids in Dictionary(uniqueKeysWithValues: ids.map { ($0, .gone) }) })
+    return registry
+  }
+
+  /// What says on the disk that the project is held.
+  func holdOnDisk() throws {
+    if isHost {
+      try HandoverFreezes(supportDirectory: support).freeze(project, attempt: UUID())
+    } else {
+      var record = HandoverRecord(direction: .toHost, macName: project)
+      record.step = .copy
+      try HandoverRecords(directory: support).save(record)
+    }
+  }
+
+  func releaseOnDisk() {
+    let handover = support.appendingPathComponent("handover")
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: handover.path)) ?? []
+    where name.hasSuffix(".json") || name.hasSuffix(".freeze") {
+      try? FileManager.default.removeItem(at: handover.appendingPathComponent(name))
+    }
+  }
+
+  /// Before this machine was last started.
+  func sessionsRan(_ nodes: LoopNode...) throws {
+    var ledger = SessionLedger()
+    ledger.adopt(boot: "before")
+    ledger.observe(Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, .alive) }))
+    ledger.save(to: support.appendingPathComponent("session-ledger.json"))
+  }
+
+  private func graphFile() throws -> URL {
+    let projects = support.appendingPathComponent("projects")
+    let name = try FileManager.default.contentsOfDirectory(atPath: projects.path)
+      .first { $0.hasSuffix(".json") && !$0.contains("mailroom") }
+    return projects.appendingPathComponent(try #require(name))
+  }
+
+  /// Returns what puts the graph back.
+  func damageGraph() throws -> () throws -> Void {
+    let file = try graphFile()
+    let data = try Data(contentsOf: file)
+    try Data("{".utf8).write(to: file)
+    return { try data.write(to: file) }
+  }
+
+  /// Changes each time the graph is written.
+  func graphFileNumber() throws -> Int? {
+    let file = try graphFile()
+    return try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int
+  }
+
+  var saved: LoopGraph? {
+    ProjectPersistence(baseDirectory: support).loadGraph(path: project)
+  }
+
+  func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
 /// A daemon that keeps a project still while it changes its owner. The same code runs on the
 /// Mac and on the host, so most of these run as both.
 @Suite(.timeLimit(.minutes(1)))
 struct HandoverDaemonTests: HostLinkTesting {
   private let waits = LoopNode(title: "Waits", loopType: .turnBased, checkDescription: "?")
   private let runs = LoopNode(title: "Runs", loopType: .goalBased, state: .running)
-
-  private actor Typed {
-    private(set) var texts: [String] = []
-    private var isBlocked: Bool
-    init(blocked: Bool = false) { isBlocked = blocked }
-    func unblock() { isBlocked = false }
-    func block() { isBlocked = true }
-    func deliver(_ text: String) async -> Bool {
-      while isBlocked { try? await Task.sleep(for: .milliseconds(10)) }
-      texts.append(text)
-      return true
-    }
-  }
-
-  private struct Machine {
-    let isHost: Bool
-    let root = URL(fileURLWithPath: "/tmp/gc-still-\(UUID().uuidString.prefix(8))")
-    let project: String
-    let launches = Counter()
-    let typed: Typed
-    let recovery = Typed()
-    var support: URL { root.appendingPathComponent("support") }
-
-    init(isHost: Bool, _ nodes: [LoopNode], typed: Typed = Typed()) throws {
-      self.isHost = isHost
-      self.typed = typed
-      let folder = root.appendingPathComponent("app")
-      let support = root.appendingPathComponent("support")
-      for directory in [support, folder] {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      }
-      if isHost { try Data().write(to: RemoteDaemons.hostMark(in: support)) }
-      project = isHost ? ProjectRegistry.canonicalize(folder.path) : "ssh://box/srv/app"
-      let persistence = ProjectPersistence(baseDirectory: support)
-      persistence.saveGraph(
-        LoopGraph(
-          project: ProjectRef(path: project, name: "app"),
-          nodes: .init(uniqueElements: nodes)))
-      persistence.recordOpened(ProjectRef(path: project, name: "app"))
-      persistence.saveOpenProjects([project])
-    }
-
-    /// Each one is a daemon that has just started.
-    func registry() async -> ProjectRegistry {
-      let registry = ProjectRegistry(
-        persistenceDirectory: support, ensureSession: { _, _ in launches.add() },
-        restoreRebootedSessions: nil, terminateSession: { _, _ in launches.add() },
-        restartSession: nil, evaluatePredicate: { _ in false }, checkPredicate: nil,
-        deliverMessage: { _, text, _ in await typed.deliver(text) }, awaitRenameWindow: nil,
-        captureScript: nil, readUsage: nil, readGoalVerdict: nil, readActivity: nil,
-        readSummary: nil, readSessionTitle: nil, readCurrentSessionTitle: nil, readPresence: nil,
-        sessionAlive: nil, sessionLiveness: nil, composeBoard: nil,
-        startQuickChat: { _, _ in .failure(.unavailable("test")) },
-        terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
-        enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
-      await registry.setRecoveryHooks(
-        recover: { _, _, _ in
-          launches.add()
-          _ = await recovery.deliver("")
-          return .settled
-        }, observe: { ids in Dictionary(uniqueKeysWithValues: ids.map { ($0, .gone) }) })
-      return registry
-    }
-
-    /// What says on the disk that the project is held.
-    func holdOnDisk() throws {
-      if isHost {
-        try HandoverFreezes(supportDirectory: support).freeze(project, attempt: UUID())
-      } else {
-        var record = HandoverRecord(direction: .toHost, macName: project)
-        record.step = .copy
-        try HandoverRecords(directory: support).save(record)
-      }
-    }
-
-    func releaseOnDisk() {
-      let handover = support.appendingPathComponent("handover")
-      for name in (try? FileManager.default.contentsOfDirectory(atPath: handover.path)) ?? []
-      where name.hasSuffix(".json") || name.hasSuffix(".freeze") {
-        try? FileManager.default.removeItem(at: handover.appendingPathComponent(name))
-      }
-    }
-
-    /// Before this machine was last started.
-    func sessionsRan(_ nodes: LoopNode...) throws {
-      var ledger = SessionLedger()
-      ledger.adopt(boot: "before")
-      ledger.observe(Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, .alive) }))
-      ledger.save(to: support.appendingPathComponent("session-ledger.json"))
-    }
-
-    private func graphFile() throws -> URL {
-      let projects = support.appendingPathComponent("projects")
-      let name = try FileManager.default.contentsOfDirectory(atPath: projects.path)
-        .first { $0.hasSuffix(".json") && !$0.contains("mailroom") }
-      return projects.appendingPathComponent(try #require(name))
-    }
-
-    /// Returns what puts the graph back.
-    func damageGraph() throws -> () throws -> Void {
-      let file = try graphFile()
-      let data = try Data(contentsOf: file)
-      try Data("{".utf8).write(to: file)
-      return { try data.write(to: file) }
-    }
-
-    /// Changes each time the graph is written.
-    func graphFileNumber() throws -> Int? {
-      let file = try graphFile()
-      return try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int
-    }
-
-    var saved: LoopGraph? {
-      ProjectPersistence(baseDirectory: support).loadGraph(path: project)
-    }
-
-    func remove() { try? FileManager.default.removeItem(at: root) }
-  }
 
   private func serving(
     isHost: Bool, _ nodes: [LoopNode], typed: Typed = Typed(),
@@ -154,6 +154,28 @@ struct HandoverDaemonTests: HostLinkTesting {
     await machine.typed.texts.map { $0.replacingOccurrences(of: "[graphcode] ", with: "") }
   }
 
+  private func expectRefusals(
+    of registry: ProjectRegistry, _ machine: Machine, _ window: Window
+  ) async {
+    for command: DaemonCommand in [
+      create(UUID(), in: machine.project),
+      .graphCommand(projectPath: machine.project, command: .deleteNode(waits.id)),
+      .deleteProjectGraph(path: machine.project), .forgetProject(path: machine.project),
+      .closeProject(path: machine.project),
+    ] {
+      let answer = await registry.apply(command, connectionID: window.id)
+      #expect(answer?.error?.contains("It moves.") == true, "\(command.kindName)")
+    }
+    let relayed = await registry.apply(
+      .relayedCommand(
+        RelayedCommand(
+          origin: "third", projectPath: machine.project,
+          command: .mailroomPost(text: "x", topic: nil, from: nil))),
+      connectionID: window.id)
+    #expect(relayed?.succeeded == false)
+    #expect(relayed?.errorCode == .requestFailed)
+  }
+
   @Test(arguments: [true, false])
   func aHeldProjectChangesNothingAndLosesNoMessage(isHost: Bool) async throws {
     try await serving(isHost: isHost, [waits, runs]) { machine in
@@ -175,23 +197,7 @@ struct HandoverDaemonTests: HostLinkTesting {
         return
       }
       #expect(shown.waitsForHost != nil)
-      for command: DaemonCommand in [
-        create(UUID(), in: machine.project),
-        .graphCommand(projectPath: machine.project, command: .deleteNode(waits.id)),
-        .deleteProjectGraph(path: machine.project), .forgetProject(path: machine.project),
-        .closeProject(path: machine.project),
-      ] {
-        let answer = await registry.apply(command, connectionID: window.id)
-        #expect(answer?.error?.contains("It moves.") == true, "\(command.kindName)")
-      }
-      let relayed = await registry.apply(
-        .relayedCommand(
-          RelayedCommand(
-            origin: "third", projectPath: machine.project,
-            command: .mailroomPost(text: "x", topic: nil, from: nil))),
-        connectionID: window.id)
-      #expect(relayed?.succeeded == false)
-      #expect(relayed?.errorCode == .requestFailed)
+      await expectRefusals(of: registry, machine, window)
 
       try machine.sessionsRan(waits, runs)
       await registry.adoptLedger(boot: "now")

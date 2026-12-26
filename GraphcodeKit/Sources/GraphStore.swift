@@ -2834,7 +2834,7 @@ public actor GraphStore {
       if node.runsUnattended { ensureSession(node) }
       return
     }
-    track("new instructions being delivered") {
+    track("new instructions being delivered") { [node] in
       await self.deliverRetype(
         nodeID, messages: Self.retypeMessages(for: node, from: source, formerGoal: formerGoal))
     }
