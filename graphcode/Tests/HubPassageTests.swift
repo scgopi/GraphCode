@@ -99,15 +99,18 @@ struct HubPassageTests: ProjectHubTesting {
     return text.contains(words)
   }
 
-  @Test(arguments: ["graphcode://global", "the Mac's name", "the folder"])
+  @Test(arguments: ["graphcode://global", "the Mac's name", "the folder", "a link to it"])
   func aLoopWorksOnWhatTheMacOwns(spelling: String) async throws {
     try await withMachines { both in
       let (named, path) =
         switch spelling {
         case "the folder": (both.otherFolder, both.other)
+        case "a link to it": (both.rig.home + "/other-link", both.other)
         case "the Mac's name": (both.other, both.other)
         default: (spelling, spelling)
         }
+      try FileManager.default.createSymbolicLink(
+        atPath: both.rig.home + "/other-link", withDestinationPath: both.otherFolder)
       let loop = try Loop(both.rig)
       #expect(isGraph(await loop.ask(.openProject(path: named)), of: path))
 

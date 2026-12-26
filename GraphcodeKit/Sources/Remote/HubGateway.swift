@@ -94,13 +94,13 @@ actor HubGateway {
 
   /// A folder on this machine that belongs to a project the Mac still runs, by the Mac's
   /// name for it. The Mac's list does not say which of its hosts this one is, so a folder
-  /// that fits two of them is refused.
+  /// that fits two of them is refused. Both sides are paths here, so both follow links.
   func reach(folder: String) async -> Reach {
-    let here = RemoteProjectLocation.normalizedPath(folder)
+    let here = ProjectRegistry.canonicalize(folder)
     let matches = Set(
       await recentProjects().map(\.path).filter { name in
         guard let there = RemoteProjectLocation.parse(projectPath: name) else { return false }
-        let root = RemoteProjectLocation.normalizedPath(there.remotePath)
+        let root = ProjectRegistry.canonicalize(there.remotePath)
         return here == root || here.hasPrefix(root + "/")
       })
     guard let match = matches.first else {
