@@ -52,6 +52,11 @@ make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphco
 make_version 1.0.3 'mv graphcoded graphcoded.real
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
     "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded'
+# Fails as the host's daemon and comes back however often it is killed.
+make_version 1.0.4 'mv graphcoded graphcoded.real; cp "$(command -v sleep)" graphcoded.sleeper
+  printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
+    "trap \"\" TERM; while :; do \"\${0%/*}/graphcoded.sleeper\" 1000 & echo \$! >\"\$HOME/.graphcode/graphcoded.lock\"; wait; done" \
+    >graphcoded; chmod +x graphcoded'
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
 chmod 644 "$work/host.sh"
@@ -201,7 +206,11 @@ whole_life() { # systemd|detached
   expect "a Mac with an old copy may not launch it" "$(mac_may)" no
   drive seen 2
   expect "the Mac that took it back may" "$(mac_may)" yes
+  # It cannot answer a polite request to stop, so removal has to kill it.
+  sudo kill -STOP "$after"
   has "removal succeeds" "$(drive remove)" '^removed=yes$'
+  sleep 5
+  expect "nothing keeps trying to start a daemon" "$(sudo pgrep -u "$user" -af 'host-setup/run|graphcoded')" ""
   kept_through "removal" "$before"
   if sudo kill -0 "$after" 2>/dev/null; then bad "the daemon is gone"; else ok "the daemon is gone"; fi
   after="$(sudo ls -A "/home/$user/.graphcode")"
@@ -242,6 +251,15 @@ has "it says so" "$out" '^code=did-not-start$'
 has "the host is not marked" "$(drive status)" '^marked=no$'
 has "the Mac's client is back" "$(on_host 'cat .graphcode/bin/graphcode')" 'client from a Mac'
 kept_through "a failed first start" "$before"
+
+case_name="first start cannot be undone"
+new_user gcstuck
+sudo systemctl mask --quiet "user@$(id -u gcstuck).service"
+out="$(drive start "$(install_version 1.0.4)")"
+has "it does not claim to be back to none" "$out" '^code=undo-failed$'
+has "the state says so too" "$(drive status)" '^phase=down$'
+sudo pkill -KILL -u gcstuck -f graphcoded
+has "and removal cleans up later" "$(drive remove)" '^removed=yes$'
 
 case_name="somebody else's daemon"
 new_user gcforeign

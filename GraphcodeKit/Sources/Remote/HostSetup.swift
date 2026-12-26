@@ -196,6 +196,9 @@ extension HostSetupError.Failure {
       return "The host's login shell gave no answer within 20 seconds. Check its startup files."
     case "did-not-start":
       return "The daemon did not start. The host is back to having none.\(reason)"
+    case "undo-failed":
+      return "The daemon did not start, and setup could not undo everything it had changed. "
+        + "Remove GraphCode's daemon from the host, then try again.\(reason)"
     case "went-back":
       return "The new version did not start. The host is back on the one before.\(reason)"
     case "nothing-runs":
