@@ -138,7 +138,9 @@ struct HandoverDeskTests {
     )
     #expect(
       try text(DaemonEvent.handover(.changed(Self.progress(.pause, outcome: .undone(reason: "r")))))
-        == #"{"handover":{"_0":{"changed":{"_0":{"direction":"toHost","explanation":"words","isUndoing":false,"mayCancel":true,"outcome":{"undone":{"reason":"r"}},"phase":"pause","projectPath":"ssh://dev@box.example/srv/app"}}}}}"#
+        == #"{"handover":{"_0":{"changed":{"_0":{"direction":"toHost","explanation":"words","#
+        + #""isUndoing":false,"mayCancel":true,"outcome":{"undone":{"reason":"r"}},"#
+        + #""phase":"pause","projectPath":"ssh://dev@box.example/srv/app"}}}}}"#
     )
   }
 
