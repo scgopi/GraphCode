@@ -183,13 +183,13 @@ struct ProjectHubTests: ProjectHubTesting {
   }
 
   @Test
-  func deletingAHostsProjectIsRefusedAndClosingItKeepsIt() async throws {
+  func deletingLoopsOfAHostThatIsAwayIsRefusedAndClosingTheProjectKeepsIt() async throws {
     try await withMac(kept: waiting) { mac in
       let window = await mac.window(restoring: true)
 
       let deleted = await mac.registry.apply(
         .deleteProjectGraph(path: mac.remote), connectionID: window.id)
-      #expect(deleted?.succeeded == false)
+      #expect(deleted?.error?.hasPrefix("not done, ") == true)
       let persistence = ProjectPersistence(baseDirectory: mac.rig.directory)
       #expect(persistence.loadOpenProjects() == [mac.remote])
       #expect(persistence.loadGraph(path: mac.remote) != nil)

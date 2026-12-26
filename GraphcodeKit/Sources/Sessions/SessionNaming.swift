@@ -14,7 +14,9 @@ public enum SessionNaming {
 
   public static var isRampedOn: Bool {
     rampOverride
-      ?? (!NodRuntimeLocator.isTestHost && FileManager.default.fileExists(atPath: rampFlag.path))
+      ?? (!NodRuntimeLocator.isTestHost
+        && (HostSettingsFile().namesSessions
+          ?? FileManager.default.fileExists(atPath: rampFlag.path)))
   }
 
   /// The name a session for `title` launches under, or `nil` while the ramp is off. The

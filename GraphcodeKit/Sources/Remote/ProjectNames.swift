@@ -115,9 +115,13 @@ public struct ProjectNames: Equatable, Sendable {
           id: relayed.id, origin: relayed.origin, hops: relayed.hops,
           projectPath: try commandName(relayed.projectPath, to: side),
           command: try translate(relayed.command, to: side)))
+    case .followedTemplates(let templates):
+      return .followedTemplates(
+        FollowedTemplates(
+          projectPath: try commandName(templates.projectPath, to: side), files: templates.files))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
-      .nameProjects, .handover:
+      .nameProjects, .hostSettings, .handover:
       return command
     }
   }
