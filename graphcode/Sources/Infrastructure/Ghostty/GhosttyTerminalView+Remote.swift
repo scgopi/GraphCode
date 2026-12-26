@@ -234,12 +234,15 @@ extension GhosttyTerminalView {
   var joinLiveFragment: String {
     let attach = ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
     guard loopType.runsUnattended else { return "exec \(attach)" }
-    let sessionPID =
-      "$(zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
-      + "| sed -n 's/.*pid=\\([0-9][0-9]*\\).*/\\1/p' | head -1)"
+    let sessionPID = sessionPIDExpression
     return "gc_pid=\(sessionPID); \(attach); gc_rc=$?; sleep 3; gc_new=\(sessionPID); "
       + "[ -n \"$gc_pid\" ] && [ -n \"$gc_new\" ] && [ \"$gc_new\" != \"$gc_pid\" ] && exit 255; "
       + "exit \"$gc_rc\""
+  }
+
+  var sessionPIDExpression: String {
+    "$(zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+      + "| sed -n 's/.*pid=\\([0-9][0-9]*\\).*/\\1/p' | head -1)"
   }
 
   /// The attended restore a missing session sends both dials into: the preparation
