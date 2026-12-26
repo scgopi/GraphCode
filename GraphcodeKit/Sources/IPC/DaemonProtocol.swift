@@ -79,6 +79,10 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// A command carried from another machine's daemon (`RelayedCommand`). Sent only to a
   /// daemon known to understand `ClientCapability.relayV1`.
   case relayedCommand(RelayedCommand)
+  /// What the Mac calls the projects this daemon owns, all of them each time. Sent by the
+  /// Mac to a host that listed `ClientCapability.relayV1`: loops that were running before
+  /// the handover know their project by the Mac's name alone.
+  case nameProjects([ProjectNames.Pair])
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
