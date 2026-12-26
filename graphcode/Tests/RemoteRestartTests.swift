@@ -683,3 +683,113 @@ private struct IdleConnection: DaemonConnection {
   func sendFrame(_ data: Data) async throws {}
   func close() async throws {}
 }
+
+extension RemoteRestartTests {
+  // MARK: - A project handed over while a script runs
+
+  /// Makes the host the owner of the project the `count`th time the script calls `zmx verb`,
+  /// which is after its first look at the owner.
+  private func handOver(_ host: Host, at verb: String, count: Int = 1) throws {
+    let path = try #require(ProjectOwnership.realPath(location.remotePath))
+    let record = #"{"by":"A","number":1,"owner":"host","path":"\#(path)"}"#
+    let file = ProjectOwnership.fileName(forRealPath: path)
+    let bin = host.home.appendingPathComponent("bin")
+    try? FileManager.default.createSymbolicLink(
+      at: bin.appendingPathComponent("sha256sum"),
+      withDestinationURL: URL(fileURLWithPath: "/sbin/sha256sum"))
+    try FileManager.default.moveItem(
+      at: bin.appendingPathComponent("zmx"), to: bin.appendingPathComponent("zmx.real"))
+    try host.write(
+      """
+      #!/bin/sh
+      if [ "$1" = \(verb) ]; then
+        echo >>"$HOME/calls"
+        if [ $(wc -l <"$HOME/calls") -eq \(count) ]; then
+          mkdir -p "$HOME/.graphcode/ownership"
+          echo '\(record)' >"$HOME/.graphcode/ownership/\(file)"
+        fi
+      fi
+      [ "$1" != send ] || echo send >>"$HOME/launches"
+      exec zmx.real "$@"
+      """, to: "bin/zmx")
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("zmx").path)
+  }
+
+  private func ensureDial(_ host: Host) throws {
+    let remote = try #require(
+      ZmxSessionLauncher.remoteEnsureDialScript(forNode: goalNode(host.nodeID), at: location))
+    try host.run(remote.script, input: remote.input)
+  }
+
+  @Test
+  func aLaunchUnderWayStopsWhenTheProjectIsHandedOver() throws {
+    for conversation in [nil, "abc-123"] {
+      let host = try Host()
+      if let conversation { try host.bank(conversation) }
+      try handOver(host, at: "ls")
+      try ensureDial(host)
+      #expect(host.launches.isEmpty)
+      #expect(host.id == conversation)
+    }
+  }
+
+  @Test
+  func aFinishedSessionIsLeftToTheNewOwner() throws {
+    let host = try Host()
+    try host.set(listing: host.husk(), launch: "exit 0")
+    try handOver(host, at: "ls")
+    try ensureDial(host)
+    #expect(host.launches.isEmpty)
+  }
+
+  @Test
+  func aHandoverWhileTheFinishedSessionEndsStillStopsTheLaunch() throws {
+    let host = try Host()
+    try host.set(listing: host.husk(), launch: "exit 0")
+    try handOver(host, at: "kill")
+    try ensureDial(host)
+    #expect(host.launches == ["kill"])
+  }
+
+  @Test
+  func aMessageIsNotTypedOnceTheProjectIsHandedOver() throws {
+    let node = goalNode()
+    let command = try #require(
+      ZmxSessionLauncher.remoteSendInvocation("hello", toNode: node, at: location).last)
+    #expect(command.contains("skipped-not-owner"))
+    let alive = try #require(command.range(of: "ended="))
+    let check = try #require(command.range(of: "gc_own="))
+    let send = try #require(command.range(of: "hello"))
+    #expect(alive.lowerBound < check.lowerBound)
+    #expect(check.lowerBound < send.lowerBound)
+  }
+
+  @Test
+  func aPaneChecksTheOwnerAgainBeforeEveryLaunch() throws {
+    let fresh = try Host()
+    try handOver(fresh, at: "get", count: 2)
+    #expect(try fresh.run(connectScript(fresh)) == 0)
+    #expect(fresh.launches.isEmpty)
+
+    let resumed = try Host()
+    try resumed.bank("expired")
+    try resumed.setAgent(exitCode: 1)
+    try handOver(resumed, at: "attach")
+    #expect(try resumed.run(connectScript(resumed), input: Data("y\n".utf8)) == 0)
+    #expect(resumed.launches == ["resume"])
+    #expect(resumed.id == "expired")
+    #expect(resumed.claims.isEmpty)
+  }
+
+  @Test
+  func aHostWithoutRecordsGetsNoNewFiles() throws {
+    let host = try Host()
+    try ensureDial(host)
+    try host.run(connectScript(host))
+    #expect(host.launches == ["fresh", "fresh"])
+    let files = try FileManager.default.contentsOfDirectory(
+      atPath: host.home.appendingPathComponent(".graphcode").path)
+    #expect(!files.contains("ownership"))
+  }
+}

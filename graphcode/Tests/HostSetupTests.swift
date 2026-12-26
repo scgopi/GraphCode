@@ -164,6 +164,42 @@ private let goodHost = """
   }
 
   @Test
+  func withoutTheRampOnlyTheNumberOfTheSameOwnerCanChange() async throws {
+    let attempt = UUID()
+    let runner = HostRunner { step, _ in
+      // As the real script does for a project of the Mac with number 3.
+      switch step {
+      case "'raise' '/work' 'mac' '3' '\(attempt.uuidString)'",
+        "'own' '/work' 'mac' '3' '\(attempt.uuidString)'":
+        return answered(
+          "gc:number=4\ngc:owner=mac\ngc:path=/work\ngc:by=\(attempt.uuidString)\ngc:done=yes\n")
+      default:
+        return answered(
+          "gc:number=3\ngc:owner=mac\ngc:path=/work\ngc:error=owner-changed\n", exit: 1)
+      }
+    }
+    let setup = HostSetup(location: location, runner: runner)
+    try await RemoteDaemons.$rampOverride.withValue(false) {
+      await #expect(throws: HostSetupError.notEnabled) {
+        try await setup.setOwner(.host, expecting: 3, attempt: attempt)
+      }
+      #expect(runner.calls.value.isEmpty)
+      await #expect(throws: HostSetupError.self) {
+        try await setup.raiseNumber(of: .host, expecting: 3, attempt: attempt)
+      }
+      #expect(
+        runner.calls.value.last?.arguments.last?.hasSuffix(
+          "'raise' '/work' 'host' '3' '\(attempt.uuidString)'") == true)
+      let raised = try await setup.raiseNumber(of: .mac, expecting: 3, attempt: attempt)
+      #expect(raised.owner == .mac)
+      #expect(raised.number == 4)
+      #expect(raised.attempt == attempt)
+      let taken = try await setup.setOwner(.mac, expecting: 3, attempt: attempt)
+      #expect(taken == raised)
+    }
+  }
+
+  @Test
   func aCodespaceIsNeverDialed() async throws {
     let runner = HostRunner { _, _ in answered(goodHost) }
     let codespace = try #require(
