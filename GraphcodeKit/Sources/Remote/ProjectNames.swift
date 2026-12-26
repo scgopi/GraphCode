@@ -117,7 +117,7 @@ public struct ProjectNames: Equatable, Sendable {
           command: try translate(relayed.command, to: side)))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
-      .nameProjects:
+      .nameProjects, .handover:
       return command
     }
   }
@@ -175,7 +175,7 @@ public struct ProjectNames: Equatable, Sendable {
           return translate(project, to: side)
         })
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-      .errorOccurred:
+      .errorOccurred, .handover:
       return event
     }
   }
