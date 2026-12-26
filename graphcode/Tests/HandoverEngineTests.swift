@@ -182,6 +182,56 @@ import Testing
     }
   }
 
+  /// There is nothing to call off, so nothing may be remembered that stops the next one.
+  @Test
+  func callingOffNothingDoesNotStopTheNextHandover() async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    let engine = world.engine()
+    #expect(try await engine.cancel(project) == nil)
+    #expect(try await engine.handOver(project, confirmed: []) == .finished)
+    // Just after a pass has ended.
+    #expect(try await engine.cancel(project) == nil)
+    #expect(try await engine.takeBack(project) == .finished)
+  }
+
+  @Test
+  func callingOffADamagedRecordDoesNotStopTheNextHandover() async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    let engine = world.engine()
+    let records = HandoverRecords(directory: world.directory)
+    try records.save(HandoverRecord(direction: .toHost, macName: project))
+    let url = records.url(forMacName: project)
+    try Data("{".utf8).write(to: url)
+    await #expect(throws: HandoverRecords.RecordError.self) { try await engine.cancel(project) }
+    try FileManager.default.removeItem(at: url)
+    #expect(try await engine.handOver(project, confirmed: []) == .finished)
+  }
+
+  /// While a pass runs, on the same engine, from inside one of its steps.
+  @Test
+  func aRunningHandoverStopsAtItsNextStep() async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    let asked = Asked()
+    let engine = HandoverEngine(
+      records: world.records, mac: HandoverWorld.Mac(world: world),
+      host: HandoverWorld.Host(world: world), isEnabled: { true },
+      pause: { _ in try await asked.cancel() })
+    await asked.use { [project] in _ = try await engine.cancel(project) }
+    #expect(
+      try await engine.handOver(project, confirmed: []) == .undone("it was called off"))
+    expectOneOwner(world, .mac, "called off")
+    #expect(try await engine.handOver(project, confirmed: []) == .undone("it was called off"))
+  }
+
+  private actor Asked {
+    private var call: (@Sendable () async throws -> Void)?
+    func use(_ call: @escaping @Sendable () async throws -> Void) { self.call = call }
+    func cancel() async throws { try await call?() }
+  }
+
   // MARK: - Condition A: an `own` that arrives late
 
   @Test(arguments: [Direction.toHost, .toMac])
