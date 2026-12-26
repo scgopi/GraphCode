@@ -27,6 +27,15 @@ struct RelaySenderTests {
     }
   }
 
+  private actor News {
+    private(set) var heard: [String] = []
+
+    func add(_ command: GraphCommand, _ reason: String) {
+      guard case .mailroomPost(let text, _, _) = command else { return }
+      heard.append("\(text): \(reason)")
+    }
+  }
+
   private func withSender(
     _ reply: RelayReply, _ body: (RelaySender, Peer) async throws -> Void
   ) async throws {
@@ -45,6 +54,34 @@ struct RelaySenderTests {
     await sender.send(
       .mailroomPost(text: text, topic: nil, from: nil), in: "ssh://box/srv/app",
       limit: .seconds(8))
+  }
+
+  @Test
+  func whatWaitsForADeletedProjectIsDroppedAndItsSendersHear() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-sender-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let news = News()
+    let peer = Peer(.applied)
+    let away = RelaySender(
+      to: "box", directory: directory, isReachable: { false },
+      transmit: { .init(reply: await peer.take($0)) }, onRefused: { await news.add($0, $1) })
+    for (text, path) in [("one", "app"), ("two", "else"), ("three", "app")] {
+      let answer = await away.send(
+        .mailroomPost(text: text, topic: nil, from: nil), in: "ssh://box/srv/\(path)",
+        limit: .seconds(8))
+      #expect(answer == .saved)
+    }
+    await away.discard(projectPath: "ssh://box/srv/app", because: "deleted")
+    #expect(await news.heard == ["one: deleted", "three: deleted"])
+
+    // Also not after a restart.
+    let back = RelaySender(
+      to: "box", directory: directory, isReachable: { true },
+      transmit: { .init(reply: await peer.take($0)) }, onRefused: { _, _ in })
+    await back.drain()
+    #expect(await peer.texts == ["two"])
   }
 
   /// The older message ends the pass, so the newer one is never tried.

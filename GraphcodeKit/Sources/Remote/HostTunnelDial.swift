@@ -17,7 +17,8 @@ struct HostTunnelDial: Sendable {
 
   enum Preparation: Equatable {
     case free(home: String)
-    case taken
+    /// By the hub with this id, when the host has it on record.
+    case taken(by: UUID?)
   }
 
   let location: RemoteProjectLocation
@@ -101,7 +102,8 @@ struct HostTunnelDial: Sendable {
       W=; N=; [ -f "$O" ] && read -r W N < "$O"; \
       if [ -S "$S" ] && [ "$W" = "$ID" ] && { [ "$N" = pending ] || [ "$N" = "$(gc_ino)" ]; }; \
       then rm -f "$S" || exit 1; \
-      else printf '\\n\(marker)taken\\n'; exit 0; fi; fi; \
+      else [ "$N" = "$(gc_ino)" ] || W=; \
+      printf '\\n\(marker)taken:%s\\n' "$W"; exit 0; fi; fi; \
       gc_own pending || exit 1; printf '\\n\(marker)free:%s\\n' "$HOME"
       """)
   }
@@ -128,7 +130,10 @@ struct HostTunnelDial: Sendable {
   }
 
   static func preparation(from verdict: String) -> Preparation? {
-    if verdict == "taken" { return .taken }
+    if verdict == "taken" { return .taken(by: nil) }
+    if verdict.hasPrefix("taken:") {
+      return .taken(by: UUID(uuidString: String(verdict.dropFirst("taken:".count))))
+    }
     guard verdict.hasPrefix("free:") else { return nil }
     let home = String(verdict.dropFirst("free:".count))
     guard home != "/", isForwardablePath(home) else { return nil }

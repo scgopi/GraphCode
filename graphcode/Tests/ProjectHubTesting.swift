@@ -98,7 +98,7 @@ extension ProjectHubTesting {
       composeBoard: nil, startQuickChat: { _, _ in .failure(.unavailable("test")) },
       terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
       enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
-    await registry.setHostLinkMaker { _ in link(rig) }
+    await registry.setHostLinkMaker { link(rig, supplier: $1) }
     return registry
   }
 

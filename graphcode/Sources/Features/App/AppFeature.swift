@@ -42,6 +42,8 @@ struct AppFeature {
     /// Canonicalized on the way in, because the daemon names the project by the path it
     /// resolved, not the one the picker handed us.
     var pendingOpenPaths: Set<String> = []
+    /// Projects whose loops another machine was asked to delete. Their rows stay until then.
+    var deletingAtHost: Set<String> = []
 
     /// The selected *folder*, when the selection is one. Every caller that only ever
     /// deals in projects — opening one, closing one, following a node tap — keeps
@@ -335,7 +337,7 @@ struct AppFeature {
         switch event {
         case .recentProjectsListed(let projects):
           state.welcome.recentProjects = projects
-          return .none
+          return removeDeleted(&state, listed: projects)
 
         case .graphChanged(let graph):
           // A broadcast means the daemon is alive and answering — whatever failure
@@ -449,6 +451,10 @@ struct AppFeature {
 
       case .projectDeleteLoopsConfirmed(let path):
         guard !isGlobal(path) else { return .none }
+        if remoteHostClient.isRunByHost(path) {
+          state.deletingAtHost.insert(path)
+          return .run { _ in try? await orchestratorClient.send(.deleteProjectGraph(path: path)) }
+        }
         removeFromSidebar(&state, path: path)
         state.welcome.recentProjects.removeAll { $0.path == path }
         return .run { [host = hostToRelease(state, removing: path)] _ in
@@ -930,7 +936,7 @@ extension AppFeature {
     return nil
   }
 
-  private func removeFromSidebar(_ state: inout State, path: String) {
+  func removeFromSidebar(_ state: inout State, path: String) {
     state.projects.remove(id: path)
     if state.openLoop?.projectPath == path {
       closeOpenWorkspace(&state)

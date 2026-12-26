@@ -19,8 +19,9 @@ public actor HostTunnel {
     case unreachable(String)
     case timedOut
     case codespaceStopped
-    /// Another Mac, or another workspace on this one, holds the host's `hub.sock`.
-    case hubTaken
+    /// Another Mac, or another workspace on this one, holds the host's `hub.sock`: the hub
+    /// with this id, when the host has it on record.
+    case hubTaken(by: UUID?)
     /// A path ssh cannot carry as a forward.
     case unusablePath
     /// A `RemoteSocketForwarder` for this host has not ended yet, in this or another process.
@@ -203,7 +204,7 @@ public actor HostTunnel {
       let home: String
       switch verdict {
       case .free(let path): home = path
-      case .taken: return .hubTaken
+      case .taken(let owner): return .hubTaken(by: owner)
       case nil: return .unusablePath
       }
       guard let forward = dial.forwardInvocation(home: home), clearLocalSocket() else {
