@@ -87,6 +87,9 @@ New files under `GraphcodeKit/Sources/Remote/`.
   store and clears mail still waiting in it, so that mail is on the host's disk first. Taking
   the project off the list opens the Mac's own file, so the host's graph is in it first. Run
   the hub's `followHosts` at once after either change; do not wait for its 10 second pass.
+- Messages still waiting in the Mac's `RelayOutbox` when a project is taken back are not moved
+  by the hub. Rollback sends them to the host before it copies the graph, or puts them in the
+  Mac's store under the same ids. It does not finish while any are left.
 - Freezing holds new commands with a clear message and loses none. Running sessions are not
   restarted: the host's daemon adopts them.
 - Rollback is the same in reverse. With the host offline it waits and says so. It never uses
