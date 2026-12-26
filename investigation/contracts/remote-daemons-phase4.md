@@ -83,6 +83,10 @@ New files under `GraphcodeKit/Sources/Remote/`.
 - Handover: check, freeze on the Mac, copy graph, Mailroom, memory, attachments and queued
   mail, compare both sides, change the owner, start on the host, release the Mac. The Mac
   copy is kept. Before the owner changes, undo returns to exactly the state before.
+- Order matters to the Mac's hub. Putting the project on the delegated list retires the Mac's
+  store and clears mail still waiting in it, so that mail is on the host's disk first. Taking
+  the project off the list opens the Mac's own file, so the host's graph is in it first. Run
+  the hub's `followHosts` at once after either change; do not wait for its 10 second pass.
 - Freezing holds new commands with a clear message and loses none. Running sessions are not
   restarted: the host's daemon adopts them.
 - Rollback is the same in reverse. With the host offline it waits and says so. It never uses
