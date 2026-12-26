@@ -199,7 +199,7 @@ extension GraphExportBundle {
     #endif
 
     try? FileManager.default.removeItem(at: destination)
-    try process.run()
+    try process.runWithOpenSignals()
     process.waitUntilExit()
 
     guard process.terminationStatus == 0 else {
@@ -217,7 +217,7 @@ extension GraphExportBundle {
       process.arguments = ["-q", source.path, "-d", destination.path]
     #endif
 
-    try process.run()
+    try process.runWithOpenSignals()
     process.waitUntilExit()
 
     guard process.terminationStatus == 0 else {

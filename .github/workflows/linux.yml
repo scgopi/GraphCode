@@ -35,6 +35,9 @@ jobs:
       - name: Test the Linux artifact scripts and workflow contract
         shell: bash
         run: bash Tools/linux/tests/linux-artifacts.test.sh
+      - name: Test that no process is started with a plain run()
+        shell: bash
+        run: bash Tools/linux/tests/process-launch.test.sh
       - name: Classify changed paths
         id: classify
         shell: bash
@@ -245,7 +248,7 @@ jobs:
       - name: Install zsh and python3
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends zsh python3
+          apt-get install -y -qq --no-install-recommends zsh python3 procps
 
       - name: Compute zmx cache key
         id: zmx-key
@@ -278,6 +281,9 @@ jobs:
         run: |
           swift build --product graphcoded
           swift build --product graphcode
+
+      - name: Check the signals a child process gets
+        run: swift run child-signals-probe
 
       - name: Run real daemon + zmx + stub agent + Mailroom + predicate smoke test
         shell: bash
