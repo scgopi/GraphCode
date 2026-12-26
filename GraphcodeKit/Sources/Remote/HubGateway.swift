@@ -59,6 +59,7 @@ actor HubGateway {
       switch await sender.send(inner, in: path, limit: deadline - .now) {
       case .failed(let reason): result = .error(reason)
       case .saved: result = .graph(waitsForHost: HubRelay.peer)
+      case .waitsFor(let host): result = .graph(waitsForHost: host)
       case .done:
         // The Mac tells everyone who has the project open, this client's passage included.
         _ = await passage.waitForAnswer(since: before, limit: .seconds(1))
