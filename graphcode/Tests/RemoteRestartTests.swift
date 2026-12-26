@@ -311,10 +311,12 @@ struct RemoteRestartTests {
 
   private func connectScript(_ host: Host) throws -> String { try paneScripts(host).connect }
 
-  private func paneScripts(_ host: Host) throws -> (connect: String, reconnect: String) {
+  private func paneScripts(
+    _ host: Host, loopType: LoopType = .turnBased
+  ) throws -> (connect: String, reconnect: String) {
     let view = GhosttyTerminalView(
       surfaceID: host.nodeID, sessionName: host.name, launchesClaudeCode: true,
-      backend: .claudeCode, loopType: .turnBased, initialPrompt: "fix the build",
+      backend: .claudeCode, loopType: loopType, initialPrompt: "fix the build",
       workingDirectory: location.projectPath, projectPath: location.projectPath,
       onProcessExited: { _ in })
     return try #require(
@@ -871,6 +873,71 @@ extension RemoteRestartTests {
       #expect(said.contains("Another machine runs this project now."))
       #expect(said.contains("Press Enter to try again, or close this pane."))
     }
+  }
+
+  /// The session is gone in the same boot. What the host's record says about the project
+  /// decides whether the loop finished or its owner is only replacing the session.
+  enum Record: CaseIterable {
+    case none, otherProject, thisMac, host, anotherMac
+
+    var isAnotherOwner: Bool { self == .host || self == .anotherMac }
+  }
+
+  @Test(arguments: Record.allCases, [LoopType.turnBased, .goalBased])
+  func aSessionGoneInTheSameBootIsFinishedUnlessAnotherOwnerIsNamed(
+    _ record: Record, loopType: LoopType
+  ) throws {
+    let host = try Host()
+    try handOver(host, at: "never")
+    try host.run(
+      RemoteBootMarker.writeFragment(forSessionName: host.name))
+    let path = try #require(ProjectOwnership.realPath(location.remotePath))
+    let owner = record == .host ? "host" : "mac"
+    let number = record == .anotherMac ? 7 : 0
+    if record != .none {
+      let recorded = record == .otherProject ? "/other" : path
+      try FileManager.default.createDirectory(
+        at: host.home.appendingPathComponent(".graphcode/ownership"),
+        withIntermediateDirectories: true)
+      try host.write(
+        #"{"by":"A","number":\#(number),"owner":"\#(owner)","path":"\#(recorded)"}"# + "\n",
+        to: ".graphcode/ownership/\(ProjectOwnership.fileName(forRealPath: recorded))")
+    }
+
+    let code = try host.run(
+      "{ \(paneScripts(host, loopType: loopType).reconnect); } >\"$HOME/said\" 2>&1")
+
+    let log = try #require(host.read(".graphcode/dials.log"))
+    #expect(host.launches.isEmpty)
+    if record.isAnotherOwner {
+      #expect(code == 255)
+      #expect(
+        host.read("said")
+          == "\u{1B}[1;33m── Another machine runs this project now. ──\u{1B}[0m\r\n"
+          + "Press Enter to try again, or close this pane.\r\n")
+      #expect(!log.contains("session-ended"))
+    } else {
+      #expect(code == 0)
+      #expect(
+        host.read("said")
+          == "\u{1B}[2m── Remote session ended while disconnected. ──\u{1B}[0m\r\n")
+      #expect(log.hasSuffix("\(host.name) reconnect session-ended\n"))
+      #expect(log.split(separator: "\n").count == 1)
+    }
+  }
+
+  /// A Mac that has a number for the project, on a host that lost its records: nothing names
+  /// another owner, so a loop that ended still finishes.
+  @Test
+  func aSessionGoneWithoutARecordIsFinishedWhateverThisMacRemembers() throws {
+    let host = try Host()
+    let check = ProjectOwnership.anotherOwnerFragment(
+      remotePath: location.remotePath, lastSeen: 4, otherwise: "exit 9")
+    #expect(try host.run(check + "exit 3") == 3)
+    try FileManager.default.createDirectory(
+      at: host.home.appendingPathComponent(".graphcode/ownership"),
+      withIntermediateDirectories: true)
+    #expect(try host.run(check + "exit 3") == 3)
   }
 
   /// While the claim is held, the machine that runs the project cannot start the loop.
