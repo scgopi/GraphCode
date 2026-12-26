@@ -157,9 +157,10 @@ struct HostArrivalTests: HostArrivalTesting {
   }
 
   /// The Mac owns the project again, and what was held for it has not left yet.
-  @Test
-  func aMessageSentWhileTheProjectLeavesDoesNotOvertake() async throws {
+  @Test(arguments: [true, false])
+  func aMessageSentWhileTheProjectLeavesDoesNotOvertake(_ byMacName: Bool) async throws {
     try await serving { host in
+      let name = byMacName ? macName : host.project
       let arrivals = try arrived(host)
       try host.own("host", 2)
       try arrivals.reach(.settled, for: host.project)
@@ -170,9 +171,9 @@ struct HostArrivalTests: HostArrivalTesting {
       _ = await registry.apply(
         .hostHandover(.init(action: .freeze, projectPath: host.project, limit: 5)),
         connectionID: mac.id)
-      await registry.handle(post("1", in: macName), connectionID: loop.id)
+      await registry.handle(post("1", in: name), connectionID: loop.id)
       try host.own("mac", 3)
-      await registry.handle(post("2", in: macName), connectionID: loop.id)
+      await registry.handle(post("2", in: name), connectionID: loop.id)
       let gone = await registry.apply(
         .hostHandover(.init(action: .letGo, projectPath: host.project, limit: 5)),
         connectionID: mac.id)

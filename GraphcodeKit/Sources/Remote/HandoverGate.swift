@@ -206,7 +206,8 @@ actor HandoverGate {
       await outbox.drain(send: send, onRefused: onRefused)
       let left = await outbox.waiting.count
       guard left == 0 else {
-        throw HandoverFailure.unreachable("\(left) messages could not be handed on yet")
+        throw HandoverFailure.unreachable(
+          "\(left) \(left == 1 ? "message" : "messages") could not be handed on yet")
       }
       // No wait between this look and the opening.
       if let now = states[project], now.saving == 0, now.saves == before {

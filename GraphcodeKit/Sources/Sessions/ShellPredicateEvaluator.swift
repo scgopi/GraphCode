@@ -134,12 +134,13 @@ public enum ShellPredicateEvaluator {
     group.enter()
     DispatchQueue.global(qos: .utility).async {
       collected.data = stdout.fileHandleForReading.readDataToEndOfFile()
+      try? stdout.fileHandleForReading.close()
       group.leave()
     }
     group.enter()
     process.terminationHandler = { _ in group.leave() }
 
-    do { try process.run() } catch {
+    do { try process.runWithOpenSignals() } catch {
       process.terminationHandler = nil
       group.leave()
       // Unblock the reader: with no child, only closing the write end delivers EOF.

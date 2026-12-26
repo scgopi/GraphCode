@@ -11,13 +11,14 @@ import Foundation
 /// runs its own daemon must stay repairable, removable and updatable without it.
 public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
-    case check, receive, start, restart, status, remove, owner, own, raise, unrecord
+    case check, receive, start, restart, status, remove, owner, own, raise, unrecord, outbox
+    case outboxTaken = "outbox-taken"
 
     /// Above what the script can take when each of its own waits runs out.
     var timeout: Duration {
       switch self {
-      case .check, .status, .owner, .own, .raise, .unrecord: return .seconds(90)
-      case .receive: return .seconds(900)
+      case .check, .status, .owner, .own, .raise, .unrecord, .outboxTaken: return .seconds(90)
+      case .receive, .outbox: return .seconds(900)
       case .start: return .seconds(420)
       case .restart, .remove: return .seconds(240)
       }
@@ -151,6 +152,30 @@ public struct HostSetup: Sendable {
     }
   }
 
+  /// What the removed daemon had saved for the Mac, as it is on the disk, or nil when there is
+  /// nothing. Fails with `daemon-runs` while it is still there to send it.
+  func outbox() async throws -> (data: Data, sha256: String)? {
+    let result = try await output(.outbox)
+    let answer = try Self.answer(from: result)
+    guard let sha = answer["outbox"] else {
+      throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
+    }
+    if sha == "none" { return nil }
+    let marker = Data("gcdata:".utf8)
+    let line = result.standardOutput.split(separator: UInt8(ascii: "\n"))
+      .last { $0.starts(with: marker) }
+    guard let line, line.count <= Self.longestOutbox / 3 * 4 + 100,
+      let data = Data(base64Encoded: line.dropFirst(marker.count)),
+      GraphcodeSHA256.hex(data) == sha
+    else { throw HostSetupError.failed(.init(code: "transfer-damaged", answer: answer)) }
+    return (data, sha)
+  }
+
+  static let longestOutbox = 32 * 1_024 * 1_024
+
+  /// Puts it aside, if it is still the one with `sha256`.
+  func outboxTaken(_ sha256: String) async throws { _ = try await run(.outboxTaken, [sha256]) }
+
   static func ownership(from answer: HostSetupAnswer) throws -> ProjectOwnership? {
     guard let number = answer.number("number"), let path = answer["path"] else {
       throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
@@ -171,6 +196,13 @@ public struct HostSetup: Sendable {
     _ step: Step, _ arguments: [String] = [], input: Data? = nil,
     updating list: DelegatedProjects? = nil
   ) async throws -> HostSetupAnswer {
+    try Self.answer(from: try await output(step, arguments, input: input, updating: list))
+  }
+
+  private func output(
+    _ step: Step, _ arguments: [String] = [], input: Data? = nil,
+    updating list: DelegatedProjects? = nil
+  ) async throws -> ProcessResult {
     var arguments = arguments
     if let list {
       guard list.lists(location) == true else { throw HostSetupError.notListed }
@@ -182,9 +214,8 @@ public struct HostSetup: Sendable {
     let argv = location.sshInvocation(
       remoteCommand: HostSetupScript.command([step.rawValue] + arguments))
     RemoteProjectLocation.prepareControlSocketDirectory()
-    let result: ProcessResult
     do {
-      result = try await runner.run(
+      return try await runner.run(
         ProcessRequest(
           executable: URL(fileURLWithPath: argv[0]), arguments: Array(argv.dropFirst()),
           standardInput: input ?? Data()),
@@ -194,7 +225,6 @@ public struct HostSetup: Sendable {
     } catch {
       throw HostSetupError.unreachable(String(describing: error))
     }
-    return try Self.answer(from: result)
   }
 
   static func answer(from result: ProcessResult) throws -> HostSetupAnswer {

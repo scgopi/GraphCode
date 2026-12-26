@@ -1378,13 +1378,14 @@ public enum ZmxSessionLauncher {
     let collected = CollectedOutput()
     group.enter()
     process.terminationHandler = { _ in group.leave() }
-    do { try process.run() } catch {
+    do { try process.runWithOpenSignals() } catch {
       process.terminationHandler = nil
       return nil
     }
     group.enter()
     DispatchQueue.global(qos: .utility).async {
       collected.data = output.fileHandleForReading.readDataToEndOfFile()
+      try? output.fileHandleForReading.close()
       group.leave()
     }
     return await withCheckedContinuation { continuation in
@@ -3529,8 +3530,9 @@ public enum ZmxSessionLauncher {
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = DiscardedStream.handle()
-    do { try process.run() } catch { return nil }
+    do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
     return String(decoding: data, as: UTF8.self)

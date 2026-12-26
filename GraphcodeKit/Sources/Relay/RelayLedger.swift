@@ -52,6 +52,32 @@ public actor RelayLedger {
     forgetOldest()
   }
 
+  /// Every id by its origin, oldest first.
+  var idsByOrigin: [String: [UUID]] {
+    Dictionary(grouping: entries, by: \.origin).mapValues { $0.map(\.id) }
+  }
+
+  /// Adds what another machine has applied. The two lists are laid into each other from their
+  /// newest ends, so that forgetting the oldest later takes from both alike.
+  func learn(_ heard: [String: [UUID]]) throws {
+    var known = applied
+    let new = heard.mapValues { $0.filter { known.insert($0).inserted } }
+    guard new.values.contains(where: { !$0.isEmpty }) else { return }
+    var mine = Dictionary(grouping: entries, by: \.origin)
+    for (origin, ids) in new {
+      let theirs = Array(ids.map { Entry(id: $0, origin: origin) }.reversed())
+      let ours = Array((mine[origin] ?? []).reversed())
+      mine[origin] = (0..<max(theirs.count, ours.count)).flatMap { index in
+        [ours, theirs].compactMap { index < $0.count ? $0[index] : nil }
+      }.reversed()
+    }
+    let merged = mine.keys.sorted().flatMap { mine[$0] ?? [] }
+    try journal.rewrite(merged)
+    entries = merged
+    applied = known
+    compactAt = merged.count + retained
+  }
+
   private func forgetOldest() {
     guard entries.count >= compactAt else { return }
     var kept: [String: Int] = [:]
