@@ -73,17 +73,6 @@ while True:
 """
 
 
-# To be deleted, with everything that uses it, once the new owner takes nothing directly from a loop
-# before what was held for it. Phase 4 must not go to main before.
-ORDER_GAP = "newer messages of a loop can pass older ones that are still held"
-
-# The same, once the host knows the Mac's name for a project before it owns it.
-ALONE_GAP = "without the Mac the host's loops cannot reach their project by the Mac's name"
-
-# The same, once a handover that is undone closes its mark before it removes the program.
-MARK_GAP = "a handover that was undone can leave its mark on the host open"
-
-
 class Failed(Exception):
     pass
 
@@ -339,7 +328,7 @@ class Mac:
             os.makedirs(folder)
         self.flag(True)
         self.version, self.process, self.died = "1.0.0", None, []
-        self.lock, self.kills, self.undone = threading.Lock(), [], set()
+        self.lock, self.kills = threading.Lock(), []
 
     def flag(self, isOn):
         path = f"{self.support}/remote-daemons.on"
@@ -454,10 +443,7 @@ class Mac:
         """The handover's own record, or None. The file is replaced whole each time."""
         for path in glob.glob(f"{self.support}/handover/*.json"):
             with contextlib.suppress(OSError, ValueError), open(path) as file:
-                record = json.load(file)
-                if record.get("undo") and record["direction"] == "toHost":
-                    self.undone.add(record["id"])
-                return record
+                return json.load(file)
         return None
 
     @staticmethod
@@ -537,10 +523,10 @@ class Sender:
     # A room keeps 200 notices, and two senders share one: it still has the first at the end.
     MOST = 90
 
-    def __init__(self, world, title, send, arrived, pause=1.2, gap=None):
+    def __init__(self, world, title, send, arrived, pause=1.2):
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
-        self.first, self.gap, self.calls = {}, gap, []
+        self.first, self.calls = {}, []
         self.held_come_late = False
         self.ends = threading.Event()
         self.thread = threading.Thread(target=self.go, daemon=True)
@@ -622,9 +608,6 @@ class Sender:
         if self.held_come_late and "out of order" in faults and self.is_two_ways(got):
             del faults["out of order"]
             order = "in order, the ones that the Mac took away with it after the others"
-        elif self.gap and "out of order" in faults and self.is_two_ways(got):
-            self.world.known_gap(self.gap, f"{self.title}: {faults.pop('out of order')}")
-            order = "only the held ones and the direct ones in order, each by themselves"
         self.world.expect(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and {order}",
@@ -647,10 +630,8 @@ class Sender:
 class World:
     """One Mac, one host and one project. Scenarios share nothing, so they run side by side."""
 
-    strict_order = strict_alone = strict_marks = False
-
     def __init__(self, rig, name, service="systemd"):
-        self.rig, self.name, self.failures, self.lines, self.gaps = rig, name, 0, [], []
+        self.rig, self.name, self.failures, self.lines = rig, name, 0, []
         self.started = time.monotonic()
         self.host = Host(rig, f"gh{name}", service)
         self.mac = Mac(rig, name)
@@ -673,18 +654,6 @@ class World:
             self.say(f"FAIL {self.name}: {name}")
             print("    " + str(detail)[:4000].replace("\n", "\n    "), flush=True)
         return condition
-
-    def known_gap(self, name, detail):
-        """Neither passed nor failed: it is listed by itself at the end."""
-        self.gaps.append(name)
-        self.say(f"KNOWN GAP {self.name}: {name}")
-        print("    " + detail[:6000].replace("\n", "\n    "), flush=True)
-
-    def alone(self, name, isTrue, detail):
-        if isTrue or World.strict_alone:
-            self.expect(name, isTrue, detail)
-        else:
-            self.known_gap(ALONE_GAP, f"{name}: {detail}")
 
     def same(self, name, found, wanted):
         return self.expect(name, found == wanted, f"wanted: {wanted}\ngot:    {found}")
@@ -768,8 +737,7 @@ class World:
                 lambda text: mac.graphcode("mail", "post", self.path, text), project),
             lambda: Sender(
                 self, f"{title}, loop to its project",
-                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project,
-                gap=self.order_gap(title)),
+                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project),
             lambda: Sender(
                 self, f"{title}, loop to a project of the Mac",
                 lambda text: host.graphcode("mail", "post", mac.local, text, session=busy),
@@ -788,17 +756,12 @@ class World:
         time.sleep(3)
         self.same(f"{text} is typed once", (sent.returncode, len(typed())), (0, 1))
 
-    @staticmethod
-    def order_gap(title):
-        moves = title in ("over", "handOver", "back", "takeBack")
-        return ORDER_GAP if moves and not World.strict_order else None
-
     def send_between_loops(self, title):
         return Sender(
             self, f"{title}, loop to another loop",
             lambda text: self.host.graphcode(
                 "node", "send", self.path, self.busy, text, session=self.loops[1]),
-            lambda: self.host.typed(self.loops[0]), gap=self.order_gap(title))
+            lambda: self.host.typed(self.loops[0]))
 
     # Handing over
 
@@ -944,10 +907,7 @@ class World:
         self.same(f"{title}: no copy and no freeze is left", left, [])
         marks = [n for n in there if n.endswith(".mark")]
         still = [n for n in marks if not json.loads(self.host.read(f".graphcode/{n}"))["isClosed"]]
-        known = [] if World.strict_marks else [n for n in still if os.path.basename(n)[:-5] in self.mac.undone]
-        if known:
-            self.known_gap(MARK_GAP, f"{title}: {known}")
-        self.same(f"{title}: every other mark on the host is closed", [n for n in still if n not in known], [])
+        self.same(f"{title}: every mark on the host is closed", still, [])
 
     def update(self, version):
         self.mac.stop()
@@ -1339,7 +1299,7 @@ def mac_gone(world):
             late = [t for t in missing if t not in sender.held_by_mac()]
             if limit == 80 and late:
                 waiting[sender.title] = runs(late)
-    world.alone("80 s after own every message is there that the Mac did not hold", not waiting, waiting)
+    world.expect("80 s after own every message is there that the Mac did not hold", not waiting, waiting)
     # The host opens what it owns by itself on its 10 second pass, so its loops need no Mac.
     for name, title in ((world.host.project, "its folder"), (world.path, "the Mac's name")):
         text = f"alone, by {title}"
@@ -1491,18 +1451,10 @@ SLOW = ("call_stuck", "host_clock")
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts")
-    parser.add_argument(
-        "--strict-order", action="store_true", help="let the known gap in the order fail")
-    parser.add_argument(
-        "--strict-alone", action="store_true", help="let the known gap of a host without its Mac fail")
-    parser.add_argument(
-        "--strict-marks", action="store_true", help="let the known gap of an open mark fail")
     parser.add_argument("--list", action="store_true", help="only print the scenarios")
     parser.add_argument("--slow", action="store_true", help="the scenarios that wait for real limits")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
-    World.strict_order, World.strict_alone = options.strict_order, options.strict_alone
-    World.strict_marks = options.strict_marks
     if options.list:
         return print("\n".join(SCENARIOS))
     if not options.artifacts:
@@ -1546,10 +1498,6 @@ def main():
     slowest = max(results, key=lambda name: results[name].longest_freeze, default=None)
     if slowest:
         print(f"handover: the Mac's longest freeze took {results[slowest].longest_freeze:.1f} s, in {slowest}")
-    for name, world in results.items():
-        for gap in sorted(set(world.gaps)):
-            print(f"handover: KNOWN GAP, not passed, in {name}: {gap}")
-            print(f"::warning::handover, {name}: known gap: {gap}")
     if failed:
         print(f"handover: FAILED in {', '.join(failed)}; {passed} checks passed")
         for name, world in results.items():
