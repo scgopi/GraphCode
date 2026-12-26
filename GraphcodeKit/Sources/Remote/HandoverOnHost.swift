@@ -21,6 +21,7 @@ struct HandoverOnHost: HandoverHost {
   /// This Mac's own version for Linux.
   let files: any HostFiles
   let runner: any ProcessRunner
+  let leftovers: HandoverLeftovers
   /// See `ProjectHub.missingSettings(on:)`.
   let missingSettings: @Sendable (RemoteProjectLocation) async -> String?
   /// Has the hub go by the list as it is now.
@@ -32,6 +33,7 @@ struct HandoverOnHost: HandoverHost {
 
   init(
     supportDirectory: URL, files: any HostFiles, runner: any ProcessRunner,
+    leftovers: HandoverLeftovers,
     missingSettings: @escaping @Sendable (RemoteProjectLocation) async -> String?,
     followHosts: @escaping @Sendable () async -> Void,
     onDetached: @escaping @Sendable (_ macName: String) -> Void
@@ -39,6 +41,7 @@ struct HandoverOnHost: HandoverHost {
     self.supportDirectory = supportDirectory
     self.files = files
     self.runner = runner
+    self.leftovers = leftovers
     self.missingSettings = missingSettings
     self.followHosts = followHosts
     self.onDetached = onDetached
@@ -274,8 +277,13 @@ struct HandoverOnHost: HandoverHost {
   func restoreSettings(_ record: HandoverRecord) async throws {}
 
   func removeService(_ record: HandoverRecord) async throws {
+    // Now, because the program that closes the attempt goes with the service.
+    do { try await close(record) } catch HandoverFailure.refused {}
     do {
-      _ = try await HostSetup(location: location(record), runner: runner).remove()
+      let location = try location(record)
+      try await leftovers.removing(location) {
+        _ = try await HostSetup(location: location, runner: runner).remove()
+      }
     } catch HostSetupError.failed(let failure) where failure.code == "still-owns" {
       return
     } catch let error as HostSetupError {

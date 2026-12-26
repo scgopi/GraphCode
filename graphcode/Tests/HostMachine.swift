@@ -124,6 +124,9 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
           try write(words[2], number + 1, words[4])
         }
         return said(try record())
+      case "outbox", "outbox-taken":
+        if running != nil { return refused("daemon-runs") }
+        return try LeftOutbox(support).answer(words)
       case "unrecord":
         try FileManager.default.removeItem(at: file)
         return said(try record())
@@ -158,6 +161,11 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
     let text = try String(contentsOf: file, encoding: .utf8)
     record.attempt = UUID(uuidString: String(text.dropFirst(7).prefix(36)))
     return record
+  }
+
+  func startOwnership(secondsAgo: TimeInterval) throws {
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -secondsAgo)], ofItemAtPath: file.path)
   }
 
   private func record() throws -> [String: String] {

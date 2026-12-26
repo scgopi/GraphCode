@@ -25,6 +25,7 @@ struct HandoverFiles: Sendable {
 
   static let graphName = "graph.json"
   static let mailroomName = "mailroom.json"
+  static let relayedName = "relayed.json"
   static let memoryPrefix = "memory/"
 
   let supportDirectory: URL
@@ -60,6 +61,10 @@ struct HandoverFiles: Sendable {
         platformPaths.persistenceKey(forProjectPath: project) + ProjectPersistence.roomFileSuffix)
   }
 
+  private var relayed: HandoverRelayed {
+    HandoverRelayed(supportDirectory: supportDirectory, project: project)
+  }
+
   private func memory(of node: UUID) -> URL {
     NodeMemory.directory(forProjectPath: project, nodeID: node, baseURL: supportDirectory)
   }
@@ -73,6 +78,7 @@ struct HandoverFiles: Sendable {
     guard let graph = try contents(of: graphURL) else { throw FilesError.noGraph }
     files[Self.graphName] = graph
     files[Self.mailroomName] = try contents(of: mailroomURL)
+    files[Self.relayedName] = try relayed.appliedFile()
     for node in try nodes(in: graph) {
       for (name, data) in try tree(memory(of: node)) {
         files[Self.memoryPrefix + "\(node.uuidString)/\(name)"] = data
@@ -124,6 +130,7 @@ struct HandoverFiles: Sendable {
     let graph = try translate(arrived)
     files[Self.graphName] = graph
     try keepReplaced(alsoFor: try nodes(in: graph))
+    try relayed.saveLearned(files[Self.relayedName])
     try put(files, for: try nodes(in: graph))
   }
 
@@ -134,6 +141,7 @@ struct HandoverFiles: Sendable {
     guard let list = before[Self.touchedName],
       let touched = try? JSONDecoder().decode([UUID].self, from: list)
     else { throw FilesError.unreadable(Self.touchedName) }
+    try relayed.saveLearned(nil)
     try put(before.filter { $0.key != Self.touchedName }, for: touched)
     try remove(replaced)
     try DurableFile.syncDirectory(work)
