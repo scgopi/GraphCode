@@ -189,9 +189,14 @@ public actor HostLink {
 
   /// Sends the host what changed of the Mac's settings and of the templates that loops of
   /// these projects follow.
-  func supply(_ graphs: [LoopGraph]) async {
+  func supply(_ graphs: @Sendable () async -> [LoopGraph]?) async {
     guard isReady else { return }
-    await supplier?.refresh(graphs.filter { opened.contains($0.project.path) })
+    await supplier?.refresh { await openedHere(graphs()) }
+  }
+
+  private func openedHere(_ graphs: [LoopGraph]?) -> [LoopGraph]? {
+    guard isReady else { return nil }
+    return graphs?.filter { opened.contains($0.project.path) }
   }
 
   /// Whether the host confirmed the Mac's settings, as they are now, on this very connection.
