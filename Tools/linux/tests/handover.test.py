@@ -982,9 +982,12 @@ def disturbed(world, act):
 def mac_killed_delivering(world):
     """The Mac's daemon dies in the last steps of a return, with messages waiting that it held."""
     world.make_project()
+    waited = 0
     for number in range(1, 7):
         world.move("handOver")
         since = world.begin("takeBack")
+        # From here on the Mac keeps what is sent, until `deliver`.
+        until(lambda: world.mac.place() not in ("check", None), HANDOVER_LIMIT, 0.001)
         held = [
             subprocess.Popen(
                 [f"{world.rig.files.bin}/graphcode", "mail", "post", world.path, f"held {number}-{n}"],
@@ -994,6 +997,13 @@ def mac_killed_delivering(world):
         until(lambda: world.mac.place() in (*wanted, "letGo", "finish", "close", None), HANDOVER_LIMIT, 0.001)
         place = world.mac.place()
         world.mac.stop(signal.SIGKILL)
+        waiting = 0
+        for path in glob.glob(f"{world.mac.support}/handover/held/outbox-*.log"):
+            with open(path, errors="replace") as file:
+                lines = file.read().splitlines()
+            waiting += sum('"saved"' in line for line in lines) - sum('"settled"' in line for line in lines)
+        world.say(f"     {world.name}: killed in {place} with {waiting} messages waiting")
+        waited += place == "deliver" and waiting > 0
         told = [(post.communicate()[0].strip(), post.returncode) for post in held]
         world.mac.start()
         outcome = world.finish(since)
@@ -1009,6 +1019,7 @@ def mac_killed_delivering(world):
             world.say(f"NOT THE HANDOVER {world.name}: gone with the daemon: {gone}")
         world.expect(f"of {len(sent)} posts told as sent none is there twice", all(room.count(t) <= 1 for t in sent), room)
         world.check("mac", f"return {number}")
+    world.expect(f"{waited} times it died in deliver with messages waiting", waited)
 
 
 def mac_killed(world):
