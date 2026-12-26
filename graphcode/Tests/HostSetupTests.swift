@@ -211,6 +211,20 @@ private let goodHost = """
   }
 
   @Test
+  func aReleaseWithoutTheFilesSaysSo() async {
+    let runner = HostRunner { _, request in
+      #expect(request.arguments.first == "-q")
+      #expect(request.arguments.contains("=https"))
+      return answered("", exit: 22, error: "curl: (22) 404")
+    }
+    await #expect(
+      throws: HostSetupError.filesUnavailable("release 0.1.92 has no SHA256SUMS")
+    ) {
+      try await ReleaseHostFiles(version: "0.1.92", runner: runner).contents(of: "SHA256SUMS")
+    }
+  }
+
+  @Test
   func theScriptIsValidShell() throws {
     let shell = Process()
     shell.executableURL = URL(fileURLWithPath: "/bin/sh")
