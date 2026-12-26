@@ -7,7 +7,7 @@ import Testing
 /// it does by itself.
 @Suite(.timeLimit(.minutes(1)))
 struct HostHandoverTests: HostLinkTesting {
-  private struct Host {
+  struct Host {
     let root = URL(fileURLWithPath: "/tmp/gc-host-\(UUID().uuidString.prefix(8))")
     let project: String
     let node = LoopNode(title: "Runs", loopType: .goalBased, state: .running)

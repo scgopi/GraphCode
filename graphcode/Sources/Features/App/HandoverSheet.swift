@@ -8,7 +8,7 @@ struct HandoverMenuItems: View {
   var isInHostList = false
 
   var body: some View {
-    if store.handover.underWay[path] != nil || store.handover.undone[path] != nil {
+    if store.handover.underWay[path] != nil || store.handover.unseen[path] != nil {
       Button("Show Handover…") { store.send(.handover(.progressTapped(path))) }
     } else if let chore = store.state.chore(on: path)?.chore {
       Button(chore.purpose == .update ? "Show Update…" : "Show Removal…") {
@@ -35,23 +35,29 @@ struct HandoverMenuItems: View {
   }
 }
 
-/// On a project's sidebar row while it changes hands, and after that was undone unseen.
+/// On a project's sidebar row while it changes hands, and after that ended unseen otherwise
+/// than a person wanted.
 struct HandoverMark: View {
   let progress: HandoverProgress?
-  let undone: HandoverProgress?
+  let unseen: HandoverProgress?
   var chore: HandoverState.Chore?
+  var callOff: HandoverState.CallOff?
   let onTap: () -> Void
 
   private var isQuiet: Bool {
-    progress != nil || (undone == nil && chore?.isRunning == true)
+    progress != nil || (unseen == nil && chore?.isRunning == true)
   }
 
-  private var words: String? {
+  var words: String? {
     if let progress {
       if progress.isUndoing { return "Undoing…" }
+      if progress.mayCancel, callOff == .asked || callOff == .unanswered { return "Calling off…" }
       return progress.direction == .toHost ? "Handing over…" : "Taking back…"
     }
-    if let undone { return undone.direction == .toHost ? "Not handed over" : "Not taken back" }
+    if let unseen {
+      if unseen.outcome == .finished { return "Not called off" }
+      return unseen.direction == .toHost ? "Not handed over" : "Not taken back"
+    }
     return chore.map {
       switch ($0.purpose, $0.isRunning) {
       case (.update, true): "Updating…"
@@ -82,13 +88,16 @@ struct HandoverSheetHost: ViewModifier {
         get: { store.handover.sheet },
         set: { if $0 == nil { store.send(.handover(.closed)) } })
     ) { sheet in
-      HandoverSheet(sheet: sheet) { store.send(.handover($0)) }
+      HandoverSheet(sheet: sheet, callOff: store.handover.callOffs[sheet.path]) {
+        store.send(.handover($0))
+      }
     }
   }
 }
 
 struct HandoverSheet: View {
   let sheet: HandoverState.Sheet
+  var callOff: HandoverState.CallOff?
   let send: (HandoverState.Action) -> Void
 
   private var remote: RemoteProjectLocation? {
@@ -223,22 +232,41 @@ struct HandoverSheet: View {
         }
       }
       if let progress {
-        line(progress.explanation)
+        line(Self.explanation(progress, callOff, sheet.purpose))
         if let trouble = progress.trouble {
           warning("\(trouble) It is tried again by itself.")
         }
       }
-      line(outlook(progress), isQuiet: true)
+      line(Self.outlook(progress, callOff), isQuiet: true)
     }
   }
 
-  private func outlook(_ progress: HandoverProgress?) -> String {
+  static func mayCallOff(_ progress: HandoverProgress?, _ callOff: HandoverState.CallOff?) -> Bool {
+    progress?.mayCancel == true && progress?.isUndoing == false && callOff != .asked
+  }
+
+  static func explanation(
+    _ progress: HandoverProgress, _ callOff: HandoverState.CallOff?,
+    _ purpose: HandoverState.Sheet.Purpose
+  ) -> String {
+    guard callOff == .asked || callOff == .unanswered, progress.mayCancel, !progress.isUndoing
+    else { return progress.explanation }
+    return "It is called off as soon as this step ends: “\(words(progress.phase, purpose))”. That "
+      + "can take many minutes."
+  }
+
+  static func outlook(_ progress: HandoverProgress?, _ callOff: HandoverState.CallOff?) -> String {
     if progress?.isUndoing == true {
       return "It is being undone. The project goes back to where it was."
     }
-    return progress?.mayCancel == false
-      ? "It can’t be called off any more, because the switch may already have happened."
-      : "You can close this. It goes on, and the project’s row shows how far it is."
+    guard progress?.mayCancel == false else {
+      return callOff == .asked || callOff == .unanswered
+        ? "You can close this. The project’s row shows when it is undone."
+        : "You can close this. It goes on, and the project’s row shows how far it is."
+    }
+    return callOff == nil
+      ? "It can’t be called off any more, because the switch has happened."
+      : "It was too late to call it off, because the switch has happened. It goes on to its end."
   }
 
   private enum Standing {
@@ -312,7 +340,7 @@ struct HandoverSheet: View {
           Button(sheet.purpose == .handOver ? "Call Off Handover" : "Call Off") {
             send(.cancelTapped)
           }
-          .disabled(progress?.mayCancel != true || progress?.isUndoing == true)
+          .disabled(!Self.mayCallOff(progress, callOff))
         }
         Button("Close") { send(.closed) }.keyboardShortcut(.cancelAction)
       case .over, .failed:
