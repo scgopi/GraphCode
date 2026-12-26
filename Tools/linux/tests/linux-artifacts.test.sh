@@ -174,5 +174,25 @@ if [[ -f "$verify_script" ]]; then
   check "is_static_ldd_output rejects dynamic binary" "dynamic" "$dyn_got"
 fi
 
+# The files a release carries: both archives and one SHA256SUMS for them.
+collect="$repo_root/Tools/linux/collect-release-files.sh"
+files="$(mktemp -d /tmp/gc-release-files.XXXXXX)"
+if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+for arch in x86_64 arm64; do
+  mkdir -p "$files/in/graphcode-linux-$arch"
+  (cd "$files/in/graphcode-linux-$arch" && echo "$arch" >"graphcode-linux-$arch.tar.gz" \
+    && "${sum[@]}" "graphcode-linux-$arch.tar.gz" >SHA256SUMS)
+done
+bash "$collect" --from "$files/in" --out-dir "$files/out" >/dev/null 2>&1
+check "collect-release-files makes three files" \
+  "SHA256SUMS graphcode-linux-arm64.tar.gz graphcode-linux-x86_64.tar.gz" \
+  "$(LC_ALL=C ls "$files/out" 2>/dev/null | xargs)"
+check "its SHA256SUMS covers both archives" "2" \
+  "$(cd "$files/out" 2>/dev/null && "${sum[@]}" -c SHA256SUMS 2>/dev/null | grep -c ': OK$')"
+echo damaged >>"$files/in/graphcode-linux-arm64/graphcode-linux-arm64.tar.gz"
+bash "$collect" --from "$files/in" --out-dir "$files/damaged" >/dev/null 2>&1
+check "collect-release-files refuses a damaged archive" "1" "$?"
+check "and copies nothing" "no" "$([[ -e "$files/damaged" ]] && echo yes || echo no)"
+
 echo "linux-artifacts: $passed passed, $failed failed"
 [[ $failed -eq 0 && $passed -gt 0 ]]
