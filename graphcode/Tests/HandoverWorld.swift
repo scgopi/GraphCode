@@ -199,7 +199,7 @@ final class HandoverWorld: @unchecked Sendable {
   // MARK: - Who may act
 
   var records: HandoverRecords {
-    HandoverRecords(
+    var records = HandoverRecords(
       directory: directory,
       probe: { [self] record, isWritten in
         guard !isWritten else {
@@ -211,6 +211,8 @@ final class HandoverWorld: @unchecked Sendable {
           remote: false
         ) {}
       })
+    records.flushes = false
+    return records
   }
 
   private func checkPosition(_ record: HandoverRecord) {
