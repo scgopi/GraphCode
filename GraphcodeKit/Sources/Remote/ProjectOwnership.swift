@@ -38,6 +38,11 @@ public struct ProjectOwnership: Codable, Equatable, Sendable {
   public let owner: Owner
   /// With every symlink resolved, as the host sees it.
   public let path: String
+  /// Which attempt wrote the record. Only in an answer of the host's setup script, and nil
+  /// there too when the script is older.
+  public var attempt: UUID?
+
+  private enum CodingKeys: CodingKey { case number, owner, path }
 
   static let directoryName = "ownership"
 
@@ -116,6 +121,15 @@ public struct ProjectOwnership: Codable, Equatable, Sendable {
   ) -> String {
     macCheckFragment(
       remotePath: location.remotePath, lastSeen: try? seen.number(ofMacName: location.projectPath))
+  }
+
+  /// `command` behind a check of its own, made after everything slow in the script is done:
+  /// the project may have been handed over since the script began. Fails without running it.
+  static func ifStillOwner(
+    _ command: String, at location: RemoteProjectLocation, otherwise: String
+  ) -> String {
+    "{ \(macCheckFragment(at: location))if [ \"$gc_own\" = 1 ]; then \(command); "
+      + "else \(otherwise); false; fi; }"
   }
 
   static func realPath(_ path: String) -> String? {
