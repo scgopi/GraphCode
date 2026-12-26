@@ -5,6 +5,9 @@ import Foundation
 ///
 /// A host reads its own record each time. A Mac's record is on the other machine, so the Mac
 /// goes by the host's last answer and asks again now and then: no command waits for a host.
+/// It asks only about a project that can have been handed over (`mayBeHandedOver`), so that
+/// nobody else's Mac dials more than it did.
+///
 /// Until a host has answered, the Mac works on the project as it always did, because a host
 /// that is away must not stop a project that was never handed over or that came back. Its
 /// launches are checked on the host either way.
@@ -20,16 +23,20 @@ final class OwnershipCheck: @unchecked Sendable {
 
   private let directory: URL
   private let seen: SeenOwnership
+  private let handovers: HandoverRecords
   private let ask: Ask?
   private let lock = NSLock()
   private var answers: [String: Answer] = [:]
   private var asking: Set<String> = []
+  private var toldOutdated: Set<String> = []
+  private var postponed: Set<String> = []
 
   /// Without `ask`, a Mac owns every project the delegated list does not name.
   init(directory: URL, ask: Ask?) {
     self.directory = directory
     self.ask = ask
     seen = SeenOwnership(directory: directory)
+    handovers = HandoverRecords(directory: directory)
   }
 
   /// Why this daemon must leave `path` alone, or nil when it may act.
@@ -37,7 +44,7 @@ final class OwnershipCheck: @unchecked Sendable {
     guard path != LoopGraphScope.globalPath else { return nil }
     if let location = RemoteProjectLocation.parse(projectPath: path) {
       guard let answer = lock.withLock({ answers[path] }), !answer.mayAct,
-        answer.lastSeen == lastSeen(path)
+        answer.lastSeen == lastSeen(path), !isInHandover(path)
       else { return nil }
       return "\(location.host) says that this Mac no longer runs \(path), so its copy here is "
         + "out of date. Nothing was changed."
@@ -53,7 +60,7 @@ final class OwnershipCheck: @unchecked Sendable {
 
   /// Whether the host still has to say who owns `path`. Only for what can wait.
   func isUnsettled(_ path: String) -> Bool {
-    guard isAsked(path) else { return false }
+    guard isAsked(path), !isInHandover(path) else { return false }
     let answer = lock.withLock { answers[path] }
     return answer == nil || answer?.lastSeen != lastSeen(path)
   }
@@ -65,17 +72,77 @@ final class OwnershipCheck: @unchecked Sendable {
       lock.withLock({ asking.insert(path).inserted })
     else { return }
     defer { _ = lock.withLock { asking.remove(path) } }
+    guard !postpone(path) else { return }
     let number = lastSeen(path)
-    guard let mayAct = await ask(location, number), number == lastSeen(path) else { return }
+    let answer = await ask(location, number)
+    guard !postpone(path), let mayAct = answer, number == lastSeen(path) else { return }
     lock.withLock { answers[path] = Answer(mayAct: mayAct, lastSeen: number) }
+  }
+
+  /// A launch script on the host found this Mac outdated. That is how a Mac without the
+  /// feature learns that another one handed the project over.
+  func noteOutdated(_ path: String) {
+    guard !isInHandover(path) else { return }
+    _ = lock.withLock { toldOutdated.insert(path) }
+  }
+
+  /// The projects whose question had to wait for a handover that is closed now.
+  func takePostponed() -> [String] {
+    let waiting = lock.withLock { postponed }
+    guard !waiting.isEmpty else { return [] }
+    let ready = waiting.filter { !isInHandover($0) }
+    lock.withLock { postponed.subtract(ready) }
+    return Array(ready)
+  }
+
+  /// During this Mac's own handover its number is outdated on purpose, and `HandoverGate`
+  /// holds the project. A record nobody can read holds it too.
+  private func isInHandover(_ path: String) -> Bool {
+    do { return try handovers.load(path) != nil } catch { return true }
+  }
+
+  private func postpone(_ path: String) -> Bool {
+    guard isInHandover(path) else { return false }
+    _ = lock.withLock { postponed.insert(path) }
+    return true
   }
 
   /// A codespace cannot be handed over, and a dial would start a stopped one.
   private func isAsked(_ path: String) -> Bool {
     ask != nil && RemoteProjectLocation.parse(projectPath: path)?.isCodespace == false
+      && mayBeHandedOver(path)
+  }
+
+  private func mayBeHandedOver(_ path: String) -> Bool {
+    RemoteDaemons.isServing || lock.withLock { toldOutdated.contains(path) } || lastSeen(path) != 0
   }
 
   private func lastSeen(_ path: String) -> Int? { try? seen.number(ofMacName: path) }
+}
+
+/// Carries what a launch script on a host says about this Mac to the daemon's registry.
+public final class OutdatedNotices: @unchecked Sendable {
+  public static let shared = OutdatedNotices()
+
+  private static let mark = "graphcode-not-owner"
+  /// For a script to print when it refuses to act for this Mac.
+  static let fragment = "printf '\\n\(mark)\\n'"
+
+  private let lock = NSLock()
+  private var handler: (@Sendable (_ projectPath: String) -> Void)?
+
+  init() {}
+
+  public func onNotice(_ handler: @escaping @Sendable (_ projectPath: String) -> Void) {
+    lock.withLock { self.handler = handler }
+  }
+
+  func read(_ output: String, from location: RemoteProjectLocation) {
+    guard output.split(whereSeparator: \.isNewline).contains(where: { $0 == Self.mark }) else {
+      return
+    }
+    lock.withLock { handler }?(location.projectPath)
+  }
 }
 
 extension ProjectOwnership {
