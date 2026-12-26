@@ -81,10 +81,10 @@ import Foundation
       switch first {
       case .notRunning: break
       case .dropped:
-        guard await isDown(min(deadline - .now, .seconds(20))) else { return .dropped }
+        guard await isDown(min(ContinuousClock.now.duration(to: deadline), .seconds(20))) else { return .dropped }
       case .done, .refused, .silent: return first
       }
-      let left = deadline - .now - .seconds(Self.leastAfterRestart)
+      let left = ContinuousClock.now.duration(to: deadline) - .seconds(Self.leastAfterRestart)
       guard left > .zero else { return .silent }
       if let reason = await restart(left) {
         return .refused("GraphCode's daemon on the host is not running: \(reason).")
