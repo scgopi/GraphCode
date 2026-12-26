@@ -1036,7 +1036,9 @@ def link_silent(world):
     def silence(signal_name):
         return run("sudo", "pkill", f"-{signal_name}", "-u", world.host.user, "-x", "sshd")
 
-    for name, owner, place in (("handOver", "host", "freeze"), ("takeBack", "mac", "close")):
+    for name, owner, place in (
+        ("handOver", "host", "copy"), ("takeBack", "mac", "freeze"),
+        ("handOver", "host", "own asked"), ("takeBack", "mac", "close")):
         since = world.begin(name)
         until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
         world.expect(f"{name} goes silent in {place}", silence("STOP").returncode == 0, world.mac.place())
