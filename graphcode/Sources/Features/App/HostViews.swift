@@ -139,6 +139,32 @@ struct ProjectWithoutRow: View {
   }
 }
 
+extension ProjectFeature.State {
+  /// Why this loop asks before everything it does: its host has not got the settings yet.
+  func strictReason(for node: LoopNode) -> String? {
+    node.isResolved ? nil : graph.strictReasons?[node.backend.rawValue]
+  }
+}
+
+struct StrictNotice: View {
+  let reason: String
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 9) {
+      Image(systemName: "hand.raised").font(.system(size: 12, weight: .semibold))
+      Text(reason).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+    }
+    .foregroundStyle(.white.opacity(0.7))
+    .padding(.horizontal, 12)
+    .padding(.vertical, 7)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Theme.windowTone)
+    .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+    .accessibilityElement(children: .combine)
+  }
+}
+
 /// A machine that still has GraphCode's daemon and runs nothing for this Mac any more.
 struct HostWithoutProject: View {
   let status: HostStatus
