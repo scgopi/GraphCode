@@ -272,7 +272,7 @@ struct RelayReceiverTests {
       #expect(await second.receiver.receive(command) == .applied)
       await settle()
       #expect(await second.store.graph.mailroom.filter { $0.body.contains("survivor") }.count == 1)
-      #expect(await sessions.typed.count <= 1)
+      #expect(await sessions.typed == ["[graphcode] survivor"])
       #expect(await second.ledger.contains(command.id))
     }
   }

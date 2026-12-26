@@ -4665,12 +4665,16 @@ public actor GraphStore {
     guard await secureQueuedMail() else {
       return .retryLater("the command could not be saved to disk")
     }
+    return .applied
+  }
+
+  /// Starts typing what `applyRelayed` saved, and shows it to this store's clients.
+  func deliverRelayed() {
     Task {
       startSavedSends()
       await broadcast()
       await drainAndBroadcast(unlessStillAt: graph)
     }
-    return .applied
   }
 
   var unrecordedRelays: Set<UUID> { Set(unrecordedRelayed.map(\.id)) }
