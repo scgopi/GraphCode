@@ -38,7 +38,7 @@ TO_HOST = [
 TO_MAC = [
     "check", "hold", "freeze", "copy", "compare", "install", "own", "take", "start", "deliver",
     "letGo", "finish", "close"]
-# Where the engine pauses 30 s, and starts over when its daemon does.
+# The engine waits 30 s before `own`, and 20 s after a call that got no answer.
 HANDOVER_LIMIT = 240
 
 AGENT = r"""#!/usr/bin/env python3
@@ -350,12 +350,23 @@ class Mac:
                 return json.load(file)
         return None
 
+    @staticmethod
+    def step_of(record):
+        undo = record.get("undo")
+        return f"undo:{undo['step']}" if undo else record["step"]
+
     def step(self):
+        record = self.record()
+        return self.step_of(record) if record else None
+
+    def place(self):
+        """The step, and whether its request to the host may be out: that is a place of its own."""
         record = self.record()
         if not record:
             return None
-        undo = record.get("undo")
-        return f"undo:{undo['step']}" if undo else record["step"]
+        asked = (record["step"] == "fence" and record.get("fence")) or (
+            record["step"] == "own" and record.get("own"))
+        return self.step_of(record) + (" asked" if asked and not record.get("undo") else "")
 
     def delegated(self):
         try:
@@ -611,7 +622,8 @@ class World:
 
     def check(self, owner, title):
         """Exactly one side may act, nothing was lost and nothing is left over."""
-        self.same(f"{title}: the record names the {owner}", (self.host.owner() or ("none",))[0], owner)
+        # Without a record the project is the Mac's.
+        self.same(f"{title}: the record names the {owner}", (self.host.owner() or ("mac",))[0], owner)
         listed = self.path in [p["macName"] for p in self.mac.delegated()["projects"]]
         self.same(f"{title}: the Mac's list says so too", listed, owner == "host")
         self.same(f"{title}: both loops keep their process ids", self.host.sessions(), self.before)
@@ -723,13 +735,164 @@ def there_and_back(world):
         last.text)
 
 
-def without_systemd(world):
-    there_and_back(world)
+def in_every_step(world, name, act):
+    """Hands over or back once, with `act` in every step of it. It goes on by itself."""
+    since = world.begin(name)
+    places, deadline = [], time.monotonic() + 2 * HANDOVER_LIMIT
+    while time.monotonic() < deadline:
+        place = world.mac.place()
+        if place is None:
+            break
+        if place in places:
+            time.sleep(0.003)
+            continue
+        places.append(place)
+        act()
+    world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
+    order = TO_HOST if name == "handOver" else TO_MAC
+    seen = {place.split()[0] for place in places}
+    world.expect(f"it was disturbed in {len(places)} places: {', '.join(places)}", "own asked" in places)
+    if missed := [step for step in order if step not in seen]:
+        world.say(f"     {world.name}: too short to be hit: {', '.join(missed)}")
+
+
+def disturbed(world, act):
+    world.make_project()
+    for name, owner in (("handOver", "host"), ("takeBack", "mac")):
+        senders = world.send_all_ways(name)[:2]
+        time.sleep(2)
+        in_every_step(world, name, act)
+        time.sleep(5)
+        for sender in senders:
+            sender.stop()
+        for sender in senders:
+            sender.judge()
+        world.check(owner, f"after {name}")
+
+
+def mac_killed(world):
+    """The Mac's daemon dies in each step and is started again."""
+    def act():
+        world.mac.stop(signal.SIGKILL)
+        world.mac.start()
+
+    disturbed(world, act)
+
+
+def host_killed(world):
+    """The host's daemon dies in each step. Its service brings it back."""
+    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "graphcoded"))
+
+
+def link_cut(world):
+    """Every ssh connection to the host breaks in each step."""
+    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd"))
+
+
+def given_up(world, name, act, after=lambda: None):
+    """One attempt for each step up to `own`, given up there. Once `own` has won it goes on."""
+    order = TO_HOST if name == "handOver" else TO_MAC
+    old, new = ("mac", "host") if name == "handOver" else ("host", "mac")
+    places = order[: order.index("own") + 1] + ["own asked"]
+    if name == "handOver":
+        places.insert(places.index("fence") + 1, "fence asked")
+    for place in places:
+        since = world.begin(name)
+        until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
+        act()
+        outcome = world.finish(since)
+        after()
+        has_won = outcome == "finished" and place == "own asked"
+        world.expect(f"{name} given up in {place} ends as {outcome}", outcome == "undone" or has_won, outcome)
+        world.check(new if has_won else old, f"{name} given up in {place}")
+        if has_won:
+            break
+
+
+def called_off(world):
+    """A person calls the handover off in each step."""
+    world.make_project()
+    given_up(world, "handOver", lambda: world.window.ask("cancel", projectPath=world.path))
+
+
+def return_called_off(world):
+    """A person calls the return off in each step."""
+    world.make_project()
+    world.move("handOver")
+    given_up(world, "takeBack", lambda: world.window.ask("cancel", projectPath=world.path))
+
+
+def flag_turned_off(world):
+    """The feature is turned off in each step. A project can still be taken back."""
+    world.make_project()
+    given_up(world, "handOver", lambda: world.mac.flag(False), lambda: world.mac.flag(True))
+    if (world.host.owner() or ("mac",))[0] == "mac":
+        world.move("handOver")
+    world.mac.flag(False)
+    world.move("takeBack")
+    world.check("mac", "taken back without the feature")
+
+
+def second_mac(world):
+    """Another Mac has the project open too. After the handover it starts nothing there."""
+    world.make_project()
+    other = Mac(world.rig, f"{world.name}b")
+    try:
+        other.start()
+        window = Window(f"{other.support}/graphcoded.sock", [world.path])
+
+        def create(title):
+            known = set(world.host.launches())
+            done = until(
+                lambda: (lambda d: d if d.returncode == 0 else None)(other.graphcode(
+                    "node", "create", world.path, "--title", title, "--type", "goal", "--goal", "x",
+                    "--backend", "claudeCode")), 30, 2)
+            until(lambda: set(world.host.launches()) - known, 25, 1)
+            return done, set(world.host.launches()) - known
+
+        done, started = create("Before")
+        world.expect("before the handover the other Mac may start a loop", len(started) == 1, done)
+        world.loops += started
+        world.before = world.host.sessions()
+        world.move("handOver")
+        done, started = create("After")
+        world.expect("after it the other Mac starts nothing", not started, (started, done))
+        world.check("host", "with another Mac")
+        window.closed = True
+    finally:
+        other.stop()
+
+
+def host_away(world):
+    """The host cannot be reached once it has given the project up, and comes back later."""
+    world.make_project()
+    world.move("handOver")
+    keys = f"{world.host.home}/.ssh/authorized_keys"
+    since = world.begin("takeBack")
+    until(lambda: world.mac.place() in ("take", "start", None), HANDOVER_LIMIT, 0.003)
+    must("sudo", "mv", keys, f"{keys}.aside")
+    run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd")
+    time.sleep(40)
+    step = world.mac.step()
+    world.expect("the last steps wait for the host", step in TO_MAC[7:], step)
+    shown = world.mac.graphcode("status", world.path)
+    world.expect("the Mac works on the project meanwhile", shown.returncode == 0, shown.text)
+    must("sudo", "mv", f"{keys}.aside", keys)
+    world.same("they are done once it is back", world.finish(since) in ("finished", "over"), True)
+    world.check("mac", "after the host came back")
 
 
 SCENARIOS = {
     "there_and_back": (there_and_back, "systemd"),
-    "without_systemd": (without_systemd, "detached"),
+    "without_systemd": (there_and_back, "detached"),
+    "mac_killed": (mac_killed, "systemd"),
+    "host_killed": (host_killed, "systemd"),
+    "link_cut": (link_cut, "detached"),
+    "called_off": (called_off, "systemd"),
+    "return_called_off": (return_called_off, "systemd"),
+    "flag_turned_off": (flag_turned_off, "detached"),
+    "second_mac": (second_mac, "systemd"),
+    "host_away": (host_away, "systemd"),
 }
 
 
