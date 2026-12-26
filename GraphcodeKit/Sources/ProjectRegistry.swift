@@ -55,6 +55,7 @@ public actor ProjectRegistry {
   /// before the store's turn ends, so the disk is exactly what the store holds.
   private let persistsSynchronously: Bool
   private nonisolated let hostedGraphs: HostedGraphs
+  private nonisolated let ownership: OwnershipCheck
   private let quickChatStore: QuickChatStore
   private let platformPaths: any PlatformPaths
   private let replayStore: DaemonReplayStore
@@ -192,8 +193,11 @@ public actor ProjectRegistry {
     },
     admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)? = {
       await RemoteSocketForwarder.shared.admit($0)
-    }
+    },
+    // Nil like `sessionLiveness`: only the daemon may dial a host for this.
+    askOwner: (@Sendable (RemoteProjectLocation, Int?) async -> Bool?)? = nil
   ) {
+    ownership = OwnershipCheck(directory: persistenceDirectory, ask: askOwner)
     self.releaseRemoteHost = releaseRemoteHost
     self.admitRemoteHost = admitRemoteHost
     self.platformPaths = platformPaths
@@ -304,6 +308,8 @@ public actor ProjectRegistry {
     onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
   private lazy var hubNames = HubNames(directory: persistenceDirectory)
   private var hubPass = 0
+  /// Projects whose store was given up because the other side owns them (`OwnershipCheck`).
+  private var letGoPaths: Set<String> = []
 
   public func addConnection(
     id: UUID,
@@ -445,6 +451,7 @@ public actor ProjectRegistry {
   /// fall back to gh and spend the human's Codespaces API quota (issue #480).
   static let remoteLivenessSweepInterval: Duration = .seconds(30)
   static let codespaceSweepTicks = 2
+  static let ownerSweepTicks = 4
 
   /// Generous next to the remote sweep's interval: on a healthy machine the condemned
   /// list is empty and a tick is one file read, but a tick that finds work spawns
@@ -489,6 +496,7 @@ public actor ProjectRegistry {
   func sweepRemoteSessions() async {
     await followHosts()
     remoteSweepTick += 1
+    if remoteSweepTick % Self.ownerSweepTicks == 0 { askOwners() }
     for (path, store) in stores {
       guard !removedRemotePaths.contains(path),
         let location = RemoteProjectLocation.parse(projectPath: path),
@@ -621,7 +629,7 @@ public actor ProjectRegistry {
     _ path: String, forward: @Sendable (RemoteProjectLocation) async -> Void
   ) async {
     guard stores[path] == nil, !closingProjectPaths.contains(path), hub.owner(of: path) == .mac,
-      !removedRemotePaths.contains(path),
+      ownership.refusal(path) == nil, !removedRemotePaths.contains(path),
       persistence.loadOpenProjects().contains(where: {
         Self.canonicalize($0, platformPaths: platformPaths) == path
       }),
@@ -674,7 +682,7 @@ public actor ProjectRegistry {
         if allLoaded { ledger?.settle(id) }
         continue
       }
-      guard !closingProjectPaths.contains(path) else { continue }
+      guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil else { continue }
       guard observed[id] == .gone, await !LaunchesInFlight.shared.contains(id) else { continue }
       if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
         ledger?.settle(id)
@@ -748,7 +756,7 @@ public actor ProjectRegistry {
       }
       // Loading a project suspends, and another may be closed or deleted meanwhile.
       guard persistence.loadOpenProjects().contains(stored) else { continue }
-      guard !closingProjectPaths.contains(path),
+      guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil,
         Self.isOpenable(path, platformPaths: platformPaths)
       else {
         allLoaded = false
@@ -1382,7 +1390,8 @@ public actor ProjectRegistry {
       guard hub.owner(of: project) == .mac else {
         return .notNow("\(path) is on another machine")
       }
-      if let store = stores[project] { return .store(store) }
+      if let refusal = ownership.refusal(project) { return .notNow(refusal) }
+      if let store = stores[project], !ownership.isUnsettled(project) { return .store(store) }
       // Loading a project starts its loops, so one that a person closed stays closed.
       guard
         project == LoopGraphScope.globalPath
@@ -1390,6 +1399,10 @@ public actor ProjectRegistry {
             Self.canonicalize($0, platformPaths: platformPaths) == project
           })
       else { return .notNow("\(path) isn't open on this machine") }
+      if ownership.isUnsettled(project) {
+        askOwner(of: project)
+        return .notNow("the host of \(path) has not said yet who runs it")
+      }
       return .store(await store(forProjectPath: project))
     }
   }
@@ -1638,6 +1651,10 @@ public actor ProjectRegistry {
     switch hub.owner(of: path) {
     case .mac:
       if hostedProjects[path] != nil { await followHosts() }
+      if let refusal = ownership.refusal(path) {
+        await letGo(path)
+        return .unknown(refusal)
+      }
       return .here
     case .host:
       if hostedProjects[path] == nil || stores[path] != nil { await followHosts() }
@@ -1824,6 +1841,7 @@ public actor ProjectRegistry {
   /// and one that came back gets a store again. Costs one look for the file while nothing
   /// was ever handed over, and never waits for a host.
   func followHosts() async {
+    await followOwners()
     guard !hostedProjects.isEmpty || hub.hasList else { return }
     let writer = self.writer
     let now = await hub.follow { writer.load(path: $0) }
@@ -1849,7 +1867,8 @@ public actor ProjectRegistry {
   }
 
   private func takeBack(_ path: String) async {
-    guard hub.owner(of: path) == .mac, !closingProjectPaths.contains(path),
+    guard hub.owner(of: path) == .mac, ownership.refusal(path) == nil,
+      !closingProjectPaths.contains(path),
       persistence.loadOpenProjects().contains(where: {
         Self.canonicalize($0, platformPaths: platformPaths) == path
       })
@@ -1860,6 +1879,54 @@ public actor ProjectRegistry {
       await store.addConnection(
         id: id, channel: channel, capabilities: connectionCapabilities[id] ?? [])
       if connections[id] !== channel { await store.removeConnection(id) }
+    }
+  }
+
+  /// Gives up the stores of projects whose record names the other side, and opens those again
+  /// that are this machine's once more. Never waits for a host.
+  private func followOwners() async {
+    for path in stores.keys where ownership.refusal(path) != nil { await letGo(path) }
+    for path in letGoPaths where ownership.refusal(path) == nil {
+      letGoPaths.remove(path)
+      Task { await self.takeBack(path) }
+    }
+    for path in ownership.takePostponed() { askOwner(of: path) }
+  }
+
+  /// A launch script on the project's host refused to act for this Mac (`OutdatedNotices`).
+  public func hostSaysOutdated(_ projectPath: String) {
+    let path = Self.canonicalize(projectPath, platformPaths: platformPaths)
+    guard hub.owner(of: path) == .mac, !removedRemotePaths.contains(path) else { return }
+    ownership.noteOutdated(path)
+    askOwner(of: path)
+  }
+
+  private func letGo(_ path: String) async {
+    guard let store = stores.removeValue(forKey: path) else { return }
+    letGoPaths.insert(path)
+    invalidateTransfer(path)
+    for id in clients(of: path) { await store.removeConnection(id) }
+    Task { await store.finishQueuedCommands() }
+  }
+
+  private func askOwners() {
+    for path in letGoPaths.union(stores.keys)
+    where !removedRemotePaths.contains(path) && hub.owner(of: path) == .mac {
+      askOwner(of: path)
+    }
+  }
+
+  private func askOwner(of path: String) {
+    Task {
+      let before = ownership.refusal(path)
+      await ownership.askHost(about: path)
+      let refusal = ownership.refusal(path)
+      guard refusal != before else { return }
+      await followOwners()
+      guard let refusal else { return }
+      for id in clients(of: path) where sidebarConnections.contains(id) {
+        await send(.errorOccurred(refusal), to: id)
+      }
     }
   }
 
@@ -1939,6 +2006,7 @@ public actor ProjectRegistry {
       RemoteProjectLocation.parse(projectPath: path) == nil
     else { return .refused("Project transfer requires a local project root.") }
     let root = Self.canonicalize(path, platformPaths: platformPaths)
+    if let refusal = ownership.refusal(root) { return .refused(refusal) }
     guard path == root, !closingProjectPaths.contains(root), stores[root] != nil,
       transferOpens[root]?.committed == true,
       transferOpens[root]?.lease.isActive == true,
@@ -2128,13 +2196,26 @@ public actor ProjectRegistry {
           event: event, projectPath: updatedGraph.project.path)
       },
       onConnectionFailure: onConnectionFailure,
-      onEnsureSession: ensureSession,
-      onRestoreRebootedSessions: restoreRebootedSessions,
+      onEnsureSession: ensureSession.map { ensure in
+        { [ownership] node, project in
+          if ownership.refusal(path) == nil { ensure(node, project) }
+        }
+      },
+      onRestoreRebootedSessions: restoreRebootedSessions.map { restore in
+        { [ownership] nodes, project in
+          if ownership.refusal(path) == nil { await restore(nodes, project) }
+        }
+      },
       onFindMissingProvider: { node, path in
         await ProviderPath.missingProvider(for: node, projectPath: path)
       },
       onTerminateSession: terminateSession,
-      onRestartSession: restartSession,
+      onRestartSession: restartSession.map { restart in
+        { [ownership] node, project in
+          guard ownership.refusal(path) == nil else { return false }
+          return await restart(node, project)
+        }
+      },
       onEvaluatePredicate: evaluatePredicate,
       onCheckPredicate: checkPredicate,
       onDeliverMessage: deliverMessage,
@@ -2151,7 +2232,10 @@ public actor ProjectRegistry {
       onSessionLiveness: sessionLiveness,
       onEndSession: CLISessionBackend.endSession,
       onAttachedClients: CLISessionBackend.attachedClients,
-      onResumeSession: CLISessionBackend.resumeSession,
+      onResumeSession: { [ownership] node, project in
+        guard ownership.refusal(path) == nil else { return false }
+        return await CLISessionBackend.resumeSession(node, project)
+      },
       onSpawnIntoProject: spawnIntoProject,
       // The node memory log (`NodeMemory`): episode records in, whole directory out
       // when the node is deleted. Keyed by this store's project path, captured here so
@@ -2211,7 +2295,10 @@ public actor ProjectRegistry {
     }
     // The load-time ensure above is the *local* machine's reboot recovery. A remote host
     // reboots on its own schedule, so its loops need a repeating check as well.
-    if RemoteProjectLocation.parse(projectPath: path) != nil { startRemoteLivenessSweep() }
+    if RemoteProjectLocation.parse(projectPath: path) != nil {
+      startRemoteLivenessSweep()
+      askOwner(of: path)
+    }
     return newStore
   }
 
