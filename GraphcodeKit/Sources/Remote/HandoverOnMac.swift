@@ -104,7 +104,8 @@ struct HandoverOnMac: HandoverMac {
       if record.direction == .toHost {
         try await registry.handOn(record.macName)
       } else {
-        try await registry.release(record.macName)
+        // Opens the project too: the daemon can have been started again since `start`.
+        try await registry.thaw(record.macName)
       }
     }
   }
