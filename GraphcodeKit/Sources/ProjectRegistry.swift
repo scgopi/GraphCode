@@ -2024,6 +2024,16 @@ public actor ProjectRegistry {
     }
   }
 
+  /// Which messages they are is only known on the host.
+  func leftoversGivenUp(on host: String) async {
+    for id in sidebarConnections {
+      await send(
+        .errorOccurred(
+          "\(host) could not be reached for 30 days. Messages that were saved there may be lost."),
+        to: id)
+    }
+  }
+
   /// Tells a loop, here or on a host, that a message it sent earlier will never arrive. False
   /// when it is gone.
   private func tell(_ sender: UUID, _ reason: String) async -> Bool {
