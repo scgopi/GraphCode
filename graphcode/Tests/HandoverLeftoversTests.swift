@@ -324,6 +324,9 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       try await first.removing(rig.location) { #expect(rig.isWaiting) }
       #expect(await settles { count.value == 3 })
       #expect(rig.isWaiting && !rig.machine.outbox.isTaken)
+      // A killed daemon writes nothing more. This one lives on in the test, and a late save of
+      // it would go over what the next one saves.
+      try await registry.freeze(rig.mac.project, because: "it was killed", within: .seconds(20))
 
       let second = await rig.mac.registry()
       let window = await client(second, .v2(version: 2))
