@@ -8,6 +8,9 @@ import SwiftUI
 /// the moment its Claude Code session exits (see `LoopWorkspaceFeature.primarySurfaceExited`).
 struct LoopWorkspaceView: View {
   @Bindable var store: StoreOf<LoopWorkspaceFeature>
+  var host: HostStatus?
+  var strictReason: String?
+  var heldRequests = 0
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
@@ -177,6 +180,10 @@ struct LoopWorkspaceView: View {
       // No divider under the strip: its own shadow line is that edge now, and stacking a
       // system `Divider` on top of it draws the seam twice.
       tabBar
+      HostNotice(
+        status: host, path: store.projectPath, heldRequests: heldRequests,
+        hasOpenTerminal: hasOpenTerminal)
+      if !isHostAway, let strictReason { StrictNotice(reason: strictReason) }
       // Every tab's surface(s) stay mounted, all the time — only the selected tab's
       // is visible/hittable. Rendering just the selected tab (as this used to) tears
       // the terminal down and rebuilds it on every switch: `GhosttyTerminalView`
@@ -312,6 +319,21 @@ struct LoopWorkspaceView: View {
     GlossyIconButton(systemImage: systemImage, help: help, action: action)
   }
 
+  /// An open terminal has a connection of its own, which often outlives the one between the
+  /// daemons. Only a pane that would have to dial gives way.
+  static func showsHostAwayPane(isHostAway: Bool, isRetained: Bool) -> Bool {
+    isHostAway && !isRetained
+  }
+
+  private var isHostAway: Bool { host.map { !$0.isLive(store.projectPath) } ?? false }
+
+  private var hasOpenTerminal: Bool {
+    isHostAway
+      && store.layout.tabs.flatMap(\.surfaces).contains {
+        TerminalSurfaceStore.shared.isRetained($0.id)
+      }
+  }
+
   /// One tab's panes, however many splits deep they go.
   private func paneContent(for tab: TabLayout) -> some View {
     SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
@@ -329,7 +351,12 @@ struct LoopWorkspaceView: View {
         detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
         canClose: tab.isSplit,
         onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
-      if ref.launchesClaudeCode && isChat {
+      if let host,
+        Self.showsHostAwayPane(
+          isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))
+      {
+        HostAwayPane(status: host, path: store.projectPath)
+      } else if ref.launchesClaudeCode && isChat {
         chat(tab: tab, ref: ref)
       } else if holdsTerminalForInitialTitle(ref) {
         initialTitleWaitPane
@@ -341,7 +368,12 @@ struct LoopWorkspaceView: View {
     // identity — without this, collapsing a split (which reassigns `tab.primary` to
     // what used to be `tab.secondary`, see `.paneClosed`) would keep reusing the old
     // primary's `NSView`/session instead of picking up the surviving one.
-    .id(ref.id)
+    .id(PaneID(surface: ref.id, generation: store.terminalGeneration))
+  }
+
+  private struct PaneID: Hashable {
+    let surface: UUID
+    let generation: Int
   }
 
   /// Pure gate deciding whether a pane should wait for a blank-titled Claude loop's

@@ -533,11 +533,11 @@ public actor DaemonConnectionChannel {
   }
 
   public func sendHelloResponse(
-    selectedVersion: Int, capabilities: [String]? = nil
+    selectedVersion: Int, capabilities: [String]? = nil, software: String? = nil
   ) async throws {
     try await sendJSON(
       DaemonWireEnvelope.helloResponse(
-        selectedVersion: selectedVersion, capabilities: capabilities))
+        selectedVersion: selectedVersion, capabilities: capabilities, software: software))
   }
 
   public func sendEvent(_ event: DaemonEvent) async throws {
@@ -690,7 +690,8 @@ public actor DaemonConnectionChannel {
       return paths.contains(projectPath)
     case .recentProjectsListed:
       return true
-    case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+    case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover,
+      .hostsChanged:
       return true
     case .errorOccurred:
       return true

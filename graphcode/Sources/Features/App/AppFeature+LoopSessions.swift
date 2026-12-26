@@ -131,7 +131,7 @@ extension AppFeature {
         // Every retained surface, not just the open workspace's: a loop switched away
         // from keeps its pane, and that pane keeps the exit callback.
         terminalSurfaceClient.retireAll()
-        let paths = Array(state.projects.ids)
+        let paths = state.projects.filter { !$0.isHostAway }.map(\.id)
         return .run { _ in
           for path in paths {
             try? await orchestratorClient.send(

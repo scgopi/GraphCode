@@ -135,7 +135,7 @@ func openProject(_ projectPath: String) throws -> LoopGraph? {
     switch $0 {
     case .graphChanged, .errorOccurred: return true
     case .recentProjectsListed, .mailbox, .nodesChanged, .quickChatsListed,
-      .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+      .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover, .hostsChanged:
       return false
     }
   }
@@ -199,6 +199,22 @@ func projectRef(_ opened: LoopGraph?, _ projectPath: String) -> ProjectRef {
   opened?.project ?? ProjectRef(path: projectPath, name: projectPath)
 }
 
+/// How the machine that owns `path` is, or `nil` when that is this Mac or nobody says. On a
+/// connection of its own, so that a daemon which does not know the question costs a second
+/// and nothing else.
+func hostLine(for path: String) -> String? {
+  guard RemoteDaemons.isServing, RemoteProjectLocation.parse(projectPath: path) != nil,
+    let asking = try? DaemonSocketClient(timeout: 1, dialAttempts: 1)
+  else { return nil }
+  defer { asking.closeConnection() }
+  try? asking.send(.announce(capabilities: [ClientCapability.hostsV1.rawValue]))
+  let answer = try? asking.waitForEvent {
+    if case .hostsChanged = $0 { return true } else { return false }
+  }
+  guard case .hostsChanged(let hosts) = answer else { return nil }
+  return hosts.first { $0.project(path) != nil }?.summary(of: path)
+}
+
 /// Every mutating verb waits for the `.graphChanged` broadcast its own command caused,
 /// then prints the resulting graph. That's the daemon's only acknowledgement — it has no
 /// request/response correlation — and it doubles as useful output.
@@ -209,12 +225,15 @@ func projectRef(_ opened: LoopGraph?, _ projectPath: String) -> ProjectRef {
 /// a busy project, where an unrelated broadcast — a presence or usage update from some
 /// other loop — would arrive and be mistaken for the acknowledgement, so `status`
 /// appeared to work and hung only on quiet projects.
-func runAndPrintGraph(projectPath: String, _ commands: [DaemonCommand]) throws {
+func runAndPrintGraph(
+  projectPath: String, _ commands: [DaemonCommand], hostLine showsHost: Bool = false
+) throws {
   let opened = try openProject(projectPath)
 
   guard !commands.isEmpty else {
     if let opened {
       print(GraphcodeCommand.render(opened, mailroomReader: mailroomReader))
+      if showsHost, let line = hostLine(for: opened.project.path) { print("  \(line)") }
     }
     return
   }
@@ -251,7 +270,7 @@ do {
     }
 
   case .status(let projectPath):
-    try runAndPrintGraph(projectPath: projectPath, [])
+    try runAndPrintGraph(projectPath: projectPath, [], hostLine: true)
 
   case .createNode(let projectPath, let draft, let into):
     // A loop that fans work out into more loops is the origin of them, and the graph
@@ -300,11 +319,14 @@ do {
       projectPath: projectPath,
       [.graphCommand(projectPath: projectPath, command: .restartNode(nodeID))])
 
-  case .openNode(let projectPath, let nodeID):
+  case .openNode(let projectPath, let nodeID, let how):
     guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }
-    if let reason = GraphcodeCommand.refusalToOpen(nodeID, in: opened) {
+    if let reason = GraphcodeCommand.refusalToOpen(
+      nodeID, in: opened, how: how)
+    {
       fail(reason, code: GraphcodeCommand.openRefusedExitCode)
     }
+    if how == .check { break }
     try sendCommand(.graphCommand(projectPath: projectPath, command: .resumeSession(nodeID)))
     phase = "waiting for the daemon to acknowledge the command"
     let answer = try client.waitForEvent {

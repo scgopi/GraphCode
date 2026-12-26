@@ -17,7 +17,7 @@ extension ProjectCanvasView {
       } handle: {
         connectorHandle(for: node.id)
       }
-      .opacity(focus.emphasis(forNode: node.id).opacity)
+      .opacity(focus.emphasis(forNode: node.id).opacity * (store.isHostAway ? 0.6 : 1))
       .cutAppearance(store.rewire.cut?.subtree.contains(node.id) == true)
       .loopDropTarget(
         .loop(node.id, in: store.graph.project.path), graph: store.graph, hover: $loopDropHover
@@ -56,7 +56,8 @@ extension ProjectCanvasView {
       onDetachTemplate: node.templateFollow == nil
         ? nil : { store.send(.detachTemplateTapped(node.id)) },
       nod: NodCardWiring.detail(for: node),
-      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) }
+      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) },
+      strictReason: store.state.strictReason(for: node)
     )
     .contentShape(Rectangle())
     // A composite has no session of its own to open (`LoopNode.firstInstruction` is nil
@@ -65,7 +66,7 @@ extension ProjectCanvasView {
     .onTapGesture {
       store.send(node.loopType == .composite ? .compositeOpened(node.id) : .nodeTapped(node.id))
     }
-    .contextMenu { nodeMenu(for: node) }
+    .contextMenu { HostMenu(reason: store.hostAwayReason) { nodeMenu(for: node) } }
     // The hover-revealed + handle is `HoverRevealingCard`'s job — see `nodesLayer`.
     // A blocked card's pill says *that* it waits; hovering says on *what*, before a
     // click has to find out.

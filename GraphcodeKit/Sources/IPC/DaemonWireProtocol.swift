@@ -46,6 +46,24 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   /// What the daemon understands beyond the base protocol (`ClientCapability` names). Only
   /// in a hello response, and absent when there is nothing to list.
   public var capabilities: [String]?
+  /// The version of GraphCode that answers. Only from a daemon that serves other machines.
+  public var software: Software?
+
+  /// Anything but text reads as no version, so that it costs the greeting nothing.
+  public struct Software: Codable, Equatable, Sendable {
+    public var version: String?
+
+    public init(version: String) { self.version = version }
+
+    public init(from decoder: any Decoder) throws {
+      version = try? decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var container = encoder.singleValueContainer()
+      try container.encode(version)
+    }
+  }
 
   public init(
     version: Int,
@@ -61,9 +79,11 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
     event: DaemonEvent? = nil,
     error: DaemonWireError? = nil,
     success: Bool? = nil,
-    capabilities: [String]? = nil
+    capabilities: [String]? = nil,
+    software: String? = nil
   ) {
     self.version = version
+    self.software = software.map(Software.init(version:))
     self.kind = kind
     self.supportedVersions = supportedVersions
     self.selectedVersion = selectedVersion
@@ -95,14 +115,15 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   }
 
   public static func helloResponse(
-    selectedVersion: Int, capabilities: [String]? = nil
+    selectedVersion: Int, capabilities: [String]? = nil, software: String? = nil
   ) -> Self {
     Self(
       version: DaemonWireProtocol.currentVersion,
       kind: .hello,
       supportedVersions: DaemonWireProtocol.supportedVersions,
       selectedVersion: selectedVersion,
-      capabilities: capabilities)
+      capabilities: capabilities,
+      software: software)
   }
 
   public static func request(id: UUID, command: DaemonCommand) -> Self {

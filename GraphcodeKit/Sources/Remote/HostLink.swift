@@ -24,6 +24,8 @@ public actor HostLink {
 
   public enum Update: Equatable, Sendable {
     case state(State)
+    /// Which GraphCode the host runs, if it says so. Also from one that is then refused.
+    case version(String?)
     case event(DaemonEvent)
     /// The host is connected but would not open this one project.
     case projectRefused(macName: String, reason: String)
@@ -367,6 +369,7 @@ public actor HostLink {
       connection.close()
       throw notRunning
     }
+    publish.yield(.version(HostLinkWire.version(in: answer)))
     if let objection = HostLinkWire.objection(to: answer, from: host) {
       throw Ending.refused(objection)
     }
@@ -614,7 +617,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged:
       return nil
     }
   }

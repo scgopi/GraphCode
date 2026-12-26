@@ -147,7 +147,10 @@ extension GraphOverviewView {
       } handle: {
         connectorHandle(for: loop)
       }
-      .opacity(focus.emphasis(forNode: loop.node.id).opacity)
+      .opacity(
+        focus.emphasis(forNode: loop.node.id).opacity
+          * (store.state.isHostAway(loop.projectPath) ? 0.6 : 1)
+      )
       .position(loop.position)
     }
   }
@@ -202,11 +205,14 @@ extension GraphOverviewView {
           .projects(.element(id: loop.projectPath, action: .keepWorktreeTapped(node.id))))
       },
       nod: NodCardWiring.detail(for: node),
-      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) }
+      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) },
+      strictReason: store.projects[id: loop.projectPath]?.strictReason(for: node)
     )
     .contentShape(Rectangle())
     .onTapGesture { open(loop) }
-    .contextMenu { loopMenu(loop) }
+    .contextMenu {
+      HostMenu(reason: store.projects[id: loop.projectPath]?.hostAwayReason) { loopMenu(loop) }
+    }
   }
 
   /// The same verbs the sidebar offers on a loop row, in the same order — a loop should
