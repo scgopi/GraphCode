@@ -507,4 +507,40 @@ extension LinuxReadinessTests {
     }
     #expect(evaluated == false)
   }
+
+  // MARK: - (c) A host that keeps serving after the flag went off
+
+  /// Its zsh may not be at /bin/zsh, and its loops were started with the one on the PATH.
+  @Test
+  func aServingHostFindsItsZshWithTheFlagOff() async throws {
+    try await onAServingHost(zsh: "/opt/zsh/bin/zsh") {
+      #expect(ZshLocator.executablePath == "/opt/zsh/bin/zsh")
+      #expect(
+        ZmxSessionLauncher.loginShellInvocation(of: "claude", arguments: []).first
+          == "/opt/zsh/bin/zsh")
+      #expect(ProviderPath.probeInvocation(for: "claude").first == "/opt/zsh/bin/zsh")
+      let predicateShell = try ShellPredicateEvaluator.shellExecutableURL()
+      #expect(predicateShell.path == "/opt/zsh/bin/zsh")
+    }
+  }
+
+  @Test
+  func aServingHostWithoutZshSaysSoWithTheFlagOff() async throws {
+    let node = LoopNode(title: "Worker", backend: .claudeCode)
+    try await onAServingHost(zsh: nil) {
+      #expect(throws: (any Error).self) { try PTYProcessSession(arguments: ["-c", "true"]) }
+      let missing = await ProviderPath.missingProvider(for: node, projectPath: "/tmp/proj")
+      #expect(missing?.executable == "zsh")
+      let probed = await ProviderPath.isOnPath("graphcode-probe-\(UUID().uuidString)")
+      #expect(probed == nil)
+    }
+  }
+
+  private func onAServingHost(zsh: String?, _ body: () async throws -> Void) async throws {
+    try await RemoteDaemons.$rampOverride.withValue(false) {
+      try await RemoteDaemons.$servingOverride.withValue(true) {
+        try await ZshLocator.$pathOverrideForTesting.withValue(.some(zsh)) { try await body() }
+      }
+    }
+  }
 }

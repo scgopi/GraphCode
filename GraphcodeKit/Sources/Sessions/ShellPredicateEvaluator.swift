@@ -59,7 +59,7 @@ public enum ShellPredicateEvaluator {
     }
 
   static func shellExecutableURL() throws -> URL {
-    guard RemoteDaemons.isRampedOn else {
+    guard RemoteDaemons.isServing else {
       return URL(fileURLWithPath: ZshLocator.defaultPath)
     }
     return try ZshLocator.requireExecutableURL()
