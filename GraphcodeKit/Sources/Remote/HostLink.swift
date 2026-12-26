@@ -183,6 +183,13 @@ public actor HostLink {
     await supplier?.refresh(graphs.filter { opened.contains($0.project.path) })
   }
 
+  /// Whether the host confirmed the Mac's settings, as they are now, on this very connection.
+  func hasConfirmedSettings() async -> Bool {
+    guard isReady, let connection, let supplier else { return false }
+    let hasConfirmed = await supplier.hasConfirmedSettings()
+    return hasConfirmed && isReady && self.connection === connection
+  }
+
   // MARK: - Sending
 
   /// Sends one command and returns the host's answer, both under the Mac's names.
@@ -568,9 +575,9 @@ public actor HostLink {
       return words.isEmpty ? "\(host) cannot be reached" : "\(host) cannot be reached: \(words)"
     case .timedOut: return "\(host) did not answer in time"
     case .codespaceStopped: return "the codespace \(host) is stopped"
-    case .hubTaken:
-      return "another Mac, or another graphcode workspace on this one, is already connected to "
-        + "\(host). Only one can be at a time"
+    case .hubTaken(let id):
+      let directory = list.fileURL.deletingLastPathComponent()
+      return HostWorkspaces(besides: directory).whoHolds(host, id, asking: directory)
     case .forwarderRunning:
       return "graphcode's older kind of connection to \(host) is still open. If this lasts, an "
         + "older graphcode app is running on this Mac: quit it, or update it"
