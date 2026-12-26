@@ -170,6 +170,16 @@ public actor RelayOutbox {
     return true
   }
 
+  /// Drops what waits for one project. `onDropped` hears of each before it goes, as in `drain`.
+  public func discard(
+    projectPath: String, onDropped: @Sendable (RelayedCommand) async -> Void
+  ) async {
+    for item in items where item.command.projectPath == projectPath {
+      await onDropped(item.command)
+      guard settle(item.command.id) else { return }
+    }
+  }
+
   /// Not written down, the command stays: the host knows its id and will not apply it twice.
   private func settle(_ id: UUID) -> Bool {
     guard let index = items.firstIndex(where: { $0.command.id == id }) else { return true }

@@ -1060,8 +1060,11 @@ public actor ProjectRegistry {
 
     case .deleteProjectGraph(let path):
       let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
-      if let refusal = await refusalToChange(canonicalPath) {
-        return ProjectRegistryCommandResult(error: refusal)
+      switch await place(of: canonicalPath) {
+      case .here: break
+      case .hosted(let project):
+        return await deleteLoops(of: project, for: connectionID, mode: channel.mode)
+      case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
       }
       guard closingProjectPaths.insert(canonicalPath).inserted else {
         return ProjectRegistryCommandResult(error: "The project is already closing.")
@@ -1668,12 +1671,30 @@ public actor ProjectRegistry {
         + "so it will not open \(path).")
   }
 
-  private func refusalToChange(_ path: String) async -> String? {
-    switch await place(of: path) {
-    case .here: return nil
-    case .hosted: return "\(path) is run by its own machine and cannot be deleted from here yet."
-    case .unknown(let reason): return reason
+  /// The host deletes the loops and goes on owning the project. This machine's own copy from
+  /// before the handover goes only once the host has answered: it is what would come back, and
+  /// start, if the project were ever taken off the list.
+  private func deleteLoops(
+    of project: HostedProject, for connectionID: UUID, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    let path = project.path
+    guard closingProjectPaths.insert(path).inserted else {
+      return ProjectRegistryCommandResult(error: "The project is already closing.")
     }
+    defer { closingProjectPaths.remove(path) }
+    if let reason = await hub.deleteLoops(of: path, limit: Self.hostLimit(mode)) {
+      return ProjectRegistryCommandResult(error: reason)
+    }
+    _ = await close(path, for: connectionID)
+    persistence.forgetProject(path: path)
+    for node in writer.load(path: path)?.nodesAtAnyDepth ?? [] {
+      NodeMemory.remove(projectPath: path, nodeID: node.id)
+    }
+    writer.forget(path: path)
+    persistence.deleteGraph(path: path)
+    let listed = DaemonEvent.recentProjectsListed(persistence.loadRecentProjects())
+    if case .v1 = mode { await send(listed, to: connectionID) }
+    return ProjectRegistryCommandResult(response: listed)
   }
 
   /// Within the 10 seconds a v1 client reads for, with room for the answer to travel.
@@ -1690,7 +1711,8 @@ public actor ProjectRegistry {
   private func runApart(_ command: DaemonCommand, connectionID: UUID) -> Bool {
     let named: String
     switch command {
-    case .graphCommand(let path, _), .mailbox(let path, _): named = path
+    case .graphCommand(let path, _), .mailbox(let path, _), .deleteProjectGraph(let path):
+      named = path
     default: return false
     }
     guard !hostedProjects.isEmpty, RemoteProjectLocation.parse(projectPath: named) != nil,
@@ -1710,6 +1732,8 @@ public actor ProjectRegistry {
         result = await run(inner, in: project, for: connectionID, mode: .v1)
       case .mailbox(_, let query):
         result = await read(query, in: project, for: connectionID, mode: .v1)
+      case .deleteProjectGraph:
+        result = await deleteLoops(of: project, for: connectionID, mode: .v1)
       default: return
       }
       if let error = result.error { await send(.errorOccurred(error), to: connectionID) }
