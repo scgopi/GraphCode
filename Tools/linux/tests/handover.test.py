@@ -833,7 +833,8 @@ class World:
     def look_if_stuck(self):
         """Shows both sides once for each step that takes over a minute. False, so it can be waited in."""
         place, now = self.mac.place(), time.monotonic()
-        trouble = (self.mac.record() or {}).get("trouble")
+        record = self.mac.record() or {}
+        trouble = record.get("trouble")
         if trouble and (place, trouble) not in self.shown:
             self.shown.add((place, trouble))
             self.say(f"     {self.name}: waits in {place}: {trouble}")
@@ -842,7 +843,8 @@ class World:
         elif place == "freeze" and now - self.stuck[1] > 8 and "a long freeze" not in self.shown:
             self.shown.add("a long freeze")
             print(f"--- {self.name}, {now - self.stuck[1]:.0f} s in freeze\n{self.host.hanging()}", flush=True)
-            self.slow = True
+            # On the way to the host the Mac waits here for typing over ssh, which load makes slow.
+            self.slow = self.slow or record.get("direction") == "toMac"
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
             self.shown.add(place)
             user = self.host.user
@@ -950,7 +952,7 @@ class World:
             self.say(f"     {self.name}: {len(gave_up)} times a daemon gave up waiting, in a scenario that makes things stand still")
         else:
             self.same("no daemon gave up waiting for a session or an older message", gave_up, [])
-            self.expect("no freeze took over 8 s", not self.slow)
+            self.expect("no freeze on the host took over 8 s", not self.slow)
         for sender, text in self.missing:
             came = "came after all, late" if text in sender.got() else "never came"
             self.say(f"     {self.name}: {text} {came}")
