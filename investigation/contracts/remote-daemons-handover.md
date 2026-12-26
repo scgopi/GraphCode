@@ -317,6 +317,9 @@ in its outbox that it had answered as saved. The Mac fetches them.
 - The host gives the file out only when no daemon of GraphCode runs there or can come back. While
   somebody else's `graphcoded` runs there the Mac waits.
 
+Known limit: after an undone handover a new message of a loop on the host goes straight to the
+Mac. It may pass older ones that the Mac has not fetched yet. None is lost or applied twice.
+
 Two cases stay open:
 
 - The message of an edge is not held. It may pass earlier messages of the same loop, for at most
