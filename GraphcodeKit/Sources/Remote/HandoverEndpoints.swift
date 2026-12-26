@@ -1,0 +1,116 @@
+import Foundation
+
+/// What a project is made of while it travels, always under the host's name for it.
+struct HandoverBundle: Equatable, Sendable {
+  /// Relative path to contents.
+  var files: [String: Data]
+
+  /// Changes with any name or any byte.
+  var manifest: String {
+    let lines = files.keys.sorted().map { "\(GraphcodeSHA256.hex(files[$0] ?? Data())) \($0)\n" }
+    return GraphcodeSHA256.hex(Data(lines.joined().utf8))
+  }
+}
+
+/// The host's ownership record as it was read. `owner` is nil when there is none.
+struct HandoverOwner: Equatable, Sendable {
+  var number: Int
+  var owner: ProjectOwnership.Owner?
+  /// The attempt that wrote it.
+  var by: UUID?
+}
+
+/// What the check found on the host, which it did not change.
+struct HandoverHostState: Equatable, Sendable {
+  var path: String
+  var owner: HandoverOwner
+  var hasDaemon: Bool
+  /// Whether its daemon lists `settings.v1`. True without a daemon: the one it gets does.
+  var takesSettings: Bool
+  /// The other projects its daemon runs.
+  var otherProjects: [String]
+  /// What GraphCode there already holds for the folder that no handover of this Mac put there.
+  var foreignGraph: String?
+  /// Why the host cannot run a daemon.
+  var refusal: String?
+}
+
+/// What a person has to be shown before a handover, and must confirm.
+struct HandoverPreview: Equatable, Sendable {
+  /// Why it would be refused.
+  var refusal: String?
+  /// This Mac's settings, permissions included, will apply to these too.
+  var otherProjects: [String]
+}
+
+enum HandoverFailure: Error, Equatable {
+  /// No answer. What was asked may have been done, or may still be done.
+  case unreachable(String)
+  /// Not done, and asking again will not help.
+  case refused(String)
+  /// Not done: the number is not the one that was expected.
+  case ownerChanged(HandoverOwner)
+}
+
+/// The calls either machine answers. Each has its own time limit, can be repeated, and has
+/// done all of its work when it returns.
+protocol HandoverSide: Sendable {
+  /// Stops everything that changes the project or starts its loops, waits for what is under
+  /// way, and saves it. Lasts across a restart. Commands are held from here on.
+  func freeze(_ record: HandoverRecord) async throws
+  /// Lets this side work on the project again, what it held included.
+  func thaw(_ record: HandoverRecord) async throws
+  func bundle(_ record: HandoverRecord) async throws -> HandoverBundle
+  /// Keeps the bundle apart from everything that is read.
+  func stage(_ bundle: HandoverBundle, _ record: HandoverRecord) async throws
+  /// The manifest of what is really staged, or nil without anything.
+  func stagedManifest(_ record: HandoverRecord) async throws -> String?
+  /// Puts the staged files where the daemon reads them. What was there is kept for `putBack`.
+  func install(_ record: HandoverRecord) async throws
+  func putBack(_ record: HandoverRecord) async throws
+  /// Removes what was staged. What `install` replaced stays.
+  func discard(_ record: HandoverRecord) async throws
+  /// Opens the project and adopts its sessions.
+  func start(_ record: HandoverRecord) async throws
+}
+
+protocol HandoverMac: HandoverSide {
+  /// The size of the graph as v2 carries it.
+  func graphBytes(_ record: HandoverRecord) async throws -> Int
+  /// Another workspace on this Mac that uses the same host.
+  func workspaceUsingHost(_ record: HandoverRecord) async throws -> String?
+  /// Rollback: holds new commands and empties the outbox of this project's old ones.
+  func hold(_ record: HandoverRecord) async throws
+  /// Notes the number the Mac may act on, durably.
+  func note(_ number: Int, _ record: HandoverRecord) async throws
+  /// Puts the project on the delegated list or takes it off, and has the hub follow at once.
+  func follow(_ owner: ProjectOwnership.Owner, _ record: HandoverRecord) async throws
+  /// Hands what was held to the new owner, each with its id, then stops holding.
+  func deliver(_ record: HandoverRecord) async throws
+}
+
+protocol HandoverHost: HandoverSide {
+  func inspect(_ record: HandoverRecord) async throws -> HandoverHostState
+  func owner(_ record: HandoverRecord) async throws -> HandoverOwner
+  /// Writes the next number for `owner` if `number` is still the current one, and returns it.
+  /// The same attempt again succeeds.
+  func setOwner(
+    _ owner: ProjectOwnership.Owner, expecting number: Int, attempt: UUID,
+    _ record: HandoverRecord
+  ) async throws -> Int
+  /// The same for the owner that is already there. Works with the ramp off.
+  func raiseNumber(
+    expecting number: Int, attempt: UUID, _ record: HandoverRecord
+  ) async throws -> Int
+  /// Removes the ownership record if it is number 1 and `attempt` wrote it.
+  func forgetOwner(attempt: UUID, _ record: HandoverRecord) async throws
+  func startService(_ record: HandoverRecord) async throws
+  /// Gives the host's daemon this Mac's settings and keeps the ones it had. It must have them
+  /// before it owns the project, because from then on it may open it by itself.
+  func sendSettings(_ record: HandoverRecord) async throws
+  func restoreSettings(_ record: HandoverRecord) async throws
+  /// Does nothing while the host owns any project.
+  func removeService(_ record: HandoverRecord) async throws
+  /// Forgets the project and every name of it, and checks that the Mac's name is refused.
+  func letGo(_ record: HandoverRecord) async throws
+}
