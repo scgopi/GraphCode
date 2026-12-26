@@ -313,7 +313,7 @@ done"""
         """What its daemon says about typing that was late, went elsewhere or never ended."""
         lines = [
             line for name in (".graphcode/graphcoded.log.1", ".graphcode/graphcoded.log") for line in self.read(name).splitlines()
-            if re.search(r"event=(send-(?!typed)|.*stall|.*deadline)|typed_ms=\d{4,}|handle_ms=\d{4,}|event=startup", line)]
+            if re.search(r"event=(send-(?!typed)|arrival-waits|.*stall|.*deadline)|typed_ms=\d{4,}|handle_ms=\d{4,}|event=startup", line)]
         return "the host's daemon on what was late:\n    " + "\n    ".join(line[:300] for line in lines[-60:])
 
     def typed(self, session):
@@ -900,11 +900,11 @@ class World:
 
     def close(self):
         logs = [self.host.read(f".graphcode/graphcoded.log{end}") for end in (".1", "")] + [self.mac.log(20000)]
-        gave_up = [line[:240] for log in logs for line in log.splitlines() if re.search(r"reason=deadline|presence-stall|drain-stall", line)]
+        gave_up = [line[:240] for log in logs for line in log.splitlines() if re.search(r"reason=deadline|presence-stall|drain-stall|event=arrival-waits", line)]
         if self.may_hang:
             self.say(f"     {self.name}: {len(gave_up)} times a daemon gave up waiting, in a scenario that makes things stand still")
         else:
-            self.same("no daemon gave up waiting for a session", gave_up, [])
+            self.same("no daemon gave up waiting for a session or an older message", gave_up, [])
             self.expect("no freeze took over 8 s", not self.slow)
         for sender, text in self.missing:
             came = "came after all, late" if text in sender.got() else "never came"
