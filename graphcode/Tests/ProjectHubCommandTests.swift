@@ -119,6 +119,25 @@ struct ProjectHubCommandTests: ProjectHubTesting {
     }
   }
 
+  /// The later ones must not overtake what the same client sent while it was still there.
+  @Test
+  func whatAWindowSentBeforeItWentReachesTheHostInOrder() async throws {
+    try await withMac { mac in
+      let daemon = try HostDaemon(mac.rig, isServing: true)
+      defer { daemon.stop() }
+      let window = await mac.window(restoring: true)
+      let reader = await mac.window(restoring: true)
+      try await connected(mac, window)
+
+      await mac.registry.handle(post("one", in: mac.remote), connectionID: window.id)
+      await mac.registry.removeConnection(window.id)
+      await mac.registry.handle(post("two", in: mac.remote), connectionID: window.id)
+      await mac.registry.handle(post("three", in: mac.remote), connectionID: window.id)
+
+      #expect(await settles { await room(mac, reader) == ["one", "two", "three"] })
+    }
+  }
+
   @Test
   func aHostThatHangsDoesNotHoldUpALocalProject() async throws {
     try await withMac { mac in

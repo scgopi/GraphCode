@@ -38,7 +38,7 @@ struct AbandonedCommandTests {
         .mailbox(projectPath: project, query: MailboxQuery(selection: .board)),
         connectionID: reader)
       guard case .mailbox(_, let mailbox)? = answer?.response else { return [] }
-      return mailbox.posts.map(\.text)
+      return mailbox.posts.map(\.body)
     }
 
     func post(_ text: String) -> DaemonCommand {
