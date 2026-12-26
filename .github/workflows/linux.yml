@@ -6,6 +6,11 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      handover:
+        description: Only these handover scenarios, by name with spaces between, repeated to run one more often
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -214,7 +219,7 @@ jobs:
       fail-fast: false
       matrix:
         # The slow ones wait for limits of up to 15 minutes, too long for a pull request.
-        part: ${{ fromJSON(contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["scenarios", "slow"]' || '["scenarios"]') }}
+        part: ${{ fromJSON(inputs.handover && '["chosen"]' || contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["scenarios", "slow"]' || '["scenarios"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -234,7 +239,15 @@ jobs:
           path: downloaded-artifact
 
       - name: Hand projects over and take them back, keeping every session
-        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact ${{ matrix.part == 'slow' && '--slow' || '' }}
+        env:
+          PART: ${{ matrix.part }}
+          CHOSEN: ${{ inputs.handover }}
+        run: |
+          set -f
+          args=(--artifacts downloaded-artifact)
+          if [[ "$PART" == slow ]]; then args+=(--slow); fi
+          for name in $CHOSEN; do args+=(--only "$name"); done
+          python3 Tools/linux/tests/handover.test.py "${args[@]}"
 
   verify-artifacts:
     needs: [changes, artifacts]
