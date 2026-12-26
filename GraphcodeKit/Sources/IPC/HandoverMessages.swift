@@ -28,11 +28,12 @@ public enum HandoverRequest: Codable, Equatable, Sendable {
     }
   }
 
-  /// A project that is handed over must not be stranded when the feature is turned off.
+  /// A project that is handed over must not be stranded when the feature is turned off. One on
+  /// a host that is too old can only be taken back after an update.
   public var needsFeature: Bool {
     switch self {
-    case .preview, .handOver, .updateHost: return true
-    case .takeBack, .cancel, .removeFromHost: return false
+    case .preview, .handOver: return true
+    case .takeBack, .cancel, .removeFromHost, .updateHost: return false
     }
   }
 }

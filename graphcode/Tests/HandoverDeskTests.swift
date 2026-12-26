@@ -351,29 +351,18 @@ extension HandoverDeskTests {
   }
 
   @Test(arguments: [nil, "The host has no space left."])
-  func anUpdateOfTheHostIsAnsweredAndNeedsTheFeature(refusal: String?) async throws {
+  func anUpdateOfTheHostIsAnsweredAlsoWithTheFeatureOff(refusal: String?) async throws {
     try await RemoteDaemons.$servingOverride.withValue(true) {
-      try await withRegistry(engine: { Engine($0, failure: refusal) }) { registry, made in
-        let app = await window(registry, Self.v2)
-        let update = DaemonCommand.handover(.updateHost(projectPath: Self.project + "/"))
-        await RemoteDaemons.$rampOverride.withValue(false) {
-          await registry.handle(update, connectionID: app.id)
+      try await RemoteDaemons.$rampOverride.withValue(false) {
+        try await withRegistry(engine: { Engine($0, failure: refusal) }) { registry, made in
+          let app = await window(registry, Self.v2)
+          await registry.handle(
+            .handover(.updateHost(projectPath: Self.project + "/")), connectionID: app.id)
+          #expect(
+            await sees(
+              app, [.underWay([]), .hostUpdate(projectPath: Self.project, refusal: refusal)]))
+          #expect(await made.engine?.calls == [.updateHost(projectPath: Self.project)])
         }
-        let off = "Remote daemons are turned off on this Mac. You can still take a project back."
-        #expect(
-          await sees(app, [.underWay([]), .hostUpdate(projectPath: Self.project, refusal: off)]))
-        #expect(await made.engine?.calls == [])
-        await RemoteDaemons.$rampOverride.withValue(true) {
-          await registry.handle(update, connectionID: app.id)
-        }
-        #expect(
-          await sees(
-            app,
-            [
-              .underWay([]), .hostUpdate(projectPath: Self.project, refusal: off),
-              .hostUpdate(projectPath: Self.project, refusal: refusal),
-            ]))
-        #expect(await made.engine?.calls == [.updateHost(projectPath: Self.project)])
       }
     }
   }

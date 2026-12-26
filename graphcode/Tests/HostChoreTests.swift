@@ -86,8 +86,22 @@ struct HostChoreTests {
     #expect((stage(store) != nil) == isOffered)
   }
 
-  @Test func anUpdateNeedsTheFeatureAndAHostThatAnswers() {
-    #expect(store(isRampedOn: false).withState { $0.versionsToUpdate(Self.path) } == nil)
+  /// A project may only be taken back once its host is updated.
+  @Test func anUpdateWorksWithTheFeatureOffWhileAHostIsInUse() async {
+    let store = store(isRampedOn: false)
+    #expect(store.withState { $0.versionsToUpdate(Self.path) } != nil)
+    #expect(store.withState { !$0.mayHandOver(Self.path) })
+    await start(.updateTapped(Self.path), store)
+    #expect(sent.all == [.updateHost(projectPath: Self.path)])
+
+    let unused = self.store(isRampedOn: false)
+    unused.send(.daemonEvent(.hostsChanged([])))
+    #expect(unused.withState { $0.versionsToUpdate(Self.path) } == nil)
+    unused.send(.handover(.updateTapped(Self.path)))
+    #expect(stage(unused) == nil)
+  }
+
+  @Test func anUpdateNeedsAHostThatAnswers() {
     let store = store()
     tell(store, "0.1.91", [Self.path], .away(since: Date(), reason: "asleep"))
     #expect(store.withState { $0.versionsToUpdate(Self.path) } == nil)
