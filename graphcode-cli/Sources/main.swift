@@ -154,16 +154,25 @@ func openProject(_ projectPath: String) throws -> LoopGraph? {
 /// Runs an export's async bundle build to completion from this synchronous top level —
 /// the `reap`/`importNodes` semaphore pattern — because a remote project's sessions
 /// arrive over ssh.
-func awaitBundle(_ build: @escaping @Sendable () async -> GraphExportBundle?) -> GraphExportBundle?
-{
-  final class Box: @unchecked Sendable { var bundle: GraphExportBundle? }
+func awaitBundle(
+  _ build: @escaping @Sendable () async throws -> GraphExportBundle?
+) -> GraphExportBundle? {
+  final class Box: @unchecked Sendable {
+    var bundle: GraphExportBundle?
+    var refusal: String?
+  }
   let box = Box()
   let built = DispatchSemaphore(value: 0)
   Task {
-    box.bundle = await build()
+    do {
+      box.bundle = try await build()
+    } catch {
+      box.refusal = error.localizedDescription
+    }
     built.signal()
   }
   built.wait()
+  if let refusal = box.refusal { fail(refusal) }
   return box.bundle
 }
 
@@ -641,7 +650,7 @@ do {
     let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
     guard
       let bundle = awaitBundle({
-        await persistence.createExportBundle(
+        try await persistence.createExportBundle(
           for: [nodeID],
           from: graph,
           projectPath: projectPath,
@@ -666,7 +675,7 @@ do {
     let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
     guard
       let bundle = awaitBundle({
-        await persistence.createFullGraphExportBundle(
+        try await persistence.createFullGraphExportBundle(
           for: graph,
           projectPath: projectPath,
           createdBy: ProcessInfo.processInfo.environment["USER"]
@@ -687,6 +696,18 @@ do {
   case .importNodes(let projectPath, let fromZip, let asChildOf):
     guard let bundle = GraphExportBundle.readFromZip(at: fromZip) else {
       fail("couldn't read an export bundle from \(fromZip)")
+    }
+
+    let host: String?
+    do {
+      host = try HostedTransfer.owner(ofProjectPath: projectPath)
+        .map(HostedTransfer.displayName(of:))
+      if let host, let graph = try openProject(projectPath) {
+        try HostedTransfer.checkSize(
+          of: bundle.importRequest(asChildOf: asChildOf), into: graph, host: host)
+      }
+    } catch let error as HostedTransferError {
+      fail(error.localizedDescription)
     }
 
     // Re-identified here so any carried sessions install under the fresh ids before
@@ -710,13 +731,27 @@ do {
     guard let (request, resumingSessions) = box.value else {
       fail("the bundle contains no loops")
     }
-    try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(projectPath: projectPath, command: .importNodes(request)))
-    let verdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
+    let verdict: DaemonEvent?
+    if let host {
+      let confirming = try DaemonSocketClient(timeout: HostedTransfer.confirmationSeconds)
+      defer { confirming.closeConnection() }
+      do {
+        verdict = .graphChanged(
+          try HostedTransfer.deliver(
+            request, as: .importNodes(request), toProjectPath: projectPath, host: host,
+            over: confirming))
+      } catch let error as HostedTransferError {
+        fail(error.localizedDescription, code: ExitCode.ambiguous)
+      }
+    } else {
+      try openProject(projectPath)
+      try sendCommand(
+        .graphCommand(projectPath: projectPath, command: .importNodes(request)))
+      verdict = try client.waitForEvent { event in
+        switch event {
+        case .graphChanged, .errorOccurred: return true
+        default: return false
+        }
       }
     }
     if case .errorOccurred(let message) = verdict { fail(message) }

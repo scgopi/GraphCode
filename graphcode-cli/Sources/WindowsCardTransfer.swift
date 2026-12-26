@@ -173,7 +173,7 @@
         staging = owned
         let persistence = ProjectPersistence(baseDirectory: SupportDirectory.url)
         guard
-          let bundle = await persistence.createExportBundle(
+          let bundle = try await persistence.createExportBundle(
             for: [request.nodeID], from: target.graph, projectPath: projectPath)
         else {
           throw CardTransferFailure(

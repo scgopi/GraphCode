@@ -86,7 +86,7 @@ struct ProjectHubCommandTests: ProjectHubTesting {
   func whatWaitsOutlivesTheMacsDaemon() async throws {
     try await withMac { mac in
       // A daemon that died holds no tunnel, and this one is still in memory.
-      await mac.registry.setHostLinkMaker { _ in throw CancellationError() }
+      await mac.registry.setHostLinkMaker { _, _ in throw CancellationError() }
       let window = await mac.window(restoring: true)
       _ = await mac.registry.apply(post("kept", in: mac.remote), connectionID: window.id)
 

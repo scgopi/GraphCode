@@ -230,11 +230,12 @@ struct HostTunnelTests: HostTunnelTesting {
     try await withRig { rig in
       let other = try GreetingListener(path: rig.hubSocket, greeting: "other")
       defer { other.stop() }
-      try "\(UUID().uuidString) \(LoopbackSSH.inode(rig.hubSocket) ?? 0)\n".write(
+      let owner = UUID()
+      try "\(owner.uuidString) \(LoopbackSSH.inode(rig.hubSocket) ?? 0)\n".write(
         toFile: rig.home + "/.graphcode/hub.owner", atomically: true, encoding: .utf8)
       let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
-      #expect(await settles { await isDown(tunnel, .hubTaken) })
+      #expect(await settles { await isDown(tunnel, .hubTaken(by: owner)) })
       await tunnel.stop()
       #expect(GreetingListener.greeting(at: rig.hubSocket) == "other")
     }
@@ -245,9 +246,11 @@ struct HostTunnelTests: HostTunnelTesting {
     try await withRig { rig in
       try GreetingListener.leaveDeadSocket(at: rig.hubSocket)
       let owner = rig.home + "/.graphcode/hub.owner"
+      // A record about an earlier socket names nobody for this one.
+      try "\(UUID().uuidString) 1\n".write(toFile: owner, atomically: true, encoding: .utf8)
       let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
       await start(tunnel)
-      #expect(await settles { await isDown(tunnel, .hubTaken) })
+      #expect(await settles { await isDown(tunnel, .hubTaken(by: nil)) })
       #expect(LoopbackSSH.inode(rig.hubSocket) != nil)
 
       // As after the host itself restarted, taking the last connection with it.

@@ -293,6 +293,8 @@ public actor ProjectRegistry {
   }
   private var transferOpens: [String: TransferOpen] = [:]
   private var makeHostLink: ProjectHub.MakeLink?
+  /// Test seam: this Mac's workspaces.
+  private var workspaces: [Workspace]?
   /// Projects a daemon on another machine owns. None of them has a store here.
   private lazy var hub = ProjectHub(
     directory: persistenceDirectory, graphs: hostedGraphs, replayStore: replayStore,
@@ -1240,6 +1242,19 @@ public actor ProjectRegistry {
         return ProjectRegistryCommandResult(error: "the names could not be taken: \(error)")
       }
 
+    case .hostSettings, .followedTemplates:
+      guard case .v2 = channel.mode, RemoteDaemons.isHost(directory: persistenceDirectory) else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      if let refusal = await HostSupplies.keep(command, in: persistenceDirectory) {
+        return ProjectRegistryCommandResult(error: refusal)
+      }
+      if case .followedTemplates(let templates) = command {
+        await stores[templates.projectPath]?.recheckMissingTemplates()
+      } else {
+        for store in stores.values { await store.recheckStrictReasons() }
+      }
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1309,7 +1324,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand, .nameProjects:
+      .importProjectChecked, .relayedCommand, .nameProjects, .hostSettings, .followedTemplates:
       return nil
     }
   }
@@ -1647,6 +1662,8 @@ public actor ProjectRegistry {
   /// Test seam: how a host is reached. Set before the first project is opened.
   func setHostLinkMaker(_ make: @escaping ProjectHub.MakeLink) { makeHostLink = make }
 
+  func setWorkspaces(_ all: [Workspace]) { workspaces = all }
+
   private func place(of path: String) async -> Place {
     switch hub.owner(of: path) {
     case .mac:
@@ -1949,6 +1966,28 @@ public actor ProjectRegistry {
     return graph
   }
 
+  /// See `ProjectHub.missingSettings(on:)`.
+  func missingSettings(on location: RemoteProjectLocation) async -> String? {
+    await hub.missingSettings(on: location)
+  }
+
+  /// A machine's daemon belongs to one workspace, and loops there would not find a project
+  /// that another one added.
+  private func refusalToAdd(_ path: String) -> String? {
+    guard let location = RemoteProjectLocation.parse(projectPath: path),
+      !knownProjectPaths().contains(path)
+    else { return nil }
+    do {
+      return try HostWorkspaces(besides: persistenceDirectory, among: workspaces)
+        .owning(location).map {
+          "graphcode on \(location.host) works for the workspace \($0) on this Mac. "
+            + "Add \(path) there."
+        }
+    } catch {
+      return "\(path) was not added: \(error.localizedDescription)."
+    }
+  }
+
   private func openAnywhere(
     _ path: String, for connectionID: UUID, channel: DaemonConnectionChannel
   ) async -> Result<LoopGraph, OpenRefusal> {
@@ -1958,6 +1997,7 @@ public actor ProjectRegistry {
     case .unknown(let reason):
       return .failure(OpenRefusal(reason: reason, ownerUnknown: true))
     case .here:
+      if let reason = refusalToAdd(path) { return .failure(OpenRefusal(reason: reason)) }
       return await open(path, for: connectionID, channel: channel).map(Result.success)
         ?? .failure(changed)
     case .hosted(let project):
@@ -2281,6 +2321,9 @@ public actor ProjectRegistry {
       // `TemplateStorage`.
       onResolveTemplate: { templateID, projectPath in
         TemplateStorage.shared.template(withID: templateID, projectPath: projectPath)
+      },
+      onReadStrictReason: { [persistenceDirectory] in
+        HostSettingsFile(directory: persistenceDirectory).strictReason(for: $0)
       },
       // Read fresh per command, the way the heartbeat toggle is: the app resolving
       // the beta ramp (or a hand edit) applies to the next post with no restart.
