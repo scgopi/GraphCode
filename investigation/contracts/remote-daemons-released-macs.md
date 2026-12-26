@@ -37,10 +37,14 @@ By source, 0.1.79 is the first stable release that probes the socket before remo
 | Danger | Block | Holds? |
 | --- | --- | --- |
 | Replacing the CLI | A read-only launcher file, never a link | Yes, unless the host's user is root |
-| Taking the socket while the daemon is down | Take the path back at start: holding `graphcoded.lock` proves no other daemon runs | Should work; not measured |
-| Removing a live socket (0.1.78 and older) | The daemon notices the path is no longer its own and binds again | Should work; not measured |
+| Taking the socket while the daemon is down | Take the path back at start: holding `graphcoded.lock` proves no other daemon runs | Yes. 0.1.91 took it, the daemon started and took it back, and 0.1.91 stood by from then on |
+| Removing a live socket (0.1.78 and older) | The daemon notices the path is no longer its own and binds again | Mostly. The host answered 88 of 90 checks, one per second, while 0.1.78 removed the path every 5 s |
 | Relaunching a loop the host knows | Hold the session's name in `ZMX_DIR` with a socket that closes every connection | Partly |
 | Any launch, from any version | A `zmx` in front of the real one on the login shell's `PATH` | Yes, but it needs a line in the person's own `.zshrc` |
+
+The two socket rows apply to a host that setup has marked. 0.1.78 removed the path every 5 s
+only because its own forward could not connect in this rig. Once connected it does so when
+its connection drops.
 
 **Holding names.** 0.1.91 logged `skipped-unknown` on each sweep and launched nothing in
 100 s. `zmx run` and `zmx attach` against a held name started nothing either. The gaps: the
