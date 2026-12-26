@@ -269,6 +269,37 @@ struct HandoverWholeTests: ProjectHubTesting {
   }
 
   @Test
+  func aCallOffThatCannotBeWrittenIsTriedAgainInPeace() async throws {
+    try await withWorld { world in
+      try await handOver(world)
+      world.host.setOffline(true)
+      try await world.director.takeBack(world.project)
+      #expect(await settles { await world.told.all.last?.trouble != nil })
+
+      let records = world.mac.rig.directory.appendingPathComponent("handover").path
+      let mayWrite = { (yes: Bool) in
+        try FileManager.default.setAttributes(
+          [.posixPermissions: yes ? 0o700 : 0o500], ofItemAtPath: records)
+      }
+      let stops = Counter()
+      let tap = DaemonLog.shared.tap { line in
+        if line.contains("event=handover"), line.contains("stopped=") { stops.add() }
+      }
+      defer { DaemonLog.shared.untap(tap) }
+      try mayWrite(false)
+      defer { try? mayWrite(true) }
+      try await world.director.cancel(world.project)
+      #expect(await settles { stops.value > 1 })
+      try await Task.sleep(for: .seconds(1))
+      #expect(stops.value < 12)
+
+      try mayWrite(true)
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+    }
+  }
+
+  @Test
   func aHostThatOwnsAProjectKeepsItsDaemon() async throws {
     try await withWorld { world in
       try await handOver(world)

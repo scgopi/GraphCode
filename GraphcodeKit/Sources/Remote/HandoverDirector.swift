@@ -302,9 +302,10 @@ public actor HandoverDirector: HandoverService {
     var last = first
     while true {
       last = (try? records.load(path)) ?? last
+      let isCallingOff = calledOff.contains(path)
       do {
         let outcome =
-          calledOff.contains(path) ? try await engine.cancel(path) : try await engine.resume(path)
+          isCallingOff ? try await engine.cancel(path) : try await engine.resume(path)
         switch outcome {
         case .finished?, .undone?:
           last.undo = outcome == .finished ? nil : last.undo
@@ -318,12 +319,12 @@ public actor HandoverDirector: HandoverService {
         // The record could not be read or written: nothing may go on without it.
         DaemonLog.shared.record("handover", [("stopped", "\(error)")])
       }
-      await rest(path)
+      // One that came during this pass has not been tried yet.
+      if isCallingOff || !calledOff.contains(path) { await rest(path) }
     }
   }
 
   private func rest(_ path: String) async {
-    guard !calledOff.contains(path) || (try? records.load(path))?.mayCancel != true else { return }
     let nap = Task { [retry] in _ = try? await Task.sleep(for: retry) }
     sleeping[path] = nap
     await nap.value
