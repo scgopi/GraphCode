@@ -8,7 +8,7 @@ import Foundation
 /// other projects' traffic to a Mac. `start` with a newer version is the upgrade.
 ///
 /// Only `check`, `install` and `start` need the `remoteDaemons` ramp. A host that already
-/// runs its own daemon must stay repairable and removable without it.
+/// runs its own daemon must stay repairable, removable and updatable without it.
 public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
     case check, receive, start, restart, status, remove, owner, own, raise, unrecord
@@ -37,20 +37,30 @@ public struct HostSetup: Sendable {
   }
 
   /// Changes nothing on the host.
-  public func check() async throws -> HostCheck {
-    HostCheck(try await run(.check))
+  public func check() async throws -> HostCheck { try await check(updating: nil) }
+
+  private func check(updating list: DelegatedProjects?) async throws -> HostCheck {
+    HostCheck(try await run(.check, updating: list))
   }
 
   /// Copies the files over and has them tested there. Returns the version to `start`.
   public func install(_ files: any HostFiles) async throws -> String {
-    let check = try await check()
+    try await install(files, updating: nil)
+  }
+
+  private func install(
+    _ files: any HostFiles, updating list: DelegatedProjects?
+  ) async throws -> String {
+    let check = try await check(updating: list)
+    guard list == nil || check.hasOurDaemon else { throw HostSetupError.nothingToUpdate }
     if let refusal = check.refusal { throw HostSetupError.refused(refusal) }
     guard let machine = check.machine else {
       throw HostSetupError.refused(.unsupportedMachine("unknown"))
     }
     let archive = try await HostArchive.fetch(from: files, machine: machine)
     _ = try await run(
-      .receive, [archive.id, String(archive.data.count), archive.sha256], input: archive.data)
+      .receive, [archive.id, String(archive.data.count), archive.sha256], input: archive.data,
+      updating: list)
     return archive.id
   }
 
@@ -58,8 +68,25 @@ public struct HostSetup: Sendable {
   /// back to the version before it, or to having no daemon, and this throws.
   @discardableResult
   public func start(_ id: String) async throws -> HostSetupAnswer {
+    try await start(id, updating: nil)
+  }
+
+  private func start(
+    _ id: String, updating list: DelegatedProjects?
+  ) async throws -> HostSetupAnswer {
     guard HostArchive.isSafe(id) else { throw HostSetupError.failed(.init(code: "bad-request")) }
-    return try await run(.start, [id])
+    return try await run(.start, [id], updating: list)
+  }
+
+  /// Brings the daemon of a host in `list` to the version of `files`, with every safeguard of
+  /// `install` and `start`. Not behind the ramp, since a project may have to be taken back
+  /// from a host that is too old for it. It cannot set up a host: the script there looks for
+  /// our daemon itself before it writes anything.
+  @discardableResult
+  public func update(
+    to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects()
+  ) async throws -> HostSetupAnswer {
+    try await start(try await install(files, updating: list), updating: list)
   }
 
   @discardableResult
@@ -134,9 +161,16 @@ public struct HostSetup: Sendable {
   }
 
   private func run(
-    _ step: Step, _ arguments: [String] = [], input: Data? = nil
+    _ step: Step, _ arguments: [String] = [], input: Data? = nil,
+    updating list: DelegatedProjects? = nil
   ) async throws -> HostSetupAnswer {
-    guard !step.isRamped || RemoteDaemons.isRampedOn else { throw HostSetupError.notEnabled }
+    var arguments = arguments
+    if let list {
+      guard list.lists(location) == true else { throw HostSetupError.notListed }
+      if step != .check { arguments.append("update") }
+    } else if step.isRamped, !RemoteDaemons.isRampedOn {
+      throw HostSetupError.notEnabled
+    }
     guard !location.isCodespace else { throw HostSetupError.codespace }
     let argv = location.sshInvocation(
       remoteCommand: HostSetupScript.command([step.rawValue] + arguments))
@@ -180,6 +214,8 @@ public enum HostSetupError: Error, Equatable, LocalizedError {
   }
 
   case notEnabled
+  case notListed
+  case nothingToUpdate
   case codespace
   case refused(HostRefusal)
   case filesUnavailable(String)
@@ -191,6 +227,10 @@ public enum HostSetupError: Error, Equatable, LocalizedError {
   public var errorDescription: String? {
     switch self {
     case .notEnabled: return "Remote daemons are not turned on in this version of GraphCode."
+    case .notListed:
+      return "This Mac has no project on a GraphCode daemon there, so it does not update the host."
+    case .nothingToUpdate:
+      return "GraphCode's daemon is not installed on the host. Nothing was changed there."
     case .codespace: return "GraphCode cannot set up its own daemon in a codespace."
     case .refused(let refusal):
       return "Nothing was changed on the host. \(refusal.explanation)"
@@ -209,6 +249,8 @@ extension HostSetupError.Failure {
   var explanation: String {
     let reason = detail.map { " The host said: \($0)" } ?? ""
     switch code {
+    case "nothing-to-update":
+      return "GraphCode's daemon is not installed on the host. Nothing was changed there."
     case "busy": return "Another setup is running on the host. Try again when it is done."
     case "not-writable": return "A file on the host could not be written.\(reason)"
     case "disk-full": return "The host ran out of disk space. Nothing was installed."

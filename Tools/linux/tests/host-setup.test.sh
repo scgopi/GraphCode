@@ -25,7 +25,7 @@ archive="$(basename "$(ls "$artifacts"/graphcode-linux-*.tar.gz)")"
 folder="${archive%.tar.gz}"
 work="$(mktemp -d /tmp/gchost.XXXXXX)"
 export GRAPHCODE_SUPPORT_DIR="$work/mac" ZMX_DIR="$work/zmx"
-mkdir -p "$GRAPHCODE_SUPPORT_DIR" "$ZMX_DIR"
+mkdir -p "$GRAPHCODE_SUPPORT_DIR" "$ZMX_DIR" "$work/mac-flag-off"
 chmod 711 "$work"
 : >"$GRAPHCODE_SUPPORT_DIR/remote-daemons.on"
 
@@ -47,6 +47,7 @@ make_version() { # NAME [COMMANDS run inside the unpacked folder]
 }
 make_version 1.0.0
 make_version 1.0.1
+make_version 1.1.0
 make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphcoded'
 # Passes the trial in a private directory, then fails as the host's daemon.
 make_version 1.0.3 'mv graphcoded graphcoded.real
@@ -94,6 +95,7 @@ on_host() { ssh -o BatchMode=yes "$user.test" "$1"; }
 login() { ssh -o BatchMode=yes "$user.test" "exec zsh -l -i -c $(printf %q "$1")" 2>/dev/null | grep -v 'talkative startup'; }
 drive() { "$driver" "ssh://$user.test/home/$user/proj" "$@" 2>&1; }
 drive_flag_off() { GRAPHCODE_SUPPORT_DIR="$work/mac-flag-off" drive "$@"; }
+as_script() { sudo -u "$user" env -i HOME="/home/$user" PATH=/usr/bin:/bin sh "$work/host.sh" "$@"; }
 value() { sed -n "s/^$1=//p" <<<"$2"; }
 install_version() { value id "$(drive install "$work/files-$1" "$1")"; }
 sessions() { login 'zmx ls | cat' | tr '\t' '\n' | sed 's/^[^a-z]*//' | awk '/^name=/{n=$0} /^pid=/{print n, $0}' | sort; }
@@ -125,13 +127,23 @@ whole_life() { # systemd|detached
   out="$(drive check)"
   has "check accepts the host" "$out" '^refusal=$'
   has "check counts the session" "$out" '^sessions=1$'
+  has "without the flag it is not set up" "$(drive_flag_off install "$work/files-1.0.0" 1.0.0)" '^error=.*not turned on'
+  has "nor updated before it is in the list" "$(drive_flag_off update "$work/files-1.0.0" 1.0.0)" '^error=.*does not update the host'
+  drive_flag_off delegate
+  has "nor when it has no daemon to update" "$(drive_flag_off update "$work/files-1.0.0" 1.0.0)" '^error=.*not installed on the host'
+  has "nor by a caller that did not look first" "$(as_script receive 1.0.0-aaaaaaaa \
+    "$(stat -c %s "$work/files-1.0.0/$archive")" "$(cut -d' ' -f1 "$work/files-1.0.0/SHA256SUMS")" update <"$work/files-1.0.0/$archive")" '^gc:error=nothing-to-update$'
+  has "nor started by one" "$(as_script start 1.0.0-aaaaaaaa update </dev/null)" '^gc:error=nothing-to-update$'
+  expect "and all of that wrote nothing" "$(sudo ls -d "/home/$user/.graphcode/host-setup" "/home/$user/.graphcode/versions" 2>/dev/null; comm -3 <(echo "$clean") <(host_state))" ""
   first="$(install_version 1.0.0)"
   has "install tests the files" "$first" '^1\.0\.0-[0-9a-f]{8}$'
   if [[ -z "$first" ]]; then drive install "$work/files-1.0.0" 1.0.0; return; fi
   expect "installing changes nothing but its own folders" "$(comm -3 <(echo "$clean") <(host_state))" ""
   expect "installing starts nothing" "$(daemon_pid)" ""
   expect "installing again is accepted" "$(install_version 1.0.0)" "$first"
-  out="$(sudo -u "$user" env -i HOME="/home/$user" PATH=/usr/bin:/bin sh "$work/host.sh" receive cut-1 999999 "$(printf '0%.0s' {1..64})" <<<"short")"
+  has "installed but never started is no daemon to update" "$(drive_flag_off update "$work/files-1.0.1" 1.0.1)" '^error=.*not installed on the host'
+  expect "and nothing is copied" "$(sudo ls -A "/home/$user/.graphcode/versions")" "$first"
+  out="$(as_script receive cut-1 999999 "$(printf '0%.0s' {1..64})" <<<"short")"
   has "a cut transfer is refused" "$out" '^gc:error=transfer-cut$'
   expect "and leaves nothing behind" "$(sudo ls -A "/home/$user/.graphcode/versions")" "$first"
 
@@ -179,6 +191,13 @@ whole_life() { # systemd|detached
   for _ in $(seq 20); do sleep 1; [[ -n "$(daemon_pid)" ]] && break; done
   has "a killed daemon comes back" "$(daemon_pid)" '^[0-9]+$'
   kept_through "a crash" "$before"
+
+  has "without the flag a version is not started" "$(drive_flag_off start "$second")" '^error=.*not turned on'
+  out="$(drive_flag_off update "$work/files-1.1.0" 1.1.0)"
+  has "but the host is updated" "$out" '^running=1\.1\.0-[0-9a-f]{8}$'
+  expect "which reports no lost session" "$(value sessions_lost "$out")" ""
+  kept_through "an update without the flag" "$before"
+  has "the version before it is kept" "$(drive status)" "^previous=$second\$"
 
   after="$(daemon_pid)"
   for socket in "$GRAPHCODE_SUPPORT_DIR"/ssh/*; do [[ ! -S "$socket" ]] || ssh -O exit -o ControlPath="$socket" x 2>/dev/null; done
@@ -257,6 +276,9 @@ whole_life() { # systemd|detached
   after="$(sudo ls -A "/home/$user/.graphcode")"
   if grep -qE '^(host-setup|versions|current|host-daemon.on|remote-daemons.on)$' <<<"$after"; then bad "nothing of setup is left" "$after"; else ok "nothing of setup is left"; fi
   has "the Mac's client is back" "$(on_host 'cat .graphcode/bin/graphcode .graphcode/bin/.shim-stamp')" 'client from a Mac'
+  has "a removed host is not set up again by an update" "$(drive_flag_off update "$work/files-1.1.0" 1.1.0)" '^error=.*not installed on the host'
+  has "nor by a caller that did not look first" "$(as_script receive 1.1.0-aaaaaaaa 1 aa update </dev/null)" '^gc:error=nothing-to-update$'
+  expect "and nothing is written" "$(sudo ls -d "/home/$user/.graphcode/host-setup" "/home/$user/.graphcode/versions" 2>/dev/null)" ""
   expect "no service is left" "$(sudo ls "/home/$user/.config/systemd/user/graphcoded.service" 2>/dev/null)" ""
 }
 
