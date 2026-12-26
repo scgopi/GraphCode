@@ -327,6 +327,45 @@ struct RelayReceiverTests {
     }
   }
 
+  /// The room, and what was typed, after a loop watches the board and is then sent `commands`.
+  private func outcome(
+    relayed isRelayed: Bool, _ commands: [GraphCommand]
+  ) async throws -> (room: [String], typed: [String]) {
+    var result: (room: [String], typed: [String]) = ([], [])
+    try await onHost { directory, sessions, disk in
+      let host = try start(directory, sessions, disk)
+      _ = await host.store.handle(.mailroomWatch(on: true, topic: nil, from: target.id))
+      for command in commands {
+        if isRelayed {
+          #expect(await host.receiver.receive(relayed(command)) == .applied)
+        } else {
+          _ = await host.store.handle(command)
+        }
+        await settle()
+      }
+      result.room = await host.store.graph.mailroom.map {
+        "\($0.id) \($0.author) \($0.kind) \($0.topic ?? "-") \($0.body)"
+      }
+      result.typed = await sessions.typed
+    }
+    return result
+  }
+
+  @Test
+  func aRelayedCommandDoesWhatALocalOneDoes() async throws {
+    let commands: [GraphCommand] = [
+      .mailroomPost(text: "a notice", topic: "builds", from: UUID()),
+      .messageNode(target.id, text: "a letter", from: nil, followUp: false),
+      .messageNode(target.id, text: "a follow-up", from: nil, followUp: true),
+    ]
+    let local = try await outcome(relayed: false, commands)
+    let relayed = try await outcome(relayed: true, commands)
+    #expect(local.typed.count == 3)
+    #expect(local.room.count == 3)
+    #expect(relayed.typed == local.typed)
+    #expect(relayed.room == local.room)
+  }
+
   @Test
   func aCommandAppliedBeforeACrashIsNotAppliedAfterIt() async throws {
     try await onHost { directory, sessions, disk in
