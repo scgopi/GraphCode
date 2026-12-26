@@ -139,6 +139,22 @@ struct ProjectWithoutRow: View {
   }
 }
 
+/// A machine that still has GraphCode's daemon and runs nothing for this Mac any more.
+struct HostWithoutProject: View {
+  let status: HostStatus
+
+  var body: some View {
+    HStack(spacing: 6) {
+      SidebarIcon(systemName: "network", tint: .secondary)
+      Text(status.displayName).lineLimit(1).foregroundStyle(.secondary)
+      Spacer()
+      Text("no project").font(.caption2).foregroundStyle(.tertiary)
+    }
+    .contentShape(Rectangle())
+    .help("GraphCode’s daemon is still installed there and runs no project of this Mac.")
+  }
+}
+
 /// A menu about a project whose machine is away: the same entries, off, under the reason.
 /// With no reason it is the menu itself.
 struct HostMenu<Content: View>: View {
