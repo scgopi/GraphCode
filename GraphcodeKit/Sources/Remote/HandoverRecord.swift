@@ -156,10 +156,11 @@ struct HandoverRecord: Codable, Equatable, Sendable {
   var explanation: String {
     let what: String
     if undo != nil {
+      let undone = direction == .toHost ? "The handover" : "Taking the project back"
       what =
         macHoldsProject
-        ? "The handover is being undone. The project waits until it is certain who owns it."
-        : "The handover is being undone. The project works as before."
+        ? "\(undone) is being undone. The project waits until it is certain who owns it."
+        : "\(undone) is being undone. The project works as before."
     } else if !hasReached(.own) {
       switch direction {
       case .toHost:

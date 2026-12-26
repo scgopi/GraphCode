@@ -517,7 +517,10 @@ extension HandoverWorld {
     }
 
     func bundle(_ record: HandoverRecord) async throws -> HandoverBundle {
-      try world.call("host bundle", remote: true) { HandoverWorld.bundle(world.host.live) }
+      try world.call("host bundle", remote: true) {
+        guard world.hostFrozen else { throw HandoverFailure.ownerChanged(world.owner) }
+        return HandoverWorld.bundle(world.host.live)
+      }
     }
 
     func stage(_ bundle: HandoverBundle, _ record: HandoverRecord) async throws {
