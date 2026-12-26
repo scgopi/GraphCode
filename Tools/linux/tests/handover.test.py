@@ -388,8 +388,6 @@ class Mac:
         core = f"/tmp/core.{self.process.pid}"
         run("sudo", "chmod", "a+r", core)
         if os.path.exists(core):
-            if not shutil.which("gdb"):
-                run("sudo", "apt-get", "install", "-y", "-q", "gdb", limit=180)
             print(run("gdb", "-batch", "-ex", "bt 40", "-ex", "info threads", "-ex", "thread apply all bt 12",
                       f"{self.rig.files.bin}/graphcoded", core).stdout[:16000], flush=True)
         print(self.log(8), flush=True)
@@ -511,6 +509,9 @@ class Rig:
             "sudo", "install", "-m", "644", f"{self.root}/sshd.conf",
             "/etc/ssh/sshd_config.d/00-handover.conf")
         must("sudo", "systemctl", "restart", "ssh")
+        if not shutil.which("gdb"):
+            run("sudo", "apt-get", "update", "-q", limit=180)
+            must("sudo", "apt-get", "install", "-y", "-q", "gdb", limit=180)
         must("sudo", "sysctl", "-q", "-w", "kernel.core_pattern=/tmp/core.%p")
 
     def add_ssh_host(self, user):
