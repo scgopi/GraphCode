@@ -184,6 +184,27 @@ struct HubPassageTests: ProjectHubTesting {
     }
   }
 
+  /// Nothing here ever opened the project or asked for the list.
+  @Test
+  func aFirstPostWaitsForAMacThatIsAway() async throws {
+    try await withMachines { both in
+      let known = hostDirectory(both.rig).appendingPathComponent("hub-recents.json")
+      await both.host.registry.recoverSessions()
+      _ = await settles { FileManager.default.fileExists(atPath: known.path) }
+      both.macDaemon.stop()
+
+      let loop = try Loop(both.rig)
+      #expect(isGraph(await loop.ask(.openProject(path: both.other)), of: both.other))
+      #expect(waitsFor(await loop.ask(post("first", in: both.other))) == "the Mac")
+
+      let back = try HostDaemon(
+        at: both.rig.macSocket, registry: both.mac.registry, isServing: true)
+      defer { back.stop() }
+      await both.host.registry.recoverSessions()
+      #expect(await settles { await room(both.mac, both.other) == ["first"] })
+    }
+  }
+
   @Test
   func aProjectNobodyKnowsIsRefusedAndMakesNothing() async throws {
     try await withMachines { both in

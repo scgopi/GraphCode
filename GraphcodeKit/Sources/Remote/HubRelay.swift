@@ -26,7 +26,13 @@ actor HubRelay {
 
   /// `.unreachable` whenever there is no answer: that ends the pass, and the id makes a
   /// second delivery harmless.
-  func relay(_ command: RelayedCommand) async -> RelayReply {
+  func relay(_ command: RelayedCommand) async -> RelaySender.Transmitted {
+    var waitsFor: String?
+    let reply = await relay(command, waitsFor: &waitsFor)
+    return .init(reply: reply, waitsFor: waitsFor)
+  }
+
+  private func relay(_ command: RelayedCommand, waitsFor: inout String?) async -> RelayReply {
     hangUp?.cancel()
     defer { hangUpWhenIdle() }
     let id = UUID()
@@ -55,7 +61,11 @@ actor HubRelay {
       return nil
     }
     switch answer ?? nil {
-    case .success: return .applied
+    case .success(let event):
+      if case .graphChanged(let graph)? = event {
+        waitsFor = graph.waitsForHost.map(HostLinkWire.printable)
+      }
+      return .applied
     case .failure(let error): return HostLinkWire.relayReply(for: error) ?? .unreachable
     case nil:
       close()

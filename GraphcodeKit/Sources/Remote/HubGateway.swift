@@ -59,6 +59,7 @@ actor HubGateway {
       switch await sender.send(inner, in: path, limit: deadline - .now) {
       case .failed(let reason): result = .error(reason)
       case .saved: result = .graph(waitsForHost: HubRelay.peer)
+      case .waitsFor(let host): result = .graph(waitsForHost: host)
       case .done:
         // The Mac tells everyone who has the project open, this client's passage included.
         _ = await passage.waitForAnswer(since: before, limit: .seconds(1))
@@ -81,6 +82,7 @@ actor HubGateway {
   // MARK: - The Mac's projects
 
   /// The projects the Mac knows, or knew when it last answered.
+  @discardableResult
   func recentProjects() async -> [ProjectRef] { await askForProjects() ?? lastRecents() }
 
   private func askForProjects() async -> [ProjectRef]? {
@@ -139,7 +141,10 @@ actor HubGateway {
       || lastRecents().contains { ProjectRegistry.canonicalize($0.path) == path }
     guard isKnown else { return nil }
     var graph = graphs.load(path) ?? .unseen(path)
-    graph.project.name += " (the Mac is not connected, so this may be old)"
+    if case .project(var project) = graph.scope {
+      project.name += " (the Mac is not connected, so this may be old)"
+      graph.scope = .project(project)
+    }
     return graph
   }
 

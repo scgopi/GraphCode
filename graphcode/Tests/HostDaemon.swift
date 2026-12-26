@@ -135,11 +135,23 @@ final class HostDaemon: @unchecked Sendable {
     defer { client.close() }
     for command in [
       DaemonCommand.openProject(path: project),
-      .graphCommand(projectPath: project, command: command),
+      .graphCommand(projectPath: project, command: command), .listRecentProjects,
     ] {
       client.send(try JSONEncoder().encode(command)) { _ in }
-      _ = await withDeadline(.seconds(10)) { try? await client.receive() }
     }
+    // A graph may be someone else's change. The list answers only the last command, and the
+    // others were done before it.
+    let refusal = await withDeadline(.seconds(10)) { () -> String? in
+      while let data = try? await client.receive() {
+        switch try? JSONDecoder().decode(DaemonEvent.self, from: data) {
+        case .errorOccurred(let reason): return reason
+        case .recentProjectsListed: return nil
+        default: continue
+        }
+      }
+      return "the daemon hung up"
+    }
+    if let reason = refusal ?? "no answer in time" { throw HostLink.LinkError.refused(reason) }
   }
 }
 

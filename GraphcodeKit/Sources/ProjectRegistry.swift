@@ -281,6 +281,7 @@ public actor ProjectRegistry {
   private var connectionCapabilities: [UUID: Set<String>] = [:]
   private var closingProjectPaths: Set<String> = []
   private var relayReceiver: RelayReceiver?
+  private var relayLedger: RelayLedger?
   private final class TransferOpen {
     let lease = ProjectTransferLease()
     var inFlight = 0
@@ -648,6 +649,8 @@ public actor ProjectRegistry {
     await followHosts()
     if RemoteDaemons.isHost(directory: persistenceDirectory) {
       Task { await gateway.drain() }
+      // So that a loop's first message to a project can wait when the Mac goes away.
+      Task { await gateway.recentProjects() }
     }
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
@@ -1321,12 +1324,39 @@ public actor ProjectRegistry {
       return ProjectRegistryCommandResult(
         error: "the record of applied commands could not be opened: \(error)")
     }
+    if case .project(let project) = routing(for: relayed.projectPath, isSidebar: false),
+      hub.owner(of: project) == .host
+    {
+      return await forward(relayed, to: project)
+    }
     switch await receiver.receive(relayed) {
     case .applied: return ProjectRegistryCommandResult()
     case .refused(let reason):
       return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
     case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
     case .unreachable: return ProjectRegistryCommandResult(error: "the command was not applied")
+    }
+  }
+
+  /// A message from one host to a project another one owns. It is on this Mac's disk before
+  /// the sending host hears that it arrived.
+  private func forward(
+    _ relayed: RelayedCommand, to project: String
+  ) async -> ProjectRegistryCommandResult {
+    // Applied here before the project was handed over, and the answer was lost. The host
+    // that owns it now has never seen the id.
+    if await relayLedger?.contains(relayed.id) == true { return ProjectRegistryCommandResult() }
+    let (reply, waitsFor) = await hub.forward(relayed, to: project)
+    switch reply {
+    case .applied:
+      guard let waitsFor else { return ProjectRegistryCommandResult() }
+      var graph = LoopGraph.unseen(relayed.projectPath)
+      graph.waitsForHost = waitsFor
+      return ProjectRegistryCommandResult(response: .graphChanged(graph))
+    case .refused(let reason):
+      return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
+    case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .unreachable: return ProjectRegistryCommandResult(error: "\(project) did not answer")
     }
   }
 
@@ -1338,6 +1368,7 @@ public actor ProjectRegistry {
       await self?.relayDestination(path) ?? .notNow("the daemon is stopping")
     }
     relayReceiver = receiver
+    relayLedger = ledger
     return receiver
   }
 
@@ -1683,6 +1714,7 @@ public actor ProjectRegistry {
     switch await hub.run(command, in: project.path, limit: limit) {
     case .failed(let reason): return ProjectRegistryCommandResult(error: reason)
     case .done: waitsForHost = nil
+    case .waitsFor(let host): waitsForHost = host
     case .saved:
       waitsForHost = RemoteProjectLocation.parse(projectPath: project.path)
         .map(DelegatedProjects.host)
@@ -1766,7 +1798,7 @@ public actor ProjectRegistry {
       || Self.project(containing: canonicalPath, in: known) != nil
   }
 
-  /// Tells a loop on this machine that a message it sent earlier will never arrive.
+  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive.
   private func tellSender(of command: GraphCommand, _ reason: String) async {
     guard let sender = command.sendingLoop else { return }
     for (path, store) in stores
@@ -1774,6 +1806,16 @@ public actor ProjectRegistry {
       NodeMemory.append(
         "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
         nodeID: sender)
+      return
+    }
+    for (path, project) in hostedProjects {
+      guard await project.current?.nodesAtAnyDepth.contains(where: { $0.id == sender }) == true
+      else { continue }
+      let notice = GraphCommand.messageNode(
+        sender, text: "A message you sent to another machine was not delivered: \(reason)",
+        from: nil, followUp: true)
+      // Not awaited: the caller is an outbox in the middle of a pass, perhaps this host's own.
+      Task { await hub.run(notice, in: path, limit: Self.v1HostLimit) }
       return
     }
   }
@@ -2019,8 +2061,17 @@ public actor ProjectRegistry {
   private func spawnIntoProject(_ targetPath: String, draft: NodeDraft) async {
     let canonicalPath = Self.canonicalize(targetPath, platformPaths: platformPaths)
     guard canonicalPath != LoopGraphScope.globalPath else { return }
-    guard case .here = await place(of: canonicalPath) else {
-      DaemonLog.shared.record("spawn-dropped", [("reason", "another machine owns the project")])
+    switch await place(of: canonicalPath) {
+    case .here: break
+    case .unknown(let reason):
+      DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
+      return
+    case .hosted(let project):
+      if case .failed(let reason) = await hub.run(
+        .createNode(draft), in: project.path, limit: Self.v2HostLimit)
+      {
+        DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
+      }
       return
     }
     guard let store = stores[canonicalPath] else { return }

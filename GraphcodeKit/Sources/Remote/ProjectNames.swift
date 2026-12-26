@@ -193,7 +193,8 @@ public struct ProjectNames: Equatable, Sendable {
   private func translate(_ graph: LoopGraph, to side: Destination) throws -> LoopGraph {
     var copy = graph
     if name(graph.project.path, on: side) != nil {
-      copy.project = translate(graph.project, to: side)
+      // Setting `project` would make a new reference, opened now.
+      copy.scope = .project(translate(graph.project, to: side))
     }
     for index in copy.edges.indices {
       copy.edges[index].spawnTargetProjectPath = try reference(
