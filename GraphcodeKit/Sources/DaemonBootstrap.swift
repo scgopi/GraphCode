@@ -508,7 +508,7 @@ import Foundation
       process.arguments = arguments
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
-      do { try process.run() } catch { return -1 }
+      do { try process.runWithOpenSignals() } catch { return -1 }
       process.waitUntilExit()
       return process.terminationStatus
     }

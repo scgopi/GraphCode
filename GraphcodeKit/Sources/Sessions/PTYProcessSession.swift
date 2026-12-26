@@ -146,7 +146,7 @@ public final class PTYProcessSession: @unchecked Sendable {
     self.eventContinuation = continuation
 
     do {
-      try process.run()
+      try process.runWithOpenSignals()
     } catch {
       // A launch that never happened still allocated a PTY pair, and the slave half is
       // ours alone to close — leaving it open pins a `/dev/ttys*` for the lifetime of the

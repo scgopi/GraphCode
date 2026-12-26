@@ -42,7 +42,7 @@ public enum ProviderPath {
       process.standardOutput = FileHandle.nullDevice
       process.standardError = DiscardedStream.handle()
       do {
-        try process.run()
+        try process.runWithOpenSignals()
       } catch {
         return nil
       }

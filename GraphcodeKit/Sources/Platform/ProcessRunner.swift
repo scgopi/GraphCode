@@ -849,7 +849,7 @@ private final class PlatformProcess: @unchecked Sendable {
       let inputPipe = request.standardInput == nil ? nil : Pipe()
       process.standardInput = inputPipe ?? FileHandle.nullDevice
       do {
-        try process.run()
+        try process.runWithOpenSignals()
       } catch {
         throw ProcessRunnerError.launchFailed(String(describing: error))
       }

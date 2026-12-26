@@ -73,7 +73,7 @@ import Foundation
         // What it printed last can still be on its way through the readability handler.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { self?.exited(status) }
       }
-      try process.run()
+      try process.runWithOpenSignals()
     }
 
     deinit {

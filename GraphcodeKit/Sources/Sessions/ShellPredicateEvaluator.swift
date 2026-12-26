@@ -139,7 +139,7 @@ public enum ShellPredicateEvaluator {
     group.enter()
     process.terminationHandler = { _ in group.leave() }
 
-    do { try process.run() } catch {
+    do { try process.runWithOpenSignals() } catch {
       process.terminationHandler = nil
       group.leave()
       // Unblock the reader: with no child, only closing the write end delivers EOF.

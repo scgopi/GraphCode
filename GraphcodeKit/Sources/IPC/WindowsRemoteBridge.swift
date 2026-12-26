@@ -973,7 +973,7 @@ import Foundation
       process.arguments = arguments
       process.standardOutput = DiscardedStream.handle()
       process.standardError = DiscardedStream.handle()
-      try process.run()
+      try process.runWithOpenSignals()
       return WindowsSSHForwardSession(process: process)
     }
 
