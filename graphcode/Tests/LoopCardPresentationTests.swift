@@ -266,4 +266,17 @@ struct LoopCardPresentationTests {
       LoopCardPresentation(node: node, summarising: true).liveLine
         == "This loop asks before it acts")
   }
+
+  @Test
+  func aWaitingNodLoopKeepsItsSummary() {
+    var node = LoopNode(
+      title: "a", loopType: .goalBased, goal: GoalSpec(summary: "ship"), backend: .nod,
+      state: .running)
+    node.presence = PresenceReading(presence: .awaitingInput, confidence: .reported)
+    node.activity = "asks to run a command"
+    node.summary = LoopSummary(
+      beats: [SummaryBeat(id: "1", at: Date(), pass: 1, kind: .thinking, text: "Thinking it over")],
+      currentPass: 1)
+    #expect(LoopCardPresentation(node: node, summarising: true).liveLine == "Thinking it over")
+  }
 }
