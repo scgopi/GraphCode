@@ -9,6 +9,7 @@ actor HostedProject {
   private struct Client {
     let channel: DaemonConnectionChannel
     var capabilities: Set<String>
+    var frames = 0
   }
 
   nonisolated let path: String
@@ -64,6 +65,24 @@ actor HostedProject {
     clients[id]?.capabilities = capabilities
   }
 
+  /// How many frames this client was sent, or `nil` when it does not have the project open.
+  func framesSent(to id: UUID) -> Int? { clients[id]?.frames }
+
+  /// The graph as it is now, sent to this client if it got nothing since `frames`. A v1
+  /// client takes the next graph as the answer to its command, and must not get two.
+  func answer(_ id: UUID, unlessSentSince frames: Int?) async -> LoopGraph? {
+    guard let graph, let client = clients[id], client.frames == frames else { return graph }
+    clients[id]?.frames += 1
+    do {
+      try await client.channel.sendConnectionSnapshot(.graphChanged(graph))
+    } catch {
+      drop(id)
+    }
+    return graph
+  }
+
+  var current: LoopGraph? { graph }
+
   private func drop(_ id: UUID) {
     clients.removeValue(forKey: id)
     onConnectionFailure(id)
@@ -101,6 +120,7 @@ actor HostedProject {
     var envelopes = replayStore.append(event: event, projectPath: path)
     for (id, client) in clients {
       let channel = client.channel
+      clients[id]?.frames += 1
       do {
         if case .v1 = channel.mode {
           let readsChanges = client.capabilities.contains(ClientCapability.nodesChanged.rawValue)

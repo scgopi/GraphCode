@@ -1,4 +1,5 @@
 import Foundation
+import MailroomKit
 
 public struct ProjectRegistryCommandResult: Equatable, Sendable {
   public let response: DaemonEvent?
@@ -291,7 +292,10 @@ public actor ProjectRegistry {
   private lazy var hub = ProjectHub(
     directory: persistenceDirectory, graphs: hostedGraphs, replayStore: replayStore,
     makeLink: makeHostLink,
-    onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } })
+    onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } },
+    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
+  /// The last command each v1 client sent to a project on another machine.
+  private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
   private var hubPass = 0
 
@@ -794,6 +798,7 @@ public actor ProjectRegistry {
   // MARK: - Commands
 
   public func handle(_ command: DaemonCommand, connectionID: UUID) async {
+    if runApart(command, connectionID: connectionID) { return }
     guard let result = await apply(command, connectionID: connectionID),
       let message = result.error,
       let channel = connections[connectionID],
@@ -1152,8 +1157,11 @@ public actor ProjectRegistry {
       // silently, which is how a `node create` could look like it hung.
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
-        if let refusal = await refusalToChange(canonicalPath) {
-          return ProjectRegistryCommandResult(error: refusal)
+        switch await place(of: canonicalPath) {
+        case .here: break
+        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .hosted(let project):
+          return await run(inner, in: project, for: connectionID, mode: channel.mode)
         }
         guard let store = stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
@@ -1199,8 +1207,11 @@ public actor ProjectRegistry {
       // opened is answered the way a command against one is.
       switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
       case .project(let canonicalPath):
-        if let refusal = await refusalToChange(canonicalPath) {
-          return ProjectRegistryCommandResult(error: refusal)
+        switch await place(of: canonicalPath) {
+        case .here: break
+        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .hosted(let project):
+          return await read(query, in: project, for: connectionID, mode: channel.mode)
         }
         guard let store = stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
@@ -1583,8 +1594,99 @@ public actor ProjectRegistry {
   private func refusalToChange(_ path: String) async -> String? {
     switch await place(of: path) {
     case .here: return nil
-    case .hosted: return "\(path) is run by its own machine and cannot be changed from here yet."
+    case .hosted: return "\(path) is run by its own machine and cannot be deleted from here yet."
     case .unknown(let reason): return reason
+    }
+  }
+
+  /// Within the 10 seconds a v1 client reads for, with room for the answer to travel.
+  private static let v1HostLimit: Duration = .seconds(8)
+  private static let v2HostLimit: Duration = .seconds(30)
+
+  private static func hostLimit(_ mode: DaemonProtocolMode) -> Duration {
+    if case .v1 = mode { v1HostLimit } else { v2HostLimit }
+  }
+
+  /// Runs a v1 client's command to another machine beside its other commands, in order among
+  /// themselves. One window sends everything over one connection, and a slow host must not
+  /// hold up what it asks of a project on this machine.
+  private func runApart(_ command: DaemonCommand, connectionID: UUID) -> Bool {
+    let named: String
+    switch command {
+    case .graphCommand(let path, _), .mailbox(let path, _): named = path
+    default: return false
+    }
+    guard !hostedProjects.isEmpty, RemoteProjectLocation.parse(projectPath: named) != nil,
+      let channel = connections[connectionID], case .v1 = channel.mode,
+      case .project(let path) = routing(
+        for: named, isSidebar: sidebarConnections.contains(connectionID)),
+      let project = hostedProjects[path], hub.owner(of: path) == .host
+    else { return false }
+    let id = UUID()
+    let before = hostedTails[connectionID]?.task
+    let task = Task {
+      await before?.value
+      let result: ProjectRegistryCommandResult
+      switch command {
+      case .graphCommand(_, let inner):
+        result = await run(inner, in: project, for: connectionID, mode: .v1)
+      case .mailbox(_, let query):
+        result = await read(query, in: project, for: connectionID, mode: .v1)
+      default: return
+      }
+      if let error = result.error { await send(.errorOccurred(error), to: connectionID) }
+      if hostedTails[connectionID]?.id == id { hostedTails.removeValue(forKey: connectionID) }
+    }
+    hostedTails[connectionID] = (id, task)
+    return true
+  }
+
+  private func run(
+    _ command: GraphCommand, in project: HostedProject, for connectionID: UUID,
+    mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    let frames = await project.framesSent(to: connectionID)
+    // A message is saved before this waits, so its sender need not wait as long.
+    let limit = command.maySaveForLater ? Self.v1HostLimit : Self.hostLimit(mode)
+    if case .failed(let reason) = await hub.run(command, in: project.path, limit: limit) {
+      return ProjectRegistryCommandResult(error: reason)
+    }
+    let graph: LoopGraph?
+    if case .v1 = mode {
+      graph = await project.answer(connectionID, unlessSentSince: frames)
+    } else {
+      graph = await project.current
+    }
+    return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
+  }
+
+  private func read(
+    _ query: MailboxQuery, in project: HostedProject, for connectionID: UUID,
+    mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    let answer = await hub.ask(
+      .mailbox(projectPath: project.path, query: query), about: project.path,
+      limit: Self.hostLimit(mode))
+    switch answer {
+    case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
+    case .success(let event):
+      guard case .mailbox = event, let event else {
+        return ProjectRegistryCommandResult(error: "\(project.path) returned no mail")
+      }
+      if case .v1 = mode { await send(event, to: connectionID) }
+      return ProjectRegistryCommandResult(response: event)
+    }
+  }
+
+  /// Tells a loop on this machine that a message it sent earlier will never arrive.
+  private func tellSender(of command: GraphCommand, _ reason: String) async {
+    guard let sender = command.sendingLoop else { return }
+    for (path, store) in stores
+    where await store.graph.nodesAtAnyDepth.contains(where: { $0.id == sender }) {
+      NodeMemory.append(
+        "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
+        nodeID: sender)
+      return
     }
   }
 
@@ -1829,6 +1931,10 @@ public actor ProjectRegistry {
   private func spawnIntoProject(_ targetPath: String, draft: NodeDraft) async {
     let canonicalPath = Self.canonicalize(targetPath, platformPaths: platformPaths)
     guard canonicalPath != LoopGraphScope.globalPath else { return }
+    guard case .here = await place(of: canonicalPath) else {
+      DaemonLog.shared.record("spawn-dropped", [("reason", "another machine owns the project")])
+      return
+    }
     guard let store = stores[canonicalPath] else { return }
     await store.handle(.createNode(draft))
   }
