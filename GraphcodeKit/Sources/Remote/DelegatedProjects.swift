@@ -82,6 +82,12 @@ public struct DelegatedProjects: Sendable {
 
   func read() throws -> [DelegatedProject] { try readFile().projects }
 
+  /// Whether another machine owns the project, or may: a list nobody can read says nothing.
+  public func mayInclude(_ macName: String) -> Bool {
+    guard RemoteProjectLocation.parse(projectPath: macName) != nil else { return false }
+    return (try? read().contains { $0.macName == macName }) ?? true
+  }
+
   private func readFile() throws -> File {
     let data: Data
     do {
