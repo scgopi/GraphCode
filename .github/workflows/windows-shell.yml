@@ -317,7 +317,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      WINDOWS_REQUIRED: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.windows == 'true' }}
+      # Product Swift can need the Windows suites but no part of this one. The gate then
+      # requires every part to have been skipped.
+      WINDOWS_REQUIRED: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || (needs.changes.outputs.windows == 'true' && (needs.changes.outputs.windows_selftests != 'false' || needs.changes.outputs.windows_release != 'false')) }}
       # The same outputs that skip these parts above; the gate checks that they were skipped.
       LEFT_OUT: ${{ format('{0}{1}', needs.changes.outputs.windows_release == 'false' && 'shell-integration,packaging-real,' || '', needs.changes.outputs.windows_selftests == 'false' && 'shell-unit,packaging-contracts,packaging-harness' || '') }}
       SELF_TESTS_REQUIRED: ${{ needs.changes.outputs.windows_selftests != 'false' }}
