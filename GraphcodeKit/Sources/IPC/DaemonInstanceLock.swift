@@ -23,6 +23,18 @@ import Foundation
     }
   }
 
+  /// Whether this machine was set up to run its own `graphcoded` for projects handed over
+  /// to it. Host setup writes the mark and removal takes it away; it does not depend on the
+  /// `remoteDaemons` ramp, because a project that was handed over stays here without it.
+  public enum HostDaemonMark {
+    public static let fileName = "host-daemon.on"
+
+    public static func isPresent(in supportDirectory: URL) -> Bool {
+      FileManager.default.fileExists(
+        atPath: supportDirectory.appendingPathComponent(fileName).path)
+    }
+  }
+
   public enum DaemonInstanceLockError: Error, Equatable, Sendable {
     case alreadyRunning(String)
     case lockFileFailed(errno: Int32)
@@ -35,6 +47,10 @@ import Foundation
   /// releases it automatically in the kernel. Also probes an existing socket path before
   /// allowing startup to unlink it, protecting a live pre-lock daemon while still
   /// recovering from a stale socket left by a crash (`ECONNREFUSED`).
+  ///
+  /// `lockOutranksSocket` skips that probe. On a host with its own daemon (`HostDaemonMark`)
+  /// every daemon takes the lock, so a live listener can only be the forward of a Mac that
+  /// took the path while this daemon was down.
   public final class DaemonInstanceLock: @unchecked Sendable {
     public static let filename = "graphcoded.lock"
 
@@ -50,7 +66,9 @@ import Foundation
       lock.withLock { fileDescriptor }
     }
 
-    public init(supportDirectory: URL, socketURL: URL) throws {
+    public init(
+      supportDirectory: URL, socketURL: URL, lockOutranksSocket: Bool = false
+    ) throws {
       self.lockURL = supportDirectory.appendingPathComponent(Self.filename)
       try FileManager.default.createDirectory(
         at: supportDirectory, withIntermediateDirectories: true)
@@ -74,7 +92,7 @@ import Foundation
         }
         throw DaemonInstanceLockError.lockFileFailed(errno: code)
       }
-      if Self.socketHasLiveListener(at: socketURL) {
+      if !lockOutranksSocket, Self.socketHasLiveListener(at: socketURL) {
         Self.posixClose(fd)
         throw DaemonInstanceLockError.alreadyRunning(socketURL.path)
       }
@@ -148,6 +166,210 @@ import Foundation
         _ = Darwin.close(fd)
       #else
         _ = Glibc.close(fd)
+      #endif
+    }
+  }
+
+  /// The listening socket of a daemon on a host with its own daemon (`HostDaemonMark`).
+  ///
+  /// Released Macs remove `graphcoded.sock` there: 0.1.78 and older on every connection,
+  /// newer ones when nothing answers. A listener whose path is gone or somebody else's still
+  /// runs, and no client finds it. So the accept loop, which is the only thread that uses the
+  /// descriptor, looks at the path as it goes and binds again.
+  public final class ReclaimingUnixListener: @unchecked Sendable {
+    public enum ListenerError: Error, Equatable, Sendable {
+      case pathTooLong(String)
+      case failed(step: String, errno: Int32)
+    }
+
+    /// How long to leave a path that somebody else holds, after taking it from others
+    /// `count` times in a row: two processes that both want it must not trade it in a tight
+    /// loop. A path that is merely missing has no holder to fight and is not made to wait.
+    struct Backoff {
+      var first: TimeInterval = 5
+      var longest: TimeInterval = 60
+
+      func wait(afterTaking count: Int) -> TimeInterval {
+        count == 0 ? 0 : min(longest, first * pow(2, Double(min(count, 16) - 1)))
+      }
+    }
+
+    private struct Identity: Equatable {
+      let device: UInt64
+      let inode: UInt64
+    }
+
+    private let path: String
+    private let backlog: Int32
+    private let backoff: Backoff
+    private let checkInterval: TimeInterval
+    /// Guards `identity` and `isClosed`: exit runs on another thread than the accept loop.
+    private let lock = NSLock()
+    private var identity: Identity
+    private var isClosed = false
+    private var descriptor: Int32
+    private var rebinds = 0
+    private var timesTaken = 0
+    private var lastTaken = Date.distantPast
+    private var nextCheck = Date.distantPast
+    private var reportedFailure = false
+
+    public convenience init(path: String, backlog: Int32) throws {
+      try self.init(path: path, backlog: backlog, backoff: Backoff(), checkInterval: 1)
+    }
+
+    init(path: String, backlog: Int32, backoff: Backoff, checkInterval: TimeInterval) throws {
+      self.path = path
+      self.backlog = backlog
+      self.backoff = backoff
+      self.checkInterval = checkInterval
+      (descriptor, identity) = try Self.bindBesideAndRename(path: path, backlog: backlog)
+    }
+
+    /// The next connection. Waits for as long as it takes.
+    public func accept() -> Int32 {
+      while true {
+        keepPath()
+        if let connection = pendingConnection(waitMilliseconds: 1000) { return connection }
+      }
+    }
+
+    /// Removes the path, unless it has become somebody else's.
+    public func removePath() {
+      lock.withLock {
+        isClosed = true
+        if Self.identity(of: path) == identity { unlink(path) }
+      }
+    }
+
+    var ownsPath: Bool {
+      lock.withLock { Self.identity(of: path) == identity }
+    }
+
+    private var overflow: [Int32] = []
+
+    private func pendingConnection(waitMilliseconds: Int32) -> Int32? {
+      if !overflow.isEmpty { return overflow.removeFirst() }
+      return Self.acceptOne(descriptor, waitMilliseconds: waitMilliseconds)
+    }
+
+    private static func acceptOne(_ listener: Int32, waitMilliseconds: Int32) -> Int32? {
+      var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+      guard poll(&waiting, 1, waitMilliseconds) > 0 else { return nil }
+      #if canImport(Darwin)
+        let connection = Darwin.accept(listener, nil, nil)
+      #else
+        let connection = Glibc.accept(listener, nil, nil)
+      #endif
+      return connection >= 0 ? connection : nil
+    }
+
+    func keepPath(now: Date = Date()) {
+      guard now >= nextCheck else { return }
+      nextCheck = now.addingTimeInterval(checkInterval)
+      guard !ownsPath else {
+        if now.timeIntervalSince(lastTaken) > 2 * backoff.longest { timesTaken = 0 }
+        return
+      }
+      let holder = Self.identity(of: path) == nil ? "none" : "other"
+      if holder == "other" {
+        guard now >= lastTaken.addingTimeInterval(backoff.wait(afterTaking: timesTaken))
+        else { return }
+        timesTaken += 1
+        lastTaken = now
+      }
+      do {
+        let retired = descriptor
+        let replaced: Bool = try lock.withLock {
+          guard !isClosed else { return false }
+          (descriptor, identity) = try Self.bindBesideAndRename(path: path, backlog: backlog)
+          return true
+        }
+        guard replaced else { return }
+        // Clients that connected before the path was taken wait on the old descriptor, and
+        // none can join them now.
+        while let connection = Self.acceptOne(retired, waitMilliseconds: 0) {
+          overflow.append(connection)
+        }
+        Self.posixClose(retired)
+        reportedFailure = false
+        rebinds += 1
+        // Each power of two: a Mac that keeps removing the path would fill the log.
+        guard rebinds & (rebinds - 1) == 0 else { return }
+        DaemonLog.shared.record(
+          "socket-rebound",
+          [("path", path), ("count", String(rebinds)), ("was_held_by", holder)])
+      } catch {
+        guard !reportedFailure else { return }
+        reportedFailure = true
+        DaemonLog.shared.record(
+          "socket-rebind-failed", [("path", path), ("reason", "\(error)")])
+      }
+    }
+
+    /// Listens under a private name first, so that the path never leads nowhere.
+    private static func bindBesideAndRename(
+      path: String, backlog: Int32
+    ) throws -> (Int32, Identity) {
+      let beside = URL(fileURLWithPath: path).deletingLastPathComponent()
+        .appendingPathComponent(".gcd.\(getpid())").path
+      #if canImport(Darwin)
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+      #else
+        let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+      #endif
+      guard descriptor >= 0 else { throw ListenerError.failed(step: "socket", errno: errno) }
+      var isDone = false
+      defer {
+        if !isDone {
+          posixClose(descriptor)
+          unlink(beside)
+        }
+      }
+      _ = fcntl(descriptor, F_SETFD, fcntl(descriptor, F_GETFD) | FD_CLOEXEC)
+
+      var address = sockaddr_un()
+      address.sun_family = sa_family_t(AF_UNIX)
+      #if canImport(Darwin)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+      #endif
+      let capacity = MemoryLayout.size(ofValue: address.sun_path)
+      guard beside.utf8.count < capacity, path.utf8.count < capacity else {
+        throw ListenerError.pathTooLong(path)
+      }
+      withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: beside.utf8) }
+      unlink(beside)
+      let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      }
+      guard bound == 0 else { throw ListenerError.failed(step: "bind", errno: errno) }
+      guard listen(descriptor, backlog) == 0 else {
+        throw ListenerError.failed(step: "listen", errno: errno)
+      }
+      guard let identity = identity(of: beside) else {
+        throw ListenerError.failed(step: "stat", errno: errno)
+      }
+      guard rename(beside, path) == 0 else {
+        throw ListenerError.failed(step: "rename", errno: errno)
+      }
+      isDone = true
+      return (descriptor, identity)
+    }
+
+    private static func identity(of path: String) -> Identity? {
+      var status = stat()
+      guard lstat(path, &status) == 0 else { return nil }
+      return Identity(
+        device: UInt64(truncatingIfNeeded: status.st_dev), inode: UInt64(status.st_ino))
+    }
+
+    private static func posixClose(_ descriptor: Int32) {
+      #if canImport(Darwin)
+        _ = Darwin.close(descriptor)
+      #else
+        _ = Glibc.close(descriptor)
       #endif
     }
   }

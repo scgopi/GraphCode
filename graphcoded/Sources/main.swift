@@ -305,11 +305,13 @@ import GraphcodeKit
     exit(1)
   }
 
+  let isHostWithOwnDaemon = HostDaemonMark.isPresent(in: supportDirectory)
   let instanceLock: DaemonInstanceLock?
-  if RemoteDaemons.isRampedOn {
+  if RemoteDaemons.isRampedOn || isHostWithOwnDaemon {
     do {
       instanceLock = try DaemonInstanceLock(
-        supportDirectory: supportDirectory, socketURL: socketURL)
+        supportDirectory: supportDirectory, socketURL: socketURL,
+        lockOutranksSocket: isHostWithOwnDaemon)
     } catch DaemonInstanceLockError.alreadyRunning {
       fail("daemon is already running")
     } catch {
@@ -319,48 +321,74 @@ import GraphcodeKit
     instanceLock = nil
   }
 
-  // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
-  try? fileManager.removeItem(at: socketURL)
-
-  #if canImport(Darwin)
-    let socketDescriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-  #else
-    // Glibc imports SOCK_STREAM as the `__socket_type` enum, not an Int32.
-    let socketDescriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
-  #endif
-  guard socketDescriptor >= 0 else {
-    fail("failed to create socket (errno \(errno))")
-  }
-
-  var address = sockaddr_un()
-  address.sun_family = sa_family_t(AF_UNIX)
-  #if canImport(Darwin)
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-  #endif
-
   let path = socketURL.path
-  withUnsafeMutablePointer(to: &address.sun_path) { pathField in
-    pathField.withMemoryRebound(
-      to: CChar.self, capacity: MemoryLayout.size(ofValue: pathField.pointee)
-    ) { pathPointer in
-      _ = path.withCString { cPath in
-        strncpy(pathPointer, cPath, MemoryLayout.size(ofValue: pathField.pointee) - 1)
+  let listenBacklog: Int32 = RemoteDaemons.isRampedOn ? Int32(SOMAXCONN) : 8
+
+  func bindSocket() -> Int32 {
+    // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
+    try? fileManager.removeItem(at: socketURL)
+
+    #if canImport(Darwin)
+      let socketDescriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    #else
+      // Glibc imports SOCK_STREAM as the `__socket_type` enum, not an Int32.
+      let socketDescriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    #endif
+    guard socketDescriptor >= 0 else {
+      fail("failed to create socket (errno \(errno))")
+    }
+
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    #if canImport(Darwin)
+      address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    #endif
+
+    withUnsafeMutablePointer(to: &address.sun_path) { pathField in
+      pathField.withMemoryRebound(
+        to: CChar.self, capacity: MemoryLayout.size(ofValue: pathField.pointee)
+      ) { pathPointer in
+        _ = path.withCString { cPath in
+          strncpy(pathPointer, cPath, MemoryLayout.size(ofValue: pathField.pointee) - 1)
+        }
       }
     }
-  }
 
-  let bindResult = withUnsafePointer(to: &address) { addressPointer -> Int32 in
-    addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rawPointer in
-      bind(socketDescriptor, rawPointer, socklen_t(MemoryLayout<sockaddr_un>.size))
+    let bindResult = withUnsafePointer(to: &address) { addressPointer -> Int32 in
+      addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rawPointer in
+        bind(socketDescriptor, rawPointer, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
     }
-  }
-  guard bindResult == 0 else {
-    fail("failed to bind \(path) (errno \(errno))")
+    guard bindResult == 0 else {
+      fail("failed to bind \(path) (errno \(errno))")
+    }
+
+    guard listen(socketDescriptor, listenBacklog) == 0 else {
+      fail("failed to listen on \(path) (errno \(errno))")
+    }
+    return socketDescriptor
   }
 
-  let listenBacklog: Int32 = RemoteDaemons.isRampedOn ? Int32(SOMAXCONN) : 8
-  guard listen(socketDescriptor, listenBacklog) == 0 else {
-    fail("failed to listen on \(path) (errno \(errno))")
+  let reclaimingListener: ReclaimingUnixListener?
+  let boundDescriptor: Int32
+  if isHostWithOwnDaemon {
+    do {
+      reclaimingListener = try ReclaimingUnixListener(path: path, backlog: listenBacklog)
+      boundDescriptor = -1
+    } catch {
+      fail("failed to listen on \(path) (\(error))")
+    }
+  } else {
+    reclaimingListener = nil
+    boundDescriptor = bindSocket()
+  }
+
+  func removeSocketPath() {
+    if let reclaimingListener {
+      reclaimingListener.removePath()
+    } else {
+      unlink(path)
+    }
   }
 
   // The diagnostics file, opened before the first line worth keeping. Stdout and stderr
@@ -417,7 +445,7 @@ import GraphcodeKit
     let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
     source.setEventHandler {
       registry.flushPersistence()
-      unlink(path)
+      removeSocketPath()
       exit(0)
     }
     source.resume()
@@ -450,7 +478,7 @@ import GraphcodeKit
       else { return }
       DaemonLog.shared.record("shutdown", [("reason", "binary-replaced")])
       registry.flushPersistence()
-      unlink(path)
+      removeSocketPath()
       exit(0)
     }
     timer.resume()
@@ -675,7 +703,8 @@ import GraphcodeKit
 
   DispatchQueue.global().async {
     while true {
-      let clientDescriptor = accept(socketDescriptor, nil, nil)
+      let clientDescriptor =
+        reclaimingListener?.accept() ?? accept(boundDescriptor, nil, nil)
       guard clientDescriptor >= 0 else { continue }
       // Belt and braces beside the process-wide ignore above: this socket raises no
       // SIGPIPE whatever any library does to the signal disposition later.

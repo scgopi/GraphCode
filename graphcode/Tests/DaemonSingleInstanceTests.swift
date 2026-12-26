@@ -119,4 +119,73 @@ struct DaemonSingleInstanceTests {
       _ = try DaemonInstanceLock(supportDirectory: dir, socketURL: sock)
     }
   }
+
+  @Test
+  func onAMarkedHostTheLockOutranksALiveSocketButNotAnotherLock() throws {
+    let dir = try makeTempSupportDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+    let forward = try bindUnixSocket(at: sock, listenSocket: true)
+    defer { close(forward) }
+
+    let first = try DaemonInstanceLock(
+      supportDirectory: dir, socketURL: sock, lockOutranksSocket: true)
+    defer { first.release() }
+    #expect(first.isHeld)
+    #expect(throws: DaemonInstanceLockError.alreadyRunning(first.lockURL.path)) {
+      _ = try DaemonInstanceLock(supportDirectory: dir, socketURL: sock, lockOutranksSocket: true)
+    }
+  }
+
+  @Test
+  func theMarkIsTheFileHostSetupWrites() throws {
+    let dir = try makeTempSupportDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    #expect(!HostDaemonMark.isPresent(in: dir))
+    try Data("{}".utf8).write(to: dir.appendingPathComponent("host-daemon.on"))
+    #expect(HostDaemonMark.isPresent(in: dir))
+  }
+
+  @Test
+  func aPathSomebodyElseHoldsIsTakenBackAtGrowingIntervals() throws {
+    let dir = URL(fileURLWithPath: "/tmp/gc-rl-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+    let listener = try ReclaimingUnixListener(
+      path: sock.path, backlog: 4, backoff: .init(first: 5, longest: 20), checkInterval: 0)
+    var held: [Int32] = []
+    defer { for descriptor in held { close(descriptor) } }
+    func takeAway() throws {
+      try FileManager.default.removeItem(at: sock)
+      held.append(try bindUnixSocket(at: sock, listenSocket: true))
+      #expect(!listener.ownsPath)
+    }
+    let start = Date()
+
+    try takeAway()
+    listener.keepPath(now: start)
+    #expect(listener.ownsPath)
+
+    try takeAway()
+    listener.keepPath(now: start.addingTimeInterval(4))
+    #expect(!listener.ownsPath)
+    listener.keepPath(now: start.addingTimeInterval(5))
+    #expect(listener.ownsPath)
+
+    try takeAway()
+    listener.keepPath(now: start.addingTimeInterval(14))
+    #expect(!listener.ownsPath)
+    listener.keepPath(now: start.addingTimeInterval(15))
+    #expect(listener.ownsPath)
+
+    // Nobody holds it, so there is nobody to wait for.
+    try FileManager.default.removeItem(at: sock)
+    listener.keepPath(now: start.addingTimeInterval(16))
+    #expect(listener.ownsPath)
+
+    try takeAway()
+    listener.removePath()
+    #expect(FileManager.default.fileExists(atPath: sock.path))
+  }
 }
