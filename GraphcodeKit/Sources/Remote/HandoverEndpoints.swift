@@ -21,6 +21,7 @@ struct HandoverHostState: Equatable, Sendable {
   var foreignGraph: String?
   /// Why the host cannot run a daemon.
   var refusal: String?
+  var startsAfterReboot = true
 }
 
 /// What a person has to be shown before a handover, and must confirm.
@@ -29,6 +30,7 @@ struct HandoverPreview: Equatable, Sendable {
   var refusal: String?
   /// This Mac's settings, permissions included, will apply to these too.
   var otherProjects: [String]
+  var startsAfterReboot = true
 }
 
 enum HandoverFailure: Error, Equatable {

@@ -86,7 +86,7 @@ import Testing
     expectOneOwner(world, .mac, "rollback")
     #expect(world.mac.live?.edits == ["start", "on the host"])
     #expect(!world.hostKnowsMacName)
-    #expect(!world.hostRuns)
+    #expect(world.hostRuns)
 
     #expect(try await begin(world, .toHost) == .finished)
     expectOneOwner(world, .host, "second handover")
@@ -517,6 +517,48 @@ extension HandoverEngineTests {
     try await settle(world)
     #expect(world.mac.live?.edits == ["start", "on the host", "after the thaw"])
     expectOneOwner(world, .mac, "taken back")
+  }
+
+  /// It can end its own freeze at any time until the owner changes.
+  @Test(arguments: ["host bundle", "mac stage", "mac manifest", "mac install"])
+  func aHostThatThawedItselfIsCopiedAgain(whenMacDiesBefore call: String) async throws {
+    let world = try await world(readyFor: .toMac)
+    defer { world.remove() }
+    world.fail(at: try await pointOf(call, in: .toMac), .killBefore)
+    _ = try? await begin(world, .toMac)
+    #expect(world.hostFrozen)
+    world.hostThawsItself()
+    world.work("after the thaw")
+    try await settle(world)
+    #expect(world.mac.live?.edits == ["start", "on the host", "after the thaw"])
+    expectOneOwner(world, .mac, "taken back")
+  }
+
+  @Test
+  func theHostHasTheSettingsRightBeforeItBecomesTheOwner() async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    world.fail(at: try await pointOf("pause", in: .toHost), .killBefore)
+    _ = try? await begin(world, .toHost)
+    let before = world.calls.count
+    #expect(try await settle(world) == .finished)
+    let after = world.calls[before...].filter { $0.hasPrefix("host ") }
+    #expect(after.prefix(2) == ["host send settings", "host own"])
+  }
+
+  /// The program that removes the copy goes with the service.
+  @Test
+  func anUndoRemovesTheCopyBeforeTheProgramThatDoesIt() async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    world.fail(at: try await pointOf("host start service", in: .toHost), .killAfter)
+    _ = try? await begin(world, .toHost)
+    try await settle(world, cancelling: true)
+    let undo = world.calls.filter {
+      ["host put back", "host discard", "host remove service"].contains($0)
+    }
+    #expect(undo == ["host put back", "host discard", "host remove service"])
+    expectOneOwner(world, .mac, "undone")
   }
 
   @Test

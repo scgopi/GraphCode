@@ -57,7 +57,8 @@ actor HandoverEngine {
       direction: .toHost, macName: ProjectRegistry.canonicalize(macName))
     let state = try await bounded(limit) { [host] in try await host.inspect(record) }
     return HandoverPreview(
-      refusal: try await refusal(of: record, state), otherProjects: state.otherProjects)
+      refusal: try await refusal(of: record, state), otherProjects: state.otherProjects,
+      startsAfterReboot: state.startsAfterReboot)
   }
 
   /// Calling this means that a person confirmed the warning: every other Mac which opened the
@@ -103,6 +104,14 @@ actor HandoverEngine {
     }
     guard let record = try records.load(macName) else { return nil }
     return try await drive(record, isCalledOff: true)
+  }
+
+  /// Whether a pass was at work, which then stops at its next step.
+  func markCancelled(_ macName: String) -> Bool {
+    let macName = ProjectRegistry.canonicalize(macName)
+    guard busy.contains(macName) else { return false }
+    cancelled.insert(macName)
+    return true
   }
 
   // MARK: - Passes
@@ -154,7 +163,9 @@ actor HandoverEngine {
         }
         // The number has moved on, so no copy of this `own` can win any more.
         record.own = nil
-        if record.direction == .toMac, record.step == .own, owner.owner == .host {
+        if record.direction == .toMac, record.hasReached(.copy), !record.hasReached(.take),
+          owner.owner == .host
+        {
           // The host thawed itself and has worked since, so the copy is old.
           restarts += 1
           record.round += 1
@@ -246,10 +257,8 @@ actor HandoverEngine {
     case .letGo: try await bounded(limit) { [host] in try await host.letGo(current) }
     case .deliver: try await bounded(.seconds(600)) { [mac] in try await mac.deliver(current) }
     case .finish:
+      // The host's daemon stays after the last project too, until a person removes it.
       try await bounded(limit) { try await target.discard(current) }
-      if !toHost {
-        try await bounded(.seconds(300)) { [host] in try await host.removeService(current) }
-      }
     case .close: try await bounded(limit) { [host] in try await host.close(current) }
     }
   }
@@ -329,6 +338,12 @@ actor HandoverEngine {
       // again.
       if record.direction == .toHost { try await pause(Self.fenceSettles) }
       if let reason = reasonToUndo(record) { throw HandoverFailure.refused(reason) }
+      if record.direction == .toHost {
+        // Again, because the connection may be another one by now. From here on the host may
+        // open the project by itself.
+        let current = record
+        try await bounded(limit) { [host] in try await host.sendSettings(current) }
+      }
       record.own = UUID()
       record.ownWasRequested = true
       try records.save(record)
