@@ -38,9 +38,12 @@ struct HandoverMarks: Sendable {
   /// Runs `effect` unless the call is late. One at a time on this machine, so a call that takes
   /// the place of another starts after that one has ended.
   ///
-  /// `started` is when this machine got the call.
+  /// `started` is when this machine got the call. `limit` is for the effect alone and has to be
+  /// shorter than the Mac's: one that hangs would keep the lock from every other handover here.
+  /// `expire` has to end this process, because nothing else lets go of the lock.
   func perform<Value>(
     _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
+    limit: TimeInterval, expire: @escaping @Sendable () -> Void = { _exit(75) },
     _ effect: () throws -> Value
   ) throws -> Value {
     try DurableFile.createDirectory(directory)
@@ -65,6 +68,9 @@ struct HandoverMarks: Sendable {
     // Before the effect: what is half done must keep an earlier call out too.
     try DurableFile.replace(
       url, with: JSONEncoder().encode(Mark(position: position, isClosed: closes)))
+    let timer = DispatchWorkItem(block: expire)
+    DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: timer)
+    defer { timer.cancel() }
     return try effect()
   }
 
