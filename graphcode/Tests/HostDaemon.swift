@@ -1,0 +1,162 @@
+import Darwin
+import Foundation
+
+@testable import GraphcodeKit
+
+/// Accepts connections on the rig's `graphcoded.sock` and can drop them all at once, as a
+/// daemon that dies does.
+private final class HostListener: @unchecked Sendable {
+  private let descriptor: Int32
+  private let path: String
+  private let lock = NSLock()
+  private var clients: [Int32] = []
+  private var isStopped = false
+
+  init(_ rig: LoopbackSSH, serve: @escaping @Sendable (Int32) async -> Void) throws {
+    path = rig.hostSocket
+    descriptor = try GreetingListener.bound(path)
+    guard listen(descriptor, 16) == 0 else { throw POSIXError(.EADDRINUSE) }
+    let listening = descriptor
+    Thread.detachNewThread { [weak self] in
+      while true {
+        let client = accept(listening, nil, nil)
+        guard client >= 0, let self, self.admit(client) else { return }
+        Task {
+          await serve(client)
+          self.leave(client)
+        }
+      }
+    }
+  }
+
+  func stop() {
+    lock.withLock {
+      guard !isStopped else { return }
+      isStopped = true
+      unlink(path)
+      shutdown(descriptor, SHUT_RDWR)
+      close(descriptor)
+      for client in clients { shutdown(client, SHUT_RDWR) }
+    }
+  }
+
+  private func admit(_ client: Int32) -> Bool {
+    var noSignal: Int32 = 1
+    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+    return lock.withLock {
+      guard !isStopped else {
+        close(client)
+        return false
+      }
+      clients.append(client)
+      return true
+    }
+  }
+
+  private func leave(_ client: Int32) {
+    lock.withLock {
+      clients.removeAll { $0 == client }
+      close(client)
+    }
+  }
+}
+
+/// The daemon's own connection code and registry, with nothing behind them that would start
+/// a session.
+final class HostDaemon: @unchecked Sendable {
+  let registry: ProjectRegistry
+  private let listener: HostListener
+  private let received: Counter
+  private let path: String
+
+  /// Commands that arrived over any connection, the announcement and the opens included.
+  var commands: Int { received.value }
+
+  init(_ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"]) throws {
+    let replayStore = DaemonReplayStore()
+    let root = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
+    let registry = ProjectRegistry(
+      persistenceDirectory: root, replayStore: replayStore, ensureSession: { _, _ in },
+      restoreRebootedSessions: nil, terminateSession: { _, _ in }, restartSession: nil,
+      evaluatePredicate: { _ in false }, checkPredicate: nil, deliverMessage: nil,
+      awaitRenameWindow: nil, captureScript: nil, readUsage: nil, readGoalVerdict: nil,
+      readActivity: nil, readSummary: nil, readSessionTitle: nil,
+      readCurrentSessionTitle: nil, readPresence: nil, sessionAlive: nil,
+      sessionLiveness: nil, composeBoard: nil,
+      startQuickChat: { _, _ in .failure(.unavailable("test")) },
+      terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
+      enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
+    let received = Counter()
+    var policy = DaemonConnectionSession.Policy.unix
+    policy.capabilities = capabilities
+    self.registry = registry
+    self.received = received
+    path = rig.hostSocket
+    listener = try HostListener(rig) { [policy] client in
+      let connection = BufferedUnixSocketConnection(
+        fileDescriptor: client, closesDescriptorOnClose: false)
+      let session = DaemonConnectionSession(
+        connection: connection, registry: registry, replayStore: replayStore, policy: policy,
+        reader: DaemonConnectionSession.Reader(
+          firstFrame: {
+            try await connection.receiveFrame(firstByteTimeout: 5, stallTimeout: 5)
+          },
+          nextFrame: { try await connection.receiveFrame(firstByteTimeout: nil, stallTimeout: 5) },
+          discard: { try await connection.discard($0, stallTimeout: 5) },
+          isTimeout: { $0 as? FramedMessageIO.IOError == .readFailed(errno: ETIMEDOUT) }),
+        handling: { _, operation in
+          received.add()
+          try await operation()
+        })
+      let outcome = await session.run()
+      await registry.removeConnection(connection.id)
+      if outcome == .refused { await connection.flush(timeout: 2) }
+    }
+  }
+
+  func stop() { listener.stop() }
+
+  /// Does what a loop on the host does with its own `graphcode`: an ordinary v1 client.
+  func applyLocally(_ command: GraphCommand, in project: String) async throws {
+    let client = try HostLinkConnection(socket: URL(fileURLWithPath: path))
+    defer { client.close() }
+    for command in [
+      DaemonCommand.openProject(path: project),
+      .graphCommand(projectPath: project, command: command),
+    ] {
+      client.send(try JSONEncoder().encode(command)) { _ in }
+      _ = await withDeadline(.seconds(10)) { try? await client.receive() }
+    }
+  }
+}
+
+/// Answers the nth frame of each connection with the frames it is told to.
+final class ScriptedDaemon: @unchecked Sendable {
+  private let listener: HostListener
+
+  init(_ rig: LoopbackSSH, reply: @escaping @Sendable (Int) -> [Data]) throws {
+    listener = try HostListener(rig) { client in
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        Thread.detachNewThread {
+          var index = 0
+          while (try? FramedMessageIO.readFrame(from: client)) != nil {
+            for data in reply(index) { try? FramedMessageIO.writeFrame(data, to: client) }
+            index += 1
+          }
+          done.resume()
+        }
+      }
+    }
+  }
+
+  func stop() { listener.stop() }
+}
+
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+
+  var value: Int { lock.withLock { count } }
+
+  func add() { lock.withLock { count += 1 } }
+}
