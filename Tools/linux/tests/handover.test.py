@@ -219,7 +219,7 @@ class Host:
     def __init__(self, rig, user, service):
         self.rig, self.user, self.home, self.service = rig, user, f"/home/{user}", service
         self.project = f"{self.home}/proj"
-        must("sudo", "useradd", "-m", "-s", shutil.which("zsh"), user)
+        must("sudo", "useradd", "-m", "-s", shutil.which("zsh"), user, limit=300)
         self.uid = int(must("id", "-u", user))
         must(
             "sudo", "install", "-D", "-o", user, "-g", user, "-m", "600", f"{rig.root}/key.pub",
