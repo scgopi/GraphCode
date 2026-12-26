@@ -64,6 +64,26 @@ public final class PTYProcessSession: @unchecked Sendable {
     }
   }
 
+  /// Taking a reader away does not wait for one that is running. Without this, what it has
+  /// read arrives after the stream has ended and is lost.
+  ///
+  /// Never close the master inside: on Linux that waits for the reader.
+  private final class OutputTurn: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOver = false
+
+    func next(_ read: () -> Void) {
+      lock.withLock { if !isOver { read() } }
+    }
+
+    func last(_ drain: () -> Void) {
+      lock.withLock {
+        isOver = true
+        drain()
+      }
+    }
+  }
+
   public enum SessionError: Error, Equatable, LocalizedError {
     case failedToOpenPTY
     case missingShell(String)
@@ -145,44 +165,13 @@ public final class PTYProcessSession: @unchecked Sendable {
     self.events = stream
     self.eventContinuation = continuation
 
-    do {
-      try process.runWithOpenSignals()
-    } catch {
-      // A launch that never happened still allocated a PTY pair, and the slave half is
-      // ours alone to close — leaving it open pins a `/dev/ttys*` for the lifetime of the
-      // process, which for `graphcoded` means until the machine reboots. `kern.tty.ptmx_max`
-      // is 511, so a caller whose launch reliably fails exhausts the host's PTYs outright.
-      close(slave)
-      masterHandle.close()
-      continuation.finish()
-      throw error
-    }
-    // The child has its own copy of the slave fd now; close ours so EOF on the
-    // master side is detectable once the child exits.
-    close(slave)
-
-    masterHandle.fileHandle.readabilityHandler = { handle in
-      #if canImport(Darwin)
-        let data = handle.availableData
-        guard !data.isEmpty else { return }
-        if let text = String(data: data, encoding: .utf8) {
-          continuation.yield(.output(text))
-        }
-      #else
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let count = read(handle.fileDescriptor, &buffer, buffer.count)
-        if count > 0 {
-          if let text = String(bytes: buffer[0..<count], encoding: .utf8) {
-            continuation.yield(.output(text))
-          }
-        } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
-          // Linux PTY masters return EIO when the slave closes; detach rather than spinning.
-          handle.readabilityHandler = nil
-        }
-      #endif
-    }
-
+    // Foundation on Linux looks for the handler once, when the child ends, and a short child
+    // ends before `run()` returns. So it is set first, and waits until the slave is closed and
+    // the reader is in place.
+    let isSetUp = DispatchSemaphore(value: 0)
+    let output = OutputTurn()
     process.terminationHandler = { [weak masterHandle] process in
+      isSetUp.wait()
       guard let masterHandle else { return }
       // Detach the async reader first so the drain below is the only consumer left.
       masterHandle.fileHandle.readabilityHandler = nil
@@ -195,7 +184,8 @@ public final class PTYProcessSession: @unchecked Sendable {
       // kernel buffer by the time this handler runs, so a non-blocking drain to
       // EOF/EAGAIN is complete — and non-blocking matters, because a grandchild that
       // inherited the slave fd could otherwise wedge this handler forever.
-      if !masterHandle.isClosed {
+      output.last {
+        guard !masterHandle.isClosed else { return }
         let descriptor = masterHandle.fileHandle.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
@@ -213,6 +203,47 @@ public final class PTYProcessSession: @unchecked Sendable {
       continuation.finish()
       process.terminationHandler = nil
     }
+
+    do {
+      try process.runWithOpenSignals()
+    } catch {
+      // A launch that never happened still allocated a PTY pair, and the slave half is
+      // ours alone to close — leaving it open pins a `/dev/ttys*` for the lifetime of the
+      // process, which for `graphcoded` means until the machine reboots. `kern.tty.ptmx_max`
+      // is 511, so a caller whose launch reliably fails exhausts the host's PTYs outright.
+      close(slave)
+      process.terminationHandler = nil
+      masterHandle.close()
+      continuation.finish()
+      throw error
+    }
+    // The child has its own copy of the slave fd now; close ours so EOF on the
+    // master side is detectable once the child exits.
+    close(slave)
+
+    masterHandle.fileHandle.readabilityHandler = { handle in
+      output.next {
+        #if canImport(Darwin)
+          let data = handle.availableData
+          guard !data.isEmpty else { return }
+          if let text = String(data: data, encoding: .utf8) {
+            continuation.yield(.output(text))
+          }
+        #else
+          var buffer = [UInt8](repeating: 0, count: 4096)
+          let count = read(handle.fileDescriptor, &buffer, buffer.count)
+          if count > 0 {
+            if let text = String(bytes: buffer[0..<count], encoding: .utf8) {
+              continuation.yield(.output(text))
+            }
+          } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
+            // Linux PTY masters return EIO when the slave closes; detach rather than spinning.
+            handle.readabilityHandler = nil
+          }
+        #endif
+      }
+    }
+    isSetUp.signal()
   }
 
   deinit {
