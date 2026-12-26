@@ -81,7 +81,9 @@ import Foundation
       switch first {
       case .notRunning: break
       case .dropped:
-        guard await isDown(min(ContinuousClock.now.duration(to: deadline), .seconds(20))) else { return .dropped }
+        guard await isDown(min(ContinuousClock.now.duration(to: deadline), .seconds(20))) else {
+          return .dropped
+        }
       case .done, .refused, .silent: return first
       }
       let left = ContinuousClock.now.duration(to: deadline) - .seconds(Self.leastAfterRestart)
