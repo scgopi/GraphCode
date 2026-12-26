@@ -2058,24 +2058,37 @@ public actor ProjectRegistry {
   /// Non-recursive by construction — the global graph spawns into project graphs, and
   /// nothing spawns back. Enforced here rather than trusted: a project graph naming the
   /// global path as its spawn target is refused.
-  private func spawnIntoProject(_ targetPath: String, draft: NodeDraft) async {
+  private func spawnIntoProject(
+    _ targetPath: String, draft: NodeDraft, from source: String
+  ) async {
     let canonicalPath = Self.canonicalize(targetPath, platformPaths: platformPaths)
     guard canonicalPath != LoopGraphScope.globalPath else { return }
     switch await place(of: canonicalPath) {
     case .here: break
     case .unknown(let reason):
-      DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
-      return
+      return await spawnFailed(draft, into: canonicalPath, from: source, reason)
     case .hosted(let project):
       if case .failed(let reason) = await hub.run(
         .createNode(draft), in: project.path, limit: Self.v2HostLimit)
       {
-        DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
+        await spawnFailed(draft, into: canonicalPath, from: source, reason)
       }
       return
     }
     guard let store = stores[canonicalPath] else { return }
     await store.handle(.createNode(draft))
+  }
+
+  /// Nobody waits for a spawn's answer, so its own graph's Mailroom says that it failed.
+  private func spawnFailed(
+    _ draft: NodeDraft, into target: String, from source: String, _ reason: String
+  ) async {
+    DaemonLog.shared.record("spawn-dropped", [("reason", reason)])
+    guard GraphcodeSettingsStore.load().mailroomEnabled, let store = stores[source] else { return }
+    let title = draft.title.prefix(80)
+    let text =
+      "The loop \"\(title)\" was not started in \(target.prefix(300)): \(reason.prefix(300))"
+    await store.handle(.mailroomPost(text: text, topic: nil, from: nil))
   }
 
   // MARK: - Store lookup
@@ -2090,7 +2103,7 @@ public actor ProjectRegistry {
     // `Task` is what lets this actor re-enter itself to reach a *different* store without
     // deadlocking on its own isolation.
     let spawnIntoProject: @Sendable (String, NodeDraft) -> Void = { [weak self] target, draft in
-      Task { await self?.spawnIntoProject(target, draft: draft) }
+      Task { await self?.spawnIntoProject(target, draft: draft, from: path) }
     }
     let onConnectionFailure: @Sendable (UUID) -> Void = { [weak self] connectionID in
       Task { await self?.removeConnection(connectionID) }
