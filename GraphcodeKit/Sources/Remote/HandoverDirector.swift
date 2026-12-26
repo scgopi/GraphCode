@@ -82,7 +82,8 @@ public actor HandoverDirector: HandoverService {
     let leftovers = HandoverLeftovers(
       supportDirectory: supportDirectory, runner: runner, retry: retry,
       apply: { await registry.applyLeftover($0) },
-      onRefused: { await registry.tellSender(of: $0.command, $1) })
+      onRefused: { await registry.tellSender(of: $0.command, $1) },
+      onGivenUp: { await registry.leftoversGivenUp(on: $0) })
     self.leftovers = leftovers
     engine = HandoverEngine(
       records: records,
