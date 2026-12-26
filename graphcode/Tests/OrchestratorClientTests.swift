@@ -95,7 +95,9 @@ struct OrchestratorClientTests {
       try await RemoteDaemons.$servingOverride.withValue(isServing) {
         try await client.send(.listRecentProjects)
       }
-      let hosts = isServing ? [ClientCapability.hostsV1.rawValue] : []
+      let hosts =
+        isServing
+        ? [ClientCapability.hostsV1.rawValue, ClientCapability.handoverV1.rawValue] : []
       #expect(
         await daemon.nextCommand()
           == .announce(capabilities: [ClientCapability.nodesChanged.rawValue] + hosts))
