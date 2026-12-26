@@ -15,6 +15,8 @@ that was handed over keeps its status, offline view and "Take back" with the fea
 - Removing it stops new handovers. One under way before `own` undoes itself. What is handed over
   stays and can be taken back.
 
+- The app shows which support folder it uses, because the file counts for that workspace only.
+
 For the person, once a build with phases 3 to 5 is installed (another workspace has its own folder):
 
     touch ~/.graphcode/remote-daemons.trial      # on
@@ -47,7 +49,10 @@ For the person, once a build with phases 3 to 5 is installed (another workspace 
 
 - `HandoverClient`, a dependency with a fake: `preview`, `handOver(confirmed:)`, `takeBack`,
   `cancel`, and a stream of `HandoverProgress` (direction, step, words, may cancel, trouble, outcome).
-  It mirrors `HandoverPreview`, `HandoverRecord` and its `explanation`; the engine is joined later.
+  It mirrors `HandoverPreview`, `HandoverRecord` and its `explanation`.
+- The engine runs in the Mac's daemon, so a handover goes on when the app restarts. Commands and
+  progress event are types in `IPC`, sent only between sides that announced `handover.v1`.
+- With the feature off the daemon itself refuses preview and hand over. Take back and cancel pass.
 - "Hand Over to Its Host…" shows with the feature on, for ssh projects. A codespace has no entry,
   because setup refuses it. "Take Back to This Mac…" shows for what is handed over, feature on or off.
 - The confirmation is a sheet: what happens, that loops keep running, that an older GraphCode must
@@ -63,13 +68,14 @@ workspace. The host must send the text; only it can know.
 
 ## Order, tests, proof
 
-Pull requests: switch; status with CLI; offline view; handover; permission. Each is tested with the
+Pull requests: switch; handover types; status with CLI; offline view; handover; permission. Each is tested with the
 feature off and on. A test compares, with it off, menu titles, rendered PNGs, announced capabilities
 and CLI output with those of main. An old app gets no new event: v1 byte probe and an app connection
 without `hosts.v1`. Status and offline view run against a real host daemon over the loopback ssh rig.
 
-## Needed from others
+## Agreed with others
 
-- `ProjectRegistry.swift`, about 20 lines: answer the `hosts.v1` announcement, pass changes on.
-- Handover: commands and events between app and daemon for section 4, if the engine runs in the daemon.
-- HostFeatures: `strictReason` in what a host sends, per loop or per backend.
+- `ProjectRegistry.swift`: about 20 lines in one block, for the `hosts.v1` announcement and changes.
+- Handover connects the engine behind the `handover.v1` types, which come right after the switch.
+- HostFeatures sends `strictReason` per backend as an optional field of the graph, absent when there
+  is nothing to say.

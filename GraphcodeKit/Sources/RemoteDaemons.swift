@@ -12,14 +12,25 @@ public enum RemoteDaemons {
     SupportDirectory.url.appendingPathComponent("remote-daemons.on")
   }
 
+  /// Made by hand, to try the feature on one Mac while the ramp is 0. At 0 every launch of the
+  /// app deletes `rampFlag`; this one GraphCode only ever reads.
+  public static var trialFlag: URL { trialFlag(beside: rampFlag) }
+
+  static func trialFlag(beside flag: URL) -> URL {
+    flag.deletingLastPathComponent().appendingPathComponent("remote-daemons.trial")
+  }
+
   public static var isRampedOn: Bool {
     if let rampOverride { return rampOverride }
     if usesInstalledSupportDirectoryInTestHost { return false }
-    return FileManager.default.fileExists(atPath: rampFlag.path)
+    return isRampedOn(flag: rampFlag)
   }
 
   public static func isRampedOn(flag: URL) -> Bool {
-    rampOverride ?? FileManager.default.fileExists(atPath: flag.path)
+    rampOverride
+      ?? [flag, trialFlag(beside: flag)].contains {
+        FileManager.default.fileExists(atPath: $0.path)
+      }
   }
 
   /// Wins over the files `isServing` looks at, for tests only.
