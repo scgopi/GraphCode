@@ -297,6 +297,10 @@ public actor ProjectRegistry {
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
+  /// On a host, the way to what this machine does not own.
+  private lazy var gateway = HubGateway(
+    directory: persistenceDirectory, graphs: hostedGraphs,
+    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
   private lazy var hubNames = HubNames(directory: persistenceDirectory)
   private var hubPass = 0
 
@@ -346,6 +350,7 @@ public actor ProjectRegistry {
   #endif
 
   public func removeConnection(_ id: UUID) async {
+    if RemoteDaemons.isHost(directory: persistenceDirectory) { await gateway.leave(id) }
     if RemoteDaemons.isServing {
       sidebarConnections.remove(id)
       let channel = connections.removeValue(forKey: id)
@@ -641,6 +646,9 @@ public actor ProjectRegistry {
   /// slowest, and thirty agents starting together is how launches come to be missed.
   func recoverSessions() async {
     await followHosts()
+    if RemoteDaemons.isHost(directory: persistenceDirectory) {
+      Task { await gateway.drain() }
+    }
     let allLoaded = await loadOpenProjects()
     guard let current = ledger else { return }
     var home: [UUID: String] = [:]
@@ -801,6 +809,7 @@ public actor ProjectRegistry {
   public func handle(_ command: DaemonCommand, connectionID: UUID) async {
     let command = (try? hubNames.translate(command)) ?? command
     if runApart(command, connectionID: connectionID) { return }
+    if await runThroughHub(command, connectionID: connectionID) { return }
     guard let result = await apply(command, connectionID: connectionID),
       let message = result.error,
       let channel = connections[connectionID],
@@ -1345,9 +1354,10 @@ public actor ProjectRegistry {
       if let store = stores[project] { return .store(store) }
       // Loading a project starts its loops, so one that a person closed stays closed.
       guard
-        persistence.loadOpenProjects().contains(where: {
-          Self.canonicalize($0, platformPaths: platformPaths) == project
-        })
+        project == LoopGraphScope.globalPath
+          || persistence.loadOpenProjects().contains(where: {
+            Self.canonicalize($0, platformPaths: platformPaths) == project
+          })
       else { return .notNow("\(path) isn't open on this machine") }
       return .store(await store(forProjectPath: project))
     }
@@ -1695,6 +1705,56 @@ public actor ProjectRegistry {
       if case .v1 = mode { await send(event, to: connectionID) }
       return ProjectRegistryCommandResult(response: event)
     }
+  }
+
+  /// On a host, answers a v1 client's command about anything this machine does not own.
+  /// The Mac's own link speaks v2 and never comes here.
+  private func runThroughHub(_ command: DaemonCommand, connectionID: UUID) async -> Bool {
+    guard RemoteDaemons.isHost(directory: persistenceDirectory),
+      let channel = connections[connectionID], case .v1 = channel.mode
+    else { return false }
+    var command = command
+    switch command {
+    case .listRecentProjects:
+      let own = persistence.loadRecentProjects()
+      let known = Set(own.map(\.path))
+      let theirs = await gateway.recentProjects().filter { !known.contains($0.path) }
+      await send(.recentProjectsListed(own + theirs), to: connectionID)
+      return true
+    case .openGlobalGraph: break
+    default:
+      guard let path = command.projectPath else { return false }
+      if !HubGateway.isForeign(path) {
+        guard !sidebarConnections.contains(connectionID), !isKnownHere(path) else { return false }
+        switch await gateway.reach(folder: path) {
+        case .refused(let reason):
+          await send(.errorOccurred(reason), to: connectionID)
+          return true
+        case .name(let name):
+          let names = ProjectNames([.init(macName: name, hostName: path)])
+          do {
+            command = try names.translate(command, to: .mac)
+          } catch {
+            await send(
+              .errorOccurred("this cannot be sent to the Mac: \(error)"), to: connectionID)
+            return true
+          }
+        }
+      }
+    }
+    await gateway.run(command, for: connectionID) { data in
+      try? await channel.sendEncodedV1Event(data)
+    }
+    // It may have left while the Mac was thinking, and then nothing else ends its passage.
+    if connections[connectionID] !== channel { await gateway.leave(connectionID) }
+    return true
+  }
+
+  private func isKnownHere(_ path: String) -> Bool {
+    let canonicalPath = Self.canonicalize(path, platformPaths: platformPaths)
+    let known = knownProjectPaths()
+    return known.contains(canonicalPath)
+      || Self.project(containing: canonicalPath, in: known) != nil
   }
 
   /// Tells a loop on this machine that a message it sent earlier will never arrive.
