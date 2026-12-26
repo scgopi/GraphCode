@@ -1,4 +1,5 @@
 import Foundation
+import IdentifiedCollections
 import Testing
 
 @testable import GraphcodeKit
@@ -232,6 +233,77 @@ struct HostSupplierTests {
   }
 
   @Test
+  func aHostSaysWithTheGraphWhyItsLoopsAskUntilTheSettingsArrive() async throws {
+    let isStrict = Mutable(true)
+    let nodes: IdentifiedArrayOf<LoopNode> = [
+      LoopNode(title: "a", loopType: .turnBased, backend: .codex),
+      LoopNode(title: "b", loopType: .turnBased, backend: .codex),
+      LoopNode(title: "c", loopType: .turnBased, backend: .pi),
+    ]
+    let store = GraphStore(
+      graph: LoopGraph(project: ProjectRef(path: "/srv/app", name: "app"), nodes: nodes),
+      onReadStrictReason: { isStrict.value && $0 != .pi ? "asks: \($0.rawValue)" : nil })
+    let window = Window()
+    await store.addConnection(id: window.id, connection: window)
+    #expect(await window.graphs("/srv/app").last?.strictReasons == ["codex": "asks: codex"])
+    #expect(await store.graph.strictReasons == nil)
+
+    let before = await window.graphs("/srv/app").count
+    isStrict.value = false
+    // One that joins in between must not make the store forget the others.
+    await store.addConnection(id: UUID(), connection: Window())
+    await store.recheckStrictReasons()
+    #expect(await window.graphs("/srv/app").count == before + 1)
+    #expect(await window.graphs("/srv/app").last?.strictReasons == nil)
+    await store.recheckStrictReasons()
+    #expect(await window.graphs("/srv/app").count == before + 1)
+  }
+
+  @Test
+  func strictReasonsAreOptionalOnTheWireAndNeverKept() throws {
+    var graph = graph
+    let plain = String(decoding: try JSONEncoder().encode(graph), as: UTF8.self)
+    #expect(!plain.contains("strictReasons"))
+    graph.strictReasons = ["codex": "asks"]
+    let data = try JSONEncoder().encode(graph)
+    let read = try JSONDecoder().decode(LoopGraph.self, from: data)
+    #expect(read.strictReasons == ["codex": "asks"])
+    #expect(graph.wireSnapshot().strictReasons == nil)
+    var fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    fields["strictReasons"] = "from a newer version"
+    let odd = try JSONDecoder().decode(
+      LoopGraph.self, from: JSONSerialization.data(withJSONObject: fields))
+    #expect(odd.strictReasons == nil)
+
+    try withDirectory { directory in
+      let own = ProjectPersistence(baseDirectory: directory)
+      own.saveGraph(graph)
+      #expect(own.loadGraph(path: graph.project.path)?.strictReasons == nil)
+      let hosted = HostedGraphs(directory: directory)
+      hosted.save(graph)
+      let kept = hosted.load(graph.project.path)
+      hosted.flush()
+      #expect(kept != nil && kept?.strictReasons == nil)
+      let again = HostedGraphs(directory: directory).load(graph.project.path)
+      #expect(again != nil && again?.strictReasons == nil)
+    }
+  }
+
+  @Test
+  func theMacShowsAHostsReasonsAsPlainWordsAboutBackendsItKnows() async {
+    let project = HostedProject(
+      path: graph.project.path, lastKnown: nil, replayStore: DaemonReplayStore(), save: { _ in },
+      onConnectionFailure: { _ in })
+    var sent = graph
+    sent.strictReasons = ["codex": "asks\u{1B}[31m\nfirst", "someone": "else"]
+    await project.show(.graphChanged(sent))
+    #expect(await project.current?.strictReasons == ["codex": "asks[31mfirst"])
+    sent.strictReasons = nil
+    await project.show(.graphChanged(sent))
+    #expect(await project.current?.strictReasons == nil)
+  }
+
+  @Test
   func aTemplateThatArrivesLateIsNoLongerCalledMissing() async {
     let template = PromptTemplate(name: "Nightly", body: "Look")
     var node = LoopNode(title: "Nightly", loopType: .timeBased)
@@ -244,6 +316,16 @@ struct HostSupplierTests {
     await store.recheckMissingTemplates()
     #expect(await store.graph.nodes[id: node.id]?.templateFollow?.missing == false)
     #expect(await store.graph.nodes[id: other.id]?.templateFollow?.missing == true)
+  }
+}
+
+private final class Mutable: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: Bool
+  init(_ value: Bool) { stored = value }
+  var value: Bool {
+    get { lock.withLock { stored } }
+    set { lock.withLock { stored = newValue } }
   }
 }
 
@@ -277,8 +359,19 @@ struct HostSupplyLinkTests: ProjectHubTesting {
       choose(.acceptEdits, on: mac.rig)
       let daemon = try HostDaemon(mac.rig, capabilities: Self.current, isServing: true)
       defer { daemon.stop() }
+      let onHost = Window()
+      let project = mac.rig.projectOnHost
+      await daemon.registry.addConnection(id: onHost.id, connection: onHost)
+      for command in [DaemonCommand.restoreOpenProjects, .openProject(path: project)] {
+        await daemon.registry.handle(command, connectionID: onHost.id)
+      }
+      await daemon.registry.handle(create(UUID(), in: project), connectionID: onHost.id)
+      let reasons = await onHost.graphs(project).last?.strictReasons
+      #expect(reasons?.keys.sorted() == ["claudeCode"])
       _ = await mac.window(restoring: true)
       #expect(await settles { mode(on: mac.rig) == .acceptEdits })
+      let isCleared = await settles { await onHost.graphs(project).last?.strictReasons == nil }
+      #expect(isCleared)
 
       choose(.auto, on: mac.rig)
       #expect(
