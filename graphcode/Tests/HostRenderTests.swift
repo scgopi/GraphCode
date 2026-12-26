@@ -124,10 +124,18 @@ struct HostRenderTests {
     let host = Self.status(Self.away, waiting: 2, also: [other])
     state.projects.append(project(host))
     state.hosts = [host]
+    // Its rows without the `List`, which draws nothing offscreen.
+    let sidebar = AppSidebarView(
+      store: Store(initialState: state) { EmptyReducer() }, offersCodespaces: false)
     try render(
-      "sidebar-away", CGSize(width: 260, height: 420),
-      AppSidebarView(
-        store: Store(initialState: state) { EmptyReducer() }, offersCodespaces: false))
+      "sidebar-rows", CGSize(width: 260, height: 170),
+      VStack(alignment: .leading, spacing: 10) {
+        sidebar.projectHeaderRow(for: project(nil))
+        sidebar.projectHeaderRow(for: project(Self.status(.connected)))
+        sidebar.projectHeaderRow(for: project(host))
+        sidebar.withoutRowGroup
+      }
+      .padding(12))
   }
 
   @Test func theFormSaysWhyItCannotCreate() throws {

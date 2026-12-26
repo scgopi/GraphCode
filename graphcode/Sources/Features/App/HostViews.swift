@@ -36,6 +36,14 @@ struct HostNotice: View {
 
   @State private var isAnswering = false
 
+  static func end(of state: HostStatus.State) -> String {
+    switch state {
+    case .connecting: "the machine answers"
+    case .away: "the machine is back"
+    case .connected, .refused: "that is solved"
+    }
+  }
+
   var body: some View {
     if let status, !status.isLive(path) {
       let look = HostAppearance(status, path: path)
@@ -49,7 +57,8 @@ struct HostNotice: View {
             .foregroundStyle(.white.opacity(0.92))
           Text(
             "These are the last known loops. Nothing can be created, changed or opened in a "
-              + "terminal until the machine is back. Messages and posts are saved and go out then."
+              + "terminal until \(Self.end(of: status.state)). Messages and posts are saved and "
+              + "go out then."
           )
           .font(.system(size: 11))
           .foregroundStyle(.white.opacity(isAnswering ? 0.95 : 0.6))
@@ -86,13 +95,11 @@ struct HostAwayPane: View {
       Text("The terminal needs \(status.displayName)")
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.white.opacity(0.85))
-      Text(
-        "It comes back here by itself. A message or post you write now is saved and goes out then."
-      )
-      .font(.system(size: 12))
-      .foregroundStyle(.white.opacity(0.5))
-      .multilineTextAlignment(.center)
-      .frame(maxWidth: 360)
+      Text("It opens here by itself once \(HostNotice.end(of: status.state)).")
+        .font(.system(size: 12))
+        .foregroundStyle(.white.opacity(0.5))
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 360)
     }
     .padding(24)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
