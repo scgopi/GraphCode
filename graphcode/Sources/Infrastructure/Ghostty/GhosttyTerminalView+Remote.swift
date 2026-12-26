@@ -109,10 +109,11 @@ extension GhosttyTerminalView {
   /// (`RemoteBootMarker`): the same boot (or nothing to compare) means the loop
   /// finished while disconnected — recreating it would launch a second agent pass
   /// behind the human's back, so the pane closes with a notice, exactly as it always
-  /// has. A changed boot proves the session died with the machine and enters the split
-  /// above. The connect has no such verdict to make: it is the first dial, so a missing
-  /// session is either not started yet or died while no pane was watching — both roads
-  /// lead to the same owner.
+  /// has. Not when another machine runs the project now: its daemon may only be replacing
+  /// the session, so the pane says so and stays. A changed boot proves the session died
+  /// with the machine and enters the split above. The connect has no such verdict to make:
+  /// it is the first dial, so a missing session is either not started yet or died while no
+  /// pane was watching — both roads lead to the same owner.
   ///
   /// The get-then-attach race (session dying in between) recreates a blank shell,
   /// accepted because the window is milliseconds.
@@ -181,12 +182,13 @@ extension GhosttyTerminalView {
     }
     // The app takes a pane that ends with 0 for a loop that finished, so this one says why
     // and stays.
-    let ownerCheck =
-      ProjectOwnership.macCheckFragment(at: location)
-      + "[ \"$gc_own\" = 1 ] || { \(log("restore", "skipped-not-owner"))"
+    let stay =
+      log("restore", "skipped-not-owner")
       + ZmxSessionLauncher.remotePaneClaimRelease(sessionName: sessionName)
       + #"printf '\033[1;33m── Another machine runs this project now. ──\033[0m\r\n"#
-      + #"Press Enter to try again, or close this pane.\r\n'; IFS= read -r gc_line; exit 255; }; "#
+      + #"Press Enter to try again, or close this pane.\r\n'; IFS= read -r gc_line; exit 255"#
+    let ownerCheck =
+      ProjectOwnership.macCheckFragment(at: location) + "[ \"$gc_own\" = 1 ] || { \(stay); }; "
     let restorePreparation =
       ownerCheck + "if cd \(quoted(location.remotePath)); then " + hooksWrite
     let connectMissing: String
@@ -224,6 +226,7 @@ extension GhosttyTerminalView {
       + "\(RemoteBootMarker.captureFragment); gc_last=$(cat \(markerFile) 2>/dev/null); "
       + "if [ -n \"$gc_boot\" ] && [ -n \"$gc_last\" ] && [ \"$gc_boot\" != \"$gc_last\" ]; then "
       + rebootBranch + "; fi; "
+      + ProjectOwnership.anotherOwnerFragment(at: location, otherwise: stay)
       + log("reconnect", "session-ended")
       + #"printf '\033[2m── Remote session ended while disconnected. ──\033[0m\r\n'; exit 0"#
     return (connect, reconnect)
