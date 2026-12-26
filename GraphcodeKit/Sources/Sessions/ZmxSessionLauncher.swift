@@ -1823,7 +1823,9 @@ public enum ZmxSessionLauncher {
   /// The global graph's reserved `graphcode://` path names no directory and is dropped.
   /// A remote project contributes its *remote* path — the directory as the session
   /// running on that host sees it, which is the one a path-verifying backend needs.
-  static func workspacePaths(forNode node: LoopNode, projectPath: String?) -> [String] {
+  static func workspacePaths(
+    forNode node: LoopNode, projectPath: String?, supportDirectory: URL = SupportDirectory.url
+  ) -> [String] {
     var paths: [String] = []
     if let projectPath, !projectPath.hasPrefix("graphcode://") {
       if let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
@@ -1834,6 +1836,17 @@ public enum ZmxSessionLauncher {
           RemoteGraphAccess.memoryDirectory(forProjectPath: remote.projectPath, nodeID: node.id))
       } else {
         paths.append(projectPath)
+        // On a host that runs its own projects, images still arrive from a Mac.
+        if FileManager.default.fileExists(
+          atPath: RemoteDaemons.hostMark(in: supportDirectory).path)
+        {
+          let attachments = NodeMemory.attachmentsDirectory(
+            forProjectPath: projectPath, nodeID: node.id, baseURL: supportDirectory)
+          try? FileManager.default.createDirectory(
+            at: attachments, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+          paths.append(attachments.deletingLastPathComponent().path)
+        }
       }
     }
     if let worktree = node.worktreeBinding?.worktreePath { paths.append(worktree) }

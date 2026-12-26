@@ -35,7 +35,7 @@ code. Then one small pull request per area.
 
 ---
 
-# Survey and design (proposed 2026-12-25)
+# Survey and design (approved 2026-12-25)
 
 From reading the code; nothing here was run. Line numbers are of `c6718c29`, except those of
 `ProjectRegistry.swift` and `ProjectHub.swift`, which are of `f0fb2a5f` (phase 2). "Host's
@@ -286,14 +286,27 @@ session is not running cannot be opened at all on a host's project.**
 **No project should be handed over by a person before 4 and 5 are in**, because of the
 permission defaults.
 
-## Questions for the orchestrator
+## Decisions (2026-12-25)
 
-1. **Sent settings cover the host's whole daemon**, so also projects somebody runs there without
-   the Mac. Proposed: accept it. The alternative is a project argument at about 15 places.
-2. **Permissions on a host that lacks `settings.v1`.** Proposed: the handover refuses such a
-   host. A project that is already there keeps working, with the notice.
-3. **Delete Loops keeps the host as owner.** Is an empty project that still belongs to the host
-   acceptable, or should it end in a rollback?
-4. **The verb `node open`** touches `main.swift`. Is that right, or should the app send
-   `resumeSession` again whenever the host comes back?
-5. **The two refusals in area 6** belong in the handover's check. Does Handover take them?
+The design is approved with these answers to its five questions, and these conditions.
+
+1. Settings for the host's whole daemon: accepted. If the host already runs projects of its
+   own, the handover's confirmation names them and says that this Mac's settings, permissions
+   included, will apply to them too. Nothing is sent before that is confirmed.
+2. The handover refuses a host that lacks `settings.v1`: yes. No handover before pull requests
+   4 and 5 are in; that is a hard rule for the release order too.
+3. Delete Loops keeps the host as owner of an empty project: accepted. The Mac deletes its own
+   earlier copy only after the host's answer, never after a lost one.
+4. `graphcode node open`: yes, asked for by the pane. The app must not keep track of it.
+5. Handover takes both refusals of area 6 into its check. HostFeatures supplies one function
+   that answers which workspace uses a host; Handover calls it.
+
+### Conditions
+
+- Area 8: `platformPanesLaunchAttendedSessions` changes for a marked host. For a Linux daemon
+  without the mark, prove what happens today before changing it, and that creating or loading a
+  turn-based loop or a sketch never starts it by itself. Only `node open` or a person does.
+- Area 1: on a missing or unreadable permission field the strictest mode counts, also before
+  the first settings have arrived. A loop that waits because of it says why.
+- Area 4: an import whose answer is lost is never reported as done.
+- Wire types live in the IPC folder with Foundation only.
