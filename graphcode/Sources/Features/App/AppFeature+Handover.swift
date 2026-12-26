@@ -17,6 +17,8 @@ struct HandoverState: Equatable {
   var undone: [String: HandoverProgress] = [:]
   /// Work on a host's daemon, by the project it was asked for. It outlives its sheet.
   var chores: [String: Chore] = [:]
+  /// By project, because it outlives the sheet it was asked for in.
+  var callOffs: [String: CallOff] = [:]
   var sheet: Sheet?
 
   struct Chore: Equatable {
@@ -65,6 +67,8 @@ struct HandoverState: Equatable {
     case closed
     case gaveUp(String, String)
     case choreGaveUp(String, String)
+    case callOffUnanswered(String)
+    case callOffFailed(String, String)
   }
 
   enum CancelID: Hashable {
@@ -204,6 +208,8 @@ extension AppFeature {
     case .choreGaveUp(let path, let reason):
       guard let chore = state.handover.chores[path], chore.isRunning else { return .none }
       return finish(chore.purpose, path, reason, &state)
+
+    case .callOffUnanswered, .callOffFailed: return .none
 
     case .gaveUp(let path, let reason):
       guard state.handover.sheet?.path == path else { return .none }
