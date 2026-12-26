@@ -34,12 +34,11 @@ public actor HandoverDirector: HandoverService {
   private let followHosts: @Sendable () async -> Void
   private let retry: Duration
   private let told: AsyncStream<Told>.Continuation
-  private let detachedHosts: Detached
   private var running: Set<String> = []
   /// Projects whose next pass calls the handover off.
   private var calledOff: Set<String> = []
   private var sleeping: [String: Task<Void, Never>] = [:]
-  /// Hosts whose daemon is being removed.
+  /// Hosts whose daemon is being removed or updated.
   private var changing: Set<String> = []
 
   /// The setup of the host tells this from outside the actor.
@@ -52,40 +51,42 @@ public actor HandoverDirector: HandoverService {
 
   public init(
     registry: ProjectRegistry, supportDirectory: URL = SupportDirectory.url,
-    files: any HostFiles = ReleaseHostFiles(version: DaemonIdentity.version),
+    files: any HostFiles = HandoverDirector.ownFiles(),
     report: @escaping @Sendable (HandoverProgress) async -> Void
   ) {
-    let detached = Detached()
     self.init(
-      supportDirectory: supportDirectory,
-      mac: HandoverOnMac(registry: registry, supportDirectory: supportDirectory),
-      host: HandoverOnHost(
-        supportDirectory: supportDirectory, files: files,
-        missingSettings: { await registry.missingSettings(on: $0) },
-        followHosts: { await registry.followHosts() }, onDetached: { detached.insert($0) }),
-      files: files, followHosts: { await registry.followHosts() }, detached: detached,
-      report: report)
+      registry: registry, supportDirectory: supportDirectory, files: files,
+      runner: FoundationProcessRunner(), workspaces: nil, retry: .seconds(20),
+      pause: { try await Task.sleep(for: $0) }, report: report)
   }
 
-  private init(
-    supportDirectory: URL, mac: any HandoverMac, host: any HandoverHost, files: any HostFiles,
-    runner: any ProcessRunner = FoundationProcessRunner(),
-    followHosts: @escaping @Sendable () async -> Void, detached: Detached,
-    retry: Duration = .seconds(20),
+  init(
+    registry: ProjectRegistry, supportDirectory: URL, files: any HostFiles,
+    runner: any ProcessRunner, workspaces: HostWorkspaces?, retry: Duration,
+    pause: @escaping @Sendable (Duration) async throws -> Void,
     report: @escaping @Sendable (HandoverProgress) async -> Void
   ) {
     self.supportDirectory = supportDirectory
     self.files = files
     self.runner = runner
-    self.followHosts = followHosts
     self.retry = retry
-    detachedHosts = detached
+    let follow: @Sendable () async -> Void = { await registry.followHosts() }
+    followHosts = follow
+    let detached = Detached()
     let (stream, told) = AsyncStream.makeStream(of: Told.self)
     self.told = told
     records = HandoverRecords(directory: supportDirectory) { record, isWritten in
       if isWritten, let record { told.yield(.at(record)) }
     }
-    engine = HandoverEngine(records: records, mac: mac, host: host)
+    engine = HandoverEngine(
+      records: records,
+      mac: HandoverOnMac(
+        registry: registry, supportDirectory: supportDirectory, workspaces: workspaces),
+      host: HandoverOnHost(
+        supportDirectory: supportDirectory, files: files, runner: runner,
+        missingSettings: { await registry.missingSettings(on: $0) }, followHosts: follow,
+        onDetached: { detached.insert($0) }),
+      pause: pause)
     // One after another, so that the desk never hears of an earlier step last.
     Task {
       for await event in stream {
@@ -101,15 +102,17 @@ public actor HandoverDirector: HandoverService {
     }
   }
 
-  /// With fakes for the two machines.
-  init(
-    supportDirectory: URL, mac: any HandoverMac, host: any HandoverHost, files: any HostFiles,
-    runner: any ProcessRunner, retry: Duration,
-    report: @escaping @Sendable (HandoverProgress) async -> Void
-  ) {
-    self.init(
-      supportDirectory: supportDirectory, mac: mac, host: host, files: files, runner: runner,
-      followHosts: {}, detached: Detached(), retry: retry, report: report)
+  /// This Mac's own version for Linux. `GRAPHCODE_HOST_FILES` names a folder to take it from
+  /// instead of the release, for a build that has none: `VERSION=FOLDER`.
+  public static func ownFiles(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> any HostFiles {
+    if let given = environment["GRAPHCODE_HOST_FILES"], let end = given.firstIndex(of: "=") {
+      return FolderHostFiles(
+        folder: URL(fileURLWithPath: String(given[given.index(after: end)...]), isDirectory: true),
+        version: String(given[..<end]))
+    }
+    return ReleaseHostFiles(version: DaemonIdentity.version)
   }
 
   // MARK: - What a person sees
@@ -208,7 +211,8 @@ public actor HandoverDirector: HandoverService {
     guard record.mayCancel else {
       throw Refusal(
         record.undo != nil
-          ? "It is being undone already" : "The owner has changed already, so it goes on to its end")
+          ? "It is being undone already" : "The owner has changed already, so it goes on to its end"
+      )
     }
     calledOff.insert(projectPath)
     // Marks a pass that is at work. Without one the next pass does it.
@@ -226,6 +230,30 @@ public actor HandoverDirector: HandoverService {
     defer { changing.remove(host) }
     _ = try await HostSetup(location: location, runner: runner).remove()
     try DelegatedProjects(directory: supportDirectory).setStaysConnected(false, location)
+    await followHosts()
+  }
+
+  public func updateHost(_ projectPath: String) async throws {
+    guard let location = RemoteProjectLocation.parse(projectPath: projectPath) else {
+      throw Refusal("This project is not on another machine")
+    }
+    let host = DelegatedProjects.host(of: location)
+    if let reason = refusalToChange(host) { throw Refusal(reason) }
+    changing.insert(host)
+    defer { changing.remove(host) }
+    let setup = HostSetup(location: location, runner: runner)
+    let status = try await setup.status()
+    if let there = status["healthy"].flatMap(HostVersion.init(id:)),
+      let here = HostVersion(files.version), here < there
+    {
+      throw Refusal("The host runs GraphCode \(there), and this Mac has \(here). Update this Mac")
+    }
+    if status["healthy"].flatMap(HostVersion.version(ofID:)) == files.version,
+      status["daemon_pid"] != nil
+    {
+      return
+    }
+    _ = try await setup.update(to: files)
     await followHosts()
   }
 
