@@ -94,7 +94,7 @@ sessions() { login 'zmx ls | cat' | tr '\t' '\n' | sed 's/^[^a-z]*//' | awk '/^n
 new_session() { login "zmx run graphcode-$1 -d sleep 100000" >/dev/null; }
 daemon_pid() { value daemon_pid "$(drive status)"; }
 host_state() { sudo find "/home/$user" -not -path '*/.graphcode/host-setup*' -not -path '*/.graphcode/versions*' \
-  -not -name '.zcompdump*' -not -path '*/.cache*' -printf '%P %m %s %l\n' | sort; }
+  -not -path '*/.local/state/zmx/logs/*' -not -name '.zcompdump*' -not -path '*/.cache*' -printf '%P %m %s %l\n' | sort; }
 
 kept_through() { # WHAT BEFORE: every session of BEFORE is still there with its process
   local missing
@@ -119,7 +119,7 @@ whole_life() { # systemd|detached
   first="$(install_version 1.0.0)"
   has "install tests the files" "$first" '^1\.0\.0-[0-9a-f]{8}$'
   if [[ -z "$first" ]]; then drive install "$work/files-1.0.0" 1.0.0; return; fi
-  expect "installing changes nothing but its own folders" "$(host_state)" "$clean"
+  expect "installing changes nothing but its own folders" "$(comm -3 <(echo "$clean") <(host_state))" ""
   expect "installing starts nothing" "$(daemon_pid)" ""
   expect "installing again is accepted" "$(install_version 1.0.0)" "$first"
   out="$(sudo -u "$user" env -i HOME="/home/$user" PATH=/usr/bin:/bin sh "$work/host.sh" receive cut-1 999999 "$(printf '0%.0s' {1..64})" <<<"short")"

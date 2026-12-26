@@ -90,7 +90,12 @@ enum HostSetupScript {
     our_zmx() { if [ -x "$G/bin/zmx" ]; then printf %s "$G/bin/zmx"; else seen zmx; fi; }
 
     exe_of() { readlink "/proc/$1/exe" 2>/dev/null || ps -o comm= -p "$1" 2>/dev/null; }
-    is_ours() { case $(exe_of "$1") in "$(cd "$V" 2>/dev/null && pwd -P)"/*/graphcoded*) return 0;; esac; return 1; }
+    is_ours() {
+      # Without the folder nothing is ours. An empty prefix would match every graphcoded.
+      vp=$(cd "$V" 2>/dev/null && pwd -P) && [ -n "$vp" ] || return 1
+      case $(exe_of "$1") in "$vp"/*/graphcoded*) return 0;; esac
+      return 1
+    }
     daemon_pid() {
       dp=$(head -n 1 "$G/graphcoded.lock" 2>/dev/null)
       case $dp in ''|*[!0-9]*) return 1;; esac
