@@ -38,9 +38,11 @@ public struct DelegatedProjects: Sendable {
     case unknownProject(String)
   }
 
-  private struct File: Codable {
+  private struct File: Codable, Equatable {
     var version: Int
     var projects: [DelegatedProject]
+    /// Left out while empty. Its name sorts between the other two, so `framePattern` fits.
+    var stayConnected: [String]?
   }
 
   public static let fileName = "remote-delegated.json"
@@ -78,12 +80,14 @@ public struct DelegatedProjects: Sendable {
     }
   }
 
-  func read() throws -> [DelegatedProject] {
+  func read() throws -> [DelegatedProject] { try readFile().projects }
+
+  private func readFile() throws -> File {
     let data: Data
     do {
       data = try Data(contentsOf: fileURL)
     } catch CocoaError.fileReadNoSuchFile {
-      return []
+      return File(version: Self.version, projects: [])
     } catch {
       throw ListError.damaged("unreadable")
     }
@@ -101,7 +105,35 @@ public struct DelegatedProjects: Sendable {
         project.hostName.map({ hostNames.insert([project.host, $0]).inserted }) ?? true
       else { throw ListError.damaged("an entry is not valid") }
     }
-    return file.projects
+    for host in file.stayConnected ?? [] {
+      guard Self.location(ofHost: host).map(Self.host(of:)) == host else {
+        throw ListError.damaged("a host is not valid")
+      }
+    }
+    return file
+  }
+
+  /// The machines whose own daemon runs: those with a project in the list, and those that
+  /// stay connected without one.
+  func hosts() throws -> Set<String> {
+    let file = try readFile()
+    return Set(file.projects.map(\.host)).union(file.stayConnected ?? [])
+  }
+
+  /// Any path will do: a connection goes by the machine alone.
+  static func location(ofHost host: String) -> RemoteProjectLocation? {
+    RemoteProjectLocation.parse(projectPath: host + "/")
+  }
+
+  /// Keeps `location`'s machine connected while it owns no project, for as long as its
+  /// daemon runs: during a handover, and after the last project went back.
+  public func setStaysConnected(_ stays: Bool, _ location: RemoteProjectLocation) throws {
+    let host = Self.host(of: location)
+    try changeFile { file in
+      var hosts = (file.stayConnected ?? []).filter { $0 != host }
+      if stays { hosts.append(host) }
+      file.stayConnected = hosts.isEmpty ? nil : hosts
+    }
   }
 
   public func add(macName: String) throws {
@@ -148,28 +180,30 @@ public struct DelegatedProjects: Sendable {
   /// goes off. A list that cannot be read answers yes for every machine, since taking the
   /// socket from a daemon that owns it is the one mistake this exists to prevent.
   public func hostOwnsSocket(_ location: RemoteProjectLocation) -> Bool {
-    guard let projects = try? load() else { return true }
-    let host = Self.host(of: location)
-    return projects.contains { $0.host == host }
+    guard (try? load()) != nil, let hosts = try? hosts() else { return true }
+    return hosts.contains(Self.host(of: location))
   }
 
-  /// Whether that machine has a project in the list, or `nil` when the list cannot be read.
+  /// Whether that machine is one of `hosts`, or `nil` when the list cannot be read.
   /// Cheap and silent, for asking again and again.
   func lists(_ location: RemoteProjectLocation) -> Bool? {
-    let host = Self.host(of: location)
-    return (try? read())?.contains { $0.host == host }
+    (try? hosts())?.contains(Self.host(of: location))
   }
 
   private func change(_ edit: (inout [DelegatedProject]) throws -> Void) throws {
+    try changeFile { try edit(&$0.projects) }
+  }
+
+  private func changeFile(_ edit: (inout File) throws -> Void) throws {
     try Self.writeLock.withLock {
-      let before = try load()
-      var projects = before
-      try edit(&projects)
-      guard projects != before else { return }
+      _ = try load()
+      let before = try readFile()
+      var file = before
+      try edit(&file)
+      guard file != before else { return }
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-      try encoder.encode(File(version: Self.version, projects: projects))
-        .write(to: fileURL, options: .atomic)
+      try encoder.encode(file).write(to: fileURL, options: .atomic)
     }
   }
 }

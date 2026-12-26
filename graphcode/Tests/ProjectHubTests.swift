@@ -68,6 +68,43 @@ struct ProjectHubTests: ProjectHubTesting {
     }
   }
 
+  /// During a handover, and after the last project went back, loops on the host still reach
+  /// the Mac's projects.
+  @Test
+  func aHostStaysConnectedWhileNoProjectIsItsOwn() async throws {
+    try await withMac(handedOver: false, kept: waiting) { mac in
+      let daemon = try HostDaemon(mac.rig, isServing: true)
+      defer { daemon.stop() }
+      let location = mac.rig.location
+      let isUp = { FileManager.default.fileExists(atPath: mac.rig.hubSocket) }
+      let window = await mac.window(restoring: true)
+
+      try mac.rig.list.setStaysConnected(true, location)
+      await mac.registry.followHosts()
+      #expect(await settles(isUp))
+      #expect(await window.nodes(mac.remote) == [waiting.id])
+      let client = mac.rig.clients()
+      #expect(client.count == 1)
+
+      try mac.rig.list.add(macName: mac.remote)
+      await mac.registry.followHosts()
+      let made = UUID()
+      try await daemon.applyLocally(draft(made), in: mac.rig.projectOnHost)
+      #expect(await settles { await window.nodes(mac.remote) == [made] })
+
+      try mac.rig.list.remove(macName: mac.remote)
+      await mac.registry.followHosts()
+      try await Task.sleep(for: .seconds(3))
+      #expect(mac.rig.clients() == client)
+      #expect(isUp())
+      #expect(await settles { await window.nodes(mac.remote) == [waiting.id] })
+
+      try mac.rig.list.setStaysConnected(false, location)
+      await mac.registry.followHosts()
+      #expect(await settles { mac.rig.clients().isEmpty && !isUp() })
+    }
+  }
+
   @Test
   func aProjectTakenOffTheListIsTheMacsAgainWithoutARestart() async throws {
     try await withMac(kept: waiting) { mac in

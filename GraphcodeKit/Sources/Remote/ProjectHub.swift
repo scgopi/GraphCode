@@ -88,7 +88,7 @@ actor ProjectHub {
   /// `lastKnown` is the Mac's own copy, for a project whose host has not been heard from yet.
   func follow(lastKnown: @Sendable (String) -> LoopGraph?) -> Following {
     pass += 1
-    guard let listed = try? list.load() else {
+    guard let listed = try? list.load(), let hostNames = try? list.hosts() else {
       return Following(pass: pass, projects: projects, returned: [])
     }
     let names = Set(listed.map(\.macName))
@@ -108,13 +108,12 @@ actor ProjectHub {
         replayStore: replayStore, save: { [graphs] in graphs.save($0) },
         onConnectionFailure: onConnectionFailure)
     }
-    let hostNames = Set(listed.map(\.host))
     for (name, host) in hosts where !hostNames.contains(name) {
       hosts.removeValue(forKey: name)
       host.watcher.cancel()
       Task { await host.link.retire() }
     }
-    for project in listed where hosts[project.host] == nil { connect(to: project) }
+    for host in hostNames where hosts[host] == nil { connect(to: host) }
     for (name, host) in hosts {
       Task {
         // Does nothing once started. It does not start while the list cannot be read.
@@ -127,11 +126,10 @@ actor ProjectHub {
     return Following(pass: pass, projects: projects, returned: Array(gone))
   }
 
-  private func connect(to project: DelegatedProject) {
-    guard let location = RemoteProjectLocation.parse(projectPath: project.macName) else { return }
+  private func connect(to host: String) {
+    guard let location = DelegatedProjects.location(ofHost: host) else { return }
     do {
       let link = try makeLink(location)
-      let host = project.host
       hosts[host] = Host(
         link: link,
         watcher: Task { [weak self] in
