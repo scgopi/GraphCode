@@ -102,6 +102,29 @@ extension ProjectFeature {
     }
   }
 
+  /// How an import reaches a project that its host's own daemon runs.
+  struct HostedImport: Sendable {
+    /// The host's name, or `nil` when this Mac runs the project.
+    var host: @Sendable (_ projectPath: String) throws -> String?
+    var graph: @Sendable (_ projectPath: String) async throws -> LoopGraph
+    /// Returns only once the loops are in the project's graph.
+    var deliver:
+      @Sendable (GraphImportRequest, GraphCommand, _ projectPath: String, _ host: String)
+        async throws -> Void
+
+    static let live = HostedImport(
+      host: { try HostedTransfer.owner(ofProjectPath: $0).map(HostedTransfer.displayName) },
+      graph: { try await HostedTransfer.currentGraph(ofProjectPath: $0) },
+      deliver: { try await HostedTransfer.deliver($0, as: $1, toProjectPath: $2, host: $3) })
+  }
+
+  private struct UnconfirmedImport: Sendable {
+    var request: GraphImportRequest
+    var command: GraphCommand
+    var host: String
+    var landed: TransferLanded
+  }
+
   /// Unpack → install sessions → import. A pasteboard bundle is read inside the work,
   /// so Retry after copying something picks the new copy up.
   ///
@@ -111,9 +134,17 @@ extension ProjectFeature {
   /// the daemon ensures an imported loop's session the moment it arrives.
   static func importWork(
     chosen: URL?, projectPath: String, place: String, parentID: UUID?, compositeID: UUID?,
-    client: OrchestratorClient
+    client: OrchestratorClient, hosted: HostedImport = .live
   ) -> TransferJob.Work {
-    { report in
+    // Survives Retry, which runs this same work again: ids made anew would add the loops
+    // twice when the host had taken them after all.
+    let unconfirmed = LockIsolated<UnconfirmedImport?>(nil)
+    return { report in
+      if let earlier = unconfirmed.value {
+        report(.step(.importing))
+        try await hosted.deliver(earlier.request, earlier.command, projectPath, earlier.host)
+        return .landed(earlier.landed)
+      }
       report(.step(.unpacking))
       let url: URL? =
         if let chosen { chosen } else { await MainActor.run { NodeClipboard.bundleURL() } }
@@ -123,6 +154,12 @@ extension ProjectFeature {
       else { throw TransferFailure.notABundle }
       report(.counted(loops: bundle.graphSnapshot.nodes.count))
       try Task.checkCancellation()
+      let host = try hosted.host(projectPath)
+      if let host {
+        try HostedTransfer.checkSize(
+          of: bundle.importRequest(asChildOf: parentID), into: try await hosted.graph(projectPath),
+          host: host)
+      }
       let prepared = await bundle.preparedImportRequest(
         asChildOf: parentID, projectPath: projectPath, progress: { report(.step($0)) })
       try Task.checkCancellation()
@@ -133,21 +170,26 @@ extension ProjectFeature {
         throw TransferFailure.unreachable(place)
       }
       report(.step(.importing))
-      let command = GraphCommand.importNodes(prepared.request)
+      let importing = GraphCommand.importNodes(prepared.request)
+      let command =
+        compositeID.map { .subGraphCommand(nodeID: $0, command: importing) } ?? importing
+      let landed = TransferLanded(
+        projectPath: projectPath, nodeIDs: prepared.request.snapshot.nodes.map(\.id),
+        sourceProject: bundle.manifest.contents.sourceProject,
+        sourceNodeIDs: bundle.graphSnapshot.nodes.map(\.id))
+      if let host {
+        unconfirmed.setValue(
+          UnconfirmedImport(
+            request: prepared.request, command: command, host: host, landed: landed))
+        try await hosted.deliver(prepared.request, command, projectPath, host)
+        return .landed(landed)
+      }
       do {
-        try await client.send(
-          .graphCommand(
-            projectPath: projectPath,
-            command: compositeID.map { .subGraphCommand(nodeID: $0, command: command) }
-              ?? command))
+        try await client.send(.graphCommand(projectPath: projectPath, command: command))
       } catch {
         throw TransferFailure.daemonRefused(error)
       }
-      return .landed(
-        TransferLanded(
-          projectPath: projectPath, nodeIDs: prepared.request.snapshot.nodes.map(\.id),
-          sourceProject: bundle.manifest.contents.sourceProject,
-          sourceNodeIDs: bundle.graphSnapshot.nodes.map(\.id)))
+      return .landed(landed)
     }
   }
 
@@ -190,11 +232,11 @@ extension ProjectFeature {
       let progress: TransferProgress = { report(.step($0)) }
       let bundle: GraphExportBundle? =
         if let nodeIDs {
-          await persistence.createExportBundle(
+          try await persistence.createExportBundle(
             for: nodeIDs, from: graph, projectPath: projectPath, createdBy: createdBy,
             progress: progress)
         } else {
-          await persistence.createFullGraphExportBundle(
+          try await persistence.createFullGraphExportBundle(
             for: graph, projectPath: projectPath, createdBy: createdBy, progress: progress)
         }
       try Task.checkCancellation()
