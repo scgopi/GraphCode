@@ -293,6 +293,30 @@ import Testing
     }
   }
 
+  /// Why a freeze writes the graph again even when nothing changed.
+  @Test
+  func aGraphLastWrittenByAnOlderVersionGoesOnceItIsSavedAgain() throws {
+    let rig = try Rig()
+    defer { rig.remove() }
+    _ = try makeProject(rig)
+    let folder = rig.macSupport.appendingPathComponent("projects")
+    let name = try #require(
+      try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        .first { !$0.contains("mailroom") })
+    let url = folder.appendingPathComponent(name)
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    var nodes = try #require(object["nodes"] as? [[String: Any]])
+    #expect(nodes[0].removeValue(forKey: "pausesBeforeWritesOnly") != nil)
+    object["nodes"] = nodes
+    try JSONSerialization.data(withJSONObject: object).write(to: url)
+    #expect(throws: HandoverBundle.BundleError.self) {
+      try rig.mac.bundle().renamed(to: .host, rig.names)
+    }
+    ProjectPersistence(baseDirectory: rig.macSupport).saveGraph(try #require(rig.macGraph()))
+    _ = try rig.mac.bundle().renamed(to: .host, rig.names)
+  }
+
   @Test
   func aGraphFromANewerVersionIsNotCopiedWithLosses() throws {
     let rig = try Rig()
