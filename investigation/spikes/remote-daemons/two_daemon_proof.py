@@ -393,12 +393,14 @@ class Burst:
 def ways(rig):
     """Every direction a message can take: name, sender, project, owner, the owner's name."""
     app = lambda host: f"{host.home}/app"  # noqa: E731
+    # As the Mac's own list spells it, which is what a loop is told.
+    local = rig.local[len("/private"):] if rig.local.startswith("/private/tmp/") else rig.local
     return [
         ("mac to host", rig.mac, rig.name(rig.a), rig.a, app(rig.a)),
         ("host to mac", rig.a, rig.name(rig.a, "own"), rig.mac, rig.name(rig.a, "own")),
         ("host to host", rig.a, rig.name(rig.b), rig.b, app(rig.b)),
         ("host to global", rig.b, GLOBAL, rig.mac, GLOBAL),
-        ("host to a folder of the mac", rig.a, rig.local, rig.mac, rig.local),
+        ("host to a folder of the mac", rig.a, local, rig.mac, local),
     ]
 
 
