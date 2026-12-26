@@ -111,6 +111,9 @@ struct HandoverWholeTests: ProjectHubTesting {
       try await world.director.handOver(world.project, confirmedProjects: [])
       #expect(await world.ended() == .finished)
       #expect(try world.host.owner()?.owner == .host)
+      #expect(
+        try SeenOwnership(directory: world.mac.rig.directory).number(ofMacName: world.project)
+          == world.host.owner()?.number)
       #expect(world.mac.rig.list.isRunByHost(world.project) == true)
       let there = ProjectPersistence(baseDirectory: world.host.support)
       let path = ProjectRegistry.canonicalize(world.mac.rig.projectOnHost)
@@ -129,6 +132,9 @@ struct HandoverWholeTests: ProjectHubTesting {
       try await world.director.takeBack(world.project)
       #expect(await world.ended() == .finished)
       #expect(try world.host.owner()?.owner == .mac)
+      #expect(
+        try SeenOwnership(directory: world.mac.rig.directory).number(ofMacName: world.project)
+          == world.host.owner()?.number)
       #expect(world.mac.rig.list.isRunByHost(world.project) == false)
       let here = ProjectPersistence(baseDirectory: world.mac.rig.directory)
       #expect(
@@ -186,6 +192,45 @@ struct HandoverWholeTests: ProjectHubTesting {
       #expect(await world.director.underWay().map(\.projectPath) == [world.project])
       #expect(await world.ended() == .finished)
       #expect(try world.host.owner()?.owner == .host)
+    }
+  }
+
+  /// Nobody can say so before GraphCode's files are there.
+  @Test
+  func workThatTheHostAlreadyHadForTheFolderIsKept() async throws {
+    try await withWorld { world in
+      let there = ProjectPersistence(baseDirectory: world.host.support)
+      let path = ProjectRegistry.canonicalize(world.mac.rig.projectOnHost)
+      let own = LoopNode(title: "Made there", loopType: .turnBased)
+      there.saveGraph(LoopGraph(project: ProjectRef(path: path, name: "app"), nodes: [own]))
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      let outcome = await world.ended(isUndone: true)
+      guard case .undone(let reason)? = outcome else {
+        Issue.record("it went over the host's own graph: \(String(describing: outcome))")
+        return
+      }
+      #expect(reason.contains("already has something of its own"))
+      #expect(there.loadGraph(path: path)?.nodes.map(\.id) == [own.id])
+      #expect(!world.host.steps.contains("call stage"))
+      try await expectOnTheMac(world)
+    }
+  }
+
+  @Test
+  func theMacHoldsNewWorkBeforeItTakesTheProjectBack() async throws {
+    try await withWorld { world in
+      let window = await world.mac.window()
+      _ = await world.mac.open(world.project, window)
+      try await handOver(world)
+      world.host.hold("call freeze")
+      try await world.director.takeBack(world.project)
+      #expect(await waits(world, for: "call freeze"))
+      let answer = await world.mac.registry.apply(
+        create(UUID(), in: world.project), connectionID: window.id)
+      #expect(answer?.error?.contains("being taken back") == true)
+      world.host.letOn()
+      #expect(await world.ended() == .finished)
+      try await expectOnTheMac(world)
     }
   }
 
