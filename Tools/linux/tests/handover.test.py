@@ -103,6 +103,17 @@ def until(condition, limit=60, step=0.25):
     return condition()
 
 
+def runs(texts):
+    """The numbers at the end of these texts, with neighbours as a range."""
+    found = []
+    for number in (int(text[-4:]) for text in texts):
+        if found and number == found[-1][1] + 1:
+            found[-1][1] = number
+        else:
+            found.append([number, number])
+    return [f"{a}-{b}" for a, b in found]
+
+
 class Files:
     """The packaged files as several versions, which only differ in a text."""
 
@@ -422,9 +433,11 @@ class Sender:
     failed may arrive once or not at all.
     """
 
-    def __init__(self, world, title, send, arrived, pause=0.4):
+    # Slow enough that a room, which keeps 200 notices, still has the first one at the end.
+    def __init__(self, world, title, send, arrived, pause=1.2):
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
+        self.first = {}
         self.ends = threading.Event()
         self.thread = threading.Thread(target=self.go, daemon=True)
         self.thread.start()
@@ -439,6 +452,7 @@ class Sender:
             if done.returncode == 0:
                 self.sent.append(text)
                 self.steps[step] += 1
+                self.first.setdefault(step, text[-4:])
             else:
                 self.failed[text] = f"in {step}, exit {done.returncode}: {done.text[-200:]}"
 
@@ -454,14 +468,14 @@ class Sender:
         until(lambda: set(self.sent) <= set(self.got()), 90, 1)
         got = self.got()
         faults = {
-            "lost": [t for t in self.sent if t not in got],
-            "twice": [t for t, n in collections.Counter(got).items() if n > 1],
-            "out of order": got if got != sorted(got) else []}
+            "lost": runs(t for t in self.sent if t not in got),
+            "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
+            "out of order": runs(got) if got != sorted(got) else []}
         faults = {name: found for name, found in faults.items() if found}
         self.world.expect(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and in order",
-            self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}")
+            self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
 
 
 class World:
@@ -915,9 +929,14 @@ SCENARIOS = {
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--artifacts", required=True)
+    parser.add_argument("--artifacts")
+    parser.add_argument("--list", action="store_true", help="only print the scenarios")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
+    if options.list:
+        return print("\n".join(SCENARIOS))
+    if not options.artifacts:
+        parser.error("--artifacts is missing")
     if sys.platform != "linux" or os.environ.get("CI") != "true":
         sys.exit("handover: runs only on a disposable Linux CI machine")
     rig = Rig(os.path.abspath(options.artifacts))
