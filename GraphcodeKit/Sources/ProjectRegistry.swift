@@ -321,6 +321,14 @@ public actor ProjectRegistry {
   private var settledPaths: Set<String> = []
   /// Projects whose held messages are being handed to their store.
   private var releasing: Set<String> = []
+  private var thawClock = HandoverThawClock()
+  private var isFollowingHandovers = false
+  /// Raises a project's ownership number for this host, if it still is the one given.
+  private var raiseNumber: @Sendable (_ project: String, _ number: Int) async -> Bool = {
+    let answer = await HostSetupScript.runHere(
+      ["raise", $0, "host", String($1), UUID().uuidString], limit: .seconds(60))
+    return answer?.isDone == true
+  }
 
   public func addConnection(
     id: UUID,
@@ -671,6 +679,9 @@ public actor ProjectRegistry {
       Task { await gateway.drain() }
       // So that a loop's first message to a project can wait when the Mac goes away.
       Task { await gateway.recentProjects() }
+      // Beside this pass, which has other projects to look after.
+      Task { await followHandovers() }
+      adoptOwned()
     }
     await releaseUnfinished()
     let allLoaded = await loadOpenProjects()
@@ -1269,6 +1280,12 @@ public actor ProjectRegistry {
         return ProjectRegistryCommandResult(error: "the names could not be taken: \(error)")
       }
 
+    case .hostHandover(let command):
+      guard case .v2 = channel.mode, RemoteDaemons.isHost(directory: persistenceDirectory) else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      return await handle(command)
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1341,7 +1358,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand, .nameProjects:
+      .importProjectChecked, .relayedCommand, .nameProjects, .hostHandover:
       return nil
     }
   }
@@ -1995,6 +2012,121 @@ public actor ProjectRegistry {
         await send(.errorOccurred(refusal), to: id)
       }
     }
+  }
+
+  // MARK: - As the host of a handover
+
+  private func handle(_ command: HostHandoverCommand) async -> ProjectRegistryCommandResult {
+    let path = Self.canonicalize(command.projectPath, platformPaths: platformPaths)
+    guard RemoteProjectLocation.parse(projectPath: path) == nil else {
+      return ProjectRegistryCommandResult(error: "This is not a project on this machine.")
+    }
+    do {
+      switch command.action {
+      case .freeze:
+        try await freeze(
+          path, because: "The project is being taken back by a Mac.",
+          within: .seconds(min(max(command.limit, 1), 3_600)))
+      case .thaw: try await thaw(path)
+      case .start: try await startOwned(path)
+      case .letGo: try await handBack(path)
+      }
+      return ProjectRegistryCommandResult()
+    } catch HandoverFailure.refused(let reason) {
+      return ProjectRegistryCommandResult(error: reason)
+    } catch {
+      return ProjectRegistryCommandResult(error: "\(error)")
+    }
+  }
+
+  private func startOwned(_ path: String) async throws {
+    guard (try? ProjectOwnership.read(path: path, in: persistenceDirectory))?.owner == .host else {
+      throw HandoverFailure.refused("This machine does not own \(path).")
+    }
+    // An empty project in its place would look like lost work.
+    guard writer.load(path: path) != nil else {
+      throw HandoverFailure.refused("\(path) has no graph on this machine that can be read.")
+    }
+    remember(path)
+    try await thaw(path)
+  }
+
+  private func remember(_ path: String) {
+    persistence.recordOpened(
+      ProjectRef(path: path, name: Self.displayName(for: path), lastOpenedAt: Date()))
+    rememberOpen(path)
+  }
+
+  /// Forgets a project that a Mac has taken back. Its files stay.
+  private func handBack(_ path: String) async throws {
+    guard case .theirs(.mac) = ProjectOwnership.hostVerdict(path: path, in: persistenceDirectory)
+    else { throw HandoverFailure.refused("This machine still owns \(path).") }
+    await letGo(path)
+    let names = hubNames.names
+    let gateway = self.gateway
+    // On the disk for the Mac before the project is forgotten.
+    try await gate.release(path) { held in
+      guard names.macName(forHostName: path) != nil,
+        case .relayedCommand(let renamed)? = try? names.translate(.relayedCommand(held), to: .mac)
+      else { return .retryLater("this machine does not know what the Mac calls \(path)") }
+      return await gateway.pass(renamed)
+    } onRefused: { [weak self] held, reason in
+      await self?.tellSender(of: held.command, reason)
+    }
+    holds.open(path)
+    letGoPaths.remove(path)
+    settledPaths.remove(path)
+    persistence.saveOpenProjects(
+      persistence.loadOpenProjects().filter {
+        Self.canonicalize($0, platformPaths: platformPaths) != path
+      })
+    persistence.forgetProject(path: path)
+    try hubNames.replace(with: names.pairs.filter { $0.hostName != path })
+  }
+
+  /// Opens what this machine owns and nobody has opened: the Mac can go away right after the
+  /// owner has changed. One that a person closed here is still among the recent ones.
+  private func adoptOwned() {
+    let known = Set(persistence.loadRecentProjects().map(\.path) + persistence.loadOpenProjects())
+    for record in ProjectOwnership.ownedByHost(in: persistenceDirectory) {
+      let path = Self.canonicalize(record.path, platformPaths: platformPaths)
+      guard !known.contains(path), holds.reason(path) == nil, writer.load(path: path) != nil
+      else { continue }
+      remember(path)
+    }
+  }
+
+  /// Works again on projects whose Mac has not been heard of for too long.
+  func followHandovers(now: ContinuousClock.Instant = .now) async {
+    #if !os(Windows)
+      guard !isFollowingHandovers else { return }
+      isFollowingHandovers = true
+      defer { isFollowingHandovers = false }
+      let freezes = HandoverFreezes(supportDirectory: persistenceDirectory)
+      for record in ProjectOwnership.ownedByHost(in: persistenceDirectory) {
+        let path = Self.canonicalize(record.path, platformPaths: platformPaths)
+        let sign = freezes.sign(of: path)
+        guard thawClock.isDue(path, sign: sign, now: now), let sign else { continue }
+        let (raiseNumber, directory) = (raiseNumber, persistenceDirectory)
+        let isOurs = await HandoverMarks(supportDirectory: directory).whileIdle {
+          // Read again: a call that ended just now can have changed either.
+          guard freezes.sign(of: path) == sign,
+            let still = try? ProjectOwnership.read(path: record.path, in: directory),
+            still.owner == .host, still.number == record.number,
+            await raiseNumber(record.path, record.number)
+          else { return false }
+          try? freezes.thawItself(path, sign: sign)
+          return !freezes.isFrozen(path)
+        }
+        guard isOurs == true else { continue }
+        DaemonLog.shared.record("handover", [("thawed_itself", path)])
+        try? await thaw(path)
+      }
+    #endif
+  }
+
+  func setRaiseNumber(_ raise: @escaping @Sendable (String, Int) async -> Bool) {
+    raiseNumber = raise
   }
 
   // MARK: - Handing a project over

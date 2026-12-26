@@ -55,7 +55,7 @@ extension DaemonCommand {
       return path
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
-      .relayedCommand, .nameProjects:
+      .relayedCommand, .nameProjects, .hostHandover:
       return nil
     }
   }

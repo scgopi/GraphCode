@@ -117,7 +117,7 @@ public struct ProjectNames: Equatable, Sendable {
           command: try translate(relayed.command, to: side)))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
-      .nameProjects:
+      .nameProjects, .hostHandover:
       return command
     }
   }

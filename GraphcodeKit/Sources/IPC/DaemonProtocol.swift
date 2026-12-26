@@ -83,6 +83,8 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// Mac to a host that listed `ClientCapability.relayV1`: loops that were running before
   /// the handover know their project by the Mac's name alone.
   case nameProjects([ProjectNamePair])
+  /// Sent on a host only, over protocol v2 and by GraphCode's own process there.
+  case hostHandover(HostHandoverCommand)
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
