@@ -24,9 +24,9 @@ enum DiscardedStream {
   /// A pipe whose reader discards everything written, ending when the write side closes.
   static func drainedSink() -> Pipe {
     let pipe = Pipe()
-    pipe.fileHandleForReading.readabilityHandler = { handle in
-      if handle.availableData.isEmpty { handle.readabilityHandler = nil }
-    }
+    let reading = pipe.fileHandleForReading
+    let thread = Thread { while !reading.availableData.isEmpty {} }
+    thread.start()
     return pipe
   }
 }

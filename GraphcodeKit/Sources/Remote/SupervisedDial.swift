@@ -35,8 +35,8 @@ import Foundation
 
     private let process = Process()
     private let input = Pipe()
-    private let output = Pipe()
-    private let errors = Pipe()
+    private let output: DescriptorReader
+    private let errors: DescriptorReader
     private let lock = NSLock()
     private var text = ""
     private var errorText = Data()
@@ -50,36 +50,57 @@ import Foundation
     init(_ invocation: [String]) throws {
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments = ["-c", Self.script, "graphcode-tunnel"] + invocation
+      let outputPipe = Pipe()
+      let errorPipe = Pipe()
+      output = DescriptorReader(copying: outputPipe.fileHandleForReading)
+      errors = DescriptorReader(copying: errorPipe.fileHandleForReading)
       process.standardInput = input
-      process.standardOutput = output
-      process.standardError = errors
+      process.standardOutput = outputPipe
+      process.standardError = errorPipe
       // A child forked elsewhere in this process must not hold the pipe open after us.
       _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
       #if canImport(Darwin)
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
       #endif
-      output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-        let data = handle.availableData
-        if data.isEmpty { handle.readabilityHandler = nil }
-        self?.receive(data)
-      }
-      errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
-        let data = handle.availableData
-        if data.isEmpty { handle.readabilityHandler = nil }
-        self?.receiveError(data)
-      }
       process.terminationHandler = { [weak self] process in
         let status = process.terminationStatus
-        // What it printed last can still be on its way through the readability handler.
+        // A child it left behind can still print what it was told last.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { self?.exited(status) }
       }
-      try process.runWithOpenSignals()
+      // Foundation on Linux never frees a process, nor the pipes it was given, so whatever
+      // is not closed here stays open for good.
+      defer {
+        try? outputPipe.fileHandleForReading.close()
+        try? errorPipe.fileHandleForReading.close()
+      }
+      do { try process.runWithOpenSignals() } catch {
+        closePipes()
+        try? input.fileHandleForReading.close()
+        try? outputPipe.fileHandleForWriting.close()
+        try? errorPipe.fileHandleForWriting.close()
+        throw error
+      }
+      output.start { [weak self] in self?.receive($0) }
+      errors.start { [weak self] in self?.receiveError($0) }
     }
 
     deinit {
-      output.fileHandleForReading.readabilityHandler = nil
-      errors.fileHandleForReading.readabilityHandler = nil
+      closePipes()
       Self.kill(process)
+    }
+
+    private func closePipes() {
+      output.stop()
+      errors.stop()
+      closeInput()
+    }
+
+    private func closeInput() {
+      lock.withLock {
+        guard !isInputClosed else { return }
+        isInputClosed = true
+        try? input.fileHandleForWriting.close()
+      }
     }
 
     /// The first line the far end marked as its answer, without the marker, or how the dial
@@ -132,10 +153,7 @@ import Foundation
 
     /// Ends it: politely, so the host can clear its socket, then with SIGKILL.
     func stop(grace: Duration = .seconds(2)) async {
-      lock.withLock {
-        isInputClosed = true
-        try? input.fileHandleForWriting.close()
-      }
+      closeInput()
       if await withDeadline(grace, { await self.exit() }) != nil { return }
       Self.kill(process)
       _ = await withDeadline(.seconds(5)) { await self.exit() }
@@ -206,6 +224,10 @@ import Foundation
     }
 
     private func exited(_ status: Int32) {
+      // First, so whoever hears of the end also finds what was printed last.
+      output.finish()
+      errors.finish()
+      defer { closeInput() }
       settle(.exited(status))
       defer { for id in lock.withLock({ Array(pongWaiters.keys) }) { answered(id, false) } }
       let waiters = lock.withLock { () -> [CheckedContinuation<Int32, Never>] in

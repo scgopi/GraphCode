@@ -30,59 +30,8 @@ public final class PTYProcessSession: @unchecked Sendable {
   public let events: AsyncStream<PTYSessionEvent>
 
   private let process: Process
-  private let master: MasterHandle
+  private let master: DescriptorReader
   private let eventContinuation: AsyncStream<PTYSessionEvent>.Continuation
-
-  /// `Process.terminationHandler` may outlive the session and Foundation can retain the
-  /// process while that callback is installed. Keep fd closure independent of ARC and
-  /// idempotent so both `terminate()` and the natural-exit callback can safely call it.
-  private final class MasterHandle: @unchecked Sendable {
-    let fileHandle: FileHandle
-    private let lock = NSLock()
-    private var closed = false
-
-    init(fileDescriptor: Int32) {
-      fileHandle = FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: true)
-    }
-
-    var isClosed: Bool {
-      lock.lock()
-      defer { lock.unlock() }
-      return closed
-    }
-
-    func close() {
-      lock.lock()
-      guard !closed else {
-        lock.unlock()
-        return
-      }
-      closed = true
-      lock.unlock()
-      fileHandle.readabilityHandler = nil
-      fileHandle.closeFile()
-    }
-  }
-
-  /// Taking a reader away does not wait for one that is running. Without this, what it has
-  /// read arrives after the stream has ended and is lost.
-  ///
-  /// Never close the master inside: on Linux that waits for the reader.
-  private final class OutputTurn: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isOver = false
-
-    func next(_ read: () -> Void) {
-      lock.withLock { if !isOver { read() } }
-    }
-
-    func last(_ drain: () -> Void) {
-      lock.withLock {
-        isOver = true
-        drain()
-      }
-    }
-  }
 
   public enum SessionError: Error, Equatable, LocalizedError {
     case failedToOpenPTY
@@ -126,9 +75,9 @@ public final class PTYProcessSession: @unchecked Sendable {
       throw SessionError.failedToOpenPTY
     }
 
-    let masterHandle = MasterHandle(fileDescriptor: master)
+    let reader = DescriptorReader(owning: master)
     let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: false)
-    self.master = masterHandle
+    self.master = reader
 
     let process = Process()
     process.executableURL = URL(fileURLWithPath: resolvedExecutable)
@@ -169,36 +118,14 @@ public final class PTYProcessSession: @unchecked Sendable {
     // ends before `run()` returns. So it is set first, and waits until the slave is closed and
     // the reader is in place.
     let isSetUp = DispatchSemaphore(value: 0)
-    let output = OutputTurn()
-    process.terminationHandler = { [weak masterHandle] process in
+    process.terminationHandler = { [weak reader] process in
       isSetUp.wait()
-      guard let masterHandle else { return }
-      // Detach the async reader first so the drain below is the only consumer left.
-      masterHandle.fileHandle.readabilityHandler = nil
-      // Termination is observed on a different queue than readability, so a process
-      // that writes and immediately exits usually beats the reader to the finish line —
-      // whatever is still in the PTY buffer was dropped here, and the stream closed
-      // without it. That is how every fast metric script (`echo 7; exit`) read as
-      // "printed no number" while slow `zmx` queries mostly survived: the race, not the
-      // output, decided. Everything the child wrote before exiting is already in the
-      // kernel buffer by the time this handler runs, so a non-blocking drain to
-      // EOF/EAGAIN is complete — and non-blocking matters, because a grandchild that
-      // inherited the slave fd could otherwise wedge this handler forever.
-      output.last {
-        guard !masterHandle.isClosed else { return }
-        let descriptor = masterHandle.fileHandle.fileDescriptor
-        let flags = fcntl(descriptor, F_GETFL)
-        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-          let count = read(descriptor, &buffer, buffer.count)
-          guard count > 0 else { break }
-          if let text = String(bytes: buffer[0..<count], encoding: .utf8) {
-            continuation.yield(.output(text))
-          }
-        }
-      }
-      masterHandle.close()
+      guard let reader else { return }
+      // A process that writes and exits at once usually beats the reader to the finish line,
+      // and what is still in the PTY buffer belongs to the output: without it every fast
+      // metric script (`echo 7; exit`) read as "printed no number". Never a wait for the end,
+      // which a grandchild that inherited the slave could hold back forever.
+      reader.finish()
       continuation.yield(.terminated(succeeded: process.terminationStatus == 0))
       continuation.finish()
     }
@@ -212,7 +139,7 @@ public final class PTYProcessSession: @unchecked Sendable {
       // is 511, so a caller whose launch reliably fails exhausts the host's PTYs outright.
       close(slave)
       process.terminationHandler = nil
-      masterHandle.close()
+      reader.stop()
       continuation.finish()
       throw error
     }
@@ -220,27 +147,8 @@ public final class PTYProcessSession: @unchecked Sendable {
     // master side is detectable once the child exits.
     close(slave)
 
-    masterHandle.fileHandle.readabilityHandler = { handle in
-      output.next {
-        #if canImport(Darwin)
-          let data = handle.availableData
-          guard !data.isEmpty else { return }
-          if let text = String(data: data, encoding: .utf8) {
-            continuation.yield(.output(text))
-          }
-        #else
-          var buffer = [UInt8](repeating: 0, count: 4096)
-          let count = read(handle.fileDescriptor, &buffer, buffer.count)
-          if count > 0 {
-            if let text = String(bytes: buffer[0..<count], encoding: .utf8) {
-              continuation.yield(.output(text))
-            }
-          } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
-            // Linux PTY masters return EIO when the slave closes; detach rather than spinning.
-            handle.readabilityHandler = nil
-          }
-        #endif
-      }
+    reader.start { data in
+      if let text = String(data: data, encoding: .utf8) { continuation.yield(.output(text)) }
     }
     isSetUp.signal()
   }
@@ -248,18 +156,18 @@ public final class PTYProcessSession: @unchecked Sendable {
   /// Leaves the termination handler alone: Foundation on Linux may be reading it on its own
   /// thread at this moment, and clearing it then crashes the process.
   deinit {
-    master.close()
+    master.stop()
     if process.isRunning { process.terminate() }
     eventContinuation.finish()
   }
 
   public func sendInput(_ text: String) {
     guard let data = text.data(using: .utf8) else { return }
-    try? master.fileHandle.write(contentsOf: data)
+    master.write(data)
   }
 
   public func terminate() {
-    master.close()
+    master.stop()
     if process.isRunning {
       process.terminate()
       let processID = process.processIdentifier
