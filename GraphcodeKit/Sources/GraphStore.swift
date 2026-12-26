@@ -986,7 +986,7 @@ public actor GraphStore {
     /// transport boundary and never retained as an integer here.
     public func addConnection(id: UUID, fileDescriptor: Int32) async {
       let connection: any DaemonConnection =
-        RemoteDaemons.isRampedOn
+        RemoteDaemons.isServing
         ? BufferedUnixSocketConnection(
           id: id, fileDescriptor: fileDescriptor, closesDescriptorOnClose: true)
         : UnixSocketConnection(
@@ -4590,7 +4590,7 @@ public actor GraphStore {
   }
 
   private var savesQueuedMail: Bool {
-    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isRampedOn || loadedSavedMail)
+    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isServing || loadedSavedMail)
   }
 
   /// Everything still owed, in order, wherever a drain in progress is holding it.
@@ -4642,7 +4642,7 @@ public actor GraphStore {
   /// result and its id are on the disk together. `RelayReceiver` calls this: it is what
   /// keeps one id from being applied twice at the same time.
   func applyRelayed(_ relayed: RelayedCommand) async -> RelayReply {
-    guard savesQueuedMail, RemoteDaemons.isRampedOn else {
+    guard savesQueuedMail, RemoteDaemons.isServing else {
       return .retryLater("this daemon is not taking commands from other machines")
     }
     if !unrecordedRelays.contains(relayed.id) {
@@ -4749,7 +4749,7 @@ public actor GraphStore {
   }
 
   private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
-    if RemoteDaemons.isRampedOn, let followUps {
+    if RemoteDaemons.isServing, let followUps {
       followUps.append(followUp)
       return
     }
@@ -4770,7 +4770,7 @@ public actor GraphStore {
   }
 
   private func syncFollowUpPoller() {
-    guard RemoteDaemons.isRampedOn, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
+    guard RemoteDaemons.isServing, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
     else {
       followUpPoller?.cancel()
       followUpPoller = nil
@@ -4790,7 +4790,7 @@ public actor GraphStore {
   }
 
   private func pollPendingFollowUpsTick() async {
-    guard RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+    guard RemoteDaemons.isServing, hasWaitingFollowUps else {
       syncFollowUpPoller()
       return
     }
@@ -4798,7 +4798,7 @@ public actor GraphStore {
       location.isCodespace
     {
       let running = await onCodespaceRunning(location.host)
-      guard !Task.isCancelled, RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+      guard !Task.isCancelled, RemoteDaemons.isServing, hasWaitingFollowUps else {
         syncFollowUpPoller()
         return
       }

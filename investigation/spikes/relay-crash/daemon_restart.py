@@ -20,6 +20,8 @@ import sys
 import tempfile
 import time
 
+import throwaway
+
 bin_dir = os.path.abspath(sys.argv[1])
 zmx_source = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/.graphcode/bin/zmx")
 root = os.path.realpath(tempfile.mkdtemp(prefix="gr", dir="/tmp"))  # short: sun_path is 104 bytes
@@ -41,11 +43,13 @@ def check(name, condition, detail=""):
 
 
 def start_daemon():
+    throwaway.require(env)
     return subprocess.Popen([f"{bin_dir}/graphcoded"], env=env, cwd=root,
                             stdout=open(f"{root}/daemon.log", "a"), stderr=subprocess.STDOUT)
 
 
 def run(*command):
+    throwaway.require(env)
     result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
     return result.returncode, result.stdout + result.stderr
 

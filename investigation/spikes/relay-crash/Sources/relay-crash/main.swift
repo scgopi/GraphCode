@@ -17,6 +17,10 @@ guard arguments.count == 5 else {
   print("usage: relay-crash <sender|receiver> <directory> <socket> <count|kind>")
   exit(64)
 }
+guard environment["GRAPHCODE_SUPPORT_DIR"] == arguments[2] else {
+  print("refusing to run: GRAPHCODE_SUPPORT_DIR is not the run's own directory")
+  exit(64)
+}
 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
 let socketPath = arguments[3]
 let projectPath = "/srv/crash"
