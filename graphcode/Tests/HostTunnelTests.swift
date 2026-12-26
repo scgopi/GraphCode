@@ -27,15 +27,21 @@ struct HostTunnelTests: HostTunnelTesting {
     }
   }
 
-  @Test
-  func withTheRampOffNothingIsDialed() async throws {
+  /// The ramp decides what may be handed over, not whether what was is still served.
+  @Test(arguments: [true, false])
+  func theListAndNotTheRampDecidesWhoIsDialed(ramp: Bool) async throws {
     try await withRig { rig in
       let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
-      await RemoteDaemons.$rampOverride.withValue(false) { await tunnel.start() }
+      await RemoteDaemons.$rampOverride.withValue(ramp) { await tunnel.start() }
+      #expect(await settles { await isUp(tunnel) })
+      await tunnel.stop()
+      let dials = rig.sessions.count
+
+      try rig.list.remove(macName: rig.location.projectPath)
+      await RemoteDaemons.$rampOverride.withValue(ramp) { await tunnel.start() }
       try await Task.sleep(for: .seconds(1))
-      #expect(rig.sessions.isEmpty)
+      #expect(rig.sessions.count == dials)
       #expect(await tunnel.state == .idle)
-      #expect(!FileManager.default.fileExists(atPath: rig.directory.path + "/t"))
     }
   }
 
@@ -93,7 +99,8 @@ struct HostTunnelTests: HostTunnelTesting {
   @Test
   func nothingIsDialedWhileAForwarderStillServesTheHost() async throws {
     try await withRig { rig in
-      let forwarder = RemoteSocketForwarder(
+      let forwarder = try RemoteSocketForwarder(
+        logHome: throwawayHome(rig.directory),
         script: { location in
           RemoteSocketForwarder.sshForwardScript(
             claim: "printf free:/remote", check: "printf ino:5",

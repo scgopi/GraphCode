@@ -22,9 +22,31 @@ import Testing
     }
 
     @Test
+    func aForwarderLogsOnlyToTheHomeItWasGiven() async throws {
+      let forwarder = try forwarder()
+      await forwarder.ensureForwarding(to: location)
+      #expect(await settles { count("binds") == 1 })
+      await forwarder.release(location)
+      #expect(await settles { count("ended") == 1 })
+      let log = directory.appendingPathComponent(".graphcode/dials.log")
+      let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+      #expect(lines.count == 2)
+      #expect(lines.first?.contains(" forward bind build-box ") == true)
+      #expect(lines.last?.hasSuffix(" released") == true)
+    }
+
+    @Test
+    func theRealHomeIsNoThrowawayHome() {
+      let real = FileManager.default.homeDirectoryForCurrentUser
+      for home in [real, real.appendingPathComponent("x/../.graphcode")] {
+        #expect(throws: NotThrowaway.self) { try throwawayHome(home) }
+      }
+    }
+
+    @Test
     func aDelegatedHostIsNeverClaimed() async throws {
       try list.add(macName: Self.project)
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       try await Task.sleep(for: .seconds(2))
       #expect(count("claims") == 0)
@@ -35,7 +57,7 @@ import Testing
     @Test
     func aListThatCannotBeReadClaimsNothing() async throws {
       try Data("{".utf8).write(to: list.fileURL)
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       try await Task.sleep(for: .seconds(2))
       #expect(count("claims") == 0)
@@ -45,7 +67,7 @@ import Testing
     @Test
     func anotherHostKeepsItsForwarder() async throws {
       try list.add(macName: "ssh://dev@elsewhere/srv/first")
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
       await forwarder.release(location)
@@ -54,7 +76,7 @@ import Testing
     /// The app's forwarder is another process than the daemon that hands the host over.
     @Test
     func aServingForwarderEndsWhenItsHostIsDelegated() async throws {
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
 
@@ -71,7 +93,7 @@ import Testing
     /// It cannot tell any more whether the socket it serves is still its own to hold.
     @Test(arguments: ["{", "", #"{"projects":[],"version":2}"#, #"{"projects":[],"version":1"#])
     func aServingForwarderEndsWhenTheListIsDamaged(text: String) async throws {
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
 
@@ -84,7 +106,7 @@ import Testing
     /// Damage inside an entry, which only the full read notices.
     @Test
     func theNextEnsureEndsAForwarderTheListNoLongerAllows() async throws {
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
       try Data(#"{"projects":[{"host":1}],"version":1}"#.utf8).write(to: list.fileURL)
@@ -103,7 +125,7 @@ import Testing
     /// What the daemon writes for other hosts is not damage.
     @Test
     func aServingForwarderSurvivesAnotherHostsHandover() async throws {
-      let forwarder = forwarder()
+      let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
       try list.add(macName: "ssh://dev@elsewhere/srv/first")
@@ -115,7 +137,7 @@ import Testing
 
     @Test
     func aStandbyEndsWhenItsHostIsDelegated() async throws {
-      let forwarder = forwarder(claim: "live")
+      let forwarder = try forwarder(claim: "live")
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("claims") >= 2 })
 
@@ -128,19 +150,19 @@ import Testing
       await forwarder.release(location)
     }
 
-    private func forwarder(claim: String = "free") -> RemoteSocketForwarder {
+    private func forwarder(claim: String = "free") throws -> RemoteSocketForwarder {
       let list = list
       let directory = directory
-      return RemoteSocketForwarder(
+      return try RemoteSocketForwarder(
+        logHome: throwawayHome(directory),
         script: { location in
           let forward =
             "trap 'echo x >> \(directory.path)/ended; exit' TERM; "
             + "echo x >> \(directory.path)/binds; while :; do sleep 1; done"
-          return "HOME=\(directory.path); "
-            + RemoteSocketForwarder.sshForwardScript(
-              claim: "echo x >> \(directory.path)/claims; printf '\(claim):/remote'",
-              check: "printf ino:5", forward: forward, host: "build-box", recheck: 1,
-              delegated: RemoteSocketForwarder.delegatedCheck(for: location, in: list))
+          return RemoteSocketForwarder.sshForwardScript(
+            claim: "echo x >> \(directory.path)/claims; printf '\(claim):/remote'",
+            check: "printf ino:5", forward: forward, host: "build-box", recheck: 1,
+            delegated: RemoteSocketForwarder.delegatedCheck(for: location, in: list))
         },
         hostOwnsSocket: { list.hostOwnsSocket($0) })
     }
