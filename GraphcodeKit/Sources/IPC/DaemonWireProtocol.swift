@@ -46,7 +46,7 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   /// What the daemon understands beyond the base protocol (`ClientCapability` names). Only
   /// in a hello response, and absent when there is nothing to list.
   public var capabilities: [String]?
-  /// The version of GraphCode that answers. Only beside `capabilities`.
+  /// The version of GraphCode that answers. Only from a daemon that serves other machines.
   public var software: String?
 
   public init(

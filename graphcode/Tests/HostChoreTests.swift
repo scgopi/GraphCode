@@ -183,6 +183,15 @@ struct HostChoreTests {
     #expect(store.withState { $0.handover.chores[Self.path]?.refusal } == "no space")
   }
 
+  @Test func onlyADaemonThatServesTellsItsVersion() {
+    #expect(
+      RemoteDaemons.$servingOverride.withValue(false) { DaemonIdentity.announcedVersion } == nil)
+    #expect(
+      RemoteDaemons.$servingOverride.withValue(true) { DaemonIdentity.announcedVersion }
+        == DaemonIdentity.version)
+    #expect(DaemonIdentity.readable("0.1.92\u{1B}[31m") == nil)
+  }
+
   @Test(arguments: [
     ("/home/dev/.graphcode/versions/0.1.92-beta1-0a1b2c3d/graphcoded", "0.1.92-beta1"),
     ("/home/dev/.graphcode/versions/0.1.92-0a1b2c3d/graphcoded (deleted)", "0.1.92"),

@@ -533,12 +533,11 @@ public actor DaemonConnectionChannel {
   }
 
   public func sendHelloResponse(
-    selectedVersion: Int, capabilities: [String]? = nil
+    selectedVersion: Int, capabilities: [String]? = nil, software: String? = nil
   ) async throws {
     try await sendJSON(
       DaemonWireEnvelope.helloResponse(
-        selectedVersion: selectedVersion, capabilities: capabilities,
-        software: capabilities == nil ? nil : DaemonIdentity.readable(DaemonIdentity.version)))
+        selectedVersion: selectedVersion, capabilities: capabilities, software: software))
   }
 
   public func sendEvent(_ event: DaemonEvent) async throws {
