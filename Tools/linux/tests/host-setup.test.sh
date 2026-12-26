@@ -378,6 +378,7 @@ sleep 3
 has "is refused before any change" "$(drive install "$work/files-1.0.0" 1.0.0)" 'GraphCode did not install'
 sudo test -e /home/gcforeign/.graphcode/versions && bad "nothing was written" || ok "nothing was written"
 sudo pgrep -u gcforeign graphcoded >/dev/null && ok "and it still runs" || bad "and it still runs"
+has "left messages wait for it to go" "$(as_script outbox)" '^gc:error=foreign-daemon$'
 
 if [[ $failures -gt 0 ]]; then
   echo "host-setup: $failures FAILED"
