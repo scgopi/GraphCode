@@ -78,7 +78,7 @@ public struct DelegatedProjects: Sendable {
     }
   }
 
-  private func read() throws -> [DelegatedProject] {
+  func read() throws -> [DelegatedProject] {
     let data: Data
     do {
       data = try Data(contentsOf: fileURL)
