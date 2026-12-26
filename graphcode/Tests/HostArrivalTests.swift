@@ -241,6 +241,27 @@ struct HostArrivalTests: HostArrivalTesting {
     }
   }
 
+  /// Two passes meet, and the second finds the first at work.
+  @Test
+  func handingOnIsNotLoggedAsAWait() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("host", 2)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      let texts = (0..<20).map(String.init)
+      for text in texts { await registry.handle(post(text, in: macName), connectionID: loop.id) }
+      let lines = LockIsolated<[String]>([])
+      let tap = DaemonLog.shared.tap { line in lines.withValue { $0.append(line) } }
+      defer { DaemonLog.shared.untap(tap) }
+      try written(host, secondsAgo: 61)
+      for _ in 0..<5 { await registry.followArrivals() }
+      #expect(await settles { posts(host) == texts })
+      #expect(
+        !lines.value.contains { $0.contains("event=arrival-waits") && $0.contains(host.project) })
+    }
+  }
+
   @Test
   func aProjectThatHasJustArrivedIsFoundByStatus() async throws {
     try await serving { host in
