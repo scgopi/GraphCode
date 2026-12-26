@@ -67,7 +67,7 @@ struct HandoverScreenTests {
       mayCancel: mayCancel, outcome: outcome)
   }
 
-  private func settle() async { for _ in 0..<20 { await Task.yield() } }
+  private func settle() async { try? await Task.sleep(for: .milliseconds(80)) }
 
   private func sheet(_ store: StoreOf<AppFeature>) -> HandoverState.Sheet? {
     store.withState { $0.handover.sheet }
@@ -173,6 +173,7 @@ struct HandoverScreenTests {
   @Test func aDaemonThatDoesNotAnswerIsNotWaitedForForever() async {
     let store = store()
     store.send(.handover(.handOverTapped(Self.path)))
+    await settle()
     await clock.advance(by: .seconds(134))
     #expect(sheet(store)?.stage == .asking)
     await clock.advance(by: .seconds(2))
@@ -234,5 +235,30 @@ struct HandoverScreenTests {
       .daemonEvent(
         .hostsChanged([HostStatus(host: "ssh://dev@build", state: .connected, projects: [])])))
     #expect(store.withState { !$0.mayRemoveFromHost(Self.path) })
+  }
+
+  @Test func aProjectWithoutARowCanBeTakenBack() async {
+    let other = Self.host + "/srv/closed"
+    let store = store(isRampedOn: false)
+    store.send(.daemonEvent(status([other])))
+    #expect(store.withState { $0.mayTakeBack(other) && !$0.mayHandOver(other) })
+    store.send(.handover(.takeBackTapped(other)))
+    store.send(.handover(.confirmed))
+    await settle()
+    #expect(sent.all == [.takeBack(projectPath: other)])
+  }
+
+  @Test func aHostWithoutAnyProjectOfOursIsListedWithAPathThatNamesIt() {
+    let store = store()
+    let bare = HostStatus(host: "ssh://dev@bare:2222", state: .connected, projects: [])
+    let mine = HostStatus(host: Self.host, state: .connected, projects: [])
+    store.send(.daemonEvent(.hostsChanged([bare, mine])))
+    #expect(store.withState { $0.hostsWithoutProject } == [bare, mine])
+    #expect(store.withState { $0.pathOn(mine) } == Self.path)
+    let path = store.withState { $0.pathOn(bare) }
+    #expect(
+      RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host(of:)) == bare.host)
+    #expect(store.withState { $0.mayRemoveFromHost(path) })
+    #expect(self.store(isAvailable: false).withState { $0.hostsWithoutProject.isEmpty })
   }
 }

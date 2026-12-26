@@ -89,6 +89,7 @@ struct HandoverSheet: View {
     .padding(.vertical, 20)
     .frame(width: 460, alignment: .leading)
     .background(Theme.sheet)
+    .environment(\.colorScheme, .dark)
   }
 
   private var title: String {
@@ -142,7 +143,8 @@ struct HandoverSheet: View {
     case .handOver:
       line(
         "GraphCode on \(host) will run this project. Its loops keep their sessions, and go on "
-          + "while this Mac sleeps or is away. You can take the project back at any time.")
+          + "while this Mac sleeps or is away. You can take the project back whenever \(host) can "
+          + "be reached.")
       if let others = offer?.otherProjects, !others.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
           line("This Mac’s settings will also apply to the projects \(host) already runs:")
@@ -188,12 +190,17 @@ struct HandoverSheet: View {
           warning("\(trouble) It is tried again by itself.")
         }
       }
-      line(
-        progress?.mayCancel == false
-          ? "It can’t be called off any more, because the switch may already have happened."
-          : "You can close this. It goes on, and the project’s row shows how far it is.",
-        isQuiet: true)
+      line(outlook(progress), isQuiet: true)
     }
+  }
+
+  private func outlook(_ progress: HandoverProgress?) -> String {
+    if progress?.isUndoing == true {
+      return "It is being undone. The project goes back to where it was."
+    }
+    return progress?.mayCancel == false
+      ? "It can’t be called off any more, because the switch may already have happened."
+      : "You can close this. It goes on, and the project’s row shows how far it is."
   }
 
   private enum Standing {
@@ -258,7 +265,7 @@ struct HandoverSheet: View {
         Button(confirmLabel, role: sheet.purpose == .remove ? .destructive : nil) {
           send(.confirmed)
         }
-        .keyboardShortcut(.defaultAction)
+        .keyboardShortcut(sheet.purpose == .remove ? nil : .defaultAction)
         .disabled(offer?.obstacle != nil)
       case .asking:
         Button("Cancel") { send(.closed) }.keyboardShortcut(.cancelAction)

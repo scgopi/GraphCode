@@ -133,12 +133,13 @@ struct HostRenderTests {
         graph: LoopGraph(project: ProjectRef(path: LoopGraphScope.globalPath, name: "Graph"))))
     let host = Self.status(Self.away, waiting: 2, also: [other])
     state.projects.append(project(host))
-    state.hosts = [host]
+    state.hosts = [host, HostStatus(host: "ssh://dev@old-box", state: .connected)]
+    state.handover.isAvailable = true
     // Its rows without the `List`, which draws nothing offscreen.
     let sidebar = AppSidebarView(
       store: Store(initialState: state) { EmptyReducer() }, offersCodespaces: false)
     try render(
-      "sidebar-rows", CGSize(width: 260, height: 170),
+      "sidebar-rows", CGSize(width: 260, height: 200),
       VStack(alignment: .leading, spacing: 10) {
         sidebar.projectHeaderRow(for: project(nil))
         sidebar.projectHeaderRow(for: project(Self.status(.connected)))

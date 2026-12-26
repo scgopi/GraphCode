@@ -57,14 +57,28 @@ extension AppFeature.State {
     return !remote.isCodespace
   }
 
+  /// Also for a project whose row is gone: a machine still runs it for this Mac.
   func mayTakeBack(_ path: String) -> Bool {
-    handover.isAvailable && handover.underWay[path] == nil && projects[id: path]?.host != nil
+    handover.isAvailable && handover.underWay[path] == nil
+      && hosts.contains { $0.project(path) != nil }
   }
 
   /// Our daemon is still on the project's host and runs nothing there any more.
   func mayRemoveFromHost(_ path: String) -> Bool {
-    handover.isAvailable && handover.underWay[path] == nil && projects[id: path]?.host == nil
-      && hosts.contains { $0.projects.isEmpty && path.hasPrefix($0.host + "/") }
+    handover.underWay[path] == nil
+      && hostsWithoutProject.contains { path.hasPrefix($0.host + "/") }
+  }
+
+  /// Hosts our daemon is still on although it runs nothing there. Empty where nothing can
+  /// be done about it.
+  var hostsWithoutProject: [HostStatus] {
+    handover.isAvailable ? hosts.filter(\.projects.isEmpty) : []
+  }
+
+  /// A request names a project, and a host without one has none: its root stands for it.
+  func pathOn(_ host: HostStatus) -> String {
+    let known = projects.map(\.id) + welcome.recentProjects.map(\.path)
+    return known.first { $0.hasPrefix(host.host + "/") } ?? host.host + "/"
   }
 }
 
@@ -100,32 +114,11 @@ extension AppFeature {
       return .none
 
     case .progressTapped(let path):
-      if let progress = state.handover.underWay[path] {
-        state.handover.sheet = .init(
-          path: path, purpose: Self.purpose(of: progress), stage: .running(progress))
-      } else if let progress = state.handover.undone.removeValue(forKey: path),
-        let outcome = progress.outcome
-      {
-        state.handover.sheet = .init(
-          path: path, purpose: Self.purpose(of: progress), stage: .over(outcome))
-      }
+      showProgress(of: path, &state)
       return .none
 
     case .confirmed:
-      guard let sheet = state.handover.sheet, case .confirm(let offer) = sheet.stage,
-        offer?.obstacle == nil
-      else { return .none }
-      state.handover.sheet?.stage = .running(nil)
-      switch sheet.purpose {
-      case .handOver:
-        return ask(
-          .handOver(projectPath: sheet.path, confirmedProjects: offer?.otherProjects ?? []),
-          answerWithin: .seconds(135))
-      case .takeBack:
-        return ask(.takeBack(projectPath: sheet.path), answerWithin: .seconds(135))
-      case .remove:
-        return ask(.removeFromHost(projectPath: sheet.path), answerWithin: .seconds(375))
-      }
+      return confirm(&state)
 
     case .cancelTapped:
       guard let sheet = state.handover.sheet, case .running(let progress?) = sheet.stage,
@@ -147,6 +140,35 @@ extension AppFeature {
       default: break
       }
       return .none
+    }
+  }
+
+  private func showProgress(of path: String, _ state: inout State) {
+    if let progress = state.handover.underWay[path] {
+      state.handover.sheet = .init(
+        path: path, purpose: Self.purpose(of: progress), stage: .running(progress))
+    } else if let progress = state.handover.undone.removeValue(forKey: path),
+      let outcome = progress.outcome
+    {
+      state.handover.sheet = .init(
+        path: path, purpose: Self.purpose(of: progress), stage: .over(outcome))
+    }
+  }
+
+  private func confirm(_ state: inout State) -> Effect<Action> {
+    guard let sheet = state.handover.sheet, case .confirm(let offer) = sheet.stage,
+      offer?.obstacle == nil
+    else { return .none }
+    state.handover.sheet?.stage = .running(nil)
+    switch sheet.purpose {
+    case .handOver:
+      return ask(
+        .handOver(projectPath: sheet.path, confirmedProjects: offer?.otherProjects ?? []),
+        answerWithin: .seconds(135))
+    case .takeBack:
+      return ask(.takeBack(projectPath: sheet.path), answerWithin: .seconds(135))
+    case .remove:
+      return ask(.removeFromHost(projectPath: sheet.path), answerWithin: .seconds(375))
     }
   }
 

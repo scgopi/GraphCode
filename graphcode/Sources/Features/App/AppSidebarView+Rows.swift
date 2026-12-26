@@ -123,23 +123,34 @@ extension AppSidebarView {
   @ViewBuilder
   var withoutRowGroup: some View {
     let paths = store.projectsWithoutRow.map(\.path)
-    if !paths.isEmpty {
+    let idle = store.hostsWithoutProject
+    if !paths.isEmpty || !idle.isEmpty {
       Text("Running on Other Machines")
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
         .selectionDisabled()
       ForEach(paths, id: \.self) { path in
         if let host = store.hosts.first(where: { $0.project(path) != nil }) {
-          ProjectWithoutRow(status: host, path: path) {
-            store.send(
-              .welcome(
-                .recentProjectTapped(
-                  ProjectRef(path: path, name: ProjectWithoutRow.name(of: path)))))
-          }
-          .selectionDisabled()
+          ProjectWithoutRow(status: host, path: path) { show(path) }
+            .contextMenu {
+              Button("Show") { show(path) }
+              HandoverMenuItems(store: store, path: path)
+            }
+            .selectionDisabled()
         }
       }
+      ForEach(idle, id: \.host) { host in
+        HostWithoutProject(status: host)
+          .contextMenu { HandoverMenuItems(store: store, path: store.state.pathOn(host)) }
+          .selectionDisabled()
+      }
     }
+  }
+
+  private func show(_ path: String) {
+    store.send(
+      .welcome(
+        .recentProjectTapped(ProjectRef(path: path, name: ProjectWithoutRow.name(of: path)))))
   }
 
   func sidebarGlyph(for project: ProjectFeature.State) -> String {
