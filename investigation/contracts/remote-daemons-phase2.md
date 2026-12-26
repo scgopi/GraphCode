@@ -51,7 +51,7 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
   GraphCode there) and saved messages stay saved.
 - Ignore names in the list that are not known. Accept the field in a hello response only.
 - The answer to a relayed command says whether it is final. A response means applied. An
-  error with the code `relay_refused` means the host will never apply it, and only that
+  error with the code `relayRefused` means the host will never apply it, and only that
   removes a saved message without delivery. Any other error, known or not, means try again
   later; no answer means the outcome is unknown, and the retry carries the same id. A command
   too large to send at all is refused by the sender.
