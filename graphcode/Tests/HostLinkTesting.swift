@@ -109,7 +109,7 @@ actor SeenUpdates {
     case .event(.nodesChanged(let path, _, let nodes)):
       paths.insert(path)
       live[path, default: []].formUnion(nodes.map(\.id))
-    case .event, .reached: break
+    case .event, .reached, .version: break
     }
   }
 }
