@@ -1986,8 +1986,7 @@ public actor ProjectRegistry {
   private func askOwner(of path: String) {
     Task {
       let before = ownership.refusal(path)
-      // Not during a handover, which changes the answer.
-      try? await gate.work(on: path) { await self.ownership.askHost(about: path) }
+      await ownership.askHost(about: path)
       let refusal = ownership.refusal(path)
       guard refusal != before else { return }
       await followOwners()

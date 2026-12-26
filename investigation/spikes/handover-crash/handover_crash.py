@@ -28,6 +28,7 @@ bin_dir = os.path.abspath(sys.argv[1])
 zmx_source = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/.graphcode/bin/zmx")
 runs = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 POINTS = ["saved", "frozen", "held", "opened", "started", "released"]
+ONLY = sys.argv[4:]
 failures = 0
 
 
@@ -48,6 +49,8 @@ class Run:
         self.support, self.project = f"{self.root}/s", f"{self.root}/proj"
         for directory in (f"{self.support}/bin", self.project, f"{self.root}/home", f"{self.root}/zmx"):
             os.makedirs(directory)
+        # Without the feature a daemon keeps queued follow-ups in memory only.
+        open(f"{self.support}/remote-daemons.on", "w").close()
         self.zmx = f"{self.support}/bin/zmx"
         shutil.copy(zmx_source, self.zmx)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ZMX", "GRAPHCODE"))}
@@ -103,11 +106,19 @@ class Run:
         except FileNotFoundError:
             return []
 
+    def saved_mail(self):
+        folder = f"{self.support}/projects"
+        for name in os.listdir(folder):
+            if name.endswith(".json") and not name.endswith(".mailroom.json"):
+                with open(f"{folder}/{name}") as file:
+                    return json.dumps(json.load(file).get("savedMail"))
+
     def freezes(self):
         folder = f"{self.support}/handover"
         return [f"{folder}/{n}" for n in os.listdir(folder) if n.endswith(".freeze")]
 
     def play(self):
+        crash = [f"{bin_dir}/handover-crash"]
         self.start()
         code, output = self.cli("node", "create", self.project, "--title", "Busy", "--type", "main")
         node = re.search(r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", output)
@@ -120,9 +131,9 @@ class Run:
         self.run(self.zmx, "set", self.session, "presence=busy")
         code, output = self.cli("node", "send", self.project, node, "--follow-up", "message-1")
         self.check("message-1 accepted", code == 0, output)
+        self.check("message-1 is on the disk", "message-1" in self.saved_mail(), self.saved_mail())
         self.kill()
 
-        crash = [f"{bin_dir}/handover-crash"]
         code, output = self.run(*crash, "prepare", self.support, self.project, node)
         self.check("prepared", code == 0, output)
         code, output = self.run(*crash, "freeze", self.support, self.project, node)
@@ -166,7 +177,7 @@ class Run:
             shutil.rmtree(self.root)
 
 
-for point in POINTS:
+for point in ONLY or POINTS:
     for number in range(runs):
         run = Run(point)
         try:
