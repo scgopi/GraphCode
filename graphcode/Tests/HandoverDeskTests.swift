@@ -201,27 +201,27 @@ struct HandoverDeskTests {
 
   // MARK: - Requests
 
+  /// Each about a project of its own: one that has no answer yet takes only a cancel.
   @Test
   func whatAPersonAsksForReachesTheEngine() async throws {
     try await RemoteDaemons.$rampOverride.withValue(true) {
       try await withRegistry { registry, made in
         let app = await window(registry, Self.v2)
+        let paths = (0..<4).map { "\(Self.project)\($0)" }
         let requests: [HandoverRequest] = [
-          .preview(projectPath: Self.project),
-          .handOver(projectPath: Self.project, confirmedProjects: ["/srv/other"]),
-          .takeBack(projectPath: Self.project), .cancel(projectPath: Self.project),
+          .preview(projectPath: paths[0]),
+          .handOver(projectPath: paths[1], confirmedProjects: ["/srv/other"]),
+          .takeBack(projectPath: paths[2]), .cancel(projectPath: paths[3]),
         ]
-        let engine = try #require(made.engine)
-        for (index, request) in requests.enumerated() {
-          #expect(
-            await settles {
-              let result = await registry.apply(.handover(request), connectionID: app.id)
-              guard result?.error == nil else { return false }
-              return await settles { await engine.calls.count == index + 1 }
-            })
+        for request in requests {
+          let result = await registry.apply(.handover(request), connectionID: app.id)
+          #expect(result?.error == nil)
         }
-        #expect(await engine.calls == requests)
-        let offer = HandoverOffer(projectPath: Self.project, otherProjects: ["/srv/other"])
+        let engine = try #require(made.engine)
+        #expect(await settles { await engine.calls.count == requests.count })
+        let calls = await engine.calls
+        #expect(calls.sorted { $0.projectPath < $1.projectPath } == requests)
+        let offer = HandoverOffer(projectPath: paths[0], otherProjects: ["/srv/other"])
         #expect(await sees(app, [.underWay([]), .offer(offer)]))
       }
     }
