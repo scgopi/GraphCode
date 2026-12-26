@@ -354,6 +354,41 @@ struct HandoverWholeTests: ProjectHubTesting {
 }
 
 extension HandoverWholeTests {
+  /// Its daemon goes while messages for this Mac are still there, or went before this Mac's
+  /// daemon was started again.
+  @Test(arguments: [true, false])
+  func messagesLeftOnTheHostAreFetchedAfterARemoval(_ byAPerson: Bool) async throws {
+    try await withWorld { world in
+      if byAPerson {
+        try await handOver(world)
+        try await world.director.takeBack(world.project)
+        #expect(await world.ended() == .finished)
+      }
+      let left = LeftOutbox(world.host.support)
+      let outbox = try RelayOutbox(
+        host: HubRelay.peer, directory: left.file.deletingLastPathComponent())
+      try await outbox.save(
+        RelayedCommand(
+          origin: "the host", projectPath: world.project,
+          command: .mailroomPost(text: "left", topic: nil, from: nil)))
+      if byAPerson {
+        try await world.director.removeFromHost(world.project)
+      } else {
+        let notes = HandoverLeftovers.directory(in: world.mac.rig.directory)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        let since = Date().timeIntervalSinceReferenceDate
+        try Data(
+          #"{"project":"\#(world.project)","id":"\#(UUID())","since":\#(since)}"#.utf8
+        ).write(to: notes.appendingPathComponent("a.json"))
+        _ = await world.director.underWay()
+      }
+      let mac = ProjectPersistence(baseDirectory: world.mac.rig.directory)
+      #expect(
+        await settles { mac.loadGraph(path: world.project)?.mailroom.map(\.body) == ["left"] })
+      #expect(await settles { left.isTaken })
+    }
+  }
+
   /// What the Mac held cannot get to the host, and a loop there goes on writing. After the time
   /// the host waits, the new one may go first.
   @Test(arguments: [true, false])
