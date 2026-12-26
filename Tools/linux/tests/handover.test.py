@@ -333,13 +333,13 @@ class Mac:
             "SHELL": shutil.which("zsh"),
             "GRAPHCODE_HOST_FILES": f"{self.version}={self.rig.files.version(self.version)}"}
 
-    def start(self):
+    def start(self, waits=True):
         with self.lock:
             with open(f"{self.root}/out", "a") as out:
                 self.process = subprocess.Popen(
                     [f"{self.rig.files.bin}/graphcoded"], env=self.environment, cwd=self.root,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=out)
-        if not until(self.answers, 30):
+        if waits and not until(self.answers, 30):
             raise Failed(f"the Mac's daemon did not start: {self.log()}")
 
     def answers(self):
@@ -521,6 +521,9 @@ class Sender:
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
             f"{len(got)} arrived, once and {order}",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
+        for text, *_, step, words in self.calls:
+            if text in self.sent and text not in got:
+                self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}")
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
 
@@ -713,13 +716,15 @@ class World:
         return until(outcome, 5) or "over"
 
     def unsent(self):
-        """The host's outboxes by name, with how many lines and which numbered messages they hold."""
+        """By outbox on the host: how many messages it has saved, and which nobody has settled."""
         found = {}
-        for name in self.host.files(r"(.*/)?[^/]*outbox[^/]*"):
+        for name in self.host.files(r"relay/outbox-.*"):
             lines = self.host.read(f".graphcode/{name}").splitlines()
-            numbers = sorted({m[0] for m in re.finditer(r"[^\"]*? \d{4}(?=\")", "\n".join(lines))})
-            if lines:
-                found[name] = (len(lines), numbers[:2] + ["..."] + numbers[-2:] if numbers else [])
+            settled = {i for line in lines if '"settled"' in line for i in re.findall(r"[0-9A-F-]{36}", line)}
+            saved = [line for line in lines if '"saved"' in line]
+            left = [line for line in saved if not settled & set(re.findall(r"[0-9A-F-]{36}", line))]
+            texts = [m[0] for line in left if (m := re.search(r"[a-zA-Z, ]+ \d{4}", line))]
+            found[name[:20]] = (f"{len(saved)} saved, {len(left)} not settled", runs(texts))
         return found
 
     def look_if_stuck(self):
@@ -940,7 +945,9 @@ def in_every_step(world, name, act):
     world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
     order = TO_HOST if name == "handOver" else TO_MAC
     seen = {place.split()[0] for place in places}
-    world.expect(f"it was disturbed in {len(places)} places: {', '.join(places)}", "own asked" in places)
+    # The steps of a return take milliseconds, so there one of the last is enough.
+    late = {"own asked"} if name == "handOver" else set(order[order.index("own"):]) | {"own asked"}
+    world.expect(f"it was disturbed in {len(places)} places: {', '.join(places)}", late & set(places))
     if missed := [step for step in order if step not in seen]:
         world.say(f"     {world.name}: too short to be hit: {', '.join(missed)}")
 
@@ -961,11 +968,39 @@ def disturbed(world, act):
         world.check(owner, f"after {name}")
 
 
+def mac_killed_delivering(world):
+    """The Mac's daemon dies in the last steps of a return, with messages waiting that it held."""
+    world.make_project()
+    for number in range(1, 7):
+        world.move("handOver")
+        since = world.begin("takeBack")
+        held = [
+            subprocess.Popen(
+                [f"{world.rig.files.bin}/graphcode", "mail", "post", world.path, f"held {number}-{n}"],
+                env=world.mac.environment, cwd=world.mac.root, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True) for n in range(8)]
+        wanted = ("deliver",) if number % 2 else ("take", "start", "deliver")
+        until(lambda: world.mac.place() in (*wanted, "letGo", "finish", "close", None), HANDOVER_LIMIT, 0.001)
+        place = world.mac.place()
+        world.mac.stop(signal.SIGKILL)
+        told = [(post.communicate()[0].strip(), post.returncode) for post in held]
+        world.mac.start()
+        outcome = world.finish(since)
+        world.expect(f"killed in {place}, the return ends", outcome in ("finished", "over"), outcome)
+        time.sleep(2)
+        room = world.room(world.mac, world.path)
+        sent = [f"held {number}-{n}" for n, (_, code) in enumerate(told) if code == 0]
+        counts = [room.count(text) for text in sent]
+        world.expect(f"the {len(sent)} posts told as sent are there once", counts == [1] * len(sent), (counts, told))
+        world.check("mac", f"return {number}")
+
+
 def mac_killed(world):
     """The Mac's daemon dies in each step and is started again."""
     def act():
         world.mac.stop(signal.SIGKILL)
-        world.mac.start()
+        # It goes on by itself at once, faster than anybody could wait for its answer.
+        world.mac.start(waits=False)
 
     disturbed(world, act)
 
@@ -1253,6 +1288,7 @@ SCENARIOS = {
     "without_systemd": (there_and_back, "detached"),
     "made_on_host": (made_on_host, "systemd"),
     "mac_killed": (mac_killed, "systemd"),
+    "mac_killed_delivering": (mac_killed_delivering, "systemd"),
     "host_killed": (host_killed, "systemd"),
     "link_cut": (link_cut, "systemd"),
     "link_cut_detached": (link_cut, "detached"),
