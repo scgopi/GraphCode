@@ -45,6 +45,8 @@ public struct DelegatedProjects: Sendable {
 
   public static let fileName = "remote-delegated.json"
   private static let version = 1
+  /// The one line `change` writes, for `grep`.
+  static let framePattern = #"^{"projects":\[.*\],"version":\#(version)}$"#
   private static let writeLock = NSLock()
 
   public let fileURL: URL
@@ -68,25 +70,36 @@ public struct DelegatedProjects: Sendable {
   }
 
   public func load() throws -> [DelegatedProject] {
+    do {
+      return try read()
+    } catch ListError.damaged(let reason) {
+      DaemonLog.shared.record("delegated-list-damaged", [("reason", reason)])
+      throw ListError.damaged(reason)
+    }
+  }
+
+  private func read() throws -> [DelegatedProject] {
     let data: Data
     do {
       data = try Data(contentsOf: fileURL)
     } catch CocoaError.fileReadNoSuchFile {
       return []
     } catch {
-      throw damaged("unreadable")
+      throw ListError.damaged("unreadable")
     }
     guard let file = try? JSONDecoder().decode(File.self, from: data) else {
-      throw damaged("not a delegated project list")
+      throw ListError.damaged("not a delegated project list")
     }
-    guard file.version == Self.version else { throw damaged("unknown version \(file.version)") }
+    guard file.version == Self.version else {
+      throw ListError.damaged("unknown version \(file.version)")
+    }
     var macNames: Set<String> = []
     var hostNames: Set<[String]> = []
     for project in file.projects {
       guard let valid = try? DelegatedProject(macName: project.macName, hostName: project.hostName),
         valid == project, macNames.insert(project.macName).inserted,
         project.hostName.map({ hostNames.insert([project.host, $0]).inserted }) ?? true
-      else { throw damaged("an entry is not valid") }
+      else { throw ListError.damaged("an entry is not valid") }
     }
     return file.projects
   }
@@ -140,6 +153,13 @@ public struct DelegatedProjects: Sendable {
     return projects.contains { $0.host == host }
   }
 
+  /// Whether that machine has a project in the list, or `nil` when the list cannot be read.
+  /// Cheap and silent, for asking again and again.
+  func lists(_ location: RemoteProjectLocation) -> Bool? {
+    let host = Self.host(of: location)
+    return (try? read())?.contains { $0.host == host }
+  }
+
   private func change(_ edit: (inout [DelegatedProject]) throws -> Void) throws {
     try Self.writeLock.withLock {
       let before = try load()
@@ -151,10 +171,5 @@ public struct DelegatedProjects: Sendable {
       try encoder.encode(File(version: Self.version, projects: projects))
         .write(to: fileURL, options: .atomic)
     }
-  }
-
-  private func damaged(_ reason: String) -> ListError {
-    DaemonLog.shared.record("delegated-list-damaged", [("reason", reason)])
-    return .damaged(reason)
   }
 }
