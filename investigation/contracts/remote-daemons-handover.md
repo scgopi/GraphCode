@@ -75,7 +75,7 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 - When the host is found to have thawed itself, at the copy or at any step up to `own`, the
   take back starts again at its freeze. After three such rounds in one pass it waits.
 - An undo removes the copy before the service: the program that removes it goes with the
-  service.
+  service. The attempt is closed right before the service goes, for the same reason.
 
 ## On the Mac: who asks whom
 
