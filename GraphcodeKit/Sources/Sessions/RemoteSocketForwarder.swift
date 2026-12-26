@@ -76,7 +76,13 @@ public actor RemoteSocketForwarder {
       return
     #else
       let key = location.authority
-      guard !released.contains(key), !hostOwnsSocket(location) else { return }
+      guard !released.contains(key) else { return }
+      guard !hostOwnsSocket(location) else {
+        if let existing = forwarders.removeValue(forKey: key), existing.isRunning {
+          existing.terminate()
+        }
+        return
+      }
       if let existing = forwarders[key], existing.isRunning { return }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -182,12 +188,18 @@ public actor RemoteSocketForwarder {
   /// A shell test that is true once `location`'s machine is in the delegated list. The
   /// running loop asks it as well as `ensureForwarding`: the app's forwarders belong to
   /// another process than the daemon that hands a machine over.
+  ///
+  /// A file without the exact frame `DelegatedProjects` writes counts as damaged, which is
+  /// true for every machine. Damage inside an entry is beyond a shell; the next
+  /// `ensureForwarding` reads the list in full and ends the loop then.
   static func delegatedCheck(
     for location: RemoteProjectLocation, in list: DelegatedProjects = DelegatedProjects()
   ) -> String {
     let file = RemoteProjectLocation.shellQuoted(list.fileURL.path)
     let host = RemoteProjectLocation.shellQuoted("\"\(DelegatedProjects.host(of: location))\"")
-    return "[ -e \(file) ] && grep -qF -e \(host) \(file) 2>/dev/null"
+    let frame = RemoteProjectLocation.shellQuoted(DelegatedProjects.framePattern)
+    return "[ -e \(file) ] && { ! grep -q -e \(frame) \(file) 2>/dev/null"
+      + " || grep -qF -e \(host) \(file) 2>/dev/null; }"
   }
 
   static let socketExpression = "\"$HOME/.graphcode/graphcoded.sock\""
