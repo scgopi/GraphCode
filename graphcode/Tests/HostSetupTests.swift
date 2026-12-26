@@ -205,7 +205,7 @@ private let goodHost = """
   func anUpdateSendsNothingToAHostWithoutOurDaemon(_ status: String) async throws {
     let runner = HostRunner { _, _ in answered(goodHost + status + "\n") }
     try await delegated { list in
-      await RemoteDaemons.$rampOverride.withValue(false) {
+      _ = await RemoteDaemons.$rampOverride.withValue(false) {
         await #expect(throws: HostSetupError.nothingToUpdate) {
           try await HostSetup(location: location, runner: runner).update(to: Files(), listed: list)
         }
