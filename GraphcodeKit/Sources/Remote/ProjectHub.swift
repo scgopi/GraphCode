@@ -112,10 +112,12 @@ actor ProjectHub {
       projects.removeValue(forKey: path)
       refusals.removeValue(forKey: path)
     }
-    var added: Set<String> = []
+    var changed = Set(
+      gone.compactMap { RemoteProjectLocation.parse(projectPath: $0) }
+        .map(DelegatedProjects.host(of:)))
     for project in listed where projects[project.macName] == nil {
       let path = project.macName
-      added.insert(project.host)
+      changed.insert(project.host)
       projects[path] = HostedProject(
         path: path, lastKnown: graphs.load(path) ?? lastKnown(path)?.wireSnapshot(),
         replayStore: replayStore, save: { [graphs] in graphs.save($0) },
@@ -132,7 +134,7 @@ actor ProjectHub {
       Task {
         // Does nothing once started. It does not start while the list cannot be read.
         await host.link.start()
-        if added.contains(name) { await host.link.openNewProjects() }
+        if changed.contains(name) { await host.link.openNewProjects() }
         // A command the host asked to have again later is tried on every pass.
         await self.drain(name)
       }

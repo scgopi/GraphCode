@@ -297,6 +297,7 @@ public actor ProjectRegistry {
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
+  private lazy var hubNames = HubNames(directory: persistenceDirectory)
   private var hubPass = 0
 
   public func addConnection(
@@ -798,6 +799,7 @@ public actor ProjectRegistry {
   // MARK: - Commands
 
   public func handle(_ command: DaemonCommand, connectionID: UUID) async {
+    let command = (try? hubNames.translate(command)) ?? command
     if runApart(command, connectionID: connectionID) { return }
     guard let result = await apply(command, connectionID: connectionID),
       let message = result.error,
@@ -835,10 +837,17 @@ public actor ProjectRegistry {
   /// concurrent disconnect or command from turning a rejected mutation into a stale
   /// successful graph response.
   public func apply(
-    _ command: DaemonCommand,
+    _ named: DaemonCommand,
     connectionID: UUID
   ) async -> ProjectRegistryCommandResult? {
     guard let channel = connections[connectionID] else { return nil }
+    let command: DaemonCommand
+    do {
+      command = try hubNames.translate(named)
+    } catch {
+      return ProjectRegistryCommandResult(
+        error: "this names a project that is not on this machine: \(error)")
+    }
     let broadcastErrors: Bool
     if case .v2 = channel.mode {
       broadcastErrors = false
@@ -1201,6 +1210,16 @@ public actor ProjectRegistry {
     case .relayedCommand(let relayed):
       return await relay(relayed, mode: channel.mode)
 
+    case .nameProjects(let pairs):
+      guard case .v2 = channel.mode, RemoteDaemons.isHost(directory: persistenceDirectory) else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      do {
+        try hubNames.replace(with: pairs)
+      } catch {
+        return ProjectRegistryCommandResult(error: "the names could not be taken: \(error)")
+      }
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1270,7 +1289,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand:
+      .importProjectChecked, .relayedCommand, .nameProjects:
       return nil
     }
   }

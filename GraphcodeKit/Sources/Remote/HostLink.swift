@@ -153,11 +153,13 @@ public actor HostLink {
     await tunnel.stop()
   }
 
-  /// Opens projects added to the delegated list since the host was connected to.
+  /// Opens projects added to the delegated list since the host was connected to, and tells
+  /// the host which are its own now.
   public func openNewProjects() async {
     guard isReady, !isOpening else { return }
     do {
       try await openProjects()
+      tellNames()
     } catch {
       // Events held for a project whose answer never came are lost with it.
       connection?.close()
@@ -362,6 +364,7 @@ public actor HostLink {
     guard !Task.isCancelled, self.connection === connection else { return }
     isReady = true
     change(to: .connected)
+    tellNames()
     await reader.value
   }
 
@@ -409,6 +412,20 @@ public actor HostLink {
       guard refusals[project.macName] != reason else { continue }
       refusals[project.macName] = reason
       publish.yield(.projectRefused(macName: project.macName, reason: reason))
+    }
+  }
+
+  /// The host works without them, so nothing waits for the answer.
+  private func tellNames() {
+    guard let pairs = try? list.names(onHost: DelegatedProjects.host(of: location)).pairs
+    else { return }
+    Task { [weak self] in
+      guard let self else { return }
+      do {
+        _ = try await request(.nameProjects(pairs), limit: timing.open)
+      } catch {
+        DaemonLog.shared.record("host-link", [("names-not-taken", "\(error)")])
+      }
     }
   }
 
