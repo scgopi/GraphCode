@@ -104,8 +104,9 @@ actor HubGateway {
   }
 
   /// A folder on this machine that belongs to a project the Mac still runs, by the Mac's
-  /// name for it, or else a folder on the Mac itself, exactly as the Mac's list spells it. The Mac's list does not say which of its hosts this one is, so a folder
-  /// that fits two of them is refused. Both sides are paths here, so both follow links.
+  /// name for it, or else a folder on the Mac itself, exactly as the Mac's list spells it.
+  /// The list does not say which of the Mac's hosts this one is, so a folder that fits two
+  /// of them is refused. Both sides are paths here, so both follow links.
   func reach(folder: String) async -> Reach {
     let here = ProjectRegistry.canonicalize(folder)
     let current = await askForProjects()
