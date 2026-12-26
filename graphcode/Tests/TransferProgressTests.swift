@@ -78,11 +78,11 @@ struct TransferProgressTests {
     let steps = LockIsolated<[TransferStep]>([])
 
     let reported = try #require(
-      await persistence.createExportBundle(
+      try await persistence.createExportBundle(
         for: graph.nodes.map(\.id), from: graph, projectPath: project.path,
         progress: { step in steps.withValue { $0.append(step) } }))
     let plain = try #require(
-      await persistence.createExportBundle(
+      try await persistence.createExportBundle(
         for: graph.nodes.map(\.id), from: graph, projectPath: project.path))
 
     #expect(steps.value.last == .fetchingSessions(done: 2, total: 2))
@@ -134,7 +134,7 @@ struct TransferProgressTests {
     let project = ProjectRef(path: root.path, name: "app")
     let graph = LoopGraph(project: project, nodes: IdentifiedArray(uniqueElements: Self.nodes(2)))
     let bundle = try #require(
-      await ProjectPersistence(baseDirectory: root).createExportBundle(
+      try await ProjectPersistence(baseDirectory: root).createExportBundle(
         for: graph.nodes.map(\.id), from: graph, projectPath: project.path))
     let zip = root.appendingPathComponent("b.zip")
     #expect(bundle.writeToZip(at: zip.path) != nil)
