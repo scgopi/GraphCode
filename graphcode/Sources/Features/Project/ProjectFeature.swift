@@ -192,6 +192,11 @@ struct ProjectFeature {
     /// Cut, paste-to-move and the edge drag's refusals — see `ProjectFeature+Rewire`.
     var rewire = RewireState()
 
+    /// The machine whose daemon runs this project, `nil` when that is this Mac.
+    var host: HostStatus?
+    /// Counts what was asked for and held while the host is away, so the notice can answer.
+    var heldRequests = 0
+
     var id: String { graph.project.path }
 
     init(graph: LoopGraph) {

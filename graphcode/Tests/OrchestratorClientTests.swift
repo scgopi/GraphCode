@@ -1,7 +1,7 @@
 import Foundation
-import GraphcodeKit
 import Testing
 
+@testable import GraphcodeKit
 @testable import graphcode
 
 #if canImport(Darwin)
@@ -84,6 +84,23 @@ struct OrchestratorClientTests {
     // The whole point: the reply reached the subscriber because there is exactly one
     // socket. Two would have put it on the unread one.
     #expect(daemon.acceptedConnectionCount == 1)
+  }
+
+  @Test
+  func theHostsAreAskedForOnlyWhileSomethingUsesThem() async throws {
+    for isServing in [false, true] {
+      let daemon = try StubDaemon()
+      defer { daemon.stop() }
+      let client = OrchestratorClient.live(socketPath: daemon.socketPath)
+      try await RemoteDaemons.$servingOverride.withValue(isServing) {
+        try await client.send(.listRecentProjects)
+      }
+      let hosts = isServing ? [ClientCapability.hostsV1.rawValue] : []
+      #expect(
+        await daemon.nextCommand()
+          == .announce(capabilities: [ClientCapability.nodesChanged.rawValue] + hosts))
+      #expect(await daemon.nextCommand() == .listRecentProjects)
+    }
   }
 
   @Test

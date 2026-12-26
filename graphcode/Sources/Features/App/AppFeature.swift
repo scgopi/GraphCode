@@ -89,6 +89,8 @@ struct AppFeature {
     /// `AppFeature+Workspaces.swift`.
     var workspaces = WorkspacesState()
     var transfers = TransferTrayFeature.State()
+    /// The machines that run loops of their own — see `AppFeature+Hosts.swift`.
+    var hosts: [HostStatus] = []
 
     /// Up on first launch (`.task` checks the persisted flag) and whenever the
     /// sidebar's help button asks for it again.
@@ -302,7 +304,10 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> {
+  var body: some ReducerOf<Self> { HostGuard(base: online) }
+
+  @ReducerBuilder<State, Action>
+  private var online: some ReducerOf<Self> {
     Scope(state: \.welcome, action: \.welcome) {
       WelcomeFeature()
     }
@@ -703,7 +708,13 @@ extension AppFeature {
       // "up to date" — a launch must never raise an alert about updates.
       // Ramps refresh once per launch, silently — the cached copy answers reads
       // until this lands, and a failure keeps the last good configuration.
-      .run { _ in await FeatureRamps.refresh() },
+      .run { _ in
+        await FeatureRamps.refresh()
+        // The connection was announced before the ramps were known.
+        guard RemoteDaemons.isServing else { return }
+        try? await orchestratorClient.send(
+          .announce(capabilities: OrchestratorClient.capabilities))
+      },
       // A fresh install has an empty template library, and an empty ⌘T picker teaches
       // nothing about what the five loop types are for. Writes the shipped briefs
       // once and never again, so a starter somebody deleted stays deleted.
@@ -758,7 +769,7 @@ extension AppFeature {
     recordVisit(.loop(projectPath: path, nodeID: nodeID), &state)
     // A finished loop's session may have been ended to free the machine. The daemon brings
     // the conversation back — the pane of a Codex, remote, or unbanked loop waits for it.
-    guard node.isResolved, node.state != .stopped else { return .none }
+    guard node.isResolved, node.state != .stopped, !state.isHostAway(path) else { return .none }
     return .run { _ in
       try? await orchestratorClient.send(
         .graphCommand(projectPath: path, command: .resumeSession(nodeID)))

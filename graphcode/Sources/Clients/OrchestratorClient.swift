@@ -82,6 +82,12 @@ enum OrchestratorClientError: Error, Equatable {
 extension OrchestratorClient: DependencyKey {
   static let liveValue: OrchestratorClient = live(socketPath: DaemonSocketPath.url)
 
+  /// What this app can read. An announcement replaces the one before, so it is always whole.
+  static var capabilities: [String] {
+    let hosts: [ClientCapability] = RemoteDaemons.isServing ? [.hostsV1] : []
+    return ([.nodesChanged] + hosts).map(\.rawValue)
+  }
+
   /// One `DaemonConnection` per client — `connect` and `send` deliberately share it, see
   /// `DaemonConnection.connection`. Parameterized on the socket path so tests can point
   /// a client at a socket they own instead of the real daemon's.
@@ -446,7 +452,7 @@ private actor AppDaemonConnection {
         let connection = try await connectAsync()
         do {
           let announce = try JSONEncoder().encode(
-            DaemonCommand.announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+            DaemonCommand.announce(capabilities: OrchestratorClient.capabilities))
           try await connection.sendFrame(announce)
           return connection
         } catch {

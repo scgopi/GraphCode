@@ -8,6 +8,8 @@ import SwiftUI
 /// the moment its Claude Code session exits (see `LoopWorkspaceFeature.primarySurfaceExited`).
 struct LoopWorkspaceView: View {
   @Bindable var store: StoreOf<LoopWorkspaceFeature>
+  var host: HostStatus?
+  var heldRequests = 0
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
@@ -185,12 +187,18 @@ struct LoopWorkspaceView: View {
       // create it first — switching tabs looked like nothing happened. Keeping every
       // tab's `NSView` alive underneath means switching is instant and shows exactly
       // what that tab's shell was doing, not a fresh reattach.
-      ZStack {
-        ForEach(store.layout.tabs) { tab in
-          let isSelected = tab.id == store.layout.selectedTabID
-          paneContent(for: tab)
-            .opacity(isSelected ? 1 : 0)
-            .allowsHitTesting(isSelected)
+      // Not mounted while the loop's machine is away: a new surface would only dial it.
+      if let host, !host.isLive(store.projectPath) {
+        HostNotice(status: host, path: store.projectPath, heldRequests: heldRequests)
+        HostAwayPane(status: host, path: store.projectPath)
+      } else {
+        ZStack {
+          ForEach(store.layout.tabs) { tab in
+            let isSelected = tab.id == store.layout.selectedTabID
+            paneContent(for: tab)
+              .opacity(isSelected ? 1 : 0)
+              .allowsHitTesting(isSelected)
+          }
         }
       }
     }

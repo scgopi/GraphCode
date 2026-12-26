@@ -247,6 +247,7 @@ struct NodeDraftForm: View {
 
   private var isCreateEnabled: Bool {
     store.draft.isValid && !store.draftBlocksOnTokens && !store.draftAttachments.isUploading
+      && !store.isHostAway
   }
 
   /// The primary button says what Create will actually do — and when a template
@@ -264,6 +265,7 @@ struct NodeDraftForm: View {
 
   /// Which field is missing, in the words of the thing that is missing.
   var disabledReason: String? {
+    if let away = store.hostAwayReason { return away }
     guard !store.draft.isValid || store.draftBlocksOnTokens else { return nil }
     if let first = store.unfilledTokens.first {
       return "Fill in {\(first)} to continue"

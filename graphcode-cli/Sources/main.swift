@@ -190,16 +190,6 @@ func projectRef(_ opened: LoopGraph?, _ projectPath: String) -> ProjectRef {
   opened?.project ?? ProjectRef(path: projectPath, name: projectPath)
 }
 
-/// Every mutating verb waits for the `.graphChanged` broadcast its own command caused,
-/// then prints the resulting graph. That's the daemon's only acknowledgement — it has no
-/// request/response correlation — and it doubles as useful output.
-///
-/// A read-only verb (`status`, which passes no commands) has to stop after the snapshot
-/// `.openProject` already replied with: nothing further was sent, so nothing further will
-/// be broadcast, and waiting for a second event blocks forever. That hang used to hide on
-/// a busy project, where an unrelated broadcast — a presence or usage update from some
-/// other loop — would arrive and be mistaken for the acknowledgement, so `status`
-/// appeared to work and hung only on quiet projects.
 /// How the machine that owns `path` is, or `nil` when that is this Mac or nobody says. On a
 /// connection of its own, so that a daemon which does not know the question costs a second
 /// and nothing else.
@@ -216,6 +206,16 @@ func hostLine(for path: String) -> String? {
   return hosts.first { $0.project(path) != nil }?.summary(of: path)
 }
 
+/// Every mutating verb waits for the `.graphChanged` broadcast its own command caused,
+/// then prints the resulting graph. That's the daemon's only acknowledgement — it has no
+/// request/response correlation — and it doubles as useful output.
+///
+/// A read-only verb (`status`, which passes no commands) has to stop after the snapshot
+/// `.openProject` already replied with: nothing further was sent, so nothing further will
+/// be broadcast, and waiting for a second event blocks forever. That hang used to hide on
+/// a busy project, where an unrelated broadcast — a presence or usage update from some
+/// other loop — would arrive and be mistaken for the acknowledgement, so `status`
+/// appeared to work and hung only on quiet projects.
 func runAndPrintGraph(
   projectPath: String, _ commands: [DaemonCommand], hostLine showsHost: Bool = false
 ) throws {

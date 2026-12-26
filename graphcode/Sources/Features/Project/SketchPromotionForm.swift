@@ -130,7 +130,7 @@ struct SketchPromotionForm: View {
         .font(.system(size: 12.5))
         .foregroundStyle(.white.opacity(0.7))
       Spacer(minLength: 8)
-      if store.promotion == nil, let hint = missingFieldHint {
+      if let hint = store.hostAwayReason ?? (store.promotion == nil ? missingFieldHint : nil) {
         Text(hint)
           .font(.system(size: 11.5))
           .foregroundStyle(.white.opacity(0.62))
@@ -149,7 +149,7 @@ struct SketchPromotionForm: View {
   }
 
   private var promoteButton: some View {
-    let isValid = store.promotion != nil
+    let isValid = store.promotion != nil && !store.isHostAway
     return Button {
       store.send(.promotionConfirmed)
     } label: {
