@@ -547,8 +547,14 @@ import GraphcodeKit
       let connection = connectionCounter.next()
       let peer = SocketPeer.pid(of: fileDescriptor)
       let connected = Date()
-      // `addConnection` opens this connection's outbound channel as it registers it.
-      await registry.addConnection(id: connectionID, fileDescriptor: fileDescriptor)
+      // Opens this connection's outbound channel. The registry drops a connection as soon as
+      // a broadcast to it fails, and the client's last command may still be unread: the
+      // descriptor belongs to this loop.
+      await registry.addConnection(
+        id: connectionID,
+        connection: UnixSocketConnection(
+          id: connectionID, fileDescriptor: fileDescriptor, bufferedWrites: true,
+          closesDescriptorOnClose: false))
       // `peer` is the client's pid: what a `graphcode` invocation prints when it times
       // out, so its complaint and these lines can be matched up with no id on the wire.
       DaemonLog.shared.record(

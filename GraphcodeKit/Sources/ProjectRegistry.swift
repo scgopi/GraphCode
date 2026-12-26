@@ -885,10 +885,15 @@ public actor ProjectRegistry {
     await noteArrival(of: command)
     if runApart(command, connectionID: connectionID) { return }
     if await runThroughHub(command, connectionID: connectionID) { return }
-    guard let result = await apply(command, connectionID: connectionID),
-      let message = result.error,
-      let channel = connections[connectionID],
-      case .v1 = channel.mode
+    let isAbandoned = connections[connectionID] == nil
+    guard
+      let result = isAbandoned
+        ? await carryOut(abandoned: command, from: connectionID)
+        : await apply(command, connectionID: connectionID),
+      let message = result.error
+    else { return }
+    noteRefusal(of: command, from: connectionID, message)
+    guard !isAbandoned, let channel = connections[connectionID], case .v1 = channel.mode
     else { return }
     if !result.isHeld, case .graphCommand(let path, _) = command,
       stores[Self.canonicalize(path, platformPaths: platformPaths)] != nil
@@ -897,6 +902,43 @@ public actor ProjectRegistry {
       return
     }
     await send(.errorOccurred(message), to: connectionID)
+  }
+
+  /// A client may hang up once it has sent its command, and a broadcast that fails then removes
+  /// its connection. The command still counts: only the answer falls away.
+  private func carryOut(
+    abandoned command: DaemonCommand, from connectionID: UUID
+  ) async -> ProjectRegistryCommandResult? {
+    guard case .graphCommand(let path, let inner) = command else { return nil }
+    DaemonLog.shared.record(
+      "sender-gone",
+      DaemonRequestContext.fields + [
+        ("kind", command.kindName), ("connection", connectionID.tag),
+      ])
+    return await run(inner, at: path, for: connectionID, mode: .v1, isAbandoned: true)
+  }
+
+  private func noteRefusal(
+    of command: DaemonCommand, from connectionID: UUID, _ reason: String
+  ) {
+    guard case .graphCommand = command else { return }
+    DaemonLog.shared.record(
+      "refused",
+      DaemonRequestContext.fields + [
+        ("kind", command.kindName), ("connection", connectionID.tag),
+        ("sender", connections[connectionID] == nil ? "gone" : "connected"),
+        ("reason", String(reason.prefix(200))),
+      ])
+  }
+
+  /// The mode of a v1 client, or of one that hung up after sending a graph command.
+  private func v1Mode(of connectionID: UUID, for command: DaemonCommand) -> DaemonProtocolMode? {
+    guard let channel = connections[connectionID] else {
+      if case .graphCommand = command { return .v1 }
+      return nil
+    }
+    guard case .v1 = channel.mode else { return nil }
+    return .v1
   }
 
   /// Called by the daemon's session/activity poller. Sequence numbers are persisted with
@@ -931,12 +973,6 @@ public actor ProjectRegistry {
     } catch {
       return ProjectRegistryCommandResult(
         error: "this names a project that is not on this machine: \(error)")
-    }
-    let broadcastErrors: Bool
-    if case .v2 = channel.mode {
-      broadcastErrors = false
-    } else {
-      broadcastErrors = true
     }
     var response: DaemonEvent? = nil
     var error: String? = nil
@@ -1259,45 +1295,7 @@ public actor ProjectRegistry {
       await broadcast(response!)
 
     case .graphCommand(let path, let inner):
-      // Routed the same way the open was, so a client that had its path redirected to the
-      // project containing it addresses that project here too. Without the second half,
-      // the open would land on one graph and every command after it on nothing at all —
-      // silently, which is how a `node create` could look like it hung.
-      switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
-      case .project(let canonicalPath):
-        switch await place(of: canonicalPath) {
-        case .here, .held: break
-        case .unknown(let reason):
-          let refused = ProjectRegistryCommandResult(error: reason)
-          // Older messages for the new owner are still held here, and it goes behind them.
-          guard inner.maySaveForLater, holds.reason(canonicalPath) != nil else { return refused }
-          return await gated(inner, in: canonicalPath, for: connectionID, mode: channel.mode) {
-            refused
-          }
-        case .hosted(let project):
-          return await run(inner, in: project, for: connectionID, mode: channel.mode)
-        }
-        return await gated(inner, in: canonicalPath, for: connectionID, mode: channel.mode) {
-          guard let store = await self.stores[canonicalPath] else {
-            return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
-          }
-          let v2PayloadLimit: Int? =
-            if case .v2 = channel.mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }
-          let requester: UUID? = if case .v1 = channel.mode { connectionID } else { nil }
-          let result = await store.handle(
-            inner, from: requester,
-            serializeCommands: true,
-            broadcastErrors: broadcastErrors,
-            v2PayloadLimit: v2PayloadLimit)
-          switch result {
-          case .applied(let graph):
-            return ProjectRegistryCommandResult(response: .graphChanged(graph))
-          case .rejected(let message, _): return ProjectRegistryCommandResult(error: message)
-          }
-        }
-      case .refused(let reason):
-        error = reason
-      }
+      return await run(inner, at: path, for: connectionID, mode: channel.mode)
 
     case .announce(let capabilities):
       // Reaches every store this connection has already joined too: the app's launch
@@ -1872,7 +1870,7 @@ public actor ProjectRegistry {
     default: return false
     }
     guard !hostedProjects.isEmpty, RemoteProjectLocation.parse(projectPath: named) != nil,
-      let channel = connections[connectionID], case .v1 = channel.mode,
+      v1Mode(of: connectionID, for: command) != nil,
       case .project(let path) = routing(
         for: named, isSidebar: sidebarConnections.contains(connectionID)),
       let project = hostedProjects[path], hub.owner(of: path) == .host
@@ -1892,13 +1890,63 @@ public actor ProjectRegistry {
         result = await deleteLoops(of: project, for: connectionID, mode: .v1)
       default: return
       }
-      if let error = result.error { await send(.errorOccurred(error), to: connectionID) }
+      if let error = result.error {
+        noteRefusal(of: command, from: connectionID, error)
+        await send(.errorOccurred(error), to: connectionID)
+      }
       // After the error, which a client that reads one frame has to read first.
       await project.release(connectionID)
       if hostedTails[connectionID]?.id == id { hostedTails.removeValue(forKey: connectionID) }
     }
     hostedTails[connectionID] = (id, task)
     return true
+  }
+
+  private func run(
+    _ inner: GraphCommand, at path: String, for connectionID: UUID, mode: DaemonProtocolMode,
+    isAbandoned: Bool = false
+  ) async -> ProjectRegistryCommandResult {
+    // Nobody but its sender should hear why an abandoned command was refused.
+    let broadcastErrors: Bool = if case .v1 = mode { !isAbandoned } else { false }
+    // Routed the same way the open was, so a client that had its path redirected to the
+    // project containing it addresses that project here too. Without the second half,
+    // the open would land on one graph and every command after it on nothing at all —
+    // silently, which is how a `node create` could look like it hung.
+    switch routing(for: path, isSidebar: sidebarConnections.contains(connectionID)) {
+    case .project(let canonicalPath):
+      switch await place(of: canonicalPath) {
+      case .here, .held: break
+      case .unknown(let reason):
+        let refused = ProjectRegistryCommandResult(error: reason)
+        // Older messages for the new owner are still held here, and it goes behind them.
+        guard inner.maySaveForLater, holds.reason(canonicalPath) != nil else { return refused }
+        return await gated(inner, in: canonicalPath, for: connectionID, mode: mode) {
+          refused
+        }
+      case .hosted(let project):
+        return await run(inner, in: project, for: connectionID, mode: mode)
+      }
+      return await gated(inner, in: canonicalPath, for: connectionID, mode: mode) {
+        guard let store = await self.stores[canonicalPath] else {
+          return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
+        }
+        let v2PayloadLimit: Int? =
+          if case .v2 = mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }
+        let requester: UUID? = if case .v1 = mode, !isAbandoned { connectionID } else { nil }
+        let result = await store.handle(
+          inner, from: requester,
+          serializeCommands: true,
+          broadcastErrors: broadcastErrors,
+          v2PayloadLimit: v2PayloadLimit)
+        switch result {
+        case .applied(let graph):
+          return ProjectRegistryCommandResult(response: .graphChanged(graph))
+        case .rejected(let message, _): return ProjectRegistryCommandResult(error: message)
+        }
+      }
+    case .refused(let reason):
+      return ProjectRegistryCommandResult(error: reason)
+    }
   }
 
   private func run(
@@ -1957,8 +2005,9 @@ public actor ProjectRegistry {
   /// The Mac's own link speaks v2 and never comes here.
   private func runThroughHub(_ command: DaemonCommand, connectionID: UUID) async -> Bool {
     guard RemoteDaemons.isHost(directory: persistenceDirectory),
-      let channel = connections[connectionID], case .v1 = channel.mode
+      let mode = v1Mode(of: connectionID, for: command)
     else { return false }
+    let channel = connections[connectionID]
     let deadline = HubGateway.answerBy
     var command = command
     var mayOpen = true
@@ -1976,6 +2025,7 @@ public actor ProjectRegistry {
         guard !sidebarConnections.contains(connectionID), !isKnownHere(path) else { return false }
         switch await gateway.reach(folder: path) {
         case .refused(let reason):
+          noteRefusal(of: command, from: connectionID, reason)
           await send(.errorOccurred(reason), to: connectionID)
           return true
         // The Mac refuses to open an unknown name of a remote project, but not of a folder.
@@ -1992,12 +2042,20 @@ public actor ProjectRegistry {
         }
       }
     }
-    if await queueBehindHeld(command, for: connectionID, mode: channel.mode) { return true }
-    await gateway.run(command, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
-      try? await channel.sendEncodedV1Event(data)
+    if await queueBehindHeld(command, for: connectionID, mode: mode) { return true }
+    let sent = command
+    await gateway.run(sent, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
+      do {
+        guard let channel else { throw FramedMessageIO.IOError.connectionClosed }
+        try await channel.sendEncodedV1Event(data)
+      } catch {
+        guard case .errorOccurred(let reason) = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+        else { return }
+        await self.noteRefusal(of: sent, from: connectionID, reason)
+      }
     }
     // It may have left while the Mac was thinking, and then nothing else ends its passage.
-    if connections[connectionID] !== channel { await gateway.leave(connectionID) }
+    if channel == nil || connections[connectionID] !== channel { await gateway.leave(connectionID) }
     return true
   }
 

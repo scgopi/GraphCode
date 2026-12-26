@@ -597,6 +597,16 @@ public enum OutboundChannels {
     return channel.send(data, supersedingKey: supersedingKey)
   }
 
+  /// Ends the outbound half and keeps the descriptor, for a connection whose reader still has
+  /// to take what the client sent before it hung up. The channel stays registered, dead, until
+  /// that reader calls `close`: until then the number cannot be anybody else's.
+  public static func shutdownAndDrain(_ fileDescriptor: Int32) {
+    lock.lock()
+    let channel = channels[fileDescriptor]
+    lock.unlock()
+    channel?.closeAndWait()
+  }
+
   /// Closes the connection's outbound half and releases its descriptor. Takes over the
   /// `close(2)` the connection loop used to perform itself, so the descriptor outlives
   /// any write still in flight on it.
@@ -670,10 +680,17 @@ struct FileIdentity: Equatable {
       stateLock.withLock { _isClosed }
     }
 
-    public func receiveFrame() async throws -> Data {
-      guard !isClosed, fileDescriptor >= 0 else {
-        throw FramedMessageIO.IOError.connectionClosed
+    /// `close` leaves the descriptor to the reader when `closesDescriptorOnClose` is false.
+    /// What the client sent before it hung up is then still read; the shutdown ends the wait
+    /// for more.
+    private var isReadable: Bool {
+      stateLock.withLock {
+        fileDescriptor >= 0 && !isDescriptorClosed && !(_isClosed && closesDescriptorOnClose)
       }
+    }
+
+    public func receiveFrame() async throws -> Data {
+      guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
       let descriptor = fileDescriptor
       return try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
@@ -743,9 +760,7 @@ struct FileIdentity: Equatable {
       var buffer = [UInt8](repeating: 0, count: count)
       var total = 0
       while total < count {
-        guard !isClosed, fileDescriptor >= 0 else {
-          throw FramedMessageIO.IOError.connectionClosed
-        }
+        guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
         if let timeout { try waitUntilReadable(timeout: timeout) }
         let result = buffer.withUnsafeMutableBytes { raw in
           read(fileDescriptor, raw.baseAddress!.advanced(by: total), count - total)

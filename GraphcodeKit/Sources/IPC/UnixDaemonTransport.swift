@@ -199,6 +199,7 @@ import Foundation
     private let stream: UnixSocketByteStream
     private let acceptsWrites: Bool
     private let buffersWrites: Bool
+    private let closesDescriptorOnClose: Bool
     private let writeQueue = DispatchQueue(
       label: "com.graphcode.unix-socket-frame-writes")
     private let stateLock = NSLock()
@@ -210,13 +211,15 @@ import Foundation
       endpoint: DaemonEndpoint = .unixSocket(URL(fileURLWithPath: "")),
       readTimeout: TimeInterval? = nil,
       writeTimeout: TimeInterval? = nil,
-      bufferedWrites: Bool = false
+      bufferedWrites: Bool = false,
+      closesDescriptorOnClose: Bool = true
     ) {
       self.id = id
       self.endpoint = endpoint
       // Compatibility callers use -1 as an intentionally inert descriptor in tests.
       self.acceptsWrites = fileDescriptor >= 0
       self.buffersWrites = bufferedWrites && fileDescriptor >= 0
+      self.closesDescriptorOnClose = closesDescriptorOnClose
       self.stream = UnixSocketByteStream(
         fileDescriptor: fileDescriptor,
         readTimeout: readTimeout,
@@ -345,7 +348,9 @@ import Foundation
         }
         isClosed = true
         stateLock.unlock()
-        if buffersWrites {
+        if buffersWrites, !closesDescriptorOnClose {
+          OutboundChannels.shutdownAndDrain(stream.fileDescriptor)
+        } else if buffersWrites {
           OutboundChannels.close(stream.fileDescriptor)
         } else {
           stream.closeSync()
