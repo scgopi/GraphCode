@@ -14,7 +14,8 @@ public enum HostedTransferError: Error, Equatable, LocalizedError {
     case .hostNotReady(let host):
       return "\(host) runs this project and hasn't been connected yet. Try again once it is."
     case .memoryUnreadable(let host, let detail):
-      return "\(host)'s copy of its loops' memory can't be read, so they weren't exported: \(detail)"
+      return
+        "\(host)'s copy of its loops' memory can't be read, so they weren't exported: \(detail)"
     case .tooLarge(let kilobytes, let host):
       return "With these loops the project would be \(kilobytes) KB. A project that \(host) runs "
         + "takes at most \(HostedTransfer.importLimit / 1024) KB; import fewer loops."
@@ -119,7 +120,8 @@ public enum HostedTransfer {
     let folders = nodeIDs.map {
       RemoteGraphAccess.memoryDirectory(forProjectPath: hostName, nodeID: $0)
     }
-    return (["python3", "-c", program, String(loopMemoryLimit), String(totalMemoryLimit)] + folders)
+    return
+      (["python3", "-c", program, String(loopMemoryLimit), String(totalMemoryLimit)] + folders)
       .map(RemoteProjectLocation.shellQuoted).joined(separator: " ")
   }
 
@@ -160,7 +162,8 @@ public enum HostedTransfer {
     var total = 0
     var memory: [String: [String]] = [:]
     for line in output.split(separator: UInt8(ascii: "\n")) where line.starts(with: prefix) {
-      guard let entry = try? JSONDecoder().decode(Entry.self, from: Data(line.dropFirst(prefix.count))),
+      guard
+        let entry = try? JSONDecoder().decode(Entry.self, from: Data(line.dropFirst(prefix.count))),
         missing.remove(entry.id) != nil
       else { return nil }
       guard let data = entry.data else {
@@ -215,10 +218,11 @@ public enum HostedTransfer {
     _ request: GraphImportRequest, as command: GraphCommand, toProjectPath projectPath: String,
     host: String
   ) async throws {
-    try await blocking {
+    _ = try await blocking {
       let client = try DaemonSocketClient(timeout: confirmationSeconds)
       defer { client.closeConnection() }
-      try deliver(request, as: command, toProjectPath: projectPath, host: host, over: client)
+      return try deliver(
+        request, as: command, toProjectPath: projectPath, host: host, over: client)
     }
   }
 
@@ -231,7 +235,7 @@ public enum HostedTransfer {
         continuation.resume(
           with: Result(catching: work).mapError {
             $0 is DaemonSocketClient.ClientError
-              ? Refused(message: "graphcoded did not answer, so nothing was imported.") : $0
+              ? Refused(message: "graphcoded did not answer.") : $0
           })
       }
     }
@@ -255,12 +259,14 @@ public enum HostedTransfer {
   /// Sends `command`, which carries `request`, and returns once its loops are in the graph.
   /// Safe to repeat after an unknown outcome: the request's ids are fresh, so a graph that
   /// has them already took it, and refuses it if it arrives late.
-  static func deliver(
+  @discardableResult
+  public static func deliver(
     _ request: GraphImportRequest, as command: GraphCommand, toProjectPath projectPath: String,
     host: String, over client: DaemonSocketClient,
     within seconds: TimeInterval = confirmationSeconds
-  ) throws {
-    guard try !holds(request, graph(ofProjectPath: projectPath, over: client)) else { return }
+  ) throws -> LoopGraph {
+    let opened = try graph(ofProjectPath: projectPath, over: client)
+    guard !holds(request, opened) else { return opened }
     let deadline = Date().addingTimeInterval(seconds)
     func unknown(_ detail: String) -> HostedTransferError {
       .outcomeUnknown(host: host, detail: detail)
@@ -269,7 +275,7 @@ public enum HostedTransfer {
       try client.send(.graphCommand(projectPath: projectPath, command: command))
       while Date() < deadline {
         switch try client.waitForEvent(matching: { _ in true }, limit: 1) {
-        case .graphChanged(let graph) where holds(request, graph): return
+        case .graphChanged(let graph) where holds(request, graph): return graph
         case .errorOccurred(let message): throw unknown(message)
         default: continue
         }
