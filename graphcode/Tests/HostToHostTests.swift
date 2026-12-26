@@ -236,7 +236,15 @@ struct HostToHostTests: ProjectHubTesting {
           .graphCommand(projectPath: global, command: command), connectionID: window.id)
         #expect(answer?.error == nil)
       }
-      guard isThere, let far else { return }
+      guard let far else {
+        let told = await settles {
+          await hosts.mac.registry.mailbox(of: global)?.posts.contains {
+            $0.body.contains("Look") && $0.body.contains(hosts.farProject)
+          } == true
+        }
+        #expect(told)
+        return
+      }
       let watcher = Window()
       await far.registry.addConnection(id: watcher.id, connection: watcher)
       #expect(
