@@ -57,9 +57,20 @@ extension AppSidebarView {
       // Label ink for every row's icon, the Graph's included — its accent-blue tint
       // was the one coloured glyph in an otherwise monochrome column and read as a
       // link, not a row.
-      SidebarIcon(systemName: sidebarGlyph(for: project), tint: .primary)
+      if let host = project.host {
+        let look = HostAppearance(host, path: project.id)
+        SidebarIcon(systemName: look.glyph, tint: look.tint).help(host.summary(of: project.id))
+      } else {
+        SidebarIcon(systemName: sidebarGlyph(for: project), tint: .primary)
+      }
       Text(project.graph.project.name).lineLimit(1)
       Spacer()
+      if let host = project.host, host.waitingMessages > 0 {
+        Label("\(host.waitingMessages)", systemImage: "envelope")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .help(host.summary(of: project.id))
+      }
 
       // Trailing and hover-only: + to start a loop in this project,
       // then the disclosure chevron, at the very end. Icons on the left start every
@@ -77,7 +88,8 @@ extension AppSidebarView {
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
-        .help("New Node in \(project.graph.project.name)")
+        .disabled(project.isHostAway)
+        .help(project.hostAwayReason ?? "New Node in \(project.graph.project.name)")
         if canExpand(project) {
           Button {
             toggleExpanded(project.id)
@@ -100,6 +112,29 @@ extension AppSidebarView {
         hoveredRowKey = project.id
       } else if hoveredRowKey == project.id {
         hoveredRowKey = nil
+      }
+    }
+  }
+
+  /// Projects a machine still runs for this Mac after their row was closed or removed.
+  @ViewBuilder
+  var withoutRowGroup: some View {
+    let paths = store.projectsWithoutRow.map(\.path)
+    if !paths.isEmpty {
+      Text("Running on Other Machines")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .selectionDisabled()
+      ForEach(paths, id: \.self) { path in
+        if let host = store.hosts.first(where: { $0.project(path) != nil }) {
+          ProjectWithoutRow(status: host, path: path) {
+            store.send(
+              .welcome(
+                .recentProjectTapped(
+                  ProjectRef(path: path, name: ProjectWithoutRow.name(of: path)))))
+          }
+          .selectionDisabled()
+        }
       }
     }
   }
@@ -128,13 +163,15 @@ extension AppSidebarView {
     // The folder-level counterparts to a loop row's Export/Import: everything in this
     // folder as one bundle, and an import that lands at the folder's top level —
     // regardless of where its canvas happens to be parked.
-    if !project.graph.nodes.isEmpty {
-      Button("Export All Loops…") { send(.projectExportRequested, to: project.id) }
+    HostMenu(reason: project.hostAwayReason) {
+      if !project.graph.nodes.isEmpty {
+        Button("Export All Loops…") { send(.projectExportRequested, to: project.id) }
+      }
+      Button("Import Loops…") { send(.projectImportRequested, to: project.id) }
+      Button("Paste Loops") { send(.projectPasteRequested, to: project.id) }
+      Divider()
+      Button("Delete Loops…", role: .destructive) { projectPendingLoopDeletion = project }
     }
-    Button("Import Loops…") { send(.projectImportRequested, to: project.id) }
-    Button("Paste Loops") { send(.projectPasteRequested, to: project.id) }
-    Divider()
-    Button("Delete Loops…", role: .destructive) { projectPendingLoopDeletion = project }
     Button("Delete \"\(project.graph.project.name)\"…", role: .destructive) {
       projectPendingDelete = project
     }
@@ -290,7 +327,9 @@ extension AppSidebarView {
       }
     }
     .tag(SidebarSelection.node(entry.node.id))
-    .contextMenu { nodeMenu(for: entry.node, in: project.id) }
+    .contextMenu {
+      HostMenu(reason: project.hostAwayReason) { nodeMenu(for: entry.node, in: project.id) }
+    }
   }
 
   func toggleNodeExpanded(_ id: UUID) {

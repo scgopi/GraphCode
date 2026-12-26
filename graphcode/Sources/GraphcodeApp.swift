@@ -84,6 +84,13 @@ struct GraphcodeApp: App {
     // dismissed it before the words had anything on screen to stick to. In Help rather
     // than the sidebar toolbar, where a second item overflowed the column into a » menu.
     .commands {
+      if RemoteDaemons.isServing {
+        CommandGroup(replacing: .appInfo) {
+          Button("About GraphCode") {
+            NSApp.orderFrontStandardAboutPanel(options: AboutPanel.options(note: AboutPanel.note()))
+          }
+        }
+      }
       // Right under About, where every Mac app that can update itself puts it.
       CommandGroup(after: .appInfo) {
         Button("Check for Updates…") {

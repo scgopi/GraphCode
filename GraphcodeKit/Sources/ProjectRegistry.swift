@@ -303,14 +303,34 @@ public actor ProjectRegistry {
   /// Test seam: this Mac's workspaces.
   private var workspaces: [Workspace]?
   /// Projects a daemon on another machine owns. None of them has a store here.
-  private lazy var hub = ProjectHub(
+  private lazy var hub: ProjectHub = ProjectHub(
     directory: persistenceDirectory, graphs: hostedGraphs, replayStore: replayStore,
     makeLink: makeHostLink,
     onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } },
-    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
+    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) },
+    onChange: { [weak self] in Task { await self?.hostBoard.changed() } })
+  private lazy var hostBoard: HostBoard = HostBoard(
+    read: { [weak self] in await self?.hub.statuses() ?? [] },
+    send: { [weak self] in await self?.show(.hostsChanged($0), to: $1) ?? false })
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
+
+  private lazy var handoverDesk = HandoverDesk { [weak self] event, id in
+    await self?.show(.handover(event), to: id) ?? false
+  }
+
+  private func show(_ event: DaemonEvent, to id: UUID) async -> Bool {
+    guard connections[id] != nil else { return false }
+    await send(event, to: id)
+    return true
+  }
+
+  public func connectHandover(
+    _ make: @Sendable (@escaping @Sendable (HandoverProgress) async -> Void) -> any HandoverService
+  ) async {
+    await handoverDesk.connect(make)
+  }
   /// On a host, the way to what this machine does not own.
   private lazy var gateway = HubGateway(
     directory: persistenceDirectory, graphs: hostedGraphs,
@@ -1259,8 +1279,14 @@ public actor ProjectRegistry {
         await stores[path]?.setCapabilities(announced, for: connectionID)
         await hostedProjects[path]?.setCapabilities(announced, for: connectionID)
       }
+      await handoverDesk.announced(announced, by: connectionID)
+      await hostBoard.announced(announced, by: connectionID)
       response = nil
       error = nil
+
+    case .handover(let request):
+      let refusal = await handoverDesk.take(request, from: connectionID)
+      return ProjectRegistryCommandResult(error: refusal)
 
     case .relayedCommand(let relayed):
       return await relay(relayed, mode: channel.mode)
@@ -1360,7 +1386,8 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand, .nameProjects, .hostSettings, .followedTemplates:
+      .importProjectChecked, .relayedCommand, .nameProjects, .hostSettings, .followedTemplates,
+      .handover:
       return nil
     }
   }
@@ -1884,6 +1911,7 @@ public actor ProjectRegistry {
     else { return false }
     let deadline = HubGateway.answerBy
     var command = command
+    var mayOpen = true
     switch command {
     case .listRecentProjects:
       let own = persistence.loadRecentProjects()
@@ -1900,7 +1928,9 @@ public actor ProjectRegistry {
         case .refused(let reason):
           await send(.errorOccurred(reason), to: connectionID)
           return true
-        case .name(let name):
+        // The Mac refuses to open an unknown name of a remote project, but not of a folder.
+        case .name(path, let isCurrent): mayOpen = isCurrent
+        case .name(let name, _):
           let names = ProjectNames([.init(macName: name, hostName: path)])
           do {
             command = try names.translate(command, to: .mac)
@@ -1912,7 +1942,7 @@ public actor ProjectRegistry {
         }
       }
     }
-    await gateway.run(command, for: connectionID, by: deadline) { data in
+    await gateway.run(command, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
       try? await channel.sendEncodedV1Event(data)
     }
     // It may have left while the Mac was thinking, and then nothing else ends its passage.

@@ -82,6 +82,12 @@ enum OrchestratorClientError: Error, Equatable {
 extension OrchestratorClient: DependencyKey {
   static let liveValue: OrchestratorClient = live(socketPath: DaemonSocketPath.url)
 
+  /// What this app can read. An announcement replaces the one before, so it is always whole.
+  static var capabilities: [String] {
+    let hosts: [ClientCapability] = RemoteDaemons.isServing ? [.hostsV1] : []
+    return ([.nodesChanged] + hosts).map(\.rawValue)
+  }
+
   /// One `DaemonConnection` per client — `connect` and `send` deliberately share it, see
   /// `DaemonConnection.connection`. Parameterized on the socket path so tests can point
   /// a client at a socket they own instead of the real daemon's.
@@ -296,7 +302,8 @@ private actor AppDaemonConnection {
         .relayedCommand, .nameProjects, .hostSettings, .followedTemplates:
         // This app socket is v1. Never turn a checked transfer into a legacy import.
         throw OrchestratorClientError.requiresV2TransferConnection
-      case .announce, .listRecentProjects, .listQuickChats, .createQuickChat, .openQuickChat,
+      case .announce, .handover, .listRecentProjects, .listQuickChats, .createQuickChat,
+        .openQuickChat,
         .renameQuickChat, .deleteQuickChat:
         // Quick chats hang off no project, so they need no rejoin — the raw path is the
         // same one `listRecentProjects` takes.
@@ -445,7 +452,7 @@ private actor AppDaemonConnection {
         let connection = try await connectAsync()
         do {
           let announce = try JSONEncoder().encode(
-            DaemonCommand.announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+            DaemonCommand.announce(capabilities: OrchestratorClient.capabilities))
           try await connection.sendFrame(announce)
           return connection
         } catch {

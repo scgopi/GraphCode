@@ -360,7 +360,9 @@ struct AppView: View {
     // are the app's own surfaces and neither needs a folder to exist, so "no projects
     // open yet" must not draw over something the human explicitly opened.
     if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
-      LoopWorkspaceView(store: workspaceStore)
+      let project = store.projects[id: workspaceStore.projectPath]
+      LoopWorkspaceView(
+        store: workspaceStore, host: project?.host, heldRequests: project?.heldRequests ?? 0)
     } else if store.detailSelection == .quickChats {
       QuickChatsCanvasView(store: store)
     } else if store.projects.isEmpty {
