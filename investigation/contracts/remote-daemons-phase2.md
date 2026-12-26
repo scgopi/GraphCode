@@ -6,10 +6,13 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
 
 ## Rules for every part
 
-- Active only when `RemoteDaemons.isRampedOn` and the project is in the delegated list
-  below. That list is empty on every install, so turning the flag on changes nothing yet.
-  Protocol v2 on Unix needs only the flag.
-- With the flag off, wire bytes, sockets, processes and files are what they were.
+- The flag decides whether a project may be handed over. The delegated list decides whether
+  what serves it runs: tunnel, link, hub, saved messages and protocol v2 run while the list
+  has an entry, flag on or off, so that turning the flag off never strands a project. The
+  same holds on a host that setup has marked as having its own daemon. The list is empty on
+  every install, so turning the flag on changes nothing yet. Protocol v2 on Unix also runs
+  with the flag alone.
+- With the flag off and nothing handed over, wire bytes, sockets, processes and files are what they were.
 - Shipped apps and CLIs speak v1 and reconnect in a loop on an event they cannot decode.
   Never send a new command or event to a peer that did not announce the matching capability.
 - Every await on a network, process or peer has a time limit. Nothing here may hold up a
@@ -98,6 +101,9 @@ Owns `ProjectRegistry.swift`.
   commands to the host and shows the host's graph to its own clients under the Mac's name,
   with its own rising revision, as events that shipped apps already understand.
 - The host daemon sends what it does not own through `hub.sock`, and saves what may be saved.
+- Once a host's daemon owns `graphcoded.sock`, loops of that host's other projects, which the
+  Mac still owns, reach it there too. Everything they can do today must work through
+  `hub.sock`, for the Python client and for the real CLI, live answers included.
 - Offline: clients keep the last graph. How the app marks it offline is phase 5.
 
 ## Proof for the phase
