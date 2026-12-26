@@ -3419,6 +3419,9 @@ public actor GraphStore {
     let current = graph.nodes[id: readerID]?.lastMailroomRead ?? 0
     let delivered = mailbox.highestDeliveredID ?? current
     guard delivered > current else { return mailbox }
+    guard !isRetired else {
+      throw MailboxRefusal(message: "The project is changing its owner. Try again.")
+    }
     graph.nodes[id: readerID]?.lastMailroomRead = delivered
     persistGraph()
     return mailbox
