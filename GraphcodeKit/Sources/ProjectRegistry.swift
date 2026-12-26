@@ -298,6 +298,18 @@ public actor ProjectRegistry {
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
+
+  private lazy var handoverDesk = HandoverDesk { [weak self] event, id in
+    guard let self, await self.connections[id] != nil else { return false }
+    await self.send(.handover(event), to: id)
+    return true
+  }
+
+  public func connectHandover(
+    _ make: @Sendable (@escaping @Sendable (HandoverProgress) async -> Void) -> any HandoverService
+  ) async {
+    await handoverDesk.connect(make)
+  }
   /// On a host, the way to what this machine does not own.
   private lazy var gateway = HubGateway(
     directory: persistenceDirectory, graphs: hostedGraphs,
@@ -1216,8 +1228,13 @@ public actor ProjectRegistry {
         await stores[path]?.setCapabilities(announced, for: connectionID)
         await hostedProjects[path]?.setCapabilities(announced, for: connectionID)
       }
+      await handoverDesk.announced(announced, by: connectionID)
       response = nil
       error = nil
+
+    case .handover(let request):
+      let refusal = await handoverDesk.take(request, from: connectionID)
+      return ProjectRegistryCommandResult(error: refusal)
 
     case .relayedCommand(let relayed):
       return await relay(relayed, mode: channel.mode)
@@ -1301,7 +1318,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand, .nameProjects:
+      .importProjectChecked, .relayedCommand, .nameProjects, .handover:
       return nil
     }
   }

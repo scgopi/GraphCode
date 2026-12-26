@@ -128,7 +128,7 @@ actor HostedProject {
         .nodesChanged(projectPath: path, revision: revision, nodes: nodes),
         wholeGraph: .graphChanged(next))
     case .recentProjectsListed, .mailbox, .quickChatsListed, .quickChatChanged,
-      .quickChatDeleted, .quickChatActivity, .errorOccurred:
+      .quickChatDeleted, .quickChatActivity, .errorOccurred, .handover:
       return
     }
   }

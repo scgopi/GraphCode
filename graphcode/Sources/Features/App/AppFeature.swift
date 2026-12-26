@@ -413,7 +413,8 @@ struct AppFeature {
           return foldDelta(state, path: path, revision: revision, nodes: nodes)
         // Only the Windows shell learns about quick chats from the daemon; this app owns
         // them locally through `quickChatStore`, so the broadcast is redundant here.
-        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
+          .handover:
           return .none
         }
 

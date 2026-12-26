@@ -296,7 +296,8 @@ private actor AppDaemonConnection {
         .relayedCommand, .nameProjects:
         // This app socket is v1. Never turn a checked transfer into a legacy import.
         throw OrchestratorClientError.requiresV2TransferConnection
-      case .announce, .listRecentProjects, .listQuickChats, .createQuickChat, .openQuickChat,
+      case .announce, .handover, .listRecentProjects, .listQuickChats, .createQuickChat,
+        .openQuickChat,
         .renameQuickChat, .deleteQuickChat:
         // Quick chats hang off no project, so they need no rejoin — the raw path is the
         // same one `listRecentProjects` takes.

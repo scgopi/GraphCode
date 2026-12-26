@@ -411,7 +411,8 @@ struct ProjectFeature {
           // Not this feature's concern: AppFeature routes the listing to `welcome`
           // and folds a delta into the snapshot it holds before routing it here.
           break
-        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+        case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
+          .handover:
           break  // Quick chats belong to no project — AppFeature owns them.
         }
         return .none
