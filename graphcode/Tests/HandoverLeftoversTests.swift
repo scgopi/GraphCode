@@ -52,6 +52,8 @@ struct HandoverLeftoversTests: HostArrivalTesting {
     let outbox: LeftOutbox
     let calls = LockIsolated<[String]>([])
     let trouble = LockIsolated<[String: String]>([:])
+    /// Only the first line of the file comes over, with the checksum of all of it.
+    let isCutShort = LockIsolated(false)
 
     init(_ folder: URL) { outbox = LeftOutbox(folder) }
 
@@ -65,6 +67,13 @@ struct HandoverLeftoversTests: HostArrivalTesting {
         return trouble.isEmpty
           ? ProcessResult(exitCode: 255, standardOutput: Data(), standardError: Data("gone".utf8))
           : outbox.result("gc:error=\(trouble)\n", 1)
+      }
+      if words[0] == "outbox", isCutShort.value {
+        let data = try Data(contentsOf: outbox.file)
+        let first = data.prefix { $0 != UInt8(ascii: "\n") } + Data("\n".utf8)
+        return outbox.result(
+          "gcdata:\(first.base64EncodedString())\ngc:outbox=\(GraphcodeSHA256.hex(data))\n"
+            + "gc:done=yes\n")
       }
       return words[0] == "remove"
         ? outbox.result("gc:removed=yes\ngc:done=yes\n") : try outbox.answer(words)
@@ -177,14 +186,82 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       var data = Data()
       for command in [delete, long, last] { data += try RelayOutbox.line(saving: command) }
       try data.write(to: file)
-      try await rig.remove(rig.leftovers(registry))
+      let applied = LockIsolated<[UUID]>([])
+      try await rig.remove(
+        rig.leftovers(registry) { command in
+          applied.withValue { $0.append(command.id) }
+          return await registry.applyLeftover(command)
+        })
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
       let graph = rig.mac.persistence.loadGraph(path: rig.mac.project)
       #expect(graph?.nodes[id: rig.mac.node.id] != nil)
       #expect(graph?.mailroom.map(\.body) == ["last"])
+      #expect(applied.value == [last.id])
       for id in [delete.id, long.id] {
         #expect(lines.value.contains { $0.contains("refused=") && $0.contains(id.uuidString) })
       }
+    }
+  }
+
+  @Test
+  func aFileThatCameOverIncompleteIsNotUsed() async throws {
+    try await withRig { rig, registry in
+      try await leave(
+        [message("one", in: rig.mac.project), message("two", in: rig.mac.project)],
+        on: rig.machine)
+      rig.machine.isCutShort.withValue { $0 = true }
+      try await rig.remove(rig.leftovers(registry))
+      #expect(await settles { rig.machine.calls.value.filter { $0 == "outbox" }.count > 1 })
+      #expect(posts(rig.mac).isEmpty && rig.isWaiting)
+      rig.machine.isCutShort.withValue { $0 = false }
+      #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
+      #expect(posts(rig.mac) == ["one", "two"])
+    }
+  }
+
+  /// The file is read again because of another message in it.
+  @Test
+  func aRefusedMessageIsToldOnce() async throws {
+    try await withRig { rig, registry in
+      let lost = message("lost", in: "/nowhere/\(UUID())", from: rig.mac.node.id)
+      let late = message("late", in: rig.mac.project)
+      try await leave([lost, late], on: rig.machine)
+      let lines = LockIsolated<[String]>([])
+      let tap = DaemonLog.shared.tap { line in lines.withValue { $0.append(line) } }
+      defer { DaemonLog.shared.untap(tap) }
+      let tries = LockIsolated(0)
+      try await rig.remove(
+        rig.leftovers(registry) { command in
+          if command.id == late.id,
+            tries.withValue({
+              $0 += 1
+              return $0
+            }) < 3
+          {
+            return .retryLater("not yet")
+          }
+          return await registry.applyLeftover(command)
+        })
+      #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
+      let told = lines.value.filter {
+        $0.contains("event=message-given-up") && $0.contains(rig.mac.node.id.uuidString)
+      }
+      #expect(told.count == 1)
+      #expect(posts(rig.mac) == ["late"])
+    }
+  }
+
+  /// It must not keep the Mac serving for ever.
+  @Test
+  func aNoteThatCannotBeReadIsPutAside() async throws {
+    try await withRig { rig, registry in
+      try FileManager.default.createDirectory(at: rig.notes, withIntermediateDirectories: true)
+      try Data("{".utf8).write(to: rig.notes.appendingPathComponent("abc.json"))
+      #expect(rig.isWaiting)
+      await rig.leftovers(registry).follow()
+      #expect(await settles { !rig.isWaiting })
+      let left = try FileManager.default.contentsOfDirectory(atPath: rig.notes.path)
+      #expect(left == ["abc.json.damaged"])
     }
   }
 
