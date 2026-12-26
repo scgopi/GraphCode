@@ -7,12 +7,16 @@ public struct ProjectRegistryCommandResult: Equatable, Sendable {
   /// `.forgetProject`). The daemon uses this bit to distinguish that outcome from an
   /// internal routing failure.
   public let succeeded: Bool
+  /// What a v2 client is told `error` means.
+  public let errorCode: DaemonWireErrorCode
 
   public init(
     response: DaemonEvent? = nil,
     error: String? = nil,
-    succeeded: Bool? = nil
+    succeeded: Bool? = nil,
+    errorCode: DaemonWireErrorCode = .requestFailed
   ) {
+    self.errorCode = errorCode
     self.response = response
     self.error = error
     self.succeeded = succeeded ?? (error == nil)
@@ -272,6 +276,7 @@ public actor ProjectRegistry {
   /// after the announcement arrives.
   private var connectionCapabilities: [UUID: Set<String>] = [:]
   private var closingProjectPaths: Set<String> = []
+  private var relayReceiver: RelayReceiver?
   private final class TransferOpen {
     let lease = ProjectTransferLease()
     var inFlight = 0
@@ -1160,7 +1165,7 @@ public actor ProjectRegistry {
       error = nil
 
     case .relayedCommand(let relayed):
-      error = Self.relayRefusal(for: relayed, mode: channel.mode)
+      return await relay(relayed, mode: channel.mode)
 
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
@@ -1230,17 +1235,60 @@ public actor ProjectRegistry {
     }
   }
 
-  private static func relayRefusal(
-    for relayed: RelayedCommand, mode: DaemonProtocolMode
-  ) -> String {
-    guard RemoteDaemons.isRampedOn else { return DaemonWireProtocol.unrecognizedCommandMessage }
-    guard case .v2 = mode else { return "relayed commands require daemon protocol v2." }
-    do {
-      try relayed.validated()
-    } catch {
-      return "\(error)"
+  /// Only `relayRefused` makes the sender give the command up; it keeps it on any other
+  /// error.
+  private func relay(
+    _ relayed: RelayedCommand, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    guard RemoteDaemons.isServing else {
+      return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
     }
-    return "this daemon does not apply relayed commands yet; nothing was changed."
+    guard case .v2 = mode else {
+      return ProjectRegistryCommandResult(error: "relayed commands require daemon protocol v2.")
+    }
+    let receiver: RelayReceiver
+    do {
+      receiver = try openRelayReceiver()
+    } catch {
+      return ProjectRegistryCommandResult(
+        error: "the record of applied commands could not be opened: \(error)")
+    }
+    switch await receiver.receive(relayed) {
+    case .applied: return ProjectRegistryCommandResult()
+    case .refused(let reason):
+      return ProjectRegistryCommandResult(error: reason, errorCode: .relayRefused)
+    case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .unreachable: return ProjectRegistryCommandResult(error: "the command was not applied")
+    }
+  }
+
+  private func openRelayReceiver() throws -> RelayReceiver {
+    if let relayReceiver { return relayReceiver }
+    let ledger = try RelayLedger(
+      directory: persistenceDirectory.appendingPathComponent("relay", isDirectory: true))
+    let receiver = RelayReceiver(ledger: ledger) { [weak self] path in
+      await self?.relayDestination(path) ?? .notNow("the daemon is stopping")
+    }
+    relayReceiver = receiver
+    return receiver
+  }
+
+  private func relayDestination(_ path: String) async -> RelayReceiver.Destination {
+    switch routing(for: path, isSidebar: false) {
+    case .refused(let reason): return .never(reason)
+    case .project(let project):
+      guard !closingProjectPaths.contains(project) else {
+        return .notNow("\(path) is closing")
+      }
+      if let store = stores[project] { return .store(store) }
+      // Loading a project starts its loops, so one that a person closed stays closed.
+      guard
+        persistence.loadOpenProjects().contains(where: {
+          Self.canonicalize($0, platformPaths: platformPaths) == project
+        })
+      else { return .notNow("\(path) isn't open on this machine") }
+      return .store(await store(forProjectPath: project))
+    }
   }
 
   private func open(
