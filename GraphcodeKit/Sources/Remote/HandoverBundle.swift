@@ -5,7 +5,7 @@ import MailroomKit
 ///
 /// It comes from another machine at one end of every journey, so nothing in it is trusted
 /// before `validate`.
-struct HandoverBundle: Equatable, Sendable {
+public struct HandoverBundle: Equatable, Sendable {
   enum BundleError: Error, Equatable {
     case damaged(String)
   }
@@ -81,8 +81,12 @@ struct HandoverBundle: Equatable, Sendable {
     // The manifest covers these bytes, and the order of keys differs from one time to the next.
     encoder.outputFormatting = .sortedKeys
     // A newer version's file can hold more than this one reads, and it would be gone.
-    guard try isSameJSON(try encoder.encode(graph), data) else {
-      throw BundleError.damaged("the graph holds something this version of GraphCode cannot read")
+    let written = try encoder.encode(graph)
+    if try !isSameJSON(written, data) {
+      let one = try JSONSerialization.jsonObject(with: written)
+      let two = try JSONSerialization.jsonObject(with: data)
+      throw BundleError.damaged(
+        "DIFF \(diff(one, two, "")) again=\(try isSameJSON(written, data)) nsdict=\(one is NSDictionary) \(two is NSDictionary) type=\(type(of: one))")
     }
     let there = try rename(graph, to: side, names)
     let back = try rename(there, to: side == .mac ? .host : .mac, names)
@@ -125,6 +129,27 @@ struct HandoverBundle: Equatable, Sendable {
       copy.nodes[index].subGraph = copy.nodes[index].subGraph.map(withoutLabels)
     }
     return copy
+  }
+
+  private static func diff(_ x: Any, _ y: Any, _ path: String) -> [String] {
+    if let x = x as? [String: Any], let y = y as? [String: Any] {
+      let inner = Set(x.keys).union(y.keys).flatMap { k -> [String] in
+        guard let p = x[k], let q = y[k] else { return [path + "." + k + " missing"] }
+        return diff(p, q, path + "." + k)
+      }
+      let one = x as NSDictionary, two = y as NSDictionary
+      return one == two ? inner : inner + ["dictionary \(path) \(one.isEqual(two)) \(two == one) self=\(one == one) fresh=\(one == (x as NSDictionary)) keys=\(x.keys.sorted())"]
+    }
+    if let x = x as? [Any], let y = y as? [Any] {
+      return zip(x, y).enumerated().flatMap { diff($1.0, $1.1, path + "[\($0)]") }
+        + ((x as NSArray) == (y as NSArray) ? [] : ["array \(path) \(x.count) \(y.count)"])
+    }
+    return (x as? NSObject)?.isEqual(y) == true ? [] : ["value \(path) \(x) \(type(of: x)) \(y) \(type(of: y)) nsobject=\(x is NSObject)"]
+  }
+
+  public static func tryOut(_ data: Data) -> String {
+    let names = ProjectNames([.init(macName: "ssh://gh1.test/home/gh1/proj", hostName: "/home/gh1/proj")])
+    do { _ = try renamed(data, to: .host, names); return "fine" } catch { return "\(error)" }
   }
 
   private static func isSameJSON(_ one: Data, _ other: Data) throws -> Bool {
