@@ -99,7 +99,8 @@ struct HostTunnelTests: HostTunnelTesting {
   @Test
   func nothingIsDialedWhileAForwarderStillServesTheHost() async throws {
     try await withRig { rig in
-      let forwarder = RemoteSocketForwarder(
+      let forwarder = try RemoteSocketForwarder(
+        logHome: throwawayHome(rig.directory),
         script: { location in
           RemoteSocketForwarder.sshForwardScript(
             claim: "printf free:/remote", check: "printf ino:5",
