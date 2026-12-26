@@ -56,7 +56,7 @@ public enum ZshLocator {
   }
 
   public static var executablePath: String {
-    guard RemoteDaemons.isRampedOn else { return defaultPath }
+    guard RemoteDaemons.isServing else { return defaultPath }
     return binaryPath() ?? defaultPath
   }
 
