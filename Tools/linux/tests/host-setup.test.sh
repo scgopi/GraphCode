@@ -60,6 +60,9 @@ if command -v shellcheck >/dev/null; then
   if out="$(shellcheck -s dash -S warning -e SC2015,SC2034,SC3043 "$work/host.sh")"; then ok shellcheck; else bad shellcheck "$out"; fi
 fi
 
+# The runner image gives every account the runner's own directories.
+sudo sed -i '/^XDG_/d' /etc/environment
+
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 mkdir -p ~/.ssh
 new_user() { # NAME: an account like a real host's, with zmx, an agent and a Mac's Python client
