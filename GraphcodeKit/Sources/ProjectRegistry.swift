@@ -2002,15 +2002,31 @@ public actor ProjectRegistry {
       || Self.project(containing: canonicalPath, in: known) != nil
   }
 
-  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive.
+  /// A message whose sender was told that it is saved, and that will never arrive.
   func tellSender(of command: GraphCommand, _ reason: String) async {
-    guard let sender = command.sendingLoop else { return }
+    let sender = command.sendingLoop
+    DaemonLog.shared.record(
+      "message-given-up",
+      [
+        ("command", command.kindName), ("from", sender?.uuidString ?? "a person"),
+        ("reason", reason),
+      ])
+    if let sender, await tell(sender, reason) { return }
+    for id in sidebarConnections {
+      await send(
+        .errorOccurred("A message that was saved could not be delivered: \(reason)"), to: id)
+    }
+  }
+
+  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive. False
+  /// when it is gone.
+  private func tell(_ sender: UUID, _ reason: String) async -> Bool {
     for (path, store) in stores
     where await store.graph.nodesAtAnyDepth.contains(where: { $0.id == sender }) {
       NodeMemory.append(
         "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
         nodeID: sender, baseURL: persistenceDirectory)
-      return
+      return true
     }
     for (path, project) in hostedProjects {
       guard await project.current?.nodesAtAnyDepth.contains(where: { $0.id == sender }) == true
@@ -2020,8 +2036,9 @@ public actor ProjectRegistry {
         from: nil, followUp: true)
       // Not awaited: the caller is an outbox in the middle of a pass, perhaps this host's own.
       Task { await hub.run(notice, in: path, limit: Self.v1HostLimit) }
-      return
+      return true
     }
+    return false
   }
 
   /// Follows the list of handed-over projects: one that a host now owns gives up its store,

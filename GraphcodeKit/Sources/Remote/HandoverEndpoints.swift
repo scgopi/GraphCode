@@ -33,13 +33,20 @@ struct HandoverPreview: Equatable, Sendable {
   var startsAfterReboot = true
 }
 
-enum HandoverFailure: Error, Equatable {
+enum HandoverFailure: Error, Equatable, CustomStringConvertible {
   /// No answer. What was asked may have been done, or may still be done.
   case unreachable(String)
   /// Not done, and asking again will not help.
   case refused(String)
   /// Not done: the number is not the one that was expected.
   case ownerChanged(HandoverOwner)
+
+  var description: String {
+    switch self {
+    case .unreachable(let reason), .refused(let reason): return reason
+    case .ownerChanged: return "the project's owner has changed"
+    }
+  }
 }
 
 /// The calls either machine answers. Each has its own time limit, can be repeated, and has
