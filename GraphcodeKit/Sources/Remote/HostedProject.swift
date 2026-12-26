@@ -136,6 +136,16 @@ actor HostedProject {
     }
   }
 
+  /// Its host has deleted the loops. What the host sends next starts from nothing.
+  func empty() async {
+    revision += 1
+    var none = LoopGraph.unseen(path)
+    none.revision = revision
+    hostRevision = nil
+    graph = none
+    await send(.graphChanged(none))
+  }
+
   /// `wholeGraph` goes instead to a client that never said it can read `event`.
   private func send(_ event: DaemonEvent, wholeGraph: DaemonEvent? = nil) async {
     var envelopes = replayStore.append(event: event, projectPath: path)

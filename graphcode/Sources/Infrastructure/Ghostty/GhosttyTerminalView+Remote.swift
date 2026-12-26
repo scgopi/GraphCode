@@ -30,29 +30,17 @@ extension GhosttyTerminalView {
   /// side effect to guard. An agent surface's reconnect is `remoteAgentScripts`'s
   /// second script; see there for the session-gone split it makes.
   func remoteCommand(
-    at location: RemoteProjectLocation, settings: GraphcodeSettings
+    at location: RemoteProjectLocation, settings: GraphcodeSettings,
+    list: DelegatedProjects = DelegatedProjects()
   ) -> [String] {
     RemoteProjectLocation.prepareControlSocketDirectory()
-    let quoted = RemoteProjectLocation.shellQuoted
-    let delivery =
-      ZmxSessionLauncher.remoteDeliveryScript(
-        forNode: nil, backend: backend, at: location, settings: settings
-      )
-      .map { $0 + "; " } ?? ""
-    let agentScripts =
-      launchesClaudeCode
-      ? remoteAgentScripts(delivery: delivery, at: location, settings: settings) : nil
-    // A plain shell — and a backend graphcode can't launch — is create-or-attach both
-    // times: there is no agent pass to accidentally run twice.
-    let shell =
-      delivery + "cd \(quoted(location.remotePath)) && "
-      + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
-    let script = agentScripts?.connect ?? shell
-    let reconnectScript = agentScripts?.reconnect ?? shell
+    let scripts =
+      list.nameOnHost(location).map { hostScripts(project: $0, at: location) }
+      ?? launchScripts(at: location, settings: settings)
     let connect = location.sshCommandLine(
-      remoteCommand: location.remoteLoginShellCommand(script), interactive: true)
+      remoteCommand: location.remoteLoginShellCommand(scripts.connect), interactive: true)
     let reconnect = location.sshCommandLine(
-      remoteCommand: location.remoteLoginShellCommand(reconnectScript), interactive: true)
+      remoteCommand: location.remoteLoginShellCommand(scripts.reconnect), interactive: true)
     let stamp = ZmxSessionLauncher.redialStamp(for: location)
     try? FileManager.default.createDirectory(
       at: stamp.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -69,6 +57,26 @@ extension GhosttyTerminalView {
         pauseMarker: CodespaceDialBreaker.reconnectMarker(for: location).path,
         redialStamp: stamp.path),
     ]
+  }
+
+  private func launchScripts(
+    at location: RemoteProjectLocation, settings: GraphcodeSettings
+  ) -> (connect: String, reconnect: String) {
+    let quoted = RemoteProjectLocation.shellQuoted
+    let delivery =
+      ZmxSessionLauncher.remoteDeliveryScript(
+        forNode: nil, backend: backend, at: location, settings: settings
+      )
+      .map { $0 + "; " } ?? ""
+    let agentScripts =
+      launchesClaudeCode
+      ? remoteAgentScripts(delivery: delivery, at: location, settings: settings) : nil
+    // A plain shell — and a backend graphcode can't launch — is create-or-attach both
+    // times: there is no agent pass to accidentally run twice.
+    let shell =
+      delivery + "cd \(quoted(location.remotePath)) && "
+      + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
+    return (agentScripts?.connect ?? shell, agentScripts?.reconnect ?? shell)
   }
 
   /// An agent surface's connect and reconnect scripts, built from fragments computed
@@ -151,32 +159,11 @@ extension GhosttyTerminalView {
       ? SurfaceRef.nodeID(fromZmxSessionName: sessionName).map {
         CopilotSessionLog.remoteIDBankFragment(forNodeID: $0) + "; "
       } ?? "" : ""
-    // `graphcoded` resumes an attended loop after a reboot with `zmx run`, which leaves a
-    // shell behind when the agent ends. Joining that would show a bare prompt, so it goes
-    // first and the loop is opened as any missing one is.
-    let clearHusk =
-      loopType.runsUnattended
-      ? ""
-      : ZmxSessionLauncher.remoteClearHuskFragment(sessionName: sessionName)
-    // `graphcoded` relaunches an unattended loop whose agent died in a new session, ending
-    // the one this pane is in (`endFinishedSessionFragment`). Passed through, that exit would
-    // read as the loop finishing, so a pane whose session has been replaced joins the new
-    // one. The same session still there is a human detaching.
-    let attach = ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
-    let sessionPID =
-      "$(zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
-      + "| sed -n 's/.*pid=\\([0-9][0-9]*\\).*/\\1/p' | head -1)"
-    let joinLive =
-      loopType.runsUnattended
-      ? "gc_pid=\(sessionPID); \(attach); gc_rc=$?; sleep 3; gc_new=\(sessionPID); "
-        + "[ -n \"$gc_pid\" ] && [ -n \"$gc_new\" ] && [ \"$gc_new\" != \"$gc_pid\" ] && exit 255; "
-        + "exit \"$gc_rc\""
-      : "exec \(attach)"
     let reattachOrRetry = { (dial: String) in
-      clearHusk
+      clearHuskFragment
         + "\(ZmxSessionLauncher.quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1; "
         + "gc_rc=$?; if [ \"$gc_rc\" -eq 0 ]; then \(log(dial, "attach-live"))\(bank)\(markerWrite); "
-        + "\(joinLive); fi; "
+        + "\(joinLiveFragment); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
     }
     let ownerCheck =
@@ -223,6 +210,29 @@ extension GhosttyTerminalView {
       + log("reconnect", "session-ended")
       + #"printf '\033[2m── Remote session ended while disconnected. ──\033[0m\r\n'; exit 0"#
     return (connect, reconnect)
+  }
+
+  /// `graphcoded` resumes an attended loop after a reboot with `zmx run`, which leaves a
+  /// shell behind when the agent ends. Joining that would show a bare prompt, so it goes
+  /// first and the loop is opened as any missing one is.
+  var clearHuskFragment: String {
+    loopType.runsUnattended
+      ? "" : ZmxSessionLauncher.remoteClearHuskFragment(sessionName: sessionName)
+  }
+
+  /// `graphcoded` relaunches an unattended loop whose agent died in a new session, ending
+  /// the one this pane is in (`endFinishedSessionFragment`). Passed through, that exit would
+  /// read as the loop finishing, so a pane whose session has been replaced joins the new
+  /// one. The same session still there is a human detaching.
+  var joinLiveFragment: String {
+    let attach = ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName])
+    guard loopType.runsUnattended else { return "exec \(attach)" }
+    let sessionPID =
+      "$(zmx ls 2>/dev/null | grep \"name=\(sessionName)$(printf '\\t')\" "
+      + "| sed -n 's/.*pid=\\([0-9][0-9]*\\).*/\\1/p' | head -1)"
+    return "gc_pid=\(sessionPID); \(attach); gc_rc=$?; sleep 3; gc_new=\(sessionPID); "
+      + "[ -n \"$gc_pid\" ] && [ -n \"$gc_new\" ] && [ \"$gc_new\" != \"$gc_pid\" ] && exit 255; "
+      + "exit \"$gc_rc\""
   }
 
   /// The attended restore a missing session sends both dials into: the preparation

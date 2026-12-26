@@ -120,6 +120,17 @@ actor RelaySender {
     await task.value
   }
 
+  /// Drops what waits for one project. Its senders are told `reason`.
+  func discard(projectPath: String, because reason: String) async {
+    do {
+      try await open().discard(projectPath: projectPath) { [weak self] command in
+        await self?.refused(command, reason)
+      }
+    } catch {
+      DaemonLog.shared.record("relay-outbox-unusable", [("error", "\(error)")])
+    }
+  }
+
   private func drainOnce() async {
     guard await isReachable() else { return }
     let outbox: RelayOutbox
