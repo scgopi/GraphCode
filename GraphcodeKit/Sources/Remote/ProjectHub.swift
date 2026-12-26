@@ -188,6 +188,26 @@ actor ProjectHub {
     return answer
   }
 
+  /// Passes a message one host sent on to the host that owns `path`. Its id stays, so that
+  /// host can tell a second copy.
+  func forward(
+    _ relayed: RelayedCommand, to path: String
+  ) async -> (reply: RelayReply, waitsFor: String?) {
+    let onward: RelayedCommand
+    do {
+      onward = try relayed.forwarded(toProjectPath: path)
+    } catch {
+      return (.refused("\(error)"), nil)
+    }
+    guard let location = RemoteProjectLocation.parse(projectPath: path) else {
+      return (.refused("\(path) is not on another machine"), nil)
+    }
+    let host = DelegatedProjects.host(of: location)
+    // Short, because the sending host's other messages wait behind this one.
+    let (reply, isWaiting) = await sender(to: host).forward(onward, limit: .seconds(2))
+    return (reply, isWaiting ? host : nil)
+  }
+
   struct Failure: Error {
     let reason: String
   }
@@ -224,7 +244,8 @@ actor ProjectHub {
       to: name, directory: directory,
       isReachable: { [weak self] in await self?.hosts[name]?.state == .connected },
       transmit: { [weak self] command in
-        await self?.hosts[name]?.link.relay(command) ?? .retryLater("\(name) is not connected")
+        let reply = await self?.hosts[name]?.link.relay(command)
+        return .init(reply: reply ?? .retryLater("\(name) is not connected"))
       },
       onRefused: onRefused)
     senders[name] = sender
