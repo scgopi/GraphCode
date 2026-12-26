@@ -171,6 +171,7 @@ no text of a loop outside the files themselves.
 | Call | Who does it |
 | --- | --- |
 | `bundle`, `stage`, `manifest`, `install`, `putBack`, `discard`, `close` | The process itself |
+| `inspect`, which belongs to no handover and changes nothing | The process itself, without the lock. It names the other projects the daemon runs, and a graph for this folder that no Mac handed over |
 | `freeze`, `thaw`, `start`, `letGo` | The running daemon, asked over its own socket while the process holds the lock |
 
 - **Format, not version.** A host is used when it knows the format of the call. An unknown one is
