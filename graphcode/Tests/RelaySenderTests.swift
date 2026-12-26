@@ -37,7 +37,7 @@ struct RelaySenderTests {
     let peer = Peer(reply)
     let sender = RelaySender(
       to: "box", directory: directory, isReachable: { true },
-      transmit: { await peer.take($0) }, onRefused: { _, _ in })
+      transmit: { .init(reply: await peer.take($0)) }, onRefused: { _, _ in })
     try await body(sender, peer)
   }
 
@@ -73,6 +73,43 @@ struct RelaySenderTests {
       }
       #expect(answers.allSatisfy { $0 == .done })
       #expect(await peer.texts.count == 20)
+    }
+  }
+
+  private func relayed(_ text: String, hops: Int = 0) -> RelayedCommand {
+    RelayedCommand(
+      origin: "other", hops: hops, projectPath: "ssh://box/srv/app",
+      command: .mailroomPost(text: text, topic: nil, from: nil))
+  }
+
+  /// The host that sent it keeps a message this Mac has no room for, and gives up one that
+  /// will never fit.
+  @Test
+  func whatIsPassedOnIsRefusedOnlyWhenItCanNeverGo() async throws {
+    try await withSender(.unreachable) { sender, peer in
+      let large = String(repeating: "x", count: 1_000_000)
+      for _ in 0..<8 {
+        let kept = await sender.forward(relayed(large), limit: .seconds(5))
+        #expect(kept.reply == .applied)
+        #expect(kept.isWaiting)
+      }
+      guard
+        case .retryLater(let reason) = await sender.forward(relayed(large), limit: .seconds(5))
+          .reply
+      else {
+        Issue.record("a full outbox must ask for another try")
+        return
+      }
+      #expect(reason.contains("no more fit"))
+      guard case .refused = await sender.forward(relayed(large + large), limit: .seconds(5)).reply
+      else {
+        Issue.record("a message that never fits must be refused")
+        return
+      }
+      await peer.now(.applied)
+      let through = await sender.forward(relayed("last"), limit: .seconds(5))
+      #expect(through.reply == .applied)
+      #expect(!through.isWaiting)
     }
   }
 }
