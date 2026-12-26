@@ -1,0 +1,193 @@
+import Foundation
+import Testing
+
+@testable import GraphcodeKit
+
+/// A project goes to its host and comes back, through everything but the setup script: two
+/// registries, two sockets, and the link between them over real ssh.
+@Suite(.serialized, .timeLimit(.minutes(2)), .enabled(if: LoopbackSSH.isAvailable))
+struct HandoverWholeTests: ProjectHubTesting {
+  private struct Files: HostFiles {
+    var version = "0.1.92"
+    private static let archive = Data("archive".utf8)
+
+    func contents(of name: String) async throws -> Data {
+      name == "SHA256SUMS"
+        ? Data("\(GraphcodeSHA256.hex(Self.archive))  graphcode-linux-arm64.tar.gz\n".utf8)
+        : Self.archive
+    }
+  }
+
+  private actor Told {
+    private(set) var all: [HandoverProgress] = []
+    func add(_ progress: HandoverProgress) { all.append(progress) }
+    var outcome: HandoverProgress.Outcome? { all.last?.outcome }
+    func clear() { all = [] }
+  }
+
+  private struct World {
+    let mac: Mac
+    let host: HostMachine
+    let director: HandoverDirector
+    let told: Told
+    let node: LoopNode
+    let hostLaunches: Counter
+    var project: String { mac.remote }
+
+    func ended() async -> HandoverProgress.Outcome? {
+      for _ in 0..<600 {
+        if let outcome = await told.outcome {
+          await told.clear()
+          return outcome
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      return nil
+    }
+  }
+
+  private func withWorld(
+    version: String = "0.1.92", _ body: (World) async throws -> Void
+  ) async throws {
+    let node = LoopNode(title: "Runs", loopType: .goalBased, state: .running)
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      try await withMac(handedOver: false, kept: node) { mac in
+        let rig = mac.rig
+        try Data().write(to: rig.directory.appendingPathComponent("remote-daemons.on"))
+        let launches = Counter()
+        let hostRegistry = await hostRegistry(rig, launches)
+        let host = HostMachine(rig) {
+          try HostDaemon(
+            at: rig.hostSocket, registry: hostRegistry,
+            capabilities: [
+              ClientCapability.relayV1.rawValue, ClientCapability.settingsV1.rawValue,
+              ClientCapability.templatesV1.rawValue,
+            ], isServing: true)
+        }
+        defer { host.daemon?.stop() }
+        let told = Told()
+        let director = HandoverDirector(
+          registry: mac.registry, supportDirectory: rig.directory, files: Files(version: version),
+          runner: host, workspaces: HostWorkspaces(besides: rig.directory, among: []),
+          retry: .milliseconds(200), pause: { _ in }, report: { await told.add($0) })
+        try await body(
+          World(
+            mac: mac, host: host, director: director, told: told, node: node,
+            hostLaunches: launches))
+      }
+    }
+  }
+
+  private func hostRegistry(_ rig: LoopbackSSH, _ launches: Counter) async -> ProjectRegistry {
+    let registry = ProjectRegistry(
+      persistenceDirectory: URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true),
+      ensureSession: { _, _ in launches.add() }, restoreRebootedSessions: nil,
+      terminateSession: { _, _ in launches.add() }, restartSession: nil,
+      evaluatePredicate: { _ in false }, checkPredicate: nil, deliverMessage: nil,
+      awaitRenameWindow: nil, captureScript: nil, readUsage: nil, readGoalVerdict: nil,
+      readActivity: nil, readSummary: nil, readSessionTitle: nil, readCurrentSessionTitle: nil,
+      readPresence: nil, sessionAlive: nil, sessionLiveness: nil, composeBoard: nil,
+      startQuickChat: { _, _ in .failure(.unavailable("test")) },
+      terminateQuickChat: { _, _ in .success(()) }, quickChatExists: { _, _ in false },
+      enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
+    await registry.setRecoveryHooks(recover: { _, _, _ in .settled }, observe: { _ in [:] })
+    return registry
+  }
+
+  @Test
+  func aProjectGoesToItsHostAndComesBack() async throws {
+    try await withWorld { world in
+      let window = await world.mac.window()
+      _ = await world.mac.open(world.project, window)
+      let offer = try await world.director.offer(world.project)
+      #expect(offer.obstacle == nil)
+      #expect(offer.otherProjects.isEmpty && offer.warnings == [HandoverOffer.olderMacs])
+
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await world.ended() == .finished)
+      #expect(try world.host.owner()?.owner == .host)
+      #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+      let there = ProjectPersistence(baseDirectory: world.host.support)
+      let path = ProjectRegistry.canonicalize(world.mac.rig.projectOnHost)
+      #expect(await settles { there.loadOpenProjects().contains(path) })
+      #expect(await settles { world.hostLaunches.value > 0 })
+      let macLaunches = world.mac.launches.value
+
+      // Made on the Mac, it runs on the host.
+      let made = UUID()
+      let answer = await world.mac.registry.apply(
+        create(made, in: world.project), connectionID: window.id)
+      #expect(answer?.error == nil)
+      #expect(await settles { there.loadGraph(path: path)?.nodes[id: made] != nil })
+      #expect(world.mac.launches.value == macLaunches)
+
+      try await world.director.takeBack(world.project)
+      #expect(await world.ended() == .finished)
+      #expect(try world.host.owner()?.owner == .mac)
+      #expect(world.mac.rig.list.isRunByHost(world.project) == false)
+      let here = ProjectPersistence(baseDirectory: world.mac.rig.directory)
+      #expect(
+        here.loadGraph(path: world.project)?.nodes.map(\.id) == [world.node.id, made])
+      let last = await world.mac.registry.apply(
+        create(UUID(), in: world.project), connectionID: window.id)
+      #expect(last?.error == nil)
+
+      // The daemon stays until a person removes it.
+      #expect(world.host.daemon != nil)
+      try await world.director.removeFromHost(world.project)
+      #expect(world.host.daemon == nil)
+      #expect(try world.mac.rig.list.hosts().isEmpty)
+    }
+  }
+
+  @Test
+  func aListThatWasNotShownIsRefusedBeforeAnythingBegins() async throws {
+    try await withWorld { world in
+      await #expect(throws: HandoverDirector.Refusal.self) {
+        try await world.director.handOver(world.project, confirmedProjects: ["/srv/gone"])
+      }
+      #expect(HandoverRecords(directory: world.mac.rig.directory).all().records.isEmpty)
+      #expect(!world.host.steps.contains("own"))
+    }
+  }
+
+  @Test
+  func aHostWithANewerVersionKeepsIt() async throws {
+    try await withWorld(version: "0.1.92-beta2") { world in
+      world.host.put("healthy", "0.1.92-0badc0de")
+      let offer = try await world.director.offer(world.project)
+      #expect(offer.obstacle?.contains("Update this Mac first") == true)
+      await #expect(throws: HandoverDirector.Refusal.self) {
+        try await world.director.updateHost(world.project)
+      }
+      #expect(!world.host.steps.contains("receive"))
+    }
+  }
+
+  @Test
+  func oneHandoverAtATimeForAHost() async throws {
+    try await withWorld { world in
+      let other = HandoverRecord(
+        direction: .toHost,
+        macName: DelegatedProjects.host(of: world.mac.rig.location) + "/srv/other")
+      try HandoverRecords(directory: world.mac.rig.directory).save(other)
+      let offer = try await world.director.offer(world.project)
+      #expect(offer.obstacle?.contains("is under way on this host") == true)
+      await #expect(throws: HandoverDirector.Refusal.self) {
+        try await world.director.handOver(world.project, confirmedProjects: [])
+      }
+      await #expect(throws: HandoverDirector.Refusal.self) {
+        try await world.director.removeFromHost(world.project)
+      }
+    }
+  }
+
+  @Test
+  func versionsComeInTheOrderOfTheirRelease() {
+    let order = ["0.1.9", "0.1.91-beta9", "0.1.91", "0.1.92-beta1", "0.1.92-beta10", "0.1.92"]
+    let versions = order.compactMap { HostVersion($0) }
+    #expect(versions.count == order.count && versions == versions.sorted())
+    #expect(HostVersion(id: "0.1.92-beta1-0badc0de")?.description == "0.1.92-beta1")
+    #expect(HostVersion(id: "0.1.92-beta1") == nil && HostVersion("unversioned") == nil)
+  }
+}

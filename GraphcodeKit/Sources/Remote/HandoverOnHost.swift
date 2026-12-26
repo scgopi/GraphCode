@@ -20,13 +20,29 @@ struct HandoverOnHost: HandoverHost {
   let supportDirectory: URL
   /// This Mac's own version for Linux.
   let files: any HostFiles
-  var runner: any ProcessRunner = FoundationProcessRunner()
+  let runner: any ProcessRunner
   /// See `ProjectHub.missingSettings(on:)`.
   let missingSettings: @Sendable (RemoteProjectLocation) async -> String?
   /// Has the hub go by the list as it is now.
   let followHosts: @Sendable () async -> Void
   /// The host's daemon runs, but nothing starts it again after a reboot.
-  var onDetached: @Sendable (_ macName: String) -> Void = { _ in }
+  let onDetached: @Sendable (_ macName: String) -> Void
+  /// Nil except in tests, whose override would not reach the tasks that `withDeadline` makes.
+  private let ramp = RemoteDaemons.rampOverride
+
+  init(
+    supportDirectory: URL, files: any HostFiles, runner: any ProcessRunner,
+    missingSettings: @escaping @Sendable (RemoteProjectLocation) async -> String?,
+    followHosts: @escaping @Sendable () async -> Void,
+    onDetached: @escaping @Sendable (_ macName: String) -> Void
+  ) {
+    self.supportDirectory = supportDirectory
+    self.files = files
+    self.runner = runner
+    self.missingSettings = missingSettings
+    self.followHosts = followHosts
+    self.onDetached = onDetached
+  }
 
   // MARK: - Asking
 
@@ -41,7 +57,9 @@ struct HandoverOnHost: HandoverHost {
     _ record: HandoverRecord, _ body: (HostSetup) async throws -> Value
   ) async throws -> Value {
     do {
-      return try await body(HostSetup(location: location(record), runner: runner))
+      return try await RemoteDaemons.$rampOverride.withValue(ramp ?? RemoteDaemons.rampOverride) {
+        try await body(HostSetup(location: location(record), runner: runner))
+      }
     } catch let error as HostSetupError {
       throw Self.failure(error)
     }
@@ -61,7 +79,8 @@ struct HandoverOnHost: HandoverHost {
         return .unreachable(error.localizedDescription)
       }
       return .refused(error.localizedDescription)
-    case .notEnabled, .codespace, .refused, .filesUnavailable, .filesDamaged:
+    case .notEnabled, .codespace, .refused, .filesUnavailable, .filesDamaged, .notListed,
+      .nothingToUpdate:
       return .refused(error.localizedDescription)
     }
   }
