@@ -200,6 +200,44 @@ import Testing
     #expect(await log.ids == messages.map(\.id))
   }
 
+  /// Killed after what held the project was gone and before the messages were handed on.
+  @Test
+  func messagesLeftByAKilledReleaseStillGoFirst() async throws {
+    defer { remove() }
+    let left = message("left")
+    #expect(try await gate(held: "held").perform(left) {} == nil)
+
+    let restarted = gate()
+    let newer = message("newer")
+    let log = Log()
+    #expect(try await restarted.perform(newer) { await log.add(newer.id) } == nil)
+    await #expect(throws: HandoverGate.Held.self) {
+      try await restarted.work(on: project) { 1 }
+    }
+    #expect(await restarted.isUnfinished(project))
+    try await restarted.release(project) { command in
+      await log.add(command.id)
+      return .applied
+    } onRefused: { _, _ in
+    }
+    #expect(await log.ids == [left.id, newer.id])
+    #expect(try await restarted.work(on: project) { 1 } == 1)
+    #expect(await !restarted.isUnfinished(project))
+  }
+
+  @Test
+  func aProjectWithNothingLeftIsNotHeld() async throws {
+    defer { remove() }
+    let first = gate(held: "held")
+    _ = try await first.perform(message("handed on")) {}
+    try await first.release(project) { _ in
+      .applied
+    } onRefused: { _, _ in
+    }
+    #expect(await gate().reason(project) == nil)
+    #expect(await gate().reason("/another") == nil)
+  }
+
   /// Many tries, because the moment between the last look and the opening is short.
   @Test
   func aMessageSavedWhileTheGateOpensIsNotLeftBehind() async throws {

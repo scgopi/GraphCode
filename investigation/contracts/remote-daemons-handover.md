@@ -114,11 +114,15 @@ What the endpoints have to do with them, in this order:
    file last written by an older version lacks fields and would be refused by the copy.
 2. **Thaw, deliver, let go:** `gate.release` hands on what was saved and stops holding in the same
    moment. On the host the freeze file goes first for a thaw, so that a restart does not hold again.
+   A daemon killed between the two finds the saved messages when it starts: the gate then holds the
+   project by itself, and the daemon asks `isUnfinished` for each of its projects and releases
+   those before anything else. On the Mac the record holds until the release is done, so this is
+   left only when a person removes a damaged record.
 3. **The host by itself:** raise the ownership number, then `thawItself` with the sign it saw, then
    `gate.release`. If the raise is refused, the Mac has won and the project stays frozen for
    `letGo`.
 4. **Limits:** an effect on the Mac ends before the engine's limit. One on the host ends its process,
-   since only that lets go of the lock. Effects done by the host's daemon need a limit in the
+   since only that lets go of the lock. That is a process made for the one call, never the daemon. Effects done by the host's daemon need a limit in the
    request to it as well: ending the caller does not stop the daemon.
 
 ## Commands during a freeze

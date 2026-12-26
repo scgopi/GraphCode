@@ -42,10 +42,11 @@ import Foundation
     ///
     /// `started` is when this machine got the call. `limit` is for the effect alone and has to be
     /// shorter than the Mac's: one that hangs would keep the lock from every other handover here.
-    /// `expire` has to end this process, because nothing else lets go of the lock.
+    /// Only the end of the process lets go of the lock then, so `expire` is `_exit`, and only a
+    /// process made for this one call may do that: never the daemon.
     func perform<Value>(
       _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
-      limit: TimeInterval, expire: @escaping @Sendable () -> Void = { _exit(75) },
+      limit: TimeInterval, expire: @escaping @Sendable () -> Void,
       _ effect: () throws -> Value
     ) throws -> Value {
       try DurableFile.createDirectory(directory)
