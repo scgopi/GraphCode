@@ -21,9 +21,23 @@ extension Process {
       // The mask belongs to the thread, so nothing may suspend before it is back.
       pthread_sigmask(SIG_SETMASK, &open, &mask)
       defer { pthread_sigmask(SIG_SETMASK, &mask, nil) }
+      freeOnceEnded()
     #endif
     try run()
   }
+
+  #if os(Linux)
+    /// Foundation on Linux lets go of an ended process, its environment included, only in
+    /// `waitUntilExit()`. It returns at once there: the handler is called after the end. A
+    /// process without a handler is left to its caller, who waits: two at a time would race.
+    private func freeOnceEnded() {
+      guard let handler = terminationHandler else { return }
+      terminationHandler = { process in
+        handler(process)
+        process.waitUntilExit()
+      }
+    }
+  #endif
 }
 
 public enum ChildSignals {
