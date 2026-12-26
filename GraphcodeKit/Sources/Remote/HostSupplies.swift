@@ -60,6 +60,8 @@ actor HostSupplier {
   private var confirmed: [Item: DaemonCommand] = [:]
   private var refused: [Item: (command: DaemonCommand, at: ContinuousClock.Instant)] = [:]
   private var underway: Set<Item> = []
+  private var isRefreshing = false
+  private var isAskedAgain = false
   private(set) var problems = HostSupplyProblems.Host()
 
   init(
@@ -83,16 +85,37 @@ actor HostSupplier {
     await supplySettings()
   }
 
-  /// Sends whatever differs from what the host confirmed. `graphs` are those of the projects
-  /// the host has opened on this connection, under the Mac's names.
-  func refresh(_ graphs: [LoopGraph]) async {
+  /// Sends whatever differs from what the host confirmed. `graphs` reads those of the projects
+  /// the host has opened on this connection, under the Mac's names; `nil` when there is none.
+  ///
+  /// One at a time, so that no older set goes out after a newer one. However often it is asked
+  /// for meanwhile, it runs once more, and reads the graphs again.
+  func refresh(_ graphs: @Sendable () async -> [LoopGraph]?) async {
     guard send != nil else { return }
+    guard !isRefreshing else {
+      isAskedAgain = true
+      return
+    }
+    isRefreshing = true
+    defer { isRefreshing = false }
+    repeat {
+      isAskedAgain = false
+      if let graphs = await graphs() { await supplyAll(graphs) }
+    } while isAskedAgain
+  }
+
+  private func supplyAll(_ graphs: [LoopGraph]) async {
+    let connection = connection
     await supplySettings()
     let paths = Set(graphs.map(\.project.path))
     for path in problems.templates.keys where !paths.contains(path) {
       note(nil, about: .templates(path))
     }
-    for graph in graphs { await supplyTemplates(of: graph) }
+    for graph in graphs {
+      // A new connection has not opened these yet, and asks for a refresh once it has.
+      guard self.connection == connection else { return }
+      await supplyTemplates(of: graph)
+    }
   }
 
   func hasConfirmedSettings() -> Bool {

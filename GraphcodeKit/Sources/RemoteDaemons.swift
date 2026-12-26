@@ -59,6 +59,11 @@ public enum RemoteDaemons {
     !HandoverLeftovers.files(in: HandoverLeftovers.directory(in: directory)).isEmpty
   }
 
+  /// False when at most a daemon was left on a host. A list nobody can read may name a project.
+  public static func mayHaveProjectOnHost(directory: URL = SupportDirectory.url) -> Bool {
+    (try? DelegatedProjects(directory: directory).read().isEmpty) != true
+  }
+
   /// Whether this machine's daemon owns projects that a Mac shows. It does not depend on the
   /// ramp: a project that was handed over stays here without it.
   public static func isHost(directory: URL) -> Bool {

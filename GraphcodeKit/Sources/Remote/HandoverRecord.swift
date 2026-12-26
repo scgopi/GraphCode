@@ -164,17 +164,17 @@ struct HandoverRecord: Codable, Equatable, Sendable {
     } else if !hasReached(.own) {
       switch direction {
       case .toHost:
-        what = "The project is being handed to its host. You can cancel this."
+        what = "The project is being handed to its host. You can call this off."
       case .toMac where step == .check:
         what =
           "The project will be taken back once its host can be reached. It keeps working there. "
-          + "You can cancel this."
-      case .toMac: what = "The project is being taken back from its host. You can cancel this."
+          + "You can call this off."
+      case .toMac: what = "The project is being taken back from its host. You can call this off."
       }
     } else if step == .own {
       what =
         "The project changes owner. Until its host has confirmed that, neither side runs it. "
-        + "You can cancel this, but the host has to be reached for it."
+        + "You can call this off, but the host has to be reached for it."
     } else {
       what =
         direction == .toHost
