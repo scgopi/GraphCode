@@ -25,6 +25,8 @@ actor RelaySender {
   private var waiting: [UUID: CheckedContinuation<Outcome, Never>] = [:]
   /// Commands on the disk whose sender is still waiting.
   private var saved: Set<UUID> = []
+  private var pass: Task<Void, Never>?
+  private var again = false
 
   /// `directory` is the support directory. `onRefused` hears of a command that will never
   /// be applied once its sender has stopped waiting.
@@ -62,8 +64,25 @@ actor RelaySender {
     }
   }
 
-  /// Sends what is waiting, if the other machine can be reached.
+  /// Sends what is waiting, if the other machine can be reached. Whatever was saved before
+  /// this is called has been tried, or is behind something that was, when it returns.
   func drain() async {
+    if let pass {
+      again = true
+      return await pass.value
+    }
+    let task = Task {
+      repeat {
+        again = false
+        await drainOnce()
+      } while again
+      pass = nil
+    }
+    pass = task
+    await task.value
+  }
+
+  private func drainOnce() async {
     guard await isReachable() else { return }
     let outbox: RelayOutbox
     do {
@@ -101,6 +120,7 @@ actor RelaySender {
       return
     }
     await drain()
+    finish(relayed.id, .none)
   }
 
   private func open() throws -> RelayOutbox {
