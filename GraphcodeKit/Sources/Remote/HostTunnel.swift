@@ -118,11 +118,11 @@ public actor HostTunnel {
       .appendingPathComponent("\(name).sock")
   }
 
-  /// Does nothing while the `remoteDaemons` ramp is off, or for a host that is not in the
-  /// delegated list.
+  /// Does nothing for a host that is not in the delegated list. The `remoteDaemons` ramp only
+  /// decides what may be added there: turning it off must not strand what already was.
   public func start() {
     #if !os(Windows)
-      guard worker == nil, RemoteDaemons.isRampedOn, list.lists(location) != false else {
+      guard worker == nil, list.lists(location) != false else {
         return
       }
       worker = Task { await run() }
