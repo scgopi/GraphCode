@@ -499,8 +499,6 @@ class Mac:
                 text += "".join(file.readlines()[-most:])
         return text
 
-
-class Rig:
     def log_between(self, began, ended):
         """What the daemon wrote around one call, by the two readings of `time.monotonic`."""
         stamp = lambda at: datetime.datetime.fromtimestamp(  # noqa: E731
@@ -513,6 +511,8 @@ class Rig:
         return (f"--- {self.name}: the Mac's daemon around that call, {stamp(began)} to {stamp(ended)}\n    "
                 + "\n    ".join(lines[:200]))
 
+
+class Rig:
     def __init__(self, artifacts):
         self.root = tempfile.mkdtemp(prefix="gch", dir="/tmp")
         os.chmod(self.root, 0o711)
