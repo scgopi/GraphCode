@@ -718,10 +718,11 @@ extension RemoteRestartTests {
       [.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("zmx").path)
   }
 
-  private func ensureDial(_ host: Host) throws {
+  private func ensureDial(_ host: Host, output: String? = nil) throws {
     let remote = try #require(
       ZmxSessionLauncher.remoteEnsureDialScript(forNode: goalNode(host.nodeID), at: location))
-    try host.run(remote.script, input: remote.input)
+    let script = output.map { "{ \(remote.script); } >\"$HOME/\($0)\"" } ?? remote.script
+    try host.run(script, input: remote.input)
   }
 
   @Test
@@ -734,6 +735,19 @@ extension RemoteRestartTests {
       #expect(host.launches.isEmpty)
       #expect(host.id == conversation)
     }
+  }
+
+  @Test
+  func aRefusedLaunchSaysSoAndAnyOtherSaysNothing() throws {
+    let host = try Host()
+    let said = {
+      try ensureDial(host, output: "said")
+      return try #require(host.read("said")).contains("graphcode-not-owner")
+    }
+    #expect(try !said())
+    try handOver(host, at: "ls")
+    #expect(try said())
+    #expect(try said())
   }
 
   @Test
