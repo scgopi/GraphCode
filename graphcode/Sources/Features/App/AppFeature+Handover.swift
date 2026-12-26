@@ -96,7 +96,7 @@ extension AppFeature.State {
 
   /// The host's version and this Mac's, when the host's is older.
   func versionsToUpdate(_ path: String) -> HandoverState.Sheet.Versions? {
-    guard handover.isAvailable, handover.isRampedOn, handover.underWay[path] == nil,
+    guard handover.isAvailable, handover.underWay[path] == nil,
       !hasRunningChore(path), let host = hosts.first(where: { path.hasPrefix($0.host + "/") }),
       let theirs = host.version, let old = AppVersion(theirs),
       let new = AppVersion(handover.macVersion), old < new
