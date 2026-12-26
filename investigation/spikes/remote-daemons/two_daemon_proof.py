@@ -297,7 +297,10 @@ exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"
         for pid in left:
             with contextlib.suppress(OSError):
                 os.kill(int(pid), signal.SIGKILL)
-        shutil.rmtree(self.root, ignore_errors=True)
+        if failures:
+            print(f"NOTE the daemons' folders and logs are kept in {self.root}")
+        else:
+            shutil.rmtree(self.root, ignore_errors=True)
 
 
 def alive(pid):
