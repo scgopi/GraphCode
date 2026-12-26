@@ -6,23 +6,33 @@ import Foundation
   import Musl
 #endif
 
-/// What a child process gets of this process's signal handling.
-///
-/// Foundation's `Process` resets nothing on Linux. A child started from a Swift task or a
-/// Dispatch queue has their mask, with HUP, INT, TERM and CHLD blocked: a shell never hears
-/// that its own child ended and waits for ever. An ignored signal stays ignored too.
 extension Process {
   /// `run()`, for every process graphcode starts. `Tools/linux/tests/process-launch.test.sh`
   /// refuses the plain one.
+  ///
+  /// Foundation resets nothing for the child on Linux. A child started from a Swift task or a
+  /// Dispatch queue has their mask, with HUP, INT, TERM and CHLD blocked: a shell never hears
+  /// that its own child ended and waits for ever.
   public func runWithOpenSignals() throws {
+    #if os(Linux)
+      var open = sigset_t()
+      var mask = sigset_t()
+      sigemptyset(&open)
+      // The mask belongs to the thread, so nothing may suspend before it is back.
+      pthread_sigmask(SIG_SETMASK, &open, &mask)
+      defer { pthread_sigmask(SIG_SETMASK, &mask, nil) }
+    #endif
     try run()
   }
 }
 
 public enum ChildSignals {
-  /// Ignores a signal in this process only.
+  /// Ignores a signal in this process, and on Linux not in its children: they inherit an
+  /// ignored signal, but one with a handler starts at its default.
   public static func ignoreHere(_ number: Int32) {
-    #if !os(Windows)
+    #if os(Linux)
+      signal(number) { _ in }
+    #elseif !os(Windows)
       signal(number, SIG_IGN)
     #endif
   }
