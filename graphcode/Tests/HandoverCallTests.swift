@@ -251,4 +251,26 @@ struct HandoverCallTests {
     for count in 0..<whole.count { #expect(HandoverAnswer.read(whole.prefix(count)) == nil) }
     #expect(HandoverAnswer.read(whole + Data([0])) == nil)
   }
+
+  @Test
+  func anInspectionNamesWhatIsThereAndChangesNothing() throws {
+    let host = try Host()
+    defer { try? FileManager.default.removeItem(at: host.support) }
+    func inspect() throws -> HostInspection {
+      let (answer, body) = try host.run(host.call(.inspect, 0, id: UUID()))
+      #expect(answer.refusal == nil)
+      return try JSONDecoder().decode(HostInspection.self, from: body)
+    }
+    #expect(try inspect() == HostInspection())
+    #expect(try FileManager.default.contentsOfDirectory(atPath: host.support.path).isEmpty)
+
+    let persistence = ProjectPersistence(baseDirectory: host.support)
+    persistence.saveOpenProjects([host.project, "/srv/b", "graphcode://global", "/srv/a"])
+    persistence.saveGraph(LoopGraph(project: ProjectRef(path: host.project, name: "app")))
+    #expect(try inspect() == HostInspection(otherProjects: ["/srv/a", "/srv/b"]))
+
+    host.save("Somebody's")
+    #expect(try inspect().foreignGraph == "a graph with 1 loop")
+    #expect(host.daemon.calls.isEmpty)
+  }
 }

@@ -8,6 +8,8 @@ import Foundation
 struct HandoverCall: Codable, Equatable, Sendable {
   enum Name: String, Codable, Sendable {
     case freeze, thaw, bundle, stage, manifest, install, putBack, discard, start, letGo, close
+    /// Belongs to no handover: it changes nothing, and answers with `HostInspection`.
+    case inspect
   }
 
   /// Goes up when a host that does not know the change would do the wrong thing.
@@ -30,6 +32,16 @@ struct HandoverCall: Codable, Equatable, Sendable {
     data.append(body)
     return data
   }
+}
+
+/// What GraphCode on the host knows that its setup script does not.
+struct HostInspection: Codable, Equatable, Sendable {
+  static let mostProjects = 1_000
+
+  /// The projects its daemon runs, apart from the one that was asked about.
+  var otherProjects: [String] = []
+  /// What is already there for the folder although no Mac has ever handed it over.
+  var foreignGraph: String?
 }
 
 struct HandoverAnswer: Codable, Equatable, Sendable {
@@ -117,7 +129,10 @@ extension HandoverAnswer {
       var result: (HandoverAnswer, Data)
       do {
         let (call, body) = try Self.read(input)
-        result = try perform(call, body, started: started)
+        result =
+          call.name == .inspect
+          ? (HandoverAnswer(), try JSONEncoder().encode(inspect(call)))
+          : try perform(call, body, started: started)
       } catch {
         result = (Self.refusal(of: error), Data())
       }
@@ -154,6 +169,37 @@ extension HandoverAnswer {
       // As the daemon spells it, or the two would mean different files.
       call.project = ProjectRegistry.canonicalize(call.project)
       return (call, Data(input[(end + 1)...]))
+    }
+
+    private func inspect(_ call: HandoverCall) -> HostInspection {
+      // To make a `ProjectPersistence` creates this folder, and an inspection changes nothing.
+      let hasProjects = FileManager.default.fileExists(
+        atPath: supportDirectory.appendingPathComponent("projects").path)
+      let open =
+        hasProjects
+        ? ProjectPersistence(baseDirectory: supportDirectory).loadOpenProjects()
+          .filter { $0.hasPrefix("/") } : []
+      let owned = ProjectOwnership.ownedByHost(in: supportDirectory).map(\.path)
+      let others = Set((open + owned).map { ProjectRegistry.canonicalize($0) })
+        .subtracting([call.project])
+      return HostInspection(
+        otherProjects: Array(others.sorted().prefix(HostInspection.mostProjects)),
+        foreignGraph: foreignGraph(call))
+    }
+
+    /// A record of who owns the project says that a graph here came from a Mac.
+    private func foreignGraph(_ call: HandoverCall) -> String? {
+      do {
+        guard try ProjectOwnership.read(path: call.project, in: supportDirectory) == nil
+        else { return nil }
+        let loops = try HandoverFiles(
+          supportDirectory: supportDirectory, project: call.project, id: call.id
+        ).loops()
+        guard let loops, loops > 0 else { return nil }
+        return "a graph with \(loops) \(loops == 1 ? "loop" : "loops")"
+      } catch {
+        return "a graph that cannot be read"
+      }
     }
 
     private func perform(
@@ -194,7 +240,7 @@ extension HandoverAnswer {
           try daemon.letGo(call.project, limit: limit)
           // Last: until the daemon has forgotten the project, it must not open it again.
           try freezes.thaw(call.project, attempt: call.id)
-        case .close: break
+        case .close, .inspect: break
         }
         return (HandoverAnswer(), Data())
       }

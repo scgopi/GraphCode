@@ -81,6 +81,11 @@ struct HandoverFiles: Sendable {
     return HandoverBundle(files: files)
   }
 
+  /// How many loops the graph here has, and nil without one.
+  func loops() throws -> Int? {
+    try contents(of: graphURL).map { try nodes(in: $0).count }
+  }
+
   // MARK: - Arriving
 
   func stage(_ bundle: HandoverBundle) throws {
