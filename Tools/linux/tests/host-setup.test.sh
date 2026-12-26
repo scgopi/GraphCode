@@ -206,6 +206,20 @@ whole_life() { # systemd|detached
   expect "a Mac with an old copy may not launch it" "$(mac_may)" no
   drive seen 2
   expect "the Mac that took it back may" "$(mac_may)" yes
+  local number writer won="" refused=""
+  for number in 2 3 4 5 6; do
+    local writers=()
+    for writer in 1 2 3 4 5 6; do
+      drive own mac "$number" "$(uuidgen | tr a-f A-F)" >"$work/writer-$writer" &
+      writers+=($!)
+    done
+    wait "${writers[@]}"
+    won+="$(cat "$work"/writer-? | grep -c "^record=mac $((number + 1))\$") "
+    refused+="$(cat "$work"/writer-? | grep -c '^code=owner-changed$') "
+  done
+  expect "of six Macs writing at once, one wins each time" "$won" "1 1 1 1 1 "
+  expect "and the others are told the owner changed" "$refused" "5 5 5 5 5 "
+  has "and the number rose once each time" "$(drive owner)" '^record=mac 7$'
   # It cannot answer a polite request to stop, so removal has to kill it.
   sudo kill -STOP "$after"
   has "removal succeeds" "$(drive remove)" '^removed=yes$'
