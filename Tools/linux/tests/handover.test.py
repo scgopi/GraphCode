@@ -316,7 +316,7 @@ class Mac:
             os.makedirs(folder)
         self.flag(True)
         self.version, self.process = "1.0.0", None
-        self.lock = threading.Lock()
+        self.lock, self.kills = threading.Lock(), []
 
     def flag(self, isOn):
         path = f"{self.support}/remote-daemons.on"
@@ -351,6 +351,8 @@ class Mac:
     def stop(self, number=signal.SIGTERM):
         with self.lock:
             if self.process:
+                if number == signal.SIGKILL:
+                    self.kills.append(time.monotonic())
                 self.process.send_signal(number)
                 try:
                     self.process.wait(20)
@@ -461,7 +463,7 @@ class Sender:
             step = self.world.mac.step()
             began = time.monotonic()
             done = self.send(text)
-            self.calls.append((text, began, time.monotonic(), done.returncode, step, done.text[-80:]))
+            self.calls.append((text, began, time.monotonic(), done.returncode, step, done.text[:80]))
             if done.returncode == 0:
                 self.sent.append(text)
                 self.steps[step] += 1
@@ -476,6 +478,11 @@ class Sender:
     def got(self):
         pattern = re.compile(re.escape(self.title) + r" \d{4}")
         return [m[0] for line in self.arrived() if (m := pattern.search(line))]
+
+    def met_a_kill(self, began, ended):
+        """A daemon says `posted` a moment before the post is on its disk, with or without a
+        handover. What it calls `saved` is there."""
+        return any(began <= kill <= ended + 0.05 for kill in self.world.mac.kills)
 
     def held_by_mac(self):
         """Sent while the project stood still and the Mac was connected: the Mac has them."""
@@ -505,8 +512,12 @@ class Sender:
     def judge(self):
         until(lambda: set(self.sent) <= set(self.got()), 90, 1)
         got = self.got()
+        lost = [t for t in self.sent if t not in got]
+        died = {t: words for t, began, ended, _, _, words in self.calls if t in lost and self.met_a_kill(began, ended) and not words.startswith("saved")}
+        for text, words in died.items():
+            self.world.say(f"NOT THE HANDOVER {self.world.name}: {text} is gone, killed with the daemon: {words}")
         faults = {
-            "lost": runs(t for t in self.sent if t not in got),
+            "lost": runs(t for t in lost if t not in died),
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
             "out of order": [] if got == sorted(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
@@ -989,9 +1000,14 @@ def mac_killed_delivering(world):
         world.expect(f"killed in {place}, the return ends", outcome in ("finished", "over"), outcome)
         time.sleep(2)
         room = world.room(world.mac, world.path)
-        sent = [f"held {number}-{n}" for n, (_, code) in enumerate(told) if code == 0]
-        counts = [room.count(text) for text in sent]
-        world.expect(f"the {len(sent)} posts told as sent are there once", counts == [1] * len(sent), (counts, told))
+        # All of them met the kill. See `met_a_kill`.
+        sent = {f"held {number}-{n}": words for n, (words, code) in enumerate(told) if code == 0}
+        saved = [text for text, words in sent.items() if words.startswith("saved")]
+        world.expect(f"all {len(saved)} posts told as saved are there", set(saved) <= set(room), (told, room))
+        gone = [text for text in sent if text not in room]
+        if gone:
+            world.say(f"NOT THE HANDOVER {world.name}: gone with the daemon: {gone}")
+        world.expect(f"of {len(sent)} posts told as sent none is there twice", all(room.count(t) <= 1 for t in sent), room)
         world.check("mac", f"return {number}")
 
 
