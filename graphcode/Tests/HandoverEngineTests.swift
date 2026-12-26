@@ -59,6 +59,8 @@ import Testing
     #expect(world.isDelegated == (owner == .host), note)
     #expect(world.mac.staged.isEmpty && world.host.staged.isEmpty, note)
     #expect((try? HandoverRecords(directory: world.directory).load(project)) == .some(nil), note)
+    #expect(!world.hostFrozen, note)
+    if owner == .host { #expect(world.opened == .host, note) }
   }
 
   private func expectDeliveredOnce(_ messages: [UUID], _ world: HandoverWorld, _ note: Comment) {
@@ -232,6 +234,78 @@ import Testing
     func cancel() async throws { try await call?() }
   }
 
+  // MARK: - Calls that were given up on
+
+  /// Each call in turn gets to its work only later: after so many more calls, or when all is
+  /// over.
+  @Test(arguments: [Direction.toHost, .toMac], [false, true])
+  func aLateCallChangesNothing(_ direction: Direction, _ isCalledOff: Bool) async throws {
+    var ignored = Set<String>()
+    for lateBy in [1, 2, 4, 7, nil] {
+      for point in 0..<Self.points {
+        let world = try await world(readyFor: direction)
+        defer { world.remove() }
+        let macBefore = world.mac.live
+        let hostBefore = world.host.live
+        world.lateBy = lateBy
+        world.fail(at: point, .late)
+        _ = try await begin(world, direction)
+        let note: Comment = "\(direction) late at \(point) by \(lateBy ?? -1)"
+        let messages = [world.sendFromMac()]
+        try await settle(world, cancelling: isCalledOff)
+        world.arrive()
+        ignored.formUnion(world.ignored)
+
+        let owner = world.owner.owner ?? .mac
+        if !isCalledOff { #expect(owner == direction.newOwner, note) }
+        expectOneOwner(world, owner, note)
+        expectDeliveredOnce(messages, world, note)
+        guard owner == direction.oldOwner else { continue }
+        #expect(world.mac.live?.edits == macBefore?.edits, note)
+        #expect(world.host.live?.edits == hostBefore?.edits, note)
+        #expect(world.hostRuns == (direction == .toMac), note)
+        #expect(world.hostSettings == (direction == .toMac ? "the Mac's" : "its own"), note)
+      }
+    }
+    // Otherwise the calls were never late enough to matter.
+    #expect(ignored.contains(direction == .toHost ? "mac freeze" : "host freeze"))
+    #expect(ignored.contains(direction == .toHost ? "host install" : "mac install"))
+  }
+
+  /// The host has then seen a call of the undo, and must still take the steps after `own`.
+  @Test(arguments: [Direction.toHost, .toMac])
+  func calledOffAfterAWonOwnEveryLaterStepStillCounts(_ direction: Direction) async throws {
+    let world = try await world(readyFor: direction)
+    defer { world.remove() }
+    world.fail(at: try await pointOf("host own", in: direction), .cutAfter)
+    guard case .waiting = try await begin(world, direction) else {
+      Issue.record("it did not wait")
+      return
+    }
+    let message = world.sendFromMac()
+    let before = world.calls.count
+    #expect(try await world.engine().cancel(project) == .finished)
+    #expect(world.calls[before...].contains("host owner"))
+    #expect(world.ignored.isEmpty)
+    #expect(world.opened == direction.newOwner)
+    expectOneOwner(world, direction.newOwner, "it had won")
+    expectDeliveredOnce([message], world, "it had won")
+  }
+
+  @Test(arguments: [Direction.toHost, .toMac])
+  func theHostIsToldThatAnAttemptIsOver(_ direction: Direction) async throws {
+    let world = try await world(readyFor: direction)
+    defer { world.remove() }
+    let before = world.closed.count
+    world.delaysOwn = direction.newOwner
+    _ = try await begin(world, direction)
+    _ = try await world.engine().cancel(project)
+    #expect(world.closed.count == before + 1)
+    world.delaysOwn = nil
+    #expect(try await begin(world, direction) == .finished)
+    #expect(world.closed.count == before + 2)
+  }
+
   // MARK: - Condition A: an `own` that arrives late
 
   @Test(arguments: [Direction.toHost, .toMac])
@@ -296,6 +370,8 @@ import Testing
   func aFirstHandoverThatIsUndoneLeavesNoRecord() async throws {
     let world = try await world(readyFor: .toHost)
     defer { world.remove() }
+    // Something else on the Mac may have read the fence's number in the meantime.
+    world.macSees(1)
     world.damagesCopies = true
     guard case .undone(let reason) = try await begin(world, .toHost) else {
       Issue.record("it was not undone")
@@ -474,7 +550,7 @@ extension HandoverEngineTests {
     #expect(try Data(contentsOf: url) == Data("{".utf8))
   }
 
-  private func pointOf(_ call: String, in direction: Direction) async throws -> Int {
+  func pointOf(_ call: String, in direction: Direction) async throws -> Int {
     let world = try await world(readyFor: direction)
     defer { world.remove() }
     let before = world.calls.count
