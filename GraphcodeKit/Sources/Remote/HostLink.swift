@@ -614,7 +614,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged:
       return nil
     }
   }

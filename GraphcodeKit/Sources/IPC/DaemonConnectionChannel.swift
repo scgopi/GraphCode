@@ -690,7 +690,8 @@ public actor DaemonConnectionChannel {
       return paths.contains(projectPath)
     case .recentProjectsListed:
       return true
-    case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
+    case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover,
+      .hostsChanged:
       return true
     case .errorOccurred:
       return true

@@ -128,6 +128,7 @@ def speaks_v2(daemon):
 
 for name, files in {
     "the flag": ["remote-daemons.on"],
+    "the trial file": ["remote-daemons.trial"],
     "a host mark": ["host-daemon.on"],
     "a delegated project": ["remote-delegated.json"],
     "a damaged list": ["damaged"],
@@ -150,6 +151,12 @@ with Daemon() as daemon:
     check("a first delegated project needs no restart", *soon(lambda: speaks_v2(daemon)))
     os.remove(f"{daemon.support}/remote-delegated.json")
     check("nor does taking the last one back", *soon(lambda: refuses_v2(daemon)))
+
+with Daemon() as daemon:
+    daemon.put("remote-daemons.trial")
+    check("the trial file needs no restart", *soon(lambda: speaks_v2(daemon)))
+    os.remove(f"{daemon.support}/remote-daemons.trial")
+    check("nor does removing it", *soon(lambda: refuses_v2(daemon)))
 
 print(f"{len(failures)} failed" if failures else "all passed")
 sys.exit(bool(failures))

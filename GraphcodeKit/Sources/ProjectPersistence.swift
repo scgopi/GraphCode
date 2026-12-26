@@ -274,6 +274,11 @@ public struct ProjectPersistence: Sendable {
     Self.roomDigests.forget(mailroomURL(forProjectPath: path).path)
   }
 
+  func graphSavedAt(path: String) -> Date? {
+    let file = fileURL(forProjectPath: path).path
+    return (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+  }
+
   /// Filenames are versioned hashes of the canonical project path. A path-derived filename
   /// must be deterministic across launches, but Windows also rejects `:`, `\`, and several
   /// other characters that occur in perfectly valid project paths. Hashing keeps names

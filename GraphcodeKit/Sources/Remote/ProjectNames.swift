@@ -121,7 +121,7 @@ public struct ProjectNames: Equatable, Sendable {
           projectPath: try commandName(templates.projectPath, to: side), files: templates.files))
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
-      .nameProjects, .hostSettings:
+      .nameProjects, .hostSettings, .handover:
       return command
     }
   }
@@ -179,7 +179,7 @@ public struct ProjectNames: Equatable, Sendable {
           return translate(project, to: side)
         })
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-      .errorOccurred:
+      .errorOccurred, .handover, .hostsChanged:
       return event
     }
   }
