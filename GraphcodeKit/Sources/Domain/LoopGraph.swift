@@ -48,6 +48,10 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
   /// written to disk: a `GraphStore` takes it off the graph it loads, so it is never on the
   /// wire, in an export, or part of whether the graph changed.
   public var savedMail: SavedMail?
+  /// The machine a message or post is saved for and has not reached. Set only on the graph
+  /// that answers the client that sent it, never on one that is kept, broadcast or read
+  /// from another machine.
+  public var waitsForHost: String?
 
   public var project: ProjectRef {
     get { scope.projectRef }
@@ -70,6 +74,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     copy.mailroom = []
     copy.revision = revision
     copy.savedMail = nil
+    copy.waitsForHost = nil
     return copy
   }
 
@@ -302,7 +307,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
   // MARK: - Coding
 
   private enum CodingKeys: String, CodingKey {
-    case id, nodes, edges, mailroom, mailroomDigest, revision, savedMail
+    case id, nodes, edges, mailroom, mailroomDigest, revision, savedMail, waitsForHost
     /// Persisted as a `ProjectRef` rather than as the scope enum. Every graph on disk
     /// predates `LoopGraphScope`, and the ref round-trips both cases losslessly (the
     /// global graph's reserved path decodes straight back to `.global`), so there was
@@ -324,6 +329,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     revision = try container.decodeIfPresent(Int.self, forKey: .revision)
     // A newer version's mail must not cost this one the graph.
     savedMail = (try? container.decodeIfPresent(SavedMail.self, forKey: .savedMail)) ?? nil
+    waitsForHost = try? container.decodeIfPresent(String.self, forKey: .waitsForHost)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -338,5 +344,6 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     if let mailroomDigest { try container.encode(mailroomDigest, forKey: .mailroomDigest) }
     if let revision { try container.encode(revision, forKey: .revision) }
     if let savedMail, !savedMail.isEmpty { try container.encode(savedMail, forKey: .savedMail) }
+    if let waitsForHost { try container.encode(waitsForHost, forKey: .waitsForHost) }
   }
 }

@@ -322,6 +322,12 @@ do {
       }
     }
     if case .errorOccurred(let message) = verdict { fail(message) }
+    if case .graphChanged(let graph) = verdict,
+      let waiting = GraphcodeCommand.renderWaiting(graph)
+    {
+      print(waiting)
+      break
+    }
     // A follow-up to a busy loop is accepted, not typed: it's in the loop's memory now
     // and its session hears it when it next goes idle — "delivered" would overclaim.
     print(
@@ -493,7 +499,9 @@ do {
     }
     if case .errorOccurred(let message) = postVerdict { fail(message) }
     if case .graphChanged(let graph) = postVerdict {
-      print(GraphcodeCommand.renderPosted(graph, topic: topic))
+      print(
+        GraphcodeCommand.renderWaiting(graph)
+          ?? GraphcodeCommand.renderPosted(graph, topic: topic))
     }
 
   case .mailroomInbox(let projectPath, let headlines, let mark, let json, let full):
