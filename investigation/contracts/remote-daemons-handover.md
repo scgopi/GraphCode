@@ -239,6 +239,15 @@ What the host's daemon does by itself, on its 10 second pass:
 - Everything else is refused at once with what is happening and that it can be repeated.
   It is not queued: a late "delete loop" could hit a changed graph.
 
+### Names on the host
+
+Loops that were started before a handover call the project what the Mac calls it. `install` leaves
+that name on the host (`HandoverArrivals`), and it counts from the moment the ownership record
+names the host. So the host's loops reach their project without the Mac, also when it goes away
+right after `own`, and a list of the Mac without the project does not take the name away. It goes
+with an undo, with `letGo` after the held messages are passed on under it, and when the project is
+deleted there or forgotten. An update of the host keeps it.
+
 ### Order over the switch
 
 Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until

@@ -106,7 +106,8 @@ struct HandoverOnHost: HandoverHost {
       throw HandoverFailure.refused("the project's folder on the host is not known")
     }
     let request = try HandoverCall(
-      name: name, id: record.id, position: record.position, project: path, limit: limit.there
+      name: name, id: record.id, position: record.position, project: path,
+      macName: record.macName, limit: limit.there
     ).encoded(body: body)
     let argv = try location(record).sshInvocation(
       remoteCommand: Self.command(record.direction == .toHost ? "installed" : "healthy"))
