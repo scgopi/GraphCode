@@ -190,159 +190,37 @@ import GraphcodeKit
     }
   #endif
 
-  // The handshake is one state machine kept together so permits, replay, and teardown
-  // cannot diverge between helper functions.
-  // swiftlint:disable:next cyclomatic_complexity function_body_length
   func handleWindowsConnection(_ connection: any DaemonConnection) {
     guard let handshakePermit = handshakeLimiter.tryAcquire() else {
       Task { try? await connection.close() }
       return
     }
+    let pipe = connection as? WindowsNamedPipeConnection
+    let session = DaemonConnectionSession(
+      connection: connection,
+      registry: registry,
+      replayStore: replayStore,
+      policy: .windows,
+      reader: DaemonConnectionSession.Reader(
+        firstFrame: {
+          if let pipe { return try await pipe.receiveFrameWithFirstByteDeadline() }
+          return try await connection.receiveFrame()
+        },
+        nextFrame: {
+          if let pipe { return try await pipe.receiveFrameWithPostHandshakeDeadline() }
+          return try await connection.receiveFrame()
+        },
+        isTimeout: { error in
+          if case WindowsPipeError.timedOut = error { return true }
+          return false
+        }))
     Task {
-      let connectionID = connection.id
-      var channel: DaemonConnectionChannel?
-      var initialFrameData: Data?
       FileHandle.standardOutput.write(Data("graphcoded: client connected\n".utf8))
-      defer {
-        let hadChannel = channel != nil
-        Task {
-          await registry.removeConnection(connectionID)
-          if !hadChannel { try? await connection.close() }
-        }
-      }
-
-      do {
-        let firstData: Data
-        if let pipe = connection as? WindowsNamedPipeConnection {
-          firstData = try await pipe.receiveFrameWithFirstByteDeadline()
-        } else {
-          firstData = try await connection.receiveFrame()
-        }
-        initialFrameData = firstData
-        switch try DaemonWireProtocol.decodeClientFrame(firstData) {
-        case .v1(let command):
-          let v1Channel = DaemonConnectionChannel(connection: connection, mode: .v1)
-          channel = v1Channel
-          await registry.addConnection(id: connectionID, channel: v1Channel)
-          handshakePermit.release()
-          await registry.handle(command, connectionID: connectionID)
-
-        case .v2(let hello):
-          guard hello.kind == .hello else {
-            try await connection.sendFrame(
-              JSONEncoder().encode(
-                DaemonWireEnvelope.error(
-                  id: nil, code: DaemonWireErrorCode.expectedHello.rawValue,
-                  message: "the first v2 frame must be hello")))
-            return
-          }
-          let selectedVersion: Int
-          do {
-            selectedVersion = try DaemonWireProtocol.negotiatedVersion(for: hello)
-          } catch DaemonWireProtocol.NegotiationError.noSupportedVersion {
-            try await connection.sendFrame(
-              JSONEncoder().encode(
-                DaemonWireEnvelope.error(
-                  id: nil, code: DaemonWireErrorCode.unsupportedVersion.rawValue,
-                  message: "no mutually supported daemon protocol version")))
-            return
-          }
-          let mode: DaemonProtocolMode = selectedVersion == 2 ? .v2(version: 2) : .v1
-          let v2Channel = DaemonConnectionChannel(
-            connection: connection,
-            mode: mode,
-            clientID: hello.clientID ?? connectionID,
-            subscription: hello.subscription,
-            replayStore: replayStore)
-          channel = v2Channel
-          await registry.addConnection(id: connectionID, channel: v2Channel)
-          try await v2Channel.sendHelloResponse(selectedVersion: selectedVersion)
-          handshakePermit.release()
-          if selectedVersion == 2, let resumeFrom = hello.resumeFrom {
-            do {
-              try await v2Channel.replay(after: resumeFrom)
-            } catch DaemonConnectionChannelError.replayUnavailable {
-              try await v2Channel.sendError(
-                code: .replayUnavailable,
-                message: "requested replay history is unavailable")
-            } catch DaemonConnectionChannelError.cursorOutsideWindow {
-              try await v2Channel.sendError(
-                code: .cursorOutsideWindow,
-                message: "requested cursor is beyond the retained event history")
-            }
-          }
-        }
-
-        guard let channel else { return }
-        while true {
-          let data: Data
-          if let pipe = connection as? WindowsNamedPipeConnection {
-            data = try await pipe.receiveFrameWithPostHandshakeDeadline()
-          } else {
-            data = try await channel.receiveFrame()
-          }
-          do {
-            switch try DaemonWireProtocol.decodeClientFrame(data) {
-            case .v1(let command):
-              guard channel.mode == .v1 else {
-                try await channel.sendError(
-                  code: .malformedEnvelope,
-                  message: "v2 connections must send request envelopes")
-                continue
-              }
-              await registry.handle(command, connectionID: connectionID)
-
-            case .v2(let request):
-              guard case .v2 = channel.mode, request.kind == .request,
-                let requestID = request.requestID, let command = request.command
-              else {
-                try await channel.sendError(
-                  requestID: DaemonWireProtocol.requestIDIfPresent(in: data),
-                  code: .malformedEnvelope,
-                  message: "expected a v2 request envelope")
-                continue
-              }
-              guard let result = await registry.apply(command, connectionID: connectionID) else {
-                try await channel.sendError(
-                  requestID: requestID,
-                  code: .connectionClosed,
-                  message: "connection is no longer registered")
-                continue
-              }
-              if let error = result.error {
-                try await channel.sendError(
-                  requestID: requestID, code: .requestFailed, message: error)
-              } else if let response = result.response {
-                try await channel.sendResponse(requestID: requestID, event: response)
-              } else if result.succeeded {
-                try await channel.sendSuccess(requestID: requestID)
-              } else {
-                try await channel.sendError(
-                  requestID: requestID,
-                  code: .requestFailed,
-                  message: "request could not be applied")
-              }
-            }
-          } catch {
-            try await channel.sendError(
-              requestID: DaemonWireProtocol.requestIDIfPresent(in: data),
-              code: .malformedEnvelope,
-              message: "\(error)")
-          }
-        }
-      } catch WindowsPipeError.timedOut {
-        try? await connection.close()
-      } catch {
-        if let channel {
-          try? await channel.sendError(code: .transportFailure, message: "\(error)")
-        } else if let initialFrameData,
-          let errorFrame = try? DaemonWireProtocol.initialErrorFrame(
-            for: initialFrameData, message: "\(error)")
-        {
-          try? await connection.sendFrame(errorFrame)
-        }
-      }
+      let outcome = await session.run(onHandshake: { handshakePermit.release() })
+      handshakePermit.release()
       FileHandle.standardOutput.write(Data("graphcoded: client disconnected\n".utf8))
+      await registry.removeConnection(connection.id)
+      if outcome == .refused { try? await connection.close() }
     }
   }
 
@@ -402,7 +280,9 @@ import GraphcodeKit
 
   let fileManager = FileManager.default
 
-  if let versionOutput = DaemonStartup.versionLine(arguments: CommandLine.arguments) {
+  if let versionOutput = DaemonStartup.versionLine(
+    arguments: CommandLine.arguments, isRampedOn: RemoteDaemons.isServing)
+  {
     FileHandle.standardOutput.write(Data(versionOutput.utf8))
     exit(0)
   }
@@ -427,8 +307,9 @@ import GraphcodeKit
     exit(1)
   }
 
+  let servesAtStart = RemoteDaemons.isServing
   let instanceLock: DaemonInstanceLock?
-  if RemoteDaemons.isRampedOn {
+  if servesAtStart {
     do {
       instanceLock = try DaemonInstanceLock(
         supportDirectory: supportDirectory, socketURL: socketURL)
@@ -480,7 +361,7 @@ import GraphcodeKit
     fail("failed to bind \(path) (errno \(errno))")
   }
 
-  let listenBacklog: Int32 = RemoteDaemons.isRampedOn ? Int32(SOMAXCONN) : 8
+  let listenBacklog: Int32 = servesAtStart ? Int32(SOMAXCONN) : 8
   guard listen(socketDescriptor, listenBacklog) == 0 else {
     fail("failed to listen on \(path) (errno \(errno))")
   }
@@ -513,8 +394,10 @@ import GraphcodeKit
   signal(SIGPIPE, SIG_IGN)
 
   // Before the shutdown handlers below, which flush its writer on the way out.
+  let replayStore = DaemonReplayStore()
   let registry = ProjectRegistry(
     persistenceDirectory: supportDirectory,
+    replayStore: replayStore,
     sessionLiveness: CLISessionBackend.sessionLiveness,
     reapCondemnedSessions: true)
 
@@ -605,6 +488,21 @@ import GraphcodeKit
       value += 1
       return value
     }
+    var count: Int { lock.withLock { value } }
+  }
+
+  final class HandshakePlace: @unchecked Sendable {
+    private let places: DispatchSemaphore
+    private let lock = NSLock()
+    private var isHeld = true
+    init(_ places: DispatchSemaphore) { self.places = places }
+    func leave() {
+      let wasHeld = lock.withLock {
+        defer { isHeld = false }
+        return isHeld
+      }
+      if wasHeld { places.signal() }
+    }
   }
 
   /// Numbers connections in the order they arrived — the `conn` every line about one
@@ -617,22 +515,8 @@ import GraphcodeKit
       let connection = connectionCounter.next()
       let peer = SocketPeer.pid(of: fileDescriptor)
       let connected = Date()
-      let useBufferedConnection = RemoteDaemons.isRampedOn
-      let bufferedConnection: BufferedUnixSocketConnection? =
-        useBufferedConnection
-        ? BufferedUnixSocketConnection(
-          id: connectionID,
-          fileDescriptor: fileDescriptor,
-          endpoint: .unixSocket(socketURL),
-          closesDescriptorOnClose: false)
-        : nil
-      defer { bufferedConnection?.closeDescriptor() }
       // `addConnection` opens this connection's outbound channel as it registers it.
-      if let bufferedConnection {
-        await registry.addConnection(id: connectionID, connection: bufferedConnection)
-      } else {
-        await registry.addConnection(id: connectionID, fileDescriptor: fileDescriptor)
-      }
+      await registry.addConnection(id: connectionID, fileDescriptor: fileDescriptor)
       // `peer` is the client's pid: what a `graphcode` invocation prints when it times
       // out, so its complaint and these lines can be matched up with no id on the wire.
       DaemonLog.shared.record(
@@ -644,16 +528,9 @@ import GraphcodeKit
       var sequence = 0
       var requests = 0
       while true {
-        if let bufferedConnection, bufferedConnection.isClosed {
-          break
-        }
         let data: Data
         do {
-          if let bufferedConnection {
-            data = try await bufferedConnection.receiveFrame()
-          } else {
-            data = try await readFrameAsync(from: fileDescriptor)
-          }
+          data = try await readFrameAsync(from: fileDescriptor)
         } catch {
           break
         }
@@ -695,27 +572,18 @@ import GraphcodeKit
           // a newer CLI sent a command this daemon predates. Dropping the connection here
           // failed *silently* — the client just saw a hang-up — so answer instead and
           // keep serving the commands this daemon does understand.
-          let event = DaemonEvent.errorOccurred(
-            "unrecognized command — graphcoded may be older than the client that sent it")
+          let event = DaemonEvent.errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
           if let encoded = try? JSONEncoder().encode(event) {
-            if let bufferedConnection {
-              try? await bufferedConnection.sendFrame(encoded)
-            } else {
-              OutboundChannels.send(encoded, to: fileDescriptor)
-            }
+            OutboundChannels.send(encoded, to: fileDescriptor)
           }
         }
       }
       await registry.removeConnection(connectionID)
-      if let bufferedConnection {
-        bufferedConnection.closeDescriptor()
-      } else {
-        // The channel owns the descriptor now: closing it here would free a number the
-        // kernel can hand straight to the next `accept` while a write is still in flight on
-        // it. `close` tears the socket down, which is also what unblocks a writer parked on a
-        // peer that stopped reading.
-        OutboundChannels.close(fileDescriptor)
-      }
+      // The channel owns the descriptor now: closing it here would free a number the
+      // kernel can hand straight to the next `accept` while a write is still in flight on
+      // it. `close` tears the socket down, which is also what unblocks a writer parked on a
+      // peer that stopped reading.
+      OutboundChannels.close(fileDescriptor)
       DaemonLog.shared.record(
         "disconnect",
         [
@@ -726,7 +594,96 @@ import GraphcodeKit
     }
   }
 
+  /// The connections whose first frame has not started arriving. The accept loop waits for
+  /// a place rather than turning a client away, which is safe because `firstFrameTimeout`
+  /// bounds how long a silent one can keep it.
+  let handshakePlaces = DispatchSemaphore(value: 128)
+  let firstFrameTimeout: TimeInterval = 10
+  let stalledFrameTimeout: TimeInterval = 60
+
+  func handleNegotiatedConnection(_ fileDescriptor: Int32) {
+    handshakePlaces.wait()
+    let place = HandshakePlace(handshakePlaces)
+    let connection = BufferedUnixSocketConnection(
+      fileDescriptor: fileDescriptor,
+      endpoint: .unixSocket(socketURL),
+      closesDescriptorOnClose: false)
+    let number = connectionCounter.next()
+    let connected = Date()
+    DaemonLog.shared.record(
+      "connect",
+      [
+        ("conn", String(number)), ("id", connection.id.tag), ("fd", String(fileDescriptor)),
+        ("peer", SocketPeer.pid(of: fileDescriptor).map(String.init) ?? "?"),
+      ])
+    let sequence = ManagedAtomic(0)
+    let requests = ManagedAtomic(0)
+    let session = DaemonConnectionSession(
+      connection: connection,
+      registry: registry,
+      replayStore: replayStore,
+      policy: .unix,
+      reader: DaemonConnectionSession.Reader(
+        firstFrame: {
+          try await connection.receiveFrame(
+            firstByteTimeout: firstFrameTimeout, stallTimeout: stalledFrameTimeout,
+            onFirstByte: place.leave)
+        },
+        nextFrame: {
+          try await connection.receiveFrame(
+            firstByteTimeout: nil, stallTimeout: stalledFrameTimeout)
+        },
+        discard: { try await connection.discard($0, stallTimeout: stalledFrameTimeout) },
+        isTimeout: { error in
+          error as? FramedMessageIO.IOError == .readFailed(errno: ETIMEDOUT)
+        }),
+      handling: { receipt, operation in
+        let request = DaemonRequestContext.Request(connection: number, sequence: sequence.next())
+        let kind = receipt.command?.kindName ?? "undecodable"
+        var fields = [
+          ("conn", String(number)), ("seq", String(request.sequence)), ("kind", kind),
+          ("bytes", String(receipt.byteCount)),
+        ]
+        if receipt.command != nil {
+          let decoding = receipt.decoded.timeIntervalSince(receipt.received)
+          fields.append(("decode_ms", DaemonLog.milliseconds(decoding)))
+        }
+        DaemonLog.shared.record("request", fields)
+        try await DaemonRequestContext.$current.withValue(request) { try await operation() }
+        guard receipt.command != nil else { return }
+        _ = requests.next()
+        DaemonLog.shared.record(
+          "handled",
+          [
+            ("conn", String(number)), ("seq", String(request.sequence)), ("kind", kind),
+            ("handle_ms", DaemonLog.milliseconds(Date().timeIntervalSince(receipt.decoded))),
+          ])
+      })
+    Task {
+      let outcome = await session.run()
+      place.leave()
+      await registry.removeConnection(connection.id)
+      if outcome == .refused { await connection.flush(timeout: 2) }
+      connection.closeDescriptor()
+      DaemonLog.shared.record(
+        "disconnect",
+        [
+          ("conn", String(number)), ("fd", String(fileDescriptor)),
+          ("requests", String(requests.count)),
+          ("lifetime_ms", DaemonLog.milliseconds(Date().timeIntervalSince(connected))),
+        ])
+    }
+  }
+
   DispatchQueue.global().async {
+    // Asked again while this runs, because the first project can be handed over, or the last
+    // one taken back. Not for every connection: it reads files, and a burst of clients
+    // overflows the short backlog while it does. A backlog is raised by listening again. The
+    // instance lock is only taken at the start: a second daemon probes the socket too, so it
+    // cannot take over one that is answering.
+    var isServing = servesAtStart
+    var asked = ContinuousClock.now
+    var replayCleanup = servesAtStart ? replayStore.startCleanup() : nil
     while true {
       let clientDescriptor = accept(socketDescriptor, nil, nil)
       guard clientDescriptor >= 0 else { continue }
@@ -738,7 +695,19 @@ import GraphcodeKit
           clientDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)
         )
       #endif
-      handleConnection(clientDescriptor)
+      if ContinuousClock.now - asked >= .seconds(1) {
+        isServing = RemoteDaemons.isServing
+        asked = .now
+      }
+      if isServing {
+        if replayCleanup == nil {
+          listen(socketDescriptor, Int32(SOMAXCONN))
+          replayCleanup = replayStore.startCleanup()
+        }
+        handleNegotiatedConnection(clientDescriptor)
+      } else {
+        handleConnection(clientDescriptor)
+      }
     }
   }
 

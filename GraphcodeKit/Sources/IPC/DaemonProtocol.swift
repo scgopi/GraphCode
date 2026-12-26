@@ -76,6 +76,13 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// client against this daemon is simply treated as what it is: a client of the
   /// capabilities this daemon knows. Never answered.
   case announce(capabilities: [String])
+  /// A command carried from another machine's daemon (`RelayedCommand`). Sent only to a
+  /// daemon known to understand `ClientCapability.relayV1`.
+  case relayedCommand(RelayedCommand)
+  /// What the Mac calls the projects this daemon owns, all of them each time. Sent by the
+  /// Mac to a host that listed `ClientCapability.relayV1`: loops that were running before
+  /// the handover know their project by the Mac's name alone.
+  case nameProjects([ProjectNamePair])
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
@@ -83,6 +90,8 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
 public enum ClientCapability: String, Sendable {
   /// Reads `DaemonEvent.nodesChanged` and folds it into the snapshot it holds.
   case nodesChanged
+  /// Speaks `DaemonCommand.relayedCommand`.
+  case relayV1 = "relay.v1"
 }
 
 extension DaemonEvent {

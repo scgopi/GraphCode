@@ -91,6 +91,9 @@ public actor GraphStore {
   // Tests observe actual queue admission instead of guessing with sleeps.
   var queuedCommandSequence: UInt64 { nextCommandID }
   private let onGraphChanged: (@Sendable (LoopGraph) -> Void)?
+  /// Must queue the save before it returns, so that saves land in the order this actor
+  /// asked for them. The completion says whether it reached the disk.
+  private let onSaveDurably: (@Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void)?
   private let onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])?
   private let onConnectionFailure: (@Sendable (UUID) -> Void)?
   private let onEnsureSession: (@Sendable (LoopNode, String?) -> Void)?
@@ -230,6 +233,9 @@ public actor GraphStore {
   /// for its own loops directly and for sub-graph loops via the descent in
   /// `evaluateGoalDescending`/`deliverHeartbeatDescending`.
   private let recurrence: RecurrenceSink?
+  /// Where a sub-graph store hands the follow-ups it cannot keep, for the same reason:
+  /// its queue would be thrown away with it at the end of the command.
+  private let followUps: FollowUpSink?
   static let maxSubGraphDepth = 6
   static let maxNodesPerGraph = 50
   private var goalPollers: [UUID: Task<Void, Never>] = [:]
@@ -281,7 +287,20 @@ public actor GraphStore {
     var resumesIfAbsent: Bool = false
   }
 
-  private var pendingFollowUps: [PendingFollowUp] = []
+  private var pendingFollowUps: [PendingFollowUp]
+  /// Messages from other machines on their way into a session, and which of them have a task.
+  private var savedSends: [SavedMail.Send]
+  private var startedSends: Set<UUID> = []
+  private var unrecordedRelayed: [SavedMail.Relayed]
+  /// The mail in the newest save asked for, of either kind.
+  private var writtenMail: SavedMail
+  /// The mail known to be on the disk, or `nil` once an ordinary save has written something
+  /// else over it — see `secureQueuedMail`.
+  private var securedMail: SavedMail?
+  /// Mail found in the file is kept and delivered even if the flag has since been turned off.
+  private let loadedSavedMail: Bool
+  private var isClosed = false
+  private let mailSaveDeadline: Duration
   private var unknownNotedAt: [UUID: Date] = [:]
   /// When the drain last resumed a session on behalf of queued work, so a resumed session
   /// that is still starting (and so still reads absent) is not resumed again every pass.
@@ -448,6 +467,9 @@ public actor GraphStore {
     graph: LoopGraph = LoopGraph(project: ProjectRef(path: "", name: "Untitled")),
     deliveryDeadline: Duration = .seconds(45),
     onGraphChanged: (@Sendable (LoopGraph) -> Void)? = nil,
+    onSaveDurably: (
+      @Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void
+    )? = nil,
     onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])? = nil,
     onConnectionFailure: (@Sendable (UUID) -> Void)? = nil,
     onEnsureSession: (@Sendable (LoopNode, String?) -> Void)? = nil,
@@ -493,8 +515,10 @@ public actor GraphStore {
     onMailroomEnabled: (@Sendable () -> Bool)? = nil,
     goalCache: GoalEvaluationCache? = nil,
     recurrence: RecurrenceSink? = nil,
+    followUps: FollowUpSink? = nil,
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
+    mailSaveDeadline: Duration = .seconds(5),
     drainLeaseDuration: Duration = .seconds(300),
     followUpPollInterval: Duration? = nil,
     followUpPollMaxInterval: Duration? = nil,
@@ -503,7 +527,22 @@ public actor GraphStore {
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
   ) {
+    let savedMail = graph.savedMail ?? SavedMail()
+    var graph = graph
+    graph.savedMail = nil
+    // The graph file reached the disk and the Mailroom's own file did not.
+    let lost = savedMail.relayed.flatMap(\.posts).filter { post in
+      !graph.mailroom.contains { $0.id == post.id }
+    }
+    if !lost.isEmpty { graph.mailroom = Mailroom.pruned(graph.mailroom + lost) }
     self.graph = graph
+    pendingFollowUps = savedMail.followUps.map(PendingFollowUp.init(saved:))
+    savedSends = savedMail.sends
+    unrecordedRelayed = savedMail.relayed
+    loadedSavedMail = !savedMail.isEmpty
+    writtenMail = savedMail
+    securedMail = savedMail
+    self.onSaveDurably = onSaveDurably
     self.subGraphDepth = subGraphDepth
     self.panesLaunchAttendedSessions = panesLaunchAttendedSessions
     self.onGraphChanged = onGraphChanged
@@ -550,8 +589,10 @@ public actor GraphStore {
     self.onMailroomEnabled = onMailroomEnabled
     self.goalCache = goalCache ?? GoalEvaluationCache()
     self.recurrence = recurrence
+    self.followUps = followUps
     self.presenceReadDeadline = presenceReadDeadline
     self.livenessDeadline = livenessDeadline
+    self.mailSaveDeadline = mailSaveDeadline
     self.deliveryDeadline = deliveryDeadline
     self.drainLeaseDuration = drainLeaseDuration
     self.followUpPollIntervalOverride = followUpPollInterval
@@ -561,6 +602,12 @@ public actor GraphStore {
         await CodespaceRunningCheck.shared.isRunning(host)
       }
     self.titleLaunchHoldDuration = titleLaunchHoldDuration
+    if loadedSavedMail {
+      Task {
+        await self.startSavedSends()
+        await self.drainPendingFollowUps()
+      }
+    }
   }
 
   /// The store's one way to ask what a session is doing, and the only place the answer
@@ -939,7 +986,7 @@ public actor GraphStore {
     /// transport boundary and never retained as an integer here.
     public func addConnection(id: UUID, fileDescriptor: Int32) async {
       let connection: any DaemonConnection =
-        RemoteDaemons.isRampedOn
+        RemoteDaemons.isServing
         ? BufferedUnixSocketConnection(
           id: id, fileDescriptor: fileDescriptor, closesDescriptorOnClose: true)
         : UnixSocketConnection(
@@ -1145,8 +1192,14 @@ public actor GraphStore {
     return result
   }
 
+  /// The project is about to be deleted. A drain still typing must not save its mail after
+  /// that, or it would put the graph file back.
   func finishQueuedCommands() async {
     _ = await commandTail?.value
+    isClosed = true
+    pendingFollowUps = []
+    savedSends = []
+    syncFollowUpPoller()
   }
 
   private static func allowsDrainRecoveryWhileHandling(_ command: GraphCommand) -> Bool {
@@ -1559,6 +1612,16 @@ public actor GraphStore {
     // A `node send` is acknowledged before the drain, not after it: the drain types any
     // follow-up an idle target can take now, and the CLI's ten-second wait for its
     // verdict is not the place to spend that.
+    if RelayApplication.current != nil {
+      // Nothing is typed or broadcast until `applyRelayed` has it on the disk.
+      markRelayed()
+      return .applied(graph: graph)
+    }
+    if command.isFollowUpMessage, await !secureQueuedMail() {
+      announceError(
+        "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) may be lost "
+          + "if graphcoded restarts before it is delivered")
+    }
     var errors: [String] = []
     var acknowledged: LoopGraph?
     if case .messageNode = command {
@@ -1734,6 +1797,7 @@ public actor GraphStore {
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
       recurrence: effects.recurrence,
+      followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
     // A loop added inside a composite with no backend named runs on the composite's —
     // a Copilot composite must produce Copilot workers, the same rule `createNode`
@@ -1757,6 +1821,9 @@ public actor GraphStore {
     // Read first: an `await` inside the write would leave the node out of `graph` meanwhile.
     let written = await child.graph
     graph.nodes[id: nodeID]?.subGraph = written
+    effects.followUps.drained.forEach(appendPendingFollowUp)
+    effects.followUps.drainedSends.forEach(queueSend)
+    if rejectedMessage == nil { markRelayed() }
     rollUpComposite(nodeID)
     return rejectedMessage
   }
@@ -3121,6 +3188,8 @@ public actor GraphStore {
       id: Mailroom.nextID(after: graph.mailroom), at: Date(), authorID: senderID,
       author: author, topic: trimmedTopic, body: trimmed)
     graph.mailroom = Mailroom.pruned(graph.mailroom + [post])
+    if subGraphDepth == 0 { RelayApplication.current?.posted(post) }
+    markRelayed()
     // The author's own log keeps a line — their next pass should know what they
     // already told the board, so it doesn't re-announce it.
     if let senderID, graph.nodes[id: senderID] != nil {
@@ -3184,6 +3253,7 @@ public actor GraphStore {
       id: Mailroom.nextID(after: graph.mailroom), at: Date(), authorID: senderID,
       author: sender, topic: topic, body: body, kind: .letter, wasWritten: wasWritten)
     graph.mailroom = Mailroom.pruned(graph.mailroom + [post])
+    if subGraphDepth == 0 { RelayApplication.current?.posted(post) }
   }
 
   /// Why a mailbox request was refused — the daemon's wording, for the asking
@@ -3233,7 +3303,7 @@ public actor GraphStore {
     let delivered = mailbox.highestDeliveredID ?? current
     guard delivered > current else { return mailbox }
     graph.nodes[id: readerID]?.lastMailroomRead = delivered
-    onGraphChanged?(graph)
+    persistGraph()
     return mailbox
   }
 
@@ -4204,6 +4274,14 @@ public actor GraphStore {
       appendPendingFollowUp(
         PendingFollowUp(
           id: UUID(), nodeID: nodeID, text: message, watchedPostID: watchedPostID))
+      markRelayed()
+      return
+    }
+
+    if RelayApplication.current != nil {
+      queueSend(
+        SavedMail.Send(id: UUID(), nodeID: nodeID, text: message, isBroadcast: false))
+      markRelayed()
       return
     }
 
@@ -4313,7 +4391,7 @@ public actor GraphStore {
     case nil:
       // The abandoned typing may still land; a copy in memory is the cheaper mistake
       // than a message neither typed nor kept.
-      if let target = graph.nodes[id: nodeID] {
+      if let target = Self.locate(nodeID, in: graph)?.node {
         stageUntyped(message, to: target)
       }
       DaemonLog.shared.record("send-staged", fields + [("reason", "deadline")])
@@ -4336,7 +4414,7 @@ public actor GraphStore {
   private func typeAdHocMessage(
     _ message: String, to nodeID: UUID, resolved: Bool
   ) async -> TypingOutcome {
-    guard let target = graph.nodes[id: nodeID] else { return .targetGone }
+    guard let target = Self.locate(nodeID, in: graph)?.node else { return .targetGone }
     // Cancelled means `typeLogged`'s deadline gave up on this typing and staged it: a
     // cancelled send reads as failed, and retrying or staging again from here would
     // respawn the loop and type into it behind the chain's next message.
@@ -4366,7 +4444,7 @@ public actor GraphStore {
     // until a wake that a dead loop has no way to know about. Attended loops stay
     // human-timed — a turn-based session is respawned by a human opening it, not by
     // a message arriving.
-    if target.runsUnattended, !target.isResolved {
+    if target.runsUnattended, !target.isResolved, graph.nodes[id: nodeID] != nil {
       ensureSession(target)
       try? await Task.sleep(for: Self.respawnedSessionSettle)
       if Task.isCancelled { return .staged(reason: "deadline") }
@@ -4413,6 +4491,14 @@ public actor GraphStore {
       from: senderID, to: "all", text: trimmed, topic: "direct", wasWritten: true)
     let sender = senderID.flatMap { id in graph.nodesAtAnyDepth.first { $0.id == id }?.title }
     let message = "[graphcode] \(sender.map { "\($0): " } ?? "")\(trimmed)"
+    if RelayApplication.current != nil {
+      for target in targets {
+        queueSend(
+          SavedMail.Send(id: UUID(), nodeID: target.id, text: message, isBroadcast: true))
+      }
+      markRelayed()
+      return
+    }
     let typeable = targets.filter { target in
       MessageBus.deliverability(to: target) == nil
         || ((target.state == .succeeded || target.state == .failed)
@@ -4503,7 +4589,170 @@ public actor GraphStore {
     return recorded
   }
 
+  private var savesQueuedMail: Bool {
+    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isServing || loadedSavedMail)
+  }
+
+  /// Everything still owed, in order, wherever a drain in progress is holding it.
+  private var queuedMail: SavedMail {
+    let inFlight = drainInFlight.map { [$0] } ?? []
+    return SavedMail(
+      followUps: (drainDeferred + inFlight + drainBatch + pendingFollowUps).map(\.saved),
+      sends: savedSends, relayed: unrecordedRelayed)
+  }
+
+  private func persistGraph() {
+    guard savesQueuedMail else {
+      onGraphChanged?(graph)
+      return
+    }
+    let mail = queuedMail
+    writtenMail = mail
+    if mail != securedMail { securedMail = nil }
+    onGraphChanged?(graph.carrying(mail))
+  }
+
+  /// Puts the queue on the disk if it is not already there, and says whether it is.
+  ///
+  /// Asked before a follow-up is acknowledged, and again as soon as one has been typed. A
+  /// crash in the moment between typing and this save types that one message again: the
+  /// other order would lose it.
+  @discardableResult
+  private func secureQueuedMail() async -> Bool {
+    guard savesQueuedMail, let onSaveDurably else { return true }
+    let mail = queuedMail
+    guard mail != securedMail else { return true }
+    writtenMail = mail
+    let attempt = DeliveryAttempt()
+    onSaveDurably(graph.carrying(mail)) { saved in Task { await attempt.complete(saved) } }
+    let saved = await withDeadline(mailSaveDeadline) { await attempt.wait() } ?? false
+    if saved {
+      if writtenMail == mail { securedMail = mail }
+    } else {
+      DaemonLog.shared.record(
+        "mail-save-failed",
+        DaemonRequestContext.fields + [("queued", String(mail.followUps.count))])
+    }
+    return saved
+  }
+
+  // MARK: - Commands from other machines
+
+  /// Applies a command another machine's daemon sent, and answers `applied` only once its
+  /// result and its id are on the disk together. `RelayReceiver` calls this: it is what
+  /// keeps one id from being applied twice at the same time.
+  func applyRelayed(_ relayed: RelayedCommand) async -> RelayReply {
+    guard savesQueuedMail, RemoteDaemons.isServing else {
+      return .retryLater("this daemon is not taking commands from other machines")
+    }
+    if !unrecordedRelays.contains(relayed.id) {
+      if relayed.command.maySaveForLater {
+        let application = await RelayApplication.applying(relayed.id) {
+          _ = await handle(relayed.command, broadcastErrors: false)
+        }
+        if let refusal = application.refusal { return .refused(refusal) }
+      } else {
+        // Noted first, because the command saves the graph as it goes. A crash in here can
+        // leave the id without its result, never a result that a retry would add again.
+        unrecordedRelayed.append(SavedMail.Relayed(id: relayed.id, posts: []))
+        let result = await handle(relayed.command, broadcastErrors: false)
+        if case .rejected(let message, _) = result {
+          forgetRelayed([relayed.id])
+          return .refused(message)
+        }
+      }
+    }
+    guard await secureQueuedMail() else {
+      return .retryLater("the command could not be saved to disk")
+    }
+    return .applied
+  }
+
+  /// Starts typing what `applyRelayed` saved, and shows it to this store's clients.
+  func deliverRelayed() {
+    Task {
+      startSavedSends()
+      await broadcast()
+      await drainAndBroadcast(unlessStillAt: graph)
+    }
+  }
+
+  var unrecordedRelays: Set<UUID> { Set(unrecordedRelayed.map(\.id)) }
+
+  /// These are in the ledger, so the graph file need not carry them any longer.
+  func forgetRelayed(_ ids: Set<UUID>) {
+    unrecordedRelayed.removeAll { ids.contains($0.id) }
+  }
+
+  /// Notes the id of the command being applied. Called in the same step that changes the
+  /// graph, so that no save can hold one without the other.
+  private func markRelayed() {
+    guard subGraphDepth == 0, let relay = RelayApplication.current, relay.refusal == nil,
+      !unrecordedRelays.contains(relay.id)
+    else { return }
+    unrecordedRelayed.append(SavedMail.Relayed(id: relay.id, posts: relay.posts))
+  }
+
+  private func queueSend(_ send: SavedMail.Send) {
+    if let followUps {
+      followUps.append(send)
+    } else {
+      savedSends.append(send)
+    }
+  }
+
+  /// Types what `typeAfterAcknowledging` types for a local sender, in the same per-session
+  /// order, except that each message stays on the disk until it has been typed or staged.
+  private func startSavedSends() {
+    for send in savedSends where startedSends.insert(send.id).inserted {
+      let previous = sessionTyping[send.nodeID]?.task
+      let token = UUID()
+      let task = Task { [self] in
+        await previous?.value
+        await type(send)
+        savedSends.removeAll { $0.id == send.id }
+        startedSends.remove(send.id)
+        await secureQueuedMail()
+        if sessionTyping[send.nodeID]?.token == token {
+          sessionTyping.removeValue(forKey: send.nodeID)
+        }
+        if pendingFollowUps.contains(where: { $0.nodeID == send.nodeID }) {
+          await drainPendingFollowUps()
+        }
+      }
+      sessionTyping[send.nodeID] = (token, task)
+    }
+  }
+
+  private func type(_ send: SavedMail.Send) async {
+    guard let target = Self.locate(send.nodeID, in: graph)?.node else { return }
+    guard MessageBus.deliverability(to: target) != nil else {
+      await typeLogged(
+        send.text, to: target.id, resolved: false, context: [("relayed", send.id.uuidString)])
+      return
+    }
+    // As `broadcastMessage` has it: a paused session is not typed into by a broadcast.
+    let mayType =
+      target.backend.capabilities.supportsMidSessionInput
+      && (!send.isBroadcast || target.state == .succeeded || target.state == .failed)
+    var hasSession = false
+    if mayType {
+      hasSession =
+        await withDeadline(livenessDeadline) { await self.hasSessionToTypeInto(target) } ?? false
+    }
+    if hasSession {
+      await typeLogged(
+        send.text, to: target.id, resolved: true, context: [("relayed", send.id.uuidString)])
+    } else {
+      recordMemory(target.id, "while you were away: \(send.text)")
+    }
+  }
+
   private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
+    if RemoteDaemons.isServing, let followUps {
+      followUps.append(followUp)
+      return
+    }
     pendingFollowUps.append(followUp)
     if followUpBackoffStep > 0 {
       followUpBackoffStep = 0
@@ -4521,7 +4770,7 @@ public actor GraphStore {
   }
 
   private func syncFollowUpPoller() {
-    guard RemoteDaemons.isRampedOn, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
+    guard RemoteDaemons.isServing, subGraphDepth == 0, onReadPresence != nil, hasWaitingFollowUps
     else {
       followUpPoller?.cancel()
       followUpPoller = nil
@@ -4541,7 +4790,7 @@ public actor GraphStore {
   }
 
   private func pollPendingFollowUpsTick() async {
-    guard RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+    guard RemoteDaemons.isServing, hasWaitingFollowUps else {
       syncFollowUpPoller()
       return
     }
@@ -4549,7 +4798,7 @@ public actor GraphStore {
       location.isCodespace
     {
       let running = await onCodespaceRunning(location.host)
-      guard !Task.isCancelled, RemoteDaemons.isRampedOn, hasWaitingFollowUps else {
+      guard !Task.isCancelled, RemoteDaemons.isServing, hasWaitingFollowUps else {
         syncFollowUpPoller()
         return
       }
@@ -4568,6 +4817,11 @@ public actor GraphStore {
   }
 
   private func drainPendingFollowUps() async {
+    await typePendingFollowUps()
+    await secureQueuedMail()
+  }
+
+  private func typePendingFollowUps() async {
     guard !pendingFollowUps.isEmpty else {
       syncFollowUpPoller()
       return
@@ -4658,10 +4912,11 @@ public actor GraphStore {
         drainDeferred = remaining
         continue
       }
-      guard let node = graph.nodes[id: pending.nodeID], !node.isResolved else {
+      let target = Self.locate(pending.nodeID, in: graph)
+      guard let node = target?.node, !node.isResolved else {
         // Its work is over, but the message must not go with the queue entry: the log is
         // what the loop's next wake reads, and for a resolved loop that is all there is.
-        if !pending.recorded, graph.nodes[id: pending.nodeID] != nil {
+        if !pending.recorded, target != nil {
           recordMemory(pending.nodeID, "while you were away: \(pending.text)")
         }
         drainInFlight = nil
@@ -4675,7 +4930,8 @@ public actor GraphStore {
       // at either.
       if let postID = pending.watchedPostID {
         guard let watch = node.mailroomWatch, (node.lastMailroomRead ?? 0) < postID,
-          let post = graph.mailroom.first(where: { $0.id == postID }), watch.matches(post.topic)
+          let post = (target?.composites.last?.subGraph?.mailroom ?? graph.mailroom)
+            .first(where: { $0.id == postID }), watch.matches(post.topic)
         else {
           drainInFlight = nil
           continue
@@ -4787,7 +5043,7 @@ public actor GraphStore {
           finishTimedOutDelivery(pending.id, confirmed: result)
           // A failure learned this late has no command to ride the drain of; without
           // its own it waits for the next poll to retry, or for good if none comes.
-          if !result { await drainPendingFollowUps() }
+          if result { await secureQueuedMail() } else { await drainPendingFollowUps() }
         }
         DaemonLog.shared.record(
           "delivery-stall",
@@ -4814,6 +5070,10 @@ public actor GraphStore {
         }
       }
       drainInFlight = nil
+      if delivered {
+        await secureQueuedMail()
+        guard drainOwner == owner else { return }
+      }
     }
   }
 
@@ -4838,6 +5098,10 @@ public actor GraphStore {
   }
 
   private func announceError(_ message: String) {
+    if let relay = RelayApplication.current {
+      relay.refuse(message)
+      return
+    }
     pendingErrors.append(message)
   }
 
@@ -5011,6 +5275,7 @@ public actor GraphStore {
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
       recurrence: effects.recurrence,
+      followUps: effects.followUps,
       subGraphDepth: subGraphDepth + 1)
   }
 
@@ -5023,6 +5288,7 @@ public actor GraphStore {
     processRecurrence(effects.recurrence)
     let written = await child.graph
     graph.nodes[id: ownerID]?.subGraph = written
+    effects.followUps.drained.forEach(appendPendingFollowUp)
     rollUpComposite(ownerID)
     await drainAndBroadcast()
   }
@@ -5280,6 +5546,7 @@ public actor GraphStore {
   private func drainAndBroadcast(
     broadcastErrors: Bool = true, unlessStillAt broadcasted: LoopGraph? = nil
   ) async -> [String] {
+    if RelayApplication.current != nil { return [] }
     releaseHeldCompletions()
     let errors = await drainPendingErrors(broadcastErrors: broadcastErrors)
     await drainPendingMessages()
@@ -5603,7 +5870,7 @@ public actor GraphStore {
 
   private func broadcast() async {
     let started = Date()
-    onGraphChanged?(graph)
+    persistGraph()
     DaemonLog.shared.record(
       "persist",
       DaemonRequestContext.fields + [
@@ -5798,6 +6065,7 @@ public actor GraphStore {
   private final class SubGraphEffects: @unchecked Sendable {
     let errors = SubGraphErrorSink()
     let recurrence = RecurrenceSink()
+    let followUps = FollowUpSink()
   }
 
   /// Errors a sub-graph store raises while handling one command, held until the parent
@@ -5859,6 +6127,42 @@ public actor GraphStore {
     }
   }
 
+  /// Follow-ups queued while a child store handled its command, in the order they were
+  /// queued. Public only because `GraphStore.init` takes it.
+  public final class FollowUpSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queued: [PendingFollowUp] = []
+    private var sends: [SavedMail.Send] = []
+
+    func append(_ send: SavedMail.Send) {
+      lock.lock()
+      defer { lock.unlock() }
+      sends.append(send)
+    }
+
+    var drainedSends: [SavedMail.Send] {
+      lock.lock()
+      defer { lock.unlock() }
+      let taken = sends
+      sends = []
+      return taken
+    }
+
+    func append(_ followUp: PendingFollowUp) {
+      lock.lock()
+      defer { lock.unlock() }
+      queued.append(followUp)
+    }
+
+    var drained: [PendingFollowUp] {
+      lock.lock()
+      defer { lock.unlock() }
+      let taken = queued
+      queued = []
+      return taken
+    }
+  }
+
   private func evictConnection(_ connectionID: UUID) {
     transferAuthorizations.removeValue(forKey: connectionID)
     guard connections.removeValue(forKey: connectionID) != nil else { return }
@@ -5866,6 +6170,46 @@ public actor GraphStore {
     onConnectionFailure?(connectionID)
   }
 }
+
+/// The relayed command the current task is applying. It follows the command into a
+/// composite's own store, and keeps its refusal apart from other commands' errors.
+private final class RelayApplication: @unchecked Sendable {
+  @TaskLocal private static var bound: RelayApplication?
+
+  /// Nil once the command has been applied: a task started along the way, the follow-up
+  /// poller above all, inherits the binding and outlives it.
+  static var current: RelayApplication? { bound.flatMap { $0.isFinished ? nil : $0 } }
+
+  static func applying(_ id: UUID, _ body: () async -> Void) async -> RelayApplication {
+    let application = RelayApplication(id: id)
+    await $bound.withValue(application) { await body() }
+    application.finish()
+    return application
+  }
+
+  let id: UUID
+  private let lock = NSLock()
+  private var firstRefusal: String?
+  private var finished = false
+  private var writtenPosts: [MailroomPost] = []
+
+  private init(id: UUID) { self.id = id }
+
+  var isFinished: Bool { lock.withLock { finished } }
+  var refusal: String? { lock.withLock { firstRefusal } }
+  var posts: [MailroomPost] { lock.withLock { writtenPosts } }
+
+  private func finish() { lock.withLock { finished = true } }
+
+  func refuse(_ message: String) {
+    lock.withLock { firstRefusal = firstRefusal ?? message }
+  }
+
+  func posted(_ post: MailroomPost) {
+    lock.withLock { writtenPosts.append(post) }
+  }
+}
+
 private actor DeliveryAttempt {
   private var result: Bool?
   private var waiter: CheckedContinuation<Bool, Never>?
@@ -5881,6 +6225,38 @@ private actor DeliveryAttempt {
   func wait() async -> Bool {
     if let result { return result }
     return await withCheckedContinuation { waiter = $0 }
+  }
+}
+
+extension GraphStore.PendingFollowUp {
+  init(saved: SavedMail.FollowUp) {
+    self.init(
+      id: saved.id, nodeID: saved.nodeID, text: saved.text, watchedPostID: saved.watchedPostID,
+      recorded: saved.recorded, resumesIfAbsent: saved.resumesIfAbsent)
+  }
+
+  var saved: SavedMail.FollowUp {
+    SavedMail.FollowUp(
+      id: id, nodeID: nodeID, text: text, watchedPostID: watchedPostID, recorded: recorded,
+      resumesIfAbsent: resumesIfAbsent)
+  }
+}
+
+extension GraphCommand {
+  fileprivate var isFollowUpMessage: Bool {
+    switch self {
+    case .messageNode(_, _, _, let followUp): return followUp == true
+    case .subGraphCommand(_, let command): return command.isFollowUpMessage
+    default: return false
+    }
+  }
+}
+
+extension LoopGraph {
+  fileprivate func carrying(_ mail: SavedMail) -> LoopGraph {
+    var copy = self
+    copy.savedMail = mail.isEmpty ? nil : mail
+    return copy
   }
 }
 

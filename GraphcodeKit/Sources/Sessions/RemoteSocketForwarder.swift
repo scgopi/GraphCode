@@ -34,6 +34,9 @@ import Foundation
 /// steps aside when it is gone or another owner's has replaced it. A stalled connection
 /// is ssh's to notice (`ServerAliveInterval`), not this loop's.
 ///
+/// A machine whose projects were handed over (`DelegatedProjects`) runs its own daemon,
+/// which owns that path. Nothing here claims, binds, or removes it there.
+///
 /// Every dial runs in the background under a one-second `kill -0 $PPID` watch, so a
 /// forwarder never outlives the process that spawned it — not even while blocked inside
 /// a hung `ssh` or `gh`, which is how forwarders used to end up reparented to launchd,
@@ -41,21 +44,32 @@ import Foundation
 /// line; repeats of the same state are not, since that log is shared with every launch
 /// decision on this Mac and a down host would otherwise trim them all away.
 public actor RemoteSocketForwarder {
-  public static let shared = RemoteSocketForwarder()
+  public static let shared = RemoteSocketForwarder(logHome: realHome)
 
   private var forwarders: [String: Process] = [:]
   /// Hosts whose last project was removed. Stopping the process is not enough on its own:
   /// an ensure already in flight, or a goal poller of a graph still in memory, would start
   /// the next one and take the host back from whichever workspace it was released to.
   private var released: Set<String> = []
+  private static var realHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+  private let logHome: URL
   private let script: @Sendable (RemoteProjectLocation) -> String
+  private let hostOwnsSocket: @Sendable (RemoteProjectLocation) -> Bool
 
+  /// `logHome` is the home whose `dials.log` this writes to. It has no default, so that a
+  /// test cannot write to the human's by leaving it out.
   init(
+    logHome: URL,
     script: @escaping @Sendable (RemoteProjectLocation) -> String = {
       RemoteSocketForwarder.forwardScript(for: $0, localSocketPath: DaemonSocketPath.url.path)
+    },
+    hostOwnsSocket: @escaping @Sendable (RemoteProjectLocation) -> Bool = {
+      DelegatedProjects().hostOwnsSocket($0)
     }
   ) {
+    self.logHome = logHome
     self.script = script
+    self.hostOwnsSocket = hostOwnsSocket
   }
 
   /// Starts the forwarder for this host unless one is already running — which is now a
@@ -69,17 +83,27 @@ public actor RemoteSocketForwarder {
     #else
       let key = location.authority
       guard !released.contains(key) else { return }
+      guard !hostOwnsSocket(location) else {
+        if let existing = forwarders.removeValue(forKey: key), existing.isRunning {
+          existing.terminate()
+        }
+        return
+      }
       if let existing = forwarders[key], existing.isRunning { return }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments = ["-c", script(location)]
+      if logHome != Self.realHome {
+        process.environment = ProcessInfo.processInfo.environment
+          .merging(["HOME": logHome.path]) { $1 }
+      }
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       do {
         try process.run()
         forwarders[key] = process
       } catch {
-        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed")
+        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed", home: logHome)
       }
     #endif
   }
@@ -92,7 +116,7 @@ public actor RemoteSocketForwarder {
     released.insert(key)
     guard let process = forwarders.removeValue(forKey: key), process.isRunning else { return }
     process.terminate()
-    DialLog.record(session: "bridge", dial: Self.owner, event: "released")
+    DialLog.record(session: "bridge", dial: Self.owner, event: "released", home: logHome)
   }
 
   /// Replaces a running forwarder, whose dials were fixed when it started, with one that
@@ -171,6 +195,23 @@ public actor RemoteSocketForwarder {
     posix("S=\(socketExpression); [ -S \"$S\" ] && set -- $(ls -di \"$S\"); printf 'ino:%s' \"$1\"")
   }
 
+  /// A shell test that is true once `location`'s machine is in the delegated list. The
+  /// running loop asks it as well as `ensureForwarding`: the app's forwarders belong to
+  /// another process than the daemon that hands a machine over.
+  ///
+  /// A file without the exact frame `DelegatedProjects` writes counts as damaged, which is
+  /// true for every machine. Damage inside an entry is beyond a shell; the next
+  /// `ensureForwarding` reads the list in full and ends the loop then.
+  static func delegatedCheck(
+    for location: RemoteProjectLocation, in list: DelegatedProjects = DelegatedProjects()
+  ) -> String {
+    let file = RemoteProjectLocation.shellQuoted(list.fileURL.path)
+    let host = RemoteProjectLocation.shellQuoted("\"\(DelegatedProjects.host(of: location))\"")
+    let frame = RemoteProjectLocation.shellQuoted(DelegatedProjects.framePattern)
+    return "[ -e \(file) ] && { ! grep -q -e \(frame) \(file) 2>/dev/null"
+      + " || grep -qF -e \(host) \(file) 2>/dev/null; }"
+  }
+
   static let socketExpression = "\"$HOME/.graphcode/graphcoded.sock\""
 
   static func forwardScript(for location: RemoteProjectLocation, localSocketPath: String)
@@ -180,29 +221,35 @@ public actor RemoteSocketForwarder {
     let check = location.sshCommandLine(remoteCommand: checkCommand)
     let forward = forwardCommandLine(for: location, localSocketPath: localSocketPath)
     let host = logHost(location.authority)
+    let delegated = delegatedCheck(for: location)
     if location.isCodespace {
-      return codespaceForwardScript(claim: claim, check: check, forward: forward, host: host)
+      return codespaceForwardScript(
+        claim: claim, check: check, forward: forward, host: host, delegated: delegated)
     }
-    return sshForwardScript(claim: claim, check: check, forward: forward, host: host)
+    return sshForwardScript(
+      claim: claim, check: check, forward: forward, host: host, delegated: delegated)
   }
 
   static func sshForwardScript(
-    claim: String, check: String, forward: String, host: String, recheck: Int = 60
+    claim: String, check: String, forward: String, host: String, recheck: Int = 60,
+    delegated: String = "false"
   ) -> String {
-    supervisor(claim: claim, check: check, forward: forward, host: host, recheck: recheck)
-      + """
-      while gc_up; do \
-      if gc_watch gc_claim; then R=$(cat "$gc_tmp"); \
-      case $R in \
-      live:*) gc_note standby; gc_nap \(recheck); continue;; \
-      free:*) H=${R#free:}; gc_serve;; \
-      *) gc_note claim-unreadable;; \
-      esac; \
-      else gc_note claim-failed; fi; \
-      gc_nap 5; \
-      done; \
-      gc_log parent-gone
-      """
+    supervisor(
+      claim: claim, check: check, forward: forward, host: host, recheck: recheck,
+      delegated: delegated)
+        + """
+        while gc_up; do \
+        if gc_watch gc_claim; then R=$(cat "$gc_tmp"); \
+        case $R in \
+        live:*) gc_note standby; gc_nap \(recheck); continue;; \
+        free:*) H=${R#free:}; gc_serve;; \
+        *) gc_note claim-unreadable;; \
+        esac; \
+        else gc_note claim-failed; fi; \
+        gc_nap 5; \
+        done; \
+        gc_log "$(gc_given && echo delegated || echo parent-gone)"
+        """
   }
 
   /// A codespace's loop backs off instead of redialing every five seconds, and gives up
@@ -218,31 +265,35 @@ public actor RemoteSocketForwarder {
   static func codespaceForwardScript(
     claim: String, check: String = "true", forward: String, host: String = "test",
     schedule: CodespaceDialSchedule = .standard, upAfter: Int = 60, maxWait: Int = 60,
-    recheck: Int = 300
+    recheck: Int = 300, delegated: String = "false"
   ) -> String {
-    supervisor(claim: claim, check: check, forward: forward, host: host, recheck: recheck)
-      + """
-      gc_down=; gc_wait=5; \
-      while gc_up; do \
-      if gc_watch gc_claim; then R=$(cat "$gc_tmp"); \
-      case $R in \
-      live:*) gc_note standby; gc_down=; gc_wait=5; gc_nap \(recheck); continue;; \
-      free:*) H=${R#free:}; gc_t=$(date +%s); gc_serve; \
-      [ $(($(date +%s) - gc_t)) -ge \(upAfter) ] && { gc_down=; gc_wait=5; };; \
-      *) gc_note claim-unreadable;; \
-      esac; \
-      else gc_note claim-failed; fi; \
-      gc_now=$(date +%s); gc_down=${gc_down:-$gc_now}; \
-      [ $((gc_now - gc_down)) -ge \(schedule.pauseAfter) ] && { gc_log paused; exit 0; }; \
-      gc_nap $gc_wait; gc_wait=$((gc_wait * 2)); \
-      [ $gc_wait -gt \(maxWait) ] && gc_wait=\(maxWait); \
-      done; \
-      gc_log parent-gone
-      """
+    supervisor(
+      claim: claim, check: check, forward: forward, host: host, recheck: recheck,
+      delegated: delegated)
+        + """
+        gc_down=; gc_wait=5; \
+        while gc_up; do \
+        if gc_watch gc_claim; then R=$(cat "$gc_tmp"); \
+        case $R in \
+        live:*) gc_note standby; gc_down=; gc_wait=5; gc_nap \(recheck); continue;; \
+        free:*) H=${R#free:}; gc_t=$(date +%s); gc_serve; \
+        [ $(($(date +%s) - gc_t)) -ge \(upAfter) ] && { gc_down=; gc_wait=5; };; \
+        *) gc_note claim-unreadable;; \
+        esac; \
+        else gc_note claim-failed; fi; \
+        gc_now=$(date +%s); gc_down=${gc_down:-$gc_now}; \
+        [ $((gc_now - gc_down)) -ge \(schedule.pauseAfter) ] && { gc_log paused; exit 0; }; \
+        gc_nap $gc_wait; gc_wait=$((gc_wait * 2)); \
+        [ $gc_wait -gt \(maxWait) ] && gc_wait=\(maxWait); \
+        done; \
+        gc_log "$(gc_given && echo delegated || echo parent-gone)"
+        """
   }
 
   /// The functions both loops share.
   ///
+  /// - `gc_up` also fails once the machine is delegated, so every wait and dial below ends
+  ///   within a second of the handover: from then on the socket is its own daemon's.
   /// - `gc_watch` runs a dial in the background, into `$gc_tmp` rather than a command
   ///   substitution, and polls: a foreground `ssh` or `gh` that hangs would keep the shell
   ///   from reaching its next `kill -0 $PPID`, and a `$(…)` would hold off the TERM trap
@@ -255,12 +306,14 @@ public actor RemoteSocketForwarder {
   /// - A forward that exits by itself within ten seconds failed to bind; `gc_note` keeps a host that
   ///   refuses every bind to one line.
   static func supervisor(
-    claim: String, check: String, forward: String, host: String, recheck: Int
+    claim: String, check: String, forward: String, host: String, recheck: Int,
+    delegated: String = "false"
   ) -> String {
     """
     gc_host=\(RemoteProjectLocation.shellQuoted(host)); gc_f=; gc_q=; gc_was=; \
     gc_tmp=$(mktemp "${TMPDIR:-/tmp}/gcbridge.XXXXXX") || exit 1; \
-    gc_up() { kill -0 $PPID 2>/dev/null; }; \
+    gc_given() { \(delegated); }; \
+    gc_up() { kill -0 $PPID 2>/dev/null && ! gc_given; }; \
     gc_log() { gc_ev="$1 $gc_host ppid=$PPID"; \
     \(DialLog.fragment(session: "bridge", dial: owner, event: "forward", detailVariable: "gc_ev")); }; \
     gc_note() { [ "$1" = "$gc_was" ] || gc_log "$1"; gc_was=$1; }; \
@@ -272,7 +325,7 @@ public actor RemoteSocketForwarder {
     gc_watch() { "$@" > "$gc_tmp" 2>/dev/null & gc_q=$!; \
     while kill -0 $gc_q 2>/dev/null; do gc_up || gc_stop $gc_q; sleep 1; done; \
     wait $gc_q; gc_rc=$?; gc_q=; return $gc_rc; }; \
-    gc_serve() { [ "$gc_was" = forward-failed ] || gc_note bind; \
+    gc_serve() { gc_up || return 0; [ "$gc_was" = forward-failed ] || gc_note bind; \
     gc_t0=$(date +%s); gc_bind & gc_f=$!; gc_n=0; gc_ino=; gc_end=; gc_next=\(min(5, recheck)); \
     while kill -0 $gc_f 2>/dev/null; do gc_up || { gc_end=parent; break; }; sleep 1; gc_n=$((gc_n + 1)); \
     [ $gc_n -lt $gc_next ] && continue; gc_n=0; \

@@ -71,6 +71,7 @@ final class OutboundChannel: @unchecked Sendable {
   private var pendingBytes = 0
   private var isClosing = false
   private var isFinished = false
+  private var isWriting = false
 
   /// `backlogBudget` is injectable so tests can exercise the valve without moving
   /// megabytes through a socket to reach it.
@@ -234,6 +235,17 @@ final class OutboundChannel: @unchecked Sendable {
     condition.unlock()
   }
 
+  /// Waits for everything queued to reach the kernel, so an answer sent just before a
+  /// close is not dropped with the backlog.
+  func flush(timeout: TimeInterval) {
+    let deadline = Date().addingTimeInterval(timeout)
+    condition.lock()
+    defer { condition.unlock() }
+    while isWriting || !pending.isEmpty, !isClosing, !isFinished {
+      guard condition.wait(until: deadline) else { return }
+    }
+  }
+
   private func beginClosingLocked() {
     guard !isClosing else { return }
     isClosing = true
@@ -261,6 +273,7 @@ final class OutboundChannel: @unchecked Sendable {
       }
       let frame = pending.removeFirst()
       pendingBytes -= frame.data.count
+      isWriting = true
       condition.unlock()
 
       let started = Date()
@@ -295,6 +308,10 @@ final class OutboundChannel: @unchecked Sendable {
         condition.unlock()
         break
       }
+      condition.lock()
+      isWriting = false
+      condition.broadcast()
+      condition.unlock()
     }
     condition.lock()
     isFinished = true
@@ -373,7 +390,7 @@ final class OutboundChannel: @unchecked Sendable {
             written = Darwin.send(fileDescriptor, pointer, remaining, MSG_DONTWAIT)
           #else
             let flags =
-              RemoteDaemons.isRampedOn
+              RemoteDaemons.isServing
               ? Int32(MSG_DONTWAIT | MSG_NOSIGNAL)
               : Int32(MSG_DONTWAIT)
             written = Glibc.send(fileDescriptor, pointer, remaining, flags)
@@ -666,6 +683,90 @@ struct FileIdentity: Equatable {
             continuation.resume(throwing: error)
           }
         }
+      }
+    }
+
+    /// Reads one frame. The wait for its first byte is unbounded unless
+    /// `firstByteTimeout` is given; after that, any `stallTimeout` without progress ends
+    /// it. Progress rather than a total, because a large frame over a slow link is healthy.
+    ///
+    /// On a thread of its own: an idle client parks here for as long as it is connected,
+    /// and a few dozen of those would use up the shared dispatch pool.
+    public func receiveFrame(
+      firstByteTimeout: TimeInterval?, stallTimeout: TimeInterval,
+      onFirstByte: @escaping @Sendable () -> Void = {}
+    ) async throws -> Data {
+      try await onReaderThread {
+        var header = try self.readBytes(1, timeout: firstByteTimeout)
+        onFirstByte()
+        header.append(
+          try self.readBytes(DaemonFrameHeader.byteCount - 1, timeout: stallTimeout))
+        let length = try DaemonFrameHeader.decodeLength(Array(header))
+        guard length <= FramedMessageIO.legacyMaxPayloadBytes else {
+          throw DaemonOversizedFrame(byteCount: length)
+        }
+        return try self.readBytes(length, timeout: stallTimeout)
+      }
+    }
+
+    /// Reads past a payload without keeping it.
+    public func discard(_ byteCount: Int, stallTimeout: TimeInterval) async throws {
+      try await onReaderThread {
+        var remaining = byteCount
+        while remaining > 0 {
+          remaining -= try self.readBytes(min(remaining, 65_536), timeout: stallTimeout).count
+        }
+      }
+    }
+
+    public func flush(timeout: TimeInterval) async {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+          self.channel?.flush(timeout: timeout)
+          continuation.resume()
+        }
+      }
+    }
+
+    private func onReaderThread<T: Sendable>(
+      _ body: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+      try await withCheckedThrowingContinuation { continuation in
+        Thread.detachNewThread {
+          continuation.resume(with: Result { try body() })
+        }
+      }
+    }
+
+    private func readBytes(_ count: Int, timeout: TimeInterval?) throws -> Data {
+      guard count > 0 else { return Data() }
+      var buffer = [UInt8](repeating: 0, count: count)
+      var total = 0
+      while total < count {
+        guard !isClosed, fileDescriptor >= 0 else {
+          throw FramedMessageIO.IOError.connectionClosed
+        }
+        if let timeout { try waitUntilReadable(timeout: timeout) }
+        let result = buffer.withUnsafeMutableBytes { raw in
+          read(fileDescriptor, raw.baseAddress!.advanced(by: total), count - total)
+        }
+        if result == 0 { throw FramedMessageIO.IOError.connectionClosed }
+        if result < 0, errno == EINTR { continue }
+        if result < 0 { throw FramedMessageIO.IOError.readFailed(errno: errno) }
+        total += result
+      }
+      return Data(buffer)
+    }
+
+    private func waitUntilReadable(timeout: TimeInterval) throws {
+      let deadline = Date().addingTimeInterval(timeout)
+      while true {
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0 else { throw FramedMessageIO.IOError.readFailed(errno: ETIMEDOUT) }
+        var descriptor = pollfd(fd: fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&descriptor, 1, Int32(min(remaining, 3_600) * 1_000) + 1)
+        if ready > 0 { return }
+        if ready < 0, errno != EINTR { throw FramedMessageIO.IOError.readFailed(errno: errno) }
       }
     }
 

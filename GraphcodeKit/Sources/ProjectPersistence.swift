@@ -107,8 +107,35 @@ public struct ProjectPersistence: Sendable {
 
   private func decodeGraph(at url: URL, projectPath: String) -> LoopGraph? {
     guard let data = try? Data(contentsOf: url) else { return nil }
-    return decodeGraph(data: data, projectPath: projectPath)
+    let graph = decodeGraph(data: data, projectPath: projectPath)
+    if let graph, graph.savedMail == nil { Self.keepUnreadableMail(data, at: url) }
+    return graph
   }
+
+  private struct MailProbe: Decodable { let savedMail: SavedMail? }
+
+  /// `LoopGraph` loads without mail it cannot read, and the next save writes the file
+  /// without it. The copy is named for its contents: a file read twice is kept once.
+  private static func keepUnreadableMail(_ data: Data, at url: URL) {
+    guard data.range(of: Data(#""savedMail""#.utf8)) != nil else { return }
+    do {
+      _ = try JSONDecoder().decode(MailProbe.self, from: data)
+    } catch {
+      let copy = url.deletingLastPathComponent().appendingPathComponent(
+        "\(url.lastPathComponent)\(damagedInfix)\(GraphcodeSHA256.hex(data).prefix(12))")
+      guard !FileManager.default.fileExists(atPath: copy.path) else { return }
+      let kept = (try? DurableFile.replace(copy, with: data)) != nil
+      DaemonLog.shared.record(
+        "saved-mail-unreadable",
+        [
+          ("file", url.lastPathComponent),
+          ("kept", kept ? copy.lastPathComponent : "could not be copied"),
+          ("reason", "\(error)"),
+        ])
+    }
+  }
+
+  private static let damagedInfix = ".damaged-"
 
   private func decodeGraph(data: Data, projectPath: String) -> LoopGraph? {
     guard var graph = try? JSONDecoder().decode(LoopGraph.self, from: data) else { return nil }
@@ -133,14 +160,18 @@ public struct ProjectPersistence: Sendable {
   /// (271 KB of 323 KB on the graph that filed #307) and changes only when a post lands,
   /// while the graph changes on every memo, state tick and cursor move — the same
   /// argument #293 made for the wire, applied to the file.
-  public func saveGraph(_ graph: LoopGraph) {
+  ///
+  /// Returns whether both files hold what the graph says. `durably` also waits for them to
+  /// reach the disk, which an ordinary save does not.
+  @discardableResult
+  public func saveGraph(_ graph: LoopGraph, durably: Bool = false) -> Bool {
     var slim = graph
     slim.mailroom = []
-    guard let data = try? JSONEncoder().encode(slim) else { return }
+    guard let data = try? JSONEncoder().encode(slim) else { return false }
     do {
-      try data.write(to: fileURL(forProjectPath: graph.project.path), options: .atomic)
+      try Self.write(data, to: fileURL(forProjectPath: graph.project.path), durably: durably)
     } catch {
-      return
+      return false
     }
     removeLegacyGraphIfMatching(path: graph.project.path)
     let roomURL = mailroomURL(forProjectPath: graph.project.path)
@@ -148,26 +179,45 @@ public struct ProjectPersistence: Sendable {
     guard
       !Self.roomDigests.matches(digest, for: roomURL.path)
         || !FileManager.default.fileExists(atPath: roomURL.path)
-    else { return }
+    else { return !durably || Self.syncWritten(roomURL) }
     if graph.mailroom.isEmpty {
       do {
         try FileManager.default.removeItem(at: roomURL)
       } catch  where !FileManager.default.fileExists(atPath: roomURL.path) {
         Self.roomDigests.set(digest, for: roomURL.path)
       } catch {
-        return
+        return false
       }
     } else if let room = try? JSONEncoder().encode(graph.mailroom) {
       do {
-        try room.write(to: roomURL, options: .atomic)
+        try Self.write(room, to: roomURL, durably: durably)
       } catch {
-        return
+        return false
       }
     } else {
-      return
+      return false
     }
     Self.roomDigests.set(digest, for: roomURL.path)
     try? FileManager.default.removeItem(at: legacyMailroomURL(forProjectPath: graph.project.path))
+    return true
+  }
+
+  private static func write(_ data: Data, to url: URL, durably: Bool) throws {
+    // Durable or not: this much outlives the process, and the flush takes milliseconds in
+    // which a crash would have a message typed again.
+    try data.write(to: url, options: .atomic)
+    if durably { try DurableFile.replace(url, with: data) }
+  }
+
+  /// The room did not change, but the save that wrote it may not have been a durable one.
+  private static func syncWritten(_ url: URL) -> Bool {
+    do {
+      try DurableFile.sync(url)
+      try DurableFile.syncDirectory(url.deletingLastPathComponent())
+      return true
+    } catch {
+      return false
+    }
   }
 
   /// What the room last written for each project looked like, so an unchanged room is
@@ -212,6 +262,11 @@ public struct ProjectPersistence: Sendable {
     try? FileManager.default.removeItem(at: mailroomURL(forProjectPath: path))
     try? FileManager.default.removeItem(at: legacyFileURL(forProjectPath: path))
     try? FileManager.default.removeItem(at: legacyMailroomURL(forProjectPath: path))
+    let graphFile = fileURL(forProjectPath: path).lastPathComponent
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: projectsDirectory.path)) ?? []
+    where name.hasPrefix(graphFile + Self.damagedInfix) {
+      try? FileManager.default.removeItem(at: projectsDirectory.appendingPathComponent(name))
+    }
     // The digest cache is keyed by path and outlives the file. Left behind, a project
     // re-created at the same path whose room happens to match the deleted one would be
     // judged unchanged and never written.
