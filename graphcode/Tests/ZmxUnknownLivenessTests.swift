@@ -215,16 +215,28 @@ struct ZmxUnknownLivenessTests {
     #expect(fixture.dialLog.contains("\(Self.name) ensure skipped-agent-mismatch"))
   }
 
+  /// The deadline also covers the start of the shell, which a slow machine may not finish in
+  /// time. Whatever it got to, it must be gone; the longer deadlines are there to see one end
+  /// in the middle of the listing.
   @Test
   func aLaunchDecisionThatOutlivesItsDeadlineIsKilledAndNeverRuns() async throws {
-    let fixture = try Fixture(listing: Self.row(Self.other), slow: true)
-    let script = decideScript(agent: nil, stamp: nil, zmx: fixture.zmx.path)
-
-    let output = await ZmxSessionLauncher.runBounded(
-      script: script, workingDirectory: nil, deadline: .milliseconds(500))
-    #expect(output == nil)
-    try await Task.sleep(for: .milliseconds(500))
-    #expect(fixture.calls == ["ls"])
+    var calls: [String] = []
+    for deadline in [Duration.milliseconds(500), .seconds(4), .seconds(20)] where calls.isEmpty {
+      let fixture = try Fixture(listing: Self.row(Self.other), hangs: true)
+      let shell = fixture.directory.appendingPathComponent("shell")
+      let output = await ZmxSessionLauncher.runBounded(
+        script: "echo $$ > '\(shell.path)'; "
+          + decideScript(agent: nil, stamp: nil, zmx: fixture.zmx.path),
+        workingDirectory: nil, deadline: deadline)
+      #expect(output == nil)
+      let started = try? String(contentsOf: shell, encoding: .utf8)
+      if let id = started.flatMap({ Int32($0.trimmingCharacters(in: .newlines)) }) {
+        await settle { kill(id, 0) != 0 }
+      }
+      calls = fixture.calls
+      #expect(!calls.contains("run"))
+    }
+    #expect(calls == ["ls"])
   }
 
   // MARK: - The remote ensure, executed against a fake zmx
@@ -363,9 +375,9 @@ private final class Fixture {
       ?? ""
   }
 
-  /// `listing` is what the fake `zmx ls` prints; `nil` makes it exit 1; `slow` makes it
-  /// hang first.
-  init(listing: String?, slow: Bool = false) throws {
+  /// `listing` is what the fake `zmx ls` prints; `nil` makes it exit 1; `hangs` makes it
+  /// never answer.
+  init(listing: String?, hangs: Bool = false) throws {
     directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("zmx-unknown-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -374,7 +386,7 @@ private final class Fixture {
       d=$(dirname "$0")
       echo "$1" >> "$d/calls"
       case "$1" in
-        ls) [ -f "$d/ls.slow" ] && sleep 30; [ -f "$d/ls.fail" ] && exit 1
+        ls) while [ -f "$d/ls.hangs" ]; do sleep 0.1; done; [ -f "$d/ls.fail" ] && exit 1
             cat "$d/ls.out"; exit 0;;
         get) echo busy; exit 0;;
         *) exit 0;;
@@ -395,9 +407,9 @@ private final class Fixture {
       try "x".write(
         to: directory.appendingPathComponent("ls.fail"), atomically: true, encoding: .utf8)
     }
-    if slow {
+    if hangs {
       try "x".write(
-        to: directory.appendingPathComponent("ls.slow"), atomically: true, encoding: .utf8)
+        to: directory.appendingPathComponent("ls.hangs"), atomically: true, encoding: .utf8)
     }
   }
 
