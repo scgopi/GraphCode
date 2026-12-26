@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 
@@ -170,29 +171,39 @@ struct OwnershipCheckTests: HostLinkTesting {
     }
   }
 
-  @Test(arguments: [true, false])
-  func aMacStopsChangingACopyThatIsOutOfDate(ramp: Bool) async throws {
+  private enum Reason: CaseIterable { case serving, numberNoted, launchRefused }
+
+  @Test(arguments: Reason.allCases)
+  private func aMacStopsChangingACopyThatIsOutOfDate(reason: Reason) async throws {
     let machine = try Machine(isHost: false, kept: unattended)
     defer { machine.remove() }
-    try await RemoteDaemons.$rampOverride.withValue(ramp) {
+    let seen = SeenOwnership(directory: machine.support)
+    if reason == .numberNoted { try seen.record(3, forMacName: machine.project) }
+    try await RemoteDaemons.$rampOverride.withValue(reason == .serving) {
       let host = Host(false)
       let registry = await machine.registry(asking: host.ask)
       let window = await connect(registry)
       await registry.handle(.restoreOpenProjects, connectionID: window.id)
+      if reason == .launchRefused {
+        #expect(host.asked.isEmpty)
+        await registry.hostSaysOutdated(machine.project)
+      }
 
       try #require(await settles { await window.errors.count == 1 })
       #expect(await window.errors.first?.contains("out of date") == true)
       let launched = machine.launches.value
       await registry.handle(create(UUID(), in: machine.project), connectionID: window.id)
       #expect(await window.errors.count == 2)
-      await registry.sweepRemoteSessions()
+      let asked = host.asked.count
+      for _ in 1...ProjectRegistry.ownerSweepTicks { await registry.sweepRemoteSessions() }
+      #expect(await settles { host.asked.count > asked })
       registry.flushPersistence()
       #expect(machine.nodes() == [unattended.id])
       #expect(machine.launches.value == launched)
 
       // Taken back by this Mac, which notes the new number.
       host.say(true)
-      try SeenOwnership(directory: machine.support).record(5, forMacName: machine.project)
+      try seen.record(5, forMacName: machine.project)
       await registry.followHosts()
       let made = UUID()
       #expect(
@@ -203,6 +214,88 @@ struct OwnershipCheckTests: HostLinkTesting {
       #expect(await settles { await window.nodes(machine.project) == [unattended.id, made] })
       #expect(await settles { host.asked.last == 5 })
     }
+  }
+
+  @Test
+  func aMacThatNeverHandedAnythingOverDialsNoHostForThis() async throws {
+    let machine = try Machine(isHost: false, kept: unattended)
+    defer { machine.remove() }
+    try await RemoteDaemons.$rampOverride.withValue(false) {
+      let host = Host(false)
+      let registry = await machine.registry(asking: host.ask)
+      let window = await connect(registry)
+      await registry.handle(.restoreOpenProjects, connectionID: window.id)
+      _ = await registry.apply(.openProject(path: machine.project), connectionID: window.id)
+      for _ in 1...(3 * ProjectRegistry.ownerSweepTicks) { await registry.sweepRemoteSessions() }
+      let made = UUID()
+      let answer = await registry.apply(create(made, in: machine.project), connectionID: window.id)
+      #expect(answer?.succeeded == true)
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(host.asked.isEmpty)
+      let check = OwnershipCheck(directory: machine.support, ask: host.ask)
+      #expect(!check.isUnsettled(machine.project))
+    }
+  }
+
+  @Test
+  func thisMacsOwnHandoverIsNotJudged() async throws {
+    let machine = try Machine(isHost: false, kept: unattended)
+    defer { machine.remove() }
+    let records = HandoverRecords(directory: machine.support)
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let host = Host(true)
+      let registry = await machine.registry(asking: host.ask)
+      let window = await connect(registry)
+      await registry.handle(.restoreOpenProjects, connectionID: window.id)
+      try #require(await settles { host.asked.count == 1 })
+
+      host.say(false)
+      try records.save(HandoverRecord(direction: .toHost, macName: machine.project))
+      for _ in 1...(2 * ProjectRegistry.ownerSweepTicks) { await registry.sweepRemoteSessions() }
+      await registry.hostSaysOutdated(machine.project)
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(host.asked.count == 1)
+      #expect(await window.errors.isEmpty)
+      let answer = await registry.apply(
+        create(UUID(), in: machine.project), connectionID: window.id)
+      #expect(answer?.succeeded == true)
+
+      try records.remove(machine.project)
+      await registry.followHosts()
+      #expect(await settles { host.asked.count == 2 })
+      #expect(await settles { await window.errors.count == 1 })
+    }
+  }
+
+  @Test
+  func anAnswerThatCrossesTheStartOfAHandoverIsNotUsed() async throws {
+    let machine = try Machine(isHost: false, kept: unattended)
+    defer { machine.remove() }
+    let records = HandoverRecords(directory: machine.support)
+    let project = machine.project
+    await RemoteDaemons.$servingOverride.withValue(true) {
+      let check = OwnershipCheck(directory: machine.support) { _, _ in
+        try? records.save(HandoverRecord(direction: .toHost, macName: project))
+        return false
+      }
+      await check.askHost(about: project)
+      #expect(check.takePostponed().isEmpty)
+      try? records.remove(project)
+      #expect(check.refusal(project) == nil)
+      #expect(check.takePostponed() == [project])
+    }
+  }
+
+  @Test
+  func aRefusedLaunchReachesTheDaemonUnderTheProjectsName() throws {
+    let location = try #require(RemoteProjectLocation.parse(projectPath: "ssh://box/srv/app"))
+    let heard = LockIsolated<[String]>([])
+    let notices = OutdatedNotices()
+    notices.onNotice { path in heard.withValue { $0.append(path) } }
+    notices.read("welcome\r\n", from: location)
+    #expect(heard.value.isEmpty)
+    notices.read("welcome\r\n\r\ngraphcode-not-owner\r\n", from: location)
+    #expect(heard.value == ["ssh://box/srv/app"])
   }
 
   @Test
@@ -242,11 +335,13 @@ struct OwnershipCheckTests: HostLinkTesting {
       try? seen.record(7, forMacName: project)
       return false
     }
-    await check.askHost(about: project)
-    #expect(check.refusal(project) == nil)
-    #expect(check.isUnsettled(project))
-    await check.askHost(about: project)
-    #expect(check.refusal(project) != nil)
+    await RemoteDaemons.$servingOverride.withValue(true) {
+      await check.askHost(about: project)
+      #expect(check.refusal(project) == nil)
+      #expect(check.isUnsettled(project))
+      await check.askHost(about: project)
+      #expect(check.refusal(project) != nil)
+    }
   }
 
   @Test
@@ -255,9 +350,11 @@ struct OwnershipCheckTests: HostLinkTesting {
     defer { machine.remove() }
     let host = Host(false)
     let check = OwnershipCheck(directory: machine.support, ask: host.ask)
-    await check.askHost(about: "codespace://name/workspaces/app")
-    #expect(host.asked.isEmpty)
-    #expect(!check.isUnsettled("codespace://name/workspaces/app"))
+    await RemoteDaemons.$servingOverride.withValue(true) {
+      await check.askHost(about: "codespace://name/workspaces/app")
+      #expect(host.asked.isEmpty)
+      #expect(!check.isUnsettled("codespace://name/workspaces/app"))
+    }
   }
 
   @Test
