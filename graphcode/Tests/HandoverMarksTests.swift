@@ -25,7 +25,7 @@ import Testing
     func call(_ name: String, _ position: HandoverRecord.Position, closes: Bool = false) throws {
       // New each time, as each call is a process of its own.
       try HandoverMarks(supportDirectory: support)
-        .perform(id, at: position, started: started, closes: closes, limit: 60) {
+        .run(id, at: position, started: started, closes: closes) {
           done.append(name)
         }
     }
@@ -49,12 +49,12 @@ import Testing
     let marks = HandoverMarks(supportDirectory: support)
     let id = UUID()
     #expect(throws: CocoaError.self) {
-      try marks.perform(id, at: position(1, 0), started: Date(), limit: 60) {
+      try marks.run(id, at: position(1, 0), started: Date()) {
         throw CocoaError(.fileWriteOutOfSpace)
       }
     }
     #expect(throws: HandoverMarks.MarkError.over) {
-      try marks.perform(id, at: position(0, 9), started: Date(), limit: 60) {}
+      try marks.run(id, at: position(0, 9), started: Date()) {}
     }
   }
 
@@ -63,11 +63,11 @@ import Testing
     defer { try? FileManager.default.removeItem(at: support) }
     let marks = HandoverMarks(supportDirectory: support)
     let id = UUID()
-    try marks.perform(id, at: position(0, 0), started: Date(), limit: 60) {}
+    try marks.run(id, at: position(0, 0), started: Date()) {}
     let url = support.appendingPathComponent("handover/\(id.uuidString).mark")
     try Data("{".utf8).write(to: url)
     #expect(throws: HandoverMarks.MarkError.damaged) {
-      try marks.perform(id, at: position(9, 0), started: Date(), limit: 60) {}
+      try marks.run(id, at: position(9, 0), started: Date()) {}
     }
     #expect(try Data(contentsOf: url) == Data("{".utf8))
   }
@@ -80,20 +80,21 @@ import Testing
     let closed = UUID()
     let abandoned = UUID()
     let first = HandoverMarks(supportDirectory: support)
-    try first.perform(closed, at: position(0, 9), started: start, closes: true, limit: 60) {}
-    try first.perform(abandoned, at: position(0, 3), started: start, limit: 60) {}
+    try first.run(
+      closed, at: position(0, 9), started: start, closes: true
+    ) {}
+    try first.run(abandoned, at: position(0, 3), started: start) {}
     #expect(try markNames().count == 2)
 
     let later = HandoverMarks(supportDirectory: support) {
       start.addingTimeInterval(HandoverMarks.marksLast + 60)
     }
     #expect(throws: HandoverMarks.MarkError.over) {
-      try later.perform(closed, at: position(0, 9), started: start, limit: 60) {}
+      try later.run(closed, at: position(0, 9), started: start) {}
     }
     let next = UUID()
-    try later.perform(
-      next, at: position(0, 0), started: start.addingTimeInterval(HandoverMarks.marksLast),
-      limit: 60
+    try later.run(
+      next, at: position(0, 0), started: start.addingTimeInterval(HandoverMarks.marksLast)
     ) {}
     #expect(try markNames() == ["\(next.uuidString).mark"])
   }
@@ -122,7 +123,7 @@ import Testing
     let mayEnd = DispatchSemaphore(value: 0)
     let undo = position(1, 0)
     Thread.detachNewThread {
-      try? marks.perform(id, at: undo, started: Date(), limit: 60) {
+      try? marks.run(id, at: undo, started: Date()) {
         isInside.signal()
         mayEnd.wait()
       }
@@ -134,12 +135,23 @@ import Testing
         mayEnd.signal()
       }
       do {
-        try marks.perform(id, at: early, started: Date(), limit: 60) {}
+        try marks.run(id, at: early, started: Date()) {}
         return true
       } catch {
         return false
       }
     }
     #expect(await late.value == false)
+  }
+}
+
+extension HandoverMarks {
+  fileprivate func run(
+    _ id: UUID, at position: HandoverRecord.Position, started: Date, closes: Bool = false,
+    _ effect: () throws -> Void
+  ) throws {
+    try perform(
+      id, at: position, started: started, closes: closes, limit: 60,
+      expire: { Issue.record("it took too long") }, effect)
   }
 }

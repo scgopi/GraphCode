@@ -17,6 +17,7 @@ actor HandoverGate {
     var saving = 0
     /// Saves so far, so that a release can tell that one came in between.
     var saves = 0
+    var isUnfinished = false
   }
 
   private let directory: URL
@@ -30,14 +31,41 @@ actor HandoverGate {
     self.whyHeld = whyHeld
   }
 
-  private func state(_ project: String) -> State {
-    if let state = states[project] { return state }
-    let state = State(reason: whyHeld(project))
-    states[project] = state
-    return state
+  /// Every decision reads `states` after this, with no wait in between.
+  private func load(_ project: String) async {
+    guard states[project] == nil else { return }
+    var state = State(reason: whyHeld(project))
+    if state.reason == nil, let left = await reasonFromLeftovers(project) {
+      state.reason = left
+      state.isUnfinished = true
+    }
+    // Another call may have been here during the wait.
+    if states[project] == nil { states[project] = state }
   }
 
-  func reason(_ project: String) -> String? { state(project).reason }
+  /// A daemon can die after what held a project is gone and before its messages were handed on.
+  /// They still come before anything newer.
+  private func reasonFromLeftovers(_ project: String) async -> String? {
+    guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+    do {
+      guard try await !outbox(project).waiting.isEmpty else { return nil }
+      return "Messages saved during a handover are still being handed on."
+    } catch {
+      return "The messages saved during a handover cannot be read: \(error)."
+    }
+  }
+
+  func reason(_ project: String) async -> String? {
+    await load(project)
+    return states[project]?.reason
+  }
+
+  /// Whether only messages from before a restart hold the project. Nobody else comes back for
+  /// them, so a daemon asks this for each of its projects when it starts, and releases those.
+  func isUnfinished(_ project: String) async -> Bool {
+    await load(project)
+    return states[project]?.isUnfinished ?? false
+  }
 
   // MARK: - Work
 
@@ -45,7 +73,14 @@ actor HandoverGate {
   func work<Value: Sendable>(
     on project: String, _ body: @Sendable () async throws -> Value
   ) async throws -> Value {
-    if let reason = state(project).reason { throw Held(reason: reason) }
+    await load(project)
+    if let reason = states[project]?.reason { throw Held(reason: reason) }
+    return try await count(project, body)
+  }
+
+  private func count<Value: Sendable>(
+    _ project: String, _ body: @Sendable () async throws -> Value
+  ) async throws -> Value {
     states[project]?.working += 1
     defer { states[project]?.working -= 1 }
     return try await body()
@@ -56,7 +91,8 @@ actor HandoverGate {
     _ command: RelayedCommand, _ body: @Sendable () async throws -> Value
   ) async throws -> Value? {
     let project = command.projectPath
-    guard let reason = state(project).reason else { return try await work(on: project, body) }
+    await load(project)
+    guard let reason = states[project]?.reason else { return try await count(project, body) }
     guard command.command.maySaveForLater else { throw Held(reason: reason) }
     states[project]?.saving += 1
     defer {
@@ -70,14 +106,15 @@ actor HandoverGate {
   // MARK: - Holding
 
   /// From here on nothing new starts. What this rests on has to be on the disk already.
-  func hold(_ project: String, because reason: String) {
-    _ = state(project)
+  func hold(_ project: String, because reason: String) async {
+    await load(project)
     states[project]?.reason = reason
+    states[project]?.isUnfinished = false
   }
 
   /// Returns once nothing that began before `hold` is still running.
   func quiet(_ project: String) async throws {
-    while state(project).working > 0 { try await Task.sleep(for: .milliseconds(20)) }
+    while (states[project]?.working ?? 0) > 0 { try await Task.sleep(for: .milliseconds(20)) }
   }
 
   /// Hands on what was saved, oldest first, and stops holding in the same moment as the last
@@ -88,18 +125,20 @@ actor HandoverGate {
     _ project: String, send: @escaping @Sendable (RelayedCommand) async -> RelayReply,
     onRefused: @escaping @Sendable (RelayedCommand, String) async -> Void
   ) async throws {
+    await load(project)
     let outbox = try outbox(project)
     while true {
       try Task.checkCancellation()
-      let before = state(project).saves
+      let before = states[project]?.saves
       await outbox.drain(send: send, onRefused: onRefused)
       let left = await outbox.waiting.count
       guard left == 0 else {
         throw HandoverFailure.unreachable("\(left) messages could not be handed on yet")
       }
-      let now = state(project)
-      if now.saving == 0, now.saves == before {
+      // No wait between this look and the opening.
+      if let now = states[project], now.saving == 0, now.saves == before {
         states[project]?.reason = nil
+        states[project]?.isUnfinished = false
         return
       }
       try await Task.sleep(for: .milliseconds(10))
