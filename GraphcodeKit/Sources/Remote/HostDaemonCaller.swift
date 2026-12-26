@@ -150,9 +150,9 @@ import Foundation
     /// read by anybody on the machine.
     public static func answerStandardInput() -> Never {
       let started = Date()
-      signal(SIGPIPE, SIG_IGN)
+      ChildSignals.ignoreHere(SIGPIPE)
       // A connection that drops must not stop a step half way.
-      signal(SIGHUP, SIG_IGN)
+      ChildSignals.ignoreHere(SIGHUP)
       var input = Data()
       while input.count <= HandoverCall.mostHeaderBytes + HandoverCall.mostBodyBytes {
         guard let more = try? FileHandle.standardInput.read(upToCount: 1 << 20), !more.isEmpty

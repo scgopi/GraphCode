@@ -2024,6 +2024,16 @@ public actor ProjectRegistry {
     }
   }
 
+  /// Which messages they are is only known on the host.
+  func leftoversGivenUp(on host: String) async {
+    for id in sidebarConnections {
+      await send(
+        .errorOccurred(
+          "\(host) could not be reached for 30 days. Messages that were saved there may be lost."),
+        to: id)
+    }
+  }
+
   /// Tells a loop, here or on a host, that a message it sent earlier will never arrive. False
   /// when it is gone.
   private func tell(_ sender: UUID, _ reason: String) async -> Bool {
@@ -2325,6 +2335,8 @@ public actor ProjectRegistry {
   }
 
   private func trySettling(_ path: String, givingUpOnOlder: Bool = false) async {
+    // Another pass is at it, which is no trouble unless it lasts.
+    if !givingUpOnOlder, settling.contains(path) || releasing.contains(path) { return }
     do {
       try await settleArrival(path, givingUpOnOlder: givingUpOnOlder)
       settlingTrouble[path] = nil
