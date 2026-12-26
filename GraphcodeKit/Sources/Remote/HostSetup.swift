@@ -11,12 +11,12 @@ import Foundation
 /// runs its own daemon must stay repairable and removable without it.
 public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
-    case check, receive, start, restart, status, remove
+    case check, receive, start, restart, status, remove, owner, own
 
     /// Above what the script can take when each of its own waits runs out.
     var timeout: Duration {
       switch self {
-      case .check, .status: return .seconds(90)
+      case .check, .status, .owner, .own: return .seconds(90)
       case .receive: return .seconds(900)
       case .start: return .seconds(420)
       case .restart, .remove: return .seconds(240)
@@ -70,6 +70,38 @@ public struct HostSetup: Sendable {
   /// Refused while the host owns a project. Sessions are never stopped.
   @discardableResult
   public func remove() async throws -> HostSetupAnswer { try await run(.remove) }
+
+  /// Who owns the project at `location`, or nil when it was never handed over. Not behind
+  /// the ramp, like taking a project back: both must work after the ramp goes off.
+  public func owner() async throws -> ProjectOwnership? {
+    try Self.ownership(from: try await run(.owner, [location.remotePath]))
+  }
+
+  /// Makes `owner` the project's owner, if `number` is still the current one (0 for a
+  /// project without a record). `attempt` names one try of one person: repeating it after a
+  /// lost answer succeeds, and a second Mac's does not.
+  public func setOwner(
+    _ owner: ProjectOwnership.Owner, expecting number: Int, attempt: UUID
+  ) async throws -> ProjectOwnership {
+    guard owner == .mac || RemoteDaemons.isRampedOn else { throw HostSetupError.notEnabled }
+    let answer = try await run(
+      .own, [location.remotePath, owner.rawValue, String(number), attempt.uuidString])
+    guard let record = try Self.ownership(from: answer), record.owner == owner else {
+      throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
+    }
+    return record
+  }
+
+  static func ownership(from answer: HostSetupAnswer) throws -> ProjectOwnership? {
+    guard let number = answer.number("number"), let path = answer["path"] else {
+      throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
+    }
+    if number == 0, answer["owner"] == "none" { return nil }
+    guard number > 0, let owner = answer["owner"].flatMap(ProjectOwnership.Owner.init) else {
+      throw HostSetupError.failed(.init(code: "damaged-record", answer: answer))
+    }
+    return ProjectOwnership(number: number, owner: owner, path: path)
+  }
 
   private func run(
     _ step: Step, _ arguments: [String] = [], input: Data? = nil
@@ -174,6 +206,12 @@ extension HostSetupError.Failure {
     case "not-running": return "The host has no daemon of its own to restart."
     case "still-owns":
       return "The host still owns a project. Take every project back first.\(reason)"
+    case "no-project": return "The project's folder is not on the host."
+    case "owner-changed":
+      return "The project changed owner in the meantime. Look at it again before you go on."
+    case "damaged-record":
+      return "The host's record of who owns the project is damaged. Nobody may run it until it "
+        + "is repaired.\(reason)"
     case "could-not-stop": return "The host's daemon could not be stopped. Nothing was removed."
     case "no-answer": return "The host did not run the setup script.\(reason)"
     default: return "Setup on the host failed (\(code)).\(reason)"

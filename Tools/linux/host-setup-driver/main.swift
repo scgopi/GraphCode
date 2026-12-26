@@ -2,7 +2,8 @@ import Foundation
 import GraphcodeKit
 
 // Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
-// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove
+// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove|owner
+//        host-setup-driver ssh://… own mac|host NUMBER ATTEMPT|seen NUMBER|mac-check
 
 func finish(_ text: String, _ code: Int32) -> Never {
   print(text)
@@ -32,6 +33,18 @@ do {
   case ("restart", 2): show(try await setup.restart())
   case ("status", 2): show(try await setup.status())
   case ("remove", 2): show(try await setup.remove())
+  case ("owner", 2):
+    let record = try await setup.owner()
+    print("record=\(record.map { "\($0.owner.rawValue) \($0.number)" } ?? "none")")
+  case ("own", 5):
+    guard let owner = ProjectOwnership.Owner(rawValue: arguments[2]),
+      let number = Int(arguments[3]), let attempt = UUID(uuidString: arguments[4])
+    else { finish("bad arguments", 2) }
+    let record = try await setup.setOwner(owner, expecting: number, attempt: attempt)
+    print("record=\(record.owner.rawValue) \(record.number)")
+  case ("seen", 3):
+    try SeenOwnership().record(Int(arguments[2]) ?? 0, forMacName: arguments[0])
+  case ("mac-check", 2): print(ProjectOwnership.macCheckFragment(at: location))
   default: finish("unknown step", 2)
   }
 } catch let error as HostSetupError {

@@ -2168,10 +2168,12 @@ public enum ZmxSessionLauncher {
         + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
         + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
     let script =
-      "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { \(rebootGate)"
+      "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { "
+      + ProjectOwnership.macCheckFragment(at: location)
+      + "if [ \"$gc_own\" = 0 ]; then \(skip("skipped-not-owner")); else \(rebootGate)"
       + deliveryFragment(
         delivery, receipt: receipt, bridgeStateGeneration: bridgeState.map(\.generation))
-      + promptDelivery + prepare + "\(claimed); }"
+      + promptDelivery + prepare + "\(claimed); fi; }"
     let spooled =
       spool.prelude.map { "\($0){ \(script); }; gc_rc=$?; \(spool.cleanup); exit $gc_rc" }
       ?? script
@@ -2831,7 +2833,9 @@ public enum ZmxSessionLauncher {
     let marker = RemoteBootMarker.markerExpression(
       forSessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName)
     let script =
-      "rm -f \(marker); " + quotedCommand(["zmx"] + killArguments(forNode: node))
+      ProjectOwnership.macCheckFragment(at: location)
+      + "[ \"$gc_own\" = 1 ] || exit 1; rm -f \(marker); "
+      + quotedCommand(["zmx"] + killArguments(forNode: node))
     return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
   }
 
