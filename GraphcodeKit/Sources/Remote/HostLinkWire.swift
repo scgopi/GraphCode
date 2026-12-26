@@ -38,6 +38,11 @@ enum HostLinkWire {
     return nil
   }
 
+  static func capabilities(in hello: Data) -> Set<String> {
+    let envelope = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: hello)
+    return Set(envelope?.capabilities ?? [])
+  }
+
   static func isTooLarge(_ envelope: DaemonWireEnvelope) -> Bool {
     envelope.error?.code == DaemonWireErrorCode.payloadTooLarge.rawValue
   }

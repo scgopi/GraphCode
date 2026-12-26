@@ -25,6 +25,12 @@ public enum GraphcodeSettingsStore {
     HostSettingsFile(directory: url.deletingLastPathComponent()).applied(to: loadOwn(from: url))
   }
 
+  /// Where a person changes `setting`, for the end of a refusal. A host goes by the Mac's.
+  static func place(of setting: String, in directory: URL = SupportDirectory.url) -> String {
+    RemoteDaemons.isHost(directory: directory)
+      ? "on the Mac that shows this project" : "(\(setting) in ~/.graphcode/settings.json)"
+  }
+
   /// This machine's own file alone, for whoever is about to write it back.
   public static func loadOwn(from url: URL = GraphcodeSettingsStore.url) -> GraphcodeSettings {
     guard let data = try? Data(contentsOf: url),

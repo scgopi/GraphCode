@@ -117,6 +117,8 @@ struct LoopCardPresentation: Equatable {
     if !node.isResolved, let held = node.pendingCompletion {
       return collapsed("\(held.displayLine) · waiting on the loops it created")
     }
+    // Only set while a loop waits when there is a reason to tell.
+    if node.displayState == .awaitingInput, let why = collapsed(node.activity) { return why }
     let passes = node.metricHistory.count
     if summarising, let beat = node.summary?.current?.text, !beat.isEmpty {
       return passes > 0 ? "pass \(passes) · \(beat)" : beat

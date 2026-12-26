@@ -101,7 +101,7 @@ struct DaemonConnectionSessionTests {
     let client = try Client()
     let hello = try client.greet()
     #expect(hello.selectedVersion == 2)
-    #expect(hello.capabilities == ["relay.v1"])
+    #expect(hello.capabilities == ["relay.v1", "settings.v1", "templates.v1"])
     let listed = try client.request(.listRecentProjects)
     #expect(listed.event == .recentProjectsListed([]))
   }
