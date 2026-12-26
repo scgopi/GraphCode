@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""Hands projects to a host and takes them back, between real graphcoded processes over real ssh.
+
+The Mac's side is graphcoded as the calling user with a support folder of its own. Each host is
+an account of its own on the same machine, set up by the real HostSetupScript. Only the agent is
+a stand-in. It cannot show a real Mac, one that sleeps, or a reboot.
+
+Needs a disposable Linux machine with sudo, systemd and sshd: it creates accounts. Never run it
+on a machine somebody uses.
+
+usage: handover.test.py --artifacts FOLDER [--only SCENARIO]...
+"""
+
+import argparse
+import collections
+import contextlib
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import traceback
+
+CAPABILITIES = ["handover.v1"]
+TO_HOST = [
+    "check", "hostFiles", "freeze", "fence", "copy", "compare", "install", "service", "settings",
+    "own", "take", "start", "deliver", "finish", "close"]
+TO_MAC = [
+    "check", "hold", "freeze", "copy", "compare", "install", "own", "take", "start", "deliver",
+    "letGo", "finish", "close"]
+# Where the engine pauses 30 s, and starts over when its daemon does.
+HANDOVER_LIMIT = 240
+
+AGENT = r"""#!/usr/bin/env python3
+import os, re, select, subprocess, sys, tty
+if any(a in ("--version", "-v", "-p", "--print", "--help") for a in sys.argv[1:]):
+    print("1.0.0 (stand-in)")
+    sys.exit(0)
+home, session = os.path.expanduser("~"), os.environ.get("ZMX_SESSION", "none")
+with open(home + "/launches", "a") as file:
+    file.write(f"{session} {os.getpid()}\n")
+def presence(word):
+    subprocess.run(["zmx", "set", session, "presence=" + word], stdout=subprocess.DEVNULL)
+busy = "STAYS-BUSY" in " ".join(sys.argv)
+presence("busy" if busy else "idle")
+tty.setraw(0)
+print("\x1b[?2004hstand-in ready\r")
+text = b""
+while True:
+    if busy and os.path.exists(home + "/rest"):
+        busy = False
+        presence("idle")
+    if not select.select([0], [], [], 0.5)[0]:
+        continue
+    data = os.read(0, 65536)
+    if not data:
+        sys.exit(0)
+    *lines, text = (text + data).split(b"\r")
+    with open(home + "/typed", "ab") as file:
+        for line in lines:
+            file.write(session.encode() + b"\t" + re.sub(rb"\x1b\[20[01]~", b"", line) + b"\n")
+"""
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*argv, limit=60, **options):
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=limit, stdin=options.pop("stdin", subprocess.DEVNULL),
+            errors="replace", **options)
+    except subprocess.TimeoutExpired:
+        done = subprocess.CompletedProcess(argv, 124, "", f"no end within {limit} s")
+    done.text = (done.stdout + done.stderr).strip()
+    return done
+
+
+def must(*argv, **options):
+    done = run(*argv, **options)
+    if done.returncode != 0:
+        raise Failed(f"{shlex.join(argv)[:300]}: exit {done.returncode}: {done.text}")
+    return done.stdout
+
+
+def until(condition, limit=60, step=0.25):
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if found := condition():
+            return found
+        time.sleep(step)
+    return condition()
+
+
+class Files:
+    """The packaged files as several versions, which only differ in a text."""
+
+    def __init__(self, artifacts, root):
+        archives = glob.glob(f"{artifacts}/graphcode-linux-*.tar.gz")
+        if len(archives) != 1:
+            sys.exit(f"handover: expected one archive in {artifacts}, found {archives}")
+        self.root, self.archive = root, archives[0]
+        self.name = os.path.basename(self.archive)
+        self.inner = self.name[: -len(".tar.gz")]
+        self.bin = f"{self.version('1.0.0')}/u/{self.inner}"
+        for version in ("1.0.1", "1.0.2"):
+            self.version(version)
+
+    def version(self, version):
+        at = f"{self.root}/files-{version}"
+        if not os.path.exists(at):
+            os.makedirs(f"{at}/u")
+            must("tar", "-xzf", self.archive, "-C", f"{at}/u")
+            with open(f"{at}/u/{self.inner}/COMPATIBILITY.txt", "a") as file:
+                file.write(f"test version {version}\n")
+            with tarfile.open(f"{at}/{self.name}", "w:gz") as archive:
+                archive.add(f"{at}/u/{self.inner}", self.inner)
+            with open(f"{at}/SHA256SUMS", "w") as file:
+                file.write(must("sha256sum", self.name, cwd=at))
+        return at
+
+
+class Window:
+    """The app's connection: shows projects, asks for handovers, connects again when it is cut."""
+
+    def __init__(self, path, projects):
+        self.path, self.projects = path, projects
+        self.told, self.changed = [], threading.Condition()
+        self.socket, self.ready, self.closed = None, False, False
+        threading.Thread(target=self.stay, daemon=True).start()
+
+    def stay(self):
+        while not self.closed:
+            with contextlib.suppress(OSError, ValueError), socket.socket(socket.AF_UNIX) as client:
+                client.connect(self.path)
+                self.socket = client
+                self.say({"announce": {"capabilities": CAPABILITIES}})
+                self.say({"restoreOpenProjects": {}})
+                for project in self.projects:
+                    self.say({"openProject": {"path": project}})
+                reader = client.makefile("rb")
+                while size := reader.read(4):
+                    event = json.loads(reader.read(struct.unpack(">I", size)[0]))
+                    self.hear(event)
+            with self.changed:
+                self.ready = False
+            time.sleep(0.2)
+
+    def say(self, command):
+        data = json.dumps(command).encode()
+        self.socket.sendall(struct.pack(">I", len(data)) + data)
+
+    def hear(self, event):
+        with self.changed:
+            if "handover" in event:
+                (kind, value), = event["handover"]["_0"].items()
+                value = value.get("_0", value)
+                if kind == "underWay":
+                    self.ready = True
+                self.told.append((kind, value))
+            elif "errorOccurred" in event:
+                self.told.append(("error", event["errorOccurred"]["_0"]))
+            self.changed.notify_all()
+
+    def mark(self):
+        with self.changed:
+            return len(self.told)
+
+    def wait(self, kinds, since, limit):
+        """The first event of these kinds after `since`, or None."""
+        found = lambda: next((e for e in self.told[since:] if e[0] in kinds), None)  # noqa: E731
+        with self.changed:
+            self.changed.wait_for(found, limit)
+            return found()
+
+    def ask(self, name, limit=60, **values):
+        """Asks for a handover's step on a connection that the daemon has answered."""
+        with self.changed:
+            if not self.changed.wait_for(lambda: self.ready, 60):
+                raise Failed("the daemon never said that it can hand a project over")
+        since = self.mark()
+        self.say({"handover": {"_0": {name: values}}})
+        return since
+
+
+class Host:
+    """An account of its own with zsh, an agent and nothing of GraphCode."""
+
+    def __init__(self, rig, user, service):
+        self.rig, self.user, self.home, self.service = rig, user, f"/home/{user}", service
+        self.project = f"{self.home}/proj"
+        must("sudo", "useradd", "-m", "-s", shutil.which("zsh"), user)
+        self.uid = int(must("id", "-u", user))
+        must(
+            "sudo", "install", "-D", "-o", user, "-g", user, "-m", "600", f"{rig.root}/key.pub",
+            f"{self.home}/.ssh/authorized_keys")
+        must("sudo", "chown", f"{user}:{user}", f"{self.home}/.ssh")
+        rig.add_ssh_host(user)
+        if service == "systemd":
+            must("sudo", "loginctl", "enable-linger", user)
+        else:
+            must("sudo", "systemctl", "mask", "--quiet", f"user@{self.uid}.service")
+        self.sudo("mkdir", "-p", f"{self.home}/tools", self.project)
+        self.write("tools/claude", AGENT, 0o755)
+        self.write(".zshrc", "export PATH=$HOME/tools:$PATH; echo a talkative startup file\n")
+
+    def sudo(self, *argv, **options):
+        return run("sudo", "-n", "-u", self.user, *argv, **options)
+
+    def write(self, name, text, mode=0o644):
+        with tempfile.NamedTemporaryFile("w", dir=self.rig.root) as file:
+            file.write(text)
+            file.flush()
+            os.chmod(file.name, 0o644)
+            must(
+                "sudo", "install", "-o", self.user, "-g", self.user, "-m", oct(mode)[2:],
+                file.name, f"{self.home}/{name}")
+
+    def read(self, name):
+        done = run("sudo", "cat", f"{self.home}/{name}")
+        return done.stdout if done.returncode == 0 else ""
+
+    def files(self, pattern="*"):
+        """What GraphCode keeps here, by name."""
+        found = run("sudo", "find", f"{self.home}/.graphcode", "-printf", "%P\n").stdout.split("\n")
+        return sorted(name for name in found if re.fullmatch(pattern, name))
+
+    def login(self, command):
+        shell = f"exec zsh -l -i -c {shlex.quote(command)}"
+        return run("ssh", "-o", "BatchMode=yes", f"{self.user}.test", shell).stdout
+
+    def sessions(self):
+        """Each session that runs, with its process."""
+        found = {}
+        for line in self.login("zmx ls | cat").splitlines():
+            fields = dict(part.split("=", 1) for part in re.findall(r"\w+=\S*", line))
+            if "name" in fields and "pid" in fields and "ended" not in fields:
+                found[fields["name"]] = fields["pid"]
+        return found
+
+    def graphcode(self, *arguments, session=None):
+        """What a loop here runs: whichever `graphcode` is installed at the moment."""
+        environment = [f"HOME={self.home}", "PATH=/usr/local/bin:/usr/bin:/bin"]
+        if session:
+            environment.append(f"ZMX_SESSION={session}")
+        return self.sudo(
+            "env", "-i", "-C", self.project, *environment,
+            f"{self.home}/.graphcode/bin/graphcode", *arguments, limit=90)
+
+    def owner(self):
+        """Who the record names, and its number."""
+        records = [
+            json.loads(self.read(f".graphcode/{name}"))
+            for name in self.files(r"ownership/[0-9a-f]+\.json")]
+        return next(
+            ((r["owner"], r["number"]) for r in records if r["path"] == self.project), None)
+
+    def daemon(self):
+        found = run("sudo", "pgrep", "-u", self.user, "-x", "graphcoded").stdout.split()
+        return int(found[0]) if found else None
+
+    def launches(self):
+        return collections.Counter(line.split()[0] for line in self.read("launches").splitlines())
+
+    def typed(self, session):
+        lines = (line.split("\t", 1) for line in self.read("typed").splitlines())
+        return [line[1] for line in lines if len(line) == 2 and line[0] == session]
+
+    def version(self):
+        return dict(
+            line.split("=", 1) for line in self.read(".graphcode/host-setup/state").splitlines()
+            if "=" in line).get("healthy", "")
+
+
+class Mac:
+    """graphcoded as the calling user, with a support folder of its own."""
+
+    def __init__(self, rig, name):
+        self.rig, self.name = rig, name
+        self.root = f"{rig.root}/{name}"
+        self.support = f"{self.root}/s"
+        self.local = f"{self.root}/local"
+        for folder in (self.support, self.local, f"{self.root}/h", f"{self.root}/z"):
+            os.makedirs(folder)
+        self.flag(True)
+        self.version, self.process = "1.0.0", None
+        self.lock = threading.Lock()
+
+    def flag(self, isOn):
+        path = f"{self.support}/remote-daemons.on"
+        if isOn:
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.remove(path)
+
+    @property
+    def environment(self):
+        return {
+            "HOME": f"{self.root}/h", "PATH": "/usr/local/bin:/usr/bin:/bin", "ZMX_DIR": f"{self.root}/z",
+            "GRAPHCODE_SUPPORT_DIR": self.support, "USER": os.environ.get("USER", "runner"),
+            "SHELL": shutil.which("zsh"),
+            "GRAPHCODE_HOST_FILES": f"{self.version}={self.rig.files.version(self.version)}"}
+
+    def start(self):
+        with self.lock:
+            with open(f"{self.root}/out", "a") as out:
+                self.process = subprocess.Popen(
+                    [f"{self.rig.files.bin}/graphcoded"], env=self.environment, cwd=self.root,
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        if not until(self.answers, 30):
+            raise Failed(f"the Mac's daemon did not start: {self.log()}")
+
+    def answers(self):
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as client:
+            client.connect(f"{self.support}/graphcoded.sock")
+            return True
+        return False
+
+    def stop(self, number=signal.SIGTERM):
+        with self.lock:
+            if self.process:
+                self.process.send_signal(number)
+                try:
+                    self.process.wait(20)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+                self.process = None
+
+    def graphcode(self, *arguments):
+        return run(
+            f"{self.rig.files.bin}/graphcode", *arguments, env=self.environment, cwd=self.root,
+            limit=90)
+
+    def record(self):
+        """The handover's own record, or None. The file is replaced whole each time."""
+        for path in glob.glob(f"{self.support}/handover/*.json"):
+            with contextlib.suppress(OSError, ValueError), open(path) as file:
+                return json.load(file)
+        return None
+
+    def step(self):
+        record = self.record()
+        if not record:
+            return None
+        undo = record.get("undo")
+        return f"undo:{undo['step']}" if undo else record["step"]
+
+    def delegated(self):
+        try:
+            with open(f"{self.support}/remote-delegated.json") as file:
+                return json.load(file)
+        except OSError:
+            return {"projects": []}
+
+    def log(self):
+        text = ""
+        for path in (f"{self.root}/out", f"{self.support}/graphcoded.log"):
+            with contextlib.suppress(OSError), open(path, errors="replace") as file:
+                text += "".join(file.readlines()[-60:])
+        return text
+
+
+class Rig:
+    def __init__(self, artifacts):
+        self.root = tempfile.mkdtemp(prefix="gch", dir="/tmp")
+        os.chmod(self.root, 0o711)
+        self.files = Files(artifacts, self.root)
+        self.lock = threading.Lock()
+        must("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.root}/key")
+        must("sudo", "install", "-m", "755", f"{self.files.bin}/zmx", "/usr/local/bin/zmx")
+        # The runner image gives every account the runner's own directories.
+        must("sudo", "sed", "-i", "/^XDG_/d", "/etc/environment")
+        with open(f"{self.root}/sshd.conf", "w") as file:
+            file.write("MaxStartups 500\n")
+        must(
+            "sudo", "install", "-m", "644", f"{self.root}/sshd.conf",
+            "/etc/ssh/sshd_config.d/00-handover.conf")
+        must("sudo", "systemctl", "restart", "ssh")
+
+    def add_ssh_host(self, user):
+        folder = os.path.expanduser("~/.ssh")
+        with self.lock:
+            os.makedirs(folder, 0o700, exist_ok=True)
+            descriptor = os.open(f"{folder}/config", os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+            with os.fdopen(descriptor, "a") as file:
+                file.write(
+                    f"Host {user}.test\n  HostName 127.0.0.1\n  User {user}\n"
+                    f"  IdentityFile {self.root}/key\n  IdentitiesOnly yes\n"
+                    "  StrictHostKeyChecking no\n"
+                    f"  UserKnownHostsFile {self.root}/known-{user}\n  LogLevel ERROR\n")
+
+
+class Sender:
+    """Sends numbered messages one after another until it is stopped.
+
+    One that is reported as sent must arrive exactly once and in order. One that is reported as
+    failed may arrive once or not at all.
+    """
+
+    def __init__(self, world, title, send, arrived, pause=0.4):
+        self.world, self.title, self.send, self.arrived = world, title, send, arrived
+        self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
+        self.ends = threading.Event()
+        self.thread = threading.Thread(target=self.go, daemon=True)
+        self.thread.start()
+
+    def go(self):
+        number = 0
+        while not self.ends.wait(self.pause):
+            number += 1
+            text = f"{self.title} {number:04}"
+            step = self.world.mac.step()
+            done = self.send(text)
+            if done.returncode == 0:
+                self.sent.append(text)
+                self.steps[step] += 1
+            else:
+                self.failed[text] = f"in {step}, exit {done.returncode}: {done.text[-200:]}"
+
+    def stop(self):
+        self.ends.set()
+        self.thread.join(120)
+
+    def got(self):
+        pattern = re.compile(re.escape(self.title) + r" \d{4}")
+        return [m[0] for line in self.arrived() if (m := pattern.search(line))]
+
+    def judge(self):
+        until(lambda: set(self.sent) <= set(self.got()), 90, 1)
+        got = self.got()
+        faults = {
+            "lost": [t for t in self.sent if t not in got],
+            "twice": [t for t, n in collections.Counter(got).items() if n > 1],
+            "out of order": got if got != sorted(got) else []}
+        faults = {name: found for name, found in faults.items() if found}
+        self.world.expect(
+            f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
+            f"{len(got)} arrived, once and in order",
+            self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}")
+
+
+class World:
+    """One Mac, one host and one project. Scenarios share nothing, so they run side by side."""
+
+    def __init__(self, rig, name, service="systemd"):
+        self.rig, self.name, self.failures, self.lines = rig, name, 0, []
+        self.started = time.monotonic()
+        self.host = Host(rig, f"gh{name}", service)
+        self.mac = Mac(rig, name)
+        self.path = f"ssh://{self.host.user}.test{self.host.project}"
+        self.window = None
+
+    def say(self, text):
+        line = f"handover: {text}"
+        self.lines.append(line)
+        print(f"{line}  [{self.name}, {time.monotonic() - self.started:.0f} s]", flush=True)
+
+    def expect(self, name, condition, detail=""):
+        if condition:
+            self.say(f"ok   {self.name}: {name}")
+        else:
+            self.failures += 1
+            self.say(f"FAIL {self.name}: {name}")
+            print("    " + str(detail)[:4000].replace("\n", "\n    "), flush=True)
+        return condition
+
+    def same(self, name, found, wanted):
+        return self.expect(name, found == wanted, f"wanted: {wanted}\ngot:    {found}")
+
+    # What a person does first
+
+    def make_project(self):
+        """Two loops with sessions, one busy and one in a composite, started by the Mac."""
+        self.mac.start()
+        self.window = Window(f"{self.mac.support}/graphcoded.sock", [self.mac.local, self.path])
+        if not until(lambda: self.mac.graphcode("status", self.path).returncode == 0, 60):
+            raise Failed(f"the project did not open: {self.mac.graphcode('status', self.path).text}")
+        self.busy = self.create("--title", "Busy", "--type", "goal", "--goal", "STAYS-BUSY")
+        composite = self.create("--title", "Group", "--type", "composite")
+        self.inner = self.create(
+            "--into", composite, "--title", "Inner", "--type", "goal", "--goal", "waits for mail")
+        pilot = self.mac.graphcode("node", "pilot", self.path, composite)
+        self.loops = [f"graphcode-{self.busy}", f"graphcode-{self.inner}"]
+        if not until(lambda: set(self.loops) <= set(self.host.launches()), 90, 1):
+            raise Failed(
+                f"the loops did not start: {self.host.launches()} {self.host.sessions()}\n"
+                f"pilot: {pilot.text}\n{self.mac.graphcode('status', self.path).text}")
+        self.made = self.nodes()
+        self.before = self.host.sessions()
+        self.same("both loops run on the host, started by the Mac", set(self.before), set(self.loops))
+
+    def create(self, *options):
+        known = self.nodes()
+        done = self.mac.graphcode("node", "create", self.path, *options, "--backend", "claudeCode")
+        made = until(lambda: self.nodes() - known, 20)
+        if done.returncode != 0 or not made:
+            raise Failed(f"node create {options}: exit {done.returncode}: {done.text}")
+        return made.pop()
+
+    def graph(self, side=None):
+        """The project's saved graph, on the Mac unless `side` is the host."""
+        if side is self.host:
+            texts = [
+                self.host.read(f".graphcode/{name}")
+                for name in self.host.files(r"projects/[^/]+\.json")]
+        else:
+            texts = []
+            for path in glob.glob(f"{self.mac.support}/projects/*.json"):
+                with contextlib.suppress(OSError), open(path) as file:
+                    texts.append(file.read())
+        wanted = self.host.project if side is self.host else self.path
+        for text in texts:
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                graph = json.loads(text)
+                if graph["project"]["path"] == wanted:
+                    return graph
+        return {"nodes": []}
+
+    def nodes(self, side=None):
+        found = set()
+
+        def look(graph):
+            for node in graph.get("nodes", []):
+                found.add(node["id"])
+                look(node.get("subGraph") or {})
+
+        look(self.graph(side))
+        return found
+
+    # Messages
+
+    def room(self, machine, project):
+        listed = machine.graphcode("mail", "list", project, "--json")
+        with contextlib.suppress(ValueError):
+            found = json.loads(listed.stdout)
+            return [post["body"] for post in found.get("posts", [])]
+        return []
+
+    def send_all_ways(self, title):
+        mac, host, busy = self.mac, self.host, self.loops[0]
+        project = lambda: self.room(mac, self.path)  # noqa: E731
+        return [
+            Sender(
+                self, f"{title}, Mac to project",
+                lambda text: mac.graphcode("mail", "post", self.path, text), project),
+            Sender(
+                self, f"{title}, loop to its project",
+                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project),
+            Sender(
+                self, f"{title}, loop to a project of the Mac",
+                lambda text: host.graphcode("mail", "post", mac.local, text, session=busy),
+                lambda: self.room(mac, mac.local)),
+            Sender(
+                self, f"{title}, Mac to a loop",
+                lambda text: mac.graphcode("node", "send", self.path, self.inner, text),
+                lambda: host.typed(self.loops[1]), 2),
+        ]
+
+    # Handing over
+
+    def preview(self):
+        since = self.window.ask("preview", projectPath=self.path)
+        kind, offer = self.window.wait(("offer", "refused"), since, 130) or ("nothing", {})
+        self.expect("the preview has no obstacle", kind == "offer" and not offer.get("obstacle"), (kind, offer))
+        self.same("and names no other project", offer.get("otherProjects"), [])
+        starts = not any("reboot" in text for text in offer.get("warnings", []))
+        self.same("and says whether it starts after a reboot", starts, self.host.service == "systemd")
+
+    def begin(self, name):
+        """Asks for it and returns once it is written down."""
+        values = {"confirmedProjects": []} if name == "handOver" else {}
+        since = self.window.ask(name, projectPath=self.path, **values)
+        until(lambda: self.mac.record() or self.window.wait(("refused",), since, 0), 130, 0.005)
+        if refused := self.window.wait(("refused", "error"), since, 0):
+            raise Failed(f"{name} was refused: {refused}")
+        return since
+
+    def finish(self, since, limit=HANDOVER_LIMIT):
+        """How it ended: `finished`, `undone`, or what it hangs on."""
+        def outcome():
+            for kind, value in self.window.told[since:]:
+                if kind == "changed" and value.get("outcome"):
+                    return next(iter(value["outcome"]))
+            return None
+
+        until(lambda: self.mac.record() is None and self.mac.answers(), limit)
+        if record := self.mac.record():
+            return f"still in {self.mac.step()}: {record.get('trouble')}"
+        # A daemon that dies between its last step and the event tells nobody.
+        return until(outcome, 5) or "over"
+
+    def move(self, name):
+        began = time.monotonic()
+        outcome = self.finish(self.begin(name))
+        self.same(f"{name} finishes", outcome, "finished")
+        self.say(f"     {self.name}: {name} took {time.monotonic() - began:.0f} s")
+
+    # What must hold after every run
+
+    def check(self, owner, title):
+        """Exactly one side may act, nothing was lost and nothing is left over."""
+        self.same(f"{title}: the record names the {owner}", (self.host.owner() or ("none",))[0], owner)
+        listed = self.path in [p["macName"] for p in self.mac.delegated()["projects"]]
+        self.same(f"{title}: the Mac's list says so too", listed, owner == "host")
+        self.same(f"{title}: both loops keep their process ids", self.host.sessions(), self.before)
+        self.same(
+            f"{title}: each loop was launched once", dict(self.host.launches()),
+            {loop: 1 for loop in self.loops})
+        self.same(
+            f"{title}: the owner has every loop",
+            self.nodes(self.host if owner == "host" else None) & self.made, self.made)
+        self.leftovers(title)
+
+    def leftovers(self, title):
+        self.same(f"{title}: no handover is under way", self.mac.record(), None)
+        here = [
+            os.path.relpath(p, self.mac.support)
+            for p in glob.glob(f"{self.mac.support}/handover/**", recursive=True)]
+        there = self.host.files(r"handover/.*")
+        left = [n for n in here + there if re.search(r"/staged|\.freeze$", n)]
+        self.same(f"{title}: no copy and no freeze is left", left, [])
+        marks = [n for n in there if n.endswith(".mark")]
+        still = [n for n in marks if not json.loads(self.host.read(f".graphcode/{n}"))["isClosed"]]
+        self.same(f"{title}: every mark on the host is closed", still, [])
+
+    def update(self, version):
+        self.mac.stop()
+        self.mac.version = version
+        self.mac.start()
+        until(lambda: not self.window.ready, 5)
+        since = self.window.ask("updateHost", projectPath=self.path)
+        kind, answer = self.window.wait(("hostUpdate", "refused"), since, 300) or ("nothing", {})
+        self.expect(
+            f"the host is updated to {version}", kind == "hostUpdate" and not answer.get("refusal"),
+            (kind, answer))
+        self.expect("and runs it", self.host.version().startswith(f"{version}-"), self.host.version())
+        self.same("the update keeps both loops' process ids", self.host.sessions(), self.before)
+
+    def remove(self):
+        since = self.window.ask("removeFromHost", projectPath=self.path)
+        kind, answer = self.window.wait(("removal", "refused"), since, 370) or ("nothing", {})
+        self.expect(
+            "GraphCode is removed from the host", kind == "removal" and not answer.get("refusal"),
+            (kind, answer))
+        self.same("no daemon runs there", self.host.daemon(), None)
+        ours = r"(host-setup|versions|current|host-daemon\.on|remote-daemons\.on)(/.*)?"
+        self.same("nothing of its setup is left", self.host.files(ours), [])
+        unit = run("sudo", "ls", f"{self.host.home}/.config/systemd/user/graphcoded.service")
+        self.expect("and no service", unit.returncode != 0, unit.text)
+        self.same("both loops still run", self.host.sessions(), self.before)
+        self.say(f"     {self.name}: the host still has {self.host.files(r'[^/]+(/[^/]+)?')}")
+
+    def close(self):
+        if self.window:
+            self.window.closed = True
+        self.mac.stop()
+        if self.failures:
+            print(f"--- {self.name}: the Mac's daemon\n{self.mac.log()}", flush=True)
+            print(f"--- {self.name}: what the app was told", flush=True)
+            for event in self.window.told[-40:] if self.window else []:
+                print(f"    {json.dumps(event)[:400]}", flush=True)
+            names = "graphcoded.log host-setup/state host-setup/start.log"
+            for name in names.split():
+                tail = "\n".join(self.host.read(f".graphcode/{name}").splitlines()[-60:])
+                print(f"--- {self.name}: {name} on the host\n{tail}", flush=True)
+
+
+def there_and_back(world):
+    """Nothing fails: over, work on the host, an update, back, and off the host again."""
+    world.make_project()
+    letter = "a letter that waits for the busy loop"
+    sent = world.mac.graphcode("node", "send", world.path, world.busy, "--follow-up", letter)
+    world.expect("a message waits on the Mac for the busy loop", sent.returncode == 0, sent.text)
+
+    world.preview()
+    senders = world.send_all_ways("over")
+    time.sleep(3)
+    world.move("handOver")
+    time.sleep(10)
+    for sender in senders:
+        sender.stop()
+    for sender in senders:
+        sender.judge()
+    held = sum(n for step, n in senders[0].steps.items() if step in TO_HOST[2:13])
+    world.expect("messages were sent during the freeze", held > 0, senders[0].steps)
+    world.check("host", "after the handover")
+
+    world.host.write("rest", "")
+    until(lambda: any(letter in t for t in world.host.typed(world.loops[0])), 90, 1)
+    time.sleep(5)
+    typed = [t for t in world.host.typed(world.loops[0]) if letter in t]
+    world.same("the letter from before the handover is typed once", len(typed), 1)
+    world.update("1.0.1")
+
+    senders = world.send_all_ways("back")
+    time.sleep(3)
+    world.move("takeBack")
+    time.sleep(10)
+    for sender in senders:
+        sender.stop()
+    for sender in senders:
+        sender.judge()
+    world.check("mac", "after the return")
+
+    world.update("1.0.2")
+    world.remove()
+    last = world.mac.graphcode("node", "send", world.path, world.inner, "a last word")
+    world.expect(
+        "the Mac still reaches the loop",
+        until(lambda: any("a last word" in t for t in world.host.typed(world.loops[1])), 60, 1),
+        last.text)
+
+
+def without_systemd(world):
+    there_and_back(world)
+
+
+SCENARIOS = {
+    "there_and_back": (there_and_back, "systemd"),
+    "without_systemd": (without_systemd, "detached"),
+}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--artifacts", required=True)
+    parser.add_argument("--only", action="append", choices=SCENARIOS)
+    options = parser.parse_args()
+    if sys.platform != "linux" or os.environ.get("CI") != "true":
+        sys.exit("handover: runs only on a disposable Linux CI machine")
+    rig = Rig(os.path.abspath(options.artifacts))
+    results = {}
+
+    def go(number, name):
+        scenario, service = SCENARIOS[name]
+        world = None
+        try:
+            world = World(rig, f"{number}", service)
+            world.say(f"     {number} is {name}")
+            scenario(world)
+        except Exception as error:  # noqa: BLE001
+            text = str(error) if isinstance(error, Failed) else traceback.format_exc()
+            if world:
+                world.expect("the scenario runs to its end", False, text)
+            else:
+                print(f"handover: FAIL {name}: {text}", flush=True)
+        finally:
+            if world:
+                world.close()
+                results[name] = world
+
+    threads = [
+        threading.Thread(target=go, args=(number, name))
+        for number, name in enumerate(options.only or SCENARIOS, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    failed = [n for n in (options.only or SCENARIOS) if n not in results or results[n].failures]
+    passed = sum(line.startswith("handover: ok") for w in results.values() for line in w.lines)
+    if failed:
+        print(f"handover: FAILED in {', '.join(failed)}; {passed} checks passed")
+        for name, world in results.items():
+            for line in world.lines:
+                if "FAIL" in line:
+                    print(f"  {name}: {line}")
+        sys.exit(1)
+    print(f"handover: PASS, {passed} checks")
+
+
+main()
