@@ -165,4 +165,22 @@ struct HostedProjectTests {
     #expect(failed.value == 1)
     #expect(await here.events.count == 2)
   }
+
+  /// A v1 client takes the next graph as the verdict on its command, so a second one would
+  /// answer the command after it.
+  @Test
+  func aCommandIsAnsweredWithOneGraph() async {
+    let project = project(lastKnown: graph(revision: 1))
+    let client = Client()
+    _ = await join(project, client)
+
+    let before = await project.framesSent(to: client.id)
+    _ = await project.answer(client.id, unlessSentSince: before)
+    #expect(await client.events.count == 2)
+
+    let next = await project.framesSent(to: client.id)
+    await project.show(.graphChanged(graph(revision: 2)))
+    _ = await project.answer(client.id, unlessSentSince: next)
+    #expect(await client.events.count == 3)
+  }
 }
