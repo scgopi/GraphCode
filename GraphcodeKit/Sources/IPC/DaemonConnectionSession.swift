@@ -326,7 +326,7 @@ public struct DaemonConnectionSession: Sendable {
       return
     }
     if let error = result.error {
-      try await channel.sendError(requestID: requestID, code: .requestFailed, message: error)
+      try await channel.sendError(requestID: requestID, code: result.errorCode, message: error)
     } else if let response = result.response {
       try await channel.sendResponse(requestID: requestID, event: response)
     } else if result.succeeded {

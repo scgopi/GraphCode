@@ -38,8 +38,8 @@ public enum RemoteDaemons {
     if FileManager.default.fileExists(atPath: hostMark(in: directory).path) { return true }
     let list = DelegatedProjects(directory: directory)
     guard FileManager.default.fileExists(atPath: list.fileURL.path) else { return false }
-    // A list nobody can read may still name a project.
-    return (try? list.load().isEmpty) != true
+    // A list nobody can read may still name a project. `load` would log it on every save.
+    return (try? list.read().isEmpty) != true
   }
 
   /// Written on a host by setup: this machine's daemon owns projects.
