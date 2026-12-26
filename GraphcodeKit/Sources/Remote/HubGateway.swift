@@ -64,6 +64,8 @@ actor HubGateway {
 
   func isWaiting(for path: String) async -> Bool { await sender.isWaiting(for: path) }
 
+  func waitingCount(for path: String) async -> Int? { await sender.waitingCount(for: path) }
+
   /// Takes over a message that was held here for a project the Mac has back. `.applied` once it
   /// is on this machine's disk, or at the Mac.
   func pass(_ relayed: RelayedCommand) async -> RelayReply {

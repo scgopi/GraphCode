@@ -289,6 +289,10 @@ and so does one whose Mac never sends it. A message that was answered as saved a
 applied later, because its loop is gone for example, is told to the loop that sent it, and is
 always written to the daemon's log, also when nobody is left to be told.
 
+An older message that cannot be applied holds up the new ones for at most 5 minutes from when the
+daemon began to hold them. The log says once for each reason what they wait for and how many there
+are. The older one stays saved and comes later.
+
 Two cases stay open:
 
 - The message of an edge is not held. It may pass earlier messages of the same loop, for at most

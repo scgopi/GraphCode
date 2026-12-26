@@ -342,6 +342,8 @@ public actor ProjectRegistry {
   /// When this daemon first held back messages for a project that had just arrived.
   private var heldSince: [String: ContinuousClock.Instant] = [:]
   private var settling: Set<String> = []
+  /// Why the held messages of an arrived project are not through yet, as last reported.
+  private var settlingTrouble: [String: String] = [:]
   private var hubPass = 0
   /// Projects whose store was given up because the other side owns them (`OwnershipCheck`).
   private var letGoPaths: Set<String> = []
@@ -2137,7 +2139,7 @@ public actor ProjectRegistry {
       case .delivered:
         guard arrivals.owned(path) != nil else { break }
         try arrivals.reach(.delivered, for: path)
-        Task { try? await settleArrival(path) }
+        Task { await trySettling(path) }
       }
       return ProjectRegistryCommandResult()
     } catch HandoverFailure.refused(let reason) {
@@ -2279,7 +2281,27 @@ public actor ProjectRegistry {
       guard await holdBackMessages(path), holds.reason(path) == nil, isReadyToSettle(arrival, now)
       else { continue }
       // Beside this pass, which has other projects to look after.
-      Task { try? await settleArrival(path) }
+      let since = heldSince[path] ?? now
+      let isOverdue = since.duration(to: now) >= .seconds(HandoverArrivals.longestSettling)
+      Task { await trySettling(path, givingUpOnOlder: isOverdue) }
+    }
+  }
+
+  private func trySettling(_ path: String, givingUpOnOlder: Bool = false) async {
+    do {
+      try await settleArrival(path, givingUpOnOlder: givingUpOnOlder)
+      settlingTrouble[path] = nil
+    } catch {
+      let reason = "\(error)"
+      guard settlingTrouble.updateValue(reason, forKey: path) != reason else { return }
+      let older = await gateway.waitingCount(for: arrivals.load(path)?.macName ?? path)
+      let held = try? await gate.saved(path).count
+      DaemonLog.shared.record(
+        "arrival-waits",
+        [
+          ("path", path), ("older", older.map(String.init) ?? "unknown"),
+          ("held", held.map(String.init) ?? "unknown"), ("reason", reason),
+        ])
     }
   }
 
@@ -2295,7 +2317,12 @@ public actor ProjectRegistry {
 
   /// Brings what loops sent to the Mac before this host owned the project, and then what they
   /// sent since. Everything it rests on is on the disk, so a killed daemon goes on with it.
-  private func settleArrival(_ path: String, within limit: Duration = .zero) async throws {
+  ///
+  /// `givingUpOnOlder` lets the new ones go although some that waited for the Mac cannot be
+  /// applied yet. Those stay saved, and come later.
+  private func settleArrival(
+    _ path: String, within limit: Duration = .zero, givingUpOnOlder: Bool = false
+  ) async throws {
     let deadline = ContinuousClock.now + limit
     while settling.contains(path) {
       guard ContinuousClock.now < deadline else {
@@ -2309,7 +2336,7 @@ public actor ProjectRegistry {
     try arrivals.reach(.delivered, for: path)
     try await start(path)
     await gateway.drain()
-    guard await !gateway.isWaiting(for: arrival.macName) else {
+    if !givingUpOnOlder, await gateway.isWaiting(for: arrival.macName) {
       throw HandoverFailure.unreachable("older messages could not be handed on yet")
     }
     try await release(path)
