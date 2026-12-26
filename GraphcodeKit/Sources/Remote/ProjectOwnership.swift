@@ -123,6 +123,23 @@ public struct ProjectOwnership: Codable, Equatable, Sendable {
       remotePath: location.remotePath, lastSeen: try? seen.number(ofMacName: location.projectPath))
   }
 
+  /// Runs `otherwise` only for a project whose record does not say that this Mac runs it. No
+  /// record is no reason, whatever this Mac remembers.
+  static func anotherOwnerFragment(
+    remotePath: String, lastSeen: Int?, otherwise: String
+  ) -> String {
+    macCheckFragment(remotePath: remotePath, lastSeen: lastSeen)
+      + "[ \"$gc_own\" = 1 ] || [ ! -e \"$gc_or\" ] || { \(otherwise); }; "
+  }
+
+  public static func anotherOwnerFragment(
+    at location: RemoteProjectLocation, seen: SeenOwnership = SeenOwnership(), otherwise: String
+  ) -> String {
+    anotherOwnerFragment(
+      remotePath: location.remotePath,
+      lastSeen: try? seen.number(ofMacName: location.projectPath), otherwise: otherwise)
+  }
+
   /// `command` behind a check of its own, made after everything slow in the script is done:
   /// the project may have been handed over since the script began. Fails without running it.
   static func ifStillOwner(

@@ -55,7 +55,7 @@ final class SettingsModel {
   var requestedPane: SettingsPane?
 
   private init() {
-    let loaded = GraphcodeSettingsStore.load()
+    let loaded = GraphcodeSettingsStore.loadOwn()
     let mailroom = Self.resolvesMailroom(
       loaded: loaded.mailroomEnabled,
       explicitChoice:

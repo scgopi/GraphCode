@@ -80,7 +80,11 @@ struct HostTunnelCodespaceTests: HostTunnelTesting {
   @Test
   func aHomeThatCannotBeAForwardIsRefused() {
     #expect(HostTunnelDial.preparation(from: "free:/home/dev") == .free(home: "/home/dev"))
-    #expect(HostTunnelDial.preparation(from: "taken") == .taken)
+    #expect(HostTunnelDial.preparation(from: "taken") == .taken(by: nil))
+    let id = UUID()
+    #expect(HostTunnelDial.preparation(from: "taken:\(id)") == .taken(by: id))
+    #expect(HostTunnelDial.preparation(from: "taken:") == .taken(by: nil))
+    #expect(HostTunnelDial.preparation(from: "taken:$(id) someone") == .taken(by: nil))
     for home in ["", "/", "dev", "/home/a:b", "/home/${X}", "/home/a\u{7}", "/home/a\\b"] {
       #expect(HostTunnelDial.preparation(from: "free:" + home) == nil)
     }

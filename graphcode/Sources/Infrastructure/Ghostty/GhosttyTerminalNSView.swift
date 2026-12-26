@@ -30,6 +30,10 @@ final class GhosttyTerminalNSView: NSView {
   /// to `onExitAcknowledged` rather than to a shell that no longer exists.
   private(set) var processHasExited = false
 
+  /// Set when `TerminalSurfaceStore` lets the surface go. Its process ends with it, which
+  /// says nothing about the loop, and a close already on its way here arrives after that.
+  var isRetired = false
+
   /// Called when the user clicks into this surface, so the workspace can record which
   /// pane of a split they meant.
   ///
@@ -159,6 +163,7 @@ final class GhosttyTerminalNSView: NSView {
   /// process is still alive — so "succeeded" here means "the surface closed because the
   /// command finished on its own," not a real exit status.
   func handleSurfaceClosed(processAlive: Bool) {
+    guard !isRetired else { return }
     if !processAlive { processHasExited = true }
     onProcessExited?(!processAlive)
   }

@@ -90,6 +90,8 @@ struct ProjectCanvasView: View {
         in: store.canvasGraph, declaredEntries: store.declaredEntryIDs))
 
     return VStack(spacing: 0) {
+      HostNotice(
+        status: store.host, path: store.graph.project.path, heldRequests: store.heldRequests)
       TemplateSaveNoticeBar(store: store)
       if let connectionError = store.connectionError {
         Text("Not connected to graphcoded: \(connectionError)")
@@ -121,6 +123,8 @@ struct ProjectCanvasView: View {
           CanvasAddButton(help: "New Node") {
             store.send(.addNodeButtonTapped(parentBackend: nil))
           }
+          .disabled(store.isHostAway)
+          .opacity(store.isHostAway ? 0.45 : 1)
           .padding(.trailing, 20)
           .padding(.top, 18)
         }
@@ -319,11 +323,13 @@ struct ProjectCanvasView: View {
     // everything on this canvas as one bundle, and an import that lands beside the
     // existing loops rather than under one of them.
     Divider()
-    if !store.canvasGraph.nodes.isEmpty {
-      Button("Export All Loops…") { store.send(.exportGraphRequested) }
+    HostMenu(reason: store.hostAwayReason) {
+      if !store.canvasGraph.nodes.isEmpty {
+        Button("Export All Loops…") { store.send(.exportGraphRequested) }
+      }
+      Button("Import Loops…") { store.send(.importLoopsRequested(asChildOf: nil)) }
+      Button("Paste Loops") { store.send(.pasteLoopsRequested(asChildOf: nil)) }
     }
-    Button("Import Loops…") { store.send(.importLoopsRequested(asChildOf: nil)) }
-    Button("Paste Loops") { store.send(.pasteLoopsRequested(asChildOf: nil)) }
   }
 
   private var worktreesMenuTitle: String {
@@ -461,9 +467,11 @@ struct ProjectCanvasView: View {
         )
         .contextMenu {
           Text(edge.canvasSummary)
-          Button("Cut Loop") { store.send(.rewire(.cutEdgeRequested(edge.id))) }
-          Button("Delete Edge", role: .destructive) {
-            store.send(.deleteEdgeTapped(edge.id))
+          HostMenu(reason: store.hostAwayReason) {
+            Button("Cut Loop") { store.send(.rewire(.cutEdgeRequested(edge.id))) }
+            Button("Delete Edge", role: .destructive) {
+              store.send(.deleteEdgeTapped(edge.id))
+            }
           }
         }
       }

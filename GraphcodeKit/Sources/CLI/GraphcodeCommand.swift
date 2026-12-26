@@ -27,6 +27,7 @@ public enum GraphcodeCommand: Equatable, Sendable {
   /// Kill the loop's session and resume it on the same transcript — the verb for a
   /// replaced `zmx` or backend CLI. `restartSessions` does it for every live loop.
   case restartNode(projectPath: String, nodeID: UUID)
+  case openNode(projectPath: String, nodeID: UUID)
   case restartSessions(projectPath: String)
   case deleteNode(projectPath: String, nodeID: UUID)
   case sendMessage(projectPath: String, nodeID: UUID, text: String, followUp: Bool = false)
@@ -100,6 +101,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
       graphcode node stop <project-path> <node-id>
       graphcode node restart <project-path> <node-id>  kill its session and resume it on
                            the same transcript — for a replaced zmx or backend CLI
+      graphcode node open <project-path> <node-id>     start its session if it has none, as
+                           opening its terminal does; exit 3 when it cannot be opened
       graphcode sessions restart <project-path>        the same, for every live loop
       graphcode node delete <project-path> <node-id>   removes it, its edges, session
                            and memory — irreversible; stop is the reversible verb
@@ -374,7 +377,7 @@ public enum GraphcodeCommand: Equatable, Sendable {
           into = id
         }
         return .createNode(projectPath: path, draft: try parseDraft(arguments), into: into)
-      case "stop", "restart", "delete", "pilot", "arm", "send", "update", "memo", "promote",
+      case "stop", "restart", "open", "delete", "pilot", "arm", "send", "update", "memo", "promote",
         "refine", "done":
         let raw = try take(&arguments, name: "node-id")
         guard let nodeID = UUID(uuidString: raw) else {
@@ -393,6 +396,9 @@ public enum GraphcodeCommand: Equatable, Sendable {
         case "restart":
           try validateFlags(arguments, allowed: [])
           return .restartNode(projectPath: path, nodeID: nodeID)
+        case "open":
+          try validateFlags(arguments, allowed: [])
+          return .openNode(projectPath: path, nodeID: nodeID)
         case "promote":
           return .promoteNode(
             projectPath: path, nodeID: nodeID, promotion: try parsePromotion(arguments))
@@ -826,6 +832,8 @@ extension GraphcodeCommand {
         // Stalled is two different endings — a blown budget and a blown deadline — and
         // only memory told them apart. The graph records which one it was; print it.
         if let why = node.stallReason, !why.isEmpty {
+          line += "  ← \(reason.displayName): \(why)"
+        } else if reason == .awaitingInput, node.backend != .nod, let why = node.activity {
           line += "  ← \(reason.displayName): \(why)"
         } else {
           line += "  ← \(reason.displayName)"

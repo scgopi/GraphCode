@@ -177,7 +177,7 @@ extension DaemonEvent {
     switch self {
     case .graphChanged, .errorOccurred, .mailbox, .recentProjectsListed: return true
     case .nodesChanged, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity:
+      .quickChatActivity, .handover, .hostsChanged:
       return false
     }
   }

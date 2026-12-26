@@ -280,6 +280,8 @@ extension DaemonCommand {
     case .relayedCommand(let relayed): return "relayedCommand." + relayed.command.kindName
     case .nameProjects: return "nameProjects"
     case .hostHandover(let command): return "hostHandover." + command.action.rawValue
+    case .hostSettings: return "hostSettings"
+    case .followedTemplates: return "followedTemplates"
     default: return Self.caseName(of: self)
     }
   }

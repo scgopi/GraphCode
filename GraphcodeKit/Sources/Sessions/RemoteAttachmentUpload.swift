@@ -42,6 +42,28 @@ public enum RemoteAttachmentUpload {
       + NodeMemory.attachmentsDirectoryName
   }
 
+  /// The name the project's memory folder on the host goes by: the Mac's name, or the host's
+  /// own path once its daemon runs the project, since that daemon grants and removes only
+  /// what it files itself.
+  private static func memoryName(
+    of location: RemoteProjectLocation, in list: DelegatedProjects
+  ) throws -> String {
+    let macName = ProjectRegistry.canonicalize(location.projectPath)
+    let projects: [DelegatedProject]
+    do {
+      projects = try list.read()
+    } catch {
+      throw RemoteAttachmentUploadError.ownerUnknown
+    }
+    guard let project = projects.first(where: { $0.macName == macName }) else {
+      return location.projectPath
+    }
+    guard let hostName = project.hostName else {
+      throw RemoteAttachmentUploadError.hostNotReady(location.host)
+    }
+    return hostName
+  }
+
   /// A file name graphcode chose, or `nil` for one that could become a path of its own.
   static func isSafeFileName(_ name: String) -> Bool {
     let ext = (name as NSString).pathExtension.lowercased()
@@ -102,7 +124,8 @@ public enum RemoteAttachmentUpload {
   /// The request that uploads `data` as `fileName` into the node's attachments
   /// directory, or why it can't be made.
   public static func request(
-    _ data: Data, fileName: String, projectPath: String, nodeID: UUID
+    _ data: Data, fileName: String, projectPath: String, nodeID: UUID,
+    list: DelegatedProjects = DelegatedProjects()
   ) throws -> ProcessRequest {
     guard let location = RemoteProjectLocation.parse(projectPath: projectPath) else {
       throw RemoteAttachmentUploadError.notRemote
@@ -111,7 +134,8 @@ public enum RemoteAttachmentUpload {
     guard !data.isEmpty else { throw RemoteAttachmentUploadError.unsupportedImage }
     guard data.count <= maximumBytes else { throw RemoteAttachmentUploadError.tooLarge }
     let destination =
-      attachmentsDirectory(forProjectPath: location.projectPath, nodeID: nodeID) + "/" + fileName
+      attachmentsDirectory(forProjectPath: try memoryName(of: location, in: list), nodeID: nodeID)
+      + "/" + fileName
     let command = writerCommand(
       destination: destination, byteCount: data.count, sha256: GraphcodeSHA256.hex(data))
     let argv = location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(command))
@@ -162,15 +186,20 @@ public enum RemoteAttachmentUpload {
   /// gh, which *starts* a stopped codespace, so deleting a graph of idle loops would boot
   /// the machine just to tidy a private folder it may never use again.
   public static func removalInvocation(
-    forProjectPath projectPath: String, nodeIDs: [UUID], includingCodespace: Bool = false
+    forProjectPath projectPath: String, nodeIDs: [UUID], includingCodespace: Bool = false,
+    list: DelegatedProjects = DelegatedProjects()
   ) -> [String]? {
     guard let location = RemoteProjectLocation.parse(projectPath: projectPath), !nodeIDs.isEmpty,
-      includingCodespace || !location.isCodespace
+      includingCodespace || !location.isCodespace,
+      let name = try? memoryName(of: location, in: list)
     else { return nil }
-    let directories = nodeIDs.map {
-      let directory = RemoteGraphAccess.memoryDirectory(
-        forProjectPath: location.projectPath, nodeID: $0)
-      return "~/" + RemoteProjectLocation.shellQuoted(String(directory.dropFirst(2)))
+    // An image may have been copied before the host took the project over.
+    let names = name == location.projectPath ? [name] : [name, location.projectPath]
+    let directories = nodeIDs.flatMap { nodeID in
+      names.map { name in
+        let directory = RemoteGraphAccess.memoryDirectory(forProjectPath: name, nodeID: nodeID)
+        return "~/" + RemoteProjectLocation.shellQuoted(String(directory.dropFirst(2)))
+      }
     }
     return location.sshInvocation(remoteCommand: "rm -rf " + directories.joined(separator: " "))
   }
@@ -205,6 +234,8 @@ public enum RemoteAttachmentUploadError: Error, Equatable, LocalizedError {
   case tooLarge
   case timedOut
   case unreachable(String)
+  case ownerUnknown
+  case hostNotReady(String)
   case failed(String)
 
   public var errorDescription: String? {
@@ -214,6 +245,10 @@ public enum RemoteAttachmentUploadError: Error, Equatable, LocalizedError {
     case .tooLarge: return "That image is over 10 MB."
     case .timedOut: return "Copying the image to the remote machine timed out."
     case .unreachable(let detail): return "Couldn't reach the remote machine: \(detail)"
+    case .ownerUnknown:
+      return "GraphCode can't read which projects other machines run, so it won't copy the image."
+    case .hostNotReady(let host):
+      return "\(host) runs this project and hasn't been connected yet. Try again once it is."
     case .failed(let detail): return "Couldn't copy the image to the remote machine: \(detail)"
     }
   }
