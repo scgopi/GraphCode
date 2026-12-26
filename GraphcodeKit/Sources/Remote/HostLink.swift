@@ -95,6 +95,7 @@ public actor HostLink {
   private let tunnel: HostTunnel
   private let list: DelegatedProjects
   private let timing: Timing
+  private let supplier: HostSupplier?
   private let clientID = UUID()
   private var names = ProjectNames([])
   private var watcher: Task<Void, Never>?
@@ -115,13 +116,17 @@ public actor HostLink {
   private var hasGoneSilent = false
 
   public init(tunnel: HostTunnel, list: DelegatedProjects = DelegatedProjects()) {
-    self.init(tunnel: tunnel, list: list, timing: Timing())
+    self.init(tunnel: tunnel, list: list, timing: Timing(), supplier: nil)
   }
 
-  init(tunnel: HostTunnel, list: DelegatedProjects, timing: Timing) {
+  init(
+    tunnel: HostTunnel, list: DelegatedProjects, timing: Timing = Timing(),
+    supplier: HostSupplier? = nil
+  ) {
     self.tunnel = tunnel
     self.list = list
     self.timing = timing
+    self.supplier = supplier
     location = tunnel.location
     (updates, publish) = AsyncStream.makeStream()
   }
@@ -169,6 +174,29 @@ public actor HostLink {
       // Events held for a project whose answer never came are lost with it.
       connection?.close()
     }
+  }
+
+  /// Opens a project again that the host has forgotten.
+  func reopen(_ macName: String) async {
+    while isReady, isOpening {
+      guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+    }
+    opened.remove(macName)
+    await openNewProjects()
+  }
+
+  /// Sends the host what changed of the Mac's settings and of the templates that loops of
+  /// these projects follow.
+  func supply(_ graphs: [LoopGraph]) async {
+    guard isReady else { return }
+    await supplier?.refresh(graphs.filter { opened.contains($0.project.path) })
+  }
+
+  /// Whether the host confirmed the Mac's settings, as they are now, on this very connection.
+  func hasConfirmedSettings() async -> Bool {
+    guard isReady, let connection, let supplier else { return false }
+    let hasConfirmed = await supplier.hasConfirmedSettings()
+    return hasConfirmed && isReady && self.connection === connection
   }
 
   // MARK: - Sending
@@ -354,6 +382,10 @@ public actor HostLink {
     opened = []
     refusals = [:]
     missedAnEvent = false
+    await supplier?.connected(capabilities: HostLinkWire.capabilities(in: answer)) {
+      [weak self, timing] command in
+      try await self?.supply(command, over: connection, limit: timing.open)
+    }
     try await openProjects()
     guard !Task.isCancelled, self.connection === connection else { return }
     isReady = true
@@ -389,6 +421,15 @@ public actor HostLink {
       refusals[project.macName] = reason
       publish.yield(.projectRefused(macName: project.macName, reason: reason))
     }
+  }
+
+  private func supply(
+    _ command: DaemonCommand, over connection: HostLinkConnection, limit: Duration
+  ) async throws {
+    guard self.connection === connection else {
+      throw LinkError.offline("the connection to \(host) was lost")
+    }
+    _ = try await request(try names.translate(command, to: .host), limit: limit)
   }
 
   /// The host works without them, so nothing waits for the answer.
@@ -543,9 +584,9 @@ public actor HostLink {
       return words.isEmpty ? "\(host) cannot be reached" : "\(host) cannot be reached: \(words)"
     case .timedOut: return "\(host) did not answer in time"
     case .codespaceStopped: return "the codespace \(host) is stopped"
-    case .hubTaken:
-      return "another Mac, or another graphcode workspace on this one, is already connected to "
-        + "\(host). Only one can be at a time"
+    case .hubTaken(let id):
+      let directory = list.fileURL.deletingLastPathComponent()
+      return HostWorkspaces(besides: directory).whoHolds(host, id, asking: directory)
     case .forwarderRunning:
       return "graphcode's older kind of connection to \(host) is still open. If this lasts, an "
         + "older graphcode app is running on this Mac: quit it, or update it"
@@ -573,7 +614,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged:
       return nil
     }
   }

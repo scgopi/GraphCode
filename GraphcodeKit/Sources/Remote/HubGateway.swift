@@ -8,7 +8,8 @@ import Foundation
 /// the client reads for 10 seconds from when it sent the command.
 actor HubGateway {
   enum Reach: Equatable, Sendable {
-    case name(String)
+    /// `isCurrent` is false when the Mac did not say now that it has the project.
+    case name(String, isCurrent: Bool)
     case refused(String)
   }
 
@@ -52,9 +53,11 @@ actor HubGateway {
     await sender.forward(relayed, limit: .seconds(5)).reply
   }
 
-  /// Runs `command` for a v1 client. Every answer goes through `deliver`.
+  /// Runs `command` for a v1 client. Every answer goes through `deliver`. Without `mayOpen` an
+  /// open shows what was last known: on the Mac, opening an unknown folder makes a project.
   func run(
-    _ command: DaemonCommand, for id: UUID, by deadline: ContinuousClock.Instant,
+    _ command: DaemonCommand, mayOpen: Bool = true, for id: UUID,
+    by deadline: ContinuousClock.Instant,
     deliver: @escaping @Sendable (Data) async -> Void
   ) async {
     let passage = passage(for: id, deliver: deliver)
@@ -73,7 +76,9 @@ actor HubGateway {
       }
       return await passage.release(result) { [graphs] in graphs.load(path) ?? .unseen(path) }
     }
-    let outcome = await passage.run(command, limit: deadline - .now)
+    let outcome =
+      command.pathToOpen != nil && !mayOpen
+      ? .notSent : await passage.run(command, limit: deadline - .now)
     guard outcome != .answered else { return }
     if let path = command.pathToOpen, let graph = offlineGraph(path) {
       return await answer(.graphChanged(graph), deliver)
@@ -105,8 +110,9 @@ actor HubGateway {
   }
 
   /// A folder on this machine that belongs to a project the Mac still runs, by the Mac's
-  /// name for it. The Mac's list does not say which of its hosts this one is, so a folder
-  /// that fits two of them is refused. Both sides are paths here, so both follow links.
+  /// name for it, or else a folder on the Mac itself, exactly as the Mac's list spells it.
+  /// The list does not say which of the Mac's hosts this one is, so a folder that fits two
+  /// of them is refused. Both sides are paths here, so both follow links.
   func reach(folder: String) async -> Reach {
     let here = ProjectRegistry.canonicalize(folder)
     let current = await askForProjects()
@@ -117,6 +123,10 @@ actor HubGateway {
         return here == root || here.hasPrefix(root + "/")
       })
     guard let match = matches.first else {
+      if (current ?? lastRecents()).contains(where: { $0.path == folder && !Self.isForeign(folder) }
+      ) {
+        return .name(folder, isCurrent: current != nil)
+      }
       guard current != nil else {
         return .refused(
           "this machine has no project at \(folder), and \(HubRelay.peer), which may have one, "
@@ -131,7 +141,7 @@ actor HubGateway {
         "\(folder) is inside more than one project graphcode knows "
           + "(\(matches.sorted().joined(separator: ", "))). Name the one you mean.")
     }
-    return .name(match)
+    return .name(match, isCurrent: current != nil)
   }
 
   private func lastRecents() -> [ProjectRef] {
@@ -144,7 +154,7 @@ actor HubGateway {
   private func offlineGraph(_ path: String) -> LoopGraph? {
     let isKnown =
       path == LoopGraphScope.globalPath || graphs.load(path) != nil
-      || lastRecents().contains { ProjectRegistry.canonicalize($0.path) == path }
+      || lastRecents().contains { $0.path == path || ProjectRegistry.canonicalize($0.path) == path }
     guard isKnown else { return nil }
     var graph = graphs.load(path) ?? .unseen(path)
     if case .project(var project) = graph.scope {

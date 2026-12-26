@@ -52,6 +52,10 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
   /// that answers the client that sent it, never on one that is kept, broadcast or read
   /// from another machine.
   public var waitsForHost: String?
+  /// Why loops of a backend ask before everything although nobody chose that, by the
+  /// backend's raw value. A host sets it on the copies it sends, only for backends its loops
+  /// use. It is about that host as it is now, so it is never kept.
+  public var strictReasons: [String: String]?
 
   public var project: ProjectRef {
     get { scope.projectRef }
@@ -75,6 +79,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     copy.revision = revision
     copy.savedMail = nil
     copy.waitsForHost = nil
+    copy.strictReasons = nil
     return copy
   }
 
@@ -308,6 +313,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, nodes, edges, mailroom, mailroomDigest, revision, savedMail, waitsForHost
+    case strictReasons
     /// Persisted as a `ProjectRef` rather than as the scope enum. Every graph on disk
     /// predates `LoopGraphScope`, and the ref round-trips both cases losslessly (the
     /// global graph's reserved path decodes straight back to `.global`), so there was
@@ -330,6 +336,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     // A newer version's mail must not cost this one the graph.
     savedMail = (try? container.decodeIfPresent(SavedMail.self, forKey: .savedMail)) ?? nil
     waitsForHost = try? container.decodeIfPresent(String.self, forKey: .waitsForHost)
+    strictReasons = try? container.decodeIfPresent([String: String].self, forKey: .strictReasons)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -345,5 +352,6 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
     if let revision { try container.encode(revision, forKey: .revision) }
     if let savedMail, !savedMail.isEmpty { try container.encode(savedMail, forKey: .savedMail) }
     if let waitsForHost { try container.encode(waitsForHost, forKey: .waitsForHost) }
+    if let strictReasons { try container.encode(strictReasons, forKey: .strictReasons) }
   }
 }

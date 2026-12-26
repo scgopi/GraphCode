@@ -102,6 +102,12 @@ actor RelaySender {
     return (outcome, saved.remove(relayed.id) != nil)
   }
 
+  /// How many commands are on this machine's disk until the other one takes them.
+  func waitingCount() async -> Int {
+    guard let outbox = try? open() else { return 0 }
+    return await outbox.waiting.count
+  }
+
   /// Sends what is waiting, if the other machine can be reached. Whatever was saved before
   /// this is called has been tried, or is behind something that was, when it returns.
   func drain() async {
@@ -118,6 +124,17 @@ actor RelaySender {
     }
     pass = task
     await task.value
+  }
+
+  /// Drops what waits for one project. Its senders are told `reason`.
+  func discard(projectPath: String, because reason: String) async {
+    do {
+      try await open().discard(projectPath: projectPath) { [weak self] command in
+        await self?.refused(command, reason)
+      }
+    } catch {
+      DaemonLog.shared.record("relay-outbox-unusable", [("error", "\(error)")])
+    }
   }
 
   private func drainOnce() async {

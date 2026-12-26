@@ -210,6 +210,7 @@ struct AppView: View {
     // loop people want to change afterwards. An alert with a field rather than a sheet:
     // there is exactly one thing to type, and it has to be able to open over a terminal
     // as readily as over a canvas.
+    .modifier(HandoverSheetHost(store: store))
     .alert(
       "Rename “\(store.pendingLoopRename?.node.title ?? "")”",
       isPresented: Binding(
@@ -360,7 +361,9 @@ struct AppView: View {
     // are the app's own surfaces and neither needs a folder to exist, so "no projects
     // open yet" must not draw over something the human explicitly opened.
     if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
-      LoopWorkspaceView(store: workspaceStore)
+      let project = store.projects[id: workspaceStore.projectPath]
+      LoopWorkspaceView(
+        store: workspaceStore, host: project?.host, heldRequests: project?.heldRequests ?? 0)
     } else if store.detailSelection == .quickChats {
       QuickChatsCanvasView(store: store)
     } else if store.projects.isEmpty {

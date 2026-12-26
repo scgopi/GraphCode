@@ -23,11 +23,13 @@ actor HostedProject {
   private var graph: LoopGraph?
   private var revision = 0
   private var hostRevision: Int?
+  /// When the graph shown here was last what the host has.
+  private(set) var asOf: Date?
   private var clients: [UUID: Client] = [:]
 
   /// `lastKnown` is shown until the host sends its own.
   init(
-    path: String, lastKnown: LoopGraph?, replayStore: DaemonReplayStore,
+    path: String, lastKnown: LoopGraph?, asOf: Date? = nil, replayStore: DaemonReplayStore,
     save: @escaping @Sendable (LoopGraph) -> Void,
     onConnectionFailure: @escaping @Sendable (UUID) -> Void
   ) {
@@ -36,6 +38,7 @@ actor HostedProject {
     self.save = save
     self.onConnectionFailure = onConnectionFailure
     graph = lastKnown
+    self.asOf = lastKnown == nil ? nil : asOf
     graph?.revision = revision
   }
 
@@ -100,6 +103,11 @@ actor HostedProject {
 
   var current: LoopGraph? { graph }
 
+  /// The host told every change until now.
+  func lostTouch() {
+    if hostRevision != nil { asOf = Date() }
+  }
+
   private func drop(_ id: UUID) {
     clients.removeValue(forKey: id)
     onConnectionFailure(id)
@@ -111,9 +119,13 @@ actor HostedProject {
     switch event {
     case .graphChanged(var next):
       hostRevision = next.revision
+      asOf = Date()
       revision += 1
       next.revision = revision
       next.waitsForHost = nil
+      next.strictReasons = next.strictReasons?.filter {
+        CLISessionBackendKind(rawValue: $0.key) != nil
+      }.mapValues(HostLinkWire.printable)
       graph = next
       save(next)
       await send(.graphChanged(next))
@@ -128,9 +140,20 @@ actor HostedProject {
         .nodesChanged(projectPath: path, revision: revision, nodes: nodes),
         wholeGraph: .graphChanged(next))
     case .recentProjectsListed, .mailbox, .quickChatsListed, .quickChatChanged,
-      .quickChatDeleted, .quickChatActivity, .errorOccurred:
+      .quickChatDeleted, .quickChatActivity, .errorOccurred, .handover,
+      .hostsChanged:
       return
     }
+  }
+
+  /// Its host has deleted the loops. What the host sends next starts from nothing.
+  func empty() async {
+    revision += 1
+    var none = LoopGraph.unseen(path)
+    none.revision = revision
+    hostRevision = nil
+    graph = none
+    await send(.graphChanged(none))
   }
 
   /// `wholeGraph` goes instead to a client that never said it can read `event`.

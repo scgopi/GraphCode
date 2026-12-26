@@ -104,6 +104,120 @@ struct HubPassageTests: ProjectHubTesting {
     return text.contains(words)
   }
 
+  /// A project in a folder of the Mac, by the name it has there.
+  private func folderOfTheMac(_ both: Machines) async throws -> String {
+    let folder = both.rig.directory.appendingPathComponent("mac-folder", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let path = ProjectRegistry.canonicalize(folder.path)
+    _ = await both.mac.open(path, await both.mac.window(restoring: true))
+    return path
+  }
+
+  private func macKnows(_ both: Machines) -> Set<String> {
+    Set(ProjectPersistence(baseDirectory: both.rig.directory).loadRecentProjects().map(\.path))
+  }
+
+  @Test
+  func aLoopWorksOnAFolderOfTheMac() async throws {
+    try await withMachines { both in
+      let path = try await folderOfTheMac(both)
+      let loop = try Loop(both.rig)
+      #expect(isGraph(await loop.ask(.openProject(path: path)), of: path))
+      let made = UUID()
+      #expect(isGraph(await loop.ask(create(made, in: path)), of: path, with: made))
+      let posted = await loop.ask(post("hello", in: path))
+      #expect(isGraph(posted, of: path))
+      #expect(waitsFor(posted) == nil)
+      #expect(await room(both.mac, path) == ["hello"])
+      let here = ProjectPersistence(baseDirectory: hostDirectory(both.rig)).loadOpenProjects()
+      #expect(here == [both.rig.projectOnHost])
+    }
+  }
+
+  @Test
+  func mailForAFolderOfTheMacWaitsWhileItIsAway() async throws {
+    try await withMachines { both in
+      let path = try await folderOfTheMac(both)
+      #expect(isGraph(await (try Loop(both.rig)).ask(.openProject(path: path)), of: path))
+      both.macDaemon.stop()
+
+      let loop = try Loop(both.rig)
+      guard case .graphChanged(let graph)? = await loop.ask(.openProject(path: path)) else {
+        Issue.record("a project seen before did not open")
+        return
+      }
+      #expect(graph.project.name.contains("not connected"))
+      #expect(waitsFor(await loop.ask(post("later", in: path))) == "the Mac")
+      let edit = await loop.ask(create(UUID(), in: path))
+      #expect(isError(edit, "is not connected") || isError(edit, "did not answer"))
+
+      let back = try HostDaemon(
+        at: both.rig.macSocket, registry: both.mac.registry, isServing: true)
+      defer { back.stop() }
+      await both.host.registry.recoverSessions()
+      #expect(await settles { await room(both.mac, path) == ["later"] })
+    }
+  }
+
+  @Test
+  func aFolderTheMacDoesNotListIsNeverPassedOn() async throws {
+    try await withMachines { both in
+      let path = try await folderOfTheMac(both)
+      try FileManager.default.createDirectory(
+        atPath: path + "/inside", withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(
+        atPath: path + "-link", withDestinationPath: path)
+      let before = macKnows(both)
+      for stray in [path + "/inside", path + "-link", path + "-2"] {
+        let answer = await (try Loop(both.rig)).ask(.openProject(path: stray))
+        #expect(isError(answer, "knows no project"), "\(stray)")
+      }
+      #expect(macKnows(both) == before)
+    }
+  }
+
+  @Test
+  func aProjectOfTheHostWinsOverAFolderOfTheMacWithItsName() async throws {
+    try await withMachines { both in
+      let path = both.rig.projectOnHost
+      _ = await both.mac.open(path, await both.mac.window(restoring: true))
+      #expect(macKnows(both).contains(path))
+      let loop = try Loop(both.rig)
+      _ = await loop.ask(.openProject(path: path))
+      #expect(waitsFor(await loop.ask(post("mine", in: path))) == nil)
+      #expect(await room(both.mac, path).isEmpty)
+    }
+  }
+
+  /// Opening creates, and the list the host remembers may be older than the Mac's.
+  @Test
+  func anOldListDoesNotBringAForgottenFolderBack() async throws {
+    try await withMachines { both in
+      let path = try await folderOfTheMac(both)
+      #expect(isGraph(await (try Loop(both.rig)).ask(.openProject(path: path)), of: path))
+      let window = await both.mac.window(restoring: true)
+      let session = try #require(both.rig.sessions.last)
+      kill(session, SIGSTOP)
+      defer { kill(session, SIGCONT) }
+      await both.mac.registry.handle(.forgetProject(path: path), connectionID: window.id)
+      #expect(!macKnows(both).contains(path))
+
+      guard
+        case .graphChanged(let graph)? = await (try Loop(both.rig)).ask(.openProject(path: path))
+      else {
+        Issue.record("the last known graph was not shown")
+        return
+      }
+      #expect(graph.project.name.contains("not connected"))
+      kill(session, SIGCONT)
+      try await Task.sleep(for: .seconds(2))
+      #expect(!macKnows(both).contains(path))
+    }
+  }
+
+}
+
+extension HubPassageTests {
   @Test(arguments: ["graphcode://global", "the Mac's name", "the folder", "a link to it"])
   func aLoopWorksOnWhatTheMacOwns(spelling: String) async throws {
     try await withMachines { both in
