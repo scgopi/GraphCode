@@ -30,7 +30,7 @@ public actor RemoteAuthPortForwarder {
     process.standardOutput = DiscardedStream.handle()
     process.standardError = DiscardedStream.handle()
     do {
-      try process.run()
+      try process.runWithOpenSignals()
       forwards[key] = process
     } catch {}
   }
