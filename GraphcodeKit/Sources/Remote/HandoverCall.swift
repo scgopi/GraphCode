@@ -38,7 +38,7 @@ struct HandoverAnswer: Codable, Equatable, Sendable {
     case over
     /// The host works on the project again, by itself.
     case thawed
-    /// Nothing was done, and it may be asked again.
+    /// It is not certain that it was done, and it may be asked again.
     case busy
     /// One of the two machines has to be updated first.
     case version
@@ -94,7 +94,7 @@ extension HandoverAnswer {
 // A Windows machine is never the host of a handover.
 #if !os(Windows)
   /// Answers one `HandoverCall` on the host.
-  struct HandoverCallRunner: Sendable {
+  public struct HandoverCallRunner: Sendable {
     /// What only the running daemon can do. Each has done all of its work when it returns.
     protocol Daemon: Sendable {
       func freeze(_ project: String, limit: TimeInterval) throws
@@ -145,12 +145,14 @@ extension HandoverAnswer {
               + "then try again."
             : "GraphCode on this Mac is too old for the host. Update this Mac, then try again.")
       }
-      guard let call = try? JSONDecoder().decode(HandoverCall.self, from: header) else {
+      guard var call = try? JSONDecoder().decode(HandoverCall.self, from: header) else {
         throw Refused(refusal: .failed, reason: "The host did not understand the request.")
       }
       guard call.project.hasPrefix("/"), !call.project.contains("\0"),
         call.limit > headStart, call.limit <= longestLimit
       else { throw Refused(refusal: .failed, reason: "The host did not accept the request.") }
+      // As the daemon spells it, or the two would mean different files.
+      call.project = ProjectRegistry.canonicalize(call.project)
       return (call, Data(input[(end + 1)...]))
     }
 
@@ -213,6 +215,8 @@ extension HandoverAnswer {
           reason: "Another handover on the host was still busy.")
       case HandoverFreezes.FreezeError.heldByAnother:
         return HandoverAnswer(refusal: .failed, reason: "Another Mac is taking the project back.")
+      case HandoverFailure.unreachable(let reason):
+        return HandoverAnswer(refusal: .busy, reason: reason)
       case HandoverFailure.refused(let reason):
         return HandoverAnswer(refusal: .failed, reason: reason)
       default: return HandoverAnswer(refusal: .failed, reason: "\(error)")

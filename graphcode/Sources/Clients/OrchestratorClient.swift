@@ -293,7 +293,7 @@ private actor AppDaemonConnection {
         // reconnect rejoin so concurrent startup sends cannot duplicate a join.
         try await sendJoin(command, on: connection)
       case .readProjectGraph, .projectSnapshot, .validateProjectTransfer, .importProjectChecked,
-        .relayedCommand, .nameProjects:
+        .relayedCommand, .nameProjects, .hostHandover:
         // This app socket is v1. Never turn a checked transfer into a legacy import.
         throw OrchestratorClientError.requiresV2TransferConnection
       case .announce, .listRecentProjects, .listQuickChats, .createQuickChat, .openQuickChat,

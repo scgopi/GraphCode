@@ -31,7 +31,7 @@ struct HandoverCallTests {
 
   private struct Host {
     let support = URL(fileURLWithPath: "/tmp/gc-call-\(UUID().uuidString.prefix(8))")
-    let project = "/srv/app"
+    let project = ProjectRegistry.canonicalize("/srv/app")
     let id = UUID()
     let daemon: Daemon
 
@@ -216,7 +216,7 @@ struct HandoverCallTests {
         UUID(), at: .init(round: 0, step: 0), started: Date(), limit: 60, expire: {}
       ) {
         isHolding.signal()
-        Thread.sleep(forTimeInterval: 2)
+        Thread.sleep(forTimeInterval: 3.5)
       }
     }
     await Task.detached { isHolding.wait() }.value

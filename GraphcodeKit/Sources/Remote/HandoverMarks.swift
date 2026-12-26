@@ -90,6 +90,18 @@ import Foundation
       return try effect()
     }
 
+    /// Runs `body` while no call of a handover does. Nil at once when one is under way: the
+    /// daemon asks for this, and that call may be waiting for the daemon.
+    func whileIdle<Value: Sendable>(_ body: @Sendable () async -> Value) async -> Value? {
+      guard (try? DurableFile.createDirectory(directory)) != nil else { return nil }
+      let lock = open(
+        directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+      guard lock >= 0 else { return nil }
+      defer { close(lock) }
+      guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return nil }
+      return await body()
+    }
+
     /// Both the marks of closed handovers and those whose Mac never came back.
     private func removeOld() {
       let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
