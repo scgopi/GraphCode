@@ -1241,6 +1241,8 @@ public actor ProjectRegistry {
       }
       if case .followedTemplates(let templates) = command {
         await stores[templates.projectPath]?.recheckMissingTemplates()
+      } else {
+        for store in stores.values { await store.recheckStrictReasons() }
       }
 
     case .mailbox(let path, let query):
@@ -2209,7 +2211,9 @@ public actor ProjectRegistry {
       onResolveTemplate: { templateID, projectPath in
         TemplateStorage.shared.template(withID: templateID, projectPath: projectPath)
       },
-      onReadStrictReason: { HostSettingsFile().strictReason(for: $0) },
+      onReadStrictReason: { [persistenceDirectory] in
+        HostSettingsFile(directory: persistenceDirectory).strictReason(for: $0)
+      },
       // Read fresh per command, the way the heartbeat toggle is: the app resolving
       // the beta ramp (or a hand edit) applies to the next post with no restart.
       onMailroomEnabled: { GraphcodeSettingsStore.load().mailroomEnabled })

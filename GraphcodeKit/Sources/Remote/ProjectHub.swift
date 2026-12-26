@@ -333,6 +333,7 @@ final class HostedGraphs: @unchecked Sendable {
   func save(_ graph: LoopGraph) {
     var graph = graph
     graph.waitsForHost = nil
+    graph.strictReasons = nil
     lock.withLock { latest[graph.project.path] = graph }
     writer.save(graph)
   }
