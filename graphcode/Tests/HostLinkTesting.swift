@@ -22,10 +22,7 @@ extension HostLinkTesting {
   ) async throws {
     let rig = try LoopbackSSH()
     defer { rig.stop() }
-    let link = HostLink(
-      tunnel: HostTunnel(
-        dial: rig.dial(hubID: UUID()), list: rig.list, timing: Self.quickTunnel),
-      list: rig.list, timing: Self.quick)
+    let link = link(rig)
     let seen = SeenUpdates()
     let watching = Task { for await update in link.updates { await seen.saw(update) } }
     defer { watching.cancel() }
@@ -37,6 +34,13 @@ extension HostLinkTesting {
     }
     await link.stop()
     #expect(rig.clients().isEmpty)
+  }
+
+  func link(_ rig: LoopbackSSH) -> HostLink {
+    HostLink(
+      tunnel: HostTunnel(
+        dial: rig.dial(hubID: UUID()), list: rig.list, timing: Self.quickTunnel),
+      list: rig.list, timing: Self.quick)
   }
 
   func start(_ link: HostLink) async {
