@@ -27,6 +27,7 @@ actor ProjectHub {
     let link: HostLink
     let watcher: Task<Void, Never>
     var state: HostLink.State = .connecting
+    var version: String?
   }
 
   private nonisolated let list: DelegatedProjects
@@ -115,7 +116,7 @@ actor ProjectHub {
       statuses.append(
         HostStatus(
           host: name, state: state, waitingMessages: await sender(to: name).waitingCount(),
-          projects: shown))
+          projects: shown, version: host.version))
     }
     return statuses
   }
@@ -208,6 +209,8 @@ actor ProjectHub {
         }
         Task { await self.supply(host) }
       }
+    case .version(let version):
+      hosts[host]?.version = version
     case .projectRefused(let path, let reason):
       refusals[path] = reason
       onChange()

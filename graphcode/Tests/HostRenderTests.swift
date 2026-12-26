@@ -105,6 +105,36 @@ struct HostRenderTests {
     #expect(none == answering)
   }
 
+  @Test func aLoopThatAsksBeforeEverythingSaysSo() throws {
+    let why = Self.strictReason
+    var asking = project(Self.status(.connected))
+    asking.graph.strictReasons = ["claudeCode": why]
+    let size = CGSize(width: 900, height: 520)
+    let plain = try render("canvas-connected", size, canvas(project(Self.status(.connected))))
+    let strict = try render("canvas-strict", size, canvas(asking))
+    #expect(plain != strict)
+
+    let node = asking.graph.nodes[0]
+    #expect(asking.strictReason(for: node) == why)
+    var codex = node
+    codex.backend = .codex
+    #expect(asking.strictReason(for: codex) == nil)
+    var done = node
+    done.state = .succeeded
+    #expect(asking.strictReason(for: done) == nil)
+    #expect(LoopCardPresentation(node: node, asksFirst: true).meta[1] == "asks first")
+    #expect(!LoopCardPresentation(node: node).meta.contains("asks first"))
+    try render("strict-notice", CGSize(width: 760, height: 50), StrictNotice(reason: why))
+  }
+
+  private static let strictReason =
+    "This loop asks before it acts: the permission setting for Claude Code hasn't reached this "
+    + "machine from the Mac, or this graphcode doesn't know it."
+
+  private func canvas(_ state: ProjectFeature.State) -> some View {
+    ProjectCanvasView(store: Store(initialState: state) { EmptyReducer() })
+  }
+
   @Test func theWorkspaceWhileTheHostIsAwayDialsNothing() throws {
     let project = project(Self.status(Self.away))
     let node = project.graph.nodes[0]
@@ -209,6 +239,14 @@ extension HostRenderTests {
         "remove-refused",
         .init(path: Self.path, purpose: .remove, stage: .failed("The host is not connected.")), 150
       ),
+      ("remove-running", .init(path: Self.path, purpose: .remove, stage: .running(nil)), 190),
+      (
+        "update",
+        .init(
+          path: Self.path, purpose: .update, stage: .confirm(nil),
+          versions: .init(host: "0.1.91", mac: "0.1.92")), 220
+      ),
+      ("update-running", .init(path: Self.path, purpose: .update, stage: .running(nil)), 190),
     ]
     for (name, sheet, height) in sheets {
       try render(
@@ -222,10 +260,14 @@ extension HostRenderTests {
     var undone = progress(.copy, "")
     undone.outcome = done
     try render(
-      "handover-marks", CGSize(width: 200, height: 70),
+      "handover-marks", CGSize(width: 200, height: 120),
       VStack(spacing: 10) {
         HandoverMark(progress: progress(.copy, ""), undone: nil) {}
         HandoverMark(progress: nil, undone: undone) {}
+        HandoverMark(progress: nil, undone: nil, chore: .init(purpose: .update)) {}
+        HandoverMark(
+          progress: nil, undone: nil, chore: .init(purpose: .remove, refusal: "busy")
+        ) {}
       })
   }
 }

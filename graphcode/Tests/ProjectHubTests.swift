@@ -84,6 +84,7 @@ struct ProjectHubTests: ProjectHubTesting {
         let away = try #require(await last())
         #expect(away.host == DelegatedProjects.host(of: mac.rig.location))
         #expect(away.project(mac.remote)?.asOf != nil)
+        #expect(away.version == nil)
 
         await mac.registry.handle(
           .graphCommand(
@@ -98,6 +99,7 @@ struct ProjectHubTests: ProjectHubTesting {
             return now?.state == .connected && now?.waitingMessages == 0
               && now?.isLive(mac.remote) == true && now?.project(mac.remote)?.asOf == nil
           })
+        #expect(await last()?.version == DaemonIdentity.version)
         let stopped = Date()
         daemon.stop()
         #expect(

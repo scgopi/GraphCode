@@ -56,7 +56,8 @@ extension ProjectCanvasView {
       onDetachTemplate: node.templateFollow == nil
         ? nil : { store.send(.detachTemplateTapped(node.id)) },
       nod: NodCardWiring.detail(for: node),
-      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) }
+      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) },
+      strictReason: store.state.strictReason(for: node)
     )
     .contentShape(Rectangle())
     // A composite has no session of its own to open (`LoopNode.firstInstruction` is nil
