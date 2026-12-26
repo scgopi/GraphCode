@@ -34,7 +34,7 @@ struct HostToHostTests: ProjectHubTesting {
       ProjectPersistence(baseDirectory: mac.rig.directory)
         .recordOpened(ProjectRef(path: farProject, name: "far"))
       let near = mac.rig
-      await mac.registry.setHostLinkMaker { location in
+      await mac.registry.setHostLinkMaker { location, _ in
         location.host == far.location.host ? link(far, from: near) : link(near)
       }
       try mark(near)

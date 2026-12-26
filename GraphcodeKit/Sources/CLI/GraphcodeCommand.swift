@@ -827,6 +827,8 @@ extension GraphcodeCommand {
         // only memory told them apart. The graph records which one it was; print it.
         if let why = node.stallReason, !why.isEmpty {
           line += "  ← \(reason.displayName): \(why)"
+        } else if reason == .awaitingInput, node.backend != .nod, let why = node.activity {
+          line += "  ← \(reason.displayName): \(why)"
         } else {
           line += "  ← \(reason.displayName)"
         }

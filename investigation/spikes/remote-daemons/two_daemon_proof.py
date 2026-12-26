@@ -553,6 +553,93 @@ def slow_mac(rig):
     burst.judge(within=BOTH_ANSWERS)
 
 
+def supplies(rig):
+    """A host's daemon looks at these files for each launch, so the files are what counts."""
+    print("-- settings and followed templates")
+    chosen, sent = f"{rig.mac.support}/settings.json", f"{rig.a.support}/settings-from-mac.json"
+    secret = "PROOF_TOKEN=do-not-send"
+
+    def text(path):
+        with contextlib.suppress(OSError):
+            with open(path) as file:
+                return file.read()
+        return ""
+
+    def choose(mode):
+        write(chosen, json.dumps(
+            {"claudePermissionMode": mode, "nod": {"shellAllowlist": [secret]}}))
+
+    def has(mode):
+        return f'"{mode}"' in text(sent)
+
+    def problems():
+        return text(f"{rig.mac.support}/host-supplies.json")
+
+    check("the settings came with the connection", has("auto"), text(sent))
+    choose("manual")
+    check("a change reaches the host", until(lambda: has("manual"), 40), text(sent))
+    rig.sshd.send_signal(signal.SIGSTOP)
+    rig.cut(rig.a)
+    choose("acceptEdits")
+    time.sleep(12)
+    check("nothing arrives while the link is cut", has("manual"), text(sent))
+    check("the Mac says that the host is away", '"isAway":true' in problems(), problems())
+    rig.sshd.send_signal(signal.SIGCONT)
+    check("the change arrives after the cut", until(lambda: has("acceptEdits"), 90), text(sent))
+    rig.a.kill()
+    choose("dontAsk")
+    time.sleep(1)
+    rig.a.start()
+    check("and after the host's daemon was killed", until(lambda: has("dontAsk"), 90), text(sent))
+    write(chosen, "{")
+    check(
+        "a damaged settings.json is reported",
+        until(lambda: "settings.json cannot be read" in problems(), 40), problems())
+    check("and does not become the defaults", has("dontAsk"), text(sent))
+    choose("dontAsk")
+    check("the host's own settings.json was not made", not os.path.exists(f"{rig.a.support}/settings.json"))
+
+    followed, private = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    folder = f"{rig.mac.support}/templates"
+    os.makedirs(folder, exist_ok=True)
+
+    def template(name, identity, body):
+        write(f"{folder}/{name}.md", f"---\nid: {identity}\nname: {name}\nshape: composite\n---\n\n{body}\n")
+
+    def kept():
+        base = f"{rig.a.support}/templates-from-mac"
+        return {
+            name: text(os.path.join(where, name))
+            for where, _, names in os.walk(base) for name in names}
+
+    template("Nightly", followed, "first text")
+    template("Mine", private, secret)
+    project = rig.name(rig.a)
+    draft = {
+        "title": "Follows", "loopType": "proactive",
+        "templateFollow": {"id": followed, "name": "Nightly", "missing": False}}
+    rig.mac.ask_as_app(
+        {"openProject": {"path": project}},
+        {"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+    file = f"{followed}.md"
+    check(
+        "a followed template arrives, and only that one",
+        until(lambda: "first text" in kept().get(file, "") and len(kept()) == 1, 40), kept())
+    found = subprocess.run(["grep", "-rls", secret, rig.a.home], capture_output=True, text=True).stdout
+    check("nothing private is on the host", not found, found)
+    template("Nightly", followed, "second text")
+    check("an edit follows", until(lambda: "second text" in kept().get(file, ""), 40), kept())
+    write(f"{folder}/Nightly.md", "")
+    check(
+        "a template that cannot be read is reported",
+        until(lambda: "Nightly.md cannot be read" in problems(), 40), problems())
+    time.sleep(12)
+    check("and the host keeps its copy", "second text" in kept().get(file, ""), kept())
+    os.remove(f"{folder}/Nightly.md")
+    check("one that is deleted goes", until(lambda: not kept(), 40), kept())
+    check("nothing is left to report", until(lambda: "cannot" not in problems(), 20), problems())
+
+
 def plain(text, rig):
     """`text` without what differs from run to run. Project files are named by a hash of a
     path in the throwaway folder."""
@@ -582,7 +669,7 @@ def raw_replies(binary, binaries):
                     "mailroomPost": {"text": "hello"}}}},
                 {"mailbox": room}, {"openGlobalGraph": {}},
                 {"openProject": {"path": "codespace://a/srv/app"}},
-                {"nameProjects": {"_0": []}}, {"listRecentProjects": {}},
+                {"nameProjects": {"_0": []}}, {"hostSettings": {"_0": {}}}, {"listRecentProjects": {}},
             ):
                 data = json.dumps(command).encode()
                 client.sendall(struct.pack(">I", len(data)) + data)
@@ -614,7 +701,7 @@ def flag_off(binaries, before):
         Burst.judge_again()
         new = [
             name for name in os.listdir(rig.mac.support)
-            if name.startswith("hub") or name in ("relay", "hosted", "t", "remote-delegated.json")]
+            if name.startswith(("hub", "host-")) or name in ("relay", "hosted", "t", "remote-delegated.json")]
         check("no file of this feature appears, also after a sweep", not new, new)
         ssh = subprocess.run(
             ["pgrep", "-f", f"ssh -F {rig.root}"], capture_output=True, text=True).stdout
@@ -639,6 +726,7 @@ def main():
     rounds = options.rounds
     parts = {
         "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
+        "supplies": supplies,
         "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
         "kill-3": lambda rig: kills(rig, 2, rounds)}
     if not options.only:

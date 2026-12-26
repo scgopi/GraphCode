@@ -167,6 +167,7 @@ public struct ProjectPersistence: Sendable {
   public func saveGraph(_ graph: LoopGraph, durably: Bool = false) -> Bool {
     var slim = graph
     slim.mailroom = []
+    slim.strictReasons = nil
     guard let data = try? JSONEncoder().encode(slim) else { return false }
     do {
       try Self.write(data, to: fileURL(forProjectPath: graph.project.path), durably: durably)

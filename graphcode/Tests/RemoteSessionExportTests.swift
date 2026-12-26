@@ -296,9 +296,9 @@ struct RemoteSessionExportTests {
       persistence.createExportBundle(
         for: [graph.nodes[0].id], from: graph, projectPath: project.path)
     }()
-    let async = await persistence.createExportBundle(
+    let async = try await persistence.createExportBundle(
       for: [graph.nodes[0].id], from: graph, projectPath: project.path)
-    let full = await persistence.createFullGraphExportBundle(
+    let full = try await persistence.createFullGraphExportBundle(
       for: graph, projectPath: project.path)
 
     #expect(sync?.sessionsByNodeID.keys == async?.sessionsByNodeID.keys)

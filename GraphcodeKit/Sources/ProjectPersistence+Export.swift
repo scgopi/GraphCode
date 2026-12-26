@@ -38,6 +38,9 @@ extension ProjectPersistence {
   /// a local project's are read off this disk exactly as the synchronous call does. The
   /// app and the CLI export through this one so an ssh:// or codespace:// export carries
   /// its conversations (issue #333).
+  ///
+  /// Throws only for a project a host's own daemon runs, when its loops' memory cannot be
+  /// read there (`HostedTransfer`).
   public func createExportBundle(
     for nodeIDs: [UUID],
     from graph: LoopGraph,
@@ -45,8 +48,8 @@ extension ProjectPersistence {
     includeChildren: Bool = true,
     includeMemory: Bool = true,
     createdBy: String? = nil
-  ) async -> GraphExportBundle? {
-    await createExportBundle(
+  ) async throws -> GraphExportBundle? {
+    try await createExportBundle(
       for: nodeIDs, from: graph, projectPath: projectPath, includeChildren: includeChildren,
       includeMemory: includeMemory, createdBy: createdBy, progress: { _ in })
   }
@@ -61,15 +64,21 @@ extension ProjectPersistence {
     includeChildren: Bool = true,
     includeMemory: Bool = true,
     createdBy: String? = nil,
-    progress: @escaping TransferProgress
-  ) async -> GraphExportBundle? {
+    progress: @escaping TransferProgress,
+    list: DelegatedProjects = DelegatedProjects(),
+    runner: any ProcessRunner = FoundationProcessRunner()
+  ) async throws -> GraphExportBundle? {
     guard let slice = slice(of: graph, for: nodeIDs, includeChildren: includeChildren)
     else { return nil }
+    let memory =
+      includeMemory
+      ? try await hostedMemory(
+        for: slice.nodes, projectPath: projectPath, list: list, runner: runner) : nil
     let sessions = await Self.remoteAwareSessionArtifacts(
       for: slice.nodes, projectPath: projectPath, progress: progress)
     return bundle(
       slice, projectPath: projectPath, includeMemory: includeMemory, createdBy: createdBy,
-      sessions: sessions)
+      sessions: sessions, hostedMemory: memory)
   }
 
   /// Exports an entire graph as a shareable bundle. Sessions come off this disk, as in
@@ -91,8 +100,8 @@ extension ProjectPersistence {
     for graph: LoopGraph,
     projectPath: String,
     createdBy: String? = nil
-  ) async -> GraphExportBundle {
-    await createFullGraphExportBundle(
+  ) async throws -> GraphExportBundle {
+    try await createFullGraphExportBundle(
       for: graph, projectPath: projectPath, createdBy: createdBy, progress: { _ in })
   }
 
@@ -101,13 +110,29 @@ extension ProjectPersistence {
     for graph: LoopGraph,
     projectPath: String,
     createdBy: String? = nil,
-    progress: @escaping TransferProgress
-  ) async -> GraphExportBundle {
+    progress: @escaping TransferProgress,
+    list: DelegatedProjects = DelegatedProjects(),
+    runner: any ProcessRunner = FoundationProcessRunner()
+  ) async throws -> GraphExportBundle {
+    let memory = try await hostedMemory(
+      for: graph.nodes, projectPath: projectPath, list: list, runner: runner)
     let sessions = await Self.remoteAwareSessionArtifacts(
       for: graph.nodes, projectPath: projectPath, progress: progress)
     return bundle(
       Slice(graph: graph, nodes: Array(graph.nodes), isFullGraph: true, includesChildren: true),
-      projectPath: projectPath, includeMemory: true, createdBy: createdBy, sessions: sessions)
+      projectPath: projectPath, includeMemory: true, createdBy: createdBy, sessions: sessions,
+      hostedMemory: memory)
+  }
+
+  /// The loops' memory from the machine whose daemon runs the project, or `nil` when that is
+  /// this one.
+  private func hostedMemory(
+    for nodes: some Sequence<LoopNode>, projectPath: String, list: DelegatedProjects,
+    runner: any ProcessRunner
+  ) async throws -> [String: [String]]? {
+    guard let project = try HostedTransfer.owner(ofProjectPath: projectPath, list: list)
+    else { return nil }
+    return try await HostedTransfer.memory(for: nodes.map(\.id), of: project, runner: runner)
   }
 
   /// Each exported loop's backend conversation, where one exists and the backend can
@@ -226,10 +251,10 @@ extension ProjectPersistence {
 
   private func bundle(
     _ slice: Slice, projectPath: String, includeMemory: Bool, createdBy: String?,
-    sessions: [String: SessionTransplant.Artifact]
+    sessions: [String: SessionTransplant.Artifact], hostedMemory: [String: [String]]? = nil
   ) -> GraphExportBundle {
-    var memoryByNodeID: [String: [String]] = [:]
-    if includeMemory {
+    var memoryByNodeID: [String: [String]] = hostedMemory ?? [:]
+    if includeMemory, hostedMemory == nil {
       for node in slice.nodes {
         let entries = NodeMemory.entries(forProjectPath: projectPath, nodeID: node.id)
         if !entries.isEmpty {
