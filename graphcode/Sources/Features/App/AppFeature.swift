@@ -322,6 +322,7 @@ struct AppFeature {
     historyReducer
     loopSessionsReducer
     loopDropReducer
+    terminalOwnersReducer
     // Before the main Reduce on purpose: its `.graphChanged` diff needs the previous
     // graph, which the main reducer replaces. See `AppFeature+Worktrees.swift`.
     AppWorktreesReducer()
