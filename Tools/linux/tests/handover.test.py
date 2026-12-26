@@ -387,12 +387,12 @@ class Mac:
 
     def keep_files(self):
         """What a killed daemon left on the disk, before the next one goes on with it."""
-        kept = f"{self.root}/kills/{len(self.kills)}"
+        kept, step, now = f"{self.root}/kills/{len(self.kills)}", self.step(), time.time()
+        os.makedirs(kept)
         for name in ("projects", "handover", "relay"):
             with contextlib.suppress(OSError, shutil.Error):
                 shutil.copytree(f"{self.support}/{name}", f"{kept}/{name}")
         with open(f"{kept}.txt", "w") as file:
-            step, now = self.step(), time.time()
             file.write(f"killed in {step}\n")
             for folder, _, names in os.walk(kept):
                 for name in names:
