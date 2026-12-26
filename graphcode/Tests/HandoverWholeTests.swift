@@ -393,3 +393,34 @@ struct HandoverWholeTests: ProjectHubTesting {
     #expect(HostVersion(id: "0.1.92-beta1") == nil && HostVersion("unversioned") == nil)
   }
 }
+
+/// A daemon that was killed in a handover and finds its record when it starts again.
+@Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: LoopbackSSH.isAvailable))
+struct HandoverRestartTests: ProjectHubTesting {
+  @Test
+  func aRestartInTheMiddleOfDeliveringLeavesNoMessageBehind() async throws {
+    let node = LoopNode(title: "Runs", loopType: .turnBased)
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await withMac(handedOver: false, kept: node) { mac in
+        var record = HandoverRecord(direction: .toMac, macName: mac.remote)
+        record.step = .deliver
+        try HandoverRecords(directory: mac.rig.directory).save(record)
+        let window = await mac.window()
+        let answer = await mac.registry.apply(
+          .graphCommand(
+            projectPath: mac.remote, command: .mailroomPost(text: "held", topic: nil, from: nil)),
+          connectionID: window.id)
+        #expect(answer?.error == nil)
+
+        let side = HandoverOnMac(
+          registry: mac.registry, supportDirectory: mac.rig.directory, workspaces: nil)
+        try await side.deliver(record)
+        let there = ProjectPersistence(baseDirectory: mac.rig.directory)
+        #expect(
+          await settles {
+            there.loadGraph(path: mac.remote)?.mailroom.map(\.body) == ["held"]
+          })
+      }
+    }
+  }
+}
