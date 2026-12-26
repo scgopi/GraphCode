@@ -34,10 +34,12 @@ struct HandoverWholeTests: ProjectHubTesting {
     let hostLaunches: Counter
     var project: String { mac.remote }
 
-    func ended() async -> HandoverProgress.Outcome? {
+    func ended(isUndone: Bool = false) async -> HandoverProgress.Outcome? {
       for _ in 0..<600 {
         if let outcome = await told.outcome {
-          if outcome != .finished { Issue.record("ended with \(outcome) after \(host.steps)") }
+          if outcome != .finished, !isUndone {
+            Issue.record("ended with \(outcome) after \(host.steps)")
+          }
           await told.clear()
           return outcome
         }
@@ -140,6 +142,127 @@ struct HandoverWholeTests: ProjectHubTesting {
       try await world.director.removeFromHost(world.project)
       #expect(world.host.daemon == nil)
       #expect(try world.mac.rig.list.hosts().isEmpty)
+    }
+  }
+
+  private func handOver(_ world: World) async throws {
+    try await world.director.handOver(world.project, confirmedProjects: [])
+    #expect(await world.ended() == .finished)
+  }
+
+  private func waits(_ world: World, for step: String) async -> Bool {
+    await settles { world.host.steps.contains(step) }
+  }
+
+  private func expectOnTheMac(_ world: World) async throws {
+    #expect(try world.host.owner()?.owner != .host)
+    #expect(world.mac.rig.list.isRunByHost(world.project) != true)
+    #expect(HandoverRecords(directory: world.mac.rig.directory).all().records.isEmpty)
+    let window = await world.mac.window()
+    #expect(await world.mac.open(world.project, window)?.error == nil)
+    let answer = await world.mac.registry.apply(
+      create(UUID(), in: world.project), connectionID: window.id)
+    #expect(answer?.error == nil)
+  }
+
+  @Test
+  func thePersonSeesTheStepsInOrderAndNoneTwice() async throws {
+    try await withWorld { world in
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await settles { await world.told.outcome != nil })
+      let all = await world.told.all
+      let phases = all.map { HandoverProgress.Phase.allCases.firstIndex(of: $0.phase) ?? -1 }
+      #expect(phases == phases.sorted() && Set(phases).count == 6)
+      #expect(zip(all, all.dropFirst()).allSatisfy { $0 != $1 })
+      #expect(all.filter { $0.outcome != nil }.count == 1 && all.last?.outcome == .finished)
+    }
+  }
+
+  @Test
+  func aNewDaemonGoesOnWithWhatTheLastOneBegan() async throws {
+    try await withWorld { world in
+      try HandoverRecords(directory: world.mac.rig.directory).save(
+        HandoverRecord(direction: .toHost, macName: world.project))
+      #expect(await world.director.underWay().map(\.projectPath) == [world.project])
+      #expect(await world.ended() == .finished)
+      #expect(try world.host.owner()?.owner == .host)
+    }
+  }
+
+  @Test
+  func aHandoverIsCalledOffWhileItWorks() async throws {
+    try await withWorld { world in
+      world.host.hold("call install")
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await waits(world, for: "call install"))
+      try await world.director.cancel(world.project)
+      world.host.letOn()
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      try await expectOnTheMac(world)
+      let left = try FileManager.default.subpathsOfDirectory(atPath: world.host.support.path)
+      #expect(!left.contains { $0.hasPrefix("projects/") && $0.hasSuffix(".json") })
+    }
+  }
+
+  @Test
+  func takingBackWaitsForAHostThatIsAwayAndCanBeCalledOff() async throws {
+    try await withWorld { world in
+      try await handOver(world)
+      world.host.setOffline(true)
+      try await world.director.takeBack(world.project)
+      #expect(await settles { await world.told.all.last?.trouble?.contains("no route") == true })
+      try await world.director.cancel(world.project)
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+
+      try await world.director.takeBack(world.project)
+      #expect(await settles { await world.told.all.last?.trouble != nil })
+      world.host.setOffline(false)
+      #expect(await world.ended() == .finished)
+      try await expectOnTheMac(world)
+    }
+  }
+
+  @Test
+  func aHostThatOwnsAProjectKeepsItsDaemon() async throws {
+    try await withWorld { world in
+      try await handOver(world)
+      await #expect(throws: HostSetupError.self) {
+        try await world.director.removeFromHost(world.project)
+      }
+      #expect(world.host.daemon != nil)
+      #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+    }
+  }
+
+  @Test
+  func theHostGetsThisMacsVersion() async throws {
+    try await withWorld { world in
+      try await handOver(world)
+      let before = world.host.steps.count
+      try await world.director.updateHost(world.project)
+      #expect(!world.host.steps[before...].contains("receive"))
+
+      world.host.put("healthy", "0.1.91-0badc0de")
+      try await world.director.updateHost(world.project)
+      #expect(world.host.healthy?.hasPrefix("0.1.92-") == true)
+    }
+  }
+
+  @Test
+  func withTheFeatureOffNothingGoesToAHostButComesBack() async throws {
+    try await withWorld { world in
+      await RemoteDaemons.$rampOverride.withValue(false) {
+        await #expect(throws: HandoverDirector.Refusal.self) {
+          try await world.director.handOver(world.project, confirmedProjects: [])
+        }
+      }
+      try await handOver(world)
+      try await RemoteDaemons.$rampOverride.withValue(false) {
+        try await world.director.takeBack(world.project)
+      }
+      #expect(await world.ended() == .finished)
+      try await expectOnTheMac(world)
     }
   }
 

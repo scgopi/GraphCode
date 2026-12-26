@@ -89,15 +89,20 @@ public actor HandoverDirector: HandoverService {
       pause: pause)
     // One after another, so that the desk never hears of an earlier step last.
     Task {
+      var last: [String: HandoverProgress] = [:]
       for await event in stream {
+        let progress: HandoverProgress
         switch event {
         case .at(let record):
-          await report(Self.progress(record, isDetached: detached.contains(record.macName)))
+          progress = Self.progress(record, isDetached: detached.contains(record.macName))
         case .over(let record, let outcome):
-          await report(
-            Self.progress(
-              record, isDetached: detached.contains(record.macName), outcome: outcome))
+          progress = Self.progress(
+            record, isDetached: detached.contains(record.macName), outcome: outcome)
         }
+        // The record is written more often than a person can see a difference.
+        guard last[progress.projectPath] != progress else { continue }
+        last[progress.projectPath] = progress.outcome == nil ? progress : nil
+        await report(progress)
       }
     }
   }
@@ -127,7 +132,7 @@ public actor HandoverDirector: HandoverService {
       phase: phase(record.step),
       explanation: isDetached ? "\(quiet.explanation) \(detached)" : quiet.explanation,
       isUndoing: record.undo != nil, mayCancel: record.mayCancel,
-      trouble: record.trouble.map(Refusal.sentence),
+      trouble: outcome == nil ? record.trouble.map(Refusal.sentence) : nil,
       outcome: {
         switch outcome {
         case .finished: return .finished
@@ -253,7 +258,8 @@ public actor HandoverDirector: HandoverService {
     {
       return
     }
-    _ = try await setup.update(to: files)
+    _ = try await setup.update(
+      to: files, listed: DelegatedProjects(directory: supportDirectory))
     await followHosts()
   }
 
