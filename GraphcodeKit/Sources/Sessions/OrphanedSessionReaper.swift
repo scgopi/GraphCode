@@ -160,7 +160,7 @@ public enum OrphanedSessionReaper {
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = DiscardedStream.handle()
-    do { try process.run() } catch { return nil }
+    do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }

@@ -421,7 +421,7 @@ import GraphcodeKit
   // `FramedMessageIO.writeAll` sees write() return -1/EPIPE, throws, and
   // `GraphStore.send` drops the dead connection. The error path was always right; the
   // process just never lived long enough to run it.
-  signal(SIGPIPE, SIG_IGN)
+  ChildSignals.ignoreHere(SIGPIPE)
 
   // Before the shutdown handlers below, which flush its writer on the way out.
   let replayStore = DaemonReplayStore()

@@ -31,7 +31,7 @@ import Foundation
           fileDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
           socklen_t(MemoryLayout<Int32>.size))
       #else
-        signal(SIGPIPE, SIG_IGN)
+        ChildSignals.ignoreHere(SIGPIPE)
       #endif
     }
 

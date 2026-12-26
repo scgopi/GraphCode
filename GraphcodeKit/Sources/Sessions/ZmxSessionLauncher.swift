@@ -973,7 +973,7 @@ public enum ZmxSessionLauncher {
           if let directory = workingDirectory(forNode: node, projectPath: projectPath) {
             process.currentDirectoryURL = URL(fileURLWithPath: directory)
           }
-          try process.run()
+          try process.runWithOpenSignals()
           spawnedProcess = process
         } catch {
           return .failure(.failed("zmx daemon launch failed: \(error)"))
@@ -1378,7 +1378,7 @@ public enum ZmxSessionLauncher {
     let collected = CollectedOutput()
     group.enter()
     process.terminationHandler = { _ in group.leave() }
-    do { try process.run() } catch {
+    do { try process.runWithOpenSignals() } catch {
       process.terminationHandler = nil
       return nil
     }
@@ -3529,7 +3529,7 @@ public enum ZmxSessionLauncher {
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = DiscardedStream.handle()
-    do { try process.run() } catch { return nil }
+    do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
@@ -3699,7 +3699,7 @@ public enum ZmxSessionLauncher {
       process.standardError = DiscardedStream.handle()
       var launched = false
       do {
-        try process.run()
+        try process.runWithOpenSignals()
         await Task.detached { process.waitUntilExit() }.value
         launched = process.terminationStatus == 0
       } catch {}
