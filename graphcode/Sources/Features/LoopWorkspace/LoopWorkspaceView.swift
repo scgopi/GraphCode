@@ -179,6 +179,9 @@ struct LoopWorkspaceView: View {
       // No divider under the strip: its own shadow line is that edge now, and stacking a
       // system `Divider` on top of it draws the seam twice.
       tabBar
+      HostNotice(
+        status: host, path: store.projectPath, heldRequests: heldRequests,
+        hasOpenTerminal: hasOpenTerminal)
       // Every tab's surface(s) stay mounted, all the time — only the selected tab's
       // is visible/hittable. Rendering just the selected tab (as this used to) tears
       // the terminal down and rebuilds it on every switch: `GhosttyTerminalView`
@@ -187,18 +190,12 @@ struct LoopWorkspaceView: View {
       // create it first — switching tabs looked like nothing happened. Keeping every
       // tab's `NSView` alive underneath means switching is instant and shows exactly
       // what that tab's shell was doing, not a fresh reattach.
-      // Not mounted while the loop's machine is away: a new surface would only dial it.
-      if let host, !host.isLive(store.projectPath) {
-        HostNotice(status: host, path: store.projectPath, heldRequests: heldRequests)
-        HostAwayPane(status: host, path: store.projectPath)
-      } else {
-        ZStack {
-          ForEach(store.layout.tabs) { tab in
-            let isSelected = tab.id == store.layout.selectedTabID
-            paneContent(for: tab)
-              .opacity(isSelected ? 1 : 0)
-              .allowsHitTesting(isSelected)
-          }
+      ZStack {
+        ForEach(store.layout.tabs) { tab in
+          let isSelected = tab.id == store.layout.selectedTabID
+          paneContent(for: tab)
+            .opacity(isSelected ? 1 : 0)
+            .allowsHitTesting(isSelected)
         }
       }
     }
@@ -320,6 +317,21 @@ struct LoopWorkspaceView: View {
     GlossyIconButton(systemImage: systemImage, help: help, action: action)
   }
 
+  /// An open terminal has a connection of its own, which often outlives the one between the
+  /// daemons. Only a pane that would have to dial gives way.
+  static func showsHostAwayPane(isHostAway: Bool, isRetained: Bool) -> Bool {
+    isHostAway && !isRetained
+  }
+
+  private var isHostAway: Bool { host.map { !$0.isLive(store.projectPath) } ?? false }
+
+  private var hasOpenTerminal: Bool {
+    isHostAway
+      && store.layout.tabs.flatMap(\.surfaces).contains {
+        TerminalSurfaceStore.shared.isRetained($0.id)
+      }
+  }
+
   /// One tab's panes, however many splits deep they go.
   private func paneContent(for tab: TabLayout) -> some View {
     SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
@@ -337,7 +349,12 @@ struct LoopWorkspaceView: View {
         detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
         canClose: tab.isSplit,
         onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
-      if ref.launchesClaudeCode && isChat {
+      if let host,
+        Self.showsHostAwayPane(
+          isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))
+      {
+        HostAwayPane(status: host, path: store.projectPath)
+      } else if ref.launchesClaudeCode && isChat {
         chat(tab: tab, ref: ref)
       } else if holdsTerminalForInitialTitle(ref) {
         initialTitleWaitPane
