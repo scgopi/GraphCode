@@ -462,6 +462,8 @@ actor HandoverEngine {
       try await bounded(limit) { [host] in
         try await host.forgetOwner(attempt: attempt, current)
       }
+      // Without a record there is no number, and one seen earlier would refuse every launch.
+      try await bounded(limit) { [mac] in try await mac.note(0, current) }
     } else if let number = record.raisedNumber ?? record.fencedNumber {
       try await bounded(limit) { [mac] in try await mac.note(number, current) }
     }
