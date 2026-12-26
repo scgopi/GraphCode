@@ -375,6 +375,7 @@ class Mac:
             if self.process:
                 if number == signal.SIGKILL:
                     self.kills.append(time.monotonic())
+                    self.killed_at = time.time()
                 self.process.send_signal(number)
                 try:
                     self.process.wait(20)
@@ -387,11 +388,13 @@ class Mac:
 
     def keep_files(self):
         """What a killed daemon left on the disk, before the next one goes on with it."""
-        kept, step, now = f"{self.root}/kills/{len(self.kills)}", self.step(), time.time()
+        kept, step, now = f"{self.root}/kills/{len(self.kills)}", self.step(), self.killed_at
         os.makedirs(kept)
         for name in ("projects", "handover", "relay"):
             with contextlib.suppress(OSError, shutil.Error):
                 shutil.copytree(f"{self.support}/{name}", f"{kept}/{name}")
+        with open(f"{kept}.time", "w") as file:
+            file.write(repr(now))
         with open(f"{kept}.txt", "w") as file:
             file.write(f"killed in {step}\n")
             for folder, _, names in os.walk(kept):
@@ -400,6 +403,19 @@ class Mac:
                     file.write(f"{os.path.relpath(path, kept)}, written {(now - os.stat(path).st_mtime) * 1000:.0f} ms before\n")
             recent = [line for line in self.log(400).splitlines() if re.search(r"mailroomPost|persist|save|startup", line)]
             file.write("\n".join(recent[-25:]) + "\n")
+
+    def was_unwritten(self, text, ended):
+        """Whether the daemon died with `text` answered and not yet saved: at the next kill no file
+        has it, and the project's Mailroom was last written before the answer."""
+        number = next((n for n, kill in enumerate(self.kills, 1) if kill >= ended - 0.05), None)
+        rooms = glob.glob(f"{self.root}/kills/{number}/projects/*.mailroom.json")
+        if not number or not rooms:
+            return False
+        if run("grep", "-raqF", "-e", text, f"{self.root}/kills/{number}").returncode != 1:
+            return False
+        answered = self.kills[number - 1] - ended
+        at_kill = float(open(f"{self.root}/kills/{number}.time").read())
+        return all(at_kill - os.stat(room).st_mtime > answered for room in rooms)
 
     def at_kill(self, number):
         with contextlib.suppress(OSError), open(f"{self.root}/kills/{number}.txt") as file:
@@ -533,11 +549,6 @@ class Sender:
         place = next((n for n, line in enumerate(lines) if before in line), 0)
         return "\n        ".join(repr(line[-300:]) for line in lines[place:place + 6])
 
-    def met_a_kill(self, began, ended):
-        """A daemon says `posted` a moment before the post is on its disk, with or without a
-        handover. What it calls `saved` is there."""
-        return any(began <= kill <= ended + 0.05 for kill in self.world.mac.kills)
-
     def held_by_mac(self):
         """The ones in the Mac's own file of what it holds for the project."""
         found = ""
@@ -570,9 +581,11 @@ class Sender:
         until(lambda: set(self.sent) <= set(self.got()), 90, 1)
         got = self.got()
         lost = [t for t in self.sent if t not in got]
-        died = {t: words for t, began, ended, _, _, words in self.calls if t in lost and self.met_a_kill(began, ended) and not words.startswith("saved")}
+        died = {
+            t: words for t, _, ended, _, _, words in self.calls
+            if t in lost and not words.startswith("saved") and self.world.mac.was_unwritten(t, ended)}
         for text, words in died.items():
-            self.world.say(f"NOT THE HANDOVER {self.world.name}: {text} is gone, killed with the daemon: {words}")
+            self.world.say(f"NOT THE HANDOVER {self.world.name}: {text} is gone, the daemon was killed before it had written it: {words}")
         faults = {
             "lost": runs(t for t in lost if t not in died),
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
@@ -1110,11 +1123,12 @@ def mac_killed_delivering(world):
         world.expect(f"killed in {place}, the return ends", outcome in ("finished", "over"), outcome)
         time.sleep(2)
         room = world.room(world.mac, world.path)
-        # All of them met the kill. See `met_a_kill`.
+        # All of them met the kill. See `was_unwritten`.
         sent = {f"held {number}-{n}": words for n, (words, code) in enumerate(told) if code == 0}
         saved = [text for text, words in sent.items() if words.startswith("saved")]
         world.expect(f"all {len(saved)} posts told as saved are there", set(saved) <= set(room), (told, room))
         gone = [text for text in sent if text not in room]
+        world.expect("one that is gone was not written yet", all(world.mac.was_unwritten(t, world.mac.kills[-1]) for t in gone), gone)
         if gone:
             world.say(f"NOT THE HANDOVER {world.name}: gone with the daemon: {gone}")
         world.expect(f"of {len(sent)} posts told as sent none is there twice", all(room.count(t) <= 1 for t in sent), room)
