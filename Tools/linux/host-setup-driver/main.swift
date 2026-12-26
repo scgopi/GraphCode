@@ -1,74 +1,43 @@
 import Foundation
-import GraphcodeKit
-
-// Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
-// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|update FOLDER VERSION|delegate|restart|status|remove|owner
-//        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|ask|unrecord ATTEMPT
-
-func finish(_ text: String, _ code: Int32) -> Never {
-  print(text)
-  exit(code)
+@testable import GraphcodeKit
+let data = Data(#"""
+{"nodes":[{"goal":{"summary":"STAYS-BUSY","skipsUnchangedWorkspace":false,"pollIntervalSeconds":60,"metricDirection":"maximize"},"sessionRestarts":0,"attachments":[],"title":"Busy","createdAt":819990962.2320293,"loopType":"goalBased","id":"BF048789-8DA9-484A-AEF6-19A4CBBEC5B6","backend":"claudeCode","pilotState":"notPiloted","metricHistory":[],"state":{"running":{}},"pausesBeforeWritesOnly":false},{"sessionRestarts":0,"attachments":[],"title":"Group","subGraph":{"project":{"path":"Group-subgraph","name":"Group","lastOpenedAt":819990962.2623562},"mailroom":[{"body":"@Inner: over, Mac to a loop 0001","wasWritten":true,"at":819990966.5988146,"kind":"letter","id":1,"topic":"direct","author":"a human"},{"body":"@Inner: over, Mac to a loop 0002","wasWritten":true,"at":819990977.1981432,"kind":"letter","id":2,"topic":"direct","author":"a human"},{"body":"@Inner: over, Mac to a loop 0003","wasWritten":true,"at":819990980.2263124,"kind":"letter","id":3,"topic":"direct","author":"a human"},{"body":"@Inner: over, Mac to a loop 0004","wasWritten":true,"at":819990983.2519104,"kind":"letter","id":4,"topic":"direct","author":"a human"},{"body":"@Inner: over, Mac to a loop 0005","wasWritten":true,"at":819990986.2781003,"kind":"letter","id":5,"topic":"direct","author":"a human"}],"nodes":[{"goal":{"skipsUnchangedWorkspace":false,"summary":"waits for mail","metricDirection":"maximize","pollIntervalSeconds":60},"sessionRestarts":0,"attachments":[],"title":"Inner","createdAt":819990962.2814857,"loopType":"goalBased","id":"5EB8F4A0-8973-4DE5-94A2-9D15C7766738","backend":"claudeCode","pilotState":"notPiloted","metricHistory":[],"state":{"idle":{}},"pausesBeforeWritesOnly":false}],"edges":[],"id":"694EAA9C-4FCD-42BE-8C05-73C3DDD459DC"},"createdAt":819990962.262357,"loopType":"proactive","id":"CACF27FA-C37F-44B3-9DB0-3FC1840A9B43","backend":"claudeCode","pilotState":"piloted","metricHistory":[],"state":{"idle":{}},"pausesBeforeWritesOnly":false}],"savedMail":{"followUps":[{"text":"[graphcode] a letter that waits for the busy loop","recorded":true,"nodeID":"BF048789-8DA9-484A-AEF6-19A4CBBEC5B6","resumesIfAbsent":false,"id":"53619EDE-4119-42A0-870B-31745E87E8B6"}],"relayed":[],"sends":[]},"id":"CCE2EB0E-26BD-4BF2-A09E-BF8BC4D0F550","edges":[],"project":{"path":"ssh:\/\/gh1.test\/home\/gh1\/proj","name":"proj @ gh1.test","lastOpenedAt":819990962.2154417}}
+"""#.utf8)
+let graph = try JSONDecoder().decode(LoopGraph.self, from: data)
+let encoder = JSONEncoder()
+encoder.outputFormatting = [.sortedKeys]
+let again = try encoder.encode(graph)
+print("AGAIN " + String(decoding: again, as: UTF8.self))
+func object(_ d: Data) throws -> Any { try JSONSerialization.jsonObject(with: d) }
+func walk(_ x: Any, _ y: Any, _ path: String) {
+  if let x = x as? [String: Any], let y = y as? [String: Any] {
+    for k in Set(x.keys).union(y.keys) {
+      guard let p = x[k], let q = y[k] else { print(path, k, "missing"); continue }
+      walk(p, q, path + "." + k)
+    }
+    if !((x as NSDictionary) == (y as NSDictionary)) { print("dictionary differs at", path) }
+  } else if let x = x as? [Any], let y = y as? [Any] {
+    for (i, p) in zip(x, y).enumerated() { walk(p.0, p.1, path + "[\(i)]") }
+    if !((x as NSArray) == (y as NSArray)) { print("array differs at", path) }
+  } else if !((x as? NSObject)?.isEqual(y) ?? false) { print("value differs at", path, x, type(of: x), y, type(of: y)) }
 }
-
-let arguments = Array(CommandLine.arguments.dropFirst())
-guard arguments.count >= 2, let location = RemoteProjectLocation.parse(projectPath: arguments[0])
-else { finish("usage: host-setup-driver ssh://user@host/path STEP …", 2) }
-let setup = HostSetup(location: location)
-
-func show(_ answer: HostSetupAnswer) {
-  for (key, value) in answer.values.sorted(by: { $0.key < $1.key }) { print("\(key)=\(value)") }
+walk(try object(data), try object(again), "")
+var bad = 0
+for i in 0..<2000 {
+  let value = 819990962.2154417 + Double(i) * 1.0000137
+  let text = Data("{\"a\":\(value)}".utf8)
+  let kept = try JSONEncoder().encode(JSONDecoder().decode([String: Double].self, from: text))
+  if try (object(text) as? NSDictionary) != (object(kept) as? NSDictionary) { bad += 1; if bad < 4 { print("NUMBER", String(decoding: text, as: UTF8.self), String(decoding: kept, as: UTF8.self)) } }
 }
-
-do {
-  switch (arguments[1], arguments.count) {
-  case ("check", 2):
-    let check = try await setup.check()
-    show(check.answer)
-    print("refusal=\(check.refusal?.explanation ?? "")")
-  case ("install", 4):
-    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
-    let files = FolderHostFiles(folder: folder, version: arguments[3])
-    print("id=\(try await setup.install(files))")
-  case ("start", 3): show(try await setup.start(arguments[2]))
-  case ("update", 4):
-    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
-    show(try await setup.update(to: FolderHostFiles(folder: folder, version: arguments[3])))
-  case ("delegate", 2): try DelegatedProjects().add(macName: arguments[0])
-  case ("restart", 2): show(try await setup.restart())
-  case ("status", 2): show(try await setup.status())
-  case ("remove", 2): show(try await setup.remove())
-  case ("owner", 2):
-    let record = try await setup.owner()
-    print("record=\(record.map { "\($0.owner.rawValue) \($0.number)" } ?? "none")")
-    if let attempt = record?.attempt { print("by=\(attempt.uuidString)") }
-  case ("own", 5), ("raise", 5):
-    guard let owner = ProjectOwnership.Owner(rawValue: arguments[2]),
-      let number = Int(arguments[3]), let attempt = UUID(uuidString: arguments[4])
-    else { finish("bad arguments", 2) }
-    let record =
-      arguments[1] == "own"
-      ? try await setup.setOwner(owner, expecting: number, attempt: attempt)
-      : try await setup.raiseNumber(of: owner, expecting: number, attempt: attempt)
-    print("record=\(record.owner.rawValue) \(record.number)")
-  case ("unrecord", 3):
-    guard let attempt = UUID(uuidString: arguments[2]) else { finish("bad arguments", 2) }
-    try await setup.removeRecord(madeBy: attempt)
-    print("record=none")
-  case ("seen", 3):
-    try SeenOwnership().record(Int(arguments[2]) ?? 0, forMacName: arguments[0])
-  case ("ask", 2):
-    let answer = await ProjectOwnership.askHost(
-      location, try? SeenOwnership().number(ofMacName: arguments[0]))
-    print("may=\(answer.map(String.init) ?? "no answer")")
-  case ("mac-check", 2): print(ProjectOwnership.macCheckFragment(at: location))
-  default: finish("unknown step", 2)
-  }
-} catch let error as HostSetupError {
-  if case .failed(let failure) = error {
-    if let answer = failure.answer { show(answer) }
-    print("code=\(failure.code)")
-  }
-  finish("error=\(error.localizedDescription)", 1)
-} catch {
-  finish("error=\(error)", 1)
+print("numbers that change:", bad, "of 2000")
+let names = ProjectNames([.init(macName: "ssh://gh1.test/home/gh1/proj", hostName: "/home/gh1/proj")])
+do { _ = try HandoverBundle.renamed(data, to: .host, names); print("RENAMED fine") } catch { print("RENAMED \(error)") }
+var refused = 0
+for _ in 0..<300 { do { _ = try HandoverBundle.renamed(data, to: .host, names) } catch { refused += 1 } }
+print("refused \(refused) of 300")
+var unequal = 0
+for _ in 0..<300 {
+  let one = try object(data) as? NSDictionary, two = try object(JSONEncoder().encode(JSONDecoder().decode(LoopGraph.self, from: data))) as? NSDictionary
+  if one != two { unequal += 1 }
 }
+print("unequal \(unequal) of 300")
