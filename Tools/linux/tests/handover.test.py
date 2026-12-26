@@ -297,6 +297,18 @@ class Host:
     def launches(self):
         return collections.Counter(line.split()[0] for line in self.read("launches").splitlines())
 
+    def hanging(self):
+        """Each process with what it waits for, its signals and its pipes; the daemon by thread."""
+        look = r"""
+for p in $(pgrep -u "$1"); do
+  [ -r /proc/$p/status ] || continue
+  echo "== $p of $(awk '/^PPid/{print $2}' /proc/$p/status), $(ps -o etimes= -p $p | tr -d ' ') s: $(tr '\0' ' ' </proc/$p/cmdline | cut -c1-200)"
+  awk '/^(State|SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt)/{printf "%s ", $0} END{print ""}' /proc/$p/status
+  for t in /proc/$p/task/*; do echo "$(cat $t/comm):$(cat $t/wchan 2>/dev/null)"; done | sort | uniq -c | tr -s ' ' | tr '\n' ';'; echo
+  ls -l /proc/$p/fd 2>/dev/null | awk '/pipe:|socket:|pts|ptmx/{printf "%s%s ", $(NF-2), $NF} END{print ""}' | cut -c1-600
+done"""
+        return run("sudo", "sh", "-c", look, "look", self.user).text[:30000]
+
     def typed(self, session):
         lines = (line.split("\t", 1) for line in self.read("typed").splitlines())
         return [line[1] for line in lines if len(line) == 2 and line[0] == session]
@@ -771,6 +783,9 @@ class World:
             self.say(f"     {self.name}: waits in {place}: {trouble}")
         if place != self.stuck[0]:
             self.stuck = (place, now)
+        elif place == "freeze" and now - self.stuck[1] > 8 and "a long freeze" not in self.shown:
+            self.shown.add("a long freeze")
+            print(f"--- {self.name}, {now - self.stuck[1]:.0f} s in freeze\n{self.host.hanging()}", flush=True)
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
             self.shown.add(place)
             user = self.host.user
