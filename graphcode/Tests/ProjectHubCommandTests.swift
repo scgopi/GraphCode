@@ -12,6 +12,11 @@ struct ProjectHubCommandTests: ProjectHubTesting {
     .graphCommand(projectPath: path, command: .mailroomPost(text: text, topic: nil, from: nil))
   }
 
+  private func waitsFor(_ event: DaemonEvent?) -> String? {
+    guard case .graphChanged(let graph)? = event else { return nil }
+    return graph.waitsForHost
+  }
+
   private func connected(_ mac: Mac, _ window: Window) async throws {
     let probe = UUID()
     try #require(
@@ -47,6 +52,9 @@ struct ProjectHubCommandTests: ProjectHubTesting {
       }
       #expect(graph.project.path == mac.remote)
       #expect(graph.nodes.contains { $0.id == made })
+      let arrived = await mac.registry.apply(post("hello", in: mac.remote), connectionID: window.id)
+      #expect(arrived?.succeeded == true)
+      #expect(waitsFor(arrived?.response) == nil)
       #expect(mac.launches.value == 0)
     }
   }
@@ -62,6 +70,7 @@ struct ProjectHubCommandTests: ProjectHubTesting {
       for text in ["one", "two", "three"] {
         let kept = await mac.registry.apply(post(text, in: mac.remote), connectionID: window.id)
         #expect(kept?.succeeded == true)
+        #expect(waitsFor(kept?.response) == DelegatedProjects.host(of: mac.rig.location))
       }
       #expect(ContinuousClock.now - started < .seconds(3))
 
@@ -131,6 +140,56 @@ struct ProjectHubCommandTests: ProjectHubTesting {
       #expect(await window.nodes(local) == [made])
       #expect(ContinuousClock.now - started < .seconds(1))
       #expect(await settles { await !window.errors.isEmpty })
+    }
+  }
+
+  /// The CLI reads one frame after its command. A change by someone else, just before the
+  /// host refuses, must not look like success.
+  @Test
+  func aRefusalIsReadBeforeTheGraphThatWasHeldBack() async throws {
+    try await withMac { mac in
+      let folder = mac.rig.projectOnHost
+      let host = try ScriptedDaemon(mac.rig) { _, frame in
+        guard let asked = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: frame)
+        else { return [] }
+        var graph = LoopGraph(project: ProjectRef(path: folder, name: "app"))
+        let answers: [DaemonWireEnvelope]
+        switch asked.command {
+        case nil where asked.kind == .hello:
+          answers = [.helloResponse(selectedVersion: 2, capabilities: ["relay.v1"])]
+        case .openProject?:
+          graph.revision = 1
+          answers = [.response(id: asked.requestID!, event: .graphChanged(graph))]
+        case .graphCommand?:
+          graph.revision = 2
+          graph.nodes = [LoopNode(title: "Other", loopType: .turnBased, checkDescription: "?")]
+          answers = [
+            .event(sequence: 1, event: .graphChanged(graph)),
+            .error(id: asked.requestID!, code: "command_rejected", message: "no such loop"),
+          ]
+        default:
+          answers =
+            asked.requestID.map { [.response(id: $0, event: .recentProjectsListed([]))] } ?? []
+        }
+        return answers.compactMap { try? JSONEncoder().encode($0) }
+      }
+      defer { host.stop() }
+      let window = await mac.window(restoring: true)
+      _ = await mac.open(mac.remote, window)
+      try #require(await settles { await window.graphs(mac.remote).contains { $0.revision != 0 } })
+      let before = await window.events.count
+
+      await mac.registry.handle(
+        .graphCommand(projectPath: mac.remote, command: .restartSessions), connectionID: window.id)
+
+      try #require(await settles { await window.events.count == before + 2 })
+      let last = await window.events.suffix(2)
+      guard case .errorOccurred(let text)? = last.first else {
+        Issue.record("read first: \(String(describing: last.first))")
+        return
+      }
+      #expect(text.contains("no such loop"))
+      #expect(await window.graphs(mac.remote).last?.nodes.first?.title == "Other")
     }
   }
 }

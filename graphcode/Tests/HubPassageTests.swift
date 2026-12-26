@@ -94,6 +94,11 @@ struct HubPassageTests: ProjectHubTesting {
     return graph.project.path == path && node.map { graph.nodes[id: $0] != nil } != false
   }
 
+  private func waitsFor(_ event: DaemonEvent?) -> String? {
+    guard case .graphChanged(let graph)? = event else { return nil }
+    return graph.waitsForHost
+  }
+
   private func isError(_ event: DaemonEvent?, _ words: String) -> Bool {
     guard case .errorOccurred(let text)? = event else { return false }
     return text.contains(words)
@@ -117,7 +122,9 @@ struct HubPassageTests: ProjectHubTesting {
       let made = UUID()
       #expect(isGraph(await loop.ask(create(made, in: named)), of: path, with: made))
 
-      #expect(isGraph(await loop.ask(post("hello", in: named)), of: path))
+      let posted = await loop.ask(post("hello", in: named))
+      #expect(isGraph(posted, of: path))
+      #expect(waitsFor(posted) == nil)
       #expect(await room(both.mac, path) == ["hello"])
       let mail = await loop.ask(
         .mailbox(projectPath: named, query: MailboxQuery(selection: .board)))
@@ -157,7 +164,9 @@ struct HubPassageTests: ProjectHubTesting {
         }
         #expect(graph.project.name.contains("not connected"))
         let started = ContinuousClock.now
-        #expect(isGraph(await loop.ask(post(text, in: both.other)), of: both.other))
+        let posted = await loop.ask(post(text, in: both.other))
+        #expect(isGraph(posted, of: both.other))
+        #expect(waitsFor(posted) == "the Mac")
         #expect(ContinuousClock.now - started < .seconds(3))
         let edit = await loop.ask(create(UUID(), in: both.other))
         #expect(isError(edit, "is not connected") || isError(edit, "did not answer"))
@@ -223,6 +232,7 @@ struct HubPassageTests: ProjectHubTesting {
       #expect(ContinuousClock.now - started < .milliseconds(9500))
       if isPost {
         #expect(isGraph(answer, of: both.other))
+        #expect(waitsFor(answer) == "the Mac")
       } else {
         #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
       }

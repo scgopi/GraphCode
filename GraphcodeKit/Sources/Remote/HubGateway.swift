@@ -53,17 +53,18 @@ actor HubGateway {
   ) async {
     let passage = passage(for: id, deliver: deliver)
     if case .graphCommand(let path, let inner) = command, inner.maySaveForLater {
+      await passage.hold(path)
       let before = await passage.answered
+      let result: HubPassage.Answer
       switch await sender.send(inner, in: path, limit: deadline - .now) {
-      case .failed(let reason): await answer(.errorOccurred(reason), deliver)
-      case .saved: await answer(.graphChanged(lastSeen(path)), deliver)
+      case .failed(let reason): result = .error(reason)
+      case .saved: result = .graph(waitsForHost: HubRelay.peer)
       case .done:
         // The Mac tells everyone who has the project open, this client's passage included.
-        if await !passage.waitForAnswer(since: before, limit: .seconds(1)) {
-          await answer(.graphChanged(lastSeen(path)), deliver)
-        }
+        _ = await passage.waitForAnswer(since: before, limit: .seconds(1))
+        result = .graph(waitsForHost: nil)
       }
-      return
+      return await passage.release(result) { [graphs] in graphs.load(path) ?? .unseen(path) }
     }
     let outcome = await passage.run(command, limit: deadline - .now)
     guard outcome != .answered else { return }
@@ -137,16 +138,9 @@ actor HubGateway {
       path == LoopGraphScope.globalPath || graphs.load(path) != nil
       || lastRecents().contains { ProjectRegistry.canonicalize($0.path) == path }
     guard isKnown else { return nil }
-    var graph = lastSeen(path)
+    var graph = graphs.load(path) ?? .unseen(path)
     graph.project.name += " (the Mac is not connected, so this may be old)"
     return graph
-  }
-
-  private func lastSeen(_ path: String) -> LoopGraph {
-    let name =
-      RemoteProjectLocation.parse(projectPath: path)?.displayName
-      ?? URL(fileURLWithPath: path).lastPathComponent
-    return graphs.load(path) ?? LoopGraph(scope: LoopGraphScope(projectPath: path, name: name))
   }
 
   private func passage(

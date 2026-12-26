@@ -7,7 +7,7 @@ import Testing
 actor Window: DaemonConnection {
   nonisolated let id = UUID()
   nonisolated let endpoint: DaemonEndpoint = .loopbackTCP(host: "test", port: 0)
-  private var events: [DaemonEvent] = []
+  private(set) var events: [DaemonEvent] = []
 
   func receiveFrame() async throws -> Data { throw CancellationError() }
   func sendFrame(_ data: Data) async throws {
@@ -17,6 +17,12 @@ actor Window: DaemonConnection {
 
   var errors: [String] {
     events.compactMap { if case .errorOccurred(let text) = $0 { text } else { nil } }
+  }
+
+  func graphs(_ path: String) -> [LoopGraph] {
+    events.compactMap {
+      if case .graphChanged(let graph) = $0, graph.project.path == path { graph } else { nil }
+    }
   }
 
   func nodes(_ path: String) -> Set<UUID> {

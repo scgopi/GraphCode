@@ -166,21 +166,65 @@ struct HostedProjectTests {
     #expect(await here.events.count == 2)
   }
 
-  /// A v1 client takes the next graph as the verdict on its command, so a second one would
-  /// answer the command after it.
+  /// A v1 client takes the next graph as the verdict on its command, so while one runs a
+  /// change by someone else must not reach it, and one answer must not be two.
   @Test
   func aCommandIsAnsweredWithOneGraph() async {
     let project = project(lastKnown: graph(revision: 1))
+    let (client, other) = (Client(), Client())
+    _ = await join(project, client)
+    _ = await join(project, other)
+
+    await project.hold(client.id)
+    await project.show(.graphChanged(graph(revision: 2, title: "Second")))
+    #expect(await client.events.count == 1)
+    #expect(await other.events.count == 2)
+
+    _ = await project.answer(client.id, waitsForHost: "ssh://box.example")
+    let events = await client.events
+    #expect(events.count == 2)
+    guard case .graphChanged(let answer)? = events.last else { return }
+    #expect(answer.nodes.first?.title == "Second")
+    #expect(answer.waitsForHost == "ssh://box.example")
+    #expect(await project.current?.waitsForHost == nil)
+
+    await project.show(.graphChanged(graph(revision: 3)))
+    #expect(await client.events.count == 3)
+  }
+
+  /// Without the whole graph it would apply the next change to one that is too old.
+  @Test(arguments: [true, false])
+  func aClientThatMissedAChangeGetsTheWholeGraph(isMissed: Bool) async {
+    let project = project()
     let client = Client()
     _ = await join(project, client)
+    await project.show(.graphChanged(graph(revision: 1)))
 
-    let before = await project.framesSent(to: client.id)
-    _ = await project.answer(client.id, unlessSentSince: before)
-    #expect(await client.events.count == 2)
+    await project.hold(client.id)
+    if isMissed {
+      let changed = graph(revision: 1, title: "Changed").nodes.elements
+      await project.show(.nodesChanged(projectPath: Self.path, revision: 2, nodes: changed))
+    }
+    await project.release(client.id)
 
-    let next = await project.framesSent(to: client.id)
-    await project.show(.graphChanged(graph(revision: 2)))
-    _ = await project.answer(client.id, unlessSentSince: next)
-    #expect(await client.events.count == 3)
+    let events = await client.events
+    #expect(events.count == (isMissed ? 2 : 1))
+    guard isMissed, case .graphChanged(let whole)? = events.last else { return }
+    #expect(whole.nodes.first?.title == "Changed")
+  }
+
+  @Test
+  func aHostCannotSayThatAMessageWaits() async {
+    let project = project()
+    let client = Client()
+    _ = await join(project, client)
+    var sent = graph(revision: 1)
+    sent.waitsForHost = "ssh://elsewhere"
+    await project.show(.graphChanged(sent))
+    guard case .graphChanged(let shown)? = await client.events.last else {
+      Issue.record("nothing shown")
+      return
+    }
+    #expect(shown.waitsForHost == nil)
   }
 }

@@ -272,12 +272,16 @@ final class HostedGraphs: @unchecked Sendable {
   }
 
   func save(_ graph: LoopGraph) {
+    var graph = graph
+    graph.waitsForHost = nil
     lock.withLock { latest[graph.project.path] = graph }
     writer.save(graph)
   }
 
   func load(_ path: String) -> LoopGraph? {
-    lock.withLock { latest[path] } ?? writer.load(path: path)
+    var graph = lock.withLock { latest[path] } ?? writer.load(path: path)
+    graph?.waitsForHost = nil
+    return graph
   }
 
   func flush() { lock.withLock { opened }?.flush() }
