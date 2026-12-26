@@ -295,6 +295,53 @@ struct SavedMailTests {
   }
 
   @Test
+  func theFileIsKeptWhenItsMailCannotBeRead() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-unreadable-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    #expect(persistence.saveGraph(graph))
+    let projects = directory.appendingPathComponent("projects")
+    let name = try #require(try bytes(directory).keys.first { $0.hasSuffix(".json") })
+    let file = projects.appendingPathComponent(name)
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    object["savedMail"] = ["followUps": "from a later version"]
+    let unreadable = try JSONSerialization.data(withJSONObject: object)
+    try unreadable.write(to: file)
+
+    for _ in 0..<2 {
+      let loaded = try #require(persistence.loadGraph(path: path))
+      #expect(loaded.nodes.count == 2)
+    }
+    let copies = try bytes(directory).filter { $0.key.contains(".damaged-") }
+    #expect(copies.map(\.value) == [unreadable])
+    #expect(persistence.saveGraph(graph))
+    #expect(try bytes(directory).filter { $0.key.contains(".damaged-") }.count == 1)
+    persistence.deleteGraph(path: path)
+    #expect(try bytes(directory).isEmpty)
+  }
+
+  @Test
+  func readableMailIsNotCopied() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-readable-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var carrying = graph
+    carrying.nodes[id: target.id]?.title = #"says "savedMail" in its title"#
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    #expect(persistence.saveGraph(carrying))
+    #expect(persistence.loadGraph(path: path)?.nodes.count == 2)
+    #expect(try bytes(directory).keys.allSatisfy { !$0.contains(".damaged-") })
+  }
+
+  @Test
+  func mailWrittenBeforeRelayedCommandsExistedStillReads() throws {
+    let mail = try JSONDecoder().decode(SavedMail.self, from: Data(#"{"followUps":[]}"#.utf8))
+    #expect(mail.isEmpty)
+  }
+
+  @Test
   func anImportNeitherBringsMailNorDisturbsWhatIsWaiting() async throws {
     try await RemoteDaemons.$rampOverride.withValue(true) {
       try await withDirectory { directory in
