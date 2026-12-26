@@ -227,6 +227,11 @@ public actor GraphStore {
   /// (b) nesting beyond `maxSubGraphDepth` is refused outright, so a runaway agent
   /// can't stack composites forever.
   private let subGraphDepth: Int
+  /// The remote project a sub-graph store's loops run in. The sub-graph itself is saved
+  /// under a made-up path, which every effect would take for a folder on this machine.
+  private let remoteProjectPath: String?
+  /// The path to hand to anything that acts on a loop's session, at any depth.
+  private var effectPath: String { remoteProjectPath ?? graph.project.path }
   /// Where this store hands poller/heartbeat arm-and-cancel requests when it is too
   /// ephemeral to own them — every sub-graph store, which is built per command and
   /// whose timers would die with it. `nil` at the project root, which owns recurrence
@@ -525,6 +530,7 @@ public actor GraphStore {
     followUpPollMaxInterval: Duration? = nil,
     onCodespaceRunning: (@Sendable (String) async -> Bool)? = nil,
     titleLaunchHoldDuration: Duration = .seconds(10),
+    remoteProjectPath: String? = nil,
     subGraphDepth: Int = 0,
     panesLaunchAttendedSessions: Bool = GraphStore.platformPanesLaunchAttendedSessions
   ) {
@@ -545,6 +551,7 @@ public actor GraphStore {
     securedMail = savedMail
     self.onSaveDurably = onSaveDurably
     self.subGraphDepth = subGraphDepth
+    self.remoteProjectPath = remoteProjectPath
     self.panesLaunchAttendedSessions = panesLaunchAttendedSessions
     self.onGraphChanged = onGraphChanged
     self.onGraphEvent = onGraphEvent
@@ -624,7 +631,7 @@ public actor GraphStore {
   /// may be mid-turn or held back for ever as if the target were busy.
   private func presenceReading(of node: LoopNode) async -> PresenceReading? {
     guard let onReadPresence else { return nil }
-    let path = graph.project.path
+    let path = effectPath
     // The closure is passed rather than trailing: a trailing closure in a `guard let`
     // condition is read as the guard's own body.
     let read = await withDeadline(presenceReadDeadline, { await onReadPresence(node, path) })
@@ -655,7 +662,7 @@ public actor GraphStore {
   /// is what routes a remote loop's kill to the zmx daemon that actually owns its
   /// session (`ZmxSessionLauncher.kill`).
   private func terminateSession(_ node: LoopNode) {
-    onTerminateSession?(node, graph.project.path)
+    onTerminateSession?(node, effectPath)
   }
 
   /// Every delivery goes through here for the same reason: the path is what lets a
@@ -683,7 +690,7 @@ public actor GraphStore {
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
       if known == .unknown { return .deferredUnknown }
     }
-    if await onDeliverMessage(target, message, graph.project.path) { return .delivered }
+    if await onDeliverMessage(target, message, effectPath) { return .delivered }
     if onSessionLiveness != nil, await sessionLiveness(of: target) == .unknown {
       return .deferredUnknown
     }
@@ -1378,10 +1385,10 @@ public actor GraphStore {
         recordMemory(
           node.id,
           "created by \(parent.title) — report results to it with: "
-            + "graphcode node send \(graph.project.path) \(creator.uuidString) <message>"
+            + "graphcode node send \(effectPath) \(creator.uuidString) <message>"
             + (node.loopType == .goalBased
               ? "; once your goal is met, also run: graphcode node done "
-                + "\(graph.project.path) \(node.id.uuidString) <result>"
+                + "\(effectPath) \(node.id.uuidString) <result>"
               : ""))
       }
       if holdsInitialLaunch {
@@ -1492,14 +1499,14 @@ public actor GraphStore {
           await releaseTitleLaunchHold(for: node.id, broadcastChange: false)
         } else if node.title != before {
           if node.backend == .claudeCode {
-            if RemoteProjectLocation.parse(projectPath: graph.project.path) != nil {
+            if RemoteProjectLocation.parse(projectPath: effectPath) != nil {
               renameSession(of: node)
             } else if SessionNaming.isRampedOn,
               let label = SessionNaming.label(forTitle: node.title)
             {
               // Capture any in-session `/rename` that landed since the last 15s poll so the
               // next poll sees this sidebar rename as newer rather than reverting it.
-              if let current = onReadCurrentSessionTitle?(node, graph.project.path)
+              if let current = onReadCurrentSessionTitle?(node, effectPath)
                 .flatMap(CLISessionBackendKind.sessionLabel),
                 current != node.sessionTitle
               {
@@ -1844,6 +1851,7 @@ public actor GraphStore {
       goalCache: goalCache,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
+      remoteProjectPath: remoteProjectPathForSubGraphs,
       subGraphDepth: subGraphDepth + 1)
     // A loop added inside a composite with no backend named runs on the composite's —
     // a Copilot composite must produce Copilot workers, the same rule `createNode`
@@ -2374,14 +2382,14 @@ public actor GraphStore {
   /// questions, and the send's own liveness gate skips one that is gone. Never staged to
   /// memory — a rename is not something the loop should read at its next wake.
   private func renameSession(of node: LoopNode) {
-    let isRemote = RemoteProjectLocation.parse(projectPath: graph.project.path) != nil
+    let isRemote = RemoteProjectLocation.parse(projectPath: effectPath) != nil
     guard let onDeliverMessage,
       let command = node.backend.renameCommand(
         displayName: SessionNaming.displayName(forTitle: node.title),
         sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName,
         isRemote: isRemote)
     else { return }
-    let path = graph.project.path
+    let path = effectPath
     let window = node.backend == .copilotCLI ? onAwaitRenameWindow : nil
     guard subGraphDepth == 0 else {
       Task {
@@ -3263,7 +3271,7 @@ public actor GraphStore {
         ? String(post.body.prefix(140)) + "…" : post.body
       let nudge =
         "mailroom — new post #\(post.id)\(topicSuffix(post)) from \(post.author): "
-        + "\(preview) — read it with: graphcode mail inbox \(graph.project.path)"
+        + "\(preview) — read it with: graphcode mail inbox \(effectPath)"
       await deliverAdHocMessage(
         to: node.id, text: nudge, from: nil, followUp: true, mirror: false,
         watchedPostID: post.id)
@@ -3486,7 +3494,7 @@ public actor GraphStore {
       for entry in entries {
         recordMemory(newID, entry)
       }
-      recordMemory(newID, "imported into \(graph.project.path) with a fresh identity")
+      recordMemory(newID, "imported into \(effectPath) with a fresh identity")
     }
     // What creation gives an unattended loop, import gives it too: a session, its goal
     // poller, its heartbeat, and a state that says so. Landing everything `.idle` and
@@ -3655,7 +3663,7 @@ public actor GraphStore {
   /// loop resolving.
   private func restart(_ nodes: [LoopNode]) async {
     guard let onRestartSession else { return }
-    let path = graph.project.path
+    let path = effectPath
     let confirmed = await withTaskGroup(of: (UUID, Bool).self) { group in
       for node in nodes {
         group.addTask { (node.id, await onRestartSession(node, path)) }
@@ -3749,7 +3757,7 @@ public actor GraphStore {
   /// `onSessionLiveness` it is derived from `onSessionAlive` (live or absent, never
   /// unknown); with neither, absent, which is what `onSessionAlive?(…) == true` was.
   private func sessionLiveness(of node: LoopNode) async -> SessionLiveness {
-    let path = graph.project.path
+    let path = effectPath
     if let onSessionLiveness {
       let read = onSessionLiveness
       return await withDeadline(livenessDeadline) { await read(node, path) } ?? .unknown
@@ -3796,7 +3804,7 @@ public actor GraphStore {
         nodeID, "\(report) \(seconds)s after a restart — the restart's own kill, not resolved")
       return false
     }
-    if RemoteProjectLocation.parse(projectPath: graph.project.path) != nil {
+    if RemoteProjectLocation.parse(projectPath: effectPath) != nil {
       guard let reading = await presenceReading(of: node) else { return true }
       if reading.presence == .absent { return true }
       recordMemory(
@@ -3853,7 +3861,7 @@ public actor GraphStore {
     if sessionMayStillBeLive,
       let ask = MessageBus.resolutionAsk(
         distillSkill: succeeded && node.loopType == .goalBased,
-        mailroomProjectPath: mailroomIsOn() ? graph.project.path : nil)
+        mailroomProjectPath: mailroomIsOn() ? effectPath : nil)
     {
       pendingResolutionNudges.append((nodeID, ask))
     }
@@ -4367,11 +4375,11 @@ public actor GraphStore {
   /// A remote project's sessions are invisible to the local `zmx ls`, which answers absent
   /// for every one of them; presence over ssh is what can see them.
   private func hasSessionToTypeInto(_ node: LoopNode) async -> Bool {
-    if RemoteProjectLocation.parse(projectPath: graph.project.path) != nil {
+    if RemoteProjectLocation.parse(projectPath: effectPath) != nil {
       guard let reading = await presenceReading(of: node) else { return false }
       return reading.presence != .absent
     }
-    return await onSessionAlive?(node, graph.project.path) == true
+    return await onSessionAlive?(node, effectPath) == true
   }
 
   /// Types a `node send` message into its target's session after the command that carried
@@ -4581,7 +4589,7 @@ public actor GraphStore {
     -> [UUID: Bool]
   {
     guard let onDeliverMessage, !targets.isEmpty else { return [:] }
-    let path = graph.project.path
+    let path = effectPath
     return await withTaskGroup(of: (UUID, Bool).self) { group in
       for target in targets {
         group.addTask { (target.id, await onDeliverMessage(target, message, path)) }
@@ -5292,6 +5300,10 @@ public actor GraphStore {
     await settle(child: child, ownerID: owner.id, effects: effects)
   }
 
+  private var remoteProjectPathForSubGraphs: String? {
+    RemoteProjectLocation.parse(projectPath: effectPath) == nil ? nil : effectPath
+  }
+
   /// A child store built for one tick of recurrence — the same construction
   /// `runInSubGraph` uses, sharing the goal cache so a one-shot evaluation inherits the
   /// fingerprints and failure tails of every evaluation before it. Without the shared
@@ -5326,6 +5338,7 @@ public actor GraphStore {
       goalCache: goalCache,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
+      remoteProjectPath: remoteProjectPathForSubGraphs,
       subGraphDepth: subGraphDepth + 1)
   }
 
@@ -5426,7 +5439,7 @@ public actor GraphStore {
     // the `/goal` it was launched with. A turn ending is never asked — it is not a verdict.
     guard let predicate = goal.effectivePredicate else {
       guard let onReadGoalVerdict,
-        let verdict = await onReadGoalVerdict(node, graph.project.path), verdict.met,
+        let verdict = await onReadGoalVerdict(node, effectPath), verdict.met,
         let current = graph.nodes[id: nodeID], !current.isResolved,
         current.goalSetAt == node.goalSetAt, current.goal?.summary == goal.summary,
         Self.verdict(verdict, isCurrentFor: current)
@@ -5450,7 +5463,7 @@ public actor GraphStore {
       fingerprint = await onCaptureScript(
         ShellPredicate(
           command: Self.workspaceFingerprintCommand,
-          workingDirectory: node.worktreeBinding?.worktreePath ?? graph.project.path))
+          workingDirectory: node.worktreeBinding?.worktreePath ?? effectPath))
       // Same tree the predicate already failed against — running it again buys the
       // same answer at full price *while the session is busy*: its next write is what
       // would change the tree, and until it does the answer cannot. A missing
@@ -5507,8 +5520,8 @@ public actor GraphStore {
   /// predicates still belong to the graph's project, not the daemon's launch folder.
   private func predicateWorkingDirectory(for node: LoopNode) -> String? {
     if let worktreePath = node.worktreeBinding?.worktreePath { return worktreePath }
-    guard RemoteProjectLocation.parse(projectPath: graph.project.path) == nil else { return nil }
-    return graph.project.path
+    guard RemoteProjectLocation.parse(projectPath: effectPath) == nil else { return nil }
+    return effectPath
   }
 
   /// A verdict counts only for the goal it was recorded against. One dated before the goal
@@ -5539,7 +5552,7 @@ public actor GraphStore {
   private func enforceTokenBudget(_ nodeID: UUID, goal: GoalSpec) async -> Bool {
     guard let budget = goal.tokenBudget, budget > 0 else { return false }
     guard let node = graph.nodes[id: nodeID] else { return false }
-    if let onReadUsage, let sample = await onReadUsage(node, graph.project.path) {
+    if let onReadUsage, let sample = await onReadUsage(node, effectPath) {
       graph.nodes[id: nodeID]?.usage = sample
     }
     guard let current = graph.nodes[id: nodeID], !current.isResolved,
