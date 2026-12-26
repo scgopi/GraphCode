@@ -104,13 +104,10 @@ import Testing
     let marks = HandoverMarks(supportDirectory: support)
     let expired = DispatchSemaphore(value: 0)
     try marks.perform(
-      UUID(), at: position(0, 0), started: Date(), limit: 0.1, expire: { expired.signal() }
-    ) {
-      #expect(expired.wait(timeout: .now() + 10) == .success)
-    }
+      UUID(), at: position(0, 0), started: Date(), limit: 0.1, expire: { expired.signal() },
+      { #expect(expired.wait(timeout: .now() + 10) == .success) })
     try marks.perform(
-      UUID(), at: position(0, 0), started: Date(), limit: 0.1, expire: { expired.signal() }
-    ) {}
+      UUID(), at: position(0, 0), started: Date(), limit: 0.1, expire: { expired.signal() }, {})
     #expect(expired.wait(timeout: .now() + 0.5) == .timedOut)
   }
 
