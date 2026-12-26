@@ -16,7 +16,7 @@ enum HostSetupScript {
   }
 
   static let source = #"""
-    # usage: check | receive ID BYTES SHA256 | start ID | restart | status | remove
+    # usage: check | receive ID BYTES SHA256 [update] | start ID [update] | restart | status | remove
     #        owner PATH | own PATH mac|host NUMBER ATTEMPT
     set -u
     umask 077
@@ -146,13 +146,23 @@ enum HostSetupScript {
       if dp=$(daemon_pid); then say daemon_pid "$dp"; fi
     }
 
+    # With the word `update` a step never sets up a host. Asked before anything is written,
+    # and again under the lock, which a removal may have held.
+    may_go_on() {
+      case $1 in '') return 0;; update) ;; *) fail bad-request;; esac
+      set -- "$(get healthy)"
+      valid_id "$1" && [ -d "$V/$1" ] && [ -e "$G/host-daemon.on" ] || fail nothing-to-update
+    }
+
     verified() { [ -f "$1/SHA256SUMS" ] && (cd "$1" && sha256sum -c SHA256SUMS >/dev/null 2>&1); }
 
     receive() {
       id=$1; bytes=$2; sum=$3
       valid_id "$id" || fail bad-request id
       case $bytes in ''|*[!0-9]*) fail bad-request bytes;; esac
+      may_go_on "$4"
       locked
+      may_go_on "$4"
       mkdir -p "$V" || fail not-writable "$V"
       # Left by a run that was cut off: the lock says none is running now.
       for old in "$V"/.incoming.*; do [ ! -d "$old" ] || discard "$old"; done
@@ -361,7 +371,9 @@ enum HostSetupScript {
 
     start() {
       id=$1; valid_id "$id" || fail bad-request id
+      may_go_on "$2"
       locked
+      may_go_on "$2"
       verified "$V/$id" || fail not-installed "$id"
       if fd=$(foreign_daemon); then fail foreign-daemon "$fd"; fi
       [ ! -e "$units/$unit" ] || unit_is_ours || fail foreign-unit
@@ -530,8 +542,8 @@ enum HostSetupScript {
       own) [ $# = 5 ] || fail bad-request; own "$2" "$3" "$4" "$5";;
       raise) [ $# = 5 ] || fail bad-request; raise "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;
-      receive) [ $# = 4 ] || fail bad-request; receive "$2" "$3" "$4";;
-      start) [ $# = 2 ] || fail bad-request; start "$2";;
+      receive) [ $# = 4 ] || [ $# = 5 ] || fail bad-request; receive "$2" "$3" "$4" "${5:-}";;
+      start) [ $# = 2 ] || [ $# = 3 ] || fail bad-request; start "$2" "${3:-}";;
       *) fail bad-request;;
     esac
     say "done" yes

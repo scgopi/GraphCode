@@ -163,6 +163,92 @@ private let goodHost = """
     #expect(runner.calls.value.count == 3)
   }
 
+  /// The Mac's list with the machine of `location` in it, or with another one.
+  private func delegated(
+    to macName: String = "ssh://dev@host/work", _ body: (DelegatedProjects) async throws -> Void
+  ) async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("host-update-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let list = DelegatedProjects(directory: folder)
+    try list.add(macName: macName)
+    try await body(list)
+  }
+
+  @Test(arguments: [false, true])
+  func aHostThatRunsOurDaemonIsUpdatedWithAndWithoutTheRamp(_ isRampedOn: Bool) async throws {
+    let runner = HostRunner { step, _ in
+      answered(
+        step.hasPrefix("'check'")
+          ? goodHost + "\ngc:marked=yes\ngc:healthy=0.1.91-aa\n"
+          : "gc:running=new\ngc:done=yes\n")
+    }
+    let sum = GraphcodeSHA256.hex(Data("archive".utf8))
+    let id = "0.1.92-\(sum.prefix(8))"
+    try await delegated { list in
+      let answer = try await RemoteDaemons.$rampOverride.withValue(isRampedOn) {
+        try await HostSetup(location: location, runner: runner).update(to: Files(), listed: list)
+      }
+      #expect(answer["running"] == "new")
+    }
+    let steps = runner.calls.value.compactMap {
+      $0.arguments.last?.components(separatedBy: " graphcode-host-setup ").last
+    }
+    #expect(
+      steps == [
+        "'check'", "'receive' '\(id)' '7' '\(sum)' 'update'", "'start' '\(id)' 'update'",
+      ])
+  }
+
+  @Test(arguments: ["", "\ngc:healthy=0.1.91-aa\ngc:marked=no", "\ngc:marked=yes\ngc:healthy="])
+  func anUpdateSendsNothingToAHostWithoutOurDaemon(_ status: String) async throws {
+    let runner = HostRunner { _, _ in answered(goodHost + status + "\n") }
+    try await delegated { list in
+      await RemoteDaemons.$rampOverride.withValue(false) {
+        await #expect(throws: HostSetupError.nothingToUpdate) {
+          try await HostSetup(location: location, runner: runner).update(to: Files(), listed: list)
+        }
+      }
+    }
+    #expect(runner.calls.value.count == 1)
+    #expect(runner.calls.value.first?.arguments.last?.hasSuffix("'check'") == true)
+  }
+
+  @Test
+  func anUpdateOfAHostThatIsNotInTheListNeverReachesIt() async throws {
+    let runner = HostRunner { _, _ in answered(goodHost) }
+    let setup = HostSetup(location: location, runner: runner)
+    for isRampedOn in [false, true] {
+      try await delegated(to: "ssh://dev@another/work") { list in
+        await RemoteDaemons.$rampOverride.withValue(isRampedOn) {
+          await #expect(throws: HostSetupError.notListed) {
+            try await setup.update(to: Files(), listed: list)
+          }
+          try? Data("damaged".utf8).write(to: list.fileURL)
+          await #expect(throws: HostSetupError.notListed) {
+            try await setup.update(to: Files(), listed: list)
+          }
+        }
+      }
+    }
+    #expect(runner.calls.value.isEmpty)
+  }
+
+  @Test
+  func anUpdateStopsWhenTheHostLeavesTheListMeanwhile() async throws {
+    try await delegated { list in
+      let runner = HostRunner { _, _ in
+        try list.remove(macName: "ssh://dev@host/work")
+        return answered(goodHost + "\ngc:marked=yes\ngc:healthy=0.1.91-aa\n")
+      }
+      await #expect(throws: HostSetupError.notListed) {
+        try await HostSetup(location: location, runner: runner).update(to: Files(), listed: list)
+      }
+      #expect(runner.calls.value.count == 1)
+    }
+  }
+
   @Test
   func withoutTheRampOnlyTheNumberOfTheSameOwnerCanChange() async throws {
     let attempt = UUID()
