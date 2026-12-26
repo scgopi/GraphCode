@@ -18,7 +18,15 @@ public enum GraphcodeSettingsStore {
   /// corrupt one is someone's hand-edit or a half-written save. Both mean "use the
   /// defaults" — refusing to start sessions because a preferences file didn't parse
   /// would be a far worse failure than quietly ignoring it.
+  ///
+  /// On a machine whose daemon runs another's projects, the settings that one sent count
+  /// over this file (`HostSettingsFile`).
   public static func load(from url: URL = GraphcodeSettingsStore.url) -> GraphcodeSettings {
+    HostSettingsFile(directory: url.deletingLastPathComponent()).applied(to: loadOwn(from: url))
+  }
+
+  /// This machine's own file alone, for whoever is about to write it back.
+  public static func loadOwn(from url: URL = GraphcodeSettingsStore.url) -> GraphcodeSettings {
     guard let data = try? Data(contentsOf: url),
       let settings = try? JSONDecoder().decode(GraphcodeSettings.self, from: data)
     else { return GraphcodeSettings() }
@@ -37,7 +45,7 @@ public enum GraphcodeSettingsStore {
   public static func setDefaultBackend(
     _ backend: CLISessionBackendKind, to url: URL = GraphcodeSettingsStore.url
   ) -> Bool {
-    var settings = load(from: url)
+    var settings = loadOwn(from: url)
     settings.defaultBackend = backend
     return save(settings, to: url)
   }
