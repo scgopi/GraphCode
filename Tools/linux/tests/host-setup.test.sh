@@ -55,7 +55,7 @@ make_version 1.0.3 'mv graphcoded graphcoded.real
 # Fails as the host's daemon and comes back however often it is killed.
 make_version 1.0.4 'mv graphcoded graphcoded.real; cp "$(command -v sleep)" graphcoded.sleeper
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
-    "while :; do \"\${0%/*}/graphcoded.sleeper\" 1000 & echo \$! >\"\$HOME/.graphcode/graphcoded.lock\"; wait; done" \
+    "trap \"\" TERM; while :; do \"\${0%/*}/graphcoded.sleeper\" 1000 & echo \$! >\"\$HOME/.graphcode/graphcoded.lock\"; wait; done" \
     >graphcoded; chmod +x graphcoded'
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
@@ -235,6 +235,7 @@ kept_through "a failed first start" "$before"
 
 case_name="first start cannot be undone"
 new_user gcstuck
+sudo systemctl mask --quiet "user@$(id -u gcstuck).service"
 out="$(drive start "$(install_version 1.0.4)")"
 has "it does not claim to be back to none" "$out" '^code=undo-failed$'
 has "the state says so too" "$(drive status)" '^phase=down$'
