@@ -95,6 +95,7 @@ public actor HostLink {
   private let tunnel: HostTunnel
   private let list: DelegatedProjects
   private let timing: Timing
+  private let supplier: HostSupplier?
   private let clientID = UUID()
   private var names = ProjectNames([])
   private var watcher: Task<Void, Never>?
@@ -115,13 +116,17 @@ public actor HostLink {
   private var hasGoneSilent = false
 
   public init(tunnel: HostTunnel, list: DelegatedProjects = DelegatedProjects()) {
-    self.init(tunnel: tunnel, list: list, timing: Timing())
+    self.init(tunnel: tunnel, list: list, timing: Timing(), supplier: nil)
   }
 
-  init(tunnel: HostTunnel, list: DelegatedProjects, timing: Timing) {
+  init(
+    tunnel: HostTunnel, list: DelegatedProjects, timing: Timing = Timing(),
+    supplier: HostSupplier? = nil
+  ) {
     self.tunnel = tunnel
     self.list = list
     self.timing = timing
+    self.supplier = supplier
     location = tunnel.location
     (updates, publish) = AsyncStream.makeStream()
   }
@@ -169,6 +174,13 @@ public actor HostLink {
       // Events held for a project whose answer never came are lost with it.
       connection?.close()
     }
+  }
+
+  /// Sends the host what changed of the Mac's settings and of the templates that loops of
+  /// these projects follow.
+  func supply(_ graphs: [LoopGraph]) async {
+    guard isReady else { return }
+    await supplier?.refresh(graphs.filter { opened.contains($0.project.path) })
   }
 
   // MARK: - Sending
@@ -354,6 +366,10 @@ public actor HostLink {
     opened = []
     refusals = [:]
     missedAnEvent = false
+    await supplier?.connected(capabilities: HostLinkWire.capabilities(in: answer)) {
+      [weak self, timing] command in
+      try await self?.supply(command, over: connection, limit: timing.open)
+    }
     try await openProjects()
     guard !Task.isCancelled, self.connection === connection else { return }
     isReady = true
@@ -389,6 +405,15 @@ public actor HostLink {
       refusals[project.macName] = reason
       publish.yield(.projectRefused(macName: project.macName, reason: reason))
     }
+  }
+
+  private func supply(
+    _ command: DaemonCommand, over connection: HostLinkConnection, limit: Duration
+  ) async throws {
+    guard self.connection === connection else {
+      throw LinkError.offline("the connection to \(host) was lost")
+    }
+    _ = try await request(try names.translate(command, to: .host), limit: limit)
   }
 
   /// The host works without them, so nothing waits for the answer.
