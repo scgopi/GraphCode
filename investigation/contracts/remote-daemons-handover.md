@@ -293,6 +293,23 @@ An older message that cannot be applied holds up the new ones for at most 5 minu
 daemon began to hold them. The log says once for each reason what they wait for and how many there
 are. The older one stays saved and comes later.
 
+### Messages left on a host
+
+A daemon that is removed from a host, by an undo or by a person, can leave messages for the Mac
+in its outbox that it had answered as saved. The Mac fetches them.
+
+- Before the removal the Mac writes a note, `handover/leftovers/<hash of the host>.json`. It goes
+  when the daemon stays, and when the messages are in.
+- The removal does not wait for them. The Mac fetches in the background, also after a restart of
+  its daemon and with the flag off, for at most 30 days. Its log says what it waits for.
+- All messages count: for the project, for other projects, for a third machine. Each takes the
+  way of a message over the link, with the same checks and the same ids, so none has more rights
+  and none is applied twice. One that is refused is logged and told to its sender.
+- The host's file is put aside, never deleted, as `outbox-....log.taken-<checksum>`, and only when
+  every message in it is applied and saved, or refused for good. The checksum has to be the one of
+  the bytes the Mac has read. Broken lines stay in it and their number is logged.
+- The host gives the file out only when no daemon of GraphCode runs there or can come back.
+
 Two cases stay open:
 
 - The message of an edge is not held. It may pass earlier messages of the same loop, for at most

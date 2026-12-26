@@ -1449,6 +1449,13 @@ public actor ProjectRegistry {
     }
   }
 
+  /// One that a host's removed daemon had saved for this Mac: as if it came over the link.
+  func applyLeftover(_ relayed: RelayedCommand) async -> RelayReply {
+    let result = await relay(relayed, mode: .v2(version: DaemonWireProtocol.currentVersion))
+    guard let reason = result.error else { return .applied }
+    return result.errorCode == .relayRefused ? .refused(reason) : .retryLater(reason)
+  }
+
   private static func result(of reply: RelayReply) -> ProjectRegistryCommandResult {
     switch reply {
     case .applied: return ProjectRegistryCommandResult()
@@ -1996,13 +2003,13 @@ public actor ProjectRegistry {
   }
 
   /// Tells a loop, here or on a host, that a message it sent earlier will never arrive.
-  private func tellSender(of command: GraphCommand, _ reason: String) async {
+  func tellSender(of command: GraphCommand, _ reason: String) async {
     guard let sender = command.sendingLoop else { return }
     for (path, store) in stores
     where await store.graph.nodesAtAnyDepth.contains(where: { $0.id == sender }) {
       NodeMemory.append(
         "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
-        nodeID: sender)
+        nodeID: sender, baseURL: persistenceDirectory)
       return
     }
     for (path, project) in hostedProjects {
