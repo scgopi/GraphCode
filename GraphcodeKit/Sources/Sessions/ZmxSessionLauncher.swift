@@ -942,7 +942,7 @@ public enum ZmxSessionLauncher {
     guard ZmxLocator.isInstalled else {
       return .failure(.unavailable("zmx is not installed"))
     }
-    if RemoteDaemons.isRampedOn {
+    if RemoteDaemons.isServing {
       do {
         _ = try ZshLocator.requireExecutablePath()
       } catch {
@@ -3193,7 +3193,7 @@ public enum ZmxSessionLauncher {
   private static func startLocal(
     _ node: LoopNode, projectPath: String?, resumeOnly: Bool
   ) async -> StartOutcome {
-    if RemoteDaemons.isRampedOn {
+    if RemoteDaemons.isServing {
       do {
         _ = try ZshLocator.requireExecutablePath()
       } catch {

@@ -87,7 +87,7 @@ struct RemoteInstallerExecutionTests {
     let shim = support.appendingPathComponent("bin/graphcode")
     try FileManager.default.createDirectory(
       at: shim.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("{}".utf8).write(to: support.appendingPathComponent(HostDaemonMark.fileName))
+    try Data("{}".utf8).write(to: RemoteDaemons.hostMark(in: support))
     try "the host's own".write(to: shim, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shim.path)
     let briefing = RemoteGraphAccess.briefingPath(forProjectPath: "/home/dev/widget")

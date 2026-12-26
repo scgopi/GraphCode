@@ -22,6 +22,37 @@ public enum RemoteDaemons {
     rampOverride ?? FileManager.default.fileExists(atPath: flag.path)
   }
 
+  /// Wins over the files `isServing` looks at, for tests only.
+  @TaskLocal static var servingOverride: Bool?
+
+  /// Whether what serves a handed-over project has to run. The flag alone decides whether a
+  /// project may be handed over; turning it off must not strand one that already was.
+  public static var isServing: Bool {
+    if let servingOverride { return servingOverride }
+    if isRampedOn { return true }
+    if rampOverride != nil || usesInstalledSupportDirectoryInTestHost { return false }
+    return isServing(directory: SupportDirectory.url)
+  }
+
+  static func isServing(directory: URL) -> Bool {
+    if isHost(directory: directory) { return true }
+    let list = DelegatedProjects(directory: directory)
+    guard FileManager.default.fileExists(atPath: list.fileURL.path) else { return false }
+    // A list nobody can read may still name a project. `load` would log it on every save.
+    return (try? list.hosts().isEmpty) != true
+  }
+
+  /// Whether this machine's daemon owns projects that a Mac shows. It does not depend on the
+  /// ramp: a project that was handed over stays here without it.
+  public static func isHost(directory: URL) -> Bool {
+    FileManager.default.fileExists(atPath: hostMark(in: directory).path)
+  }
+
+  /// Written on a host by setup, and taken away by removal.
+  static func hostMark(in directory: URL) -> URL {
+    directory.appendingPathComponent("host-daemon.on")
+  }
+
   private static var usesInstalledSupportDirectoryInTestHost: Bool {
     guard NodRuntimeLocator.isTestHost else { return false }
     let override = ProcessInfo.processInfo.environment[SupportDirectory.environmentKey]?

@@ -6,10 +6,13 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
 
 ## Rules for every part
 
-- Active only when `RemoteDaemons.isRampedOn` and the project is in the delegated list
-  below. That list is empty on every install, so turning the flag on changes nothing yet.
-  Protocol v2 on Unix needs only the flag.
-- With the flag off, wire bytes, sockets, processes and files are what they were.
+- The flag decides whether a project may be handed over. The delegated list decides whether
+  what serves it runs: tunnel, link, hub, saved messages and protocol v2 run while the list
+  has an entry, flag on or off, so that turning the flag off never strands a project. The
+  same holds on a host that setup has marked as having its own daemon. The list is empty on
+  every install, so turning the flag on changes nothing yet. Protocol v2 on Unix also runs
+  with the flag alone.
+- With the flag off and nothing handed over, wire bytes, sockets, processes and files are what they were.
 - Shipped apps and CLIs speak v1 and reconnect in a loop on an event they cannot decode.
   Never send a new command or event to a peer that did not announce the matching capability.
 - Every await on a network, process or peer has a time limit. Nothing here may hold up a
@@ -42,11 +45,16 @@ host's daemon and the Mac's. It hands no project over: that needs phase 4's owne
   `id` is made once by the first sender and reused on every retry. More than 2 hops is an error.
 - Capability `relay.v1`. A client announces it with the existing `announce(capabilities:)`.
   A daemon states it in an optional `capabilities` list in its v2 hello response: Unix
-  only, flag on only, left out otherwise so Windows and flag-off bytes do not change.
+  only, while `RemoteDaemons.isServing`, left out otherwise so those bytes do not change.
 - Send `relayedCommand` only on a connection whose hello listed `relay.v1`, checked again
   on every reconnect. When it is not listed, the host is refused with a reason (update
   GraphCode there) and saved messages stay saved.
 - Ignore names in the list that are not known. Accept the field in a hello response only.
+- The answer to a relayed command says whether it is final. A response means applied. An
+  error with the code `relayRefused` means the host will never apply it, and only that
+  removes a saved message without delivery. Any other error, known or not, means try again
+  later; no answer means the outcome is unknown, and the retry carries the same id. A command
+  too large to send at all is refused by the sender.
 - Only messages and Mailroom posts may be saved for later: `messageNode`,
   `broadcastMessage`, `mailroomPost`. Everything else is answered now or refused now with an
   error naming the offline machine.
@@ -98,7 +106,17 @@ Owns `ProjectRegistry.swift`.
   commands to the host and shows the host's graph to its own clients under the Mac's name,
   with its own rising revision, as events that shipped apps already understand.
 - The host daemon sends what it does not own through `hub.sock`, and saves what may be saved.
+- Once a host's daemon owns `graphcoded.sock`, loops of that host's other projects, which the
+  Mac still owns, reach it there too. Everything they can do today must work through
+  `hub.sock`, for the Python client and for the real CLI, live answers included.
 - Offline: clients keep the last graph. How the app marks it offline is phase 5.
+- `graphcoded/Sources/main.swift` still chooses protocol v2, the instance lock, the backlog and
+  the replay cleanup by the flag alone. Use `RemoteDaemons.isServing`, or a project handed over
+  is cut off when the flag goes off. Read it so that a list that gains its first entry works
+  without a restart, or say in the pull request that a restart is needed.
+- A command for a project whose owner is not settled gets a retry, never a final refusal.
+  The ownership check itself comes in phase 4.
+- Build the two-daemon proof below as a script that anyone can run again, in throwaway folders.
 
 ## Proof for the phase
 

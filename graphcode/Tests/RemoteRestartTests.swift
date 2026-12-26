@@ -608,10 +608,12 @@ extension RemoteRestartTests {
   func aRestartedForwarderStartsOnlyAfterTheOldOneIsGone() async throws {
     let host = try Host()
     let log = RemoteProjectLocation.shellQuoted(host.home.appendingPathComponent("log").path)
-    let forwarder = RemoteSocketForwarder(script: { _ in
-      "echo start >>\(log); trap 'sleep 1; echo stop >>\(log); exit 0' TERM; "
-        + "while :; do sleep 0.1; done"
-    })
+    let forwarder = try RemoteSocketForwarder(
+      logHome: throwawayHome(host.home),
+      script: { _ in
+        "echo start >>\(log); trap 'sleep 1; echo stop >>\(log); exit 0' TERM; "
+          + "while :; do sleep 0.1; done"
+      })
     let location = codespace()
     await forwarder.ensureForwarding(to: location)
     while host.read("log") == nil { try await Task.sleep(for: .milliseconds(50)) }

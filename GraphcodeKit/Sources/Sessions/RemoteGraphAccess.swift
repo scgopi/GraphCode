@@ -167,7 +167,7 @@ public enum RemoteGraphAccess {
       + "a=sys.argv[1]; m=json.loads(\(decode)); "
       + "exec('def w(p,c):\\n"
       + " d=os.path.dirname(os.path.expanduser(p))\\n"
-      // `HostDaemonMark`: a host with its own daemon has the real CLI there, read-only.
+      // `RemoteDaemons.isHost`: a host with its own daemon has the real CLI there, read-only.
       + " if p.endswith(\"/graphcode\") and "
       + "os.path.exists(os.path.dirname(d)+\"/host-daemon.on\"): return\\n"
       + " os.makedirs(d,exist_ok=True)\\n"
@@ -1002,6 +1002,16 @@ public enum RemoteGraphAccess {
         print(render(graph))
 
 
+    def waiting_line(graph):
+        # Matches GraphcodeCommand.renderWaiting: set only for a message or post that is
+        # saved for a machine that cannot be reached.
+        host = graph.get("waitsForHost")
+        if host:
+            return ("saved %s waiting for %s, it goes out when that machine can be reached"
+                    % (EM_DASH, host))
+        return None
+
+
     def run_with_verdict(project, inner, acknowledgement):
         daemon = Daemon()
         project = resolve_project(daemon, project)
@@ -1010,7 +1020,7 @@ public enum RemoteGraphAccess {
         key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
         if key == "errorOccurred":
             fail(value["_0"])
-        print(acknowledgement)
+        print(waiting_line(value["_0"]) or acknowledgement)
 
 
     def run_and_report(project, inner, report):
@@ -1024,7 +1034,7 @@ public enum RemoteGraphAccess {
         key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
         if key == "errorOccurred":
             fail(value["_0"])
-        print(report(value["_0"]))
+        print(waiting_line(value["_0"]) or report(value["_0"]))
 
 
     def folded_title(raw):

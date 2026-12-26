@@ -44,17 +44,22 @@ import Foundation
 /// line; repeats of the same state are not, since that log is shared with every launch
 /// decision on this Mac and a down host would otherwise trim them all away.
 public actor RemoteSocketForwarder {
-  public static let shared = RemoteSocketForwarder()
+  public static let shared = RemoteSocketForwarder(logHome: realHome)
 
   private var forwarders: [String: Process] = [:]
   /// Hosts whose last project was removed. Stopping the process is not enough on its own:
   /// an ensure already in flight, or a goal poller of a graph still in memory, would start
   /// the next one and take the host back from whichever workspace it was released to.
   private var released: Set<String> = []
+  private static var realHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+  private let logHome: URL
   private let script: @Sendable (RemoteProjectLocation) -> String
   private let hostOwnsSocket: @Sendable (RemoteProjectLocation) -> Bool
 
+  /// `logHome` is the home whose `dials.log` this writes to. It has no default, so that a
+  /// test cannot write to the human's by leaving it out.
   init(
+    logHome: URL,
     script: @escaping @Sendable (RemoteProjectLocation) -> String = {
       RemoteSocketForwarder.forwardScript(for: $0, localSocketPath: DaemonSocketPath.url.path)
     },
@@ -62,6 +67,7 @@ public actor RemoteSocketForwarder {
       DelegatedProjects().hostOwnsSocket($0)
     }
   ) {
+    self.logHome = logHome
     self.script = script
     self.hostOwnsSocket = hostOwnsSocket
   }
@@ -76,18 +82,28 @@ public actor RemoteSocketForwarder {
       return
     #else
       let key = location.authority
-      guard !released.contains(key), !hostOwnsSocket(location) else { return }
+      guard !released.contains(key) else { return }
+      guard !hostOwnsSocket(location) else {
+        if let existing = forwarders.removeValue(forKey: key), existing.isRunning {
+          existing.terminate()
+        }
+        return
+      }
       if let existing = forwarders[key], existing.isRunning { return }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments = ["-c", script(location)]
+      if logHome != Self.realHome {
+        process.environment = ProcessInfo.processInfo.environment
+          .merging(["HOME": logHome.path]) { $1 }
+      }
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       do {
         try process.run()
         forwarders[key] = process
       } catch {
-        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed")
+        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed", home: logHome)
       }
     #endif
   }
@@ -100,7 +116,7 @@ public actor RemoteSocketForwarder {
     released.insert(key)
     guard let process = forwarders.removeValue(forKey: key), process.isRunning else { return }
     process.terminate()
-    DialLog.record(session: "bridge", dial: Self.owner, event: "released")
+    DialLog.record(session: "bridge", dial: Self.owner, event: "released", home: logHome)
   }
 
   /// Replaces a running forwarder, whose dials were fixed when it started, with one that
@@ -182,12 +198,18 @@ public actor RemoteSocketForwarder {
   /// A shell test that is true once `location`'s machine is in the delegated list. The
   /// running loop asks it as well as `ensureForwarding`: the app's forwarders belong to
   /// another process than the daemon that hands a machine over.
+  ///
+  /// A file without the exact frame `DelegatedProjects` writes counts as damaged, which is
+  /// true for every machine. Damage inside an entry is beyond a shell; the next
+  /// `ensureForwarding` reads the list in full and ends the loop then.
   static func delegatedCheck(
     for location: RemoteProjectLocation, in list: DelegatedProjects = DelegatedProjects()
   ) -> String {
     let file = RemoteProjectLocation.shellQuoted(list.fileURL.path)
     let host = RemoteProjectLocation.shellQuoted("\"\(DelegatedProjects.host(of: location))\"")
-    return "[ -e \(file) ] && grep -qF -e \(host) \(file) 2>/dev/null"
+    let frame = RemoteProjectLocation.shellQuoted(DelegatedProjects.framePattern)
+    return "[ -e \(file) ] && { ! grep -q -e \(frame) \(file) 2>/dev/null"
+      + " || grep -qF -e \(host) \(file) 2>/dev/null; }"
   }
 
   static let socketExpression = "\"$HOME/.graphcode/graphcoded.sock\""

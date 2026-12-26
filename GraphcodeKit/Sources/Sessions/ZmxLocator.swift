@@ -94,7 +94,7 @@ public enum ZmxLocator {
   /// synchronous `binaryURL` / `isInstalled` reads never block concurrency threads.
   public static func warm() {
     #if !os(Windows)
-      guard RemoteDaemons.isRampedOn else { return }
+      guard RemoteDaemons.isServing else { return }
       _ = binaryURL
     #endif
   }
@@ -112,7 +112,7 @@ public enum ZmxLocator {
       let isExecutable = FileManager.default.isExecutableFile(atPath:)
       return resolveUnix(
         supportBinDirectory: SupportDirectory.binDirectory,
-        rampedOn: RemoteDaemons.isRampedOn,
+        rampedOn: RemoteDaemons.isServing,
         isExecutable: isExecutable,
         loginShellLookup: {
           let zshPath = ZshLocator.binaryPath(environment: env, isExecutable: isExecutable)

@@ -17,7 +17,11 @@ public final class GraphWriter: @unchecked Sendable {
   private let persistence: ProjectPersistence
   private let queue = DispatchQueue(label: "dev.graphcode.graphcoded.persist", qos: .utility)
   private let lock = NSLock()
-  private var pending: [String: LoopGraph] = [:]
+  private struct Save {
+    var graph: LoopGraph
+    var waiting: [@Sendable (Bool) -> Void] = []
+  }
+  private var pending: [String: Save] = [:]
   private var scheduled = false
 
   public init(persistence: ProjectPersistence) {
@@ -26,13 +30,34 @@ public final class GraphWriter: @unchecked Sendable {
 
   /// Queues the newest snapshot of a project and returns at once.
   public func save(_ graph: LoopGraph) {
+    enqueue(graph, completion: nil)
+  }
+
+  /// Queues a snapshot and reports whether it, or a newer one of the same project, reached
+  /// the disk itself rather than the system's cache. Saves are written in the order they are
+  /// queued, so an older one never lands on top of this.
+  public func saveDurably(
+    _ graph: LoopGraph, completion: @escaping @Sendable (Bool) -> Void
+  ) {
+    enqueue(graph, completion: completion)
+  }
+
+  private func enqueue(_ graph: LoopGraph, completion: (@Sendable (Bool) -> Void)?) {
     lock.lock()
-    pending[graph.project.path] = graph
+    var save = pending[graph.project.path] ?? Save(graph: graph)
+    save.graph = graph
+    if let completion { save.waiting.append(completion) }
+    pending[graph.project.path] = save
     let drainNeeded = !scheduled
     scheduled = true
     lock.unlock()
-    guard drainNeeded else { return }
-    queue.async { [self] in drain() }
+    if drainNeeded {
+      queue.async { [self] in drain() }
+    }
+    if completion != nil {
+      // Someone is waiting: raise the queue above utility until this has run.
+      queue.async(qos: .userInitiated, flags: .enforceQoS) {}
+    }
   }
 
   /// The newest snapshot of a project — the one still queued, if there is one, else
@@ -43,7 +68,7 @@ public final class GraphWriter: @unchecked Sendable {
   /// and leave the rest running.
   public func load(path: String) -> LoopGraph? {
     lock.lock()
-    let queued = pending[path]
+    let queued = pending[path]?.graph
     lock.unlock()
     if let queued { return queued }
     return persistence.loadGraph(path: path)
@@ -65,8 +90,9 @@ public final class GraphWriter: @unchecked Sendable {
   public func forget(path: String) {
     queue.sync {
       lock.lock()
-      pending.removeValue(forKey: path)
+      let dropped = pending.removeValue(forKey: path)
       lock.unlock()
+      for completion in dropped?.waiting ?? [] { completion(false) }
     }
   }
 
@@ -78,14 +104,15 @@ public final class GraphWriter: @unchecked Sendable {
   private func drain() {
     while true {
       lock.lock()
-      guard let (_, graph) = pending.first else {
+      guard let (path, save) = pending.first else {
         scheduled = false
         lock.unlock()
         return
       }
-      pending.removeValue(forKey: graph.project.path)
+      pending.removeValue(forKey: path)
       lock.unlock()
-      persistence.saveGraph(graph)
+      let saved = persistence.saveGraph(save.graph, durably: !save.waiting.isEmpty)
+      for completion in save.waiting { completion(saved) }
     }
   }
 }
