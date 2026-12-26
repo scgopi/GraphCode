@@ -73,6 +73,43 @@ import Foundation
     }
   }
 
+  private func openDescriptors() -> Int {
+    (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd").count) ?? .max
+  }
+
+  /// A child may be over before the call that starts it returns. A typing whose end is
+  /// missed holds up every message behind it.
+  private func everyEndIsSeen() async {
+    let before = openDescriptors()
+    let unseen = Heard()
+    let wrong = Heard()
+    await withTaskGroup(of: Void.self) { group in
+      for worker in 0..<8 {
+        group.addTask {
+          for round in 0..<500 where unseen.total < 5 {
+            let text = round.isMultiple(of: 2) ? "last \(worker) \(round)" : ""
+            guard
+              let session = try? PTYProcessSession(
+                executable: text.isEmpty ? "/bin/true" : "/bin/echo",
+                arguments: text.isEmpty ? [] : [text])
+            else { return wrong.add() }
+            let result = await withDeadline(.seconds(5)) { await session.waitCollectingOutput() }
+            guard let result else {
+              unseen.add()
+              continue
+            }
+            let isWhole = text.isEmpty || result.output.contains(text)
+            if !result.succeeded || !isWhole { wrong.add() }
+          }
+        }
+      }
+    }
+    report.check("every child's end is seen", unseen.total == 0, "unseen=\(unseen.total) of 4000")
+    report.check("with its last output", wrong.total == 0, "wrong=\(wrong.total)")
+    let after = openDescriptors()
+    report.check("no descriptor is left open", after < before + 20, "\(before) then \(after)")
+  }
+
   private final class Heard: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -134,10 +171,11 @@ import Foundation
       }
     }
     await dialEnds()
+    await everyEndIsSeen()
     await everyTermIsHeard(heard)
     withExtendedLifetime(shutdown) { report.finish() }
   }
-  DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+  DispatchQueue.global().asyncAfter(deadline: .now() + 300) {
     report.check("the probe ends in time", false)
     report.finish()
   }
