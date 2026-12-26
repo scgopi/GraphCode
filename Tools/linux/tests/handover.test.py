@@ -446,6 +446,7 @@ class Sender:
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
         self.first, self.gap, self.calls = {}, gap, []
+        self.held_come_late = False
         self.ends = threading.Event()
         self.thread = threading.Thread(target=self.go, daemon=True)
         self.thread.start()
@@ -473,6 +474,11 @@ class Sender:
     def got(self):
         pattern = re.compile(re.escape(self.title) + r" \d{4}")
         return [m[0] for line in self.arrived() if (m := pattern.search(line))]
+
+    def held_by_mac(self):
+        """Sent while the project stood still and the Mac was connected: the Mac has them."""
+        still = TO_HOST[TO_HOST.index("freeze"):TO_HOST.index("service")]
+        return [text for text, *_, step, _ in self.calls if step in still]
 
     @staticmethod
     def is_two_ways(got):
@@ -503,7 +509,10 @@ class Sender:
             "out of order": [] if got == sorted(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
         order = "in order"
-        if self.gap and "out of order" in faults and self.is_two_ways(got):
+        if self.held_come_late and "out of order" in faults and self.is_two_ways(got):
+            del faults["out of order"]
+            order = "in order, the ones that the Mac took away with it after the others"
+        elif self.gap and "out of order" in faults and self.is_two_ways(got):
             self.world.known_gap(self.gap, f"{self.title}: {faults.pop('out of order')}")
             order = "only the held ones and the direct ones in order, each by themselves"
         self.world.expect(
@@ -1032,9 +1041,10 @@ def mac_gone(world):
             world.say(
                 f"     {world.name}: {time.monotonic() - gone:.0f} s without the Mac, {sender.title}: "
                 f"{len(got)} of {len(sender.sent)} are there, missing {runs(missing)}")
-            if limit == 80 and missing:
-                waiting[sender.title] = runs(missing)
-    world.alone("80 s after own every message is there without the Mac", not waiting, waiting)
+            late = [t for t in missing if t not in sender.held_by_mac()]
+            if limit == 80 and late:
+                waiting[sender.title] = runs(late)
+    world.alone("80 s after own every message is there that the Mac did not hold", not waiting, waiting)
     # The host opens what it owns by itself on its 10 second pass, so its loops need no Mac.
     for name, title in ((world.host.project, "its folder"), (world.path, "the Mac's name")):
         text = f"alone, by {title}"
@@ -1061,6 +1071,7 @@ def mac_gone(world):
     world.mac.start()
     world.same("the handover ends once the Mac is back", world.finish(since) in ("finished", "over"), True)
     for sender in (*posts, between):
+        sender.held_come_late = sender is not posts[0]
         sender.judge()
     world.check("host", "after the Mac came back")
 
