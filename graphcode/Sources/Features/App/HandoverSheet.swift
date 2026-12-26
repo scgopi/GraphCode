@@ -7,7 +7,7 @@ struct HandoverMenuItems: View {
   let path: String
 
   var body: some View {
-    if store.handover.underWay[path] != nil {
+    if store.handover.underWay[path] != nil || store.handover.undone[path] != nil {
       Button("Show Handover…") { store.send(.handover(.progressTapped(path))) }
     }
     if store.state.mayHandOver(path) {
