@@ -248,6 +248,11 @@ actor ProjectHub {
 
   private func supply(_ name: String) async {
     guard let host = hosts[name], host.state == .connected else { return }
+    await host.link.supply { [weak self] in await self?.graphs(on: name) }
+  }
+
+  private func graphs(on name: String) async -> [LoopGraph]? {
+    guard hosts[name]?.state == .connected else { return nil }
     var graphs: [LoopGraph] = []
     for (path, project) in projects {
       guard let location = RemoteProjectLocation.parse(projectPath: path),
@@ -255,7 +260,7 @@ actor ProjectHub {
       else { continue }
       graphs.append(graph)
     }
-    await host.link.supply(graphs)
+    return graphs
   }
 
   private func show(_ host: HostSupplyProblems.Host?, of name: String) {
