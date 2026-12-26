@@ -1267,7 +1267,13 @@ public actor ProjectRegistry {
       case .project(let canonicalPath):
         switch await place(of: canonicalPath) {
         case .here, .held: break
-        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .unknown(let reason):
+          let refused = ProjectRegistryCommandResult(error: reason)
+          // Older messages for the new owner are still held here, and it goes behind them.
+          guard inner.maySaveForLater, holds.reason(canonicalPath) != nil else { return refused }
+          return await gated(inner, in: canonicalPath, for: connectionID, mode: channel.mode) {
+            refused
+          }
         case .hosted(let project):
           return await run(inner, in: project, for: connectionID, mode: channel.mode)
         }
@@ -1434,26 +1440,26 @@ public actor ProjectRegistry {
     guard case .v2 = mode else {
       return ProjectRegistryCommandResult(error: "relayed commands require daemon protocol v2.")
     }
-    let receiver: RelayReceiver
-    do {
-      receiver = try openRelayReceiver()
-    } catch {
-      return ProjectRegistryCommandResult(
-        error: "the record of applied commands could not be opened: \(error)")
-    }
     guard case .project(let project) = routing(for: relayed.projectPath, isSidebar: false) else {
-      return Self.result(of: await receiver.receive(relayed))
+      return Self.result(of: await self.receive(relayed))
     }
     do {
       return try await gate.work(on: project) {
         if await self.hub.owner(of: project) == .host {
           return await self.forward(relayed, to: project)
         }
-        return Self.result(of: await receiver.receive(relayed))
+        return Self.result(of: await self.receive(relayed))
       }
     } catch {
       return ProjectRegistryCommandResult(error: "\(error)")
     }
+  }
+
+  /// One that a host's removed daemon had saved for this Mac: as if it came over the link.
+  func applyLeftover(_ relayed: RelayedCommand) async -> RelayReply {
+    let result = await relay(relayed, mode: .v2(version: DaemonWireProtocol.currentVersion))
+    guard let reason = result.error else { return .applied }
+    return result.errorCode == .relayRefused ? .refused(reason) : .retryLater(reason)
   }
 
   private static func result(of reply: RelayReply) -> ProjectRegistryCommandResult {
@@ -1486,6 +1492,19 @@ public actor ProjectRegistry {
     case .retryLater(let reason): return ProjectRegistryCommandResult(error: reason)
     case .unreachable: return ProjectRegistryCommandResult(error: "\(project) did not answer")
     }
+  }
+
+  /// Every relayed command goes through here, so none is applied before this machine knows what
+  /// the last owner of its project has applied.
+  private func receive(_ relayed: RelayedCommand) async -> RelayReply {
+    let receiver: RelayReceiver
+    do {
+      receiver = try openRelayReceiver()
+      try await learnApplied(Self.canonicalize(relayed.projectPath, platformPaths: platformPaths))
+    } catch {
+      return .retryLater("the record of applied commands could not be opened: \(error)")
+    }
+    return await receiver.receive(relayed)
   }
 
   private func openRelayReceiver() throws -> RelayReceiver {
@@ -1989,15 +2008,31 @@ public actor ProjectRegistry {
       || Self.project(containing: canonicalPath, in: known) != nil
   }
 
-  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive.
-  private func tellSender(of command: GraphCommand, _ reason: String) async {
-    guard let sender = command.sendingLoop else { return }
+  /// A message whose sender was told that it is saved, and that will never arrive.
+  func tellSender(of command: GraphCommand, _ reason: String) async {
+    let sender = command.sendingLoop
+    DaemonLog.shared.record(
+      "message-given-up",
+      [
+        ("command", command.kindName), ("from", sender?.uuidString ?? "a person"),
+        ("reason", reason),
+      ])
+    if let sender, await tell(sender, reason) { return }
+    for id in sidebarConnections {
+      await send(
+        .errorOccurred("A message that was saved could not be delivered: \(reason)"), to: id)
+    }
+  }
+
+  /// Tells a loop, here or on a host, that a message it sent earlier will never arrive. False
+  /// when it is gone.
+  private func tell(_ sender: UUID, _ reason: String) async -> Bool {
     for (path, store) in stores
     where await store.graph.nodesAtAnyDepth.contains(where: { $0.id == sender }) {
       NodeMemory.append(
         "A message you sent to another machine was not delivered: \(reason)", projectPath: path,
-        nodeID: sender)
-      return
+        nodeID: sender, baseURL: persistenceDirectory)
+      return true
     }
     for (path, project) in hostedProjects {
       guard await project.current?.nodesAtAnyDepth.contains(where: { $0.id == sender }) == true
@@ -2007,8 +2042,9 @@ public actor ProjectRegistry {
         from: nil, followUp: true)
       // Not awaited: the caller is an outbox in the middle of a pass, perhaps this host's own.
       Task { await hub.run(notice, in: path, limit: Self.v1HostLimit) }
-      return
+      return true
     }
+    return false
   }
 
   /// Follows the list of handed-over projects: one that a host now owns gives up its store,
@@ -2194,6 +2230,7 @@ public actor ProjectRegistry {
       })
     persistence.forgetProject(path: path)
     try arrivals.forget(path)
+    try? appliedRecord(path).forgetApplied()
     heldSince[path] = nil
     try hubNames.replace(with: hubNames.names.pairs.filter { $0.hostName != path })
   }
@@ -2353,9 +2390,9 @@ public actor ProjectRegistry {
     }
     guard
       case .relayedCommand(let here)? = try? arrival.names.translate(
-        .relayedCommand(relayed), to: .host), let receiver = try? openRelayReceiver()
+        .relayedCommand(relayed), to: .host)
     else { return .retryLater("\(arrival.project) cannot take it yet") }
-    return await receiver.receive(here)
+    return await receive(here)
   }
 
   /// Works again on projects whose Mac has not been heard of for too long.
@@ -2409,6 +2446,7 @@ public actor ProjectRegistry {
     await gate.hold(path, because: reason)
     do {
       try await gate.quiet(path, until: deadline)
+      try await noteApplied(path)
       guard let store = stores[path] else { return try await saveAgain(path) }
       try await store.settle(within: ContinuousClock.now.duration(to: deadline))
       stores.removeValue(forKey: path)
@@ -2436,11 +2474,35 @@ public actor ProjectRegistry {
     guard isSaved else { throw HandoverFailure.refused("the project could not be saved to disk") }
   }
 
+  private func appliedRecord(_ path: String) -> HandoverRelayed {
+    HandoverRelayed(supportDirectory: persistenceDirectory, project: path)
+  }
+
+  /// Once the project is quiet, so that nothing for it is still being applied. What the owner
+  /// before this one had applied goes on to the next.
+  private func noteApplied(_ path: String) async throws {
+    _ = try openRelayReceiver()
+    try await learnApplied(path)
+    guard let ids = await relayLedger?.idsByOrigin else { return }
+    try appliedRecord(path).saveApplied(ids)
+  }
+
+  /// The file goes last: a daemon killed before that reads it again, which changes nothing.
+  private func learnApplied(_ path: String) async throws {
+    guard let ids = try appliedRecord(path).learnedIDs() else { return }
+    _ = try openRelayReceiver()
+    guard let ledger = relayLedger else { return }
+    try await ledger.learn(ids)
+    try appliedRecord(path).forgetLearned()
+  }
+
   /// Opens a project that `freeze` kept still, from the disk. Commands are held until `release`.
   func start(_ path: String) async throws {
     // Read before the project is opened, or it would no longer count as held.
     _ = await gate.reason(path)
     if let refusal = ownership.refusal(path) { throw HandoverFailure.refused(refusal) }
+    // Failing here is no reason to keep the project closed: `receive` asks again.
+    try? await learnApplied(path)
     holds.open(path)
     guard stores[path] == nil else { return }
     let isOpen = persistence.loadOpenProjects().contains {
@@ -2458,10 +2520,9 @@ public actor ProjectRegistry {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
     defer { releasing.remove(path) }
-    let receiver = try openRelayReceiver()
     try await gate.release(path) { [weak self] held in
       guard let self else { return .unreachable }
-      if RemoteDaemons.isServing { return await receiver.receive(held) }
+      if RemoteDaemons.isServing { return await self.receive(held) }
       // The flag went off, and nothing else here takes commands under an id.
       guard let store = await self.stores[path] else { return .unreachable }
       if case .rejected(let reason, _) = await store.handle(held.command, broadcastErrors: false) {
@@ -2471,6 +2532,7 @@ public actor ProjectRegistry {
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
     }
+    try? appliedRecord(path).forgetApplied()
   }
 
   func thaw(_ path: String) async throws {
@@ -2489,7 +2551,8 @@ public actor ProjectRegistry {
   }
 
   /// Gives the messages held on this Mac to the project's host, then takes commands again.
-  func handOn(_ path: String) async throws {
+  /// False when the host does not have them all by the time it stops waiting for them.
+  func handOn(_ path: String) async throws -> Bool {
     guard releasing.insert(path).inserted else {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
@@ -2500,7 +2563,11 @@ public actor ProjectRegistry {
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
     }
+    try? appliedRecord(path).forgetApplied()
     holds.open(path)
+    let deadline = ContinuousClock.now + .seconds(HandoverArrivals.longestWait)
+    do { try await hub.sendAll(for: path, until: deadline) } catch { return false }
+    return true
   }
 
   /// A daemon that died during a release left messages that nobody else comes back for.

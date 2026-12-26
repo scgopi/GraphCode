@@ -30,22 +30,15 @@ struct RelayJournal<Record: Codable> {
       return (RelayJournal(url: url, damage: nil, recordCount: 0, files: files), [])
     }
     let data = try Data(contentsOf: url)
-    var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-    var unfinished = false
-    if let last = lines.last, last.isEmpty || isUnfinishedAppend(last) {
-      unfinished = !last.isEmpty
-      lines.removeLast()
-    }
-    let records = lines.compactMap(decode)
+    let (records, unreadable, unfinished) = parse(data)
     var journal = RelayJournal(
       url: url, damage: nil, recordCount: records.count, files: files)
-    let unreadable = lines.count - records.count
     if unreadable > 0 {
       let copy = url.deletingLastPathComponent().appendingPathComponent(
         "\(url.lastPathComponent).damaged-\(UUID().uuidString.prefix(8))")
       try DurableFile.replace(copy, with: data)
       journal.damage =
-        "\(url.lastPathComponent) is damaged: \(unreadable) of \(lines.count) records could "
+        "\(url.lastPathComponent) is damaged: \(unreadable) of \(unreadable + records.count) records could "
         + "not be read. The damaged file is kept as \(copy.lastPathComponent)"
       DaemonLog.shared.record(
         "relay-file-damaged",
@@ -56,6 +49,17 @@ struct RelayJournal<Record: Codable> {
     }
     if unreadable > 0 || unfinished { try journal.rewrite(records) }
     return (journal, records)
+  }
+
+  static func parse(_ data: Data) -> (records: [Record], unreadable: Int, isUnfinished: Bool) {
+    var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+    var unfinished = false
+    if let last = lines.last, last.isEmpty || isUnfinishedAppend(last) {
+      unfinished = !last.isEmpty
+      lines.removeLast()
+    }
+    let records = lines.compactMap(decode)
+    return (records, lines.count - records.count, unfinished)
   }
 
   mutating func append(_ record: Record) throws {

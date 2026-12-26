@@ -32,7 +32,15 @@ struct HandoverWholeTests: ProjectHubTesting {
     let told: Told
     let node: LoopNode
     let hostLaunches: Counter
+    let hostRegistry: ProjectRegistry
     var project: String { mac.remote }
+
+    /// A loop's program on the host.
+    func hostWindow() async -> Window {
+      let window = Window()
+      await hostRegistry.addConnection(id: window.id, connection: window, mode: .v1)
+      return window
+    }
 
     func ended(isUndone: Bool = false) async -> HandoverProgress.Outcome? {
       for _ in 0..<600 {
@@ -78,7 +86,7 @@ struct HandoverWholeTests: ProjectHubTesting {
         try await body(
           World(
             mac: mac, host: host, director: director, told: told, node: node,
-            hostLaunches: launches))
+            hostLaunches: launches, hostRegistry: hostRegistry))
       }
     }
   }
@@ -166,6 +174,11 @@ struct HandoverWholeTests: ProjectHubTesting {
     #expect(try world.host.owner()?.owner != .host)
     #expect(world.mac.rig.list.isRunByHost(world.project) != true)
     #expect(HandoverRecords(directory: world.mac.rig.directory).all().records.isEmpty)
+    for support in [world.mac.rig.directory, world.host.support] {
+      let folder = support.appendingPathComponent("handover").path
+      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+      #expect(!left.contains { $0.hasSuffix(".applied") || $0.hasSuffix(".learned") })
+    }
     let window = await world.mac.window()
     #expect(await world.mac.open(world.project, window)?.error == nil)
     let answer = await world.mac.registry.apply(
@@ -251,6 +264,44 @@ struct HandoverWholeTests: ProjectHubTesting {
     }
   }
 
+  /// The host's daemon goes again with the undo, and what it had saved for this Mac does not.
+  @Test
+  func anUndoLeavesNoMessageBehindOnTheHost() async throws {
+    try await withWorld { world in
+      world.host.hold("start")
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await waits(world, for: "start"))
+      try await world.director.cancel(world.project)
+      let left = LeftOutbox(world.host.support)
+      let outbox = try RelayOutbox(
+        host: HubRelay.peer, directory: left.file.deletingLastPathComponent())
+      for text in ["one", "two"] {
+        try await outbox.save(
+          RelayedCommand(
+            origin: "the host", projectPath: world.project,
+            command: .mailroomPost(text: text, topic: nil, from: nil)))
+      }
+      world.host.letOn()
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      #expect(world.host.daemon == nil)
+      let mac = ProjectPersistence(baseDirectory: world.mac.rig.directory)
+      #expect(
+        await settles {
+          mac.loadGraph(path: world.project)?.mailroom.map(\.body) == ["one", "two"]
+        })
+      #expect(await settles { left.isTaken })
+      #expect(!RemoteDaemons.hasLeftovers(directory: world.mac.rig.directory))
+      let folder = world.host.support.appendingPathComponent("handover")
+      let marks = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        .filter { $0.hasSuffix(".mark") }
+      #expect(marks.count == 1)
+      for mark in marks {
+        let text = try String(contentsOf: folder.appendingPathComponent(mark), encoding: .utf8)
+        #expect(text.contains(#""isClosed":true"#), "\(text)")
+      }
+    }
+  }
+
   @Test
   func takingBackWaitsForAHostThatIsAwayAndCanBeCalledOff() async throws {
     try await withWorld { world in
@@ -298,6 +349,85 @@ struct HandoverWholeTests: ProjectHubTesting {
       try mayWrite(true)
       #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
       #expect(world.mac.rig.list.isRunByHost(world.project) == true)
+    }
+  }
+}
+
+extension HandoverWholeTests {
+  /// Its daemon goes while messages for this Mac are still there, or went before this Mac's
+  /// daemon was started again.
+  @Test(arguments: [true, false])
+  func messagesLeftOnTheHostAreFetchedAfterARemoval(_ byAPerson: Bool) async throws {
+    try await withWorld { world in
+      if byAPerson {
+        try await handOver(world)
+        try await world.director.takeBack(world.project)
+        #expect(await world.ended() == .finished)
+      }
+      let left = LeftOutbox(world.host.support)
+      let outbox = try RelayOutbox(
+        host: HubRelay.peer, directory: left.file.deletingLastPathComponent())
+      try await outbox.save(
+        RelayedCommand(
+          origin: "the host", projectPath: world.project,
+          command: .mailroomPost(text: "left", topic: nil, from: nil)))
+      if byAPerson {
+        try await world.director.removeFromHost(world.project)
+      } else {
+        let notes = HandoverLeftovers.directory(in: world.mac.rig.directory)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        let since = Date().timeIntervalSinceReferenceDate
+        try Data(
+          #"{"project":"\#(world.project)","id":"\#(UUID())","since":\#(since)}"#.utf8
+        ).write(to: notes.appendingPathComponent("a.json"))
+        _ = await world.director.underWay()
+      }
+      let mac = ProjectPersistence(baseDirectory: world.mac.rig.directory)
+      #expect(
+        await settles { mac.loadGraph(path: world.project)?.mailroom.map(\.body) == ["left"] })
+      #expect(await settles { left.isTaken })
+    }
+  }
+
+  /// What the Mac held cannot get to the host, and a loop there goes on writing. After the time
+  /// the host waits, the new one may go first.
+  @Test(arguments: [true, false])
+  func aLinkCutInDeliverDoesNotLetNewMessagesPass(_ isBackInTime: Bool) async throws {
+    try await withWorld { world in
+      let rig = world.mac.rig
+      let path = ProjectRegistry.canonicalize(rig.projectOnHost)
+      let there = ProjectPersistence(baseDirectory: world.host.support)
+      let posts = { there.loadGraph(path: path)?.mailroom.map(\.body) ?? [] }
+      world.host.hold("call start")
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await waits(world, for: "call start"))
+      let window = await world.mac.window()
+      await world.mac.registry.handle(
+        .graphCommand(
+          projectPath: world.project, command: .mailroomPost(text: "old", topic: nil, from: nil)),
+        connectionID: window.id)
+      try rig.cut(true)
+      let loop = await world.hostWindow()
+      await world.hostRegistry.handle(
+        .graphCommand(
+          projectPath: path, command: .mailroomPost(text: "new", topic: nil, from: nil)),
+        connectionID: loop.id)
+      world.host.letOn()
+      if isBackInTime {
+        try await Task.sleep(for: .seconds(2))
+        await world.hostRegistry.followArrivals()
+        #expect(posts() == [])
+        #expect(!world.host.steps.contains("call delivered"))
+      } else {
+        try world.host.startOwnership(secondsAgo: HandoverArrivals.longestWait + 1)
+        await world.hostRegistry.followArrivals()
+        #expect(await settles { posts() == ["new"] })
+      }
+      try rig.cut(false)
+      #expect(await world.ended() == .finished)
+      #expect(await settles { posts() == (isBackInTime ? ["old", "new"] : ["new", "old"]) })
+      #expect(await loop.errors.isEmpty)
+      #expect(await window.errors.isEmpty)
     }
   }
 

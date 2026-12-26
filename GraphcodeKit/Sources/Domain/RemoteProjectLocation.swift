@@ -284,7 +284,7 @@ public struct RemoteProjectLocation: Equatable, Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
+        try? process.runWithOpenSignals()
       }
     #endif
   }
