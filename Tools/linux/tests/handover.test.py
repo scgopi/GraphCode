@@ -838,7 +838,8 @@ class World:
             self.shown.add("a long freeze")
             print(f"--- {self.name}, {now - self.stuck[1]:.0f} s in freeze\n{self.host.hanging()}", flush=True)
             # On the way to the host the Mac waits here for typing over ssh, which load makes slow.
-            self.slow = self.slow or record.get("direction") == "toMac"
+            # After a call that got no answer the engine rests for 20 s.
+            self.slow = self.slow or record.get("direction") == "toMac" and not trouble
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
             self.shown.add(place)
             user = self.host.user
@@ -943,7 +944,7 @@ class World:
             self.say(f"     {self.name}: {len(gave_up)} times a daemon gave up waiting, in a scenario that makes things stand still")
         else:
             self.same("no daemon gave up waiting for a session or an older message", gave_up, [])
-            self.expect("no freeze on the host took over 8 s", not self.slow)
+            self.expect("no freeze on the host took over 8 s, unless its call was cut", not self.slow)
         for sender, text in self.missing:
             came = "came after all, late" if text in sender.got() else "never came"
             self.say(f"     {self.name}: {text} {came}")
