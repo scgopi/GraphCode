@@ -158,7 +158,7 @@ struct HandoverLeftoversTests: HostArrivalTesting {
 
       try await rig.remove(rig.leftovers(registry))
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
-      #expect(posts(rig.mac) == ["known", "one", "two"])
+      #expect(await settles { posts(rig.mac) == ["known", "one", "two"] })
       let told = lines.value.filter { $0.contains("event=host-leftovers") }
       #expect(told.contains { $0.contains("applied=3 refused=1 unreadable=2") })
       let memory = try? String(
@@ -216,7 +216,7 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       #expect(posts(rig.mac).isEmpty && rig.isWaiting)
       rig.machine.isCutShort.withValue { $0 = false }
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
-      #expect(posts(rig.mac) == ["one", "two"])
+      #expect(await settles { posts(rig.mac) == ["one", "two"] })
     }
   }
 
@@ -248,7 +248,7 @@ struct HandoverLeftoversTests: HostArrivalTesting {
         $0.contains("event=message-given-up") && $0.contains(rig.mac.node.id.uuidString)
       }
       #expect(told.count == 1)
-      #expect(posts(rig.mac) == ["late"])
+      #expect(await settles { posts(rig.mac) == ["late"] })
     }
   }
 
@@ -277,7 +277,7 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       #expect(rig.isWaiting)
       rig.machine.trouble.withValue { $0["outbox"] = nil }
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
-      #expect(posts(rig.mac) == ["one"])
+      #expect(await settles { posts(rig.mac) == ["one"] })
     }
   }
 
@@ -324,13 +324,14 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       try await first.removing(rig.location) { #expect(rig.isWaiting) }
       #expect(await settles { count.value == 3 })
       #expect(rig.isWaiting && !rig.machine.outbox.isTaken)
+      #expect(await settles { posts(rig.mac) == ["one", "two"] })
 
       let second = await rig.mac.registry()
       let window = await client(second, .v2(version: 2))
       _ = await second.apply(.openProject(path: rig.mac.project), connectionID: window.id)
       await rig.leftovers(second).follow()
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
-      #expect(posts(rig.mac) == ["one", "two", "three"])
+      #expect(await settles { posts(rig.mac) == ["one", "two", "three"] })
     }
   }
 
@@ -357,7 +358,7 @@ struct HandoverLeftoversTests: HostArrivalTesting {
       #expect(rig.isWaiting)
       rig.machine.trouble.setValue([:])
       #expect(await settles { rig.machine.outbox.isTaken && !rig.isWaiting })
-      #expect(posts(rig.mac) == ["one", "two"])
+      #expect(await settles { posts(rig.mac) == ["one", "two"] })
     }
   }
 
