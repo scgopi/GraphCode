@@ -208,9 +208,17 @@ jobs:
   handover:
     needs: [changes, artifacts]
     if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
-    name: Handover over ssh
+    name: Handover over ssh (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: scenarios
+            options: ""
+          - part: 15 minute clock
+            options: --only host_clock
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -228,7 +236,7 @@ jobs:
           path: downloaded-artifact
 
       - name: Hand projects over and take them back, keeping every session
-        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact
+        run: python3 Tools/linux/tests/handover.test.py --artifacts downloaded-artifact ${{ matrix.options }}
 
   verify-artifacts:
     needs: [changes, artifacts]
