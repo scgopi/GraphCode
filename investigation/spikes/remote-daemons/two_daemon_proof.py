@@ -398,6 +398,7 @@ def ways(rig):
         ("host to mac", rig.a, rig.name(rig.a, "own"), rig.mac, rig.name(rig.a, "own")),
         ("host to host", rig.a, rig.name(rig.b), rig.b, app(rig.b)),
         ("host to global", rig.b, GLOBAL, rig.mac, GLOBAL),
+        ("host to a folder of the mac", rig.a, rig.local, rig.mac, rig.local),
     ]
 
 

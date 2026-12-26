@@ -14,10 +14,14 @@ public enum HandoverRequest: Codable, Equatable, Sendable {
   case takeBack(projectPath: String)
   /// Calls off whichever of the two is under way.
   case cancel(projectPath: String)
+  /// Takes GraphCode's daemon off the project's host, which owns no project any more. A step
+  /// of its own: a later handover would have to set everything up again.
+  case removeFromHost(projectPath: String)
 
   public var projectPath: String {
     switch self {
-    case .preview(let path), .handOver(let path, _), .takeBack(let path), .cancel(let path):
+    case .preview(let path), .handOver(let path, _), .takeBack(let path), .cancel(let path),
+      .removeFromHost(let path):
       return path
     }
   }
@@ -26,7 +30,7 @@ public enum HandoverRequest: Codable, Equatable, Sendable {
   public var needsFeature: Bool {
     switch self {
     case .preview, .handOver: return true
-    case .takeBack, .cancel: return false
+    case .takeBack, .cancel, .removeFromHost: return false
     }
   }
 }
@@ -40,6 +44,9 @@ public enum HandoverEvent: Codable, Equatable, Sendable {
   case offer(HandoverOffer)
   /// Nothing was started or changed. Only to the connection that asked.
   case refused(projectPath: String, reason: String)
+  /// The answer to `removeFromHost`: the daemon is gone, or why it is not. Only to the
+  /// connection that asked.
+  case removal(projectPath: String, refusal: String?)
 }
 
 /// What a person is told before a project is handed over.
@@ -49,11 +56,35 @@ public struct HandoverOffer: Codable, Equatable, Sendable {
   public var obstacle: String?
   /// The projects the host already runs. This Mac's settings will apply to them too.
   public var otherProjects: [String]
+  /// What a person should know before they confirm, a sentence each. Nothing here stops them.
+  public var warnings: [String]
 
-  public init(projectPath: String, obstacle: String? = nil, otherProjects: [String] = []) {
+  public static let noStartAfterReboot =
+    "This machine will not start GraphCode by itself after a reboot. Its loops wait until "
+    + "somebody signs in to it or this Mac connects."
+  public static let olderMacs =
+    "If another Mac uses this project with an older GraphCode, update it or remove the project "
+    + "there first. An older version does not know that the host runs the project now."
+
+  public init(
+    projectPath: String, obstacle: String? = nil, otherProjects: [String] = [],
+    warnings: [String] = []
+  ) {
+    self.warnings = warnings
     self.projectPath = projectPath
     self.obstacle = obstacle
     self.otherProjects = otherProjects
+  }
+}
+
+extension HandoverOffer {
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      projectPath: try values.decode(String.self, forKey: .projectPath),
+      obstacle: try values.decodeIfPresent(String.self, forKey: .obstacle),
+      otherProjects: try values.decode([String].self, forKey: .otherProjects),
+      warnings: try values.decodeIfPresent([String].self, forKey: .warnings) ?? [])
   }
 }
 

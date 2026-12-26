@@ -49,6 +49,9 @@ struct HandoverDeskTests {
 
     func takeBack(_ path: String) async throws { try await take(.takeBack(projectPath: path)) }
     func cancel(_ path: String) async throws { try await take(.cancel(projectPath: path)) }
+    func removeFromHost(_ path: String) async throws {
+      try await take(.removeFromHost(projectPath: path))
+    }
 
     private func take(_ request: HandoverRequest) async throws {
       calls.append(request)
@@ -296,7 +299,8 @@ struct HandoverDeskTests {
       try await withRegistry { registry, made in
         let app = await window(registry, Self.v2)
         await registry.handle(
-          .handover(.handOver(projectPath: path, confirmedProjects: [])), connectionID: app.id)
+          .handover(.handOver(projectPath: path + "/", confirmedProjects: [])),
+          connectionID: app.id)
         #expect(await sees(app, [.underWay([]), .refused(projectPath: path, reason: reason)]))
         #expect(await made.engine?.calls == [])
       }
@@ -318,6 +322,53 @@ struct HandoverDeskTests {
         #expect(await sees(other, [.underWay([])]))
       }
     }
+  }
+
+  @Test(arguments: [nil, "The host still owns a project."])
+  func removingTheDaemonIsAnsweredAlsoWithTheFeatureOff(refusal: String?) async throws {
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await RemoteDaemons.$rampOverride.withValue(false) {
+        try await withRegistry(engine: { Engine($0, failure: refusal) }) { registry, made in
+          let app = await window(registry, Self.v2)
+          let other = await window(registry, Self.v2)
+          await registry.handle(
+            .handover(.removeFromHost(projectPath: Self.project + "/")), connectionID: app.id)
+          #expect(
+            await sees(app, [.underWay([]), .removal(projectPath: Self.project, refusal: refusal)]))
+          #expect(await made.engine?.calls == [.removeFromHost(projectPath: Self.project)])
+          #expect(await sees(other, [.underWay([])]))
+        }
+      }
+    }
+  }
+
+  @Test
+  func withoutAnEngineARemovalHasItsOwnRefusalToo() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      try await withRegistry(engine: nil) { registry, _ in
+        let app = await window(registry, Self.v2)
+        await registry.handle(
+          .handover(.removeFromHost(projectPath: Self.project)), connectionID: app.id)
+        #expect(
+          await sees(
+            app,
+            [
+              .removal(
+                projectPath: Self.project,
+                refusal: "This version of GraphCode cannot hand a project over.")
+            ]))
+      }
+    }
+  }
+
+  @Test
+  func anOfferWithoutWarningsCanBeRead() throws {
+    let plain = Data(#"{"projectPath":"ssh://box/a","otherProjects":[]}"#.utf8)
+    let offer = try JSONDecoder().decode(HandoverOffer.self, from: plain)
+    #expect(offer == HandoverOffer(projectPath: "ssh://box/a"))
+    let warned = HandoverOffer(projectPath: "ssh://box/a", warnings: [HandoverOffer.olderMacs])
+    let copy = try JSONDecoder().decode(HandoverOffer.self, from: JSONEncoder().encode(warned))
+    #expect(copy == warned)
   }
 
   // MARK: - A host that does not answer
