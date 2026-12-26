@@ -17,7 +17,7 @@ extension ProjectCanvasView {
       } handle: {
         connectorHandle(for: node.id)
       }
-      .opacity(focus.emphasis(forNode: node.id).opacity)
+      .opacity(focus.emphasis(forNode: node.id).opacity * (store.isHostAway ? 0.6 : 1))
       .cutAppearance(store.rewire.cut?.subtree.contains(node.id) == true)
       .loopDropTarget(
         .loop(node.id, in: store.graph.project.path), graph: store.graph, hover: $loopDropHover
@@ -65,7 +65,7 @@ extension ProjectCanvasView {
     .onTapGesture {
       store.send(node.loopType == .composite ? .compositeOpened(node.id) : .nodeTapped(node.id))
     }
-    .contextMenu { nodeMenu(for: node) }
+    .contextMenu { HostMenu(reason: store.hostAwayReason) { nodeMenu(for: node) } }
     // The hover-revealed + handle is `HoverRevealingCard`'s job — see `nodesLayer`.
     // A blocked card's pill says *that* it waits; hovering says on *what*, before a
     // click has to find out.

@@ -273,15 +273,15 @@ public struct ProjectPersistence: Sendable {
     Self.roomDigests.forget(mailroomURL(forProjectPath: path).path)
   }
 
-  /// Filenames are versioned hashes of the canonical project path. A path-derived filename
-  /// must be deterministic across launches, but Windows also rejects `:`, `\`, and several
-  /// other characters that occur in perfectly valid project paths. Hashing keeps names
-  /// short, safe, and collision-resistant without leaking a path into a directory listing.
   func graphSavedAt(path: String) -> Date? {
     let file = fileURL(forProjectPath: path).path
     return (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
   }
 
+  /// Filenames are versioned hashes of the canonical project path. A path-derived filename
+  /// must be deterministic across launches, but Windows also rejects `:`, `\`, and several
+  /// other characters that occur in perfectly valid project paths. Hashing keeps names
+  /// short, safe, and collision-resistant without leaking a path into a directory listing.
   private func fileURL(forProjectPath path: String) -> URL {
     let key = platformPaths.persistenceKey(forProjectPath: path)
     return projectsDirectory.appendingPathComponent("\(key).json")
