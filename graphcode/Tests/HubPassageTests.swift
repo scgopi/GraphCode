@@ -215,6 +215,9 @@ struct HubPassageTests: ProjectHubTesting {
     }
   }
 
+}
+
+extension HubPassageTests {
   @Test(arguments: ["graphcode://global", "the Mac's name", "the folder", "a link to it"])
   func aLoopWorksOnWhatTheMacOwns(spelling: String) async throws {
     try await withMachines { both in
