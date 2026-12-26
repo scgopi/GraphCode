@@ -23,6 +23,8 @@ struct HandoverCall: Codable, Equatable, Sendable {
   var position: HandoverRecord.Position
   /// The project's real path on the host.
   var project: String
+  /// What the Mac calls it.
+  var macName: String?
   /// Seconds for the effect on the host, shorter than the Mac waits.
   var limit: TimeInterval
 
@@ -213,6 +215,7 @@ extension HandoverAnswer {
         let files = HandoverFiles(
           supportDirectory: supportDirectory, project: call.project, id: call.id)
         let freezes = HandoverFreezes(supportDirectory: supportDirectory)
+        let arrivals = HandoverArrivals(supportDirectory: supportDirectory)
         let limit = (end - ContinuousClock.now).inSeconds
         switch call.name {
         case .freeze:
@@ -232,8 +235,12 @@ extension HandoverAnswer {
         case .stage: try files.stage(HandoverBundle(encoded: body))
         case .manifest:
           return (HandoverAnswer(manifest: try files.stagedBundle()?.manifest), Data())
-        case .install: try files.install()
-        case .putBack: try files.putBack()
+        case .install:
+          try files.install()
+          if let macName = call.macName { try arrivals.expect(call.project, macName: macName) }
+        case .putBack:
+          try arrivals.forget(call.project)
+          try files.putBack()
         case .discard: try files.discard()
         case .start: try daemon.start(call.project, limit: limit)
         case .letGo:

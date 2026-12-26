@@ -336,6 +336,7 @@ public actor ProjectRegistry {
     directory: persistenceDirectory, graphs: hostedGraphs,
     onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
   private lazy var hubNames = HubNames(directory: persistenceDirectory)
+  private lazy var arrivals = HandoverArrivals(supportDirectory: persistenceDirectory)
   private var hubPass = 0
   /// Projects whose store was given up because the other side owns them (`OwnershipCheck`).
   private var letGoPaths: Set<String> = []
@@ -872,7 +873,8 @@ public actor ProjectRegistry {
   // MARK: - Commands
 
   public func handle(_ command: DaemonCommand, connectionID: UUID) async {
-    let command = (try? hubNames.translate(command)) ?? command
+    let command = (try? translated(command)) ?? command
+    await noteArrival(of: command)
     if runApart(command, connectionID: connectionID) { return }
     if await runThroughHub(command, connectionID: connectionID) { return }
     guard let result = await apply(command, connectionID: connectionID),
@@ -917,7 +919,7 @@ public actor ProjectRegistry {
     guard let channel = connections[connectionID] else { return nil }
     let command: DaemonCommand
     do {
-      command = try hubNames.translate(named)
+      command = try translated(named)
     } catch {
       return ProjectRegistryCommandResult(
         error: "this names a project that is not on this machine: \(error)")
@@ -1122,6 +1124,7 @@ public actor ProjectRegistry {
       defer { closingProjectPaths.remove(canonicalPath) }
       _ = await close(canonicalPath, for: connectionID)
       persistence.forgetProject(path: canonicalPath)
+      try? arrivals.forget(canonicalPath)
       if path != canonicalPath { persistence.forgetProject(path: path) }
       if hub.owner(of: canonicalPath) == .mac { await releaseHost(of: canonicalPath) }
       error = nil
@@ -1142,6 +1145,7 @@ public actor ProjectRegistry {
       defer { closingProjectPaths.remove(canonicalPath) }
       _ = await close(canonicalPath, for: connectionID)
       persistence.forgetProject(path: canonicalPath)
+      try? arrivals.forget(canonicalPath)
       // The graph is the only handle on every loop's detached session, so its deletion
       // has to end them first — dropping it with the sessions alive left every agent in
       // the project running forever with nothing pointing at it. Read from the resident
@@ -2154,7 +2158,8 @@ public actor ProjectRegistry {
     guard case .theirs(.mac) = ProjectOwnership.hostVerdict(path: path, in: persistenceDirectory)
     else { throw HandoverFailure.refused("This machine still owns \(path).") }
     await letGo(path)
-    let names = hubNames.names
+    let names = ProjectNames(
+      hubNames.names.pairs + (arrivals.load(path)?.names.pairs ?? []))
     let gateway = self.gateway
     // On the disk for the Mac before the project is forgotten.
     try await gate.release(path) { held in
@@ -2173,7 +2178,8 @@ public actor ProjectRegistry {
         Self.canonicalize($0, platformPaths: platformPaths) != path
       })
     persistence.forgetProject(path: path)
-    try hubNames.replace(with: names.pairs.filter { $0.hostName != path })
+    try arrivals.forget(path)
+    try hubNames.replace(with: hubNames.names.pairs.filter { $0.hostName != path })
   }
 
   /// Opens what this machine owns and nobody has opened: the Mac can go away right after the
@@ -2191,6 +2197,32 @@ public actor ProjectRegistry {
       }
       remember(path)
     }
+  }
+
+  /// Loops that were started before the handover call the project what the Mac calls it, and the
+  /// Mac tells the names of its projects only after the owner has changed.
+  private func translated(_ command: DaemonCommand) throws -> DaemonCommand {
+    guard let path = command.projectPath, HubGateway.isForeign(path),
+      hubNames.names.hostName(forMacName: path) == nil,
+      RemoteDaemons.isHost(directory: persistenceDirectory),
+      let arrival = arrivals.owned(macName: path)
+    else { return try hubNames.translate(command) }
+    return try ProjectNames(hubNames.names.pairs + arrival.names.pairs)
+      .translate(command, to: .host)
+  }
+
+  /// Opens a project for its first command when `adoptOwned` has not come by yet.
+  private func noteArrival(of command: DaemonCommand) async {
+    guard case .graphCommand(let named, _) = command, !HubGateway.isForeign(named),
+      RemoteDaemons.isHost(directory: persistenceDirectory)
+    else { return }
+    let path = Self.canonicalize(named, platformPaths: platformPaths)
+    guard stores[path] == nil, !isKnownHere(path), arrivals.owned(path) != nil else { return }
+    adoptOwned()
+    guard isKnownHere(path), holds.reason(path) == nil, ownership.refusal(path) == nil else {
+      return
+    }
+    await openForClients(path)
   }
 
   /// Works again on projects whose Mac has not been heard of for too long.
