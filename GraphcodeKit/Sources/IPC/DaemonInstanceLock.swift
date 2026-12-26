@@ -23,18 +23,6 @@ import Foundation
     }
   }
 
-  /// Whether this machine was set up to run its own `graphcoded` for projects handed over
-  /// to it. Host setup writes the mark and removal takes it away; it does not depend on the
-  /// `remoteDaemons` ramp, because a project that was handed over stays here without it.
-  public enum HostDaemonMark {
-    public static let fileName = "host-daemon.on"
-
-    public static func isPresent(in supportDirectory: URL) -> Bool {
-      FileManager.default.fileExists(
-        atPath: supportDirectory.appendingPathComponent(fileName).path)
-    }
-  }
-
   public enum DaemonInstanceLockError: Error, Equatable, Sendable {
     case alreadyRunning(String)
     case lockFileFailed(errno: Int32)
@@ -48,7 +36,7 @@ import Foundation
   /// allowing startup to unlink it, protecting a live pre-lock daemon while still
   /// recovering from a stale socket left by a crash (`ECONNREFUSED`).
   ///
-  /// `lockOutranksSocket` skips that probe. On a host with its own daemon (`HostDaemonMark`)
+  /// `lockOutranksSocket` skips that probe. On a host with its own daemon (`RemoteDaemons.isHost`)
   /// every daemon takes the lock, so a live listener can only be the forward of a Mac that
   /// took the path while this daemon was down.
   public final class DaemonInstanceLock: @unchecked Sendable {
@@ -170,7 +158,7 @@ import Foundation
     }
   }
 
-  /// The listening socket of a daemon on a host with its own daemon (`HostDaemonMark`).
+  /// The listening socket of a daemon on a host with its own daemon (`RemoteDaemons.isHost`).
   ///
   /// Released Macs remove `graphcoded.sock` there: 0.1.78 and older on every connection,
   /// newer ones when nothing answers. A listener whose path is gone or somebody else's still

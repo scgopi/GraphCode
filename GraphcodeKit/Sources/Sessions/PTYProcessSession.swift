@@ -87,7 +87,7 @@ public final class PTYProcessSession: @unchecked Sendable {
     let resolvedExecutable: String
     if let executable {
       resolvedExecutable = executable
-    } else if RemoteDaemons.isRampedOn {
+    } else if RemoteDaemons.isServing {
       do {
         resolvedExecutable = try ZshLocator.requireExecutablePath()
       } catch {

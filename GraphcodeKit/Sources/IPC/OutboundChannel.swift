@@ -390,7 +390,7 @@ final class OutboundChannel: @unchecked Sendable {
             written = Darwin.send(fileDescriptor, pointer, remaining, MSG_DONTWAIT)
           #else
             let flags =
-              RemoteDaemons.isRampedOn
+              RemoteDaemons.isServing
               ? Int32(MSG_DONTWAIT | MSG_NOSIGNAL)
               : Int32(MSG_DONTWAIT)
             written = Glibc.send(fileDescriptor, pointer, remaining, flags)

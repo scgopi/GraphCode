@@ -4,6 +4,11 @@ import Testing
 
 @testable import GraphcodeKit
 
+private actor Replies {
+  private(set) var all: [RelayReply] = []
+  func add(_ reply: RelayReply) { all.append(reply) }
+}
+
 /// Protocol v2 on the Unix socket, over a real socket pair.
 @Suite
 struct DaemonConnectionSessionTests {
@@ -216,6 +221,100 @@ struct DaemonConnectionSessionTests {
     let refused = try client.request(.relayedCommand(relayed))
     #expect(refused.error?.code == DaemonWireErrorCode.requestFailed.rawValue)
     #expect(refused.error?.message.isEmpty == false)
+  }
+
+  /// `RelayReply` as the sender's end reads the answer.
+  private func relay(_ command: RelayedCommand, over client: Client) -> RelayReply {
+    guard let answer = try? client.request(.relayedCommand(command)) else { return .unreachable }
+    guard let error = answer.error else { return .applied }
+    return error.code == DaemonWireErrorCode.relayRefused.rawValue
+      ? .refused(error.message) : .retryLater(error.message)
+  }
+
+  @Test
+  func aRelayedCommandIsAppliedOnceOverTheWire() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let client = try Client()
+      _ = try client.greet()
+      _ = try client.request(.openProject(path: client.projectPath))
+      let post = RelayedCommand(
+        origin: "mac", projectPath: client.projectPath,
+        command: .mailroomPost(text: "over the wire", topic: nil, from: nil))
+      for _ in 0..<2 { #expect(relay(post, over: client) == .applied) }
+
+      let lost = RelayedCommand(
+        origin: "mac", projectPath: client.projectPath,
+        command: .messageNode(UUID(), text: "nobody", from: nil, followUp: false))
+      guard case .refused = relay(lost, over: client) else {
+        Issue.record("a message to a loop that is not there was not refused for good")
+        return
+      }
+      let read = try client.request(.openProject(path: client.projectPath))
+      guard case .graphChanged? = read.event else {
+        Issue.record("no graph")
+        return
+      }
+      client.registry.flushPersistence()
+      let saved = ProjectPersistence(baseDirectory: client.root)
+        .loadGraph(path: ProjectRegistry.canonicalize(client.projectPath))
+      #expect(saved?.mailroom.map(\.body) == ["over the wire"])
+    }
+  }
+
+  @Test
+  func aMessageTheHostCannotTakeYetStaysSavedUntilItCan() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let client = try Client()
+      _ = try client.greet()
+      let outbox = try RelayOutbox(
+        host: "build", directory: client.root.appendingPathComponent("sender"))
+      let post = RelayedCommand(
+        origin: "mac", projectPath: client.projectPath,
+        command: .mailroomPost(text: "patient", topic: nil, from: nil))
+      try await outbox.save(post)
+
+      func drain() async -> [RelayReply] {
+        let replies = Replies()
+        await outbox.drain(
+          send: { command in
+            let reply = relay(command, over: client)
+            await replies.add(reply)
+            return reply
+          },
+          onRefused: { _, reason in Issue.record("given up: \(reason)") })
+        return await replies.all
+      }
+      guard case .retryLater(let reason)? = await drain().first else {
+        Issue.record("a closed project was not answered with a retry")
+        return
+      }
+      #expect(reason.contains("isn't open"))
+      #expect(await outbox.waiting.map(\.id) == [post.id])
+
+      _ = try client.request(.openProject(path: client.projectPath))
+      #expect(await drain() == [.applied])
+      #expect(await outbox.waiting.isEmpty)
+    }
+  }
+
+  @Test
+  func anUnusableLedgerKeepsTheMessageWithTheSender() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let client = try Client()
+      _ = try client.greet()
+      _ = try client.request(.openProject(path: client.projectPath))
+      let relayFolder = client.root.appendingPathComponent("relay")
+      try Data("a file where the folder goes".utf8).write(to: relayFolder)
+      let post = RelayedCommand(
+        origin: "mac", projectPath: client.projectPath,
+        command: .mailroomPost(text: "x", topic: nil, from: nil))
+      guard case .retryLater = relay(post, over: client) else {
+        Issue.record("applied without a ledger")
+        return
+      }
+      try FileManager.default.removeItem(at: relayFolder)
+      #expect(relay(post, over: client) == .applied)
+    }
   }
 
   @Test

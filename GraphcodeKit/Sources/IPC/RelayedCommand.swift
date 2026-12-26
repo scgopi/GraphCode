@@ -79,4 +79,15 @@ extension GraphCommand {
     default: return false
     }
   }
+
+  /// The loop that sent a message or post.
+  var sendingLoop: UUID? {
+    switch self {
+    case .messageNode(_, _, let from, _), .broadcastMessage(_, let from),
+      .mailroomPost(_, _, let from):
+      return from
+    case .subGraphCommand(_, let command): return command.sendingLoop
+    default: return nil
+    }
+  }
 }

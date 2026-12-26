@@ -98,6 +98,16 @@ struct UnattendedFollowUpDeliveryTests {
       admitRemoteHost: nil)
   }
 
+  /// A message counts as delivered while the drain that typed it is still finishing.
+  private func stopsPolling(_ store: GraphStore) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while await store.isPollingPendingFollowUps {
+      guard ContinuousClock.now < deadline else { return false }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+  }
+
   @Test
   func queuedFollowUpDeliversWithNoClientConnectedWhenFlagIsOn() async throws {
     try await RemoteDaemons.$rampOverride.withValue(true) {
@@ -237,7 +247,7 @@ struct UnattendedFollowUpDeliveryTests {
 
       #expect(await world.asked == ["Target"])
       #expect(await world.delivered.contains { $0.contains("PING") })
-      #expect(await store.isPollingPendingFollowUps == false)
+      #expect(await stopsPolling(store))
     }
   }
 
@@ -268,7 +278,7 @@ struct UnattendedFollowUpDeliveryTests {
       }
 
       #expect(await world.delivered.count == 1)
-      #expect(await store.isPollingPendingFollowUps == false)
+      #expect(await stopsPolling(store))
 
       await world.resetCounters()
       try? await Task.sleep(for: .milliseconds(200))
@@ -377,7 +387,7 @@ struct UnattendedFollowUpDeliveryTests {
       }
 
       #expect(await world.delivered.count == 2)
-      #expect(await store.isPollingPendingFollowUps == false)
+      #expect(await stopsPolling(store))
     }
   }
 
@@ -428,7 +438,7 @@ struct UnattendedFollowUpDeliveryTests {
       }
 
       #expect(await world.delivered.contains { $0.contains("WAIT-CS") })
-      #expect(await store.isPollingPendingFollowUps == false)
+      #expect(await stopsPolling(store))
     }
   }
 }

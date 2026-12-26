@@ -19,6 +19,23 @@ private actor FakeHost {
   var texts: [String] { received.map(\.text) }
 }
 
+/// Writes for real, then reports what a dying disk would.
+private final class FailingDisk: @unchecked Sendable {
+  var failsAfterAppending = false
+  var failsToReplace = false
+  private struct Dead: Error {}
+
+  func append(_ data: Data, _ url: URL) throws {
+    try DurableFile.append(data, to: url)
+    if failsAfterAppending { throw Dead() }
+  }
+
+  func replace(_ url: URL, _ data: Data) throws {
+    if failsToReplace { throw Dead() }
+    try DurableFile.replace(url, with: data)
+  }
+}
+
 extension RelayedCommand {
   fileprivate var text: String {
     if case .mailroomPost(let text, _, _) = command { return text }
@@ -40,6 +57,18 @@ struct RelayStoreTests {
   ) -> RelayedCommand {
     RelayedCommand(
       origin: origin, projectPath: path, command: .mailroomPost(text: text, topic: nil, from: nil))
+  }
+
+  /// For the tests that save hundreds of commands: no flush after each.
+  private func quickOutbox(_ directory: URL) throws -> RelayOutbox {
+    try RelayOutbox(
+      host: "build", directory: directory,
+      append: { data, url in
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
+      }, replace: nil)
   }
 
   private func files(_ directory: URL) throws -> [String] {
@@ -165,7 +194,7 @@ struct RelayStoreTests {
   @Test
   func aFullOutboxRefusesTheNewMessageAndKeepsTheRest() async throws {
     try await withDirectory { directory in
-      let outbox = try RelayOutbox(host: "build", directory: directory)
+      let outbox = try quickOutbox(directory)
       for index in 0..<RelayOutbox.maxItems { try await outbox.save(post("\(index)")) }
       let extra = post("one too many")
       let error = await #expect(throws: RelayOutbox.SaveError.self) { try await outbox.save(extra) }
@@ -218,7 +247,7 @@ struct RelayStoreTests {
   @Test
   func theFileDoesNotGrowWithEverythingEverSent() async throws {
     try await withDirectory { directory in
-      let outbox = try RelayOutbox(host: "build", directory: directory)
+      let outbox = try quickOutbox(directory)
       for index in 0..<(3 * RelayOutbox.compactionSlack) {
         try await outbox.save(post("\(index)"))
         await outbox.drain(send: { _ in .applied }, onRefused: { _, _ in })
@@ -311,6 +340,54 @@ struct RelayStoreTests {
       }
       #expect(error.map { "\($0)" }?.hasPrefix("not sent: the message for build") == true)
       #expect(await outbox.waiting.map(\.text) == ["a"])
+    }
+  }
+
+  @Test
+  func aMessageWhoseWriteFailedAfterReachingTheFileDoesNotGoOutLater() async throws {
+    try await withDirectory { directory in
+      let disk = FailingDisk()
+      let outbox = try RelayOutbox(
+        host: "build", directory: directory, append: disk.append, replace: disk.replace)
+      try await outbox.save(post("a"))
+
+      disk.failsAfterAppending = true
+      let error = await #expect(throws: RelayOutbox.SaveError.self) {
+        try await outbox.save(post("told it was not sent"))
+      }
+      #expect(error.map { "\($0)" }?.hasPrefix("not sent:") == true)
+      #expect(
+        try await RelayOutbox(host: "build", directory: directory).waiting.map(\.text) == ["a"])
+
+      disk.failsAfterAppending = false
+      try await outbox.save(post("b"))
+      #expect(
+        try await RelayOutbox(host: "build", directory: directory).waiting.map(\.text)
+          == ["a", "b"])
+    }
+  }
+
+  @Test
+  func whenTheFailedWriteCannotBeTakenBackTheSenderIsToldItMayGoOut() async throws {
+    try await withDirectory { directory in
+      let disk = FailingDisk()
+      let outbox = try RelayOutbox(
+        host: "build", directory: directory, append: disk.append, replace: disk.replace)
+      try await outbox.save(post("a"))
+      disk.failsAfterAppending = true
+      disk.failsToReplace = true
+      let error = await #expect(throws: RelayOutbox.SaveError.self) {
+        try await outbox.save(post("uncertain"))
+      }
+      #expect(error.map { "\($0)" }?.contains("may still go out") == true)
+
+      disk.failsAfterAppending = false
+      await #expect(throws: RelayOutbox.SaveError.self) { try await outbox.save(post("c")) }
+      disk.failsToReplace = false
+      try await outbox.save(post("d"))
+      let reopened = try RelayOutbox(host: "build", directory: directory)
+      #expect(reopened.damage == nil)
+      #expect(await reopened.waiting.map(\.text) == ["a", "d"])
     }
   }
 

@@ -63,6 +63,19 @@ struct RemoteCLIShimTests {
     #expect(draft.isValid)
   }
 
+  @Test(arguments: [
+    ["node", "send", project, UUID().uuidString, "hello"],
+    ["node", "send", project, UUID().uuidString, "--follow-up", "hello"],
+    ["mail", "post", project, "hello"],
+  ])
+  func aWaitingMessageSaysSoLikeTheSwiftCLI(arguments: [String]) throws {
+    var graph = LoopGraph(project: ProjectRef(path: Self.project, name: "widget"))
+    graph.waitsForHost = "the Mac"
+    let run = try runShim(arguments, waitsForHost: "the Mac")
+    #expect(run.status == 0)
+    #expect(run.stdout == (GraphcodeCommand.renderWaiting(graph) ?? "no line") + "\n")
+  }
+
   @Test
   func aSendFromAHumanShellIsUnattributed() throws {
     let nodeID = UUID()
@@ -141,7 +154,8 @@ struct RemoteCLIShimTests {
   /// that answers every decoded command with a `graphChanged` — the acknowledgement
   /// shape the real daemon uses.
   private func runShim(
-    _ arguments: [String], environment: [String: String] = [:], graph: LoopGraph? = nil
+    _ arguments: [String], environment: [String: String] = [:], graph: LoopGraph? = nil,
+    waitsForHost: String? = nil
   ) throws -> ShimRun {
     // Under `/tmp` rather than `NSTemporaryDirectory()`, whose per-user path can push
     // the socket past `sun_path`'s 104 bytes.
@@ -193,7 +207,9 @@ struct RemoteCLIShimTests {
               graph.nodes[id: $0]?.lastMailroomRead
             })
         default:
-          event = .graphChanged(graph.wireSnapshot())
+          var answer = graph.wireSnapshot()
+          if case .graphCommand = command { answer.waitsForHost = waitsForHost }
+          event = .graphChanged(answer)
         }
         guard let reply = try? JSONEncoder().encode(event),
           (try? FramedMessageIO.writeFrame(reply, to: client)) != nil

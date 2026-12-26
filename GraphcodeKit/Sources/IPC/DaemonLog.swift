@@ -278,6 +278,7 @@ extension DaemonCommand {
     switch self {
     case .graphCommand(_, let command): return "graphCommand." + command.kindName
     case .relayedCommand(let relayed): return "relayedCommand." + relayed.command.kindName
+    case .nameProjects: return "nameProjects"
     default: return Self.caseName(of: self)
     }
   }

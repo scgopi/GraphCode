@@ -1,0 +1,382 @@
+import Foundation
+import IdentifiedCollections
+import MailroomKit
+import Testing
+
+@testable import GraphcodeKit
+
+private actor SavedMailWorld {
+  private var presence: Presence = .busy
+  private(set) var delivered: [String] = []
+
+  func set(_ presence: Presence) { self.presence = presence }
+  func read() -> PresenceReading { PresenceReading(presence: presence, confidence: .reported) }
+  func deliver(_ text: String) -> Bool {
+    delivered.append(text)
+    return true
+  }
+}
+
+/// Follow-ups that wait for a busy loop outlive the daemon that queued them.
+@Suite
+struct SavedMailTests {
+  private let target = LoopNode(title: "Target", loopType: .turnBased, checkDescription: "?")
+  private let worker = LoopNode(title: "Worker", loopType: .turnBased, checkDescription: "?")
+  private let path = "/tmp/saved-mail"
+
+  private var graph: LoopGraph {
+    LoopGraph(
+      project: ProjectRef(path: path, name: "p"),
+      nodes: [
+        target,
+        LoopNode(
+          title: "Composite", loopType: .composite,
+          subGraph: LoopGraph(project: ProjectRef(path: "sub", name: "sub"), nodes: [worker]),
+          pilotState: .piloted),
+      ])
+  }
+
+  private func withDirectory(_ body: (URL) async throws -> Void) async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-saved-mail-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try await body(directory)
+  }
+
+  /// A store wired to disk as `ProjectRegistry` wires one. Dropping it and calling this
+  /// again is a restart that flushes nothing.
+  private func store(_ directory: URL, _ world: SavedMailWorld) -> GraphStore {
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let writer = GraphWriter(persistence: persistence)
+    return GraphStore(
+      graph: persistence.loadGraph(path: path) ?? graph,
+      onGraphChanged: { writer.save($0) },
+      onSaveDurably: { writer.saveDurably($0, completion: $1) },
+      onDeliverMessage: { _, text, _ in await world.deliver(text) },
+      onReadPresence: { _, _ in await world.read() },
+      onMailroomEnabled: { true },
+      followUpPollInterval: .milliseconds(30))
+  }
+
+  private func onDisk(_ directory: URL) -> LoopGraph? {
+    ProjectPersistence(baseDirectory: directory).loadGraph(path: path)
+  }
+
+  private func bytes(_ directory: URL) throws -> [String: Data] {
+    let projects = directory.appendingPathComponent("projects")
+    return try FileManager.default.contentsOfDirectory(atPath: projects.path).reduce(into: [:]) {
+      $0[$1] = try Data(contentsOf: projects.appendingPathComponent($1))
+    }
+  }
+
+  private func wait(_ condition: () async -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline, await !condition() {
+      try? await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  @Test
+  func queuedFollowUpsAreOnDiskWhenTheSendReturnsAndAreTypedOnceAfterARestart() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      try await withDirectory { directory in
+        var first: GraphStore? = store(directory, SavedMailWorld())
+        for text in ["one", "two", "three"] {
+          let to = text == "two" ? worker.id : target.id
+          _ = await first?.handle(.messageNode(to, text: text, from: nil, followUp: true))
+          #expect(onDisk(directory)?.savedMail?.followUps.last?.text == "[graphcode] \(text)")
+        }
+        first = nil
+
+        let world = SavedMailWorld()
+        await world.set(.idle)
+        let second = store(directory, world)
+        await wait { await world.delivered.count == 3 }
+        #expect(
+          await world.delivered == ["[graphcode] one", "[graphcode] two", "[graphcode] three"])
+        await wait { onDisk(directory)?.savedMail == nil }
+        #expect(onDisk(directory)?.savedMail == nil)
+        #expect(await second.graph.savedMail == nil)
+
+        let third = store(directory, world)
+        await third.handle(.memoNode(target.id, text: "tick", from: nil))
+        #expect(await world.delivered.count == 3)
+      }
+    }
+  }
+
+  @Test
+  func eachTypedMessageIsOffTheDiskBeforeTheNextIsTyped() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      try await withDirectory { directory in
+        let queueing = store(directory, SavedMailWorld())
+        for text in ["one", "two"] {
+          await queueing.handle(.messageNode(target.id, text: text, from: nil, followUp: true))
+        }
+        let seen = LockedStrings()
+        let persistence = ProjectPersistence(baseDirectory: directory)
+        let writer = GraphWriter(persistence: persistence)
+        let loaded = try #require(persistence.loadGraph(path: path))
+        let store = GraphStore(
+          graph: loaded,
+          onSaveDurably: { writer.saveDurably($0, completion: $1) },
+          onDeliverMessage: { _, _, _ in
+            let waiting = persistence.loadGraph(path: "/tmp/saved-mail")?.savedMail?.followUps
+            seen.append((waiting ?? []).map(\.text).joined(separator: ","))
+            return true
+          },
+          onReadPresence: { _, _ in PresenceReading(presence: .idle, confidence: .reported) })
+        await store.handle(.memoNode(target.id, text: "tick", from: nil))
+        await wait { seen.values.count == 2 }
+        #expect(seen.values == ["[graphcode] one,[graphcode] two", "[graphcode] two"])
+      }
+    }
+  }
+
+  @Test
+  func aFollowUpThatCannotBeSavedSaysSoAndIsStillDelivered() async {
+    await RemoteDaemons.$rampOverride.withValue(true) {
+      let world = SavedMailWorld()
+      let store = GraphStore(
+        graph: graph,
+        onSaveDurably: { _, completion in completion(false) },
+        onDeliverMessage: { _, text, _ in await world.deliver(text) },
+        onReadPresence: { _, _ in await world.read() },
+        followUpPollInterval: .milliseconds(30))
+      let result = await store.handle(
+        .messageNode(target.id, text: "x", from: nil, followUp: true))
+      guard case .rejected(let message, _) = result else {
+        Issue.record("a follow-up that is not on disk was acknowledged")
+        return
+      }
+      #expect(message.hasPrefix("queued, but not saved to disk"))
+      if case .rejected(let message, _) = await store.handle(
+        .memoNode(target.id, text: "other commands are unaffected", from: nil))
+      {
+        Issue.record("\(message)")
+      }
+      await world.set(.idle)
+      await wait { await !world.delivered.isEmpty }
+      #expect(await world.delivered == ["[graphcode] x"])
+    }
+  }
+
+  // MARK: - Flag off
+
+  @Test
+  func withTheFlagOffTheFilesAreWhatTheyWere() async throws {
+    try await withDirectory { directory in
+      let world = SavedMailWorld()
+      let saved = LockedGraphs()
+      await RemoteDaemons.$rampOverride.withValue(false) {
+        let store = GraphStore(
+          graph: graph, onGraphChanged: { saved.append($0) },
+          onSaveDurably: { _, _ in Issue.record("a durable save with the flag off") },
+          onDeliverMessage: { _, text, _ in await world.deliver(text) },
+          onReadPresence: { _, _ in await world.read() })
+        await store.handle(.messageNode(target.id, text: "x", from: nil, followUp: true))
+      }
+      #expect(!saved.values.isEmpty)
+      #expect(saved.values.allSatisfy { $0.savedMail == nil })
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .sortedKeys
+      let text = String(
+        decoding: try encoder.encode(try #require(saved.values.last)), as: UTF8.self)
+      #expect(!text.contains("savedMail"))
+    }
+  }
+
+  @Test
+  func mailAlreadyInTheFileIsKeptAndDeliveredWithTheFlagOff() async throws {
+    try await withDirectory { directory in
+      let world = SavedMailWorld()
+      await RemoteDaemons.$rampOverride.withValue(true) {
+        _ = await store(directory, SavedMailWorld()).handle(
+          .messageNode(target.id, text: "kept", from: nil, followUp: true))
+      }
+      await RemoteDaemons.$rampOverride.withValue(false) {
+        let store = store(directory, world)
+        await store.handle(.memoNode(target.id, text: "still busy", from: nil))
+        await wait { onDisk(directory)?.savedMail?.followUps.count == 1 }
+        #expect(onDisk(directory)?.savedMail?.followUps.map(\.text) == ["[graphcode] kept"])
+        await world.set(.idle)
+        await store.handle(.memoNode(target.id, text: "idle", from: nil))
+        #expect(await world.delivered == ["[graphcode] kept"])
+        await wait { onDisk(directory)?.savedMail == nil }
+        #expect(onDisk(directory)?.savedMail == nil)
+      }
+    }
+  }
+
+  // MARK: - Durable saves
+
+  @Test
+  func aDurableSaveIsNotOvertakenByAnOlderOne() async throws {
+    try await withDirectory { directory in
+      let writer = GraphWriter(persistence: ProjectPersistence(baseDirectory: directory))
+      for round in 0..<50 {
+        var older = graph
+        older.nodes[id: target.id]?.title = "older \(round)"
+        var newer = graph
+        newer.nodes[id: target.id]?.title = "newer \(round)"
+        writer.save(older)
+        let saved = await withCheckedContinuation { continuation in
+          writer.saveDurably(newer) { continuation.resume(returning: $0) }
+        }
+        #expect(saved)
+        #expect(onDisk(directory)?.nodes[id: target.id]?.title == "newer \(round)")
+      }
+    }
+  }
+
+  @Test
+  func aDurableSaveReportsFailure() async throws {
+    try await withDirectory { directory in
+      let writer = GraphWriter(persistence: ProjectPersistence(baseDirectory: directory))
+      let projects = directory.appendingPathComponent("projects")
+      try FileManager.default.removeItem(at: projects)
+      try Data().write(to: projects)
+      let saved = await withCheckedContinuation { continuation in
+        writer.saveDurably(graph) { continuation.resume(returning: $0) }
+      }
+      #expect(!saved)
+    }
+  }
+
+  @Test
+  func aDurableSaveWritesTheSameBytesAsAnOrdinaryOne() async throws {
+    try await withDirectory { directory in
+      var posted = graph
+      posted.mailroom = [
+        MailroomPost(id: 1, at: Date(), authorID: nil, author: "a human", topic: nil, body: "x")
+      ]
+      let ordinary = directory.appendingPathComponent("a")
+      let durable = directory.appendingPathComponent("b")
+      #expect(ProjectPersistence(baseDirectory: ordinary).saveGraph(posted))
+      #expect(ProjectPersistence(baseDirectory: durable).saveGraph(posted, durably: true))
+      let names = (try bytes(ordinary).keys.sorted(), try bytes(durable).keys.sorted())
+      #expect(names.0 == names.1)
+      #expect(
+        ProjectPersistence(baseDirectory: ordinary).loadGraph(path: path)
+          == ProjectPersistence(baseDirectory: durable).loadGraph(path: path))
+    }
+  }
+
+  // MARK: - Never on the wire
+
+  @Test
+  func snapshotsAndExportsLeaveTheMailOut() throws {
+    var carrying = graph
+    carrying.savedMail = SavedMail(followUps: [
+      SavedMail.FollowUp(
+        id: UUID(), nodeID: target.id, text: "secret", watchedPostID: nil, recorded: false,
+        resumesIfAbsent: false)
+    ])
+    #expect(carrying.wireSnapshot(revision: 1).savedMail == nil)
+    let decoded = try JSONDecoder().decode(
+      LoopGraph.self, from: JSONEncoder().encode(carrying))
+    #expect(decoded.savedMail == carrying.savedMail)
+
+    let bundle = ProjectPersistence(baseDirectory: FileManager.default.temporaryDirectory)
+      .createExportBundle(
+        for: [target.id], from: carrying, projectPath: path, includeMemory: false)
+    #expect(try #require(bundle).graphSnapshot.savedMail == nil)
+  }
+
+  @Test
+  func anUnreadableMailFieldDoesNotCostTheGraph() throws {
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(graph)) as? [String: Any])
+    object["savedMail"] = ["followUps": "from a later version"]
+    let decoded = try JSONDecoder().decode(
+      LoopGraph.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(decoded.nodes.count == 2)
+    #expect(decoded.savedMail == nil)
+  }
+
+  @Test
+  func theFileIsKeptWhenItsMailCannotBeRead() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-unreadable-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    #expect(persistence.saveGraph(graph))
+    let projects = directory.appendingPathComponent("projects")
+    let name = try #require(try bytes(directory).keys.first { $0.hasSuffix(".json") })
+    let file = projects.appendingPathComponent(name)
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    object["savedMail"] = ["followUps": "from a later version"]
+    let unreadable = try JSONSerialization.data(withJSONObject: object)
+    try unreadable.write(to: file)
+
+    for _ in 0..<2 {
+      let loaded = try #require(persistence.loadGraph(path: path))
+      #expect(loaded.nodes.count == 2)
+    }
+    let copies = try bytes(directory).filter { $0.key.contains(".damaged-") }
+    #expect(copies.map(\.value) == [unreadable])
+    #expect(persistence.saveGraph(graph))
+    #expect(try bytes(directory).filter { $0.key.contains(".damaged-") }.count == 1)
+    persistence.deleteGraph(path: path)
+    #expect(try bytes(directory).isEmpty)
+  }
+
+  @Test
+  func readableMailIsNotCopied() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-readable-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var carrying = graph
+    carrying.nodes[id: target.id]?.title = #"says "savedMail" in its title"#
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    #expect(persistence.saveGraph(carrying))
+    #expect(persistence.loadGraph(path: path)?.nodes.count == 2)
+    #expect(try bytes(directory).keys.allSatisfy { !$0.contains(".damaged-") })
+  }
+
+  @Test
+  func mailWrittenBeforeRelayedCommandsExistedStillReads() throws {
+    let mail = try JSONDecoder().decode(SavedMail.self, from: Data(#"{"followUps":[]}"#.utf8))
+    #expect(mail.isEmpty)
+  }
+
+  @Test
+  func anImportNeitherBringsMailNorDisturbsWhatIsWaiting() async throws {
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      try await withDirectory { directory in
+        let world = SavedMailWorld()
+        let store = store(directory, world)
+        await store.handle(.messageNode(target.id, text: "mine", from: nil, followUp: true))
+        var foreign = LoopGraph(
+          project: ProjectRef(path: "/other", name: "o"),
+          nodes: [LoopNode(title: "Imported", loopType: .turnBased, checkDescription: "?")])
+        foreign.savedMail = SavedMail(followUps: [
+          SavedMail.FollowUp(
+            id: UUID(), nodeID: target.id, text: "foreign", watchedPostID: nil, recorded: false,
+            resumesIfAbsent: false)
+        ])
+        await store.handle(.importNodes(GraphImportRequest(snapshot: foreign)))
+        #expect(await store.graph.nodes.count == 3)
+        #expect(await store.graph.savedMail == nil)
+        await world.set(.idle)
+        await wait { await !world.delivered.isEmpty }
+        #expect(await world.delivered == ["[graphcode] mine"])
+      }
+    }
+  }
+}
+
+private final class LockedStrings: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: [String] = []
+  var values: [String] { lock.withLock { stored } }
+  func append(_ value: String) { lock.withLock { stored.append(value) } }
+}
+
+private final class LockedGraphs: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: [LoopGraph] = []
+  var values: [LoopGraph] { lock.withLock { stored } }
+  func append(_ value: LoopGraph) { lock.withLock { stored.append(value) } }
+}

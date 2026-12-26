@@ -280,7 +280,9 @@ import GraphcodeKit
 
   let fileManager = FileManager.default
 
-  if let versionOutput = DaemonStartup.versionLine(arguments: CommandLine.arguments) {
+  if let versionOutput = DaemonStartup.versionLine(
+    arguments: CommandLine.arguments, isRampedOn: RemoteDaemons.isServing)
+  {
     FileHandle.standardOutput.write(Data(versionOutput.utf8))
     exit(0)
   }
@@ -305,9 +307,10 @@ import GraphcodeKit
     exit(1)
   }
 
-  let isHostWithOwnDaemon = HostDaemonMark.isPresent(in: supportDirectory)
+  let isHostWithOwnDaemon = RemoteDaemons.isHost(directory: supportDirectory)
+  let servesAtStart = RemoteDaemons.isServing
   let instanceLock: DaemonInstanceLock?
-  if RemoteDaemons.isRampedOn || isHostWithOwnDaemon {
+  if servesAtStart {
     do {
       instanceLock = try DaemonInstanceLock(
         supportDirectory: supportDirectory, socketURL: socketURL,
@@ -322,7 +325,7 @@ import GraphcodeKit
   }
 
   let path = socketURL.path
-  let listenBacklog: Int32 = RemoteDaemons.isRampedOn ? Int32(SOMAXCONN) : 8
+  let listenBacklog: Int32 = servesAtStart ? Int32(SOMAXCONN) : 8
 
   func bindSocket() -> Int32 {
     // Clear a stale socket file left behind by a previous run that didn't shut down cleanly.
@@ -486,7 +489,6 @@ import GraphcodeKit
   }
 
   let stalenessTimer = makeStalenessTimer()
-  let replayCleanupTask = RemoteDaemons.isRampedOn ? replayStore.startCleanup() : nil
 
   /// Bridges a blocking socket read onto a background queue so the `Task` awaiting it
   /// never blocks Swift concurrency's cooperative thread pool — the whole connection
@@ -702,6 +704,14 @@ import GraphcodeKit
   }
 
   DispatchQueue.global().async {
+    // Asked again while this runs, because the first project can be handed over, or the last
+    // one taken back. Not for every connection: it reads files, and a burst of clients
+    // overflows the short backlog while it does. A backlog is raised by listening again. The
+    // instance lock is only taken at the start: a second daemon probes the socket too, so it
+    // cannot take over one that is answering.
+    var isServing = servesAtStart
+    var asked = ContinuousClock.now
+    var replayCleanup = servesAtStart ? replayStore.startCleanup() : nil
     while true {
       let clientDescriptor =
         reclaimingListener?.accept() ?? accept(boundDescriptor, nil, nil)
@@ -714,7 +724,15 @@ import GraphcodeKit
           clientDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)
         )
       #endif
-      if RemoteDaemons.isRampedOn {
+      if ContinuousClock.now - asked >= .seconds(1) {
+        isServing = RemoteDaemons.isServing
+        asked = .now
+      }
+      if isServing {
+        if replayCleanup == nil {
+          listen(boundDescriptor, Int32(SOMAXCONN))
+          replayCleanup = replayStore.startCleanup()
+        }
         handleNegotiatedConnection(clientDescriptor)
       } else {
         handleConnection(clientDescriptor)
@@ -725,7 +743,7 @@ import GraphcodeKit
   // Without waiting for an app: after a reboot nobody may open this workspace's window.
   Task { await registry.startSessionRecovery() }
 
-  withExtendedLifetime((replayCleanupTask, instanceLock)) {
+  withExtendedLifetime(instanceLock) {
     dispatchMain()
   }
 #endif

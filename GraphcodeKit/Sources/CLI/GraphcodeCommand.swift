@@ -1042,6 +1042,14 @@ extension GraphcodeCommand {
     return String(full.prefix(budget)) + "…"
   }
 
+  /// What to print in place of the usual line when a message or post waits for a machine
+  /// that cannot be reached, or `nil` when it does not wait.
+  public static func renderWaiting(_ graph: LoopGraph) -> String? {
+    graph.waitsForHost.map {
+      "saved — waiting for \($0), it goes out when that machine can be reached"
+    }
+  }
+
   /// `mail post`'s answer — the sequence number is what the author's own log and
   /// any replier's `node send` can refer to the note by. Read off the digest of the
   /// graph the post came back on; `topic` is the one the caller typed, spelled the way

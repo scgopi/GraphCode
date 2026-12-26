@@ -141,9 +141,9 @@ struct DaemonSingleInstanceTests {
   func theMarkIsTheFileHostSetupWrites() throws {
     let dir = try makeTempSupportDir()
     defer { try? FileManager.default.removeItem(at: dir) }
-    #expect(!HostDaemonMark.isPresent(in: dir))
+    #expect(!RemoteDaemons.isHost(directory: dir))
     try Data("{}".utf8).write(to: dir.appendingPathComponent("host-daemon.on"))
-    #expect(HostDaemonMark.isPresent(in: dir))
+    #expect(RemoteDaemons.isHost(directory: dir))
   }
 
   @Test

@@ -1,0 +1,14 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+  name: "relay-crash",
+  platforms: [.macOS(.v15)],
+  dependencies: [
+    .package(name: "graphcode", path: "../../..")
+  ],
+  targets: [
+    .executableTarget(
+      name: "relay-crash",
+      dependencies: [.product(name: "GraphcodeKit", package: "graphcode")])
+  ])

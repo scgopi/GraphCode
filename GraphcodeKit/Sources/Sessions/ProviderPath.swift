@@ -59,7 +59,7 @@ public enum ProviderPath {
       if found { await FoundCache.shared.record(executable) }
       return found
     #else
-      if RemoteDaemons.isRampedOn {
+      if RemoteDaemons.isServing {
         do {
           _ = try ZshLocator.requireExecutablePath()
         } catch {
@@ -95,7 +95,7 @@ public enum ProviderPath {
       guard NodRuntimeLocator.binaryURL() == nil else { return nil }
       return LaunchFailure(executable: executable, backend: node.backend)
     }
-    if RemoteDaemons.isRampedOn, ZshLocator.binaryPath() == nil {
+    if RemoteDaemons.isServing, ZshLocator.binaryPath() == nil {
       return LaunchFailure(executable: "zsh", backend: node.backend)
     }
     guard await isOnPath(executable) == false else { return nil }

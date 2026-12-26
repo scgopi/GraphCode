@@ -39,10 +39,13 @@ public actor RelayLedger {
 
   public func contains(_ id: UUID) -> Bool { applied.contains(id) }
 
+  func known(among ids: Set<UUID>) -> Set<UUID> { ids.intersection(applied) }
+
   /// Returns once the id is on the disk. Acknowledge only after that.
   public func record(_ command: RelayedCommand) throws {
     guard !applied.contains(command.id) else { return }
     let entry = Entry(id: command.id, origin: command.origin)
+    if journal.isTorn { try journal.rewrite(entries) }
     try journal.append(entry)
     entries.append(entry)
     applied.insert(entry.id)

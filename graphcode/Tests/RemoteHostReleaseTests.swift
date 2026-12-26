@@ -78,7 +78,9 @@ struct RemoteHostReleaseTests {
     @Test
     func aReleasedForwarderStopsItsSSHAndStaysStopped() async throws {
       let marker = "sleep 33\(Int.random(in: 1000...9999))"
-      let forwarder = RemoteSocketForwarder { _ in
+      let home = FileManager.default.temporaryDirectory
+        .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true)
+      let forwarder = try RemoteSocketForwarder(logHome: throwawayHome(home)) { _ in
         RemoteSocketForwarder.sshForwardScript(
           claim: "printf 'free:/remote'", check: "printf ino:5", forward: marker,
           host: "build-box")
