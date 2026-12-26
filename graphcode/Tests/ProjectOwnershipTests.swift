@@ -131,6 +131,9 @@ import Testing
     try seen.record(3, forMacName: "ssh://dev@host/work/")
     #expect(try seen.number(ofMacName: "ssh://dev@host/work") == 3)
 
+    try seen.record(0, forMacName: "ssh://dev@host/work")
+    #expect(try seen.number(ofMacName: "ssh://dev@host/work") == 0)
+
     try "damaged".write(to: seen.fileURL, atomically: true, encoding: .utf8)
     #expect(throws: SeenOwnership.SeenError.damaged) {
       try seen.record(4, forMacName: "ssh://dev@host/work")
@@ -162,6 +165,15 @@ import Testing
     #expect(
       try ownership("gc:number=4\ngc:owner=host\ngc:path=/work\n")
         == ProjectOwnership(number: 4, owner: .host, path: "/work"))
+    #expect(
+      try ownership("gc:number=4\ngc:owner=host\ngc:path=/work\ngc:by=\(attempt)\n")
+        == ProjectOwnership(
+          number: 4, owner: .host, path: "/work", attempt: UUID(uuidString: attempt)))
+    for by in ["", "somebody", "\(attempt)0"] {
+      #expect(throws: HostSetupError.self) {
+        try ownership("gc:number=4\ngc:owner=host\ngc:path=/work\ngc:by=\(by)\n")
+      }
+    }
     #expect(throws: HostSetupError.self) { try ownership("gc:number=4\ngc:owner=none\ngc:path=/w") }
     #expect(throws: HostSetupError.self) { try ownership("gc:owner=mac\ngc:path=/w") }
   }

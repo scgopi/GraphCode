@@ -469,31 +469,66 @@ enum HostSetupScript {
       case $owner in mac|host) ;; *) fail damaged-record "$file";; esac
       [ "$(cat "$file")" = "$(record "$by" "$number" "$owner")" ] || fail damaged-record "$file"
     }
-    say_record() { say number "$number"; say owner "$owner"; say path "$real"; }
+    say_record() {
+      say number "$number"; say owner "$owner"; say path "$real"
+      [ -z "$by" ] || say by "$by"
+    }
     owner() { find_record "$1"; say_record; }
-    own() {
+    # PATH OWNER NUMBER ATTEMPT. Returns 1 when this attempt has already done it.
+    find_number() {
       case $2 in mac|host) ;; *) fail bad-request owner;; esac
       case $3 in ''|*[!0-9]*|??????????*) fail bad-request number;; esac
       case $4 in ''|*[!0-9A-F-]*) fail bad-request attempt;; esac
       locked
       find_record "$1"
       # The same attempt again, after its answer was lost.
-      if [ "$by" = "$4" ] && [ "$owner" = "$2" ] && [ "$number" = $(($3 + 1)) ]; then say_record; return 0; fi
+      if [ "$by" = "$4" ] && [ "$owner" = "$2" ] && [ "$number" = $(($3 + 1)) ]; then return 1; fi
       if [ "$number" != "$3" ]; then say_record; fail owner-changed; fi
-      if [ "$2" = host ]; then
-        [ -e "$G/host-daemon.on" ] && daemon_pid >/dev/null || fail not-running
-      fi
+    }
+    write_next() { # OWNER ATTEMPT
       mkdir -p "$G/ownership" || fail not-writable "$G/ownership"
-      number=$((number + 1)); owner=$2
-      record "$4" "$number" "$owner" >"$G/ownership/.new" && { sync "$G/ownership/.new" 2>/dev/null || sync; } \
+      number=$((number + 1)); owner=$1; by=$2
+      record "$by" "$number" "$owner" >"$G/ownership/.new" && { sync "$G/ownership/.new" 2>/dev/null || sync; } \
         && mv -f "$G/ownership/.new" "$file" || fail not-writable "$file"
       sync "$G/ownership" 2>/dev/null || sync
+    }
+    own() {
+      if find_number "$@"; then
+        if [ "$2" = host ]; then
+          [ -e "$G/host-daemon.on" ] && daemon_pid >/dev/null || fail not-running
+        fi
+        write_next "$2" "$4"
+      fi
+      say_record
+    }
+    # Never changes the owner, so it needs neither the ramp nor a running daemon.
+    raise() {
+      if find_number "$@"; then
+        if [ "$owner" != "$2" ]; then say_record; fail owner-changed; fi
+        write_next "$2" "$4"
+      fi
+      say_record
+    }
+    # Only the first record of a project can go: a higher number is known to some Mac.
+    disown() {
+      [ "$2" = 1 ] || fail bad-request number
+      case $3 in ''|*[!0-9A-F-]*) fail bad-request attempt;; esac
+      locked
+      find_record "$1"
+      if [ "$number" = 0 ]; then say_record; return 0; fi
+      if [ "$by" != "$3" ] || [ "$owner" != mac ] || [ "$number" != "$2" ]; then say_record; fail owner-changed; fi
+      rm -f "$file" || fail not-writable "$file"
+      sync "$G/ownership" 2>/dev/null || sync
+      rmdir "$G/ownership" 2>/dev/null
+      number=0; owner=none; by=
       say_record
     }
 
     case ${1:-} in
       owner) [ $# = 2 ] || fail bad-request; owner "$2";;
+      disown) [ $# = 4 ] || fail bad-request; disown "$2" "$3" "$4";;
       own) [ $# = 5 ] || fail bad-request; own "$2" "$3" "$4" "$5";;
+      raise) [ $# = 5 ] || fail bad-request; raise "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;
       receive) [ $# = 4 ] || fail bad-request; receive "$2" "$3" "$4";;
       start) [ $# = 2 ] || fail bad-request; start "$2";;

@@ -31,10 +31,11 @@ public struct SeenOwnership: Sendable {
     try load()[ProjectRegistry.canonicalize(macName)] ?? 0
   }
 
+  /// 0 forgets the project, for a handover that was undone together with its record.
   public func record(_ number: Int, forMacName macName: String) throws {
     try Self.writeLock.withLock {
       var numbers = try load()
-      numbers[ProjectRegistry.canonicalize(macName)] = number
+      numbers[ProjectRegistry.canonicalize(macName)] = number == 0 ? nil : number
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
       try DurableFile.createDirectory(fileURL.deletingLastPathComponent())
