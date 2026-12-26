@@ -97,15 +97,23 @@ actor HandoverEngine {
   /// won goes on instead, and says so with its outcome.
   func cancel(_ macName: String) async throws -> Outcome? {
     let macName = ProjectRegistry.canonicalize(macName)
-    cancelled.insert(macName)
-    guard !busy.contains(macName) else { return .waiting("it stops at the next step") }
-    return try await resume(macName)
+    guard !busy.contains(macName) else {
+      cancelled.insert(macName)
+      return .waiting("it stops at the next step")
+    }
+    guard let record = try records.load(macName) else { return nil }
+    return try await drive(record, isCalledOff: true)
   }
 
   // MARK: - Passes
 
-  private func drive(_ start: HandoverRecord) async throws -> Outcome {
+  /// `cancelled` names only projects in `busy`: a mark left behind would call off the next
+  /// handover.
+  private func drive(
+    _ start: HandoverRecord, isCalledOff: Bool = false
+  ) async throws -> Outcome {
     busy.insert(start.macName)
+    if isCalledOff { cancelled.insert(start.macName) }
     defer {
       busy.remove(start.macName)
       cancelled.remove(start.macName)
