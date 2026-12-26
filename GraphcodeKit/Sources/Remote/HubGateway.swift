@@ -140,7 +140,10 @@ actor HubGateway {
       || lastRecents().contains { ProjectRegistry.canonicalize($0.path) == path }
     guard isKnown else { return nil }
     var graph = graphs.load(path) ?? .unseen(path)
-    graph.project.name += " (the Mac is not connected, so this may be old)"
+    if case .project(var project) = graph.scope {
+      project.name += " (the Mac is not connected, so this may be old)"
+      graph.scope = .project(project)
+    }
     return graph
   }
 
