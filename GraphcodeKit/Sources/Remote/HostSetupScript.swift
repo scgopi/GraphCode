@@ -510,7 +510,7 @@ enum HostSetupScript {
       say_record
     }
     # Only the first record of a project can go: a higher number is known to some Mac.
-    disown() {
+    unrecord() {
       [ "$2" = 1 ] || fail bad-request number
       case $3 in ''|*[!0-9A-F-]*) fail bad-request attempt;; esac
       locked
@@ -526,7 +526,7 @@ enum HostSetupScript {
 
     case ${1:-} in
       owner) [ $# = 2 ] || fail bad-request; owner "$2";;
-      disown) [ $# = 4 ] || fail bad-request; disown "$2" "$3" "$4";;
+      unrecord) [ $# = 4 ] || fail bad-request; unrecord "$2" "$3" "$4";;
       own) [ $# = 5 ] || fail bad-request; own "$2" "$3" "$4" "$5";;
       raise) [ $# = 5 ] || fail bad-request; raise "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;

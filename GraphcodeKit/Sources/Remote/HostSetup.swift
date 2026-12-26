@@ -11,12 +11,12 @@ import Foundation
 /// runs its own daemon must stay repairable and removable without it.
 public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
-    case check, receive, start, restart, status, remove, owner, own, raise, disown
+    case check, receive, start, restart, status, remove, owner, own, raise, unrecord
 
     /// Above what the script can take when each of its own waits runs out.
     var timeout: Duration {
       switch self {
-      case .check, .status, .owner, .own, .raise, .disown: return .seconds(90)
+      case .check, .status, .owner, .own, .raise, .unrecord: return .seconds(90)
       case .receive: return .seconds(900)
       case .start: return .seconds(420)
       case .restart, .remove: return .seconds(240)
@@ -111,7 +111,7 @@ public struct HostSetup: Sendable {
   /// still the one `attempt` made. Only while no request to make the host the owner can have
   /// been sent: one still on its way would find the project as if nothing had happened.
   public func removeRecord(madeBy attempt: UUID) async throws {
-    let answer = try await run(.disown, [location.remotePath, "1", attempt.uuidString])
+    let answer = try await run(.unrecord, [location.remotePath, "1", attempt.uuidString])
     guard try Self.ownership(from: answer) == nil else {
       throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
     }

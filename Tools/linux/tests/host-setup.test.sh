@@ -193,9 +193,9 @@ whole_life() { # systemd|detached
   has "raising cannot hand it over" "$(drive_flag_off raise host 1 "$two")" '^code=owner-changed$'
   has "nor can the flag be left off for a handover" "$(drive_flag_off own host 1 "$two")" 'error='
   has "the Mac still owns it, with the same number" "$(drive owner)" '^record=mac 1$'
-  has "another attempt may not remove it" "$(drive disown "$two")" '^code=owner-changed$'
-  has "the attempt that made it may" "$(drive disown "$one")" '^record=none$'
-  has "and may ask again" "$(drive disown "$one")" '^record=none$'
+  has "another attempt may not remove it" "$(drive unrecord "$two")" '^code=owner-changed$'
+  has "the attempt that made it may" "$(drive unrecord "$one")" '^record=none$'
+  has "and may ask again" "$(drive unrecord "$one")" '^record=none$'
   expect "the host is as it was" "$(sudo ls "/home/$user/.graphcode/ownership" 2>/dev/null; mac_may)" yes
   has "the host takes the project" "$(drive own host 0 "$one")" '^record=host 1$'
   has "the same attempt again is accepted" "$(drive own host 0 "$one")" '^record=host 1$'
@@ -203,12 +203,12 @@ whole_life() { # systemd|detached
   has "nor is taking it back with the old number" "$(drive own mac 0 "$two")" '^code=owner-changed$'
   expect "no Mac may launch it now" "$(mac_may)" no
   has "raising cannot take it back" "$(drive_flag_off raise mac 1 "$two")" '^code=owner-changed$'
-  has "a record of the host stays" "$(drive disown "$one")" '^code=owner-changed$'
+  has "a record of the host stays" "$(drive unrecord "$one")" '^code=owner-changed$'
   has "removal is refused while the host owns a project" "$(drive remove)" '^code=still-owns$'
   record="$(sudo -u "$user" sh -c "ls /home/$user/.graphcode/ownership/*.json")"
   sudo -u "$user" cp "$record" "/home/$user/record-aside"
   sudo -u "$user" sh -c "echo damaged >$record"
-  has "a damaged record is not removed" "$(drive disown "$one")" '^code=damaged-record$'
+  has "a damaged record is not removed" "$(drive unrecord "$one")" '^code=damaged-record$'
   has "a damaged record is reported" "$(drive owner)" '^code=damaged-record$'
   has "and not overwritten" "$(drive own mac 1 "$two")" '^code=damaged-record$'
   expect "and no Mac may launch the project" "$(mac_may)" no
@@ -216,7 +216,7 @@ whole_life() { # systemd|detached
   expect "a refused removal stops nothing" "$(daemon_pid)" "$after"
   sudo -u "$user" cp "/home/$user/record-aside" "$record"
   has "the Mac takes the project back" "$(drive own mac 1 "$two")" '^record=mac 2$'
-  has "a raised record stays" "$(drive disown "$two")" '^code=owner-changed$'
+  has "a raised record stays" "$(drive unrecord "$two")" '^code=owner-changed$'
   has "the number of the Mac's own project rises, flag off" "$(drive_flag_off raise mac 2 "$one")" '^record=mac 3$'
   has "the same attempt again is accepted" "$(drive_flag_off raise mac 2 "$one")" '^record=mac 3$'
   has "a request with the old number then fails" "$(drive own host 2 "$two")" '^code=owner-changed$'
