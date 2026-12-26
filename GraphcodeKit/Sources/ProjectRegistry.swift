@@ -1232,6 +1232,19 @@ public actor ProjectRegistry {
         return ProjectRegistryCommandResult(error: "the names could not be taken: \(error)")
       }
 
+    case .hostSettings, .followedTemplates:
+      guard case .v2 = channel.mode, RemoteDaemons.isHost(directory: persistenceDirectory) else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      if let refusal = await HostSupplies.keep(command, in: persistenceDirectory) {
+        return ProjectRegistryCommandResult(error: refusal)
+      }
+      if case .followedTemplates(let templates) = command {
+        await stores[templates.projectPath]?.recheckMissingTemplates()
+      } else {
+        for store in stores.values { await store.recheckStrictReasons() }
+      }
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1301,7 +1314,7 @@ public actor ProjectRegistry {
       }
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
-      .importProjectChecked, .relayedCommand, .nameProjects:
+      .importProjectChecked, .relayedCommand, .nameProjects, .hostSettings, .followedTemplates:
       return nil
     }
   }
@@ -2197,6 +2210,9 @@ public actor ProjectRegistry {
       // `TemplateStorage`.
       onResolveTemplate: { templateID, projectPath in
         TemplateStorage.shared.template(withID: templateID, projectPath: projectPath)
+      },
+      onReadStrictReason: { [persistenceDirectory] in
+        HostSettingsFile(directory: persistenceDirectory).strictReason(for: $0)
       },
       // Read fresh per command, the way the heartbeat toggle is: the app resolving
       // the beta ramp (or a hand edit) applies to the next post with no restart.

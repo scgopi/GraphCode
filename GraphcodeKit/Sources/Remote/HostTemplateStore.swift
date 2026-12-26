@@ -2,17 +2,27 @@ import Foundation
 
 extension FollowedTemplates {
   /// The templates from `storage`'s own folder that `graph`'s loops follow. A project's own
-  /// templates are on the machine the project is on. Throws when the set is too large to send.
+  /// templates are on the machine the project is on. Throws when the set is too large to send,
+  /// or when a followed template may be in a file that cannot be read.
   public init(followedIn graph: LoopGraph, storage: TemplateStorage = .shared) throws {
     let followed = Set(graph.nodesAtAnyDepth.compactMap { $0.templateFollow?.id })
     var files: [UUID: FollowedTemplate] = [:]
-    for template in followed.isEmpty ? [] : storage.load(projectPath: nil)
-    where followed.contains(template.id) && files[template.id] == nil {
-      let url = storage.homeDirectory.appendingPathComponent(template.fileName)
-      guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+    var unreadable: [String] = []
+    for url in followed.isEmpty ? [] : try storage.homeFiles() {
+      guard let text = try? String(contentsOf: url, encoding: .utf8),
+        let template = TemplateFileCodec.decode(text, origin: .home)
+      else {
+        unreadable.append(url.lastPathComponent)
+        continue
+      }
+      guard followed.contains(template.id), files[template.id] == nil else { continue }
       files[template.id] = FollowedTemplate(
-        id: template.id, fileName: template.fileName, text: text,
+        id: template.id, fileName: url.lastPathComponent, text: text,
         sha256: GraphcodeSHA256.hex(Data(text.utf8)))
+    }
+    // It may be the one that is missing, and leaving it out would delete the host's copy.
+    if files.count < followed.count, let name = unreadable.first {
+      throw UnreadableTemplate(name: name)
     }
     self.init(
       projectPath: graph.project.path,
@@ -23,6 +33,12 @@ extension FollowedTemplates {
       throw ValidationError.tooLarge
     }
   }
+}
+
+struct UnreadableTemplate: Error, Equatable, LocalizedError {
+  let name: String
+
+  var errorDescription: String? { "the template file \(name) cannot be read" }
 }
 
 /// The templates a Mac sent for the projects this host runs:

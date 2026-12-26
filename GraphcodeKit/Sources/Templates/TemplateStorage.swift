@@ -67,6 +67,22 @@ public struct TemplateStorage: Sendable {
       }
   }
 
+  /// The files in the home folder in the order `load` takes them. Throws when the folder is
+  /// there and cannot be listed.
+  func homeFiles() throws -> [URL] {
+    do {
+      return try FileManager.default.contentsOfDirectory(
+        at: homeDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+      )
+      .filter { $0.pathExtension == "md" }
+      .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      return []
+    } catch {
+      throw UnreadableTemplate(name: homeDirectory.lastPathComponent)
+    }
+  }
+
   /// Reads one directory. Unreadable files are skipped, not fatal: a half-written
   /// file from an editor, or one an older build wrote differently, must not take
   /// the whole library down.
