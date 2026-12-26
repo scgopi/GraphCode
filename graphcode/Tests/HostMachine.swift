@@ -163,6 +163,11 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
     return record
   }
 
+  func startOwnership(secondsAgo: TimeInterval) throws {
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -secondsAgo)], ofItemAtPath: file.path)
+  }
+
   private func record() throws -> [String: String] {
     guard let record = try owner() else {
       return ["number": "0", "owner": "none", "path": project]

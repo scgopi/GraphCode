@@ -1267,7 +1267,13 @@ public actor ProjectRegistry {
       case .project(let canonicalPath):
         switch await place(of: canonicalPath) {
         case .here, .held: break
-        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .unknown(let reason):
+          let refused = ProjectRegistryCommandResult(error: reason)
+          // Older messages for the new owner are still held here, and it goes behind them.
+          guard inner.maySaveForLater, holds.reason(canonicalPath) != nil else { return refused }
+          return await gated(inner, in: canonicalPath, for: connectionID, mode: channel.mode) {
+            refused
+          }
         case .hosted(let project):
           return await run(inner, in: project, for: connectionID, mode: channel.mode)
         }
@@ -2545,7 +2551,8 @@ public actor ProjectRegistry {
   }
 
   /// Gives the messages held on this Mac to the project's host, then takes commands again.
-  func handOn(_ path: String) async throws {
+  /// False when the host does not have them all by the time it stops waiting for them.
+  func handOn(_ path: String) async throws -> Bool {
     guard releasing.insert(path).inserted else {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
@@ -2558,6 +2565,9 @@ public actor ProjectRegistry {
     }
     try? appliedRecord(path).forgetApplied()
     holds.open(path)
+    let deadline = ContinuousClock.now + .seconds(HandoverArrivals.longestWait)
+    do { try await hub.sendAll(for: path, until: deadline) } catch { return false }
+    return true
   }
 
   /// A daemon that died during a release left messages that nobody else comes back for.

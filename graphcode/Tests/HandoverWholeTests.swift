@@ -32,7 +32,15 @@ struct HandoverWholeTests: ProjectHubTesting {
     let told: Told
     let node: LoopNode
     let hostLaunches: Counter
+    let hostRegistry: ProjectRegistry
     var project: String { mac.remote }
+
+    /// A loop's program on the host.
+    func hostWindow() async -> Window {
+      let window = Window()
+      await hostRegistry.addConnection(id: window.id, connection: window, mode: .v1)
+      return window
+    }
 
     func ended(isUndone: Bool = false) async -> HandoverProgress.Outcome? {
       for _ in 0..<600 {
@@ -78,7 +86,7 @@ struct HandoverWholeTests: ProjectHubTesting {
         try await body(
           World(
             mac: mac, host: host, director: director, told: told, node: node,
-            hostLaunches: launches))
+            hostLaunches: launches, hostRegistry: hostRegistry))
       }
     }
   }
@@ -346,6 +354,48 @@ struct HandoverWholeTests: ProjectHubTesting {
 }
 
 extension HandoverWholeTests {
+  /// What the Mac held cannot get to the host, and a loop there goes on writing. After the time
+  /// the host waits, the new one may go first.
+  @Test(arguments: [true, false])
+  func aLinkCutInDeliverDoesNotLetNewMessagesPass(_ isBackInTime: Bool) async throws {
+    try await withWorld { world in
+      let rig = world.mac.rig
+      let path = ProjectRegistry.canonicalize(rig.projectOnHost)
+      let there = ProjectPersistence(baseDirectory: world.host.support)
+      let posts = { there.loadGraph(path: path)?.mailroom.map(\.body) ?? [] }
+      world.host.hold("call start")
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await waits(world, for: "call start"))
+      let window = await world.mac.window()
+      await world.mac.registry.handle(
+        .graphCommand(
+          projectPath: world.project, command: .mailroomPost(text: "old", topic: nil, from: nil)),
+        connectionID: window.id)
+      try rig.cut(true)
+      let loop = await world.hostWindow()
+      await world.hostRegistry.handle(
+        .graphCommand(
+          projectPath: path, command: .mailroomPost(text: "new", topic: nil, from: nil)),
+        connectionID: loop.id)
+      world.host.letOn()
+      if isBackInTime {
+        try await Task.sleep(for: .seconds(2))
+        await world.hostRegistry.followArrivals()
+        #expect(posts() == [])
+        #expect(!world.host.steps.contains("call delivered"))
+      } else {
+        try world.host.startOwnership(secondsAgo: HandoverArrivals.longestWait + 1)
+        await world.hostRegistry.followArrivals()
+        #expect(await settles { posts() == ["new"] })
+      }
+      try rig.cut(false)
+      #expect(await world.ended() == .finished)
+      #expect(await settles { posts() == (isBackInTime ? ["old", "new"] : ["new", "old"]) })
+      #expect(await loop.errors.isEmpty)
+      #expect(await window.errors.isEmpty)
+    }
+  }
+
   @Test
   func aHostThatOwnsAProjectKeepsItsDaemon() async throws {
     try await withWorld { world in
