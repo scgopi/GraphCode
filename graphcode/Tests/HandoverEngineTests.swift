@@ -370,6 +370,8 @@ import Testing
   func aFirstHandoverThatIsUndoneLeavesNoRecord() async throws {
     let world = try await world(readyFor: .toHost)
     defer { world.remove() }
+    // Something else on the Mac may have read the fence's number in the meantime.
+    world.macSees(1)
     world.damagesCopies = true
     guard case .undone(let reason) = try await begin(world, .toHost) else {
       Issue.record("it was not undone")

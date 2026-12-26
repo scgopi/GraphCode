@@ -128,6 +128,8 @@ final class HandoverWorld: @unchecked Sendable {
   /// For another project, before this one is handed over.
   func startHostDaemon() { locked { hostRuns = true } }
 
+  func macSees(_ number: Int) { locked { seen = number } }
+
   func pass(_ seconds: TimeInterval) { locked { clock += seconds } }
 
   private func call<Value>(
