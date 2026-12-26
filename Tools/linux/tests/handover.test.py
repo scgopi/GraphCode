@@ -616,26 +616,28 @@ class World:
             return [post["body"] for post in found.get("posts", [])]
         return []
 
-    def send_all_ways(self, title):
+    def send_all_ways(self, title, ways=4):
+        """The first `ways` of: Mac to project, loop to its project, loop to the Mac, Mac to a loop."""
         mac, host, busy = self.mac, self.host, self.loops[0]
         project = lambda: self.room(mac, self.path)  # noqa: E731
-        return [
-            Sender(
+        senders = [
+            lambda: Sender(
                 self, f"{title}, Mac to project",
                 lambda text: mac.graphcode("mail", "post", self.path, text), project),
-            Sender(
+            lambda: Sender(
                 self, f"{title}, loop to its project",
                 lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project,
                 gap=self.order_gap(title)),
-            Sender(
+            lambda: Sender(
                 self, f"{title}, loop to a project of the Mac",
                 lambda text: host.graphcode("mail", "post", mac.local, text, session=busy),
                 lambda: self.room(mac, mac.local)),
-            Sender(
+            lambda: Sender(
                 self, f"{title}, Mac to a loop",
                 lambda text: mac.graphcode("node", "send", self.path, self.busy, text),
                 lambda: host.typed(self.loops[0]), 2),
         ]
+        return [start() for start in senders[:ways]]
 
     def reaches(self, node, session, text):
         sent = self.mac.graphcode("node", "send", self.path, node, text)
@@ -855,7 +857,7 @@ def in_every_step(world, name, act):
 def disturbed(world, act):
     world.make_project()
     for name, owner in (("handOver", "host"), ("takeBack", "mac")):
-        senders = world.send_all_ways(name)[:2]
+        senders = world.send_all_ways(name, 2)
         time.sleep(2)
         in_every_step(world, name, act)
         time.sleep(5)
@@ -991,6 +993,45 @@ def link_silent(world):
         world.check(owner, f"{name}, silent in {place}")
 
 
+def mac_gone(world):
+    """The Mac goes away as soon as the host owns the project, and stays away for minutes. What the
+    host's loops sent before lies in the host's own outbox."""
+    world.make_project()
+    posts = world.send_all_ways("over", 2)
+    between = world.send_between_loops("over")
+    time.sleep(5)
+    since = world.begin("handOver")
+    after_own = TO_HOST[TO_HOST.index("own") + 1:]
+    until(lambda: world.mac.place() in (*after_own, None), HANDOVER_LIMIT, 0.003)
+    world.mac.stop(signal.SIGKILL)
+    gone, step = time.monotonic(), world.mac.step()
+    world.expect(f"the Mac goes away in {step}, after own", step in after_own, step)
+    posts[0].stop()
+    time.sleep(20)
+    posts[1].stop()
+    between.stop()
+
+    there = {
+        posts[1]: lambda: world.room(world.host, world.host.project),
+        between: lambda: world.host.typed(world.loops[0])}
+    for limit in (30, 90, 240):
+        time.sleep(max(0, gone + limit - time.monotonic()))
+        for sender, arrived in there.items():
+            got = [t for t in sender.sent if any(t in line for line in arrived())]
+            missing = [t for t in sender.sent if t not in got]
+            world.say(
+                f"     {world.name}: {time.monotonic() - gone:.0f} s without the Mac, {sender.title}: "
+                f"{len(got)} of {len(sender.sent)} are there, missing {runs(missing)}")
+    world.same("the host owns the project all the time", (world.host.owner() or ("mac",))[0], "host")
+    world.same("and keeps both sessions", world.host.sessions(), world.before)
+
+    world.mac.start()
+    world.same("the handover ends once the Mac is back", world.finish(since) in ("finished", "over"), True)
+    for sender in (*posts, between):
+        sender.judge()
+    world.check("host", "after the Mac came back")
+
+
 def host_clock(world):
     """The Mac is gone for good after the freeze. The host works again when its clock ends, and
     what is done there meanwhile gets to the Mac with a later copy."""
@@ -1066,6 +1107,7 @@ SCENARIOS = {
     "second_mac": (second_mac, "systemd"),
     "link_silent": (link_silent, "systemd"),
     "host_away": (host_away, "systemd"),
+    "mac_gone": (mac_gone, "systemd"),
     "host_clock": (host_clock, "systemd"),
 }
 # Waits for 15 real minutes, so it runs only when it is named.
