@@ -92,6 +92,15 @@ import Testing
     expectOneOwner(world, .host, "second handover")
   }
 
+  @Test(arguments: [true, false])
+  func theHostHearsOfTheEndOfDeliverOnlyWhenEverythingIsThere(_ isUnderWay: Bool) async throws {
+    let world = try await world(readyFor: .toHost)
+    defer { world.remove() }
+    world.heldIsUnderWay = isUnderWay
+    #expect(try await begin(world, .toHost) == .finished)
+    #expect(world.calls.contains("host delivered") != isUnderWay)
+  }
+
   @Test(arguments: [Direction.toHost, .toMac])
   func theFaultsReachEveryPoint(_ direction: Direction) async throws {
     let world = try await world(readyFor: direction)

@@ -33,13 +33,20 @@ struct HandoverPreview: Equatable, Sendable {
   var startsAfterReboot = true
 }
 
-enum HandoverFailure: Error, Equatable {
+enum HandoverFailure: Error, Equatable, CustomStringConvertible {
   /// No answer. What was asked may have been done, or may still be done.
   case unreachable(String)
   /// Not done, and asking again will not help.
   case refused(String)
   /// Not done: the number is not the one that was expected.
   case ownerChanged(HandoverOwner)
+
+  var description: String {
+    switch self {
+    case .unreachable(let reason), .refused(let reason): return reason
+    case .ownerChanged: return "the project's owner has changed"
+    }
+  }
 }
 
 /// The calls either machine answers. Each has its own time limit, can be repeated, and has
@@ -81,8 +88,9 @@ protocol HandoverMac: HandoverSide {
   func note(_ number: Int, _ record: HandoverRecord) async throws
   /// Puts the project on the delegated list or takes it off, and has the hub follow at once.
   func follow(_ owner: ProjectOwnership.Owner, _ record: HandoverRecord) async throws
-  /// Hands what was held to the new owner, each with its id, then stops holding.
-  func deliver(_ record: HandoverRecord) async throws
+  /// Hands what was held to the new owner, each with its id, then stops holding. False when
+  /// some of it is still on its way.
+  func deliver(_ record: HandoverRecord) async throws -> Bool
 }
 
 protocol HandoverHost: HandoverSide {
@@ -110,6 +118,8 @@ protocol HandoverHost: HandoverSide {
   func restoreSettings(_ record: HandoverRecord) async throws
   /// Does nothing while the host owns any project.
   func removeService(_ record: HandoverRecord) async throws
+  /// Every message this Mac held is there, so the host need not hold back newer ones.
+  func delivered(_ record: HandoverRecord) async throws
   /// Forgets the project and every name of it, and checks that the Mac's name is refused.
   func letGo(_ record: HandoverRecord) async throws
   /// The attempt is over: no call of it has an effect any more, except this one again.

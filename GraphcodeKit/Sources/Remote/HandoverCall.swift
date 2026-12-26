@@ -8,6 +8,8 @@ import Foundation
 struct HandoverCall: Codable, Equatable, Sendable {
   enum Name: String, Codable, Sendable {
     case freeze, thaw, bundle, stage, manifest, install, putBack, discard, start, letGo, close
+    /// The Mac has handed on every message it held.
+    case delivered
     /// Belongs to no handover: it changes nothing, and answers with `HostInspection`.
     case inspect
   }
@@ -23,6 +25,8 @@ struct HandoverCall: Codable, Equatable, Sendable {
   var position: HandoverRecord.Position
   /// The project's real path on the host.
   var project: String
+  /// What the Mac calls it.
+  var macName: String?
   /// Seconds for the effect on the host, shorter than the Mac waits.
   var limit: TimeInterval
 
@@ -113,6 +117,7 @@ extension HandoverAnswer {
       func thaw(_ project: String, limit: TimeInterval) throws
       func start(_ project: String, limit: TimeInterval) throws
       func letGo(_ project: String, limit: TimeInterval) throws
+      func delivered(_ project: String, limit: TimeInterval) throws
     }
 
     /// The daemon gives up before this process does, so that its reason reaches the Mac.
@@ -213,6 +218,7 @@ extension HandoverAnswer {
         let files = HandoverFiles(
           supportDirectory: supportDirectory, project: call.project, id: call.id)
         let freezes = HandoverFreezes(supportDirectory: supportDirectory)
+        let arrivals = HandoverArrivals(supportDirectory: supportDirectory)
         let limit = (end - ContinuousClock.now).inSeconds
         switch call.name {
         case .freeze:
@@ -232,10 +238,15 @@ extension HandoverAnswer {
         case .stage: try files.stage(HandoverBundle(encoded: body))
         case .manifest:
           return (HandoverAnswer(manifest: try files.stagedBundle()?.manifest), Data())
-        case .install: try files.install()
-        case .putBack: try files.putBack()
+        case .install:
+          try files.install()
+          if let macName = call.macName { try arrivals.expect(call.project, macName: macName) }
+        case .putBack:
+          try arrivals.forget(call.project)
+          try files.putBack()
         case .discard: try files.discard()
         case .start: try daemon.start(call.project, limit: limit)
+        case .delivered: try daemon.delivered(call.project, limit: limit)
         case .letGo:
           try daemon.letGo(call.project, limit: limit)
           // Last: until the daemon has forgotten the project, it must not open it again.

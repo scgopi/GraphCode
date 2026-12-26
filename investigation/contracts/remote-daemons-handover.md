@@ -75,7 +75,7 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 - When the host is found to have thawed itself, at the copy or at any step up to `own`, the
   take back starts again at its freeze. After three such rounds in one pass it waits.
 - An undo removes the copy before the service: the program that removes it goes with the
-  service.
+  service. The attempt is closed right before the service goes, for the same reason.
 
 ## On the Mac: who asks whom
 
@@ -239,15 +239,21 @@ What the host's daemon does by itself, on its 10 second pass:
 - Everything else is refused at once with what is happening and that it can be repeated.
   It is not queued: a late "delete loop" could hit a changed graph.
 
+### Names on the host
+
+Loops that were started before a handover call the project what the Mac calls it. `install` leaves
+that name on the host (`HandoverArrivals`), and it counts from the moment the ownership record
+names the host. So the host's loops reach their project without the Mac, also when it goes away
+right after `own`, and a list of the Mac without the project does not take the name away. It goes
+with an undo, with `letGo` after the held messages are passed on under it, and when the project is
+deleted there or forgotten. An update of the host keeps it.
+
 ### Order over the switch
 
-Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until
-then a loop on the host can overtake itself on the way to the host. Its older messages are in two
-places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where they
-go to the Mac and back again, also after `close`. From `own` on the host's daemon takes the newer
-ones at once.
-Nothing is lost or doubled. On the way back it cannot happen: the host holds until `letGo` and
-hands on the oldest first.
+Without this a loop on the host overtakes itself on the way to the host. Its older messages are in
+two places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where
+they go to the Mac and back again. From `own` on the host's daemon could take the newer ones at
+once.
 
 The host brings them into one order: what the Mac held, then its own outbox for the project,
 which it applies itself, then the new ones. From the start of its ownership it holds the new
@@ -255,11 +261,18 @@ messages of its loops until `deliver` is done, for at most 60 seconds.
 
 1. They are saved on the host before their sender is told anything.
 2. The sender's command neither waits for this nor fails because of it.
-3. The 60 seconds count from the start of the ownership, also over a restart of the daemon.
+3. The 60 seconds count from the start of the ownership, also over a restart of the daemon. A
+   clock that was changed cannot make them longer: they also end after 60 seconds of the daemon's
+   own running time, and at once when the start lies in the future.
 4. The end of `deliver`, the same call a second time, a take back and a removal all release
    them, oldest first. `close` does not end the hold, and the outbox needs no Mac.
 5. It covers posts and direct messages. A command that carries no message does not wait.
 6. More messages than the queue takes, and a Mac that never comes back, each have a test.
+
+On the way back the host holds until `letGo` and hands on the oldest first. The Mac owns the
+project a little earlier, and from then on its name no longer leads to the host's own project. So
+a message sent before `letGo` is done is saved behind the held ones, and only when none is left
+does it go to the Mac directly.
 
 A message that the Mac applied before the freeze, and whose answer was lost, is still in the
 host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
@@ -271,10 +284,41 @@ On the way back the bundle carries the ids the host has applied, of every origin
 are never in doubt, because `hold` sends its outbox until nothing of the project is left. But a
 third machine can repeat to the Mac what the Mac had passed on and the host had applied.
 
+The Mac says that `deliver` is done only when the host has every message it held. With the link
+cut they lie in the Mac's own outbox for the host, so the Mac asks for up to 60 seconds and then
+goes on without a word. The host's 60 seconds are over by then.
+
 A host that does not know the call for the end of `deliver` ends its hold after the 60 seconds,
 and so does one whose Mac never sends it. A message that was answered as saved and cannot be
 applied later, because its loop is gone for example, is told to the loop that sent it, and is
-always written to the daemon's log, also when nobody is left to be told.
+always written to the daemon's log. When a person sent it, or the loop is gone, the app shows it.
+
+An older message that cannot be applied holds up the new ones for at most 5 minutes from when the
+daemon began to hold them. The log says once for each reason what they wait for and how many there
+are. The older one stays saved and comes later.
+
+### Messages left on a host
+
+A daemon that is removed from a host, by an undo or by a person, can leave messages for the Mac
+in its outbox that it had answered as saved. The Mac fetches them.
+
+- Before the removal the Mac writes a note, `handover/leftovers/<hash of the host>.json`. It goes
+  when the daemon stays, and when the messages are in.
+- The removal does not wait for them. The Mac fetches in the background, also after a restart of
+  its daemon and with the flag off, for at most 30 days. Its log says what it waits for.
+- All messages count: for the project, for other projects, for a third machine. Each takes the
+  way of a message over the link, with the same checks and the same ids, so none has more rights
+  and none is applied twice. One that is refused is logged and told to its sender.
+- Only messages and posts are taken from the file, and none longer than an outbox saves. Anything
+  else in it, an edit for example, is logged and never applied.
+- The host's file is put aside, never deleted, as `outbox-....log.taken-<checksum>`, and only when
+  every message in it is applied and saved, or refused for good. The checksum has to be the one of
+  the bytes the Mac has read. Broken lines stay in it and their number is logged.
+- The host gives the file out only when no daemon of GraphCode runs there or can come back. While
+  somebody else's `graphcoded` runs there the Mac waits.
+
+Known limit: after an undone handover a new message of a loop on the host goes straight to the
+Mac. It may pass older ones that the Mac has not fetched yet. None is lost or applied twice.
 
 Two cases stay open:
 
@@ -293,7 +337,7 @@ Two cases stay open:
 | Memory log, playbook and its snapshots, first-pass marker | Mac `memory/<slug>/<loop>/` | Yes. Without the marker a Copilot loop would get its first task twice |
 | Attachments of a remote project | Already on the host, by absolute path | No. Checked, and missing ones are reported |
 | Session ids | Already on the host, `sessions/` | No |
-| `RelayLedger` ids | Each daemon's own | No. Each is asked before the owner is |
+| `RelayLedger` ids | Each daemon's own | Yes, `relayed.json`: written down at the freeze, and laid into the new owner's ledger before it applies its first message for the project |
 
 The slug differs between the names, so the host's memory lands beside the folder that running
 sessions were pointed at. That folder stays, because their open prompts name it.
@@ -349,6 +393,19 @@ Every scenario also has to fail once with its safeguard taken out, or it proves 
 3. The freeze state on both sides, new files only. After phase 2 arrives: the real endpoints,
    freeze and start in the daemon.
 4. The proof over the loopback ssh rig, and reports of foreign or doubled sessions.
+
+## Still open, for after the beta
+
+- **The host's projects changed since a person was asked.** `HandoverDirector.handOver` refuses and
+  says "Look at the new list and confirm it", but the sheet then has only **Close**. The person has to
+  choose **Hand Over to Its Host…** again to see the list. Better: the sheet asks for the offer again
+  by itself and shows it.
+- **An outcome that nobody was there for.** The outcome of a handover is told once, to the apps that
+  are connected then, and its record is gone. When the app was closed, a handover that was undone
+  leaves no mark on the project's row, and neither does its reason. Who runs the project can be seen
+  at any time: with **Take Back to This Mac…** in the project's menu its host runs it, and otherwise
+  this Mac does. A sheet that was open while the daemon was not connected says so. Better: the daemon
+  keeps the last outcome of each project until an app has shown it.
 
 ## Questions for the orchestrator
 

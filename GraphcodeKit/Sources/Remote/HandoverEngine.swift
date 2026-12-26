@@ -255,7 +255,12 @@ actor HandoverEngine {
       }
     case .start: try await bounded(.seconds(300)) { try await target.start(current) }
     case .letGo: try await bounded(limit) { [host] in try await host.letGo(current) }
-    case .deliver: try await bounded(.seconds(600)) { [mac] in try await mac.deliver(current) }
+    case .deliver:
+      let isThere = try await bounded(.seconds(600)) { [mac] in try await mac.deliver(current) }
+      // Without it the host goes on after a while.
+      if toHost, isThere {
+        try? await bounded(limit) { [host] in try await host.delivered(current) }
+      }
     case .finish:
       // The host's daemon stays after the last project too, until a person removes it.
       try await bounded(limit) { try await target.discard(current) }

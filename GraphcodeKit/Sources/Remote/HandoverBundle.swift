@@ -38,9 +38,12 @@ struct HandoverBundle: Equatable, Sendable {
     {
       throw BundleError.damaged(HandoverFiles.mailroomName)
     }
+    if let relayed = files[HandoverFiles.relayedName] { _ = try HandoverRelayed.read(relayed) }
     let nodes = Set(decoded.nodesAtAnyDepth.map(\.id.uuidString))
     for name in files.keys
-    where name != HandoverFiles.graphName && name != HandoverFiles.mailroomName {
+    where ![HandoverFiles.graphName, HandoverFiles.mailroomName, HandoverFiles.relayedName]
+      .contains(name)
+    {
       guard Self.isSafeMemoryPath(name, of: nodes) else { throw BundleError.damaged(name) }
     }
   }

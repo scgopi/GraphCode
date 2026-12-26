@@ -59,6 +59,8 @@ actor HandoverGate {
 
   private struct State {
     var reason: String?
+    /// Older messages are still on their way, so new ones are saved. Nothing else waits.
+    var savesMessages = false
     var working = 0
     var saving = 0
     /// Saves so far, so that a release can tell that one came in between.
@@ -142,8 +144,12 @@ actor HandoverGate {
   ) async throws -> Value? {
     let project = command.projectPath
     await load(project)
-    guard let reason = states[project]?.reason else { return try await count(project, body) }
-    guard command.command.maySaveForLater else { throw Held(reason: reason) }
+    let maySave = command.command.maySaveForLater
+    if let reason = states[project]?.reason {
+      guard maySave else { throw Held(reason: reason) }
+    } else if states[project]?.savesMessages != true || !maySave {
+      return try await count(project, body)
+    }
     states[project]?.saving += 1
     defer {
       states[project]?.saving -= 1
@@ -159,6 +165,16 @@ actor HandoverGate {
   func hold(_ project: String, because reason: String) async {
     await load(project)
     states[project]?.reason = reason
+    states[project]?.isUnfinished = false
+  }
+
+  /// Saves messages until `release` and lets everything else through. Leftovers of a killed
+  /// release are part of what waits.
+  func saveMessages(_ project: String) async {
+    await load(project)
+    states[project]?.savesMessages = true
+    guard states[project]?.isUnfinished == true else { return }
+    states[project]?.reason = nil
     states[project]?.isUnfinished = false
   }
 
@@ -190,11 +206,13 @@ actor HandoverGate {
       await outbox.drain(send: send, onRefused: onRefused)
       let left = await outbox.waiting.count
       guard left == 0 else {
-        throw HandoverFailure.unreachable("\(left) messages could not be handed on yet")
+        throw HandoverFailure.unreachable(
+          "\(left) \(left == 1 ? "message" : "messages") could not be handed on yet")
       }
       // No wait between this look and the opening.
       if let now = states[project], now.saving == 0, now.saves == before {
         states[project]?.reason = nil
+        states[project]?.savesMessages = false
         states[project]?.isUnfinished = false
         return
       }
