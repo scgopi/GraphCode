@@ -1,0 +1,179 @@
+import Foundation
+
+/// Installs, starts, upgrades and removes a `graphcoded` on a Linux host, over the ssh
+/// connection its loops already use.
+///
+/// `install` leaves the host as it was apart from the files in `~/.graphcode/versions`. The
+/// first `start` belongs to the first handover: until then the host's socket path carries
+/// other projects' traffic to a Mac. `start` with a newer version is the upgrade.
+///
+/// Only `check`, `install` and `start` need the `remoteDaemons` ramp. A host that already
+/// runs its own daemon must stay repairable and removable without it.
+public struct HostSetup: Sendable {
+  enum Step: String, CaseIterable {
+    case check, receive, start, restart, status, remove
+
+    /// Above what the script can take when each of its own waits runs out.
+    var timeout: Duration {
+      switch self {
+      case .check, .status: return .seconds(90)
+      case .receive: return .seconds(900)
+      case .start: return .seconds(420)
+      case .restart, .remove: return .seconds(240)
+      }
+    }
+
+    var isRamped: Bool { [.check, .receive, .start].contains(self) }
+  }
+
+  private let location: RemoteProjectLocation
+  private let runner: any ProcessRunner
+
+  public init(
+    location: RemoteProjectLocation, runner: any ProcessRunner = FoundationProcessRunner()
+  ) {
+    self.location = location
+    self.runner = runner
+  }
+
+  /// Changes nothing on the host.
+  public func check() async throws -> HostCheck {
+    HostCheck(try await run(.check))
+  }
+
+  /// Copies the files over and has them tested there. Returns the version to `start`.
+  public func install(_ files: any HostFiles) async throws -> String {
+    let check = try await check()
+    if let refusal = check.refusal { throw HostSetupError.refused(refusal) }
+    guard let machine = check.machine else {
+      throw HostSetupError.refused(.unsupportedMachine("unknown"))
+    }
+    let archive = try await HostArchive.fetch(from: files, machine: machine)
+    _ = try await run(
+      .receive, [archive.id, String(archive.data.count), archive.sha256], input: archive.data)
+    return archive.id
+  }
+
+  /// Runs an installed version as the host's daemon. If it is not healthy, the host goes
+  /// back to the version before it, or to having no daemon, and this throws.
+  @discardableResult
+  public func start(_ id: String) async throws -> HostSetupAnswer {
+    guard HostArchive.isSafe(id) else { throw HostSetupError.failed(.init(code: "bad-request")) }
+    return try await run(.start, [id])
+  }
+
+  @discardableResult
+  public func restart() async throws -> HostSetupAnswer { try await run(.restart) }
+
+  public func status() async throws -> HostSetupAnswer { try await run(.status) }
+
+  /// Refused while the host owns a project. Sessions are never stopped.
+  @discardableResult
+  public func remove() async throws -> HostSetupAnswer { try await run(.remove) }
+
+  private func run(
+    _ step: Step, _ arguments: [String] = [], input: Data? = nil
+  ) async throws -> HostSetupAnswer {
+    guard !step.isRamped || RemoteDaemons.isRampedOn else { throw HostSetupError.notEnabled }
+    guard !location.isCodespace else { throw HostSetupError.codespace }
+    let argv = location.sshInvocation(
+      remoteCommand: HostSetupScript.command([step.rawValue] + arguments))
+    RemoteProjectLocation.prepareControlSocketDirectory()
+    let result: ProcessResult
+    do {
+      result = try await runner.run(
+        ProcessRequest(
+          executable: URL(fileURLWithPath: argv[0]), arguments: Array(argv.dropFirst()),
+          standardInput: input ?? Data()),
+        timeout: step.timeout)
+    } catch ProcessRunnerError.timedOut {
+      throw HostSetupError.timedOut(step.rawValue)
+    } catch {
+      throw HostSetupError.unreachable(String(describing: error))
+    }
+    return try Self.answer(from: result)
+  }
+
+  static func answer(from result: ProcessResult) throws -> HostSetupAnswer {
+    let answer = HostSetupAnswer(result.standardOutput)
+    if result.exitCode == 0, answer.isDone { return answer }
+    if let code = answer["error"] {
+      throw HostSetupError.failed(.init(code: code, detail: answer["detail"], answer: answer))
+    }
+    let last = String(decoding: result.standardError, as: UTF8.self)
+      .split(whereSeparator: \.isNewline).last.map { String($0.prefix(300)) }
+    if result.exitCode == 255 {
+      throw HostSetupError.unreachable(last ?? "ssh exited 255")
+    }
+    throw HostSetupError.failed(.init(code: "no-answer", detail: last, answer: answer))
+  }
+}
+
+public enum HostSetupError: Error, Equatable, LocalizedError {
+  public struct Failure: Equatable, Sendable {
+    public var code: String
+    public var detail: String?
+    /// What else the host said, such as the sessions it counted.
+    public var answer: HostSetupAnswer?
+  }
+
+  case notEnabled
+  case codespace
+  case refused(HostRefusal)
+  case filesUnavailable(String)
+  case filesDamaged(String)
+  case unreachable(String)
+  case timedOut(String)
+  case failed(Failure)
+
+  public var errorDescription: String? {
+    switch self {
+    case .notEnabled: return "Remote daemons are not turned on in this version of GraphCode."
+    case .codespace: return "GraphCode cannot set up its own daemon in a codespace."
+    case .refused(let refusal):
+      return "Nothing was changed on the host. \(refusal.explanation)"
+    case .filesUnavailable(let detail): return "Couldn't get the Linux files: \(detail)."
+    case .filesDamaged(let name):
+      return "\(name) does not match its checksum. Nothing was sent to the host. Try again."
+    case .unreachable(let detail): return "Couldn't reach the host: \(detail)"
+    case .timedOut(let step):
+      return "The host did not finish the step \"\(step)\" in time. It is safe to try again."
+    case .failed(let failure): return failure.explanation
+    }
+  }
+}
+
+extension HostSetupError.Failure {
+  var explanation: String {
+    let reason = detail.map { " The host said: \($0)" } ?? ""
+    switch code {
+    case "busy": return "Another setup is running on the host. Try again when it is done."
+    case "not-writable": return "A file on the host could not be written.\(reason)"
+    case "disk-full": return "The host ran out of disk space. Nothing was installed."
+    case "transfer-cut", "transfer-damaged", "bad-archive":
+      return "The files did not arrive whole. Nothing was installed. Try again.\(reason)"
+    case "does-not-run":
+      return "The new daemon does not run on this host. Nothing was installed.\(reason)"
+    case "damaged-install":
+      return "The files of the running version were changed on the host. Install another version."
+    case "not-installed": return "That version is not installed on the host, or is damaged."
+    case "foreign-daemon", "foreign-unit":
+      return "The host has a graphcoded that GraphCode did not install. Remove it first.\(reason)"
+    case "zmx-broken": return "zmx on the host does not answer. Repair or remove it first.\(reason)"
+    case "login-shell":
+      return "The host's login shell gave no answer within 20 seconds. Check its startup files."
+    case "did-not-start":
+      return "The daemon did not start. The host is back to having none.\(reason)"
+    case "went-back":
+      return "The new version did not start. The host is back on the one before.\(reason)"
+    case "nothing-runs":
+      return "No daemon is running on the host. Its sessions still are. Try to restart it.\(reason)"
+    case "not-running": return "The host has no daemon of its own to restart."
+    case "still-owns":
+      return "The host still owns a project. Take every project back first.\(reason)"
+    case "could-not-stop": return "The host's daemon could not be stopped. Nothing was removed."
+    case "no-answer": return "The host did not run the setup script.\(reason)"
+    default: return "Setup on the host failed (\(code)).\(reason)"
+    }
+  }
+}
