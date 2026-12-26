@@ -26,9 +26,14 @@ struct HandoverOnHostTests {
   }
 
   private func host(_ reply: @escaping @Sendable (String) -> ProcessResult) -> HandoverOnHost {
-    HandoverOnHost(
-      supportDirectory: URL(fileURLWithPath: "/tmp/gc-none"), files: NoFiles(),
-      runner: Runner(reply: reply), missingSettings: { _ in nil }, followHosts: {},
+    let nowhere = URL(fileURLWithPath: "/tmp/gc-none")
+    let runner = Runner(reply: reply)
+    return HandoverOnHost(
+      supportDirectory: nowhere, files: NoFiles(), runner: runner,
+      leftovers: HandoverLeftovers(
+        supportDirectory: nowhere, runner: runner, retry: .seconds(1),
+        apply: { _ in .applied }, onRefused: { _, _ in }),
+      missingSettings: { _ in nil }, followHosts: {},
       onDetached: { _ in })
   }
 

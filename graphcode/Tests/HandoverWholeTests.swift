@@ -256,6 +256,36 @@ struct HandoverWholeTests: ProjectHubTesting {
     }
   }
 
+  /// The host's daemon goes again with the undo, and what it had saved for this Mac does not.
+  @Test
+  func anUndoLeavesNoMessageBehindOnTheHost() async throws {
+    try await withWorld { world in
+      world.host.hold("start")
+      try await world.director.handOver(world.project, confirmedProjects: [])
+      #expect(await waits(world, for: "start"))
+      try await world.director.cancel(world.project)
+      let left = LeftOutbox(world.host.support)
+      let outbox = try RelayOutbox(
+        host: HubRelay.peer, directory: left.file.deletingLastPathComponent())
+      for text in ["one", "two"] {
+        try await outbox.save(
+          RelayedCommand(
+            origin: "the host", projectPath: world.project,
+            command: .mailroomPost(text: text, topic: nil, from: nil)))
+      }
+      world.host.letOn()
+      #expect(await world.ended(isUndone: true) == .undone(reason: "It was called off."))
+      #expect(world.host.daemon == nil)
+      let mac = ProjectPersistence(baseDirectory: world.mac.rig.directory)
+      #expect(
+        await settles {
+          mac.loadGraph(path: world.project)?.mailroom.map(\.body) == ["one", "two"]
+        })
+      #expect(await settles { left.isTaken })
+      #expect(!RemoteDaemons.hasLeftovers(directory: world.mac.rig.directory))
+    }
+  }
+
   @Test
   func takingBackWaitsForAHostThatIsAwayAndCanBeCalledOff() async throws {
     try await withWorld { world in
@@ -305,7 +335,9 @@ struct HandoverWholeTests: ProjectHubTesting {
       #expect(world.mac.rig.list.isRunByHost(world.project) == true)
     }
   }
+}
 
+extension HandoverWholeTests {
   @Test
   func aHostThatOwnsAProjectKeepsItsDaemon() async throws {
     try await withWorld { world in

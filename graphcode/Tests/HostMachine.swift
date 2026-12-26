@@ -124,6 +124,9 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
           try write(words[2], number + 1, words[4])
         }
         return said(try record())
+      case "outbox", "outbox-taken":
+        if running != nil { return refused("daemon-runs") }
+        return try LeftOutbox(support).answer(words)
       case "unrecord":
         try FileManager.default.removeItem(at: file)
         return said(try record())

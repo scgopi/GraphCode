@@ -73,11 +73,7 @@ public actor RelayOutbox {
     self.host = host
     journal = opened.journal
     damage = opened.journal.damage
-    var settled: Set<UUID> = []
-    var saved: Set<UUID> = []
-    for case .settled(let id) in opened.records { settled.insert(id) }
-    for case .saved(let command) in opened.records
-    where !settled.contains(command.id) && saved.insert(command.id).inserted {
+    for command in Self.waiting(in: opened.records) {
       let size = try JSONEncoder().encode(command).count
       items.append(Item(command: command, bytes: size))
       bytes += size
@@ -85,6 +81,25 @@ public actor RelayOutbox {
   }
 
   public var waiting: [RelayedCommand] { items.map(\.command) }
+
+  private static func waiting(in records: [Record]) -> [RelayedCommand] {
+    var settled: Set<UUID> = []
+    var saved: Set<UUID> = []
+    for case .settled(let id) in records { settled.insert(id) }
+    return records.compactMap { record in
+      guard case .saved(let command) = record, !settled.contains(command.id),
+        saved.insert(command.id).inserted
+      else { return nil }
+      return command
+    }
+  }
+
+  /// What waits in the file of another machine's outbox, and how many of its lines cannot be
+  /// read. A last line that was never finished is one of them.
+  static func waiting(in file: Data) -> (commands: [RelayedCommand], unreadable: Int) {
+    let (records, unreadable, isUnfinished) = RelayJournal<Record>.parse(file)
+    return (waiting(in: records), unreadable + (isUnfinished ? 1 : 0))
+  }
 
   public func save(_ command: RelayedCommand) throws {
     try command.validated()
