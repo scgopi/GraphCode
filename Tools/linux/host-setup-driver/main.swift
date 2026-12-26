@@ -2,7 +2,7 @@ import Foundation
 import GraphcodeKit
 
 // Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
-// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove|owner
+// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|update FOLDER VERSION|delegate|restart|status|remove|owner
 //        host-setup-driver ssh://… own|raise mac|host NUMBER ATTEMPT|seen NUMBER|mac-check|ask|unrecord ATTEMPT
 
 func finish(_ text: String, _ code: Int32) -> Never {
@@ -30,6 +30,10 @@ do {
     let files = FolderHostFiles(folder: folder, version: arguments[3])
     print("id=\(try await setup.install(files))")
   case ("start", 3): show(try await setup.start(arguments[2]))
+  case ("update", 4):
+    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
+    show(try await setup.update(to: FolderHostFiles(folder: folder, version: arguments[3])))
+  case ("delegate", 2): try DelegatedProjects().add(macName: arguments[0])
   case ("restart", 2): show(try await setup.restart())
   case ("status", 2): show(try await setup.status())
   case ("remove", 2): show(try await setup.remove())
