@@ -13,6 +13,8 @@ public protocol HandoverService: Sendable {
   func cancel(_ projectPath: String) async throws
   /// Returns when the daemon is off the host.
   func removeFromHost(_ projectPath: String) async throws
+  /// Returns when the host runs this Mac's version.
+  func updateHost(_ projectPath: String) async throws
 }
 
 /// Stands between the apps connected to this daemon and the one `HandoverService`.
@@ -100,16 +102,24 @@ actor HandoverDesk {
   private static func refused(
     _ request: HandoverRequest, _ path: String, _ reason: String
   ) -> HandoverEvent {
-    if case .removeFromHost = request { return .removal(projectPath: path, refusal: reason) }
-    return .refused(projectPath: path, reason: reason)
+    switch request {
+    case .removeFromHost: return .removal(projectPath: path, refusal: reason)
+    case .updateHost: return .hostUpdate(projectPath: path, refusal: reason)
+    default: return .refused(projectPath: path, reason: reason)
+    }
   }
 
   private func answer(
     _ request: HandoverRequest, _ path: String, _ service: any HandoverService, to window: UUID
   ) async {
     var limit = limit
+    switch request {
     // It stops a service on the host, which may take four minutes by itself.
-    if case .removeFromHost = request { limit *= 3 }
+    case .removeFromHost: limit *= 3
+    // Two downloads, a copy to the host and a start, each with a limit of its own.
+    case .updateHost: limit *= 24
+    default: break
+    }
     let event = await withDeadline(limit) { () -> HandoverEvent? in
       do {
         switch request {
@@ -121,6 +131,9 @@ actor HandoverDesk {
         case .removeFromHost:
           try await service.removeFromHost(path)
           return .removal(projectPath: path, refusal: nil)
+        case .updateHost:
+          try await service.updateHost(path)
+          return .hostUpdate(projectPath: path, refusal: nil)
         }
         return nil
       } catch {
@@ -133,9 +146,11 @@ actor HandoverDesk {
     case .some(.none): break
     case .none:
       let reason =
-        if case .removeFromHost = request {
-          "There was no answer in time. The daemon may still be removed."
-        } else { "There was no answer in time. If it still begins, it is shown here." }
+        switch request {
+        case .removeFromHost: "There was no answer in time. The daemon may still be removed."
+        case .updateHost: "There was no answer in time. The host may still be updated."
+        default: "There was no answer in time. If it still begins, it is shown here."
+        }
       tell(window, Self.refused(request, path, reason))
     }
   }

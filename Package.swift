@@ -41,6 +41,7 @@ import PackageDescription
       "ProjectPersistence+Export.swift",
       "ProjectRegistry.swift",
       "Remote",
+      "DaemonIdentity.swift",
       "RemoteDaemons.swift",
       "SupportDirectory.swift",
       "Sessions/MessageBus.swift",

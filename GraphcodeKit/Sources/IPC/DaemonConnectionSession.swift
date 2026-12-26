@@ -20,6 +20,8 @@ public struct DaemonConnectionSession: Sendable {
     public var legacyDecodeFailureMessage: String?
     /// Announced in the hello response; `nil` leaves the field out.
     public var capabilities: [String]?
+    /// The version of GraphCode, announced beside them; `nil` leaves the field out.
+    public var software: String?
     /// Answer a frame over the v2 limit, in either direction, with an error and carry on.
     public var reportsOversizedFrames: Bool
     public var reportsTransportFailures: Bool
@@ -218,7 +220,8 @@ public struct DaemonConnectionSession: Sendable {
     assign(channel)
     await registry.addConnection(id: connection.id, channel: channel)
     try await channel.sendHelloResponse(
-      selectedVersion: selectedVersion, capabilities: policy.capabilities)
+      selectedVersion: selectedVersion, capabilities: policy.capabilities,
+      software: policy.software)
     return channel
   }
 

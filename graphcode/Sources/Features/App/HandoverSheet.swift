@@ -5,10 +5,15 @@ import SwiftUI
 struct HandoverMenuItems: View {
   let store: StoreOf<AppFeature>
   let path: String
+  var isInHostList = false
 
   var body: some View {
     if store.handover.underWay[path] != nil || store.handover.undone[path] != nil {
       Button("Show Handover…") { store.send(.handover(.progressTapped(path))) }
+    } else if let chore = store.state.chore(on: path)?.chore {
+      Button(chore.purpose == .update ? "Show Update…" : "Show Removal…") {
+        store.send(.handover(.progressTapped(path)))
+      }
     }
     if store.state.mayHandOver(path) {
       Button("Hand Over to Its Host…") { store.send(.handover(.handOverTapped(path))) }
@@ -20,6 +25,12 @@ struct HandoverMenuItems: View {
       Button("Remove GraphCode’s Daemon from This Host…") {
         store.send(.handover(.removeTapped(path)))
       }
+    } else if isInHostList, let obstacle = store.state.removalObstacle(path) {
+      Button("Remove GraphCode’s Daemon from This Host…") {}.disabled(true)
+      Text(obstacle)
+    }
+    if store.state.versionsToUpdate(path) != nil {
+      Button("Update GraphCode on This Host…") { store.send(.handover(.updateTapped(path))) }
     }
   }
 }
@@ -28,14 +39,27 @@ struct HandoverMenuItems: View {
 struct HandoverMark: View {
   let progress: HandoverProgress?
   let undone: HandoverProgress?
+  var chore: HandoverState.Chore?
   let onTap: () -> Void
+
+  private var isQuiet: Bool {
+    progress != nil || (undone == nil && chore?.isRunning == true)
+  }
 
   private var words: String? {
     if let progress {
       if progress.isUndoing { return "Undoing…" }
       return progress.direction == .toHost ? "Handing over…" : "Taking back…"
     }
-    return undone.map { $0.direction == .toHost ? "Not handed over" : "Not taken back" }
+    if let undone { return undone.direction == .toHost ? "Not handed over" : "Not taken back" }
+    return chore.map {
+      switch ($0.purpose, $0.isRunning) {
+      case (.update, true): "Updating…"
+      case (.update, false): "Not updated"
+      case (_, true): "Removing…"
+      case (_, false): "Not removed"
+      }
+    }
   }
 
   var body: some View {
@@ -43,7 +67,7 @@ struct HandoverMark: View {
       Button(words, action: onTap)
         .buttonStyle(.plain)
         .font(.caption2.weight(.semibold))
-        .foregroundStyle(progress == nil ? Color.orange : .secondary)
+        .foregroundStyle(isQuiet ? .secondary : Color.orange)
         .help("Show how far it is")
     }
   }
@@ -97,10 +121,12 @@ struct HandoverSheet: View {
     case .handOver: "Hand Over to Its Host"
     case .takeBack: "Take Back to This Mac"
     case .remove: "Remove GraphCode’s Daemon from This Host"
+    case .update: "Update GraphCode on This Host"
     }
   }
 
-  private var subtitle: String { sheet.purpose == .remove ? host : "\(project) on \(host)" }
+  private var isChore: Bool { sheet.purpose == .remove || sheet.purpose == .update }
+  private var subtitle: String { isChore ? host : "\(project) on \(host)" }
 
   @ViewBuilder
   private var content: some View {
@@ -110,8 +136,12 @@ struct HandoverSheet: View {
     case .confirm(let offer):
       confirmation(offer)
     case .running(let progress):
-      if sheet.purpose == .remove {
-        line("Stopping GraphCode on \(host) and removing it. This can take a few minutes.")
+      if isChore {
+        line(
+          sheet.purpose == .remove
+            ? "Stopping GraphCode on \(host) and removing it. This can take a few minutes."
+            : "Copying GraphCode to \(host) and starting it there. This can take many minutes.")
+        line("You can close this. It goes on, and the sidebar shows how it ends.", isQuiet: true)
       } else {
         running(progress)
       }
@@ -134,6 +164,7 @@ struct HandoverSheet: View {
       "\(host) runs the project now. Its loops go on while this Mac sleeps or is away."
     case .takeBack: "This Mac runs the project again."
     case .remove: "GraphCode’s daemon is gone from \(host)."
+    case .update: "\(host) runs GraphCode \(sheet.versions?.mac ?? "of this Mac") now."
     }
   }
 
@@ -167,6 +198,13 @@ struct HandoverSheet: View {
       line(
         "No project runs there any more. Removing GraphCode’s daemon stops it and deletes what it "
           + "installed. Your projects’ files stay. A later handover sets it up again.")
+    case .update:
+      if let versions = sheet.versions {
+        line("\(host) runs GraphCode \(versions.host). This Mac has \(versions.mac).")
+      }
+      line(
+        "GraphCode’s daemon on \(host) is replaced. Its loops keep their sessions. If the new "
+          + "version does not start there, the host goes back to the one it has.")
     }
   }
 
@@ -270,7 +308,7 @@ struct HandoverSheet: View {
       case .asking:
         Button("Cancel") { send(.closed) }.keyboardShortcut(.cancelAction)
       case .running(let progress):
-        if sheet.purpose != .remove {
+        if !isChore {
           Button(sheet.purpose == .handOver ? "Call Off Handover" : "Call Off") {
             send(.cancelTapped)
           }
@@ -288,6 +326,7 @@ struct HandoverSheet: View {
     case .handOver: "Hand Over"
     case .takeBack: "Take Back"
     case .remove: "Remove"
+    case .update: "Update"
     }
   }
 }

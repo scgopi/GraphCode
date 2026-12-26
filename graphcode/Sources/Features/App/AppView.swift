@@ -363,7 +363,9 @@ struct AppView: View {
     if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
       let project = store.projects[id: workspaceStore.projectPath]
       LoopWorkspaceView(
-        store: workspaceStore, host: project?.host, heldRequests: project?.heldRequests ?? 0)
+        store: workspaceStore, host: project?.host,
+        strictReason: project?.strictReason(for: workspaceStore.node),
+        heldRequests: project?.heldRequests ?? 0)
     } else if store.detailSelection == .quickChats {
       QuickChatsCanvasView(store: store)
     } else if store.projects.isEmpty {
