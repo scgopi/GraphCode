@@ -201,9 +201,10 @@ public enum HostedTransfer {
     }
   }
 
-  struct Refused: Error, Equatable, LocalizedError {
+  struct Refused: Error, Equatable, LocalizedError, CustomStringConvertible {
     let message: String
     var errorDescription: String? { message }
+    var description: String { message }
   }
 
   public static func currentGraph(ofProjectPath projectPath: String) async throws -> LoopGraph {
