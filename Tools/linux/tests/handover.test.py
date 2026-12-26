@@ -471,6 +471,13 @@ class Sender:
         pattern = re.compile(re.escape(self.title) + r" \d{4}")
         return [m[0] for line in self.arrived() if (m := pattern.search(line))]
 
+    @staticmethod
+    def is_two_ways(got):
+        """Whether the early ones are in order and the late ones too, and only the two are mixed."""
+        return any(
+            [t for t in got if t <= last] + [t for t in got if t > last] == sorted(got)
+            for last in got)
+
     def evidence(self, got):
         """The posts that came before an earlier one, with when each was sent and answered."""
         place = {text: index for index, text in enumerate(got)}
@@ -492,7 +499,7 @@ class Sender:
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
             "out of order": [] if got == sorted(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
-        if self.gap and "out of order" in faults:
+        if self.gap and "out of order" in faults and self.is_two_ways(got):
             self.world.known_gap(self.gap, f"{self.title}: {faults.pop('out of order')}")
         self.world.expect(
             f"{self.title}: {len(self.sent)} reported sent, {len(self.failed)} reported failed, "
@@ -504,6 +511,8 @@ class Sender:
 
 class World:
     """One Mac, one host and one project. Scenarios share nothing, so they run side by side."""
+
+    strict_order = False
 
     def __init__(self, rig, name, service="systemd"):
         self.rig, self.name, self.failures, self.lines, self.gaps = rig, name, 0, [], []
@@ -614,7 +623,8 @@ class World:
                 lambda text: mac.graphcode("mail", "post", self.path, text), project),
             Sender(
                 self, f"{title}, loop to its project",
-                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project, gap=ORDER_GAP),
+                lambda text: host.graphcode("mail", "post", self.path, text, session=busy), project,
+                gap=self.order_gap(title)),
             Sender(
                 self, f"{title}, loop to a project of the Mac",
                 lambda text: host.graphcode("mail", "post", mac.local, text, session=busy),
@@ -632,12 +642,17 @@ class World:
         time.sleep(3)
         self.same(f"{text} is typed once", (sent.returncode, len(typed())), (0, 1))
 
+    @staticmethod
+    def order_gap(title):
+        """On the way back the host hands on what it held before the Mac takes anything new."""
+        return ORDER_GAP if title in ("over", "handOver") and not World.strict_order else None
+
     def send_between_loops(self, title):
         return Sender(
             self, f"{title}, loop to another loop",
             lambda text: self.host.graphcode(
                 "node", "send", self.path, self.busy, text, session=self.loops[1]),
-            lambda: self.host.typed(self.loops[0]), gap=ORDER_GAP)
+            lambda: self.host.typed(self.loops[0]), gap=self.order_gap(title))
 
     # Handing over
 
@@ -935,6 +950,30 @@ def second_mac(world):
         other.stop()
 
 
+def link_silent(world):
+    """The connection of a call says nothing any more. The call ends by itself, and what it still
+    does once the connection wakes up changes nothing."""
+    world.make_project()
+
+    def silence(signal_name):
+        return run("sudo", "pkill", f"-{signal_name}", "-u", world.host.user, "-x", "sshd")
+
+    for name, owner, place in (("handOver", "host", "freeze"), ("takeBack", "mac", "close")):
+        since = world.begin(name)
+        until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
+        world.expect(f"{name} goes silent in {place}", silence("STOP").returncode == 0, world.mac.place())
+        began = time.monotonic()
+        try:
+            noticed = until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
+            took = time.monotonic() - began
+            world.expect(f"{name}: the silent call ends after {took:.0f} s", noticed, world.mac.record())
+        finally:
+            silence("CONT")
+        world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
+        time.sleep(10)
+        world.check(owner, f"{name}, silent in {place}")
+
+
 def host_away(world):
     """The host cannot be reached once it has given the project up, and comes back later."""
     world.make_project()
@@ -964,6 +1003,7 @@ SCENARIOS = {
     "return_called_off": (return_called_off, "systemd"),
     "flag_turned_off": (flag_turned_off, "detached"),
     "second_mac": (second_mac, "systemd"),
+    "link_silent": (link_silent, "systemd"),
     "host_away": (host_away, "systemd"),
 }
 
@@ -971,9 +1011,12 @@ SCENARIOS = {
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts")
+    parser.add_argument(
+        "--strict-order", action="store_true", help="let the known gap in the order fail")
     parser.add_argument("--list", action="store_true", help="only print the scenarios")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
+    World.strict_order = options.strict_order
     if options.list:
         return print("\n".join(SCENARIOS))
     if not options.artifacts:
