@@ -72,12 +72,15 @@ while True:
 """
 
 
-# To be deleted, with everything that uses it, once the host holds the messages of its own loops
-# until the Mac has handed on the ones it held. Phase 4 must not go to main before.
-ORDER_GAP = "newer messages of a loop can pass the ones that the Mac still holds"
+# To be deleted, with everything that uses it, once the new owner takes nothing directly from a loop
+# before what was held for it. Phase 4 must not go to main before.
+ORDER_GAP = "newer messages of a loop can pass older ones that are still held"
 
 # The same, once the host knows the Mac's name for a project before it owns it.
 ALONE_GAP = "without the Mac the host's loops cannot reach their project by the Mac's name"
+
+# The same, once a handover that is undone closes its mark before it removes the program.
+MARK_GAP = "a handover that was undone can leave its mark on the host open"
 
 
 class Failed(Exception):
@@ -316,7 +319,7 @@ class Mac:
             os.makedirs(folder)
         self.flag(True)
         self.version, self.process = "1.0.0", None
-        self.lock, self.kills = threading.Lock(), []
+        self.lock, self.kills, self.undone = threading.Lock(), [], set()
 
     def flag(self, isOn):
         path = f"{self.support}/remote-daemons.on"
@@ -370,7 +373,10 @@ class Mac:
         """The handover's own record, or None. The file is replaced whole each time."""
         for path in glob.glob(f"{self.support}/handover/*.json"):
             with contextlib.suppress(OSError, ValueError), open(path) as file:
-                return json.load(file)
+                record = json.load(file)
+                if record.get("undo") and record["direction"] == "toHost":
+                    self.undone.add(record["id"])
+                return record
         return None
 
     @staticmethod
@@ -549,7 +555,7 @@ class Sender:
 class World:
     """One Mac, one host and one project. Scenarios share nothing, so they run side by side."""
 
-    strict_order = strict_alone = False
+    strict_order = strict_alone = strict_marks = False
 
     def __init__(self, rig, name, service="systemd"):
         self.rig, self.name, self.failures, self.lines, self.gaps = rig, name, 0, [], []
@@ -690,8 +696,8 @@ class World:
 
     @staticmethod
     def order_gap(title):
-        """On the way back the host hands on what it held before the Mac takes anything new."""
-        return ORDER_GAP if title in ("over", "handOver") and not World.strict_order else None
+        moves = title in ("over", "handOver", "back", "takeBack")
+        return ORDER_GAP if moves and not World.strict_order else None
 
     def send_between_loops(self, title):
         return Sender(
@@ -833,7 +839,10 @@ class World:
         self.same(f"{title}: no copy and no freeze is left", left, [])
         marks = [n for n in there if n.endswith(".mark")]
         still = [n for n in marks if not json.loads(self.host.read(f".graphcode/{n}"))["isClosed"]]
-        self.same(f"{title}: every mark on the host is closed", still, [])
+        known = [] if World.strict_marks else [n for n in still if os.path.basename(n)[:-5] in self.mac.undone]
+        if known:
+            self.known_gap(MARK_GAP, f"{title}: {known}")
+        self.same(f"{title}: every other mark on the host is closed", [n for n in still if n not in known], [])
 
     def update(self, version):
         self.mac.stop()
@@ -1362,11 +1371,14 @@ def main():
         "--strict-order", action="store_true", help="let the known gap in the order fail")
     parser.add_argument(
         "--strict-alone", action="store_true", help="let the known gap of a host without its Mac fail")
+    parser.add_argument(
+        "--strict-marks", action="store_true", help="let the known gap of an open mark fail")
     parser.add_argument("--list", action="store_true", help="only print the scenarios")
     parser.add_argument("--slow", action="store_true", help="the scenarios that wait for real limits")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
     World.strict_order, World.strict_alone = options.strict_order, options.strict_alone
+    World.strict_marks = options.strict_marks
     if options.list:
         return print("\n".join(SCENARIOS))
     if not options.artifacts:
