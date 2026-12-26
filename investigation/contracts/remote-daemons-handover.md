@@ -31,11 +31,11 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | 5 | compare | The host hashes what it has. The Mac hashes its own files again, and checks that the copied graph, translated back, equals its own | As 4 | As 4 |
 | 6 | install | On the host, moves the copy into `projects/` and `memory/`. What was there goes to `replaced/` | As 3. The fence keeps the host's daemon away from it | Put `replaced/` back |
 | 7 | service | Install and start the host's daemon if it has none | As 3 | Remove it, if this handover started it |
-| 7b | settings | This Mac's settings go to the host's daemon, which keeps the ones it had. Before `own`, because afterwards the host may open the project by itself | As 3 | Give it back the ones it had |
+| 7b | settings | This Mac's settings go to the host's daemon, which keeps the ones it had. Asked once here, where it can still be waited for in peace, and again right before `own`, because the connection may be another one by then and afterwards the host may open the project by itself | As 3 | Nothing: a host that had a daemon had this Mac's settings already, and any other loses its daemon |
 | 8 | **own** | `own host`, `n+1` to `n+2` | **Unknown until read.** The Mac stays frozen and asks again with the same attempt id | None from here on |
 | 9 | release | Note `n+2`, put the project on the delegated list with the host's path, `followHosts` | Host owns. The Mac shows it or is still frozen, and never acts | |
 | 10 | start | The host opens the project and adopts its sessions by name. Wait until it answers with this graph | Host owns; see question 3 | |
-| 11 | deliver | Held messages go to the host with their ids, then new ones may pass | Host owns. Repeats are recognised by id | |
+| 11 | deliver | Held messages go to the host with their ids, then new ones may pass. See "Order over the switch" | Host owns. Repeats are recognised by id | |
 | 12 | finish | Delete the staging folder. The Mac's own copy stays | Host owns | |
 | 13 | close | The host marks the attempt as over, then the Mac deletes its file | Host owns | |
 
@@ -56,7 +56,7 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 | 9 | start | The Mac's store opens and adopts the sessions | Mac owns | |
 | 10 | deliver | Messages the Mac held reach its store with their ids, and the Mac works normally, also when the host has gone away again | Mac owns | |
 | 11 | let go | The host forgets the project, its pair in `hub-names.json` and the freeze file, and sends what it held. Check that it now refuses the Mac's name | Mac owns and works. The step stays recorded and is tried again, however long the host is away. The record already stops the host | |
-| 12 | finish | Delete staging; see question 2 | Mac owns | |
+| 12 | finish | Delete staging. The host's daemon stays, also after the last project, until a person removes it | Mac owns | |
 | 13 | close | As in a handover | Mac owns | |
 
 ## Resume, undo, waiting
@@ -71,6 +71,36 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
 - If the Mac goes away in rollback steps 3 to 6, the host would stay frozen. After 15
   minutes its daemon thaws by raising the number itself, still as the owner. The Mac's later
   `own` then fails with `owner-changed`, and it copies again. An old copy cannot win.
+
+- When the host is found to have thawed itself, at the copy or at any step up to `own`, the
+  take back starts again at its freeze. After three such rounds in one pass it waits.
+- An undo removes the copy before the service: the program that removes it goes with the
+  service.
+
+## On the Mac: who asks whom
+
+| Part | What it does |
+| --- | --- |
+| `HandoverDirector` | What the app's desk talks to. Begins, calls off and goes on with handovers in tasks of its own, so a request returns as soon as the record is on the disk. When the daemon starts it goes on with every open record |
+| `HandoverOnMac` | The registry, the files and the lists of this Mac. Each change takes its turn and does nothing if the record has moved on |
+| `HandoverOnHost` | The host over ssh: `HostSetup` for owner, files and service, `handover-call` for the rest |
+
+- One handover at a time for each host. Removing or updating GraphCode there counts as one.
+- `handOver` asks the host again for its other projects. If they are not exactly those the
+  person confirmed, nothing begins.
+- A handover brings this Mac's own version. It never replaces a newer one: the person is told
+  to update this Mac. The version that answers is the `installed` one in a handover, since it
+  may not run yet, and the `healthy` one in a take back.
+- After the files are installed the host is asked once more whether it has a graph of its own
+  for the folder: without GraphCode there nobody could say so before.
+- "No answer", "busy" and a lost connection are waited out, every 20 seconds. Everything else
+  a host answers ends a handover before `own` with an undo.
+- With the feature off a handover does not begin. Taking back, calling off, removing and
+  updating work.
+- The graph is encoded with its keys sorted. The manifest covers those bytes, and without a
+  fixed order the same project sometimes gave another one, which refused a good copy.
+- `GRAPHCODE_HOST_FILES`, as `VERSION=FOLDER`, takes the Linux files from a folder instead of
+  the release, for builds that have none.
 
 ## Late calls
 
@@ -208,6 +238,51 @@ What the host's daemon does by itself, on its 10 second pass:
   another host get "try again later", so they stay saved with their sender.
 - Everything else is refused at once with what is happening and that it can be repeated.
   It is not queued: a late "delete loop" could hit a changed graph.
+
+### Order over the switch
+
+Decided, and not built yet: it comes in a pull request of its own after the Mac's side. Until
+then a loop on the host can overtake itself on the way to the host. Its older messages are in two
+places: held on the Mac until `deliver`, and in the host's own outbox to the Mac, from where they
+go to the Mac and back again, also after `close`. From `own` on the host's daemon takes the newer
+ones at once.
+Nothing is lost or doubled. On the way back it cannot happen: the host holds until `letGo` and
+hands on the oldest first.
+
+The host brings them into one order: what the Mac held, then its own outbox for the project,
+which it applies itself, then the new ones. From the start of its ownership it holds the new
+messages of its loops until `deliver` is done, for at most 60 seconds.
+
+1. They are saved on the host before their sender is told anything.
+2. The sender's command neither waits for this nor fails because of it.
+3. The 60 seconds count from the start of the ownership, also over a restart of the daemon.
+4. The end of `deliver`, the same call a second time, a take back and a removal all release
+   them, oldest first. `close` does not end the hold, and the outbox needs no Mac.
+5. It covers posts and direct messages. A command that carries no message does not wait.
+6. More messages than the queue takes, and a Mac that never comes back, each have a test.
+
+A message that the Mac applied before the freeze, and whose answer was lost, is still in the
+host's outbox, and only the Mac's `relay/applied.log` knows its id. So the bundle carries the ids
+the Mac has applied for this host, under the manifest, and their number, length and form are
+checked on arrival. It carries all that the ledger keeps for the host, not the last 1,000: during
+the freeze the doubtful message has to wait, while those for other projects go on being applied.
+
+On the way back the bundle carries the ids the host has applied, of every origin. The Mac's own
+are never in doubt, because `hold` sends its outbox until nothing of the project is left. But a
+third machine can repeat to the Mac what the Mac had passed on and the host had applied.
+
+A host that does not know the call for the end of `deliver` ends its hold after the 60 seconds,
+and so does one whose Mac never sends it. A message that was answered as saved and cannot be
+applied later, because its loop is gone for example, is told to the loop that sent it, and is
+always written to the daemon's log, also when nobody is left to be told.
+
+Two cases stay open:
+
+- The message of an edge is not held. It may pass earlier messages of the same loop, for at most
+  those 60 seconds.
+- When the Mac is away for longer than that, what it still holds arrives after newer messages. A
+  possible addition is that such a message says when it was sent. It would explain the order and
+  not repair it, so it is not part of this.
 
 ## What is copied
 

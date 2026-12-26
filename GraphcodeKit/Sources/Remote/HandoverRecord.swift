@@ -39,7 +39,8 @@ struct HandoverRecord: Codable, Equatable, Sendable {
     case settle
     /// The old owner works again.
     case thaw
-    case putBack, settings, service, discard, unfence, close
+    /// The files go before the service: without it nothing of ours is there to remove them.
+    case putBack, discard, settings, service, unfence, close
   }
 
   struct Undo: Codable, Equatable, Sendable {
@@ -155,10 +156,11 @@ struct HandoverRecord: Codable, Equatable, Sendable {
   var explanation: String {
     let what: String
     if undo != nil {
+      let undone = direction == .toHost ? "The handover" : "Taking the project back"
       what =
         macHoldsProject
-        ? "The handover is being undone. The project waits until it is certain who owns it."
-        : "The handover is being undone. The project works as before."
+        ? "\(undone) is being undone. The project waits until it is certain who owns it."
+        : "\(undone) is being undone. The project works as before."
     } else if !hasReached(.own) {
       switch direction {
       case .toHost:
@@ -190,8 +192,8 @@ struct HandoverRecords: Sendable {
     case damaged(String)
   }
 
-  /// For tests: called with the record before and after it is written, nil when it is removed.
-  /// Throwing stands for a daemon that dies there.
+  /// Called with the record before and after it is written, nil when it is removed. In tests,
+  /// throwing stands for a daemon that dies there.
   typealias Probe = @Sendable (_ record: HandoverRecord?, _ isWritten: Bool) throws -> Void
 
   let directory: URL
