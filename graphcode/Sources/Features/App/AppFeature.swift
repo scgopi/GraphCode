@@ -93,6 +93,7 @@ struct AppFeature {
     var transfers = TransferTrayFeature.State()
     /// The machines that run loops of their own — see `AppFeature+Hosts.swift`.
     var hosts: [HostStatus] = []
+    var handover = HandoverState()
 
     /// Up on first launch (`.task` checks the persisted flag) and whenever the
     /// sidebar's help button asks for it again.
@@ -250,6 +251,7 @@ struct AppFeature {
     /// with a relaunch prompt. See `BundleSwap.Action`.
     case bundleSwap(BundleSwap.Action)
     case sessionRestart(SessionRestart.Action)
+    case handover(HandoverState.Action)
     case updateDownloadTapped
     case updateReleaseNotesTapped
     case updateAlertDismissed
@@ -321,6 +323,7 @@ struct AppFeature {
     updatesReducer
     historyReducer
     loopSessionsReducer
+    handoverReducer
     loopDropReducer
     // Before the main Reduce on purpose: its `.graphChanged` diff needs the previous
     // graph, which the main reducer replaces. See `AppFeature+Worktrees.swift`.
@@ -538,7 +541,7 @@ struct AppFeature {
 
       // Stop and restart are handled by `loopSessionsReducer`, in
       // `AppFeature+LoopSessions.swift` — listed here so this switch stays exhaustive.
-      case .stopNodeTapped, .sessionRestart:
+      case .stopNodeTapped, .sessionRestart, .handover:
         return .none
 
       // Both handled by `historyReducer`, in `AppFeature+History.swift` — listed here
