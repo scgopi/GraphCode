@@ -40,7 +40,16 @@ expect_windows_parts() {
   local name="$1" want="windows_selftests=$2 windows_release=$3" got
   shift 3
   got="$(printf '%s\n' "$@" | GITHUB_OUTPUT='' bash "$classifier" --event pull_request --stdin 2>/dev/null | flatten)"
+  got="${got% handover=*}"
   check "$name" "$want" "windows_selftests=${got##* windows_selftests=}"
+}
+
+# expect_handover NAME WANTED PATH...: whether a change needs the handover between two daemons.
+expect_handover() {
+  local name="$1" want="$2" got
+  shift 2
+  got="$(printf '%s\n' "$@" | GITHUB_OUTPUT='' bash "$classifier" --event pull_request --stdin 2>/dev/null | flatten)"
+  check "$name" "handover=$want" "handover=${got##* handover=}"
 }
 
 expect_native() {
@@ -48,6 +57,16 @@ expect_native() {
   shift 2
   expect "$name" "$@"
 }
+
+expect_handover "the app needs no handover test" false graphcode/Sources/AppFeature.swift
+expect_handover "the app's tests need no handover test" false graphcode/Tests/HandoverBundleTests.swift
+expect_handover "documentation needs no handover test" false README.md
+expect_handover "the handover itself" true GraphcodeKit/Sources/Remote/HandoverEngine.swift
+expect_handover "kit source the Windows build does not list" true GraphcodeKit/Sources/WorkspaceStarter.swift
+expect_handover "the daemon" true graphcoded/Sources/main.swift
+expect_handover "the handover test" true Tools/linux/tests/handover.test.py
+expect_handover "one of many paths is enough" true README.md graphcode/Sources/AppFeature.swift ThirdParty/zmx
+expect_handover "an unknown path fails safe" true some-new-directory/build.sh
 
 expect "parity ledger only" false false false \
   investigation/ui-parity-matrix.md
@@ -325,24 +344,24 @@ done
 # Non-PR events always get full validation, whatever changed.
 for event in push merge_group workflow_dispatch schedule; do
   got="$(printf 'README.md\n' | GITHUB_OUTPUT='' bash "$classifier" --event "$event" --stdin 2>/dev/null | flatten)"
-  check "$event forces full validation" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true" "$got"
+  check "$event forces full validation" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true handover=true" "$got"
 done
 
 # A diff that cannot be computed fails safe to full validation.
 got="$(GITHUB_OUTPUT='' bash "$classifier" --event pull_request \
   --base 0000000000000000000000000000000000000000 \
   --head 1111111111111111111111111111111111111111 2>/dev/null | flatten)"
-check "unresolvable diff fails safe" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true" "$got"
+check "unresolvable diff fails safe" "windows=true macos=true linux=true native_a11y=true windows_selftests=true windows_release=true handover=true" "$got"
 
 # GITHUB_OUTPUT receives the same key=value lines.
 out="$(mktemp)"
 printf 'investigation/ui-parity-matrix.md\n' | GITHUB_OUTPUT="$out" bash "$classifier" --event pull_request --stdin >/dev/null 2>&1
-check "writes GITHUB_OUTPUT" "windows=false macos=false linux=false native_a11y=false windows_selftests=false windows_release=false" "$(flatten <"$out")"
+check "writes GITHUB_OUTPUT" "windows=false macos=false linux=false native_a11y=false windows_selftests=false windows_release=false handover=false" "$(flatten <"$out")"
 : >"$out"
 printf 'graphcode-windows/src/AccessibilityProvider.cpp\n' |
   GITHUB_OUTPUT="$out" bash "$classifier" --event pull_request --stdin >/dev/null 2>&1
 check "writes native provider GITHUB_OUTPUT" \
-  "windows=true macos=false linux=false native_a11y=true windows_selftests=true windows_release=false" "$(flatten <"$out")"
+  "windows=true macos=false linux=false native_a11y=true windows_selftests=true windows_release=false handover=false" "$(flatten <"$out")"
 rm -f "$out"
 
 # Linux runners' bash rejects CRLF scripts; .gitattributes must keep these LF.
