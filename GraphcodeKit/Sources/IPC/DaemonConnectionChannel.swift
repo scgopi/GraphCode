@@ -16,6 +16,8 @@ public enum DaemonWireErrorCode: String, Codable, Sendable {
   case connectionClosed
   case transportFailure
   case payloadTooLarge
+  /// A relayed command that will never be applied here. Any other error may pass.
+  case relayRefused
 }
 
 public enum DaemonConnectionChannelError: Error, Equatable, Sendable {
