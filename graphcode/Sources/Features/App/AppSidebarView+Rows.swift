@@ -66,7 +66,7 @@ extension AppSidebarView {
       Text(project.graph.project.name).lineLimit(1)
       Spacer()
       HandoverMark(
-        progress: store.handover.underWay[project.id], undone: store.handover.undone[project.id],
+        progress: store.handover.underWay[project.id], unseen: store.handover.unseen[project.id],
         chore: store.handover.chores[project.id], callOff: store.handover.callOffs[project.id]
       ) { store.send(.handover(.progressTapped(project.id))) }
       if let host = project.host, host.waitingMessages > 0 {
@@ -156,7 +156,7 @@ extension AppSidebarView {
 
   private func mark(_ path: String, _ chore: HandoverState.Chore?) -> some View {
     HandoverMark(
-      progress: store.handover.underWay[path], undone: store.handover.undone[path], chore: chore,
+      progress: store.handover.underWay[path], unseen: store.handover.unseen[path], chore: chore,
       callOff: store.handover.callOffs[path]
     ) { store.send(.handover(.progressTapped(path))) }
   }

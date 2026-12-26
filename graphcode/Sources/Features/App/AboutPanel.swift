@@ -6,10 +6,16 @@ import GraphcodeKit
 enum AboutPanel {
   static func note(
     isServing: Bool = RemoteDaemons.isServing, isRampedOn: Bool = RemoteDaemons.isRampedOn,
-    mayHaveProjectOnHost: Bool = RemoteDaemons.mayHaveProjectOnHost(), workspace: Workspace = .current
+    mayHaveProjectOnHost: Bool = RemoteDaemons.mayHaveProjectOnHost(),
+    workspace: Workspace = .current
   ) -> String? {
     guard isServing else { return nil }
-    let state = isRampedOn ? "on" : "off, but a project still runs on its host"
+    let state =
+      isRampedOn
+      ? "on"
+      : mayHaveProjectOnHost
+        ? "off, but a project still runs on its host"
+        : "off, but GraphCode’s daemon is still on a host"
     let folder = (workspace.url.path as NSString).abbreviatingWithTildeInPath
     return "Workspace: \(workspace.name) (\(folder))\nRemote daemons: \(state)"
   }

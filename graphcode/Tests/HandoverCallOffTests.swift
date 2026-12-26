@@ -75,7 +75,7 @@ struct HandoverCallOffTests {
   private func mark(_ store: StoreOf<AppFeature>) -> String? {
     store.withState {
       HandoverMark(
-        progress: $0.handover.underWay[Self.path], undone: $0.handover.undone[Self.path],
+        progress: $0.handover.underWay[Self.path], unseen: $0.handover.unseen[Self.path],
         callOff: $0.handover.callOffs[Self.path]
       ) {}.words
     }
@@ -88,6 +88,7 @@ struct HandoverCallOffTests {
     let words = Sheet.explanation(progress(), callOff(store), .handOver)
     #expect(words.contains("as soon as this step ends: “Prepare the host”"))
     #expect(words.contains("many minutes"))
+    #expect(!Sheet.outlook(progress(), callOff(store)).contains("goes on"))
     store.send(.handover(.cancelTapped))
     // The step that was under way ends, and the next event may still speak of the one after it.
     tell(store, progress(.pause))
