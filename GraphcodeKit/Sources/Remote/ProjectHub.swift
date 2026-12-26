@@ -312,6 +312,19 @@ actor ProjectHub {
     return (reply, isWaiting ? host : nil)
   }
 
+  /// Returns once the host has every message for `path` that was saved here before this.
+  func sendAll(for path: String, until deadline: ContinuousClock.Instant) async throws {
+    guard let location = RemoteProjectLocation.parse(projectPath: path) else { return }
+    let sender = sender(to: DelegatedProjects.host(of: location))
+    while await sender.isWaiting(for: path) {
+      guard ContinuousClock.now < deadline else {
+        throw HandoverFailure.unreachable("\(location.host) has not taken every message yet")
+      }
+      await sender.drain()
+      try await Task.sleep(for: .milliseconds(200))
+    }
+  }
+
   struct Failure: Error {
     let reason: String
     /// Whether the host may have done it all the same.

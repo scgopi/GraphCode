@@ -77,6 +77,13 @@ public struct HostSetup: Sendable {
     try Self.ownership(from: try await run(.owner, [location.remotePath]))
   }
 
+  /// The same, with the folder's real path on the host.
+  func record() async throws -> (path: String, owner: ProjectOwnership?) {
+    let answer = try await run(.owner, [location.remotePath])
+    let owner = try Self.ownership(from: answer)
+    return (answer["path"] ?? location.remotePath, owner)
+  }
+
   /// Makes `owner` the project's owner, if `number` is still the current one (0 for a
   /// project without a record). `attempt` names one try of one person: repeating it after a
   /// lost answer succeeds, and a second Mac's does not.

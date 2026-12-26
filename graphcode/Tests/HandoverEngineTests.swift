@@ -86,7 +86,7 @@ import Testing
     expectOneOwner(world, .mac, "rollback")
     #expect(world.mac.live?.edits == ["start", "on the host"])
     #expect(!world.hostKnowsMacName)
-    #expect(!world.hostRuns)
+    #expect(world.hostRuns)
 
     #expect(try await begin(world, .toHost) == .finished)
     expectOneOwner(world, .host, "second handover")
