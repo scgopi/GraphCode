@@ -65,14 +65,14 @@ struct HostChoreTests {
         ])))
   }
 
-  private func settle() async { try? await Task.sleep(for: .milliseconds(80)) }
   private func stage(_ store: StoreOf<AppFeature>) -> HandoverState.Sheet.Stage? {
     store.withState { $0.handover.sheet?.stage }
   }
   private func start(_ action: HandoverState.Action, _ store: StoreOf<AppFeature>) async {
+    let before = sent.all.count
     store.send(.handover(action))
     store.send(.handover(.confirmed))
-    await settle()
+    await settle { sent.all.count > before }
   }
 
   @Test(arguments: [
@@ -115,7 +115,7 @@ struct HostChoreTests {
     #expect(store.withState { $0.handover.sheet?.versions } == .init(host: "0.1.91", mac: "0.1.92"))
     #expect(sent.all.isEmpty)
     store.send(.handover(.confirmed))
-    await settle()
+    await settle { !sent.all.isEmpty }
     #expect(sent.all == [.updateHost(projectPath: Self.path)])
     store.send(.handover(.closed))
     for path in [Self.path, Self.other] {
@@ -182,9 +182,9 @@ struct HostChoreTests {
     let store = store(projects: [])
     await start(.removeTapped(Self.path), store)
     store.send(.handover(.closed))
+    await settle { await clock.isAwaited() }
     await clock.advance(by: .seconds(376))
-    await settle()
-    #expect(store.withState { $0.handover.chores[Self.path]?.refusal } != nil)
+    await settle { store.withState { $0.handover.chores[Self.path]?.refusal } != nil }
   }
 
   @Test func anAnswerDoesNotTouchTheSheetOfAnotherQuestion() async {
