@@ -366,7 +366,12 @@ struct LoopWorkspaceView: View {
     // identity — without this, collapsing a split (which reassigns `tab.primary` to
     // what used to be `tab.secondary`, see `.paneClosed`) would keep reusing the old
     // primary's `NSView`/session instead of picking up the surviving one.
-    .id(ref.id)
+    .id(PaneID(surface: ref.id, generation: store.terminalGeneration))
+  }
+
+  private struct PaneID: Hashable {
+    let surface: UUID
+    let generation: Int
   }
 
   /// Pure gate deciding whether a pane should wait for a blank-titled Claude loop's

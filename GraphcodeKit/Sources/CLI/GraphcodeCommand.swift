@@ -27,7 +27,7 @@ public enum GraphcodeCommand: Equatable, Sendable {
   /// Kill the loop's session and resume it on the same transcript — the verb for a
   /// replaced `zmx` or backend CLI. `restartSessions` does it for every live loop.
   case restartNode(projectPath: String, nodeID: UUID)
-  case openNode(projectPath: String, nodeID: UUID)
+  case openNode(projectPath: String, nodeID: UUID, how: OpenRequest = .open)
   case restartSessions(projectPath: String)
   case deleteNode(projectPath: String, nodeID: UUID)
   case sendMessage(projectPath: String, nodeID: UUID, text: String, followUp: Bool = false)
@@ -101,8 +101,10 @@ public enum GraphcodeCommand: Equatable, Sendable {
       graphcode node stop <project-path> <node-id>
       graphcode node restart <project-path> <node-id>  kill its session and resume it on
                            the same transcript — for a replaced zmx or backend CLI
-      graphcode node open <project-path> <node-id>     start its session if it has none, as
-                           opening its terminal does; exit 3 when it cannot be opened
+      graphcode node open <project-path> <node-id> [--unless-finished | --check]
+                           start its session if it has none, as opening its terminal
+                           does; exit 3 when it cannot be opened. --unless-finished also
+                           refuses a finished loop, and --check only says so
       graphcode sessions restart <project-path>        the same, for every live loop
       graphcode node delete <project-path> <node-id>   removes it, its edges, session
                            and memory — irreversible; stop is the reversible verb
@@ -397,8 +399,11 @@ public enum GraphcodeCommand: Equatable, Sendable {
           try validateFlags(arguments, allowed: [])
           return .restartNode(projectPath: path, nodeID: nodeID)
         case "open":
-          try validateFlags(arguments, allowed: [])
-          return .openNode(projectPath: path, nodeID: nodeID)
+          try validateFlags(arguments, allowed: ["unless-finished", "check"])
+          let how: OpenRequest =
+            arguments.contains("--check")
+            ? .check : arguments.contains("--unless-finished") ? .unlessFinished : .open
+          return .openNode(projectPath: path, nodeID: nodeID, how: how)
         case "promote":
           return .promoteNode(
             projectPath: path, nodeID: nodeID, promotion: try parsePromotion(arguments))

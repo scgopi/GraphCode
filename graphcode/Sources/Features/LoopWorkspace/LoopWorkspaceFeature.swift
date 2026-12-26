@@ -67,6 +67,8 @@ struct LoopWorkspaceFeature {
     /// from defaults by whoever builds this state (`AppFeature`), per project.
     var seenMailroomPostID: Int?
     var layout: TerminalLayout
+    /// Counts how often the open terminals were closed to be built again.
+    var terminalGeneration = 0
     // The project folder every surface without its own worktree binding should open
     // in — a loop's shells shouldn't land in the app's own launch directory (usually
     // the user's home) just because this node has no worktree of its own yet.
