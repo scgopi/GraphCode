@@ -17,6 +17,7 @@ enum HostSetupScript {
 
   static let source = #"""
     # usage: check | receive ID BYTES SHA256 | start ID | restart | status | remove
+    #        owner PATH | own PATH mac|host NUMBER ATTEMPT
     set -u
     umask 077
     LC_ALL=C; export LC_ALL
@@ -452,7 +453,47 @@ enum HostSetupScript {
       say removed yes
     }
 
+    # Finds a project's record (ProjectOwnership). Sets file, number, owner and by; number is
+    # 0 without one. Anything that is not exactly what `record` writes is damaged.
+    record() { printf '{"by":"%s","number":%s,"owner":"%s","path":"%s"}\n' "$1" "$2" "$3" "$escaped"; }
+    find_record() {
+      real=$(readlink -f -- "$1" 2>/dev/null) && [ -d "$real" ] || fail no-project "$1"
+      case $real in *[[:cntrl:]]*) fail no-project;; esac
+      escaped=$(printf %s "$real" | sed 's/[\\"]/\\&/g')
+      file=$G/ownership/$(printf %s "$real" | sha256sum | cut -d' ' -f1).json
+      number=0; owner=none; by=
+      [ -e "$file" ] || return 0
+      by=$(sed -n 's/^{"by":"\([0-9A-F-]*\)",.*/\1/p' "$file")
+      number=$(sed -n 's/^{"by":"[0-9A-F-]*","number":\([1-9][0-9]*\),.*/\1/p' "$file")
+      owner=$(sed -n 's/^{"by":"[0-9A-F-]*","number":[0-9]*,"owner":"\([a-z]*\)",.*/\1/p' "$file")
+      case $owner in mac|host) ;; *) fail damaged-record "$file";; esac
+      [ "$(cat "$file")" = "$(record "$by" "$number" "$owner")" ] || fail damaged-record "$file"
+    }
+    say_record() { say number "$number"; say owner "$owner"; say path "$real"; }
+    owner() { find_record "$1"; say_record; }
+    own() {
+      case $2 in mac|host) ;; *) fail bad-request owner;; esac
+      case $3 in ''|*[!0-9]*|??????????*) fail bad-request number;; esac
+      case $4 in ''|*[!0-9A-F-]*) fail bad-request attempt;; esac
+      locked
+      find_record "$1"
+      # The same attempt again, after its answer was lost.
+      if [ "$by" = "$4" ] && [ "$owner" = "$2" ] && [ "$number" = $(($3 + 1)) ]; then say_record; return 0; fi
+      if [ "$number" != "$3" ]; then say_record; fail owner-changed; fi
+      if [ "$2" = host ]; then
+        [ -e "$G/host-daemon.on" ] && daemon_pid >/dev/null || fail not-running
+      fi
+      mkdir -p "$G/ownership" || fail not-writable "$G/ownership"
+      number=$((number + 1)); owner=$2
+      record "$4" "$number" "$owner" >"$G/ownership/.new" && { sync "$G/ownership/.new" 2>/dev/null || sync; } \
+        && mv -f "$G/ownership/.new" "$file" || fail not-writable "$file"
+      sync "$G/ownership" 2>/dev/null || sync
+      say_record
+    }
+
     case ${1:-} in
+      owner) [ $# = 2 ] || fail bad-request; owner "$2";;
+      own) [ $# = 5 ] || fail bad-request; own "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;
       receive) [ $# = 4 ] || fail bad-request; receive "$2" "$3" "$4";;
       start) [ $# = 2 ] || fail bad-request; start "$2";;

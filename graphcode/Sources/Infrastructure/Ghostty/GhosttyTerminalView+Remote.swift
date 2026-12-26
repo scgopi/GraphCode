@@ -179,7 +179,11 @@ extension GhosttyTerminalView {
         + "\(joinLive); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
     }
-    let restorePreparation = "if cd \(quoted(location.remotePath)); then " + hooksWrite
+    let restorePreparation =
+      ProjectOwnership.macCheckFragment(at: location)
+      + "[ \"$gc_own\" = 1 ] || { \(log("restore", "skipped-not-owner"))"
+      + #"printf '\033[1;33m── Another machine runs this project now. ──\033[0m\r\n'; exit 0; }; "#
+      + "if cd \(quoted(location.remotePath)); then " + hooksWrite
     let connectMissing: String
     if !loopType.runsUnattended {
       connectMissing =
