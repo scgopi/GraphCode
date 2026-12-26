@@ -25,6 +25,8 @@ struct HandoverArrivals: Sendable {
 
   /// How long a host waits for its Mac before new messages may pass older ones.
   static let longestWait: TimeInterval = 60
+  /// After that new messages no longer wait for older ones that cannot be applied.
+  static let longestSettling: TimeInterval = 300
 
   private static let suffix = ".arrival"
   private let supportDirectory: URL

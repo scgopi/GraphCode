@@ -1,43 +1,44 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 
 @testable import GraphcodeKit
 
-/// A host that has just been given a project, by what it knows itself: the Mac is not there.
-@Suite(.timeLimit(.minutes(1)))
-struct HostArrivalTests: HostLinkTesting {
-  private typealias Host = HostHandoverTests.Host
-  private let macName = "ssh://dev@box/srv/app"
+protocol HostArrivalTesting: HostLinkTesting {}
 
-  private func serving(_ body: (Host) async throws -> Void) async throws {
+extension HostArrivalTesting {
+  typealias Host = HostHandoverTests.Host
+  var macName: String { "ssh://dev@box/srv/app" }
+
+  func serving(_ body: (Host) async throws -> Void) async throws {
     let host = try Host()
     defer { host.remove() }
     try await RemoteDaemons.$servingOverride.withValue(true) { try await body(host) }
   }
 
-  private func client(_ registry: ProjectRegistry, _ mode: DaemonProtocolMode) async -> Window {
+  func client(_ registry: ProjectRegistry, _ mode: DaemonProtocolMode) async -> Window {
     let window = Window()
     await registry.addConnection(id: window.id, connection: window, mode: mode)
     return window
   }
 
-  private func post(_ text: String, in project: String) -> DaemonCommand {
+  func post(_ text: String, in project: String) -> DaemonCommand {
     .graphCommand(
       projectPath: project, command: .mailroomPost(text: text, topic: nil, from: nil))
   }
 
-  private func posts(_ host: Host) -> [String] {
+  func posts(_ host: Host) -> [String] {
     host.persistence.loadGraph(path: host.project)?.mailroom.map(\.body) ?? []
   }
 
-  private func waiting(_ host: Host) async throws -> [RelayedCommand] {
+  func waiting(_ host: Host) async throws -> [RelayedCommand] {
     try await RelayOutbox(
       host: HubRelay.peer, directory: host.support.appendingPathComponent("relay")
     ).waiting
   }
 
   /// Moves the start of the ownership, which is when its record was written.
-  private func written(_ host: Host, secondsAgo: TimeInterval) throws {
+  func written(_ host: Host, secondsAgo: TimeInterval) throws {
     let path = try #require(ProjectOwnership.realPath(host.project))
     let file = ProjectOwnership.directory(in: host.support)
       .appendingPathComponent(ProjectOwnership.fileName(forRealPath: path))
@@ -45,26 +46,30 @@ struct HostArrivalTests: HostLinkTesting {
       [.modificationDate: Date(timeIntervalSinceNow: -secondsAgo)], ofItemAtPath: file.path)
   }
 
-  private func arrived(_ host: Host) throws -> HandoverArrivals {
+  func arrived(_ host: Host) throws -> HandoverArrivals {
     let arrivals = HandoverArrivals(supportDirectory: host.support)
     try arrivals.expect(host.project, macName: macName)
     return arrivals
   }
 
-  private func delivered(_ registry: ProjectRegistry, _ host: Host) async -> String? {
+  func delivered(_ registry: ProjectRegistry, _ host: Host) async -> String? {
     let mac = await client(registry, .v2(version: 2))
     return await registry.apply(
       .hostHandover(.init(action: .delivered, projectPath: host.project, limit: 5)),
       connectionID: mac.id)?.error
   }
 
-  private func fromTheMac(_ text: String, _ host: Host, id: UUID = UUID()) -> DaemonCommand {
+  func fromTheMac(_ text: String, _ host: Host, id: UUID = UUID()) -> DaemonCommand {
     .relayedCommand(
       RelayedCommand(
         id: id, origin: "mac", projectPath: host.project,
         command: .mailroomPost(text: text, topic: nil, from: nil)))
   }
+}
 
+/// A host that has just been given a project, by what it knows itself: the Mac is not there.
+@Suite(.timeLimit(.minutes(1)))
+struct HostArrivalTests: HostArrivalTesting {
   /// What the Mac held, what waited here for the Mac, and then what is new.
   @Test
   func messagesComeInTheOrderTheyWereSent() async throws {
@@ -196,6 +201,42 @@ struct HostArrivalTests: HostLinkTesting {
       await registry.recoverSessions()
       #expect(await settles { posts(host) == ["1"] })
       #expect(try await waiting(host).map(\.projectPath) == [elsewhere])
+    }
+  }
+
+  /// The wait for older messages has an end of its own, and says why it lasts.
+  @Test
+  func anOlderMessageThatCannotBeAppliedDoesNotHoldTheNewOnesForEver() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("mac", 1)
+      // What stands for the host's outbox does not take part any more.
+      let registry = await RemoteDaemons.$servingOverride.withValue(false) {
+        let registry = await host.registry()
+        await registry.recoverSessions()
+        return registry
+      }
+      let loop = await client(registry, .v1)
+      await registry.handle(post("old", in: macName), connectionID: loop.id)
+      try host.own("host", 2)
+      try written(host, secondsAgo: 61)
+      let lines = LockIsolated<[String]>([])
+      let tap = DaemonLog.shared.tap { line in lines.withValue { $0.append(line) } }
+      defer { DaemonLog.shared.untap(tap) }
+      let start = ContinuousClock.now
+      await registry.handle(post("new", in: macName), connectionID: loop.id)
+      for seconds in [0, 290] {
+        await registry.followArrivals(now: start.advanced(by: .seconds(seconds)))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(posts(host).isEmpty)
+      }
+      let told = lines.value.filter {
+        $0.contains("event=arrival-waits") && $0.contains(host.project)
+      }
+      #expect(told.count == 1 && told.allSatisfy { $0.contains("older=1 held=1") })
+      await registry.followArrivals(now: start.advanced(by: .seconds(301)))
+      #expect(await settles { posts(host) == ["new"] })
+      #expect(try await waiting(host).count == 1)
     }
   }
 
