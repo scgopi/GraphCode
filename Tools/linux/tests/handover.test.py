@@ -1210,7 +1210,7 @@ def left_behind(world):
         since = world.begin("handOver")
         until(lambda: (world.mac.step() or "own") == "own", HANDOVER_LIMIT, 0.01)
         until(lambda: waiting() >= 12 or mac.step() != "own", 60, 1)
-        # What is sent after the end goes straight to the Mac, ahead of these.
+        # Known limit: a post sent after the undo can pass these until the Mac has fetched them.
         for sender in senders:
             sender.stop()
         left, step = waiting(), mac.step()
