@@ -320,7 +320,7 @@ public actor ProjectRegistry {
     /// channel abstraction after this boundary.
     public func addConnection(id: UUID, fileDescriptor: Int32) async {
       let connection: any DaemonConnection =
-        RemoteDaemons.isRampedOn
+        RemoteDaemons.isServing
         ? BufferedUnixSocketConnection(
           id: id, fileDescriptor: fileDescriptor, closesDescriptorOnClose: true)
         : UnixSocketConnection(
@@ -330,7 +330,7 @@ public actor ProjectRegistry {
   #endif
 
   public func removeConnection(_ id: UUID) async {
-    if RemoteDaemons.isRampedOn {
+    if RemoteDaemons.isServing {
       sidebarConnections.remove(id)
       let channel = connections.removeValue(forKey: id)
       connectionCapabilities.removeValue(forKey: id)
@@ -1346,7 +1346,7 @@ public actor ProjectRegistry {
         canonicalPath, connectionID: connectionID, channel: channel, store: store,
         lease: state?.lease)
     else {
-      if RemoteDaemons.isRampedOn, connections[connectionID] !== channel {
+      if RemoteDaemons.isServing, connections[connectionID] !== channel {
         await store.removeConnection(connectionID)
       }
       return nil
@@ -1426,7 +1426,7 @@ public actor ProjectRegistry {
       guard let channel = connections[id] else { continue }
       connectionProjectPaths[id, default: []].insert(path)
       _ = await store.addConnection(id: id, channel: channel)
-      if RemoteDaemons.isRampedOn, connections[id] !== channel {
+      if RemoteDaemons.isServing, connections[id] !== channel {
         await store.removeConnection(id)
         continue
       }
