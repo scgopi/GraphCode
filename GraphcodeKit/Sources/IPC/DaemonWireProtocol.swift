@@ -47,7 +47,23 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
   /// in a hello response, and absent when there is nothing to list.
   public var capabilities: [String]?
   /// The version of GraphCode that answers. Only from a daemon that serves other machines.
-  public var software: String?
+  public var software: Software?
+
+  /// Anything but text reads as no version, so that it costs the greeting nothing.
+  public struct Software: Codable, Equatable, Sendable {
+    public var version: String?
+
+    public init(version: String) { self.version = version }
+
+    public init(from decoder: any Decoder) throws {
+      version = try? decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var container = encoder.singleValueContainer()
+      try container.encode(version)
+    }
+  }
 
   public init(
     version: Int,
@@ -67,7 +83,7 @@ public struct DaemonWireEnvelope: Codable, Equatable, Sendable {
     software: String? = nil
   ) {
     self.version = version
-    self.software = software
+    self.software = software.map(Software.init(version:))
     self.kind = kind
     self.supportedVersions = supportedVersions
     self.selectedVersion = selectedVersion
