@@ -1385,6 +1385,7 @@ public enum ZmxSessionLauncher {
     group.enter()
     DispatchQueue.global(qos: .utility).async {
       collected.data = output.fileHandleForReading.readDataToEndOfFile()
+      try? output.fileHandleForReading.close()
       group.leave()
     }
     return await withCheckedContinuation { continuation in
@@ -3531,6 +3532,7 @@ public enum ZmxSessionLauncher {
     process.standardError = DiscardedStream.handle()
     do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
     return String(decoding: data, as: UTF8.self)

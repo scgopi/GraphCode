@@ -134,6 +134,7 @@ public enum ShellPredicateEvaluator {
     group.enter()
     DispatchQueue.global(qos: .utility).async {
       collected.data = stdout.fileHandleForReading.readDataToEndOfFile()
+      try? stdout.fileHandleForReading.close()
       group.leave()
     }
     group.enter()
