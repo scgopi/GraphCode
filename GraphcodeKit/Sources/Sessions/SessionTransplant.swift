@@ -539,7 +539,7 @@ public enum SessionTransplant {
       process.standardError = FileHandle.nullDevice
       process.terminationHandler = { continuation.resume(returning: $0.terminationStatus == 0) }
       do {
-        try process.run()
+        try process.runWithOpenSignals()
       } catch {
         process.terminationHandler = nil
         continuation.resume(returning: false)
