@@ -44,17 +44,22 @@ import Foundation
 /// line; repeats of the same state are not, since that log is shared with every launch
 /// decision on this Mac and a down host would otherwise trim them all away.
 public actor RemoteSocketForwarder {
-  public static let shared = RemoteSocketForwarder()
+  public static let shared = RemoteSocketForwarder(logHome: realHome)
 
   private var forwarders: [String: Process] = [:]
   /// Hosts whose last project was removed. Stopping the process is not enough on its own:
   /// an ensure already in flight, or a goal poller of a graph still in memory, would start
   /// the next one and take the host back from whichever workspace it was released to.
   private var released: Set<String> = []
+  private static var realHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+  private let logHome: URL
   private let script: @Sendable (RemoteProjectLocation) -> String
   private let hostOwnsSocket: @Sendable (RemoteProjectLocation) -> Bool
 
+  /// `logHome` is the home whose `dials.log` this writes to. It has no default, so that a
+  /// test cannot write to the human's by leaving it out.
   init(
+    logHome: URL,
     script: @escaping @Sendable (RemoteProjectLocation) -> String = {
       RemoteSocketForwarder.forwardScript(for: $0, localSocketPath: DaemonSocketPath.url.path)
     },
@@ -62,6 +67,7 @@ public actor RemoteSocketForwarder {
       DelegatedProjects().hostOwnsSocket($0)
     }
   ) {
+    self.logHome = logHome
     self.script = script
     self.hostOwnsSocket = hostOwnsSocket
   }
@@ -87,13 +93,17 @@ public actor RemoteSocketForwarder {
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
       process.arguments = ["-c", script(location)]
+      if logHome != Self.realHome {
+        process.environment = ProcessInfo.processInfo.environment
+          .merging(["HOME": logHome.path]) { $1 }
+      }
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       do {
         try process.run()
         forwarders[key] = process
       } catch {
-        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed")
+        DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed", home: logHome)
       }
     #endif
   }
@@ -106,7 +116,7 @@ public actor RemoteSocketForwarder {
     released.insert(key)
     guard let process = forwarders.removeValue(forKey: key), process.isRunning else { return }
     process.terminate()
-    DialLog.record(session: "bridge", dial: Self.owner, event: "released")
+    DialLog.record(session: "bridge", dial: Self.owner, event: "released", home: logHome)
   }
 
   /// Replaces a running forwarder, whose dials were fixed when it started, with one that
