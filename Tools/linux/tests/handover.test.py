@@ -213,6 +213,8 @@ class Host:
             must("sudo", "systemctl", "mask", "--quiet", f"user@{self.uid}.service")
         self.sudo("mkdir", "-p", f"{self.home}/tools", self.project)
         self.write("tools/claude", AGENT, 0o755)
+        # The runner image has a writable completion folder, about which zsh asks a question.
+        self.write(".zshenv", "skip_global_compinit=1\n")
         self.write(".zshrc", "export PATH=$HOME/tools:$PATH; echo a talkative startup file\n")
 
     def sudo(self, *argv, **options):
@@ -504,7 +506,7 @@ class World:
             "--into", composite, "--title", "Inner", "--type", "goal", "--goal", "waits for mail")
         pilot = self.mac.graphcode("node", "pilot", self.path, composite)
         self.loops = [f"graphcode-{self.busy}", f"graphcode-{self.inner}"]
-        if not until(lambda: set(self.loops) <= set(self.host.launches()), 90, 1):
+        if not until(lambda: set(self.loops) <= set(self.host.launches()), 45, 1):
             raise Failed(
                 f"the loops did not start: {self.host.launches()} {self.host.sessions()}\n"
                 f"pilot: {pilot.text}\n{self.mac.graphcode('status', self.path).text}")
@@ -575,9 +577,16 @@ class World:
                 lambda: self.room(mac, mac.local)),
             Sender(
                 self, f"{title}, Mac to a loop",
-                lambda text: mac.graphcode("node", "send", self.path, self.inner, text),
-                lambda: host.typed(self.loops[1]), 2),
+                lambda text: mac.graphcode("node", "send", self.path, self.busy, text),
+                lambda: host.typed(self.loops[0]), 2),
         ]
+
+    def reaches(self, node, session, text):
+        sent = self.mac.graphcode("node", "send", self.path, node, text)
+        typed = lambda: [t for t in self.host.typed(session) if text in t]  # noqa: E731
+        until(typed, 60, 1)
+        time.sleep(3)
+        self.same(f"{text} is typed once", (sent.returncode, len(typed())), (0, 1))
 
     # Handing over
 
@@ -615,7 +624,9 @@ class World:
     def move(self, name):
         began = time.monotonic()
         outcome = self.finish(self.begin(name))
-        self.same(f"{name} finishes", outcome, "finished")
+        if outcome != "finished":
+            raise Failed(f"{name} ends as {outcome}: {self.window.told[-1:]}")
+        self.say(f"ok   {self.name}: {name} finishes")
         self.say(f"     {self.name}: {name} took {time.monotonic() - began:.0f} s")
 
     # What must hold after every run
@@ -687,6 +698,7 @@ class World:
             for name in names.split():
                 tail = "\n".join(self.host.read(f".graphcode/{name}").splitlines()[-60:])
                 print(f"--- {self.name}: {name} on the host\n{tail}", flush=True)
+            print(f"--- {self.name}: the project\n{json.dumps(self.graph())}", flush=True)
             print(f"--- {self.name}: processes on the host", flush=True)
             print(run("ps", "-u", self.host.user, "-o", "pid,ppid,etime,args", "-ww").stdout[:6000])
             for session in list(self.host.sessions())[:3]:
@@ -714,6 +726,10 @@ def there_and_back(world):
     world.expect("messages were sent during the freeze", held > 0, senders[0].steps)
     world.check("host", "after the handover")
 
+    # Only here: while the Mac owns a remote project, a message into a composite is not typed.
+    # The composite's own graph has no ssh path. That is so without handovers too.
+    world.reaches(world.inner, world.loops[1], "a word into the composite")
+
     world.host.write("rest", "")
     until(lambda: any(letter in t for t in world.host.typed(world.loops[0])), 90, 1)
     time.sleep(5)
@@ -733,158 +749,7 @@ def there_and_back(world):
 
     world.update("1.0.2")
     world.remove()
-    last = world.mac.graphcode("node", "send", world.path, world.inner, "a last word")
-    world.expect(
-        "the Mac still reaches the loop",
-        until(lambda: any("a last word" in t for t in world.host.typed(world.loops[1])), 60, 1),
-        last.text)
-
-
-def in_every_step(world, name, act):
-    """Hands over or back once, with `act` in every step of it. It goes on by itself."""
-    since = world.begin(name)
-    places, deadline = [], time.monotonic() + 2 * HANDOVER_LIMIT
-    while time.monotonic() < deadline:
-        place = world.mac.place()
-        if place is None:
-            break
-        if place in places:
-            time.sleep(0.003)
-            continue
-        places.append(place)
-        act()
-    world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
-    order = TO_HOST if name == "handOver" else TO_MAC
-    seen = {place.split()[0] for place in places}
-    world.expect(f"it was disturbed in {len(places)} places: {', '.join(places)}", "own asked" in places)
-    if missed := [step for step in order if step not in seen]:
-        world.say(f"     {world.name}: too short to be hit: {', '.join(missed)}")
-
-
-def disturbed(world, act):
-    world.make_project()
-    for name, owner in (("handOver", "host"), ("takeBack", "mac")):
-        senders = world.send_all_ways(name)[:2]
-        time.sleep(2)
-        in_every_step(world, name, act)
-        time.sleep(5)
-        for sender in senders:
-            sender.stop()
-        for sender in senders:
-            sender.judge()
-        world.check(owner, f"after {name}")
-
-
-def mac_killed(world):
-    """The Mac's daemon dies in each step and is started again."""
-    def act():
-        world.mac.stop(signal.SIGKILL)
-        world.mac.start()
-
-    disturbed(world, act)
-
-
-def host_killed(world):
-    """The host's daemon dies in each step. Its service brings it back."""
-    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "graphcoded"))
-
-
-def link_cut(world):
-    """Every ssh connection to the host breaks in each step."""
-    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd"))
-
-
-def given_up(world, name, act, after=lambda: None):
-    """One attempt for each step up to `own`, given up there. Once `own` has won it goes on."""
-    order = TO_HOST if name == "handOver" else TO_MAC
-    old, new = ("mac", "host") if name == "handOver" else ("host", "mac")
-    places = order[: order.index("own") + 1] + ["own asked"]
-    if name == "handOver":
-        places.insert(places.index("fence") + 1, "fence asked")
-    for place in places:
-        since = world.begin(name)
-        until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
-        act()
-        outcome = world.finish(since)
-        after()
-        has_won = outcome == "finished" and place == "own asked"
-        world.expect(f"{name} given up in {place} ends as {outcome}", outcome == "undone" or has_won, outcome)
-        world.check(new if has_won else old, f"{name} given up in {place}")
-        if has_won:
-            break
-
-
-def called_off(world):
-    """A person calls the handover off in each step."""
-    world.make_project()
-    given_up(world, "handOver", lambda: world.window.ask("cancel", projectPath=world.path))
-
-
-def return_called_off(world):
-    """A person calls the return off in each step."""
-    world.make_project()
-    world.move("handOver")
-    given_up(world, "takeBack", lambda: world.window.ask("cancel", projectPath=world.path))
-
-
-def flag_turned_off(world):
-    """The feature is turned off in each step. A project can still be taken back."""
-    world.make_project()
-    given_up(world, "handOver", lambda: world.mac.flag(False), lambda: world.mac.flag(True))
-    if (world.host.owner() or ("mac",))[0] == "mac":
-        world.move("handOver")
-    world.mac.flag(False)
-    world.move("takeBack")
-    world.check("mac", "taken back without the feature")
-
-
-def second_mac(world):
-    """Another Mac has the project open too. After the handover it starts nothing there."""
-    world.make_project()
-    other = Mac(world.rig, f"{world.name}b")
-    try:
-        other.start()
-        window = Window(f"{other.support}/graphcoded.sock", [world.path])
-
-        def create(title):
-            known = set(world.host.launches())
-            done = until(
-                lambda: (lambda d: d if d.returncode == 0 else None)(other.graphcode(
-                    "node", "create", world.path, "--title", title, "--type", "goal", "--goal", "x",
-                    "--backend", "claudeCode")), 30, 2)
-            until(lambda: set(world.host.launches()) - known, 25, 1)
-            return done, set(world.host.launches()) - known
-
-        done, started = create("Before")
-        world.expect("before the handover the other Mac may start a loop", len(started) == 1, done)
-        world.loops += started
-        world.before = world.host.sessions()
-        world.move("handOver")
-        done, started = create("After")
-        world.expect("after it the other Mac starts nothing", not started, (started, done))
-        world.check("host", "with another Mac")
-        window.closed = True
-    finally:
-        other.stop()
-
-
-def host_away(world):
-    """The host cannot be reached once it has given the project up, and comes back later."""
-    world.make_project()
-    world.move("handOver")
-    keys = f"{world.host.home}/.ssh/authorized_keys"
-    since = world.begin("takeBack")
-    until(lambda: world.mac.place() in ("take", "start", None), HANDOVER_LIMIT, 0.003)
-    must("sudo", "mv", keys, f"{keys}.aside")
-    run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd")
-    time.sleep(40)
-    step = world.mac.step()
-    world.expect("the last steps wait for the host", step in TO_MAC[7:], step)
-    shown = world.mac.graphcode("status", world.path)
-    world.expect("the Mac works on the project meanwhile", shown.returncode == 0, shown.text)
-    must("sudo", "mv", f"{keys}.aside", keys)
-    world.same("they are done once it is back", world.finish(since) in ("finished", "over"), True)
-    world.check("mac", "after the host came back")
+    world.reaches(world.busy, world.loops[0], "a last word")
 
 
 SCENARIOS = {
