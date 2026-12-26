@@ -87,6 +87,8 @@ struct HostArrivalTests: HostLinkTesting {
       #expect(await registry.apply(fromTheMac("1 held", host), connectionID: mac.id)?.error == nil)
       #expect(await settles { posts(host) == ["1 held"] })
       await registry.recoverSessions()
+      // Long enough for the outbox, which the pass empties beside it.
+      try await Task.sleep(for: .milliseconds(300))
       #expect(posts(host) == ["1 held"])
 
       let order = ["1 held", "2 saved for the Mac", "3 new", "4 new"]
@@ -127,6 +129,86 @@ struct HostArrivalTests: HostLinkTesting {
       await second.handle(post("b", in: macName), connectionID: again.id)
       await second.recoverSessions()
       #expect(await settles { posts(host) == ["a", "b"] })
+    }
+  }
+
+  /// By this daemon's own time too, when the file is always from just now.
+  @Test
+  func aWrongClockDoesNotMakeTheWaitLonger() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("host", 2)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      await registry.handle(post("a", in: macName), connectionID: loop.id)
+      let start = ContinuousClock.now
+      try written(host, secondsAgo: 0)
+      await registry.followArrivals(now: start.advanced(by: .seconds(50)))
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(posts(host).isEmpty)
+      await registry.followArrivals(now: start.advanced(by: .seconds(61)))
+      #expect(await settles { posts(host) == ["a"] })
+    }
+  }
+
+  /// The Mac owns the project again, and what was held for it has not left yet.
+  @Test
+  func aMessageSentWhileTheProjectLeavesDoesNotOvertake() async throws {
+    try await serving { host in
+      let arrivals = try arrived(host)
+      try host.own("host", 2)
+      try arrivals.reach(.settled, for: host.project)
+      let registry = await host.registry()
+      let mac = await client(registry, .v2(version: 2))
+      let loop = await client(registry, .v1)
+      try host.freezes.freeze(host.project, attempt: UUID())
+      _ = await registry.apply(
+        .hostHandover(.init(action: .freeze, projectPath: host.project, limit: 5)),
+        connectionID: mac.id)
+      await registry.handle(post("1", in: macName), connectionID: loop.id)
+      try host.own("mac", 3)
+      await registry.handle(post("2", in: macName), connectionID: loop.id)
+      let gone = await registry.apply(
+        .hostHandover(.init(action: .letGo, projectPath: host.project, limit: 5)),
+        connectionID: mac.id)
+      #expect(gone?.error == nil)
+      await registry.handle(post("3", in: macName), connectionID: loop.id)
+      let texts = try await waiting(host).map { relayed in
+        if case .mailroomPost(let text, _, _) = relayed.command { text } else { "?" }
+      }
+      #expect(texts == ["1", "2", "3"])
+      #expect(await loop.errors.isEmpty)
+    }
+  }
+
+  @Test
+  func aMessageForTheAbsentMacDoesNotBlockTheOthers() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("mac", 1)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      let elsewhere = "ssh://dev@box/srv/elsewhere"
+      await registry.handle(post("for the Mac", in: elsewhere), connectionID: loop.id)
+      await registry.handle(post("1", in: macName), connectionID: loop.id)
+      try host.own("host", 2)
+      try written(host, secondsAgo: 61)
+      await registry.recoverSessions()
+      #expect(await settles { posts(host) == ["1"] })
+      #expect(try await waiting(host).map(\.projectPath) == [elsewhere])
+    }
+  }
+
+  @Test
+  func aProjectThatHasJustArrivedIsFoundByStatus() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("host", 2)
+      let registry = await host.registry()
+      let loop = await client(registry, .v1)
+      await registry.handle(.openProject(path: macName), connectionID: loop.id)
+      #expect(await loop.errors.isEmpty)
+      #expect(await loop.nodes(host.project) == [host.node.id])
     }
   }
 

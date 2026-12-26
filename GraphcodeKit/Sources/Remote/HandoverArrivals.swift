@@ -65,16 +65,22 @@ struct HandoverArrivals: Sendable {
   }
 
   func owned(macName: String) -> Arrival? {
-    guard RemoteProjectLocation.parse(projectPath: macName) != nil else { return nil }
-    let name = ProjectRegistry.canonicalize(macName)
-    return allOwned().first { ProjectRegistry.canonicalize($0.macName) == name }
+    all(macName: macName).first { record(of: $0.project)?.owner == .host }
   }
 
-  func allOwned() -> [Arrival] {
+  /// Whoever owns them.
+  func all(macName: String) -> [Arrival] {
+    guard RemoteProjectLocation.parse(projectPath: macName) != nil else { return [] }
+    let name = ProjectRegistry.canonicalize(macName)
+    return all().filter { ProjectRegistry.canonicalize($0.macName) == name }
+  }
+
+  func allOwned() -> [Arrival] { all().filter { record(of: $0.project)?.owner == .host } }
+
+  private func all() -> [Arrival] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
     return names.sorted().filter { $0.hasSuffix(Self.suffix) }
       .compactMap { read(directory.appendingPathComponent($0)) }
-      .filter { record(of: $0.project)?.owner == .host }
   }
 
   /// Counts from when the ownership record was written, so a restart does not begin again. A

@@ -1971,6 +1971,7 @@ public actor ProjectRegistry {
         }
       }
     }
+    if await queueBehindHeld(command, for: connectionID, mode: channel.mode) { return true }
     await gateway.run(command, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
       try? await channel.sendEncodedV1Event(data)
     }
@@ -2224,9 +2225,32 @@ public actor ProjectRegistry {
       .translate(command, to: .host)
   }
 
+  /// A message for a project that a Mac has taken back, while older ones are still held here for
+  /// it: it has to queue behind those. False when nothing is held any more.
+  private func queueBehindHeld(
+    _ command: DaemonCommand, for connectionID: UUID, mode: DaemonProtocolMode
+  ) async -> Bool {
+    guard case .graphCommand(let macName, let message) = command, message.maySaveForLater,
+      let arrival = arrivals.all(macName: macName).first(where: {
+        holds.reason($0.project) != nil
+      }),
+      case .graphCommand(let path, let renamed)? = try? ProjectNames(
+        hubNames.names.pairs + arrival.names.pairs
+      ).translate(command, to: .host)
+    else { return false }
+    let relayed = RelayedCommand(origin: "handover", projectPath: path, command: renamed)
+    do {
+      if try await gate.perform(relayed, { true }) == true { return false }
+      _ = await answerSaved(in: path, for: connectionID, mode: mode)
+    } catch {
+      await send(.errorOccurred("\(error)"), to: connectionID)
+    }
+    return true
+  }
+
   /// Opens a project for its first command when `adoptOwned` has not come by yet.
   private func noteArrival(of command: DaemonCommand) async {
-    guard case .graphCommand(let named, _) = command, !HubGateway.isForeign(named),
+    guard let named = command.projectPath, !HubGateway.isForeign(named),
       RemoteDaemons.isHost(directory: persistenceDirectory)
     else { return }
     let path = Self.canonicalize(named, platformPaths: platformPaths)
@@ -2249,10 +2273,10 @@ public actor ProjectRegistry {
     return true
   }
 
-  private func followArrivals() async {
+  func followArrivals(now: ContinuousClock.Instant = .now) async {
     for arrival in arrivals.allOwned() where arrival.stage != .settled {
       let path = arrival.project
-      guard await holdBackMessages(path), holds.reason(path) == nil, isReadyToSettle(arrival)
+      guard await holdBackMessages(path), holds.reason(path) == nil, isReadyToSettle(arrival, now)
       else { continue }
       // Beside this pass, which has other projects to look after.
       Task { try? await settleArrival(path) }
@@ -2261,10 +2285,12 @@ public actor ProjectRegistry {
 
   /// By the clock of the wall, so that a restart does not begin again, and by this daemon's own
   /// time, so that a wrong clock does not make it longer. Whichever ends first.
-  private func isReadyToSettle(_ arrival: HandoverArrivals.Arrival) -> Bool {
+  private func isReadyToSettle(
+    _ arrival: HandoverArrivals.Arrival, _ now: ContinuousClock.Instant
+  ) -> Bool {
     if arrival.stage != .waiting || arrivals.hasWaitedLongEnough(arrival.project) { return true }
     guard let since = heldSince[arrival.project] else { return false }
-    return since.duration(to: .now) >= .seconds(HandoverArrivals.longestWait)
+    return since.duration(to: now) >= .seconds(HandoverArrivals.longestWait)
   }
 
   /// Brings what loops sent to the Mac before this host owned the project, and then what they
@@ -2477,6 +2503,12 @@ public actor ProjectRegistry {
       refused.isHeld = true
       return refused
     }
+    return await answerSaved(in: path, for: connectionID, mode: mode)
+  }
+
+  private func answerSaved(
+    in path: String, for connectionID: UUID, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
     var graph = await lastGraph(path)
     if await gate.reason(path) != nil {
       graph.waitsForHost =
