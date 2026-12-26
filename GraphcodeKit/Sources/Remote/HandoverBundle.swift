@@ -127,10 +127,39 @@ struct HandoverBundle: Equatable, Sendable {
     return copy
   }
 
-  private static func isSameJSON(_ one: Data, _ other: Data) throws -> Bool {
-    let first = try JSONSerialization.jsonObject(with: one) as? NSDictionary
-    let second = try JSONSerialization.jsonObject(with: other) as? NSDictionary
-    return first != nil && first == second
+  static func isSameJSON(_ one: Data, _ other: Data) throws -> Bool {
+    let decoder = JSONDecoder()
+    return try decoder.decode(Value.self, from: one) == decoder.decode(Value.self, from: other)
+  }
+
+  /// Any JSON. What `JSONSerialization` returns takes `true` for the same as 1.
+  private indirect enum Value: Decodable, Equatable {
+    case null
+    case bool(Bool)
+    case integer(Int64)
+    case number(Double)
+    case text(String)
+    case list([Value])
+    case object([String: Value])
+
+    init(from decoder: any Decoder) throws {
+      let value = try decoder.singleValueContainer()
+      if value.decodeNil() {
+        self = .null
+      } else if let bool = try? value.decode(Bool.self) {
+        self = .bool(bool)
+      } else if let integer = try? value.decode(Int64.self) {
+        self = .integer(integer)
+      } else if let number = try? value.decode(Double.self) {
+        self = .number(number)
+      } else if let text = try? value.decode(String.self) {
+        self = .text(text)
+      } else if let list = try? value.decode([Value].self) {
+        self = .list(list)
+      } else {
+        self = .object(try value.decode([String: Value].self))
+      }
+    }
   }
 
   // MARK: - On the way
