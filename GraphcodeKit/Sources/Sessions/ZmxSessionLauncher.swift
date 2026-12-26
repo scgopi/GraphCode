@@ -2033,7 +2033,9 @@ public enum ZmxSessionLauncher {
     // remote loop (#215). Only a listed session whose task has not ended counts as alive.
     // The launch, behind the delivery of the one file it cannot do without. Nothing is
     // prefixed when the prompt was typed in full, which is the ordinary case.
-    let launchCommand = zmxArguments.map { remoteQuotedCommand(["zmx"] + $0) }
+    let launchCommand = zmxArguments.map {
+      ownedLaunch(remoteQuotedCommand(["zmx"] + $0), of: node, at: location, dial: "ensure")
+    }
     // The prompt file is written before the listing (`promptDeliveryCommand`, below); a
     // failed write still takes the launch with it, through `gc_pok`.
     let promptDeliveryCommand = remotePromptDelivery(shedPrompt, forNode: node, spool: spool)
@@ -2155,7 +2157,10 @@ public enum ZmxSessionLauncher {
       + "live) \(settled)true\(bank) && { \(markerWrite); } || true;; "
       + "unlabelled) \(adopt);; "
       + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then "
-      + endFinishedSessionFragment(sessionName: name) + "\(missing); fi;; "
+      + ownedLaunch(
+        endFinishedSessionFragment(sessionName: name) + missing, of: node, at: location,
+        dial: "ensure")
+      + "; fi;; "
       + "unknown) \(skip("skipped-unknown"));; "
       + "lsfail) \(skip("skipped-ls-failed"));; "
       + "mismatch) \(skip("skipped-agent-mismatch"));; "
@@ -2255,15 +2260,29 @@ public enum ZmxSessionLauncher {
       guard let resumeArgv else { return nil }
       return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
         + "[ -n \"$\(remoteResumeIDVariable)\" ] && { \(log("resume"))"
-        + remoteQuotedCommand(["zmx"] + resumeArgv) + "; }"
+        + ownedLaunch(
+          remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure")
+        + "; }"
     }
     guard let freshRun else { return nil }
     guard let resumeArgv else { return log("fresh") + freshRun }
     return resumeOrFreshScript(
       idFile: idFile,
       attemptFile: PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id),
-      resume: log("resume") + remoteQuotedCommand(["zmx"] + resumeArgv),
+      resume: log("resume")
+        + ownedLaunch(
+          remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure"),
       dead: log("resume-dead"), fresh: log("fresh") + freshRun)
+  }
+
+  private static func ownedLaunch(
+    _ command: String, of node: LoopNode, at location: RemoteProjectLocation, dial: String
+  ) -> String {
+    ProjectOwnership.ifStillOwner(
+      command, at: location,
+      otherwise: DialLog.fragment(
+        session: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, dial: dial,
+        event: "skipped-not-owner"))
   }
 
   /// How soon after a resume its agent must end for that to mean the conversation is gone:
@@ -2572,7 +2591,10 @@ public enum ZmxSessionLauncher {
       ? " && " + quotedCommand(["zmx", "set", sessionName, "presence="]) : ""
     let script =
       aliveCheckCommand(zmxPath: "zmx", forNode: node)
-      + " >/dev/null 2>&1 && { \(sends) && sleep 0.4 && \(submit)\(clearCodexPresence); }"
+      + " >/dev/null 2>&1 && "
+      + ownedLaunch(
+        "\(sends) && sleep 0.4 && \(submit)\(clearCodexPresence)", of: node, at: location,
+        dial: "send")
     return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
   }
 

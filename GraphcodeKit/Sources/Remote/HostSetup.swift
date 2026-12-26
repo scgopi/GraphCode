@@ -11,12 +11,12 @@ import Foundation
 /// runs its own daemon must stay repairable and removable without it.
 public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
-    case check, receive, start, restart, status, remove, owner, own
+    case check, receive, start, restart, status, remove, owner, own, raise, unrecord
 
     /// Above what the script can take when each of its own waits runs out.
     var timeout: Duration {
       switch self {
-      case .check, .status, .owner, .own: return .seconds(90)
+      case .check, .status, .owner, .own, .raise, .unrecord: return .seconds(90)
       case .receive: return .seconds(900)
       case .start: return .seconds(420)
       case .restart, .remove: return .seconds(240)
@@ -84,12 +84,37 @@ public struct HostSetup: Sendable {
     _ owner: ProjectOwnership.Owner, expecting number: Int, attempt: UUID
   ) async throws -> ProjectOwnership {
     guard owner == .mac || RemoteDaemons.isRampedOn else { throw HostSetupError.notEnabled }
+    return try await change(.own, to: owner, expecting: number, attempt: attempt)
+  }
+
+  /// Raises the number of a project that `owner` already owns, so that every request made
+  /// with the old one fails. Refused when the record names another owner or number. Cannot
+  /// hand a project over, so it is not behind the ramp.
+  public func raiseNumber(
+    of owner: ProjectOwnership.Owner, expecting number: Int, attempt: UUID
+  ) async throws -> ProjectOwnership {
+    try await change(.raise, to: owner, expecting: number, attempt: attempt)
+  }
+
+  private func change(
+    _ step: Step, to owner: ProjectOwnership.Owner, expecting number: Int, attempt: UUID
+  ) async throws -> ProjectOwnership {
     let answer = try await run(
-      .own, [location.remotePath, owner.rawValue, String(number), attempt.uuidString])
+      step, [location.remotePath, owner.rawValue, String(number), attempt.uuidString])
     guard let record = try Self.ownership(from: answer), record.owner == owner else {
       throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
     }
     return record
+  }
+
+  /// Takes back the first record of a project that was in the end not handed over, if it is
+  /// still the one `attempt` made. Only while no request to make the host the owner can have
+  /// been sent: one still on its way would find the project as if nothing had happened.
+  public func removeRecord(madeBy attempt: UUID) async throws {
+    let answer = try await run(.unrecord, [location.remotePath, "1", attempt.uuidString])
+    guard try Self.ownership(from: answer) == nil else {
+      throw HostSetupError.failed(.init(code: "no-answer", answer: answer))
+    }
   }
 
   static func ownership(from answer: HostSetupAnswer) throws -> ProjectOwnership? {
@@ -100,7 +125,12 @@ public struct HostSetup: Sendable {
     guard number > 0, let owner = answer["owner"].flatMap(ProjectOwnership.Owner.init) else {
       throw HostSetupError.failed(.init(code: "damaged-record", answer: answer))
     }
-    return ProjectOwnership(number: number, owner: owner, path: path)
+    let attempt = answer["by"].flatMap(UUID.init(uuidString:))
+    // Scripts from before the attempt was named send no such line.
+    guard attempt != nil || answer.values["by"] == nil else {
+      throw HostSetupError.failed(.init(code: "damaged-record", answer: answer))
+    }
+    return ProjectOwnership(number: number, owner: owner, path: path, attempt: attempt)
   }
 
   private func run(

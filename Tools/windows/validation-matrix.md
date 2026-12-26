@@ -832,7 +832,8 @@ tasks run ([#893](https://github.com/scgopi/GraphCode/issues/893));
 The required `windows-shell` and `windows-spikes` checks are aggregate jobs.
 Each needs every part of its workflow and fails unless each part succeeded
 (`Tools/windows/Assert-CiPartResults.ps1`). The one exception is when the path
-classifier skipped the whole suite, in which case every part must be skipped.
+classifier skipped the whole suite, or left out every part of `windows-shell`, in
+which case every part must be skipped.
 Between them, the parts run exactly what `validate.ps1 -Task all` runs.
 `CiContracts/Partition.ps1` dry-runs every `validate.ps1` invocation in the
 workflows and fails if the union loses a task, a shell shard, or a packaging
