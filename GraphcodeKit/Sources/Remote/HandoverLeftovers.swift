@@ -27,6 +27,7 @@ actor HandoverLeftovers {
   private let runner: any ProcessRunner
   private let apply: @Sendable (RelayedCommand) async -> RelayReply
   private let onRefused: @Sendable (RelayedCommand, String) async -> Void
+  private let onGivenUp: @Sendable (_ host: String) async -> Void
   private let retry: Duration
   private var following: Task<Void, Never>?
   private var again = false
@@ -39,7 +40,8 @@ actor HandoverLeftovers {
   init(
     supportDirectory: URL, runner: any ProcessRunner, retry: Duration,
     apply: @escaping @Sendable (RelayedCommand) async -> RelayReply,
-    onRefused: @escaping @Sendable (RelayedCommand, String) async -> Void
+    onRefused: @escaping @Sendable (RelayedCommand, String) async -> Void,
+    onGivenUp: @escaping @Sendable (_ host: String) async -> Void
   ) {
     directory = Self.directory(in: supportDirectory)
     self.runner = runner
@@ -50,6 +52,7 @@ actor HandoverLeftovers {
       await RemoteDaemons.$servingOverride.withValue(serving ?? ramp) { await apply(command) }
     }
     self.onRefused = onRefused
+    self.onGivenUp = onGivenUp
   }
 
   static func directory(in supportDirectory: URL) -> URL {
@@ -148,7 +151,10 @@ actor HandoverLeftovers {
       // They stay on the host, and nothing asks for them any more.
       let isOver = now.timeIntervalSince(note.since) >= Self.longestWait
       log([("host", host), (isOver ? "given_up" : "waits", reason)])
-      if isOver { forget(note, file) }
+      if isOver {
+        forget(note, file)
+        await onGivenUp(host)
+      }
     }
   }
 
