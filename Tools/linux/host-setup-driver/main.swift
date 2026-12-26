@@ -1,0 +1,45 @@
+import Foundation
+import GraphcodeKit
+
+// Drives HostSetup for Tools/linux/tests/host-setup.test.sh. Not part of any release.
+// usage: host-setup-driver ssh://user@host/path check|install FOLDER VERSION|start ID|restart|status|remove
+
+func finish(_ text: String, _ code: Int32) -> Never {
+  print(text)
+  exit(code)
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+guard arguments.count >= 2, let location = RemoteProjectLocation.parse(projectPath: arguments[0])
+else { finish("usage: host-setup-driver ssh://user@host/path STEP …", 2) }
+let setup = HostSetup(location: location)
+
+func show(_ answer: HostSetupAnswer) {
+  for (key, value) in answer.values.sorted(by: { $0.key < $1.key }) { print("\(key)=\(value)") }
+}
+
+do {
+  switch (arguments[1], arguments.count) {
+  case ("check", 2):
+    let check = try await setup.check()
+    show(check.answer)
+    print("refusal=\(check.refusal?.explanation ?? "")")
+  case ("install", 4):
+    let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
+    let files = FolderHostFiles(folder: folder, version: arguments[3])
+    print("id=\(try await setup.install(files))")
+  case ("start", 3): show(try await setup.start(arguments[2]))
+  case ("restart", 2): show(try await setup.restart())
+  case ("status", 2): show(try await setup.status())
+  case ("remove", 2): show(try await setup.remove())
+  default: finish("unknown step", 2)
+  }
+} catch let error as HostSetupError {
+  if case .failed(let failure) = error {
+    if let answer = failure.answer { show(answer) }
+    print("code=\(failure.code)")
+  }
+  finish("error=\(error.localizedDescription)", 1)
+} catch {
+  finish("error=\(error)", 1)
+}
