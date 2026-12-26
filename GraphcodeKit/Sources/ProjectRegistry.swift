@@ -299,7 +299,7 @@ public actor ProjectRegistry {
     onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) },
     onChange: { [weak self] in Task { await self?.hostBoard.changed() } })
   private lazy var hostBoard: HostBoard = HostBoard(
-    read: { [weak self] in await self?.hub.statuses() ?? [] },
+    read: { [weak self] in await self?.hostStatuses() ?? [] },
     send: { [weak self] in await self?.show(.hostsChanged($0), to: $1) ?? false })
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
@@ -1910,6 +1910,13 @@ public actor ProjectRegistry {
       // Loading a remote project dials its host.
       Task { await self.takeBack(path) }
     }
+  }
+
+  /// An app can ask before anything else made this daemon read who runs what. Only then,
+  /// because every look at the list is itself a change that is told.
+  private func hostStatuses() async -> [HostStatus] {
+    if hubPass == 0 { await followHosts() }
+    return await hub.statuses()
   }
 
   private func move(_ path: String, from store: GraphStore, to project: HostedProject) async {
