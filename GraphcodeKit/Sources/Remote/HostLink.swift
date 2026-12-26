@@ -34,6 +34,8 @@ public actor HostLink {
     case offline(String)
     /// The host's daemon answered no.
     case refused(String)
+    /// No, and asking again will never change it.
+    case refusedForGood(String)
     /// Sent, and the answer never came. It may have been applied.
     case outcomeUnknown(String)
     /// The same, because the host took too long.
@@ -41,7 +43,8 @@ public actor HostLink {
 
     public var description: String {
       switch self {
-      case .offline(let text), .refused(let text), .outcomeUnknown(let text), .timedOut(let text):
+      case .offline(let text), .refused(let text), .refusedForGood(let text),
+        .outcomeUnknown(let text), .timedOut(let text):
         return text
       }
     }
@@ -170,6 +173,29 @@ public actor HostLink {
     return try answer.map { try names.translate($0, to: .mac) }
   }
 
+  /// Sends one saved command, and says what became of it. The only way the outbox sends.
+  ///
+  /// Only `relayRefused`, or a command too large to ever send, is `refused`: that deletes it.
+  /// Any other error may pass. The answer's contents do not matter, so one this Mac cannot
+  /// make sense of still means the command was applied.
+  public func relay(
+    _ command: RelayedCommand, limit: Duration = .seconds(30)
+  ) async -> RelayReply {
+    guard isReady else { return .retryLater(unavailable) }
+    do {
+      _ = try await request(names.translate(.relayedCommand(command), to: .host), limit: limit)
+      return .applied
+    } catch LinkError.refusedForGood(let reason) {
+      return .refused(reason)
+    } catch LinkError.outcomeUnknown, LinkError.timedOut {
+      return .unreachable
+    } catch let error as LinkError {
+      return .retryLater(error.description)
+    } catch {
+      return .retryLater("\(host) does not own that project")
+    }
+  }
+
   private var unavailable: String {
     switch state {
     case .connecting, .connected: return "\(host) is not connected yet"
@@ -182,7 +208,7 @@ public actor HostLink {
     let id = UUID()
     let frame = try JSONEncoder().encode(DaemonWireEnvelope.request(id: id, command: command))
     guard frame.count <= FramedMessageIO.v2MaxPayloadBytes else {
-      throw LinkError.refused("this is too large to send to \(host)")
+      throw LinkError.refusedForGood("this is too large to send to \(host)")
     }
     return try await withCheckedThrowingContinuation { continuation in
       let unanswered = LinkError.timedOut("\(host) did not answer in time")
@@ -439,7 +465,9 @@ public actor HostLink {
             isTooLarge
             ? "the answer is over the 1 MiB limit for one message from \(host)"
             : printable(envelope.error?.message)
-          settle(id, .failure(LinkError.refused(reason)))
+          let isFinal = envelope.error?.code == DaemonWireErrorCode.relayRefused.rawValue
+          settle(
+            id, .failure(isFinal ? LinkError.refusedForGood(reason) : LinkError.refused(reason)))
         } else if isTooLarge {
           missedAnEvent = true
         }

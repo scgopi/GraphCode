@@ -6,13 +6,7 @@ import Testing
 
 /// The link over real ssh to a real v2 daemon session on this Mac.
 @Suite(.serialized, .enabled(if: LoopbackSSH.isAvailable), .timeLimit(.minutes(3)))
-struct HostLinkTests {
-  private static let quickTunnel = HostTunnel.Timing(
-    firstWait: .milliseconds(200), longestWait: .seconds(1))
-  private static let quick = HostLink.Timing(
-    firstWait: .milliseconds(200), longestWait: .seconds(1), hello: .seconds(5),
-    open: .seconds(5), ping: .seconds(1), silence: .seconds(3))
-
+struct HostLinkTests: HostLinkTesting {
   @Test
   func theHostsProjectAppearsUnderTheMacsName() async throws {
     try await withLink { rig, link, seen in
@@ -100,7 +94,7 @@ struct HostLinkTests {
   func aDaemonThatSpeaksOnlyV1IsRefused() async throws {
     try await withLink { rig, link, _ in
       let reply = try JSONEncoder().encode(DaemonEvent.errorOccurred("unknown command"))
-      let old = try ScriptedDaemon(rig) { _ in [reply] }
+      let old = try ScriptedDaemon(rig) { _, _ in [reply] }
       defer { old.stop() }
       await start(link)
       #expect(await settles { await isRefused(link, "too old") })
@@ -113,7 +107,7 @@ struct HostLinkTests {
     try await withLink { rig, link, seen in
       let hello = try JSONEncoder().encode(
         DaemonWireEnvelope.helloResponse(selectedVersion: 2, capabilities: ["relay.v1"]))
-      let hung = try ScriptedDaemon(rig) { $0 == 0 ? [hello] : [] }
+      let hung = try ScriptedDaemon(rig) { index, _ in index == 0 ? [hello] : [] }
       defer { hung.stop() }
       await start(link)
       #expect(await settles { await isOffline(link, "did not answer in time") })
@@ -137,7 +131,7 @@ struct HostLinkTests {
         DaemonWireEnvelope.event(sequence: 1, event: .quickChatsListed([])))
       let hello = try JSONEncoder().encode(
         DaemonWireEnvelope.helloResponse(selectedVersion: 2, capabilities: nil))
-      let daemon = try ScriptedDaemon(rig) { $0 == 0 ? [early, early, hello] : [] }
+      let daemon = try ScriptedDaemon(rig) { index, _ in index == 0 ? [early, early, hello] : [] }
       defer { daemon.stop() }
       await start(link)
       #expect(await settles { await isRefused(link, "cannot carry messages") })
@@ -149,7 +143,7 @@ struct HostLinkTests {
     try await withLink { rig, link, _ in
       let early = try JSONEncoder().encode(
         DaemonWireEnvelope.event(sequence: 1, event: .quickChatsListed([])))
-      let daemon = try ScriptedDaemon(rig) { _ in Array(repeating: early, count: 500) }
+      let daemon = try ScriptedDaemon(rig) { _, _ in Array(repeating: early, count: 500) }
       defer { daemon.stop() }
       await start(link)
       #expect(await settles { await isOffline(link, "is not running") })
@@ -287,95 +281,6 @@ struct HostLinkTests {
       await start(link)
       #expect(
         await settles { await isOffline(link, "another Mac, or another graphcode workspace") })
-    }
-  }
-
-  // MARK: - Support
-
-  private func withLink(
-    _ body: (LoopbackSSH, HostLink, Seen) async throws -> Void
-  ) async throws {
-    let rig = try LoopbackSSH()
-    defer { rig.stop() }
-    let link = HostLink(
-      tunnel: HostTunnel(
-        dial: rig.dial(hubID: UUID()), list: rig.list, timing: Self.quickTunnel),
-      list: rig.list, timing: Self.quick)
-    let seen = Seen()
-    let watching = Task { for await update in link.updates { await seen.saw(update) } }
-    defer { watching.cancel() }
-    do {
-      try await body(rig, link, seen)
-    } catch {
-      await link.stop()
-      throw error
-    }
-    await link.stop()
-    #expect(rig.clients().isEmpty)
-  }
-
-  private func start(_ link: HostLink) async {
-    await link.start()
-  }
-
-  private func create(_ id: UUID, in project: String) -> DaemonCommand {
-    .graphCommand(projectPath: project, command: draft(id))
-  }
-
-  private func draft(_ id: UUID) -> GraphCommand {
-    .createNode(
-      NodeDraft(id: id, title: "Waits", loopType: .turnBased, firstInstruction: "Look"))
-  }
-
-  private func isOffline(_ link: HostLink, _ words: String) async -> Bool {
-    if case .offline(_, let reason) = await link.state {
-      return words.isEmpty || reason.contains(words)
-    }
-    return false
-  }
-
-  private func isRefused(_ link: HostLink, _ words: String) async -> Bool {
-    if case .refused(let reason) = await link.state { return reason.contains(words) }
-    return false
-  }
-
-  private func settles(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<200 {
-      if await condition() { return true }
-      try? await Task.sleep(for: .milliseconds(100))
-    }
-    return false
-  }
-
-  private actor Seen {
-    private(set) var offline = 0
-    private(set) var connected = 0
-    private(set) var hasUpdates = false
-    private(set) var paths: Set<String> = []
-    private(set) var refusedProjects: [String] = []
-    private var graphs: [String: LoopGraph] = [:]
-    private var live: [String: Set<UUID>] = [:]
-
-    func graph(_ path: String) -> LoopGraph? { graphs[path] }
-
-    func nodes(_ path: String) -> Set<UUID> { live[path] ?? [] }
-
-    func saw(_ update: HostLink.Update) {
-      hasUpdates = true
-      switch update {
-      case .state(.offline): offline += 1
-      case .state(.connected): connected += 1
-      case .state: break
-      case .projectRefused(let name, _): refusedProjects.append(name)
-      case .event(.graphChanged(let graph)):
-        paths.insert(graph.project.path)
-        graphs[graph.project.path] = graph
-        live[graph.project.path] = Set(graph.nodes.map(\.id))
-      case .event(.nodesChanged(let path, _, let nodes)):
-        paths.insert(path)
-        live[path, default: []].formUnion(nodes.map(\.id))
-      case .event: break
-      }
     }
   }
 }
