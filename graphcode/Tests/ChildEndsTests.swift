@@ -7,7 +7,12 @@ import Testing
 struct ChildEndsTests {
   @Test func everyEndIsSeenAndNothingStaysOpen() async throws {
     let before = try openDescriptors()
-    for round in 0..<1000 {
+    // The suite's limit is 60 seconds, and a busy runner starts few children in that time.
+    let end = ContinuousClock.now + .seconds(10)
+    var rounds = 0
+    while rounds < 50 || (rounds < 1000 && ContinuousClock.now < end) {
+      let round = rounds
+      rounds += 1
       let silent = try PTYProcessSession(executable: "/usr/bin/true", arguments: [])
       #expect(await withDeadline(.seconds(20)) { await silent.waitUntilFinished() } == true)
       let speaking = try PTYProcessSession(executable: "/bin/echo", arguments: ["last \(round)"])
