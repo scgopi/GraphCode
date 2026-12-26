@@ -264,8 +264,9 @@ session is not running cannot be opened at all on a host's project.**
   the host was away or restarted, without the app keeping track. The app's one message on
   opening (`AppFeature.openNode` 749) would be lost while the host is away.
 - An older host CLI refuses the verb. The pane shows "Update graphcode on HOST to open this
-  loop here" and stops trying.
-- A stopped loop is not started: the pane says so and closes.
+  loop here" and tries again only on Enter.
+- A stopped loop is not started: the pane says so and stays, and Enter asks again. The app
+  takes a pane that ends for a loop that finished, so none that cannot open its loop ends.
 - Flag off and nothing handed over: the pane's script stays byte for byte the same. A test
   compares it.
 

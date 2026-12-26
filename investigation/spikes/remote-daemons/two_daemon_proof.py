@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "relay-crash"))
 import throwaway  # noqa: E402
@@ -682,6 +683,74 @@ def deletion(rig):
           until(lambda: "Newloop" in loops(rig.a, f"{rig.a.home}/app"), 40))
 
 
+def stand_in(machine):
+    """A zmx that only notes what it is asked. A daemon looks in its own folder first."""
+    write(
+        f"{machine.support}/bin/zmx",
+        f"""#!/bin/sh
+cd {machine.support} && touch sessions && echo "$*" >> zmx-calls
+case "$1" in
+  run) echo "$2" >> sessions ;;
+  get) grep -qx "$2" sessions ;;
+  kill) grep -vx "$2" sessions > left; mv left sessions ;;
+  ls) while read -r name; do printf 'name=%s\\tpid=999999\\tclients=0\\n' "$name"; done < sessions ;;
+esac
+""", 0o755)
+
+
+def opening(rig):
+    print("-- graphcode node open")
+    for machine in (rig.mac, rig.a):
+        for folder in (f"{machine.support}/bin", f"{machine.home}/agents"):
+            os.makedirs(folder, exist_ok=True)
+        stand_in(machine)
+        # The daemon stops a loop whose agent it cannot find. This one is found and never run.
+        write(f"{machine.home}/agents/claude", "#!/bin/sh\nexit 1\n", 0o755)
+        write(f"{machine.home}/.zshrc", f"export PATH={machine.home}/agents:$PATH\n")
+
+    def launches(machine, loop):
+        with contextlib.suppress(OSError):
+            with open(f"{machine.support}/zmx-calls") as file:
+                return sum(line.startswith(f"run graphcode-{loop} ") for line in file)
+        return 0
+
+    def make(project, kind):
+        loop = str(uuid.uuid4()).upper()
+        draft = {"id": loop, "title": "Look", "loopType": kind, "firstInstruction": "Look"}
+        rig.mac.ask_as_app(
+            {"openProject": {"path": project}},
+            {"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+        return loop
+
+    theirs, here = rig.name(rig.a), f"{rig.a.home}/app"
+    for kind in ("turnBased", "sketch"):
+        loop = make(theirs, kind)
+        check(f"a {kind} loop is on the host", until(lambda: loop in rig.a.run("status", here).stdout, 40))
+        time.sleep(2)
+        check("making it starts nothing", launches(rig.a, loop) == 0)
+        said = rig.a.run("node", "open", here, loop)
+        check("opening it is answered", said.returncode == 0, said.text)
+        check("and starts it once", until(lambda: launches(rig.a, loop) == 1, 20), launches(rig.a, loop))
+        said = rig.a.run("node", "open", theirs, loop)
+        time.sleep(2)
+        check("the Mac's name works too, and a running loop is left alone",
+              said.returncode == 0 and launches(rig.a, loop) == 1, said.text)
+        rig.a.run("node", "stop", here, loop)
+        said = rig.a.run("node", "open", here, loop)
+        check("a stopped one is refused", said.returncode == 3 and "stopped" in said.text, said.text)
+    said = rig.a.run("node", "open", here, str(uuid.uuid4()))
+    check("so is one that is not there", said.returncode == 3 and "no loop" in said.text, said.text)
+    mine = make(rig.local, "turnBased")
+    said = rig.mac.run("node", "open", rig.local, mine)
+    time.sleep(2)
+    check("a daemon that is no host leaves it to the pane",
+          said.returncode == 0 and launches(rig.mac, mine) == 0, said.text)
+    rig.a.kill()
+    said = rig.a.run("node", "open", here, mine)
+    check("without a daemon it can be asked again", said.returncode in (69, 75), said.text)
+    rig.a.start()
+
+
 def plain(text, rig):
     """`text` without what differs from run to run. Project files are named by a hash of a
     path in the throwaway folder."""
@@ -768,7 +837,7 @@ def main():
     rounds = options.rounds
     parts = {
         "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
-        "supplies": supplies, "deletion": deletion,
+        "supplies": supplies, "deletion": deletion, "opening": opening,
         "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
         "kill-3": lambda rig: kills(rig, 2, rounds)}
     if not options.only:
