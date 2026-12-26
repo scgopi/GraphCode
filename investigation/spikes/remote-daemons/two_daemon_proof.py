@@ -122,7 +122,8 @@ class Machine:
         return done
 
     def ask_as_app(self, *commands):
-        """What the app does, which `graphcode` cannot: add a project."""
+        """What the app does, which `graphcode` cannot: add a project. Returns what it is told."""
+        told = b""
         with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as client:
             client.connect(f"{self.support}/graphcoded.sock")
             client.settimeout(1)
@@ -130,8 +131,9 @@ class Machine:
                 data = json.dumps(command).encode()
                 client.sendall(struct.pack(">I", len(data)) + data)
             with contextlib.suppress(OSError):
-                while client.recv(1 << 16):
-                    pass
+                while data := client.recv(1 << 16):
+                    told += data
+        return told.decode(errors="replace")
 
     def posts(self, project):
         """`None` when the room could not be read, which says nothing about what is in it."""
@@ -640,6 +642,46 @@ def supplies(rig):
     check("nothing is left to report", until(lambda: "cannot" not in problems(), 20), problems())
 
 
+def deletion(rig):
+    print("-- Delete Loops on a host's project")
+    project, owned = rig.name(rig.a), f"{rig.mac.support}/remote-delegated.json"
+
+    def loops(machine, name):
+        return machine.run("status", name).stdout
+
+    def ask(command):
+        return rig.mac.ask_as_app({"openProject": {"path": project}}, command)
+
+    def make(title):
+        draft = {"title": title, "loopType": "turnBased", "firstInstruction": "Look"}
+        ask({"graphCommand": {"projectPath": project, "command": {"createNode": {"_0": draft}}}})
+
+    with open(owned) as file:
+        before = file.read()
+    make("Oldloop")
+    check("a loop made on the Mac is on the host",
+          until(lambda: "Oldloop" in loops(rig.a, f"{rig.a.home}/app"), 40))
+    rig.sshd.send_signal(signal.SIGSTOP)
+    rig.cut(rig.a)
+    said = ask({"deleteProjectGraph": {"path": project}})
+    check("while the host is away the Mac refuses",
+          "not done, " in said and "recentProjectsListed" not in said, said[-400:])
+    rig.sshd.send_signal(signal.SIGCONT)
+    check("the loop is still there after the cut",
+          until(lambda: rig.is_joined() and "Oldloop" in loops(rig.mac, project), 90))
+    said = ask({"deleteProjectGraph": {"path": project}})
+    check("the answer is a list without the project",
+          project not in said.partition("recentProjectsListed")[2] and "recentProjectsListed" in said, said[-400:])
+    check("the host has deleted it",
+          until(lambda: "Oldloop" not in loops(rig.a, f"{rig.a.home}/app"), 40))
+    check("the Mac shows none", "Oldloop" not in loops(rig.mac, project))
+    with open(owned) as file:
+        check("the host still owns the project", file.read() == before)
+    make("Newloop")
+    check("a new loop goes to the host",
+          until(lambda: "Newloop" in loops(rig.a, f"{rig.a.home}/app"), 40))
+
+
 def plain(text, rig):
     """`text` without what differs from run to run. Project files are named by a hash of a
     path in the throwaway folder."""
@@ -726,7 +768,7 @@ def main():
     rounds = options.rounds
     parts = {
         "quiet": quiet, "unknown": unknown_folder, "cut": link_cut, "slow": slow_mac,
-        "supplies": supplies,
+        "supplies": supplies, "deletion": deletion,
         "kill-1": lambda rig: kills(rig, 0, rounds), "kill-2": lambda rig: kills(rig, 1, rounds),
         "kill-3": lambda rig: kills(rig, 2, rounds)}
     if not options.only:
