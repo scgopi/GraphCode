@@ -585,6 +585,8 @@ class World:
         self.path = f"ssh://{self.host.user}.test{self.host.project}"
         self.window = None
         self.stuck, self.shown, self.missing = (None, 0), set(), []
+        # Set where a scenario itself makes the host or the link stand still.
+        self.slow, self.may_hang = False, False
 
     def say(self, text):
         line = f"handover: {text}"
@@ -795,6 +797,7 @@ class World:
         elif place == "freeze" and now - self.stuck[1] > 8 and "a long freeze" not in self.shown:
             self.shown.add("a long freeze")
             print(f"--- {self.name}, {now - self.stuck[1]:.0f} s in freeze\n{self.host.hanging()}", flush=True)
+            self.slow = True
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
             self.shown.add(place)
             user = self.host.user
@@ -896,6 +899,13 @@ class World:
         self.say(f"     {self.name}: the host still has {self.host.files(r'[^/]+(/[^/]+)?')}")
 
     def close(self):
+        logs = [self.host.read(f".graphcode/graphcoded.log{end}") for end in (".1", "")] + [self.mac.log(20000)]
+        gave_up = [line[:240] for log in logs for line in log.splitlines() if re.search(r"reason=deadline|presence-stall|drain-stall", line)]
+        if self.may_hang:
+            self.say(f"     {self.name}: {len(gave_up)} times a daemon gave up waiting, in a scenario that makes things stand still")
+        else:
+            self.same("no daemon gave up waiting for a session", gave_up, [])
+            self.expect("no freeze took over 8 s", not self.slow)
         for sender, text in self.missing:
             came = "came after all, late" if text in sender.got() else "never came"
             self.say(f"     {self.name}: {text} {came}")
@@ -1184,6 +1194,7 @@ def second_mac(world):
 def link_silent(world):
     """The connection of a call says nothing any more. The call ends by itself, and what it still
     does once the connection wakes up changes nothing."""
+    world.may_hang = True
     world.make_project()
 
     def silence(signal_name):
@@ -1283,6 +1294,7 @@ def mac_gone(world):
 def call_stuck(world):
     """A call and the host's daemon stand still while ssh is well, so only the Mac's own limit of
     290 s can end the wait. What wakes up afterwards changes nothing."""
+    world.may_hang = True
     world.make_project()
     world.move("handOver")
     user = world.host.user
