@@ -114,6 +114,9 @@ actor HostedProject {
       revision += 1
       next.revision = revision
       next.waitsForHost = nil
+      next.strictReasons = next.strictReasons?.filter {
+        CLISessionBackendKind(rawValue: $0.key) != nil
+      }.mapValues(HostLinkWire.printable)
       graph = next
       save(next)
       await send(.graphChanged(next))

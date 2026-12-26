@@ -83,6 +83,12 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// Mac to a host that listed `ClientCapability.relayV1`: loops that were running before
   /// the handover know their project by the Mac's name alone.
   case nameProjects([ProjectNamePair])
+  /// The settings of the Mac that this daemon's launches go by. Sent by the Mac to a host
+  /// that listed `ClientCapability.settingsV1`.
+  case hostSettings(HostSettings)
+  /// The Mac's own templates that loops of one project follow, all of them each time. Sent by
+  /// the Mac to a host that listed `ClientCapability.templatesV1`.
+  case followedTemplates(FollowedTemplates)
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
@@ -92,6 +98,10 @@ public enum ClientCapability: String, Sendable {
   case nodesChanged
   /// Speaks `DaemonCommand.relayedCommand`.
   case relayV1 = "relay.v1"
+  /// Takes `DaemonCommand.hostSettings`.
+  case settingsV1 = "settings.v1"
+  /// Takes `DaemonCommand.followedTemplates`.
+  case templatesV1 = "templates.v1"
 }
 
 extension DaemonEvent {
