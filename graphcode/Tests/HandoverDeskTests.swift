@@ -296,7 +296,8 @@ struct HandoverDeskTests {
       try await withRegistry { registry, made in
         let app = await window(registry, Self.v2)
         await registry.handle(
-          .handover(.handOver(projectPath: path, confirmedProjects: [])), connectionID: app.id)
+          .handover(.handOver(projectPath: path + "/", confirmedProjects: [])), connectionID: app.id
+        )
         #expect(await sees(app, [.underWay([]), .refused(projectPath: path, reason: reason)]))
         #expect(await made.engine?.calls == [])
       }

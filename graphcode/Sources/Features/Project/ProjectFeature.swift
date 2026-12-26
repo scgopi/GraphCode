@@ -412,7 +412,7 @@ struct ProjectFeature {
           // and folds a delta into the snapshot it holds before routing it here.
           break
         case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-          .handover:
+          .handover, .hostsChanged:
           break  // Quick chats belong to no project — AppFeature owns them.
         }
         return .none

@@ -64,7 +64,7 @@ actor HandoverDesk {
     }
     let path = ProjectRegistry.canonicalize(request.projectPath)
     if let reason = refusal(of: request, path) {
-      tell(window, .refused(projectPath: request.projectPath, reason: reason))
+      tell(window, .refused(projectPath: path, reason: reason))
       return nil
     }
     guard let service else { return nil }

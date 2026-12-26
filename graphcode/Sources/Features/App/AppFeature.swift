@@ -414,7 +414,7 @@ struct AppFeature {
         // Only the Windows shell learns about quick chats from the daemon; this app owns
         // them locally through `quickChatStore`, so the broadcast is redundant here.
         case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-          .handover:
+          .handover, .hostsChanged:
           return .none
         }
 

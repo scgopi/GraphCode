@@ -97,6 +97,8 @@ public enum ClientCapability: String, Sendable {
   case relayV1 = "relay.v1"
   /// Reads `DaemonEvent.handover` and may send `DaemonCommand.handover` once it had one.
   case handoverV1 = "handover.v1"
+  /// Reads `DaemonEvent.hostsChanged`.
+  case hostsV1 = "hosts.v1"
 }
 
 extension DaemonEvent {
@@ -115,6 +117,7 @@ extension DaemonEvent {
       return nil
     case .nodesChanged: return .nodesChanged
     case .handover: return .handoverV1
+    case .hostsChanged: return .hostsV1
     }
   }
 }
@@ -338,4 +341,7 @@ public enum DaemonEvent: Codable, Sendable, Equatable {
   /// How handing a project to its host goes. Sent only to a connection that announced
   /// `ClientCapability.handoverV1`.
   case handover(HandoverEvent)
+  /// Every host that owns projects, whenever one of them changes. Sent only to a connection
+  /// that announced `ClientCapability.hostsV1`, and first as the answer to that.
+  case hostsChanged([HostStatus])
 }

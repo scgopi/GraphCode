@@ -290,18 +290,26 @@ public actor ProjectRegistry {
   private var transferOpens: [String: TransferOpen] = [:]
   private var makeHostLink: ProjectHub.MakeLink?
   /// Projects a daemon on another machine owns. None of them has a store here.
-  private lazy var hub = ProjectHub(
+  private lazy var hub: ProjectHub = ProjectHub(
     directory: persistenceDirectory, graphs: hostedGraphs, replayStore: replayStore,
     makeLink: makeHostLink,
     onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } },
-    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) })
+    onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) },
+    onChange: { [weak self] in Task { await self?.hostBoard.changed() } })
+  private lazy var hostBoard: HostBoard = HostBoard(
+    read: { [weak self] in await self?.hub.statuses() ?? [] },
+    send: { [weak self] in await self?.show(.hostsChanged($0), to: $1) ?? false })
   /// The last command each v1 client sent to a project on another machine.
   private var hostedTails: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
   private var hostedProjects: [String: HostedProject] = [:]
 
   private lazy var handoverDesk = HandoverDesk { [weak self] event, id in
-    guard let self, await self.connections[id] != nil else { return false }
-    await self.send(.handover(event), to: id)
+    await self?.show(.handover(event), to: id) ?? false
+  }
+
+  private func show(_ event: DaemonEvent, to id: UUID) async -> Bool {
+    guard connections[id] != nil else { return false }
+    await send(event, to: id)
     return true
   }
 
@@ -1229,6 +1237,7 @@ public actor ProjectRegistry {
         await hostedProjects[path]?.setCapabilities(announced, for: connectionID)
       }
       await handoverDesk.announced(announced, by: connectionID)
+      await hostBoard.announced(announced, by: connectionID)
       response = nil
       error = nil
 
