@@ -80,6 +80,7 @@ public actor ProjectRegistry {
   private var removedRemotePaths: Set<String> = []
   private let releaseRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
   private let admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
+  private let onRemoteOpened: (@Sendable (RemoteProjectLocation) -> Void)?
   private let ensureSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)?
   private var recoverSession = CLISessionBackend.recoverSession
@@ -205,7 +206,8 @@ public actor ProjectRegistry {
       await RemoteSocketForwarder.shared.admit($0)
     },
     // Nil like `sessionLiveness`: only the daemon may dial a host for this.
-    askOwner: (@Sendable (RemoteProjectLocation, Int?) async -> Bool?)? = nil
+    askOwner: (@Sendable (RemoteProjectLocation, Int?) async -> Bool?)? = nil,
+    onRemoteOpened: (@Sendable (RemoteProjectLocation) -> Void)? = nil
   ) {
     ownership = OwnershipCheck(directory: persistenceDirectory, ask: askOwner)
     let holds = HandoverHolds(supportDirectory: persistenceDirectory)
@@ -213,6 +215,7 @@ public actor ProjectRegistry {
     gate = HandoverGate(supportDirectory: persistenceDirectory) { holds.reason($0) }
     self.releaseRemoteHost = releaseRemoteHost
     self.admitRemoteHost = admitRemoteHost
+    self.onRemoteOpened = onRemoteOpened
     self.platformPaths = platformPaths
     self.persistenceDirectory = persistenceDirectory
     persistence = ProjectPersistence(
@@ -695,6 +698,7 @@ public actor ProjectRegistry {
     _ = await store(forProjectPath: path)
     guard !removedRemotePaths.contains(path) else { return }
     await forward(location)
+    onRemoteOpened?(location)
   }
 
   private var ledgerURL: URL {
@@ -1667,6 +1671,9 @@ public actor ProjectRegistry {
       ProjectRef(path: project.path, name: project.name, lastOpenedAt: Date()))
     let newlyOpened = rememberOpen(canonicalPath)
     state?.committed = true
+    if let location = RemoteProjectLocation.parse(projectPath: canonicalPath) {
+      onRemoteOpened?(location)
+    }
     guard newlyOpened else { return snapshot }
     await joinSidebars(
       to: store, at: canonicalPath, excluding: connectionID, lease: state?.lease)
