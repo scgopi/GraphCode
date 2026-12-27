@@ -1297,7 +1297,14 @@ def left_behind(world):
     try:
         since = world.begin("handOver")
         until(lambda: (world.mac.step() or "own") == "own", HANDOVER_LIMIT, 0.01)
-        until(lambda: len(held()) >= 5 or mac.step() != "own", 60, 1)
+        seen, began = [], time.monotonic()
+
+        def enough():
+            seen[:] = [len(held()), mac.step()]
+            return seen[0] >= 5 or seen[1] != "own"
+
+        until(enough, 60, 1)
+        world.say(f"     {world.name}: the wait ended after {time.monotonic() - began:.0f} s with {seen[0]} messages in {seen[1]}")
         # Known limit: a post sent after the undo can pass these until the Mac has fetched them.
         for sender in senders:
             sender.stop()
