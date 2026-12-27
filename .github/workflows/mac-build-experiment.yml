@@ -1,0 +1,43 @@
+name: Mac build experiment
+on:
+  push:
+    branches: [claude/project-thread-r0pf6r]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: |
+          brew install mise
+          mise install tuist xcbeautify
+      - uses: ./.github/actions/macos-swift-cache
+      - uses: ./.github/actions/macos-third-party
+      - name: Prepare the measurement
+        run: |
+          sed -i '' 's/build-for-testing | xcbeautify/-showBuildTimingSummary ${EXTRA_SETTINGS:-} build-for-testing | tee -a \/tmp\/raw.log | xcbeautify --quiet/' Tools/ci/run-macos-tests.sh
+          grep -n build-for-testing Tools/ci/run-macos-tests.sh
+          du -sh .build/compilation-cache
+          cp -cR .build/compilation-cache /tmp/cc
+          cat > /tmp/measure.sh <<'S'
+          rm -rf .build/xcode .build/compilation-cache; cp -cR /tmp/cc .build/compilation-cache; : > /tmp/raw.log
+          s=$(date +%s); mise exec -- make test-ci-build -o build-ghostty > /tmp/out.log 2>&1; r=$?
+          echo "RESULT $1: exit $r, $(( $(date +%s) - s )) s"
+          grep -A25 'Build Timing Summary' /tmp/raw.log; grep -c 'SwiftCompile\|SwiftDriver' /tmp/raw.log; grep 'Using cache bin' -A3 /tmp/out.log
+          [ $r = 0 ] || tail -40 /tmp/out.log
+          S
+      - name: The build as it is
+        run: bash /tmp/measure.sh baseline
+      - name: Without previews and their extra library
+        run: EXTRA_SETTINGS="ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO" bash /tmp/measure.sh no-previews
+      - name: With the packages built once by Tuist
+        run: |
+          mise exec -- tuist cache --help | tail -40
+          s=$(date +%s); mise exec -- tuist cache --external-only --configuration Debug; echo "RESULT tuist cache: exit $?, $(( $(date +%s) - s )) s"
+          du -sh ~/.cache/tuist/* || true
+          bash /tmp/measure.sh tuist-binaries
