@@ -555,21 +555,29 @@ public enum OutboundChannels {
   public static func open(
     _ fileDescriptor: Int32, backlogBudget: Int? = nil, tag: String? = nil
   ) {
+    _ = openChannel(fileDescriptor, backlogBudget: backlogBudget, tag: tag)
+  }
+
+  static func openChannel(
+    _ fileDescriptor: Int32, backlogBudget: Int? = nil, tag: String? = nil
+  ) -> OutboundChannel {
     lock.lock()
     let existing = channels[fileDescriptor]
     if let existing, existing.isAlive,
       existing.identity == FileIdentity(of: fileDescriptor)
     {
       lock.unlock()
-      return
+      return existing
     }
-    channels[fileDescriptor] = OutboundChannel(
+    let channel = OutboundChannel(
       fileDescriptor: fileDescriptor,
       backlogBudget: backlogBudget ?? OutboundChannel.maxBacklogBytes, tag: tag)
+    channels[fileDescriptor] = channel
     lock.unlock()
     // Detached rather than closed: the number belongs to the connection being opened
     // here, so shutting it down would tear that one down.
     existing?.detach()
+    return channel
   }
 
   /// Queues a frame for a client without blocking. `supersedingKey` replaces an
@@ -595,16 +603,6 @@ public enum OutboundChannels {
     lock.unlock()
     guard let channel else { return false }
     return channel.send(data, supersedingKey: supersedingKey)
-  }
-
-  /// Ends the outbound half and keeps the descriptor, for a connection whose reader still has
-  /// to take what the client sent before it hung up. The channel stays registered, dead, until
-  /// that reader calls `close`: until then the number cannot be anybody else's.
-  public static func shutdownAndDrain(_ fileDescriptor: Int32) {
-    lock.lock()
-    let channel = channels[fileDescriptor]
-    lock.unlock()
-    channel?.closeAndWait()
   }
 
   /// Closes the connection's outbound half and releases its descriptor. Takes over the

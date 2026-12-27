@@ -200,6 +200,9 @@ import Foundation
     private let acceptsWrites: Bool
     private let buffersWrites: Bool
     private let closesDescriptorOnClose: Bool
+    /// Kept rather than looked up by descriptor: a removal can still be under way when the
+    /// reader has closed the descriptor and the next client was given its number.
+    private let outbound: OutboundChannel?
     private let writeQueue = DispatchQueue(
       label: "com.graphcode.unix-socket-frame-writes")
     private let stateLock = NSLock()
@@ -225,9 +228,8 @@ import Foundation
         readTimeout: readTimeout,
         writeTimeout: writeTimeout,
         closeOnClose: !self.buffersWrites)
-      if self.buffersWrites {
-        OutboundChannels.open(fileDescriptor, tag: id.tag)
-      }
+      self.outbound =
+        self.buffersWrites ? OutboundChannels.openChannel(fileDescriptor, tag: id.tag) : nil
     }
 
     public func receiveFrame() async throws -> Data {
@@ -276,8 +278,8 @@ import Foundation
 
     public func sendFrame(_ data: Data) async throws {
       guard acceptsWrites else { return }
-      if buffersWrites {
-        guard OutboundChannels.send(data, to: stream.fileDescriptor) else {
+      if let outbound {
+        guard outbound.send(data) else {
           throw FramedMessageIO.IOError.connectionClosed
         }
         return
@@ -318,8 +320,8 @@ import Foundation
 
     public func sendFrameSync(_ data: Data) throws {
       guard acceptsWrites else { return }
-      if buffersWrites {
-        guard OutboundChannels.send(data, to: stream.fileDescriptor) else {
+      if let outbound {
+        guard outbound.send(data) else {
           throw FramedMessageIO.IOError.connectionClosed
         }
         return
@@ -348,8 +350,8 @@ import Foundation
         }
         isClosed = true
         stateLock.unlock()
-        if buffersWrites, !closesDescriptorOnClose {
-          OutboundChannels.shutdownAndDrain(stream.fileDescriptor)
+        if let outbound, !closesDescriptorOnClose {
+          outbound.closeAndWait()
         } else if buffersWrites {
           OutboundChannels.close(stream.fileDescriptor)
         } else {
