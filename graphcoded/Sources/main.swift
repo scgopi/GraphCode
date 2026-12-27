@@ -426,14 +426,16 @@ import GraphcodeKit
   // Before the shutdown handlers below, which flush its writer on the way out.
   let replayStore = DaemonReplayStore()
   let hostFiles = HandoverDirector.ownFiles()
+  let fetchFilesEarly: @Sendable (RemoteProjectLocation) -> Void = { location in
+    (hostFiles as? HostFileCache)?.connected(location)
+  }
   let registry = ProjectRegistry(
     persistenceDirectory: supportDirectory,
     replayStore: replayStore,
     sessionLiveness: CLISessionBackend.sessionLiveness,
     reapCondemnedSessions: true,
     askOwner: ProjectOwnership.askHost,
-    onRemoteOpened: isHostWithOwnDaemon
-      ? nil : { (hostFiles as? HostFileCache)?.connected($0) })
+    onRemoteOpened: isHostWithOwnDaemon ? nil : fetchFilesEarly)
   OutdatedNotices.shared.onNotice { path in Task { await registry.hostSaysOutdated(path) } }
 
   // Termination is handled on the main queue, not in signal context (#167). The handlers
