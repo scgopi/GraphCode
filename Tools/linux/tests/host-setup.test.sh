@@ -51,10 +51,12 @@ make_version 1.0.0 & making+=("$!")
 make_version 1.0.1 & making+=("$!")
 make_version 1.1.0 & making+=("$!")
 make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphcoded' & making+=("$!")
-# Passes the trial in a private directory, then fails as the host's daemon.
+# Passes the trial in a private directory, then fails as the host's daemon. It says why only
+# the first time, so the reason must outlive the starts that follow.
 make_version 1.0.3 'mv graphcoded graphcoded.real
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
-    "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded' & making+=("$!")
+    "[ -e \"\$HOME/.graphcode/said-why\" ] || echo cannot start here >&2" \
+    ": >\"\$HOME/.graphcode/said-why\"" "exit 4" >graphcoded; chmod +x graphcoded' & making+=("$!")
 # Fails as the host's daemon and comes back however often it is killed.
 make_version 1.0.4 'mv graphcoded graphcoded.real; cp "$(command -v sleep)" graphcoded.sleeper
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
