@@ -79,6 +79,35 @@ struct PollDeadlineTests {
   }
 
   @Test
+  func aTranscriptMarkedSeenAfterTheDeadlineIsStillReadAgain() async throws {
+    let node = loop("Slow")
+    let transcript = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appendingPathComponent("poll-deadline-\(UUID().uuidString)")
+    try Data("beat".utf8).write(to: transcript)
+    defer { try? FileManager.default.removeItem(at: transcript) }
+    let marked = LockIsolated(false)
+    let store = GraphStore(
+      graph: graph([node]),
+      onReadSummary: { node, _ in
+        while !Task.isCancelled { await Task.yield() }
+        await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+        _ = await TranscriptFreshness.shared.hasChanged(transcript, forNode: node.id)
+        marked.setValue(true)
+        return nil
+      },
+      onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
+      presenceReadDeadline: Self.deadline)
+
+    await store.handle(.refreshUsage)
+    #expect(!marked.value)
+    for _ in 0..<100 where !marked.value { try await Task.sleep(for: .milliseconds(20)) }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(marked.value)
+    #expect(await TranscriptFreshness.shared.hasChanged(transcript, forNode: node.id))
+  }
+
+  @Test
   func aSlowGoalVerdictLeavesTheGoalOpen() async {
     let node = loop("Slow")
     let finished = LockIsolated(false)
