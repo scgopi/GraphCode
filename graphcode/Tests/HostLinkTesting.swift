@@ -38,14 +38,17 @@ extension HostLinkTesting {
 
   /// `mac` is the rig that stands for the Mac, when `rig` is one of several hosts.
   func link(
-    _ rig: LoopbackSSH, from mac: LoopbackSSH? = nil, supplier: HostSupplier? = nil
+    _ rig: LoopbackSSH, from mac: LoopbackSSH? = nil, supplier: HostSupplier? = nil,
+    open: Duration? = nil
   ) -> HostLink {
     let list = (mac ?? rig).list
+    var timing = Self.quick
+    if let open { (timing.open, timing.silence) = (open, open) }
     return HostLink(
       tunnel: HostTunnel(
         dial: rig.dial(hubID: UUID(), daemonSocket: mac?.macSocket), list: list,
         timing: Self.quickTunnel),
-      list: list, timing: Self.quick, supplier: supplier)
+      list: list, timing: timing, supplier: supplier)
   }
 
   func start(_ link: HostLink) async {
