@@ -296,7 +296,8 @@ struct RemoteInstallerExecutionTests {
   }
 
   /// An empty script exits 0 and prints nothing, so a message sent at that moment was
-  /// reported as sent and never existed.
+  /// reported as sent and never existed. Any other answer counts too: Linux says "Text file
+  /// busy" while the file is open for writing.
   @Test(.enabled(if: hasPython3))
   func aCommandRunWhileItIsInstalledIsNeverEmpty() throws {
     let text = "#!/bin/sh\necho whole; exit 0\n" + String(repeating: "# padding\n", count: 8_000)
@@ -367,6 +368,18 @@ struct RemoteInstallerExecutionTests {
     #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) != 0)
 
     #expect(try String(contentsOf: shim, encoding: .utf8) == "somebody else's")
+    #expect(try names(besides: shim) == ["graphcode"])
+  }
+
+  @Test(.enabled(if: hasPython3))
+  func aDeliveryThatCannotBeMovedIntoPlaceLeavesNothingBehind() throws {
+    let (home, shim) = try home(withShim: "old")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.removeItem(at: shim)
+    try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+
+    #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) != 0)
+
     #expect(try names(besides: shim) == ["graphcode"])
   }
 

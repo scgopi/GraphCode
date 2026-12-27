@@ -173,8 +173,9 @@ public enum RemoteGraphAccess {
       + " os.makedirs(d,exist_ok=True)\\n"
       + " if not s:\\n"
       + "  p=os.path.realpath(p)\\n"
-      // `os.replace` would also replace a file that may not be written.
-      + "  if os.path.exists(p): os.close(os.open(p,os.O_WRONLY))\\n"
+      // `os.replace` would also replace a file that may not be written. Only asked, not opened:
+      // Linux refuses to run a script that is open for writing.
+      + "  if os.path.exists(p) and not os.access(p,os.W_OK): raise PermissionError(p)\\n"
       + " b=c.encode(); t=\"\"\\n"
       + " try:\\n"
       + "  fd,t=tempfile.mkstemp(prefix=\".gc-\",dir=os.path.dirname(p))\\n"
