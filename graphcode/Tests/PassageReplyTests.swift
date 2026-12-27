@@ -80,6 +80,32 @@ struct PassageReplyTests {
     #expect(heard == [Self.graph, .errorOccurred("no")])
   }
 
+  /// The Mac went back to an older version while the host's daemon went on.
+  @Test
+  func whatTheMacBeforeItCouldDoIsNotExpectedOfTheNextOne() async throws {
+    let newer = try self.mac { _, id in
+      [.reply(id: id, .received), Self.graph, .reply(id: id, .accepted(waitsForHost: nil))]
+    }
+    let heard = Heard()
+    let passage = HubPassage(
+      socket: URL(fileURLWithPath: newer.socket), deliver: { await heard.add($0) },
+      onGraph: { _ in })
+    let accepted = HubPassage.Outcome.answered(.accepted(waitsForHost: nil))
+    #expect(
+      await passage.run(.openProject(path: Self.path), limit: .seconds(10)) == accepted)
+    newer.daemon.stop()
+    let older = try ScriptedDaemon(at: newer.socket) { _, _ in
+      [Self.graph].compactMap { try? JSONEncoder().encode($0) }
+    }
+    defer { older.stop() }
+    var outcome = HubPassage.Outcome.notSent
+    for _ in 0..<50 where outcome != accepted {
+      outcome = await passage.run(edit, limit: .seconds(1))
+    }
+    #expect(outcome == accepted)
+    await passage.close()
+  }
+
   @Test
   func aMacThatNeverSaysItIsNotAnswered() async throws {
     let mac = try self.mac { command, id in
