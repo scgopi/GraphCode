@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 
@@ -65,6 +66,132 @@ struct GraphcodeSettingsTests {
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try "{ not json at all".write(to: url, atomically: true, encoding: .utf8)
     #expect(GraphcodeSettingsStore.load(from: url) == GraphcodeSettings())
+  }
+
+  /// A cache of text files that counts how often it decodes, and one file for it.
+  private func withCachedFile(
+    _ content: String,
+    _ body: (DecodedFileCache<String>, URL, LockIsolated<Int>) throws -> Void
+  ) throws {
+    let url = temporaryURL()
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    try content.write(to: url, atomically: true, encoding: .utf8)
+    let decodes = LockIsolated(0)
+    let cache = DecodedFileCache<String> { data in
+      decodes.withValue { $0 += 1 }
+      let text = String(decoding: data, as: UTF8.self)
+      return text.hasPrefix("corrupt") ? nil : text
+    }
+    try body(cache, url, decodes)
+  }
+
+  @Test
+  func anUnchangedFileIsDecodedOnce() throws {
+    try withCachedFile("one") { cache, url, decodes in
+      let other = url.deletingLastPathComponent().appendingPathComponent("other.json")
+      try "two".write(to: other, atomically: true, encoding: .utf8)
+      for _ in 0..<5 {
+        #expect(cache.value(at: url) == "one")
+        #expect(cache.value(at: other) == "two")
+      }
+      #expect(decodes.value == 2)
+    }
+  }
+
+  @Test
+  func everyKindOfChangeShowsOnTheNextRead() throws {
+    try withCachedFile("one") { cache, url, _ in
+      #expect(cache.value(at: url) == "one")
+
+      try "two".write(to: url, atomically: true, encoding: .utf8)
+      #expect(cache.value(at: url) == "two")
+
+      try "three".write(to: url, atomically: false, encoding: .utf8)
+      #expect(cache.value(at: url) == "three")
+
+      let modified = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]
+      try "seven".write(to: url, atomically: false, encoding: .utf8)
+      try FileManager.default.setAttributes(
+        [.modificationDate: try #require(modified)], ofItemAtPath: url.path)
+      #expect(cache.value(at: url) == "seven")
+    }
+  }
+
+  @Test
+  func aFileThatCannotBeReadIsTriedAgain() throws {
+    try withCachedFile("one") { cache, url, decodes in
+      #expect(cache.value(at: url) == "one")
+
+      try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+      #expect(cache.value(at: url) == nil)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      #expect(cache.value(at: url) == "one")
+
+      try "corrupt".write(to: url, atomically: true, encoding: .utf8)
+      let before = decodes.value
+      #expect(cache.value(at: url) == nil)
+      #expect(cache.value(at: url) == nil)
+      #expect(decodes.value == before + 2)
+
+      try FileManager.default.removeItem(at: url)
+      #expect(cache.value(at: url) == nil)
+      try "back".write(to: url, atomically: true, encoding: .utf8)
+      #expect(cache.value(at: url) == "back")
+    }
+  }
+
+  @Test
+  func aLinkedFileIsFollowed() throws {
+    try withCachedFile("one") { cache, url, _ in
+      let link = url.deletingLastPathComponent().appendingPathComponent("link.json")
+      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+      #expect(cache.value(at: link) == "one")
+      try "seven".write(to: url, atomically: false, encoding: .utf8)
+      #expect(cache.value(at: link) == "seven")
+    }
+  }
+
+  @Test
+  func readersNeverGoBackWhileTheFileIsBeingReplaced() throws {
+    try withCachedFile("1000") { cache, url, _ in
+      let wentBack = LockIsolated(0)
+      DispatchQueue.concurrentPerform(iterations: 9) { worker in
+        if worker == 0 {
+          for version in 1001...1200 {
+            try? "\(version)".write(to: url, atomically: true, encoding: .utf8)
+          }
+          return
+        }
+        var last = 0
+        for _ in 0..<500 {
+          let seen = cache.value(at: url).flatMap { Int($0) } ?? -1
+          if seen < last { wentBack.withValue { $0 += 1 } }
+          last = seen
+        }
+      }
+      #expect(wentBack.value == 0)
+      #expect(cache.value(at: url) == "1200")
+    }
+  }
+
+  @Test
+  func aHandEditAppliesToTheNextLoad() throws {
+    let url = temporaryURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    #expect(GraphcodeSettingsStore.save(GraphcodeSettings(mailroomEnabled: true), to: url))
+    #expect(GraphcodeSettingsStore.load(from: url).mailroomEnabled)
+
+    let edited = try String(contentsOf: url, encoding: .utf8)
+      .replacingOccurrences(of: "\"mailroomEnabled\" : true", with: "\"mailroomEnabled\" : false")
+    try edited.write(to: url, atomically: false, encoding: .utf8)
+    #expect(!GraphcodeSettingsStore.load(from: url).mailroomEnabled)
+
+    #expect(GraphcodeSettingsStore.setDefaultBackend(.codex, to: url))
+    let loaded = GraphcodeSettingsStore.load(from: url)
+    #expect(loaded.defaultBackend == .codex)
+    #expect(!loaded.mailroomEnabled)
   }
 
   @Test

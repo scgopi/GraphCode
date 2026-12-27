@@ -1,14 +1,22 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 /// Where `GraphcodeSettings` lives: `~/.graphcode/settings.json`.
 ///
 /// A file rather than `UserDefaults`, because the **daemon** is what builds a session's
 /// launch command and it is a different process with a different domain — settings kept in
 /// the app's defaults would be invisible to the thing they configure.
 ///
-/// Read fresh on every use rather than cached. A session starts once every few minutes at
-/// most, so the read costs nothing measurable, and it means changing a setting in the app
-/// applies to the next loop the daemon starts without restarting anything.
+/// The file is checked on every use and decoded again only once it has changed: the daemon's
+/// polls ask several times a minute for each loop, and a setting changed in the app or by hand
+/// still applies to the very next use without restarting anything.
 public enum GraphcodeSettingsStore {
   public static var url: URL {
     SupportDirectory.url.appendingPathComponent("settings.json")
@@ -33,10 +41,11 @@ public enum GraphcodeSettingsStore {
 
   /// This machine's own file alone, for whoever is about to write it back.
   public static func loadOwn(from url: URL = GraphcodeSettingsStore.url) -> GraphcodeSettings {
-    guard let data = try? Data(contentsOf: url),
-      let settings = try? JSONDecoder().decode(GraphcodeSettings.self, from: data)
-    else { return GraphcodeSettings() }
-    return settings
+    decoded.value(at: url) ?? GraphcodeSettings()
+  }
+
+  private static let decoded = DecodedFileCache {
+    try? JSONDecoder().decode(GraphcodeSettings.self, from: $0)
   }
 
   /// Changes one setting on disk, reading and writing in one step.
@@ -73,5 +82,64 @@ public enum GraphcodeSettingsStore {
     } catch {
       return false
     }
+  }
+}
+
+/// The decoded content of small files, each kept until its file changes. A file that is
+/// missing or does not decode is tried again on every call.
+final class DecodedFileCache<Value: Sendable>: @unchecked Sendable {
+  private struct Stamp: Equatable {
+    var changed: Int64
+    var size: Int64
+    var inode: UInt64
+  }
+
+  private let decode: @Sendable (Data) -> Value?
+  private let lock = NSLock()
+  private var entries: [String: (stamp: Stamp, value: Value)] = [:]
+
+  init(decode: @escaping @Sendable (Data) -> Value?) { self.decode = decode }
+
+  func value(at url: URL) -> Value? {
+    // Taken before the read: a change in between costs a second read, never a stale value.
+    let stamp = Self.stamp(url.path)
+    if let stamp, let entry = lock.withLock({ entries[url.path] }), entry.stamp == stamp {
+      return entry.value
+    }
+    let value = (try? Data(contentsOf: url)).flatMap(decode)
+    lock.withLock {
+      if let stamp, let value {
+        entries[url.path] = (stamp, value)
+      } else {
+        entries[url.path] = nil
+      }
+    }
+    return value
+  }
+
+  private static func stamp(_ path: String) -> Stamp? {
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+      var info = stat()
+      guard stat(path, &info) == 0 else { return nil }
+      // Not the modification time, which a `chmod` leaves alone and a copy can carry over.
+      #if canImport(Darwin)
+        let changed = info.st_ctimespec
+      #else
+        let changed = info.st_ctim
+      #endif
+      return Stamp(
+        changed: Int64(changed.tv_sec) * 1_000_000_000 + Int64(changed.tv_nsec),
+        size: Int64(info.st_size), inode: UInt64(info.st_ino))
+    #else
+      // Describes a link itself and not the file behind it, so a link is never kept.
+      guard let info = try? FileManager.default.attributesOfItem(atPath: path),
+        info[.type] as? FileAttributeType == .typeRegular,
+        let changed = info[.modificationDate] as? Date
+      else { return nil }
+      return Stamp(
+        changed: Int64(changed.timeIntervalSince1970 * 1e9),
+        size: (info[.size] as? NSNumber)?.int64Value ?? 0,
+        inode: (info[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0)
+    #endif
   }
 }
