@@ -1381,17 +1381,30 @@ def link_silent(world):
     def silence(signal_name):
         return run("sudo", "pkill", f"-{signal_name}", "-u", world.host.user, "-x", "sshd")
 
-    for name, owner, place in (
-        ("handOver", "host", "copy"), ("takeBack", "mac", "freeze"),
-        ("handOver", "host", "own asked"), ("takeBack", "mac", "close")):
-        since = world.begin(name)
-        until(lambda: world.mac.place() in (place, None), HANDOVER_LIMIT, 0.003)
-        world.expect(f"{name} goes silent in {place}", silence("STOP").returncode == 0, world.mac.place())
-        began = time.monotonic()
-        try:
-            noticed = until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
+    def fall_silent(name, places):
+        """Begins `name` until the Mac has waited for a silent call. Mostly a call is under way, but
+        the steps are short, and new connections are not silent: then the handover just goes on."""
+        for number in range(1, 7):
+            since = world.begin(name)
+            until(lambda: world.mac.place() in (*places, None), HANDOVER_LIMIT, 0.001)
+            silence("STOP")
+            began, first = time.monotonic(), world.mac.place()
+            trouble = until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
             took = time.monotonic() - began
-            world.expect(f"{name}: the silent call ends after {took:.0f} s", noticed, world.mac.record())
+            world.say(f"     {world.name}: {name}, try {number}: silent in {first}, after {took:.0f} s: {trouble} in {world.mac.place()}")
+            # A silent connection is given up after 20 s. Trouble at once is something else.
+            if trouble and trouble != "over" and took >= 5:
+                return since, first
+            silence("CONT")
+            world.same(f"{name} ends without a silent call", world.finish(since) in ("finished", "over"), True)
+            world.move("takeBack" if name == "handOver" else "handOver")
+        raise Failed(f"no call of {name} was silent in {places[0]}: 6 tries went on without waiting")
+
+    for name, owner, places in (
+        ("handOver", "host", ["copy"]), ("takeBack", "mac", ["freeze"]),
+        ("handOver", "host", ["own asked"]), ("takeBack", "mac", TO_MAC[7:])):
+        try:
+            since, place = fall_silent(name, places)
             # Woken only now, so that the Mac has gone on by the time the late call gets to its work.
             outcome = world.finish(since, 200)
             goes_on = outcome in ("finished", "over")
