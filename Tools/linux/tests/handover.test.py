@@ -435,6 +435,10 @@ class Mac:
         elif os.path.exists(path):
             os.remove(path)
 
+    def keep_hosts_up_to_date(self, is_on):
+        with open(f"{self.support}/settings.json", "w") as file:
+            json.dump({"keepsLinuxHostsUpToDate": is_on}, file)
+
     @property
     def environment(self):
         return {
@@ -1072,6 +1076,8 @@ class World:
         self.same(f"{title}: every mark on the host is closed", still, [])
 
     def update(self, version):
+        """By hand. The one by itself could come first."""
+        self.mac.keep_hosts_up_to_date(False)
         self.mac.stop()
         self.mac.version = version
         self.mac.start()
@@ -1222,10 +1228,6 @@ def updated_by_itself(world):
         mac.version = version
         mac.start()
 
-    def allow(is_on):
-        with open(f"{mac.support}/settings.json", "w") as file:
-            json.dump({"keepsLinuxHostsUpToDate": is_on}, file)
-
     restart("1.0.1")
     world.same("the host gets the Mac's version", bool(until(lambda: runs_it("1.0.1"), 300, 1)), True)
     shown = until(lambda: world.window.updates[-1:] == [None] and [u for u in world.window.updates if u], 60, 1) or []
@@ -1233,11 +1235,11 @@ def updated_by_itself(world):
     world.same("nobody had asked", [e for e in world.window.told if e[0] == "hostUpdate"], [])
     world.same("it keeps both loops' process ids", host.sessions(), world.before)
 
-    allow(False)
+    mac.keep_hosts_up_to_date(False)
     restart("1.0.2")
     time.sleep(75)
     world.same("nothing happens with the setting off", runs_it("1.0.1"), True)
-    allow(True)
+    mac.keep_hosts_up_to_date(True)
     state = lambda: host.read(".graphcode/host-setup/state")  # noqa: E731
     starting = until(lambda: "phase=starting" in state() or runs_it("1.0.2"), 300, 0.05)
     world.expect("the host starts the new version", starting and "phase=starting" in state(), state())
