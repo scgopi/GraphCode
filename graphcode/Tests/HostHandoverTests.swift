@@ -12,13 +12,13 @@ struct HostHandoverTests: HostLinkTesting {
     let project: String
     let node = LoopNode(title: "Runs", loopType: .goalBased, state: .running)
     let launches = Counter()
-    var support: URL { root.appendingPathComponent("s") }
+    private(set) var support: URL
     var freezes: HandoverFreezes { HandoverFreezes(supportDirectory: support) }
     var persistence: ProjectPersistence { ProjectPersistence(baseDirectory: support) }
 
     init() throws {
       let folder = root.appendingPathComponent("app")
-      let support = root.appendingPathComponent("s")
+      support = root.appendingPathComponent("s")
       for directory in [support, folder] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       }
@@ -53,6 +53,16 @@ struct HostHandoverTests: HostLinkTesting {
         enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
       await registry.setRecoveryHooks(recover: { _, _, _ in .settled }, observe: { _ in [:] })
       return registry
+    }
+
+    /// The disk as a daemon that is killed now leaves it. In a test that daemon lives on, and
+    /// what it still writes must not land on top of what the next one does: it finds its
+    /// directory gone.
+    func killed() throws -> Host {
+      var next = self
+      next.support = root.appendingPathComponent("s-\(UUID().uuidString.prefix(8))")
+      try FileManager.default.moveItem(at: support, to: next.support)
+      return next
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
