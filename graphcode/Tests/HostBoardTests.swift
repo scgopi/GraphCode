@@ -28,6 +28,7 @@ struct HostBoardTests: ProjectHubTesting {
     private var second = Second.opens
     private var posts: [MailroomPost] = []
     private var asked = 0
+    private var refused = 0
     private var mailLeftToDrop = 0
     let loop = LoopNode(title: "Waits", loopType: .turnBased, checkDescription: "?")
 
@@ -39,6 +40,9 @@ struct HostBoardTests: ProjectHubTesting {
     }
     var room: [MailroomPost] { lock.withLock { posts } }
     var mailRequests: Int { lock.withLock { asked } }
+    /// While it does, the host is not connected yet.
+    var isThirdMissing = false
+    var refusals: Int { lock.withLock { refused } }
 
     func dropMail(_ count: Int) { lock.withLock { mailLeftToDrop = count } }
 
@@ -69,11 +73,18 @@ struct HostBoardTests: ProjectHubTesting {
         while secondProject == .blocks { usleep(20_000) }
         switch secondProject {
         case .isMissing: return nil
-        case .isRefused: return .error(id: id, code: "request_failed", message: "not here")
+        case .isRefused:
+          lock.withLock { refused += 1 }
+          return .error(id: id, code: "request_failed", message: "not here")
         case .opens, .blocks:
           return .response(
             id: id, event: .graphChanged(LoopGraph(project: ProjectRef(path: path, name: "b"))))
         }
+      case .openProject(let path)? where path.hasSuffix("/third"):
+        return isThirdMissing
+          ? nil
+          : .response(
+            id: id, event: .graphChanged(LoopGraph(project: ProjectRef(path: path, name: "c"))))
       case .openProject?:
         var graph = LoopGraph(project: ProjectRef(path: folder, name: "app"), nodes: [loop])
         graph.mailroom = room
@@ -235,11 +246,36 @@ struct HostBoardTests: ProjectHubTesting {
     }
   }
 
-  @Test func aSecondProjectThatIsRefusedDelaysNothing() async throws {
+  /// `B` was open on the connection before this one, and that does not count any more.
+  @Test func aSecondProjectThatIsRefusedDelaysNothingAndIsNotAsked() async throws {
     try await withHost { mac, host in
-      let (app, daemon) = try await start(mac, host, isRunning: false, second: .isRefused)
+      let box = mac.rig.location.host
+      let second = RemoteProjectLocation(host: box, remotePath: "/srv/second").projectPath
+      try mac.rig.list.add(
+        macName: RemoteProjectLocation(host: box, remotePath: "/srv/third").projectPath)
+      func askForSecond(_ app: App) async -> String? {
+        let query = MailboxQuery(selection: .board, fullBodies: true)
+        return await mac.registry.apply(
+          .mailbox(projectPath: second, query: query), connectionID: app.window.id)?.error
+      }
+      let before = try host.daemon(mac.rig)
+      let app = await App(mac)
+      await settle { await askForSecond(app) == nil }
+      before.stop()
+      host.post("done with #12")
+      host.secondProject = .isRefused
+      host.isThirdMissing = true
+      let daemon = try host.daemon(mac.rig)
       defer { daemon.stop() }
       await settle { shows(app, host) }
+      await settle { host.refusals > 0 }
+
+      let asked = host.mailRequests
+      for _ in 0..<5 {
+        #expect(await askForSecond(app)?.hasPrefix("not done") == true)
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      #expect(host.mailRequests == asked)
     }
   }
 
