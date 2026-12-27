@@ -216,9 +216,9 @@ public enum SessionBriefing {
       Types your message directly into that loop's live session, attributed to you —
       use it when a peer should know something *now*, mid-run: "the API changed under
       you", "stop, I already fixed that file". `graphcode status \(projectPath)` shows
-      every loop's id. A target that isn't live gets the message staged into its
-      memory instead — it reads it at its next wake, and the command tells you which
-      happened. Add `--follow-up` (first word after the id) when the message can wait:
+      every loop's id. A finished loop whose session was closed is woken to hear it; any
+      other target that isn't live gets the message staged into its memory instead — it
+      reads it at its next wake, and the command tells you which happened. Add `--follow-up` (first word after the id) when the message can wait:
       the target is not interrupted mid-turn — it hears it when it next goes idle,
       from its memory otherwise. If you were created by another loop, your memory log's first entry is
       the exact command for reporting results back to it. For recurring communication,
