@@ -6,6 +6,11 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      handover:
+        description: Only these handover scenarios, by name with spaces between, repeated to run one more often
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +27,7 @@ jobs:
       windows: ${{ steps.classify.outputs.windows }}
       macos: ${{ steps.classify.outputs.macos }}
       linux: ${{ steps.classify.outputs.linux }}
+      handover: ${{ steps.classify.outputs.handover }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -37,6 +43,9 @@ jobs:
       - name: Test the Linux artifact scripts and workflow contract
         shell: bash
         run: bash Tools/linux/tests/linux-artifacts.test.sh
+      - name: Test that no process is started with a plain run()
+        shell: bash
+        run: bash Tools/linux/tests/process-launch.test.sh
       - name: Classify changed paths
         id: classify
         shell: bash
@@ -158,6 +167,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Build the host setup driver
+        shell: docker exec build bash -euo pipefail {0}
+        run: |
+          swift build -c release --static-swift-stdlib --product host-setup-driver
+          cp "$(swift build -c release --static-swift-stdlib --show-bin-path)/host-setup-driver" .build/
+
+      - name: Upload the host setup driver (${{ matrix.arch }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: host-setup-driver-${{ matrix.arch }}
+          path: .build/host-setup-driver
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Download workflow artifact (${{ matrix.arch }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -172,6 +195,94 @@ jobs:
             --volume "$GITHUB_STEP_SUMMARY:/verify/summary" --env GITHUB_STEP_SUMMARY=/verify/summary \
             "$VERIFY_IMAGE" bash Tools/linux/verify-artifacts.sh --arch "${{ matrix.arch }}" --artifact-dir artifact
 
+  # On the machine itself, not in a container: it needs sshd, systemd and accounts.
+  host-setup:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
+    name: Host setup over ssh (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh and sshd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh openssh-server
+          sudo systemctl start ssh
+
+      - name: Download the Linux files (${{ matrix.arch }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-${{ matrix.arch }}
+          path: downloaded-artifact
+
+      - name: Download the driver (${{ matrix.arch }})
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: host-setup-driver-${{ matrix.arch }}
+          path: driver
+
+      - name: Set up, upgrade, restart and remove a daemon, keeping every session
+        shell: bash
+        run: |
+          chmod +x driver/host-setup-driver
+          bash Tools/linux/tests/host-setup.test.sh \
+            --driver driver/host-setup-driver \
+            --artifacts downloaded-artifact \
+            --source GraphcodeKit/Sources/Remote/HostSetupScript.swift
+
+  # A whole handover between two real daemons. Like host-setup, on the machine itself.
+  handover:
+    needs: [changes, artifacts]
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.handover == 'true') }}
+    name: Handover over ssh (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The slow ones wait for limits of up to 15 minutes, too long for a pull request.
+        part: ${{ fromJSON(inputs.handover && '["chosen"]' || contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["1/2", "2/2", "slow"]' || '["1/2", "2/2"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install zsh, sshd and gdb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh openssh-server gdb
+          sudo systemctl start ssh
+
+      - name: Download the Linux files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: graphcode-linux-x86_64
+          path: downloaded-artifact
+
+      - name: Hand projects over and take them back, keeping every session
+        env:
+          PART: ${{ matrix.part }}
+          CHOSEN: ${{ inputs.handover }}
+        run: |
+          set -f
+          args=(--artifacts downloaded-artifact)
+          case "$PART" in
+            slow) args+=(--slow) ;;
+            */*) args+=(--part "$PART") ;;
+          esac
+          for name in $CHOSEN; do args+=(--only "$name"); done
+          python3 Tools/linux/tests/handover.test.py "${args[@]}"
+
   loop-smoke:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.linux == 'true') }}
@@ -182,10 +293,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - name: Install zsh
+      - name: Install zsh and python3
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends zsh
+          apt-get install -y -qq --no-install-recommends zsh python3 procps
 
       - name: Compute zmx cache key
         id: zmx-key
@@ -219,6 +330,9 @@ jobs:
           swift build --product graphcoded
           swift build --product graphcode
 
+      - name: Check the signals a child process gets
+        run: swift run child-signals-probe
+
       - name: Run real daemon + zmx + stub agent + Mailroom + predicate smoke test
         shell: bash
         run: |
@@ -227,3 +341,15 @@ jobs:
             --graphcoded "$bin_dir/graphcoded" \
             --graphcode "$bin_dir/graphcode" \
             --zmx .build/linux-zmx/x86_64/zmx
+
+      - name: Take a host daemon's socket path away and expect it back
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          python3 scripts/host-socket-probe.py "$bin_dir/graphcoded"
+
+      - name: Send many messages at once and expect every accepted one in the files
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          python3 scripts/accepted-messages-probe.py "$bin_dir/graphcoded" "$bin_dir/graphcode"

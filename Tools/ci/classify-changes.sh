@@ -3,12 +3,14 @@
 #
 # Prints (and appends to $GITHUB_OUTPUT when set) one line per suite:
 #   windows=true|false  macos=true|false  linux=true|false  native_a11y=true|false
-#   windows_selftests=true|false  windows_release=true|false
+#   windows_selftests=true|false  windows_release=true|false  handover=true|false
 #
-# The last two narrow a Windows run. `windows_selftests` covers the Zig shell's unit
+# `windows_selftests` and `windows_release` narrow a Windows run. `windows_selftests` covers the Zig shell's unit
 # tests and the self-tests of the Windows scripts, which product Swift cannot affect.
 # `windows_release` covers the checks that compile the release first; pull requests leave
 # them to the run on main unless they change the pinned tools those checks also cache.
+# `handover` narrows a Linux run: the handover between two daemons cannot be affected by the
+# app or by its tests.
 #
 # Only pull_request events are narrowed. Every other event (push, merge_group,
 # workflow_dispatch, schedule) gets full validation. Anything the classifier cannot
@@ -42,11 +44,13 @@ linux=false
 native_a11y=false
 windows_selftests=false
 windows_release=false
+handover=false
 
 emit() {
   local line
   for line in "windows=$windows" "macos=$macos" "linux=$linux" "native_a11y=$native_a11y" \
-    "windows_selftests=$windows_selftests" "windows_release=$windows_release"; do
+    "windows_selftests=$windows_selftests" "windows_release=$windows_release" \
+    "handover=$handover"; do
     echo "$line"
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
       echo "$line" >>"$GITHUB_OUTPUT"
@@ -61,6 +65,7 @@ all() {
   native_a11y=true
   windows_selftests=true
   windows_release=true
+  handover=true
 }
 
 if [[ "$event" != "pull_request" ]]; then
@@ -167,7 +172,7 @@ for path in "${paths[@]}"; do
       continue ;;
   esac
   if outside_windows_kit "$path"; then
-    macos=true; linux=true; continue
+    macos=true; linux=true; handover=true; continue
   fi
 
   # The classifier governs every gated suite, so a change to it re-runs them all.
@@ -224,6 +229,12 @@ for path in "${paths[@]}"; do
       Package.swift | Package.resolved | .swift-format | .gitattributes | \
       ThirdParty/zmx | scripts/* | Tools/linux/* | .github/workflows/linux.yml)
       linux=true; matched=1 ;;
+  esac
+  case "$path" in
+    GraphcodeKit/* | MailroomKit/* | graphcoded/* | graphcode-cli/* | \
+      Package.swift | Package.resolved | ThirdParty/zmx | scripts/* | \
+      Tools/linux/* | .github/workflows/linux.yml)
+      handover=true ;;
   esac
 
   [[ $matched -eq 1 ]] && continue

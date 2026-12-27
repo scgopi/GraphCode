@@ -37,6 +37,13 @@ func fail(_ message: String, code: Int32 = ExitCode.usage) -> Never {
   }
 #endif
 
+#if !os(Windows)
+  // Not in the help: the Mac's daemon runs it on a host, one process for each call.
+  if Array(CommandLine.arguments.dropFirst()) == ["handover-call"] {
+    HandoverCallRunner.answerStandardInput()
+  }
+#endif
+
 NodRuntimeLocator.installAvailability()
 
 let command: GraphcodeCommand

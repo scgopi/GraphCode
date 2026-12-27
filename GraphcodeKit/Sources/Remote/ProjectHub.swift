@@ -248,6 +248,11 @@ actor ProjectHub {
 
   private func supply(_ name: String) async {
     guard let host = hosts[name], host.state == .connected else { return }
+    await host.link.supply { [weak self] in await self?.graphs(on: name) }
+  }
+
+  private func graphs(on name: String) async -> [LoopGraph]? {
+    guard hosts[name]?.state == .connected else { return nil }
     var graphs: [LoopGraph] = []
     for (path, project) in projects {
       guard let location = RemoteProjectLocation.parse(projectPath: path),
@@ -255,7 +260,7 @@ actor ProjectHub {
       else { continue }
       graphs.append(graph)
     }
-    await host.link.supply(graphs)
+    return graphs
   }
 
   private func show(_ host: HostSupplyProblems.Host?, of name: String) {
@@ -313,6 +318,19 @@ actor ProjectHub {
     let (reply, isWaiting) = await sender(to: host).forward(onward, limit: .seconds(2))
     onChange()
     return (reply, isWaiting ? host : nil)
+  }
+
+  /// Returns once the host has every message for `path` that was saved here before this.
+  func sendAll(for path: String, until deadline: ContinuousClock.Instant) async throws {
+    guard let location = RemoteProjectLocation.parse(projectPath: path) else { return }
+    let sender = sender(to: DelegatedProjects.host(of: location))
+    while await sender.isWaiting(for: path) {
+      guard ContinuousClock.now < deadline else {
+        throw HandoverFailure.unreachable("\(location.host) has not taken every message yet")
+      }
+      await sender.drain()
+      try await Task.sleep(for: .milliseconds(200))
+    }
   }
 
   struct Failure: Error {

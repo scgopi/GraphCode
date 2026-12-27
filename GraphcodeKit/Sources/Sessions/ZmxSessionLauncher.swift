@@ -1378,13 +1378,14 @@ public enum ZmxSessionLauncher {
     let collected = CollectedOutput()
     group.enter()
     process.terminationHandler = { _ in group.leave() }
-    do { try process.run() } catch {
+    do { try process.runWithOpenSignals() } catch {
       process.terminationHandler = nil
       return nil
     }
     group.enter()
     DispatchQueue.global(qos: .utility).async {
       collected.data = output.fileHandleForReading.readDataToEndOfFile()
+      try? output.fileHandleForReading.close()
       group.leave()
     }
     return await withCheckedContinuation { continuation in
@@ -2046,7 +2047,9 @@ public enum ZmxSessionLauncher {
     // remote loop (#215). Only a listed session whose task has not ended counts as alive.
     // The launch, behind the delivery of the one file it cannot do without. Nothing is
     // prefixed when the prompt was typed in full, which is the ordinary case.
-    let launchCommand = zmxArguments.map { remoteQuotedCommand(["zmx"] + $0) }
+    let launchCommand = zmxArguments.map {
+      ownedLaunch(remoteQuotedCommand(["zmx"] + $0), of: node, at: location, dial: "ensure")
+    }
     // The prompt file is written before the listing (`promptDeliveryCommand`, below); a
     // failed write still takes the launch with it, through `gc_pok`.
     let promptDeliveryCommand = remotePromptDelivery(shedPrompt, forNode: node, spool: spool)
@@ -2168,7 +2171,10 @@ public enum ZmxSessionLauncher {
       + "live) \(settled)true\(bank) && { \(markerWrite); } || true;; "
       + "unlabelled) \(adopt);; "
       + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then "
-      + endFinishedSessionFragment(sessionName: name) + "\(missing); fi;; "
+      + ownedLaunch(
+        endFinishedSessionFragment(sessionName: name) + missing, of: node, at: location,
+        dial: "ensure")
+      + "; fi;; "
       + "unknown) \(skip("skipped-unknown"));; "
       + "lsfail) \(skip("skipped-ls-failed"));; "
       + "mismatch) \(skip("skipped-agent-mismatch"));; "
@@ -2181,10 +2187,12 @@ public enum ZmxSessionLauncher {
         + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
         + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
     let script =
-      "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { \(rebootGate)"
+      "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { "
+      + ProjectOwnership.macCheckFragment(at: location)
+      + "if [ \"$gc_own\" = 0 ]; then \(skip("skipped-not-owner")); \(OutdatedNotices.fragment); else \(rebootGate)"
       + deliveryFragment(
         delivery, receipt: receipt, bridgeStateGeneration: bridgeState.map(\.generation))
-      + promptDelivery + prepare + "\(claimed); }"
+      + promptDelivery + prepare + "\(claimed); fi; }"
     let spooled =
       spool.prelude.map { "\($0){ \(script); }; gc_rc=$?; \(spool.cleanup); exit $gc_rc" }
       ?? script
@@ -2266,15 +2274,29 @@ public enum ZmxSessionLauncher {
       guard let resumeArgv else { return nil }
       return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); "
         + "[ -n \"$\(remoteResumeIDVariable)\" ] && { \(log("resume"))"
-        + remoteQuotedCommand(["zmx"] + resumeArgv) + "; }"
+        + ownedLaunch(
+          remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure")
+        + "; }"
     }
     guard let freshRun else { return nil }
     guard let resumeArgv else { return log("fresh") + freshRun }
     return resumeOrFreshScript(
       idFile: idFile,
       attemptFile: PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id),
-      resume: log("resume") + remoteQuotedCommand(["zmx"] + resumeArgv),
+      resume: log("resume")
+        + ownedLaunch(
+          remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure"),
       dead: log("resume-dead"), fresh: log("fresh") + freshRun)
+  }
+
+  private static func ownedLaunch(
+    _ command: String, of node: LoopNode, at location: RemoteProjectLocation, dial: String
+  ) -> String {
+    ProjectOwnership.ifStillOwner(
+      command, at: location,
+      otherwise: DialLog.fragment(
+        session: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, dial: dial,
+        event: "skipped-not-owner") + "; \(OutdatedNotices.fragment)")
   }
 
   /// How soon after a resume its agent must end for that to mean the conversation is gone:
@@ -2337,9 +2359,19 @@ public enum ZmxSessionLauncher {
   /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
   /// at which a claim counts as abandoned it may be somebody else's by now.
   private static func releaseRemoteClaimOnExit(_ claim: String) -> String {
-    let release = "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
-    return "gc_claimed=$(date +%s); trap '\(release)' EXIT; "
+    "gc_claimed=$(date +%s); trap '\(releaseOwnRemoteClaim(claim))' EXIT; "
       + "trap 'exit 129' HUP; trap 'exit 143' TERM; "
+  }
+
+  private static func releaseOwnRemoteClaim(_ claim: String) -> String {
+    "[ $(($(date +%s) - gc_claimed)) -ge 120 ] || rmdir \(claim) 2>/dev/null"
+  }
+
+  /// For a pane that waits for a person instead of launching. The claim may be somebody
+  /// else's by the time it ends, so its exit no longer removes it.
+  public static func remotePaneClaimRelease(sessionName: String) -> String {
+    let claim = remoteLaunchClaim(forSessionNamed: sessionName)
+    return "[ -z \"$gc_claimed\" ] || { \(releaseOwnRemoteClaim(claim)); trap - EXIT; }; "
   }
 
   /// `paneClaimFragment` for a pane whose session is on another machine: held until the
@@ -2583,7 +2615,10 @@ public enum ZmxSessionLauncher {
       ? " && " + quotedCommand(["zmx", "set", sessionName, "presence="]) : ""
     let script =
       aliveCheckCommand(zmxPath: "zmx", forNode: node)
-      + " >/dev/null 2>&1 && { \(sends) && sleep 0.4 && \(submit)\(clearCodexPresence); }"
+      + " >/dev/null 2>&1 && "
+      + ownedLaunch(
+        "\(sends) && sleep 0.4 && \(submit)\(clearCodexPresence)", of: node, at: location,
+        dial: "send")
     return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
   }
 
@@ -2597,7 +2632,9 @@ public enum ZmxSessionLauncher {
       let session = try? PTYProcessSession(
         executable: invocation[0], arguments: Array(invocation.dropFirst()))
     else { return false }
-    return await session.waitUntilFinished()
+    let result = await session.waitCollectingOutput()
+    OutdatedNotices.shared.read(result.output, from: location)
+    return result.succeeded
   }
 
   /// What a remote session probe learned — and the three-way split is the point.
@@ -2844,7 +2881,9 @@ public enum ZmxSessionLauncher {
     let marker = RemoteBootMarker.markerExpression(
       forSessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName)
     let script =
-      "rm -f \(marker); " + quotedCommand(["zmx"] + killArguments(forNode: node))
+      ProjectOwnership.macCheckFragment(at: location)
+      + "[ \"$gc_own\" = 1 ] || exit 1; rm -f \(marker); "
+      + quotedCommand(["zmx"] + killArguments(forNode: node))
     return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
   }
 
@@ -2921,6 +2960,7 @@ public enum ZmxSessionLauncher {
       let result = await runRemoteRetryingCollecting(
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
+      OutdatedNotices.shared.read(result.output, from: location)
       if result.succeeded {
         await CodespaceDialBreaker.shared.record(location, reached: true)
         await CodespaceSSHUser.shared.learnIfNeeded(location)
@@ -3490,8 +3530,9 @@ public enum ZmxSessionLauncher {
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = DiscardedStream.handle()
-    do { try process.run() } catch { return nil }
+    do { try process.runWithOpenSignals() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
     return String(decoding: data, as: UTF8.self)

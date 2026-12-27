@@ -71,10 +71,24 @@ struct RemoteRestartTests {
         atPath: home.appendingPathComponent(".graphcode/launching").path)) ?? []
     }
 
-    func runInTerminal(_ script: String) throws -> Int32 {
+    /// `input` is typed once the script has said `question`: a shell started in between
+    /// throws away what was typed before it. `script` can pass the end of its input on ahead
+    /// of the input itself, so that comes last.
+    func runInTerminal(
+      _ script: String, input: Data = Data(), after question: String? = nil
+    ) throws -> Int32 {
       try write(script, to: "script")
-      return try run(
-        "exec script -q /dev/null zsh -i -c \"$(cat \"$HOME/script\")\" >/dev/null")
+      let (process, stdin) = try start(
+        "exec script -q /dev/null zsh -i -c \"$(cat \"$HOME/script\")\" >\"$HOME/said\"")
+      if let question {
+        for _ in 0..<200 where process.isRunning && read("said")?.contains(question) != true {
+          Thread.sleep(forTimeInterval: 0.05)
+        }
+      }
+      stdin.write(input + Data("\n".utf8))
+      if question == nil { try stdin.close() }
+      process.waitUntilExit()
+      return process.terminationStatus
     }
 
     /// `zmx attach` runs what it was given, and the agent it reaches exits so.
@@ -95,6 +109,14 @@ struct RemoteRestartTests {
 
     @discardableResult
     func run(_ script: String, input: Data = Data()) throws -> Int32 {
+      let (process, stdin) = try start(script)
+      stdin.write(input + Data("\n".utf8))
+      try stdin.close()
+      process.waitUntilExit()
+      return process.terminationStatus
+    }
+
+    func start(_ script: String) throws -> (Process, FileHandle) {
       let process = Process()
       let stdin = Pipe()
       process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -107,10 +129,7 @@ struct RemoteRestartTests {
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       try process.run()
-      stdin.fileHandleForWriting.write(input + Data("\n".utf8))
-      try stdin.fileHandleForWriting.close()
-      process.waitUntilExit()
-      return process.terminationStatus
+      return (process, stdin.fileHandleForWriting)
     }
   }
 
@@ -290,15 +309,18 @@ struct RemoteRestartTests {
 
   // MARK: - The pane's own restore
 
-  private func connectScript(_ host: Host) throws -> String {
+  private func connectScript(_ host: Host) throws -> String { try paneScripts(host).connect }
+
+  private func paneScripts(
+    _ host: Host, loopType: LoopType = .turnBased
+  ) throws -> (connect: String, reconnect: String) {
     let view = GhosttyTerminalView(
       surfaceID: host.nodeID, sessionName: host.name, launchesClaudeCode: true,
-      backend: .claudeCode, loopType: .turnBased, initialPrompt: "fix the build",
+      backend: .claudeCode, loopType: loopType, initialPrompt: "fix the build",
       workingDirectory: location.projectPath, projectPath: location.projectPath,
       onProcessExited: { _ in })
     return try #require(
-      view.remoteAgentScripts(delivery: "", at: location, settings: GraphcodeSettings())
-    ).connect
+      view.remoteAgentScripts(delivery: "", at: location, settings: GraphcodeSettings()))
   }
 
   @Test
@@ -684,4 +706,277 @@ private struct IdleConnection: DaemonConnection {
   func receiveFrame() async throws -> Data { Data() }
   func sendFrame(_ data: Data) async throws {}
   func close() async throws {}
+}
+
+extension RemoteRestartTests {
+  // MARK: - A project handed over while a script runs
+
+  /// Makes the host the owner of the project the `count`th time the script calls `zmx verb`,
+  /// which is after its first look at the owner.
+  private func handOver(_ host: Host, at verb: String, count: Int = 1) throws {
+    let path = try #require(ProjectOwnership.realPath(location.remotePath))
+    let record = #"{"by":"A","number":1,"owner":"host","path":"\#(path)"}"#
+    let file = ProjectOwnership.fileName(forRealPath: path)
+    let bin = host.home.appendingPathComponent("bin")
+    try? FileManager.default.createSymbolicLink(
+      at: bin.appendingPathComponent("sha256sum"),
+      withDestinationURL: URL(fileURLWithPath: "/sbin/sha256sum"))
+    try FileManager.default.moveItem(
+      at: bin.appendingPathComponent("zmx"), to: bin.appendingPathComponent("zmx.real"))
+    try host.write(
+      """
+      #!/bin/sh
+      if [ "$1" = \(verb) ]; then
+        echo >>"$HOME/calls"
+        if [ $(wc -l <"$HOME/calls") -eq \(count) ]; then
+          mkdir -p "$HOME/.graphcode/ownership"
+          echo '\(record)' >"$HOME/.graphcode/ownership/\(file)"
+        fi
+      fi
+      [ "$1" != send ] || echo send >>"$HOME/launches"
+      exec zmx.real "$@"
+      """, to: "bin/zmx")
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("zmx").path)
+  }
+
+  private func ensureDial(_ host: Host, output: String? = nil) throws {
+    let remote = try #require(
+      ZmxSessionLauncher.remoteEnsureDialScript(forNode: goalNode(host.nodeID), at: location))
+    let script = output.map { "{ \(remote.script); } >\"$HOME/\($0)\"" } ?? remote.script
+    try host.run(script, input: remote.input)
+  }
+
+  @Test
+  func aLaunchUnderWayStopsWhenTheProjectIsHandedOver() throws {
+    for conversation in [nil, "abc-123"] {
+      let host = try Host()
+      if let conversation { try host.bank(conversation) }
+      try handOver(host, at: "ls")
+      try ensureDial(host)
+      #expect(host.launches.isEmpty)
+      #expect(host.id == conversation)
+    }
+  }
+
+  @Test
+  func aRefusedLaunchSaysSoAndAnyOtherSaysNothing() throws {
+    let host = try Host()
+    let said = {
+      try ensureDial(host, output: "said")
+      return try #require(host.read("said")).contains("graphcode-not-owner")
+    }
+    #expect(try !said())
+    try handOver(host, at: "ls")
+    #expect(try said())
+    #expect(try said())
+  }
+
+  @Test
+  func aFinishedSessionIsLeftToTheNewOwner() throws {
+    let host = try Host()
+    try host.set(listing: host.husk(), launch: "exit 0")
+    try handOver(host, at: "ls")
+    try ensureDial(host)
+    #expect(host.launches.isEmpty)
+  }
+
+  @Test
+  func aHandoverWhileTheFinishedSessionEndsStillStopsTheLaunch() throws {
+    let host = try Host()
+    try host.set(listing: host.husk(), launch: "exit 0")
+    try handOver(host, at: "kill")
+    try ensureDial(host)
+    #expect(host.launches == ["kill"])
+  }
+
+  @Test
+  func aMessageIsNotTypedOnceTheProjectIsHandedOver() throws {
+    let node = goalNode()
+    let command = try #require(
+      ZmxSessionLauncher.remoteSendInvocation("hello", toNode: node, at: location).last)
+    #expect(command.contains("skipped-not-owner"))
+    let alive = try #require(command.range(of: "ended="))
+    let check = try #require(command.range(of: "gc_own="))
+    let send = try #require(command.range(of: "hello"))
+    #expect(alive.lowerBound < check.lowerBound)
+    #expect(check.lowerBound < send.lowerBound)
+  }
+
+  @Test
+  func aPaneChecksTheOwnerAgainBeforeEveryLaunch() throws {
+    let fresh = try Host()
+    try handOver(fresh, at: "get", count: 2)
+    #expect(try fresh.run(connectScript(fresh)) == 255)
+    #expect(fresh.launches.isEmpty)
+
+    let resumed = try Host()
+    try resumed.bank("expired")
+    try resumed.setAgent(exitCode: 1)
+    try handOver(resumed, at: "attach")
+    #expect(try resumed.run(connectScript(resumed), input: Data("y\n".utf8)) == 255)
+    #expect(resumed.launches == ["resume"])
+    #expect(resumed.id == "expired")
+    #expect(resumed.claims.isEmpty)
+  }
+
+  /// Where a pane can find out that another machine runs the project: when it looks first,
+  /// and right before each of its launches.
+  enum Refusal: CaseIterable {
+    case atOnce, beforeFresh, beforeResume, beforeSecondResume, beforeStartingOver
+
+    var moment: (verb: String, count: Int) {
+      switch self {
+      case .atOnce: return ("get", 1)
+      case .beforeFresh, .beforeResume: return ("get", 2)
+      case .beforeSecondResume: return ("attach", 1)
+      case .beforeStartingOver: return ("attach", 2)
+      }
+    }
+
+    var hasConversation: Bool { self != .atOnce && self != .beforeFresh }
+
+    var launches: [String] {
+      switch self {
+      case .atOnce, .beforeFresh, .beforeResume: return []
+      case .beforeSecondResume: return ["resume"]
+      case .beforeStartingOver: return ["resume", "resume"]
+      }
+    }
+  }
+
+  /// The app takes a pane that ends with 0 for a loop that finished, and the machine that
+  /// runs the project would be told so.
+  @Test(arguments: Refusal.allCases, [false, true])
+  func aPaneRefusedForTheOwnerNeverEndsAsFinished(_ refusal: Refusal, afterReboot: Bool) throws {
+    for inTerminal in [false, true] {
+      let host = try Host()
+      try host.setAgent(exitCode: 1)
+      if refusal.hasConversation { try host.bank("expired") }
+      if afterReboot { try host.write("another boot", to: ".graphcode/boots/\(host.name)") }
+      try handOver(host, at: refusal.moment.verb, count: refusal.moment.count)
+      let scripts = try paneScripts(host)
+      let script = afterReboot ? scripts.reconnect : scripts.connect
+      let startsOver = refusal == .beforeStartingOver
+      let input = Data((startsOver ? "y\n" : "").utf8)
+
+      let code =
+        inTerminal
+        ? try host.runInTerminal(
+          script, input: input, after: startsOver ? StartOverPrompt.question : nil)
+        : try host.run("{ \(script); } >\"$HOME/said\"", input: input)
+
+      #expect(code == 255)
+      #expect(host.launches == refusal.launches)
+      #expect(host.claims.isEmpty)
+      let said = try #require(host.read("said"))
+      #expect(said.contains("Another machine runs this project now."))
+      #expect(said.contains("Press Enter to try again, or close this pane."))
+    }
+  }
+
+  /// The session is gone in the same boot. What the host's record says about the project
+  /// decides whether the loop finished or its owner is only replacing the session.
+  enum Record: CaseIterable {
+    case none, otherProject, thisMac, host, anotherMac
+
+    var isAnotherOwner: Bool { self == .host || self == .anotherMac }
+  }
+
+  @Test(arguments: Record.allCases, [LoopType.turnBased, .goalBased])
+  func aSessionGoneInTheSameBootIsFinishedUnlessAnotherOwnerIsNamed(
+    _ record: Record, loopType: LoopType
+  ) throws {
+    let host = try Host()
+    try handOver(host, at: "never")
+    try host.run(
+      RemoteBootMarker.writeFragment(forSessionName: host.name))
+    let path = try #require(ProjectOwnership.realPath(location.remotePath))
+    let owner = record == .host ? "host" : "mac"
+    let number = record == .anotherMac ? 7 : 0
+    if record != .none {
+      let recorded = record == .otherProject ? "/other" : path
+      try FileManager.default.createDirectory(
+        at: host.home.appendingPathComponent(".graphcode/ownership"),
+        withIntermediateDirectories: true)
+      try host.write(
+        #"{"by":"A","number":\#(number),"owner":"\#(owner)","path":"\#(recorded)"}"# + "\n",
+        to: ".graphcode/ownership/\(ProjectOwnership.fileName(forRealPath: recorded))")
+    }
+
+    let code = try host.run(
+      "{ \(paneScripts(host, loopType: loopType).reconnect); } >\"$HOME/said\" 2>&1")
+
+    let log = try #require(host.read(".graphcode/dials.log"))
+    #expect(host.launches.isEmpty)
+    if record.isAnotherOwner {
+      #expect(code == 255)
+      #expect(
+        host.read("said")
+          == "\u{1B}[1;33m── Another machine runs this project now. ──\u{1B}[0m\r\n"
+          + "Press Enter to try again, or close this pane.\r\n")
+      #expect(!log.contains("session-ended"))
+    } else {
+      #expect(code == 0)
+      #expect(
+        host.read("said")
+          == "\u{1B}[2m── Remote session ended while disconnected. ──\u{1B}[0m\r\n")
+      #expect(log.hasSuffix("\(host.name) reconnect session-ended\n"))
+      #expect(log.split(separator: "\n").count == 1)
+    }
+  }
+
+  /// A Mac that has a number for the project, on a host that lost its records: nothing names
+  /// another owner, so a loop that ended still finishes.
+  @Test
+  func aSessionGoneWithoutARecordIsFinishedWhateverThisMacRemembers() throws {
+    let host = try Host()
+    let check = ProjectOwnership.anotherOwnerFragment(
+      remotePath: location.remotePath, lastSeen: 4, otherwise: "exit 9")
+    #expect(try host.run(check + "exit 3") == 3)
+    try FileManager.default.createDirectory(
+      at: host.home.appendingPathComponent(".graphcode/ownership"),
+      withIntermediateDirectories: true)
+    #expect(try host.run(check + "exit 3") == 3)
+  }
+
+  /// While the claim is held, the machine that runs the project cannot start the loop.
+  @Test(arguments: [Refusal.atOnce, .beforeFresh])
+  func aRefusedPaneWaitsForAPersonWithoutHoldingTheClaim(_ refusal: Refusal) async throws {
+    let host = try Host()
+    try handOver(host, at: refusal.moment.verb, count: refusal.moment.count)
+    let (process, stdin) = try host.start(
+      "{ \(try connectScript(host)); } >\"$HOME/said\"")
+    defer { if process.isRunning { process.terminate() } }
+
+    for _ in 0..<100 where host.read("said")?.contains("Press Enter") != true {
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(host.read("said")?.contains("Press Enter") == true)
+    #expect(process.isRunning)
+    #expect(host.claims.isEmpty)
+
+    // Taken by the owner meanwhile: the pane must not remove it when it ends.
+    let claim = host.home.appendingPathComponent(".graphcode/launching/\(host.name)")
+    try FileManager.default.createDirectory(at: claim, withIntermediateDirectories: true)
+    if process.isRunning { stdin.write(Data("\n".utf8)) }
+    for _ in 0..<100 where process.isRunning {
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    try #require(!process.isRunning)
+    #expect(process.terminationStatus == 255)
+    #expect(host.claims == [host.name])
+  }
+
+  @Test
+  func aHostWithoutRecordsGetsNoNewFiles() throws {
+    let host = try Host()
+    try ensureDial(host)
+    try host.run(connectScript(host))
+    #expect(host.launches == ["fresh", "fresh"])
+    let files = try FileManager.default.contentsOfDirectory(
+      atPath: host.home.appendingPathComponent(".graphcode").path)
+    #expect(!files.contains("ownership"))
+  }
 }

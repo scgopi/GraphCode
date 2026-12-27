@@ -117,10 +117,11 @@ extension GhosttyTerminalView {
   /// (`RemoteBootMarker`): the same boot (or nothing to compare) means the loop
   /// finished while disconnected — recreating it would launch a second agent pass
   /// behind the human's back, so the pane closes with a notice, exactly as it always
-  /// has. A changed boot proves the session died with the machine and enters the split
-  /// above. The connect has no such verdict to make: it is the first dial, so a missing
-  /// session is either not started yet or died while no pane was watching — both roads
-  /// lead to the same owner.
+  /// has. Not when another machine runs the project now: its daemon may only be replacing
+  /// the session, so the pane says so and stays. A changed boot proves the session died
+  /// with the machine and enters the split above. The connect has no such verdict to make:
+  /// it is the first dial, so a missing session is either not started yet or died while no
+  /// pane was watching — both roads lead to the same owner.
   ///
   /// The get-then-attach race (session dying in between) recreates a blank shell,
   /// accepted because the window is milliseconds.
@@ -166,14 +167,24 @@ extension GhosttyTerminalView {
         + "\(joinLiveFragment); fi; "
         + "[ \"$gc_rc\" -ne 1 ] && exit 255; "
     }
-    let restorePreparation = "if cd \(quoted(location.remotePath)); then " + hooksWrite
+    // The app takes a pane that ends with 0 for a loop that finished, so this one says why
+    // and stays.
+    let stay =
+      log("restore", "skipped-not-owner")
+      + ZmxSessionLauncher.remotePaneClaimRelease(sessionName: sessionName)
+      + #"printf '\033[1;33m── Another machine runs this project now. ──\033[0m\r\n"#
+      + #"Press Enter to try again, or close this pane.\r\n'; IFS= read -r gc_line; exit 255"#
+    let ownerCheck =
+      ProjectOwnership.macCheckFragment(at: location) + "[ \"$gc_own\" = 1 ] || { \(stay); }; "
+    let restorePreparation =
+      ownerCheck + "if cd \(quoted(location.remotePath)); then " + hooksWrite
     let connectMissing: String
     if !loopType.runsUnattended {
       connectMissing =
         restoreScript(
           preparation: restorePreparation, promptExport: promptExport,
-          attachFresh: attachFresh, freshPrefix: markerWrite + "; ", dial: "connect",
-          settings: settings)
+          attachFresh: attachFresh, freshPrefix: markerWrite + "; ", ownerCheck: ownerCheck,
+          dial: "connect", settings: settings)
         + "; exit 255"
     } else {
       connectMissing =
@@ -188,7 +199,8 @@ extension GhosttyTerminalView {
         #"printf '\033[1;33m── Remote machine rebooted; restoring the session. ──\033[0m\r\n'; "#
         + restoreScript(
           preparation: delivery + restorePreparation, promptExport: promptExport,
-          attachFresh: attachFresh, dial: "reboot", settings: settings) + "; exit 255"
+          attachFresh: attachFresh, ownerCheck: ownerCheck, dial: "reboot", settings: settings)
+        + "; exit 255"
     } else {
       rebootBranch =
         log("reboot", "wait-daemon")
@@ -201,6 +213,7 @@ extension GhosttyTerminalView {
       + "\(RemoteBootMarker.captureFragment); gc_last=$(cat \(markerFile) 2>/dev/null); "
       + "if [ -n \"$gc_boot\" ] && [ -n \"$gc_last\" ] && [ \"$gc_boot\" != \"$gc_last\" ]; then "
       + rebootBranch + "; fi; "
+      + ProjectOwnership.anotherOwnerFragment(at: location, otherwise: stay)
       + log("reconnect", "session-ended")
       + #"printf '\033[2m── Remote session ended while disconnected. ──\033[0m\r\n'; exit 0"#
     return (connect, reconnect)
@@ -257,12 +270,15 @@ extension GhosttyTerminalView {
   /// rewritten before the session is back would make a drop mid-restore redial into
   /// "same boot" and close the pane on a reboot that was real.
   ///
+  /// `ownerCheck` runs again right before each launch: the claim, a failed resume and the
+  /// question before starting over can each take longer than a handover.
+  ///
   /// The trailing `exit 255` in the caller catches a preparation step failing (the
   /// repository directory not mounted yet, a hooks write refused) — the host is
   /// mid-boot, so keep dialing rather than letting it read as "the loop finished".
   private func restoreScript(
     preparation: String, promptExport: String, attachFresh: String, freshPrefix: String = "",
-    dial: String, settings: GraphcodeSettings
+    ownerCheck: String, dial: String, settings: GraphcodeSettings
   ) -> String {
     let log = { (event: String) in
       DialLog.fragment(session: self.sessionName, dial: dial, event: event) + "; "
@@ -293,14 +309,16 @@ extension GhosttyTerminalView {
         + "export \(ZmxSessionLauncher.remoteResumeIDVariable); "
         + "gc_ran=\(PresenceHooks.remoteSessionsExpression)/\(nodeID.uuidString).ran; "
         + "export GRAPHCODE_RESUME_RAN=\"$gc_ran\"; "
-        + "for gc_try in 1 2; do rm -f \"$gc_ran\"; \(log("resume"))gc_t0=$(date +%s); "
+        + "for gc_try in 1 2; do rm -f \"$gc_ran\"; \(log("resume"))\(ownerCheck)gc_t0=$(date +%s); "
         + ZmxSessionLauncher.quotedCommand(["zmx", "attach", sessionName] + witnessed)
         + "; gc_rc=$?; [ $(($(date +%s) - gc_t0)) -ge 5 ] && exit \"$gc_rc\"; "
         + "[ -e \"$gc_ran\" ] || { \(log("resume-not-started"))exit 255; }; done; "
         + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 255) + joinLive
         + "rm -f \(idFile) \"$gc_ran\"; fi; "
     }
-    script += promptExport + freshPrefix + log("fresh") + handoff + "exec \(attachFresh); }; fi"
+    script +=
+      promptExport + ownerCheck + freshPrefix + log("fresh") + handoff
+      + "exec \(attachFresh); }; fi"
     return script
   }
 

@@ -189,6 +189,16 @@ struct HubPassageTests: ProjectHubTesting {
     }
   }
 
+  @Test
+  func whatALoopSentBeforeItHungUpReachesTheMac() async throws {
+    try await withMachines { both in
+      let path = try await folderOfTheMac(both)
+      let gone = UUID()
+      await both.host.registry.handle(post("sent and gone", in: path), connectionID: gone)
+      #expect(await settles { await room(both.mac, path) == ["sent and gone"] })
+    }
+  }
+
   /// Opening creates, and the list the host remembers may be older than the Mac's.
   @Test
   func anOldListDoesNotBringAForgottenFolderBack() async throws {

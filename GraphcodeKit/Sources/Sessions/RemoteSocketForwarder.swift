@@ -100,7 +100,7 @@ public actor RemoteSocketForwarder {
       process.standardOutput = FileHandle.nullDevice
       process.standardError = FileHandle.nullDevice
       do {
-        try process.run()
+        try process.runWithOpenSignals()
         forwarders[key] = process
       } catch {
         DialLog.record(session: "bridge", dial: Self.owner, event: "spawn-failed", home: logHome)

@@ -99,6 +99,14 @@ final class LoopbackSSH: @unchecked Sendable {
       ssh: ssh ?? self.ssh)
   }
 
+  /// Ends every connection, and lets no new one through until it is called with false.
+  func cut(_ isCut: Bool) throws {
+    let aside = ssh + ".aside"
+    if !isCut { return try FileManager.default.moveItem(atPath: aside, toPath: ssh) }
+    try FileManager.default.moveItem(atPath: ssh, toPath: aside)
+    for client in clients() { kill(client, SIGKILL) }
+  }
+
   /// The sshd process behind each connection so far, oldest first.
   var sessions: [pid_t] {
     ((try? String(contentsOfFile: directory.path + "/sessions", encoding: .utf8)) ?? "")

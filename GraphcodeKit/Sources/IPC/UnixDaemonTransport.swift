@@ -31,7 +31,7 @@ import Foundation
           fileDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
           socklen_t(MemoryLayout<Int32>.size))
       #else
-        signal(SIGPIPE, SIG_IGN)
+        ChildSignals.ignoreHere(SIGPIPE)
       #endif
     }
 
@@ -199,6 +199,10 @@ import Foundation
     private let stream: UnixSocketByteStream
     private let acceptsWrites: Bool
     private let buffersWrites: Bool
+    private let closesDescriptorOnClose: Bool
+    /// Kept rather than looked up by descriptor: a removal can still be under way when the
+    /// reader has closed the descriptor and the next client was given its number.
+    private let outbound: OutboundChannel?
     private let writeQueue = DispatchQueue(
       label: "com.graphcode.unix-socket-frame-writes")
     private let stateLock = NSLock()
@@ -210,21 +214,22 @@ import Foundation
       endpoint: DaemonEndpoint = .unixSocket(URL(fileURLWithPath: "")),
       readTimeout: TimeInterval? = nil,
       writeTimeout: TimeInterval? = nil,
-      bufferedWrites: Bool = false
+      bufferedWrites: Bool = false,
+      closesDescriptorOnClose: Bool = true
     ) {
       self.id = id
       self.endpoint = endpoint
       // Compatibility callers use -1 as an intentionally inert descriptor in tests.
       self.acceptsWrites = fileDescriptor >= 0
       self.buffersWrites = bufferedWrites && fileDescriptor >= 0
+      self.closesDescriptorOnClose = closesDescriptorOnClose
       self.stream = UnixSocketByteStream(
         fileDescriptor: fileDescriptor,
         readTimeout: readTimeout,
         writeTimeout: writeTimeout,
         closeOnClose: !self.buffersWrites)
-      if self.buffersWrites {
-        OutboundChannels.open(fileDescriptor, tag: id.tag)
-      }
+      self.outbound =
+        self.buffersWrites ? OutboundChannels.openChannel(fileDescriptor, tag: id.tag) : nil
     }
 
     public func receiveFrame() async throws -> Data {
@@ -273,8 +278,8 @@ import Foundation
 
     public func sendFrame(_ data: Data) async throws {
       guard acceptsWrites else { return }
-      if buffersWrites {
-        guard OutboundChannels.send(data, to: stream.fileDescriptor) else {
+      if let outbound {
+        guard outbound.send(data) else {
           throw FramedMessageIO.IOError.connectionClosed
         }
         return
@@ -315,8 +320,8 @@ import Foundation
 
     public func sendFrameSync(_ data: Data) throws {
       guard acceptsWrites else { return }
-      if buffersWrites {
-        guard OutboundChannels.send(data, to: stream.fileDescriptor) else {
+      if let outbound {
+        guard outbound.send(data) else {
           throw FramedMessageIO.IOError.connectionClosed
         }
         return
@@ -345,7 +350,9 @@ import Foundation
         }
         isClosed = true
         stateLock.unlock()
-        if buffersWrites {
+        if let outbound, !closesDescriptorOnClose {
+          outbound.closeAndWait()
+        } else if buffersWrites {
           OutboundChannels.close(stream.fileDescriptor)
         } else {
           stream.closeSync()
