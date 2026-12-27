@@ -115,7 +115,7 @@ final class OutboundChannel: @unchecked Sendable {
     #else
       // Linux has no per-socket SO_NOSIGPIPE; ignoring it process-wide is the equivalent
       // armour, and makes the write return EPIPE the error path already handles.
-      signal(SIGPIPE, SIG_IGN)
+      ChildSignals.ignoreHere(SIGPIPE)
     #endif
   }
 
@@ -555,21 +555,29 @@ public enum OutboundChannels {
   public static func open(
     _ fileDescriptor: Int32, backlogBudget: Int? = nil, tag: String? = nil
   ) {
+    _ = openChannel(fileDescriptor, backlogBudget: backlogBudget, tag: tag)
+  }
+
+  static func openChannel(
+    _ fileDescriptor: Int32, backlogBudget: Int? = nil, tag: String? = nil
+  ) -> OutboundChannel {
     lock.lock()
     let existing = channels[fileDescriptor]
     if let existing, existing.isAlive,
       existing.identity == FileIdentity(of: fileDescriptor)
     {
       lock.unlock()
-      return
+      return existing
     }
-    channels[fileDescriptor] = OutboundChannel(
+    let channel = OutboundChannel(
       fileDescriptor: fileDescriptor,
       backlogBudget: backlogBudget ?? OutboundChannel.maxBacklogBytes, tag: tag)
+    channels[fileDescriptor] = channel
     lock.unlock()
     // Detached rather than closed: the number belongs to the connection being opened
     // here, so shutting it down would tear that one down.
     existing?.detach()
+    return channel
   }
 
   /// Queues a frame for a client without blocking. `supersedingKey` replaces an
@@ -670,10 +678,17 @@ struct FileIdentity: Equatable {
       stateLock.withLock { _isClosed }
     }
 
-    public func receiveFrame() async throws -> Data {
-      guard !isClosed, fileDescriptor >= 0 else {
-        throw FramedMessageIO.IOError.connectionClosed
+    /// `close` leaves the descriptor to the reader when `closesDescriptorOnClose` is false.
+    /// What the client sent before it hung up is then still read; the shutdown ends the wait
+    /// for more.
+    private var isReadable: Bool {
+      stateLock.withLock {
+        fileDescriptor >= 0 && !isDescriptorClosed && !(_isClosed && closesDescriptorOnClose)
       }
+    }
+
+    public func receiveFrame() async throws -> Data {
+      guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
       let descriptor = fileDescriptor
       return try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
@@ -743,9 +758,7 @@ struct FileIdentity: Equatable {
       var buffer = [UInt8](repeating: 0, count: count)
       var total = 0
       while total < count {
-        guard !isClosed, fileDescriptor >= 0 else {
-          throw FramedMessageIO.IOError.connectionClosed
-        }
+        guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
         if let timeout { try waitUntilReadable(timeout: timeout) }
         let result = buffer.withUnsafeMutableBytes { raw in
           read(fileDescriptor, raw.baseAddress!.advanced(by: total), count - total)
