@@ -132,12 +132,12 @@ public enum RemoteGraphAccess {
   /// writes fail and nothing is stranded, so it takes the freak case of enough free
   /// blocks for a 12-byte stamp but not a 31 KB shim.
   ///
-  /// Ordering alone is sufficient — no `with`/`flush` bookkeeping — because a payload
-  /// this size raises at `.write()` rather than at an implicit close, leaving no file
-  /// behind and aborting the comprehension before the trailing statement is reached.
+  /// Ordering alone is sufficient: a write that fails raises, which aborts the
+  /// comprehension before the trailing statement is reached.
   ///
-  /// No `makedirs` for the receipt: it is only reached once the shim it vouches for has
-  /// been written, and that write created the directory.
+  /// Every file arrives whole, under another name first. Sessions run the shim all the
+  /// time, and written in place it is empty for a moment: an empty script exits 0 and
+  /// prints nothing, so a loop's message was reported as sent and never existed.
   ///
   /// `neutered` is what makes the `|| true` above optional. It holds for everything a
   /// session can rediscover or do without — the shim, the briefing, the wake digest —
@@ -163,26 +163,34 @@ public enum RemoteGraphAccess {
       payload.deflated
       ? "zlib.decompress(base64.b64decode(\(source)),-15)" : "base64.b64decode(\(source))"
     let program =
-      "import base64,json,os,sys,tempfile,zlib; "
+      "import base64,errno,json,os,sys,tempfile,zlib; "
       + "a=sys.argv[1]; m=json.loads(\(decode)); "
       + "exec('def w(p,c):\\n"
-      + " d=os.path.dirname(os.path.expanduser(p))\\n"
+      + " p=os.path.expanduser(p); d=os.path.dirname(p)\\n"
+      + " g=p.endswith(\"/graphcode\"); s=p.endswith(\"/bridge-state.json\")\\n"
       // `RemoteDaemons.isHost`: a host with its own daemon has the real CLI there, read-only.
-      + " if p.endswith(\"/graphcode\") and "
-      + "os.path.exists(os.path.dirname(d)+\"/host-daemon.on\"): return\\n"
+      + " if g and os.path.exists(os.path.dirname(d)+\"/host-daemon.on\"): return\\n"
       + " os.makedirs(d,exist_ok=True)\\n"
-      + " b=c.encode()\\n"
-      + " if p.endswith(\"/bridge-state.json\"):\\n"
-      + "  fd,t=tempfile.mkstemp(dir=d)\\n"
-      + "  n=os.write(fd,b)\\n"
-      + "  if n != len(b): os.close(fd); raise OSError(\"short state write\")\\n"
-      + "  os.fsync(fd); os.chmod(t,0o600); os.close(fd); os.replace(t,os.path.expanduser(p))\\n"
-      + " else:\\n"
-      + "  with open(os.path.expanduser(p),\"wb\") as f: f.write(b)\\n"
-      + "  os.chmod(os.path.expanduser(p),0o755 if p.endswith(\"/graphcode\") else 0o644)\\n"
+      + " if not s:\\n"
+      + "  p=os.path.realpath(p)\\n"
+      // `os.replace` would also replace a file that may not be written.
+      + "  if os.path.exists(p): os.close(os.open(p,os.O_WRONLY))\\n"
+      + " b=c.encode(); t=\"\"\\n"
+      + " try:\\n"
+      + "  fd,t=tempfile.mkstemp(prefix=\".gc-\",dir=os.path.dirname(p))\\n"
+      + "  with os.fdopen(fd,\"wb\") as f:\\n"
+      + "   f.write(b); f.flush(); os.fchmod(fd,0o755 if g else 0o600 if s else 0o644); os.fsync(fd)\\n"
+      + "  os.replace(t,p); t=\"\"\\n"
+      + " except OSError as e:\\n"
+      // A folder that takes no new file, or a file mounted by itself: only in place works.
+      + "  if s or e.errno not in (errno.EACCES,errno.EPERM,errno.EBUSY) or not os.path.exists(p): raise\\n"
+      + "  with open(p,\"wb\") as f: f.write(b)\\n"
+      + "  os.chmod(p,0o755 if g else 0o644)\\n"
+      + " finally:\\n"
+      + "  if t: os.unlink(t)\\n"
       + "'); "
       + "[w(p,c) for p,c in sorted(m.items())]; "
-      + "len(sys.argv)>2 and open(os.path.expanduser(sys.argv[2]),'w').write(sys.argv[3])"
+      + "len(sys.argv)>2 and w(sys.argv[2],sys.argv[3])"
     let argument =
       spool.map { "\"@\($0.reference(for: encoded))\"" }
       ?? RemoteProjectLocation.shellQuoted(encoded)
