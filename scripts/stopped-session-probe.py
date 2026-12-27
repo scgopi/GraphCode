@@ -12,11 +12,14 @@ it is only for a container that is thrown away.
 """
 import concurrent.futures
 import glob
+import json
 import os
 import pwd
 import re
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -91,6 +94,15 @@ class World:
         return subprocess.run(
             command, env=self.environment, timeout=90, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+
+    def open(self):
+        """Adds the project as the app does; the command line only takes a remote one it knows."""
+        with socket.socket(socket.AF_UNIX) as app:
+            app.connect(self.support + "/graphcoded.sock")
+            for command in ({"restoreOpenProjects": {}}, {"openProject": {"path": self.project}}):
+                data = json.dumps(command).encode()
+                app.sendall(struct.pack(">I", len(data)) + data)
+            return until(30, lambda: self.project in self.run(cli_binary, "projects"))
 
     def loop(self, title):
         """A loop whose agent listens: its session, and the process that owns the session."""
@@ -205,6 +217,9 @@ def probe(world):
     try:
         if not until(20, lambda: os.path.exists(world.support + "/graphcoded.sock")):
             check(f"{world.label}: the daemon starts", False, world.logs())
+            return
+        if not world.open():
+            check(f"{world.label}: the project opens", False, world.logs())
             return
         parts = [goes_on, stays_stopped, never_answers]
         loops = [world.loop(part.__name__) for part in parts]
