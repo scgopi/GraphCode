@@ -455,6 +455,8 @@ public actor GraphStore {
   /// the PTY directly and lets an exited session fail the send harmlessly.
   private var pendingResolutionNudges: [(nodeID: UUID, text: String)] = []
   private var resolvedSessionEnders: [UUID: Task<Void, Never>] = [:]
+  /// Finished loops whose session was quiet once. Typing a message takes a loop out again: its
+  /// agent may not have the message, or may not have logged it, when the next reading is made.
   private var sessionEndCandidates: Set<UUID> = []
   /// When a human last opened a resolved loop, so its session is read again even though the
   /// last reading found none. Cleared by the first reading that finds it live; a resume over
@@ -731,6 +733,7 @@ public actor GraphStore {
     _ target: LoopNode, _ message: String, liveness: SessionLiveness? = nil
   ) async -> DeliveryOutcome {
     guard let onDeliverMessage else { return .failed }
+    sessionEndCandidates.remove(target.id)
     if onSessionLiveness != nil {
       let known: SessionLiveness
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
@@ -4841,6 +4844,7 @@ public actor GraphStore {
     -> [UUID: MessageDelivery]
   {
     guard let onDeliverMessage, !targets.isEmpty else { return [:] }
+    sessionEndCandidates.subtract(targets.map(\.id))
     let path = effectPath
     return await withTaskGroup(of: (UUID, MessageDelivery).self) { group in
       for target in targets {
