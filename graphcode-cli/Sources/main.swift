@@ -127,29 +127,34 @@ func sendCommand(_ command: DaemonCommand) throws {
 let mailroomReader = SurfaceRef.nodeID(
   fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
 
-/// Joins the project every verb addresses, and stops here when the daemon refuses it.
-///
-/// A refusal — a path that names no folder, a remote project graphcode has never been
-/// told about, a spelling of one it has — used to arrive as an event nobody was reading:
-/// the wait for `.graphChanged` ran to the socket timeout and then reported the command
-/// as *possibly applied*, when in fact nothing past the open had been sent. Reading the
-/// error is what turns that into one line saying which path was wrong.
+let exchange = DaemonExchange(client)
+
+func ask(_ command: DaemonCommand) throws -> DaemonExchange.Answer {
+  framesSent += 1
+  return try exchange.ask(command)
+}
+
+/// Joins the project every verb addresses, and stops here when the daemon refuses it: a path
+/// that names no folder, a remote project graphcode has never been told about, a spelling of
+/// one it has. Nothing past the open has been sent then.
 @discardableResult
 func openProject(_ projectPath: String) throws -> LoopGraph? {
-  try sendCommand(.openProject(path: projectPath))
   phase = "waiting for the project snapshot"
-  let opened = try client.waitForEvent {
-    switch $0 {
-    case .graphChanged, .errorOccurred: return true
-    case .recentProjectsListed, .mailbox, .nodesChanged, .quickChatsListed,
-      .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover, .hostsChanged, .reply:
-      return false
-    }
+  switch try ask(.openProject(path: projectPath)) {
+  case .refused(let message): fail(message)
+  case .done(let graph, _): return graph
   }
-  if case .errorOccurred(let message) = opened { fail(message) }
+}
+
+/// Has the daemon carry `command` out and returns the graph with what it changed, or stops
+/// with the reason why this very command was refused.
+@discardableResult
+func carryOut(_ command: GraphCommand, in projectPath: String) throws -> LoopGraph? {
   phase = "waiting for the daemon to acknowledge the command"
-  if case .graphChanged(let graph) = opened { return graph }
-  return nil
+  switch try ask(.graphCommand(projectPath: projectPath, command: command)) {
+  case .refused(let message): fail(message)
+  case .done(let graph, _): return graph
+  }
 }
 
 /// Asks the daemon for posts — the read half of every mail verb, answered on this
@@ -184,16 +189,10 @@ func awaitBundle(
 }
 
 func fetchMailbox(_ projectPath: String, _ query: MailboxQuery) throws -> Mailbox {
-  try sendCommand(.mailbox(projectPath: projectPath, query: query))
   phase = "waiting for the mailbox answer"
-  let answer = try client.waitForEvent {
-    switch $0 {
-    case .mailbox, .errorOccurred: return true
-    default: return false
-    }
-  }
-  if case .errorOccurred(let message) = answer { fail(message) }
-  guard case .mailbox(_, let mailbox) = answer else {
+  let answer = try ask(.mailbox(projectPath: projectPath, query: query))
+  if case .refused(let message) = answer { fail(message) }
+  guard case .done(_, let mailbox?) = answer else {
     fail("graphcoded never answered the mailbox request", code: ExitCode.ambiguous)
   }
   return mailbox
@@ -222,42 +221,9 @@ func hostLine(for path: String) -> String? {
   return hosts.first { $0.project(path) != nil }?.summary(of: path)
 }
 
-/// Every mutating verb waits for the `.graphChanged` broadcast its own command caused,
-/// then prints the resulting graph. That's the daemon's only acknowledgement — it has no
-/// request/response correlation — and it doubles as useful output.
-///
-/// A read-only verb (`status`, which passes no commands) has to stop after the snapshot
-/// `.openProject` already replied with: nothing further was sent, so nothing further will
-/// be broadcast, and waiting for a second event blocks forever. That hang used to hide on
-/// a busy project, where an unrelated broadcast — a presence or usage update from some
-/// other loop — would arrive and be mistaken for the acknowledgement, so `status`
-/// appeared to work and hung only on quiet projects.
-func runAndPrintGraph(
-  projectPath: String, _ commands: [DaemonCommand], hostLine showsHost: Bool = false
-) throws {
-  let opened = try openProject(projectPath)
-
-  guard !commands.isEmpty else {
-    if let opened {
-      print(GraphcodeCommand.render(opened, mailroomReader: mailroomReader))
-      if showsHost, let line = hostLine(for: opened.project.path) { print("  \(line)") }
-    }
-    return
-  }
-
-  for command in commands {
-    try sendCommand(command)
-  }
-  phase = "waiting for the daemon to acknowledge the command"
-  // A refused command changes nothing, so its error is the only answer that will come.
-  let event = try client.waitForEvent {
-    switch $0 {
-    case .graphChanged, .errorOccurred: return true
-    default: return false
-    }
-  }
-  if case .errorOccurred(let message) = event { fail(message) }
-  if case .graphChanged(let graph) = event {
+func runAndPrintGraph(projectPath: String, _ command: GraphCommand) throws {
+  try openProject(projectPath)
+  if let graph = try carryOut(command, in: projectPath) {
     print(GraphcodeCommand.render(graph, mailroomReader: mailroomReader))
   }
 }
@@ -277,7 +243,10 @@ do {
     }
 
   case .status(let projectPath):
-    try runAndPrintGraph(projectPath: projectPath, [], hostLine: true)
+    if let opened = try openProject(projectPath) {
+      print(GraphcodeCommand.render(opened, mailroomReader: mailroomReader))
+      if let line = hostLine(for: opened.project.path) { print("  \(line)") }
+    }
 
   case .createNode(let projectPath, let draft, let into):
     // A loop that fans work out into more loops is the origin of them, and the graph
@@ -301,30 +270,17 @@ do {
     let create = GraphCommand.createNode(attributed)
     try runAndPrintGraph(
       projectPath: projectPath,
-      [
-        .graphCommand(
-          projectPath: projectPath,
-          command: into.map { .subGraphCommand(nodeID: $0, command: create) } ?? create)
-      ])
+      into.map { .subGraphCommand(nodeID: $0, command: create) } ?? create)
 
   case .createEdge(let projectPath, let from, let to, let spec):
     try runAndPrintGraph(
-      projectPath: projectPath,
-      [
-        .graphCommand(
-          projectPath: projectPath, command: .createEdge(from: from, to: to, spec: spec))
-      ]
-    )
+      projectPath: projectPath, .createEdge(from: from, to: to, spec: spec))
 
   case .stopNode(let projectPath, let nodeID):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .stopNode(nodeID))])
+    try runAndPrintGraph(projectPath: projectPath, .stopNode(nodeID))
 
   case .restartNode(let projectPath, let nodeID):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .restartNode(nodeID))])
+    try runAndPrintGraph(projectPath: projectPath, .restartNode(nodeID))
 
   case .openNode(let projectPath, let nodeID, let how):
     guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }
@@ -334,25 +290,13 @@ do {
       fail(reason, code: GraphcodeCommand.openRefusedExitCode)
     }
     if how == .check { break }
-    try sendCommand(.graphCommand(projectPath: projectPath, command: .resumeSession(nodeID)))
-    phase = "waiting for the daemon to acknowledge the command"
-    let answer = try client.waitForEvent {
-      switch $0 {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = answer { fail(message) }
+    try carryOut(.resumeSession(nodeID), in: projectPath)
 
   case .restartSessions(let projectPath):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .restartSessions)])
+    try runAndPrintGraph(projectPath: projectPath, .restartSessions)
 
   case .deleteNode(let projectPath, let nodeID):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .deleteNode(nodeID))])
+    try runAndPrintGraph(projectPath: projectPath, .deleteNode(nodeID))
 
   case .sendMessage(let projectPath, let nodeID, let text, let followUp):
     // Attributed the same way `node create` attributes `createdBy`: run from inside a
@@ -360,24 +304,9 @@ do {
     let sender = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath,
-        command: .messageNode(nodeID, text: text, from: sender, followUp: followUp)))
-    // Deliverability is judged before the daemon broadcasts, so the first event back is
-    // the verdict: an error means it was staged to the loop's memory instead, the graph
-    // means it is on the board and queued for the session. The typing itself happens
-    // after the acknowledgement, and a failure there is staged to memory too.
-    let verdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = verdict { fail(message) }
-    if case .graphChanged(let graph) = verdict,
-      let waiting = GraphcodeCommand.renderWaiting(graph)
-    {
+    let sent = try carryOut(
+      .messageNode(nodeID, text: text, from: sender, followUp: followUp), in: projectPath)
+    if let waiting = sent.flatMap(GraphcodeCommand.renderWaiting) {
       print(waiting)
       break
     }
@@ -404,19 +333,7 @@ do {
         FileHandle.standardError.write(Data("\(warning)\n".utf8))
       }
     }
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath, command: .updateNode(nodeID, update: attributed)))
-    // A refusal arrives as an error, an applied update as the changed graph — wait for
-    // whichever comes first so `update` can't print a graph that ignored it.
-    let updateVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = updateVerdict { fail(message) }
-    if case .graphChanged(let graph) = updateVerdict {
+    if let graph = try carryOut(.updateNode(nodeID, update: attributed), in: projectPath) {
       print(GraphcodeCommand.render(graph, mailroomReader: mailroomReader))
     }
 
@@ -426,20 +343,9 @@ do {
     let promoter = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath,
-        command: .promoteNode(nodeID, promotion: promotion, promotedBy: promoter)))
-    // Same verdict pattern as `update`: a refusal arrives as an error, an applied
-    // promotion as the changed graph.
-    let promoteVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = promoteVerdict { fail(message) }
-    if case .graphChanged(let graph) = promoteVerdict {
+    if let graph = try carryOut(
+      .promoteNode(nodeID, promotion: promotion, promotedBy: promoter), in: projectPath)
+    {
       print(GraphcodeCommand.render(graph, mailroomReader: mailroomReader))
     }
 
@@ -447,34 +353,15 @@ do {
     let author = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath, command: .memoNode(nodeID, text: text, from: author)))
-    let memoVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = memoVerdict { fail(message) }
+    try carryOut(.memoNode(nodeID, text: text, from: author), in: projectPath)
     print("noted")
 
   case .completeNode(let projectPath, let nodeID, let result):
     let reporter = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath,
-        command: .completeNode(nodeID, result: result, from: reporter)))
-    let doneVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = doneVerdict { fail(message) }
-    if case .graphChanged(let graph) = doneVerdict,
+    let done = try carryOut(.completeNode(nodeID, result: result, from: reporter), in: projectPath)
+    if let graph = done,
       let node = graph.nodesAtAnyDepth.first(where: { $0.id == nodeID })
     {
       if node.isResolved {
@@ -494,43 +381,21 @@ do {
     let refiner = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath, command: .refineNode(nodeID, text: text, from: refiner)))
-    let refineVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = refineVerdict { fail(message) }
+    try carryOut(.refineNode(nodeID, text: text, from: refiner), in: projectPath)
     print("refined — the next wake works from the new playbook")
 
   case .rollbackRefinement(let projectPath, let nodeID):
     let requester = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath, command: .rollbackRefinement(nodeID, from: requester)))
-    let rollbackVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = rollbackVerdict { fail(message) }
+    try carryOut(.rollbackRefinement(nodeID, from: requester), in: projectPath)
     print("rolled back to the previous playbook")
 
   case .pilotComposite(let projectPath, let nodeID):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .pilotComposite(nodeID))])
+    try runAndPrintGraph(projectPath: projectPath, .pilotComposite(nodeID))
 
   case .armComposite(let projectPath, let nodeID):
-    try runAndPrintGraph(
-      projectPath: projectPath,
-      [.graphCommand(projectPath: projectPath, command: .armComposite(nodeID))])
+    try runAndPrintGraph(projectPath: projectPath, .armComposite(nodeID))
 
   case .mailroomPost(let projectPath, let topic, let text):
     // Attributed like `node send`: run from inside a loop, ZMX_SESSION names the
@@ -540,18 +405,9 @@ do {
     let author = SurfaceRef.nodeID(
       fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath,
-        command: .mailroomPost(text: text, topic: topic, from: author)))
-    let postVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = postVerdict { fail(message) }
-    if case .graphChanged(let graph) = postVerdict {
+    if let graph = try carryOut(
+      .mailroomPost(text: text, topic: topic, from: author), in: projectPath)
+    {
       print(
         GraphcodeCommand.renderWaiting(graph)
           ?? GraphcodeCommand.renderPosted(graph, topic: topic))
@@ -651,17 +507,7 @@ do {
           + "($ZMX_SESSION); the mail is delivered to the loop that watches")
     }
     try openProject(projectPath)
-    try sendCommand(
-      .graphCommand(
-        projectPath: projectPath,
-        command: .mailroomWatch(on: on, topic: topic, from: watcher)))
-    let watchVerdict = try client.waitForEvent { event in
-      switch event {
-      case .graphChanged, .errorOccurred: return true
-      default: return false
-      }
-    }
-    if case .errorOccurred(let message) = watchVerdict { fail(message) }
+    try carryOut(.mailroomWatch(on: on, topic: topic, from: watcher), in: projectPath)
     if on {
       print(
         topic.map { "watching '\($0)' — matching posts are typed in when the loop goes idle" }
@@ -775,31 +621,22 @@ do {
     guard let (request, resumingSessions) = box.value else {
       fail("the bundle contains no loops")
     }
-    let verdict: DaemonEvent?
+    let imported: LoopGraph?
     if let host {
       let confirming = try DaemonSocketClient(timeout: HostedTransfer.confirmationSeconds)
       defer { confirming.closeConnection() }
       do {
-        verdict = .graphChanged(
-          try HostedTransfer.deliver(
-            request, as: .importNodes(request), toProjectPath: projectPath, host: host,
-            over: confirming))
+        imported = try HostedTransfer.deliver(
+          request, as: .importNodes(request), toProjectPath: projectPath, host: host,
+          over: confirming)
       } catch let error as HostedTransferError {
         fail(error.localizedDescription, code: ExitCode.ambiguous)
       }
     } else {
       try openProject(projectPath)
-      try sendCommand(
-        .graphCommand(projectPath: projectPath, command: .importNodes(request)))
-      verdict = try client.waitForEvent { event in
-        switch event {
-        case .graphChanged, .errorOccurred: return true
-        default: return false
-        }
-      }
+      imported = try carryOut(.importNodes(request), in: projectPath)
     }
-    if case .errorOccurred(let message) = verdict { fail(message) }
-    if case .graphChanged(let graph) = verdict {
+    if let graph = imported {
       // The count of sessions actually installed — on this machine or, for a remote
       // target, delivered to the host over ssh — not of sessions the bundle carried.
       print(

@@ -304,8 +304,13 @@ import Foundation
       }
     }
 
-    public func receiveFrameSync() throws -> Data {
-      let header = try stream.readExactlySync(DaemonFrameHeader.byteCount)
+    /// Without a deadline each read may take as long as the connection's read timeout.
+    public func receiveFrameSync(by deadline: Date? = nil) throws -> Data {
+      func read(_ count: Int) throws -> Data {
+        guard let deadline else { return try stream.readExactlySync(count) }
+        return try stream.readExactlySync(count, by: deadline)
+      }
+      let header = try read(DaemonFrameHeader.byteCount)
       let length: Int
       do {
         length = try DaemonFrameHeader.decodeLength(
@@ -315,7 +320,7 @@ import Foundation
       } catch {
         throw FramedMessageIO.IOError.payloadTooLarge
       }
-      return length == 0 ? Data() : try stream.readExactlySync(length)
+      return length == 0 ? Data() : try read(length)
     }
 
     public func sendFrameSync(_ data: Data) throws {

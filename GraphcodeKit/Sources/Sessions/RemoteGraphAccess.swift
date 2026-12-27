@@ -524,12 +524,15 @@ public enum RemoteGraphAccess {
     # whenever the link is re-established, and a fan-out that happened to land in that
     # window used to fail outright.
     DIAL_ATTEMPTS = 4
+    ANSWER_TIMEOUT = 10
     DIAL_BACKOFF = (0.05, 0.15, 0.35)
     RETRYABLE_DIAL_ERRNOS = (errno.ECONNREFUSED, errno.ENOENT, errno.EAGAIN, errno.EINTR)
 
 
     class Daemon:
         def __init__(self):
+            self.is_told = False
+            self.graph = None
             problem = None
             for attempt in range(DIAL_ATTEMPTS):
                 state_path = bridge_state_path()
@@ -538,7 +541,7 @@ public enum RemoteGraphAccess {
                     try:
                         state = read_bridge_state(state_path)
                         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        sock.settimeout(10)
+                        sock.settimeout(ANSWER_TIMEOUT)
                         sock.connect((state["host"], state["port"]))
                         self.sock = sock
                         self.bridge_state = state
@@ -567,7 +570,7 @@ public enum RemoteGraphAccess {
                     path = socket_path()
                     if os.path.exists(path):
                         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                        sock.settimeout(10)
+                        sock.settimeout(ANSWER_TIMEOUT)
                         try:
                             sock.connect(path)
                             self.sock = sock
@@ -589,7 +592,9 @@ public enum RemoteGraphAccess {
                      "on this host.", EXIT_UNAVAILABLE)
             fail("couldn't reach graphcoded: %s" % problem, EXIT_UNAVAILABLE)
 
-        def send(self, command):
+        def send(self, command, reply_id=None):
+            if reply_id:
+                command = dict(command, replyID=reply_id)
             data = json.dumps(command).encode("utf-8")
             if self.bridge:
                 data = json.dumps({
@@ -610,15 +615,18 @@ public enum RemoteGraphAccess {
                 data += chunk
             return data
 
+        def timed_out(self):
+            fail("timed out waiting for graphcoded to answer. The command may "
+                 "still have been applied -- check with `graphcode status`.",
+                 EXIT_AMBIGUOUS)
+
         def wait_for(self, keys, limit=64):
             for _ in range(limit):
                 try:
                     length = struct.unpack(">I", self.read_exactly(4))[0]
                     event = json.loads(self.read_exactly(length).decode("utf-8"))
                 except socket.timeout:
-                    fail("timed out waiting for graphcoded to answer. The command may "
-                         "still have been applied -- check with `graphcode status`.",
-                         EXIT_AMBIGUOUS)
+                    self.timed_out()
                 if isinstance(event, dict) and event.get("ok") is False:
                     error = event.get("error") or "remote bridge refused the request"
                     fail("remote bridge: %s" % error, EXIT_UNAVAILABLE)
@@ -627,21 +635,53 @@ public enum RemoteGraphAccess {
                         return key, event[key]
             fail("graphcoded never acknowledged the command", EXIT_AMBIGUOUS)
 
+        def ask(self, command, wanted="graphChanged"):
+            # Matches DaemonExchange: the answer to this very command, whatever others change
+            # meanwhile. A daemon that does not know replyID does not answer the open with
+            # one, and the first graph or error counts, as it always did.
+            reply_id = str(uuid.uuid4()).upper()
+            deadline = time.monotonic() + ANSWER_TIMEOUT
+            self.send(command, reply_id if self.is_told or "openProject" in command else None)
+            found = None
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self.timed_out()
+                self.sock.settimeout(left)
+                key, value = self.wait_for(["reply", wanted, "errorOccurred"])
+                if key == wanted:
+                    found = value
+                    if not self.is_told:
+                        return found
+                elif key == "errorOccurred":
+                    if not self.is_told:
+                        fail(value["_0"])
+                elif value["id"] == reply_id:
+                    outcome = value["_1"]
+                    if "received" in outcome:
+                        self.is_told = True
+                    elif "refused" in outcome:
+                        fail(outcome["refused"]["_0"])
+                    else:
+                        if wanted == "graphChanged":
+                            found = found or {"_0": self.graph}
+                            found["_0"]["waitsForHost"] = outcome["accepted"].get("waitsForHost")
+                        return found
+
         def open_project(self, path):
-            self.send({"openProject": {"path": path}})
-            key, value = self.wait_for(["graphChanged", "errorOccurred"])
-            if key == "errorOccurred":
-                fail(value["_0"])
-            return value["_0"]
+            self.graph = self.ask({"openProject": {"path": path}})["_0"]
+            return self.graph
+
+        def carry_out(self, project, inner):
+            return self.ask(graph_command(project, inner))["_0"]
 
         def mailbox(self, path, query):
             # The read half of every mail verb: posts no longer ride `graphChanged`
             # (only their digest does), so a verb asks for exactly the posts it prints.
-            self.send({"mailbox": {"projectPath": path, "query": query}})
-            key, value = self.wait_for(["mailbox", "errorOccurred"])
-            if key == "errorOccurred":
-                fail(value["_0"])
-            return value["mailbox"]
+            found = self.ask({"mailbox": {"projectPath": path, "query": query}}, "mailbox")
+            if found is None:
+                fail("graphcoded never answered the mailbox request", EXIT_AMBIGUOUS)
+            return found["mailbox"]
 
         def known_projects(self):
             self.send({"listRecentProjects": {}})
@@ -1003,11 +1043,7 @@ public enum RemoteGraphAccess {
         project = resolve_project(daemon, project)
         graph = daemon.open_project(project)
         if inner is not None:
-            daemon.send(graph_command(project, inner))
-            key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
-            if key == "errorOccurred":
-                fail(value["_0"])
-            graph = value["_0"]
+            graph = daemon.carry_out(project, inner)
         print(render(graph))
 
 
@@ -1025,11 +1061,8 @@ public enum RemoteGraphAccess {
         daemon = Daemon()
         project = resolve_project(daemon, project)
         daemon.open_project(project)
-        daemon.send(graph_command(project, inner))
-        key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
-        if key == "errorOccurred":
-            fail(value["_0"])
-        print(waiting_line(value["_0"]) or acknowledgement)
+        graph = daemon.carry_out(project, inner)
+        print(waiting_line(graph) or acknowledgement)
 
 
     def run_and_report(project, inner, report):
@@ -1039,11 +1072,8 @@ public enum RemoteGraphAccess {
         daemon = Daemon()
         project = resolve_project(daemon, project)
         daemon.open_project(project)
-        daemon.send(graph_command(project, inner))
-        key, value = daemon.wait_for(["graphChanged", "errorOccurred"])
-        if key == "errorOccurred":
-            fail(value["_0"])
-        print(waiting_line(value["_0"]) or report(value["_0"]))
+        graph = daemon.carry_out(project, inner)
+        print(waiting_line(graph) or report(graph))
 
 
     def folded_title(raw):
