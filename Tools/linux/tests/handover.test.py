@@ -347,15 +347,25 @@ class Host:
 
     def kill(self):
         """Kills the daemon, and keeps what it left on the disk before the service starts another.
-        False when none ran."""
+        False when none ran. The one that the setup starts for a moment, to try new files, does not
+        count: they are refused, rightly, when it dies."""
+        serving = self.read(".graphcode/graphcoded.lock").split("\n")[0]
+        if not serving or serving not in run("sudo", "pgrep", "-u", self.user, "-x", "graphcoded").stdout.split():
+            return False
         kept = f"/tmp/{self.user}-kill-{len(self.kills) + 1}"
         folders = " ".join(f"{self.home}/.graphcode/{name}" for name in ("projects", "ownership", "handover", "relay"))
         done = run(
-            "sudo", "sh", "-c", f"mkdir {kept}; pkill -KILL -u {self.user} -x graphcoded; echo $?; date +%s.%N; "
+            "sudo", "sh", "-c", f"mkdir -p {kept}; kill -KILL {serving}; echo $?; date +%s.%N; "
             f"cp -a {folders} {kept}/ 2>/dev/null; chmod -R a+rX {kept}")
         missed, when = done.stdout.split()[:2]
+        if missed != "0":
+            return False
         self.kills.append((float(when), kept))
-        return missed == "0"
+        return True
+
+    def cut(self):
+        """Breaks every ssh connection to the host. False when there was none."""
+        return run("sudo", "pkill", "-KILL", "-u", self.user, "-x", "sshd").returncode == 0
 
     def was_unwritten(self, text, ended):
         """See `Mac.was_unwritten`. Only for a project that was the host's own at the kill."""
@@ -739,6 +749,7 @@ class World:
         self.mac = Mac(rig, name)
         self.path = f"ssh://{self.host.user}.test{self.host.project}"
         self.window, self.confirmed = None, []
+        self.moving, self.hits = None, collections.Counter()
         self.stuck, self.shown, self.missing = (None, 0), set(), []
         # Set where a scenario itself makes the host or the link stand still.
         self.slow, self.may_hang, self.longest_freeze = False, False, 0
@@ -895,12 +906,18 @@ class World:
 
     def begin(self, name):
         """Asks for it and returns once it is written down."""
+        self.moving = name
         values = {"confirmedProjects": self.confirmed} if name == "handOver" else {}
         since = self.window.ask(name, projectPath=self.path, **values)
         until(lambda: self.mac.record() or self.window.wait(("refused",), since, 0), 130, 0.005)
         if refused := self.window.wait(("refused", "error"), since, 0):
             raise Failed(f"{name} was refused: {refused}")
         return since
+
+    def hit(self, kind, place):
+        """Counts for the table at the end of the job: `kind` really met this step."""
+        if place:
+            self.hits[self.moving, place.split()[0], kind] += 1
 
     def finish(self, since, limit=HANDOVER_LIMIT):
         """How it ended: `finished`, `undone`, or what it hangs on."""
@@ -1189,36 +1206,46 @@ def there_and_back(world):
     world.reaches(world.busy, world.loops[0], "a last word")
 
 
-def in_every_step(world, name, act):
-    """Hands over or back once, with `act` in every step of it. It goes on by itself."""
+def in_every_step(world, name, kind, act):
+    """Hands over or back once, with one `act` in every step of it. It goes on by itself. Only what
+    `act` says it hit counts: a daemon that is still down cannot be killed. False when it never hit
+    one of the steps that matter most."""
     since = world.begin(name)
-    places, deadline = [], time.monotonic() + 2 * HANDOVER_LIMIT
+    places, tried, deadline = [], [], time.monotonic() + 2 * HANDOVER_LIMIT
     while time.monotonic() < deadline:
         place = world.mac.place()
         if place is None:
             break
-        if place in places:
+        if place in tried:
             world.look_if_stuck()
             time.sleep(0.003)
             continue
-        places.append(place)
-        act()
+        tried.append(place)
+        if met := act():
+            places.append(place)
+            world.hit(kind, met if isinstance(met, str) else place)
     world.same(f"{name} finishes all the same", world.finish(since) in ("finished", "over"), True)
     order = TO_HOST if name == "handOver" else TO_MAC
     seen = {place.split()[0] for place in places}
     # The steps of a return take milliseconds, so there one of the last is enough.
     late = {"own asked"} if name == "handOver" else set(order[order.index("own"):]) | {"own asked"}
-    world.expect(f"it was disturbed in {len(places)} places: {', '.join(places)}", late & set(places))
+    world.say(f"     {world.name}: {name} was disturbed in {len(places)} places: {', '.join(places)}")
     if missed := [step for step in order if step not in seen]:
-        world.say(f"     {world.name}: too short to be hit: {', '.join(missed)}")
+        world.say(f"     {world.name}: not hit: {', '.join(missed)}")
+    return bool(late & set(places))
 
 
-def disturbed(world, act):
+def disturbed(world, kind, act):
     world.make_project()
     for name, owner in (("handOver", "host"), ("takeBack", "mac")):
         senders = world.send_all_ways(name, 2)
         time.sleep(2)
-        in_every_step(world, name, act)
+        for number in range(1, 5):
+            if was_late := in_every_step(world, name, kind, act):
+                break
+            if number < 4:
+                world.move("takeBack" if name == "handOver" else "handOver")
+        world.expect(f"{name}: hit around the change of the owner, in try {number}", was_late)
         time.sleep(5)
         for sender in senders:
             sender.stop()
@@ -1247,6 +1274,7 @@ def mac_killed_delivering(world):
         until(lambda: world.mac.place() in (*wanted, "letGo", "finish", "close", None), HANDOVER_LIMIT, 0.001)
         place = world.mac.place()
         world.mac.stop(signal.SIGKILL)
+        world.hit("kill Mac", world.mac.place())
         waiting = 0
         for path in glob.glob(f"{world.mac.support}/handover/held/outbox-*.log"):
             with open(path, errors="replace") as file:
@@ -1277,20 +1305,22 @@ def mac_killed(world):
     """The Mac's daemon dies in each step and is started again."""
     def act():
         world.mac.stop(signal.SIGKILL)
+        place = world.mac.place()
         # It goes on by itself at once, faster than anybody could wait for its answer.
         world.mac.start(waits=False)
+        return place
 
-    disturbed(world, act)
+    disturbed(world, "kill Mac", act)
 
 
 def host_killed(world):
     """The host's daemon dies in each step. Its service brings it back."""
-    disturbed(world, world.host.kill)
+    disturbed(world, "kill host", world.host.kill)
 
 
 def link_cut(world):
     """Every ssh connection to the host breaks in each step."""
-    disturbed(world, lambda: run("sudo", "pkill", "-KILL", "-u", world.host.user, "-x", "sshd"))
+    disturbed(world, "cut", world.host.cut)
 
 
 def many_cuts(world):
@@ -1308,7 +1338,7 @@ def many_cuts(world):
         if not run("sudo", "pgrep", "-u", host.user, "-f", link).stdout:
             up_since = now
         elif now - up_since > 32:
-            run("sudo", "pkill", "-KILL", "-u", host.user, "-x", "sshd")
+            host.cut()
             cuts, up_since = cuts + 1, now
         if now - started > 60 * len(looks):
             looks.append(world.weights())
@@ -1327,7 +1357,7 @@ def many_cuts(world):
     world.check("host", "after an hour of cuts")
 
 
-def given_up(world, name, act, after=lambda: None):
+def given_up(world, name, act, after=lambda: None, kind=None):
     """One attempt for each step up to `own`, given up there. Once `own` has won it goes on."""
     order = TO_HOST if name == "handOver" else TO_MAC
     old, new = ("mac", "host") if name == "handOver" else ("host", "mac")
@@ -1344,6 +1374,8 @@ def given_up(world, name, act, after=lambda: None):
         if place != wanted:
             world.say(f"     {world.name}: {name}: {wanted} was over too soon, so it is {place}")
         outcome = world.finish(since)
+        if kind and outcome == "undone":
+            world.hit(kind, place)
         after()
         has_won = outcome == "finished" and (place or "").startswith(("own", *after_these, "the end"))
         world.expect(f"{name} given up in {place} ends as {outcome}", outcome == "undone" or has_won, outcome)
@@ -1355,14 +1387,14 @@ def given_up(world, name, act, after=lambda: None):
 def called_off(world):
     """A person calls the handover off in each step."""
     world.make_project()
-    given_up(world, "handOver", lambda: world.window.ask("cancel", projectPath=world.path))
+    given_up(world, "handOver", lambda: world.window.ask("cancel", projectPath=world.path), kind="call off")
 
 
 def return_called_off(world):
     """A person calls the return off in each step."""
     world.make_project()
     world.move("handOver")
-    given_up(world, "takeBack", lambda: world.window.ask("cancel", projectPath=world.path))
+    given_up(world, "takeBack", lambda: world.window.ask("cancel", projectPath=world.path), kind="call off")
 
 
 def left_behind(world):
@@ -1402,6 +1434,7 @@ def left_behind(world):
             f"{len(left)} messages wait on the host, and the handover in {step}", len(left) >= 5 and step == "own", left)
         world.window.ask("cancel", projectPath=world.path)
         world.same("it is undone without the link", world.finish(since), "undone")
+        world.hit("call off", step)
     finally:
         ends.set()
         cutter.join()
@@ -1475,7 +1508,7 @@ def fall_silent(world, name, places, lasting=False, after_miss=lambda: None):
         until(lambda: world.mac.place() in (*places, None), HANDOVER_LIMIT, 0.001)
         waits = lambda: (world.mac.record() or {"trouble": "over"}).get("trouble")  # noqa: E731
         first, began, hits = world.mac.place(), time.monotonic(), int(silence(world, "STOP"))
-        while lasting and world.mac.place() in places and not waits():
+        while lasting and world.mac.place() in places and not waits() and time.monotonic() - began < 400:
             hits += silence(world, "STOP")
             time.sleep(0.02)
         trouble = until(waits, 400)
@@ -1485,6 +1518,7 @@ def fall_silent(world, name, places, lasting=False, after_miss=lambda: None):
             f"after {took:.0f} s: {trouble} in {world.mac.place()}")
         # A silent connection is given up after 20 s. Trouble at once is something else.
         if first in places and hits and trouble and trouble != "over" and took >= 5:
+            world.hit("silence", first)
             return since, first
         silence(world, "CONT")
         world.same(f"{name} ends without a silent call", world.finish(since) in ("finished", "over"), True)
@@ -1562,7 +1596,9 @@ def fence_answer_lost(world):
             lock.wait()
         raised = silent and until(lambda: (host.owner() or ("mac", 0))[1] == before + 1, 8, 0.05)
         unheard = raised and world.mac.place() == "fence asked"
-        run("sudo", "pkill", "-KILL", "-u", host.user, "-x", "sshd")
+        host.cut()
+        if unheard:
+            world.hit("silence", "fence")
         world.say(
             f"     {world.name}: try {number}: asked {bool(asked)}, silent {bool(silent)}, "
             f"number raised {bool(raised)}, unheard {bool(unheard)}")
@@ -1605,7 +1641,7 @@ def host_killed_early(world):
     posts = Sender(
         world, "second project, loop to it",
         lambda text: host.graphcode("mail", "post", second.path, text, session=session),
-        lambda: world.room(host, folder), 10)
+        lambda: world.room(host, folder), 3)
     early = TO_HOST[: TO_HOST.index("service")]
     hits = collections.Counter()
     for number in range(1, 19):
@@ -1620,6 +1656,8 @@ def host_killed_early(world):
         step = world.mac.step()
         died = step in early and host.kill()
         hits[step] += died
+        if died:
+            world.hit("kill host", step)
         world.say(f"     {world.name}: try {number}: wanted {left[0]}, killed in {step}: {died}, then in {world.mac.step()}")
         outcome = world.finish(since)
         world.expect(f"killed in {step}: it ends as {outcome}", outcome in ("finished", "over", "undone"), outcome)
@@ -1669,6 +1707,7 @@ def mac_gone(world):
     until(lambda: world.mac.place() in (*after_own, None), HANDOVER_LIMIT, 0.003)
     world.mac.stop(signal.SIGKILL)
     gone, step = time.monotonic(), world.mac.step()
+    world.hit("kill Mac", step)
     world.expect(f"the Mac goes away in {step}, after own", step in after_own, step)
     posts[0].stop()
     time.sleep(20)
@@ -1768,6 +1807,7 @@ def host_clock(world):
     until(lambda: world.mac.place() in ("copy", None), HANDOVER_LIMIT, 0.003)
     world.mac.stop(signal.SIGKILL)
     began, place = time.monotonic(), world.mac.place()
+    world.hit("kill Mac", place)
     frozen = lambda: host.files(r"handover/.*\.freeze")  # noqa: E731
     world.expect(f"the Mac is gone in {place}, and the project is frozen", place == "copy" and frozen(), frozen())
 
@@ -1813,8 +1853,10 @@ def host_away(world):
         world.move("handOver")
         since = world.begin("takeBack")
         until(lambda: world.mac.place() in (*TO_MAC[7:], None), HANDOVER_LIMIT, 0.001)
-        run("sudo", "sh", "-c", cut)
+        was_cut = run("sudo", "sh", "-c", cut).returncode == 0
         first = world.mac.step()
+        if was_cut:
+            world.hit("cut", first)
         # The Mac still goes on with an answer it got just before the cut.
         time.sleep(3)
         until(lambda: waits() or not world.mac.record(), 60)
@@ -1871,6 +1913,17 @@ BY_HAND = (
     "host_killed_early")
 
 
+def table(hits):
+    """How often each step was really hit. Only to read: a step without a hit is no failure."""
+    kinds = ("kill Mac", "kill host", "cut", "silence", "call off")
+    lines = ["handover: how often each step was really hit"]
+    for name, steps in (("handOver", TO_HOST), ("takeBack", TO_MAC)):
+        lines.append(f"  {name:<10}" + "".join(f"{kind:>11}" for kind in kinds))
+        lines += [
+            f"  {step:<10}" + "".join(f"{hits[name, step, kind] or '-':>11}" for kind in kinds) for step in steps]
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts")
@@ -1924,6 +1977,7 @@ def main():
         thread.join()
     failed = [n for n in labels.values() if n not in results or results[n].failures]
     passed = sum(line.startswith("handover: ok") for w in results.values() for line in w.lines)
+    print(table(sum((world.hits for world in results.values()), collections.Counter())), flush=True)
     slowest = max(results, key=lambda name: results[name].longest_freeze, default=None)
     if slowest:
         print(f"handover: the Mac's longest freeze took {results[slowest].longest_freeze:.1f} s, in {slowest}")
