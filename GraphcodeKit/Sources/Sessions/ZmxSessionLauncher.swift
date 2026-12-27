@@ -827,6 +827,34 @@ public enum ZmxSessionLauncher {
     return parseSessionTaskState(lsOutput: lsOutput, sessionName: sessionName)
   }
 
+  /// When this node's live session was created, as `parseSessionStart` writes it.
+  static func sessionStart(_ node: LoopNode) async -> String? {
+    guard ZmxLocator.isInstalled, let result = await SessionListing.shared.listing(),
+      result.status == 0
+    else { return nil }
+    return parseSessionStart(
+      lsOutput: result.output,
+      sessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName)
+  }
+
+  /// A UTC stamp such as `2026-12-27T18:37:36`, which compares as text with the timestamps
+  /// agents write in their logs.
+  static func parseSessionStart(lsOutput: String, sessionName: String) -> String? {
+    lsOutput.split(separator: "\n").compactMap { line -> String? in
+      let fields = line.split(separator: "\t")
+      guard line.split(whereSeparator: \.isWhitespace).contains("name=\(sessionName)"),
+        !fields.contains(where: { $0.hasPrefix("ended=") || $0.hasPrefix("err=") })
+      else { return nil }
+      return fields.first { $0.hasPrefix("created=") }
+        .flatMap { stamp(fromCreated: $0.dropFirst("created=".count)) }
+    }.max()
+  }
+
+  static func stamp(fromCreated seconds: Substring) -> String? {
+    guard let seconds = TimeInterval(seconds), seconds > 0 else { return nil }
+    return String(Date(timeIntervalSince1970: seconds).ISO8601Format().dropLast())
+  }
+
   /// Where each of these loops' sessions stands, from one fresh listing.
   static func observeSessions(_ ids: Set<UUID>) async -> [UUID: SessionLedger.Observation] {
     guard ZmxLocator.isInstalled, !ids.isEmpty else { return [:] }
