@@ -41,6 +41,8 @@ TO_MAC = [
     "letGo", "finish", "close"]
 # The engine waits 30 s before `own`, and 20 s after a call that got no answer.
 HANDOVER_LIMIT = 240
+# Shortens a real limit of 5 or 15 minutes, for all but `--slow`.
+TEST_LIMIT = "GRAPHCODE_TEST_HANDOVER_LIMIT"
 
 AGENT = r"""#!/usr/bin/env python3
 import os, re, select, subprocess, sys, tty
@@ -241,6 +243,12 @@ class Host:
                 "sudo", "install", "-o", self.user, "-g", self.user, "-m", oct(mode)[2:],
                 file.name, f"{self.home}/{name}")
 
+    def shorten(self, seconds):
+        """Before its service exists: how long its daemon waits for the Mac."""
+        folder = ".config/systemd/user/graphcoded.service.d"
+        self.sudo("mkdir", "-p", f"{self.home}/{folder}")
+        self.write(f"{folder}/limit.conf", f"[Service]\nEnvironment={TEST_LIMIT}={seconds}\n")
+
     def read(self, name):
         done = run("sudo", "cat", f"{self.home}/{name}")
         return done.stdout if done.returncode == 0 else ""
@@ -348,6 +356,7 @@ class Mac:
             os.makedirs(folder)
         self.flag(True)
         self.version, self.process, self.died = "1.0.0", None, []
+        self.limits = {}
         self.lock, self.kills = threading.Lock(), []
 
     def flag(self, isOn):
@@ -363,7 +372,8 @@ class Mac:
             "HOME": f"{self.root}/h", "PATH": "/usr/local/bin:/usr/bin:/bin", "ZMX_DIR": f"{self.root}/z",
             "GRAPHCODE_SUPPORT_DIR": self.support, "USER": os.environ.get("USER", "runner"),
             "SHELL": shutil.which("zsh"),
-            "GRAPHCODE_HOST_FILES": f"{self.version}={self.rig.files.version(self.version)}"}
+            "GRAPHCODE_HOST_FILES": f"{self.version}={self.rig.files.version(self.version)}",
+            **self.limits}
 
     def start(self, waits=True):
         with self.lock:
@@ -500,7 +510,8 @@ class Mac:
 
 
 class Rig:
-    def __init__(self, artifacts):
+    def __init__(self, artifacts, real_limits):
+        self.real_limits = real_limits
         self.root = tempfile.mkdtemp(prefix="gch", dir="/tmp")
         os.chmod(self.root, 0o711)
         self.files = Files(artifacts, self.root)
@@ -1457,6 +1468,8 @@ def call_stuck(world):
     """A call and the host's daemon stand still while ssh is well, so only the Mac's own limit of
     290 s can end the wait. What wakes up afterwards changes nothing."""
     world.may_hang = True
+    limit = 290 if world.rig.real_limits else 45
+    world.mac.limits = {TEST_LIMIT: f"{limit}"}
     world.make_project()
     world.move("handOver")
     user = world.host.user
@@ -1473,7 +1486,7 @@ def call_stuck(world):
         world.expect(f"a call stands still in {place}", place == "freeze" and stopped, (place, stopped))
         until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
         took = time.monotonic() - began
-        world.expect(f"the Mac gives the call up by itself after {took:.0f} s", 280 <= took <= 320, world.mac.record())
+        world.expect(f"the Mac gives the call up by itself after {took:.0f} s", limit - 10 <= took <= limit + 30, world.mac.record())
         world.expect("while the call still stands there", set(stopped) <= set(calls()), calls())
         world.same("the host still owns the project", (world.host.owner() or ("mac",))[0], "host")
     finally:
@@ -1487,6 +1500,8 @@ def call_stuck(world):
 def host_clock(world):
     """The Mac is gone for good after the freeze. The host works again when its clock ends, and
     what is done there meanwhile gets to the Mac with a later copy."""
+    limit = 900 if world.rig.real_limits else 45
+    world.host.shorten(limit)
     world.make_project()
     world.move("handOver")
     host, number = world.host, world.host.owner()[1]
@@ -1504,9 +1519,9 @@ def host_clock(world):
 
     early = create("Early")
     world.expect("a frozen project takes no new loop", early.returncode != 0, early.text)
-    until(lambda: not frozen(), 1100, 2)
+    until(lambda: not frozen(), limit + 200, 2)
     took = time.monotonic() - began
-    world.expect(f"the host waits 15 minutes for the Mac, here {took:.0f} s", 890 <= took <= 960, took)
+    world.expect(f"the host waits {limit} s for the Mac, here {took:.0f} s", limit - 10 <= took <= limit + 60, took)
     owner = host.owner()
     world.expect("then it raises the number and stays the owner", owner[0] == "host" and owner[1] > number, (number, owner))
 
@@ -1576,7 +1591,7 @@ SCENARIOS = {
     "call_stuck": (call_stuck, "systemd"),
     "host_clock": (host_clock, "systemd"),
 }
-# They wait for the real limits, 5 and 15 minutes.
+# Those with a limit of 5 or 15 minutes, which `--slow` waits for in full.
 SLOW = ("call_stuck", "host_clock")
 # Longer than the job may take: only by name.
 BY_HAND = ("many_cuts", "many_cuts_detached")
@@ -1586,7 +1601,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts")
     parser.add_argument("--list", action="store_true", help="only print the names of the chosen scenarios")
-    parser.add_argument("--slow", action="store_true", help="the scenarios that wait for real limits")
+    parser.add_argument("--slow", action="store_true", help="only the scenarios with a long limit, and wait for the real one")
     parser.add_argument("--part", default="1/1", help="K/N: only every N-th scenario, from the K-th on")
     parser.add_argument("--only", action="append", choices=SCENARIOS)
     options = parser.parse_args()
@@ -1594,7 +1609,7 @@ def main():
     if not part or int(part[1]) > int(part[2]):
         parser.error("--part takes K/N, with K from 1 to N")
     chosen = options.only or [
-        name for name in SCENARIOS if (name in SLOW) == options.slow and name not in BY_HAND]
+        name for name in SCENARIOS if name not in BY_HAND and (name in SLOW or not options.slow)]
     chosen = chosen[int(part[1]) - 1 :: int(part[2])]
     if options.list:
         return print("\n".join(chosen))
@@ -1602,7 +1617,7 @@ def main():
         parser.error("--artifacts is missing")
     if sys.platform != "linux" or os.environ.get("CI") != "true":
         sys.exit("handover: runs only on a disposable Linux CI machine")
-    rig = Rig(os.path.abspath(options.artifacts))
+    rig = Rig(os.path.abspath(options.artifacts), options.slow)
     results = {}
 
     # The same one can be asked for several times, to catch what happens rarely.

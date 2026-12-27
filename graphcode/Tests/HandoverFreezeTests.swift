@@ -67,6 +67,20 @@ import Testing
   }
 
   @Test
+  func aTestCanOnlyShortenALimit() {
+    func limit(_ given: String?) -> Duration {
+      HandoverTestLimit.shortened(
+        .seconds(900), environment: given.map { [HandoverTestLimit.variable: $0] } ?? [:])
+    }
+    #expect(HandoverThawClock.limit == .seconds(900))
+    #expect(limit(nil) == .seconds(900))
+    #expect(limit("40") == .seconds(40))
+    for given in ["1000", "0", "-5", "soon", ""] {
+      #expect(limit(given) == .seconds(900))
+    }
+  }
+
+  @Test
   func aDamagedFreezeHoldsAndHasAWayOut() throws {
     defer { remove() }
     try freezes.freeze(project, attempt: UUID())

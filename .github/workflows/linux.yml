@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  # Once a week, for the handover test that waits for the real limits.
+  schedule:
+    - cron: "23 5 * * 1"
   workflow_dispatch:
     inputs:
       handover:
@@ -249,8 +252,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The slow ones wait for limits of up to 15 minutes, too long for a pull request.
-        part: ${{ fromJSON(inputs.handover && '["chosen"]' || contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && '["1/2", "2/2", "slow"]' || '["1/2", "2/2"]') }}
+        # `slow` waits for the real limits of 5 and 15 minutes. The other parts shorten them.
+        part: ${{ fromJSON(inputs.handover && '["chosen"]' || contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["1/2", "2/2", "slow"]' || '["1/2", "2/2"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
