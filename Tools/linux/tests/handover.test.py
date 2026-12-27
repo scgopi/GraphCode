@@ -1584,19 +1584,28 @@ def host_away(world):
     world.make_project()
     keys = f"{world.host.home}/.ssh/authorized_keys"
     cut = f"mv {keys} {keys}.aside; pkill -KILL -u {world.host.user} -x sshd"
+    waits = lambda: (world.mac.record() or {}).get("trouble")  # noqa: E731
     # The steps after `own` take milliseconds: it can be over before the host is gone.
-    for _ in range(6):
+    for number in range(1, 7):
         world.move("handOver")
         since = world.begin("takeBack")
         until(lambda: world.mac.place() in (*TO_MAC[7:], None), HANDOVER_LIMIT, 0.001)
         run("sudo", "sh", "-c", cut)
-        if world.mac.step():
+        first = world.mac.step()
+        # The Mac still goes on with an answer it got just before the cut.
+        time.sleep(3)
+        until(lambda: waits() or not world.mac.record(), 60)
+        step, trouble = world.mac.step(), waits()
+        world.say(f"     {world.name}: try {number}: in {first} right after the cut, then in {step}, waits: {trouble}")
+        if step and trouble:
             break
         must("sudo", "mv", f"{keys}.aside", keys)
         world.finish(since)
+    else:
+        raise Failed("the host was never gone in time: all 6 returns were over, or did not wait for it")
     time.sleep(40)
     step = world.mac.step()
-    world.expect("the last steps wait for the host", step in TO_MAC[7:], step)
+    world.expect("the last steps wait for the host", step in TO_MAC[7:] and waits(), world.mac.record())
     shown = world.mac.graphcode("status", world.path)
     world.expect("the Mac works on the project meanwhile", shown.returncode == 0, shown.text)
     must("sudo", "mv", f"{keys}.aside", keys)

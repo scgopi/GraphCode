@@ -52,7 +52,7 @@ struct SavedMailTests {
       graph: persistence.loadGraph(path: path) ?? graph,
       onGraphChanged: { writer.save($0) },
       onSaveDurably: { writer.saveDurably($0, completion: $1) },
-      onDeliverMessage: { _, text, _ in await world.deliver(text) },
+      onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
       onReadPresence: { _, _ in await world.read() },
       onMailroomEnabled: { true },
       followUpPollInterval: .milliseconds(30))
@@ -140,7 +140,7 @@ struct SavedMailTests {
       let store = GraphStore(
         graph: graph,
         onSaveDurably: { _, completion in completion(false) },
-        onDeliverMessage: { _, text, _ in await world.deliver(text) },
+        onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
         onReadPresence: { _, _ in await world.read() },
         followUpPollInterval: .milliseconds(30))
       let result = await store.handle(
@@ -172,7 +172,7 @@ struct SavedMailTests {
         let store = GraphStore(
           graph: graph, onGraphChanged: { saved.append($0) },
           onSaveDurably: { _, _ in Issue.record("a durable save with the flag off") },
-          onDeliverMessage: { _, text, _ in await world.deliver(text) },
+          onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
           onReadPresence: { _, _ in await world.read() })
         await store.handle(.messageNode(target.id, text: "x", from: nil, followUp: true))
       }

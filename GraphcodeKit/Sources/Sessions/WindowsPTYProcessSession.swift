@@ -86,17 +86,23 @@ import Foundation
     }
 
     public func waitCollectingOutput() async -> (succeeded: Bool, output: String) {
-      var succeeded = false
+      let (status, output) = await waitForExit()
+      return (status == 0, output)
+    }
+
+    public func waitForExit() async -> (status: Int32?, output: String) {
+      var hasEnded = false
       var output = ""
       for await event in events {
         switch event {
         case .output(let chunk):
           output += chunk
-        case .terminated(let didSucceed):
-          succeeded = didSucceed
+        case .terminated:
+          hasEnded = true
         }
       }
-      return (succeeded, output)
+      guard hasEnded, process.terminationReason == .exit else { return (nil, output) }
+      return (process.terminationStatus, output)
     }
   }
 #endif

@@ -290,7 +290,8 @@ struct HandoverWholeTests: ProjectHubTesting {
           mac.loadGraph(path: world.project)?.mailroom.map(\.body) == ["one", "two"]
         })
       #expect(await settles { left.isTaken })
-      #expect(!RemoteDaemons.hasLeftovers(directory: world.mac.rig.directory))
+      #expect(
+        await settles { !RemoteDaemons.hasLeftovers(directory: world.mac.rig.directory) })
       let folder = world.host.support.appendingPathComponent("handover")
       let marks = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         .filter { $0.hasSuffix(".mark") }

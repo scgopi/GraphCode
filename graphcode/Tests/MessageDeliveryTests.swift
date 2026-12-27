@@ -125,7 +125,7 @@ struct MessageDeliveryTests {
     }
     try #require(husk)
 
-    #expect(!(await ZmxSessionLauncher.send("[graphcode] are you there?", to: node)))
+    #expect(await ZmxSessionLauncher.send("[graphcode] are you there?", to: node) == .notTyped)
   }
 
   @Test
@@ -137,7 +137,7 @@ struct MessageDeliveryTests {
     // Comfortably over `maxSendChunkBytes`, so it is carried by several writes — the
     // shape that lost its head in the field.
     let sent = message(bytes: 6000, tag: "Sender")
-    #expect(await ZmxSessionLauncher.send(sent, to: node))
+    #expect(await ZmxSessionLauncher.send(sent, to: node) == .typed)
 
     let arrived = try #require(await received(from: sink.out))
     // Byte for byte, not "contains": the failure being guarded is a message that arrives
@@ -158,7 +158,7 @@ struct MessageDeliveryTests {
     defer { Task { await kill(sink.name) } }
 
     let sent = message(bytes: 2600, tag: "Sender")
-    #expect(await ZmxSessionLauncher.send(sent, to: node))
+    #expect(await ZmxSessionLauncher.send(sent, to: node) == .typed)
 
     let arrived = try #require(await received(from: sink.out))
     #expect(arrived == expected(sent))
@@ -175,7 +175,7 @@ struct MessageDeliveryTests {
     defer { Task { await kill(sink.name) } }
 
     let sent = message(bytes: 400, tag: "Sender")
-    #expect(await ZmxSessionLauncher.send(sent, to: node))
+    #expect(await ZmxSessionLauncher.send(sent, to: node) == .typed)
 
     let arrived = try #require(await received(from: sink.out))
     #expect(arrived == sent)
@@ -244,6 +244,7 @@ struct MessageDeliveryTests {
         if not chunk:
             break
         absorb(chunk)
+        open(os.path.join(os.path.dirname(target), "seen"), "w").close()
         if b"\\r" in pending:
             del pending[pending.index(b"\\r"):]
             commit()
@@ -256,4 +257,132 @@ struct MessageDeliveryTests {
             os.replace(partial, target)
             break
     """
+}
+
+/// `zmx send` into a session whose daemon does not answer, for real: this Mac's session, and
+/// one behind ssh. Needs a zmx that says so; an older one exits 0 and the Enter is lost.
+extension MessageDeliveryTests {
+  private struct StoppedSend {
+    let delivery: MessageDelivery
+    let arrived: String?
+    let sent: String
+    let sawText: Bool
+  }
+
+  private static let saysWhatItDidNotType: Bool = {
+    guard ZmxLocator.isInstalled else { return false }
+    let process = Process()
+    process.executableURL = ZmxLocator.binaryURL
+    process.arguments = ["send", "graphcode-no-such-session", "x"]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return false }
+    process.waitUntilExit()
+    return process.terminationStatus == ZmxSessionLauncher.zmxNothingTyped
+  }()
+
+  /// `zmx ls` names the program in the session; its parent is the session's daemon.
+  private func daemon(of name: String) async throws -> pid_t {
+    let row = try #require(
+      await ZmxSessionLauncher.runZmx(["ls"])?.output.split(separator: "\n")
+        .first { $0.contains("name=\(name)") })
+    let program = try #require(
+      row.split(separator: "\t").first { $0.hasPrefix("pid=") }?.dropFirst(4))
+    let parent = await run("/bin/ps -o ppid= -p \(program)").output
+    return try #require(pid_t(parent.trimmingCharacters(in: .whitespacesAndNewlines)))
+  }
+
+  private func exists(_ name: String, beside out: URL) -> Bool {
+    FileManager.default.fileExists(
+      atPath: out.deletingLastPathComponent().appendingPathComponent(name).path)
+  }
+
+  /// Sends while the session's daemon is stopped, from the first text it took (or from the
+  /// beginning) until three seconds later.
+  private func sendIntoAStoppedSession(
+    fromTheBeginning: Bool,
+    _ send:
+      @Sendable @escaping (String, LoopNode) async throws ->
+      MessageDelivery
+  ) async throws -> StoppedSend {
+    let node = node()
+    let sink = try #require(await startSink(node, composerLimit: nil))
+    defer { Task { await kill(sink.name) } }
+    let daemon = try await daemon(of: sink.name)
+    defer { Foundation.kill(daemon, SIGCONT) }
+    let sent = message(bytes: 400, tag: "Sender")
+
+    if fromTheBeginning { Foundation.kill(daemon, SIGSTOP) }
+    let sending = Task { try await send(sent, node) }
+    if !fromTheBeginning {
+      for _ in 0..<2000 where !exists("seen", beside: sink.out) {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      Foundation.kill(daemon, SIGSTOP)
+      try await Task.sleep(for: .seconds(3))
+      Foundation.kill(daemon, SIGCONT)
+    }
+    let delivery = try await sending.value
+    Foundation.kill(daemon, SIGCONT)
+    let arrived = delivery == .typed ? await received(from: sink.out) : nil
+    try await Task.sleep(for: .milliseconds(500))
+    return StoppedSend(
+      delivery: delivery, arrived: arrived, sent: sent, sawText: exists("seen", beside: sink.out))
+  }
+
+  private func overSSH(
+    _ rig: LoopbackSSH
+  ) throws -> @Sendable (String, LoopNode) async throws -> MessageDelivery {
+    let bin = rig.home + "/bin"
+    try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+    let zmxFolder =
+      ProcessInfo.processInfo.environment["ZMX_DIR"]
+      .map { "export ZMX_DIR=\(Self.quoted($0))\n" } ?? ""
+    try LoopbackSSH.script(bin + "/zmx", "\(zmxFolder)exec \(Self.quoted(Self.zmx)) \"$@\"")
+    try "export PATH=\"$HOME/bin:$PATH\"\n".write(
+      toFile: rig.home + "/.zshrc", atomically: true, encoding: .utf8)
+    let (ssh, location) = (rig.ssh, rig.location)
+    return { text, node in
+      let command = try #require(
+        ZmxSessionLauncher.remoteSendInvocation(text, toNode: node, at: location).last)
+      let session = try PTYProcessSession(executable: ssh, arguments: [location.host, command])
+      let (status, output) = await session.waitForExit()
+      return ZmxSessionLauncher.remoteDelivery(status: status, output: output)
+    }
+  }
+
+  @Test(.enabled(if: saysWhatItDidNotType, "this zmx exits 0 when it typed nothing"))
+  func onlyTheEnterIsRepeatedWhenTheSessionStopsAnswering() async throws {
+    let result = try await sendIntoAStoppedSession(fromTheBeginning: false) {
+      await ZmxSessionLauncher.send($0, to: $1)
+    }
+    #expect(result.delivery == .typed)
+    #expect(result.arrived == result.sent)
+  }
+
+  @Test(.enabled(if: saysWhatItDidNotType, "this zmx exits 0 when it typed nothing"))
+  func aSessionThatDoesNotAnswerIsNotTypedInto() async throws {
+    let result = try await sendIntoAStoppedSession(fromTheBeginning: true) {
+      await ZmxSessionLauncher.send($0, to: $1)
+    }
+    #expect(result.delivery == .notTyped)
+    #expect(!result.sawText)
+  }
+
+  @Test(
+    .enabled(if: saysWhatItDidNotType, "this zmx exits 0 when it typed nothing"),
+    .enabled(if: LoopbackSSH.isAvailable))
+  func theSameHoldsOverSSH() async throws {
+    let rig = try LoopbackSSH()
+    defer { rig.stop() }
+    let send = try overSSH(rig)
+
+    let during = try await sendIntoAStoppedSession(fromTheBeginning: false, send)
+    #expect(during.delivery == .typed)
+    #expect(during.arrived == during.sent)
+
+    let before = try await sendIntoAStoppedSession(fromTheBeginning: true, send)
+    #expect(before.delivery == .notTyped)
+    #expect(!before.sawText)
+  }
 }

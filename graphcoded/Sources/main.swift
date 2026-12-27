@@ -589,7 +589,8 @@ import GraphcodeKit
               ("decode_ms", DaemonLog.milliseconds(decoded.timeIntervalSince(received))),
             ])
           await DaemonRequestContext.$current.withValue(request) {
-            await registry.handle(command, connectionID: connectionID)
+            await registry.handle(
+              command, connectionID: connectionID, replyID: CommandFrame.replyID(in: data))
           }
           requests += 1
           DaemonLog.shared.record(
@@ -614,6 +615,9 @@ import GraphcodeKit
           if let encoded = try? JSONEncoder().encode(event) {
             OutboundChannels.send(encoded, to: fileDescriptor)
           }
+          await registry.refuse(
+            CommandFrame.replyID(in: data), DaemonWireProtocol.unrecognizedCommandMessage,
+            to: connectionID)
         }
       }
       await registry.removeConnection(connectionID)

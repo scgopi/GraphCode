@@ -59,6 +59,7 @@ zig-out/
 !/docs/compare.html
 !/docs/conductor-alternative.html
 !/docs/shortcuts.md
+!/docs/remote-daemons-linux-test.md
 !/docs/_config.yml
 !/docs/_layouts/
 !/docs/_includes/
