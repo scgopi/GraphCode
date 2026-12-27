@@ -36,8 +36,8 @@ enum FeatureRamps {
     /// `publishSessionNamingFlag`.
     case sessionNaming
     /// Remote host daemons owning their own projects while the Mac acts as a hub.
-    /// Beta-only until verified on more real Linux hosts; `graphcoded` and the CLI
-    /// read it through `publishRemoteDaemonsFlag` (`RemoteDaemons.isRampedOn`).
+    /// `graphcoded` and the CLI read it through `publishRemoteDaemonsFlag`
+    /// (`RemoteDaemons.isRampedOn`).
     case remoteDaemons
 
     /// The key this feature shipped under before it was renamed. ramps.json is fetched
@@ -61,7 +61,7 @@ enum FeatureRamps {
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
-      case .remoteDaemons: return ["beta": 100, "stable": 0]
+      case .remoteDaemons: return ["beta": 100, "stable": 100]
       }
     }
   }

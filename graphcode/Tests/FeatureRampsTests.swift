@@ -144,34 +144,34 @@ struct RemoteDaemonsRampTests {
   }
 
   @Test
-  func remoteDaemonsIsBetaOnlyByDefault() {
-    #expect(FeatureRamps.Feature.remoteDaemons.defaultPercents == ["beta": 100, "stable": 0])
+  func remoteDaemonsIsOnForEveryChannelByDefault() {
+    #expect(FeatureRamps.Feature.remoteDaemons.defaultPercents == ["beta": 100, "stable": 100])
     for _ in 0..<20 {
       let id = UUID().uuidString
       #expect(
         FeatureRamps.isEnabled(
           .remoteDaemons, configuration: nil, channel: "beta", installID: id))
       #expect(
-        !FeatureRamps.isEnabled(
+        FeatureRamps.isEnabled(
           .remoteDaemons, configuration: nil, channel: "stable", installID: id))
     }
   }
 
   @Test
-  func theShippedRampsFileHoldsRemoteDaemonsToBeta() throws {
+  func theShippedRampsFileTurnsRemoteDaemonsOnForEveryChannel() throws {
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("docs/ramps.json")
     let configuration = try JSONDecoder().decode(
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
-    #expect(configuration.features["remoteDaemons"] == ["beta": 100, "stable": 0])
+    #expect(configuration.features["remoteDaemons"] == ["beta": 100, "stable": 100])
     let id = UUID().uuidString
     #expect(
       FeatureRamps.isEnabled(
         .remoteDaemons, configuration: configuration, channel: "beta", installID: id))
     #expect(
-      !FeatureRamps.isEnabled(
+      FeatureRamps.isEnabled(
         .remoteDaemons, configuration: configuration, channel: "stable", installID: id))
   }
 
@@ -340,7 +340,7 @@ struct RemoteDaemonsTrialTests {
       try FileManager.default.removeItem(at: trial)
       try await refresh(percent)
       #expect(!FileManager.default.fileExists(atPath: trial.path))
-      #expect(RemoteDaemons.isRampedOn(flag: flag) == (percent == 100))
+      #expect(RemoteDaemons.isRampedOn(flag: flag) == (percent != 0))
     }
   }
 
