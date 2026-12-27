@@ -15,6 +15,7 @@ import argparse
 import collections
 import contextlib
 import copy
+import datetime
 import glob
 import json
 import os
@@ -105,6 +106,18 @@ def until(condition, limit=60, step=0.25):
             return found
         time.sleep(step)
     return condition()
+
+
+def around(log, began, ended):
+    """The lines of a daemon's log from one call, by its two readings of `time.monotonic`, and what
+    it says about typing (`send-typed`, `send-staged`, `send-dropped`) in the minute after it."""
+    stamp = lambda at: datetime.datetime.fromtimestamp(  # noqa: E731
+        at + time.time() - time.monotonic(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    first, last, typed = stamp(began - 0.5), stamp(ended + 5), stamp(ended + 60)
+    lines = [
+        line[:300] for line in log.splitlines()
+        if first <= line[:26] <= last or " event=send-" in line and first <= line[:26] <= typed]
+    return f"{stamp(began)} to {stamp(ended)}\n    " + "\n    ".join(lines[:200])
 
 
 def runs(texts):
@@ -323,6 +336,11 @@ class Host:
         return next(
             ((r["owner"], r["number"]) for r in records if r["path"] == self.project), None)
 
+    title = "the host's daemon"
+
+    def whole_log(self):
+        return "".join(self.read(f".graphcode/graphcoded.log{end}") for end in (".1", ""))
+
     def daemon(self):
         found = run("sudo", "pgrep", "-u", self.user, "-x", "graphcoded").stdout.split()
         return int(found[0]) if found else None
@@ -539,6 +557,15 @@ class Mac:
         except OSError:
             return {"projects": []}
 
+    title = "the Mac's daemon"
+
+    def whole_log(self):
+        text = ""
+        for path in (f"{self.support}/graphcoded.log.1", f"{self.support}/graphcoded.log"):
+            with contextlib.suppress(OSError), open(path, errors="replace") as file:
+                text += file.read()
+        return text
+
     def log(self, most=60):
         text = ""
         for path in (f"{self.root}/out", f"{self.support}/graphcoded.log"):
@@ -695,6 +722,8 @@ class Sender:
                     print(f"    the Mac at that kill: {self.world.mac.at_kill(later[0])}", flush=True)
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
+                for side in (self.world.mac, self.world.host):
+                    print(f"--- {self.world.name}: {side.title} around that call, {around(side.whole_log(), began, ended)}", flush=True)
                 self.world.missing.append((self, text))
         for text, reason in self.failed.items():
             self.world.say(f"     {self.world.name}: {text} was refused {reason}")
