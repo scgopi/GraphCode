@@ -122,6 +122,11 @@ struct AbandonedCommandTests {
         : UnixSocketConnection(
           fileDescriptor: daemon, bufferedWrites: true, closesDescriptorOnClose: false)
       close(client)
+      let failed = await withDeadline(.seconds(10)) {
+        while !writeFails(daemon) { try? await Task.sleep(for: .milliseconds(5)) }
+        return true
+      }
+      try #require(failed == true)
       try await connection.close()
       #expect(try await connection.receiveFrame() == command)
       await #expect(throws: (any Error).self) { try await connection.receiveFrame() }
@@ -148,6 +153,13 @@ struct AbandonedCommandTests {
       await #expect(throws: (any Error).self) { try await connection.sendFrame(Data([1])) }
       release(connection, daemon)
     }
+  }
+
+  /// What makes the registry drop a client. Not at once after its `close`: a child that the
+  /// test host has just forked holds the client's end until it calls `exec`.
+  private func writeFails(_ descriptor: Int32) -> Bool {
+    var byte: UInt8 = 0
+    return send(descriptor, &byte, 1, 0) < 0
   }
 
   private func release(_ connection: any DaemonConnection, _ descriptor: Int32) {

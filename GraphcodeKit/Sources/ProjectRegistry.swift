@@ -2049,7 +2049,8 @@ public actor ProjectRegistry {
         guard let channel else { throw FramedMessageIO.IOError.connectionClosed }
         try await channel.sendEncodedV1Event(data)
       } catch {
-        guard case .errorOccurred(let reason) = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+        guard
+          case .errorOccurred(let reason) = try? JSONDecoder().decode(DaemonEvent.self, from: data)
         else { return }
         await self.noteRefusal(of: sent, from: connectionID, reason)
       }
