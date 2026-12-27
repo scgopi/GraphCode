@@ -197,7 +197,7 @@ public enum CopilotSessionLog {
   ///
   /// The first line of a mid-file read is a fragment. It is dropped rather than repaired:
   /// one event's worth of tail is nowhere near the window this reads.
-  static func tailLines(ofLogAt url: URL) -> [Substring] {
+  static func tailLines(ofLogAt url: URL, bytes tailBytes: Int = tailBytes) -> [Substring] {
     guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
     defer { try? handle.close() }
     guard let end = try? handle.seekToEnd() else { return [] }
@@ -278,10 +278,10 @@ public enum CopilotSessionLog {
       } else if line.contains(#""type":"permission.requested""#) {
         if !permissionSettled { return true }
       } else if line.contains(#""type":"tool.execution_complete""#) {
-        toolCallID(in: line).map { _ = finishedCalls.insert($0) }
+        id("toolCallId", in: line).map { _ = finishedCalls.insert($0) }
       } else if line.contains(#""type":"tool.execution_start""#),
         line.contains(#""toolName":"ask_user""#),
-        let call = toolCallID(in: line), !finishedCalls.contains(call)
+        let call = id("toolCallId", in: line), !finishedCalls.contains(call)
       {
         return true
       }
@@ -289,8 +289,54 @@ public enum CopilotSessionLog {
     return false
   }
 
-  private static func toolCallID<Line: StringProtocol>(in line: Line) -> String? {
-    let key = #""toolCallId":""#
+  /// Whether a live local session is at its prompt with nothing open, so ending it loses no
+  /// question. A prompt can be older than the tail `presence` reads, so this goes back to
+  /// where the run began. No whenever the log can't be found or read.
+  static func restsAtPrompt(
+    _ node: LoopNode, projectPath: String?,
+    lookup: (String) async -> CopilotSessionIndex.Lookup = CopilotSessionLog.lookup
+  ) async -> Bool {
+    if let projectPath, RemoteProjectLocation.parse(projectPath: projectPath) != nil {
+      return false
+    }
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    guard case .found(let directory) = await lookup(name) else { return false }
+    return restsAtPrompt(
+      tailLines(ofLogAt: directory.appendingPathComponent("events.jsonl"), bytes: .max))
+  }
+
+  /// Newest first, back to where the running session began. Every prompt sits inside a tool
+  /// call that has not completed, and both are matched by id because several can be open.
+  /// Background agents share the log, so each agent's own newest turn has to have ended.
+  static func restsAtPrompt<Line: StringProtocol>(_ lines: [Line]) -> Bool {
+    var closed: Set<String> = []
+    var agentsAtRest: Set<String> = []
+    for line in lines.reversed() {
+      func opens(_ event: String) -> Bool { line.hasPrefix("{\"type\":\"\(event)\"") }
+      if opens("session.resume") { return true }
+      if opens("session.start") { return !agentsAtRest.isEmpty }
+      if opens("assistant.turn_end") {
+        agentsAtRest.insert(id("agentId", in: line) ?? "")
+      } else if opens("user.message") || opens("assistant.turn_start") {
+        guard agentsAtRest.contains(id("agentId", in: line) ?? "") else {
+          return false
+        }
+      } else if opens("tool.execution_complete") {
+        id("toolCallId", in: line).map { _ = closed.insert($0) }
+      } else if opens("permission.completed") {
+        id("requestId", in: line).map { _ = closed.insert($0) }
+      } else if opens("tool.execution_start") {
+        guard let call = id("toolCallId", in: line), closed.contains(call) else { return false }
+      } else if opens("permission.requested") {
+        guard let request = id("requestId", in: line), closed.contains(request)
+        else { return false }
+      }
+    }
+    return false
+  }
+
+  private static func id<Line: StringProtocol>(_ name: String, in line: Line) -> String? {
+    let key = "\"\(name)\":\""
     guard let start = line.range(of: key)?.upperBound,
       let end = line[start...].firstIndex(of: "\"")
     else { return nil }

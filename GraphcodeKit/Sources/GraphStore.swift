@@ -119,6 +119,7 @@ public actor GraphStore {
   private let onReadGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)?
   private let onEndSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)?
+  private let onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResolvedSessionGrace: (@Sendable () -> Duration?)?
   private let onReadActivity: (@Sendable (LoopNode, String?) async -> String?)?
@@ -507,6 +508,7 @@ public actor GraphStore {
     onSessionLiveness: (@Sendable (LoopNode, String?) async -> SessionLiveness)? = nil,
     onEndSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)? = nil,
+    onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onSpawnIntoProject: (@Sendable (String, NodeDraft) -> Void)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
@@ -586,6 +588,7 @@ public actor GraphStore {
     self.onReadGoalVerdict = onReadGoalVerdict
     self.onEndSession = onEndSession
     self.onAttachedClients = onAttachedClients
+    self.onRestsAtPrompt = onRestsAtPrompt
     self.onResumeSession = onResumeSession
     self.onResolvedSessionGrace = onResolvedSessionGrace
     self.onSessionAlive = onSessionAlive
@@ -3284,8 +3287,15 @@ public actor GraphStore {
       return
     }
     var quiet = reading?.presence == .idle && reading?.confidence != .heuristic
-    if quiet, let onAttachedClients {
+    // Copilot reads the same after a finished turn as at an open question; its log knows.
+    let asksLog =
+      node.backend == .copilotCLI
+      && (reading?.presence == .awaitingInput || reading?.presence == .idle)
+    if quiet || asksLog, let onAttachedClients {
       quiet = await onAttachedClients(node, graph.project.path) == 0
+    }
+    if quiet, asksLog {
+      quiet = await onRestsAtPrompt?(node, graph.project.path) == true
     }
     guard quiet, graph.nodes[id: nodeID]?.isResolved == true else {
       sessionEndCandidates.remove(nodeID)
