@@ -145,10 +145,12 @@ public struct HostSettingsFile: Sendable {
   private var sent: HostSettings? {
     guard FileManager.default.fileExists(atPath: RemoteDaemons.hostMark(in: directory).path)
     else { return nil }
-    guard let data = try? Data(contentsOf: url), data.count <= HostSettings.maxBytes,
-      let settings = try? JSONDecoder().decode(HostSettings.self, from: data)
-    else { return HostSettings() }
-    return settings
+    return Self.decoded.value(at: url) ?? HostSettings()
+  }
+
+  private static let decoded = DecodedFileCache<HostSettings> {
+    guard $0.count <= HostSettings.maxBytes else { return nil }
+    return try? JSONDecoder().decode(HostSettings.self, from: $0)
   }
 
   func applied(to own: GraphcodeSettings) -> GraphcodeSettings {
