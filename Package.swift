@@ -90,6 +90,7 @@ import PackageDescription
       "Sessions/ZmxLocator.swift",
       "Sessions/ZshLocator.swift",
       "Templates",
+      "Usage",
     ],
     swiftSettings: [.swiftLanguageMode(.v5)]
   )

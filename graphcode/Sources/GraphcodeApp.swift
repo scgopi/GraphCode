@@ -33,6 +33,7 @@ struct GraphcodeApp: App {
       NodRuntimeLocator.installAvailability()
       NodModelDiscovery.loadCache()
       NodModelDiscovery.refresh()
+      UsageCountsModel.shared.startReporting()
     }
     let nodCards = NodLiveCardState()
     NodCardWiring.provider = nodCards

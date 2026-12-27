@@ -429,13 +429,20 @@ import GraphcodeKit
   let fetchFilesEarly: @Sendable (RemoteProjectLocation) -> Void = { location in
     (hostFiles as? HostFileCache)?.connected(location)
   }
+  // Only the Mac app asks for consent and sends, so no other daemon has anything to count for.
+  #if canImport(Darwin)
+    let usageCounter: UsageCounter? = UsageCounter(directory: supportDirectory)
+  #else
+    let usageCounter: UsageCounter? = nil
+  #endif
   let registry = ProjectRegistry(
     persistenceDirectory: supportDirectory,
     replayStore: replayStore,
     sessionLiveness: CLISessionBackend.sessionLiveness,
     reapCondemnedSessions: true,
     askOwner: ProjectOwnership.askHost,
-    onRemoteOpened: isHostWithOwnDaemon ? nil : fetchFilesEarly)
+    onRemoteOpened: isHostWithOwnDaemon ? nil : fetchFilesEarly,
+    usageCounter: usageCounter)
   OutdatedNotices.shared.onNotice { path in Task { await registry.hostSaysOutdated(path) } }
 
   // Termination is handled on the main queue, not in signal context (#167). The handlers

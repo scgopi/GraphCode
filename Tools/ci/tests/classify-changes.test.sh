@@ -80,6 +80,10 @@ expect "general documentation only" false false false \
 expect "DCO and TDD workflows only" false false false \
   .github/workflows/dco.yml .github/workflows/tdd-evidence.yml
 
+expect "usage worker without its contract" false false false \
+  Tools/usage-worker/src/index.js Tools/usage-worker/README.md .github/workflows/usage-worker.yml
+expect "usage worker contract with the app" false true false \
+  Tools/usage-worker/src/report.js
 expect "Windows Zig source" true false false \
   graphcode-windows/src/App.zig
 expect "Windows validation tooling" true false false \

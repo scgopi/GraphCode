@@ -89,6 +89,7 @@ public actor ProjectRegistry {
   private let releaseRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
   private let admitRemoteHost: (@Sendable (RemoteProjectLocation) async -> Void)?
   private let onRemoteOpened: (@Sendable (RemoteProjectLocation) -> Void)?
+  private nonisolated let usageCounter: UsageCounter?
   private let ensureSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restoreRebootedSessions: (@Sendable ([LoopNode], String) async -> Void)?
   private var recoverSession = CLISessionBackend.recoverSession
@@ -215,8 +216,11 @@ public actor ProjectRegistry {
     },
     // Nil like `sessionLiveness`: only the daemon may dial a host for this.
     askOwner: (@Sendable (RemoteProjectLocation, Int?) async -> Bool?)? = nil,
-    onRemoteOpened: (@Sendable (RemoteProjectLocation) -> Void)? = nil
+    onRemoteOpened: (@Sendable (RemoteProjectLocation) -> Void)? = nil,
+    // Nil like the two above: only a Mac's own daemon counts, never a test.
+    usageCounter: UsageCounter? = nil
   ) {
+    self.usageCounter = usageCounter
     ownership = OwnershipCheck(directory: persistenceDirectory, ask: askOwner)
     let holds = HandoverHolds(supportDirectory: persistenceDirectory)
     self.holds = holds
@@ -299,6 +303,7 @@ public actor ProjectRegistry {
   public nonisolated func flushPersistence() {
     writer.flush()
     hostedGraphs.flush()
+    usageCounter?.flush()
   }
 
   // MARK: - Connections
@@ -3163,6 +3168,7 @@ public actor ProjectRegistry {
       onHeartbeatEnabled: { GraphcodeSettingsStore.load().daemonHeartbeatEnabled },
       onResolvedSessionGrace: { GraphcodeSettingsStore.load().resolvedSessionGrace },
       onDefaultBackend: { GraphcodeSettingsStore.load().defaultBackend },
+      onLoopsCreated: usageCounter.map { counter in { counter.created($0) } },
       onComposeBoard: composeBoard,
       onBoardsEnabled: {
         let settings = GraphcodeSettingsStore.load()

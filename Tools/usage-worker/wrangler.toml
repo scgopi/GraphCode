@@ -1,0 +1,35 @@
+# See README.md for the deploy steps. Nothing here is deployed by CI.
+name = "graphcode-usage"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Only the custom domain below answers.
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "usage.graphcode.app"
+custom_domain = true
+
+# Cloudflare's request logs hold headers, and those hold the sender's IP address.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "graphcode-usage"
+# Printed by `wrangler d1 create graphcode-usage`.
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# One limit for everyone at a Cloudflare location, so that no address has to be looked at.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7301"
+
+[ratelimits.simple]
+limit = 300
+period = 60

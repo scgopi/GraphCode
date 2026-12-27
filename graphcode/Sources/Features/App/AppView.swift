@@ -62,6 +62,7 @@ struct AppView: View {
     ) {
       OnboardingView { store.send(.onboardingDismissed) }
     }
+    .modifier(UsageNoticeHost(isTourShowing: store.showingOnboarding))
     // On the split view rather than on the sidebar that opens it: the same sheet also
     // shows an existing remote's connection, and that menu is reachable from the
     // overview's lane captions with the sidebar column collapsed.

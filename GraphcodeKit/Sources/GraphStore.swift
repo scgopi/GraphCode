@@ -182,6 +182,9 @@ public actor GraphStore {
   /// (tests, and any client that never wires it) leaves `NodeDraft.effectiveBackend` to
   /// answer, which is Claude Code.
   private let onDefaultBackend: (@Sendable () -> CLISessionBackendKind)?
+  /// The backends of loops that did not exist before, a new composite's workers included.
+  /// Imports are left out: a move between projects is one, and its loops are not new.
+  private let onLoopsCreated: (@Sendable ([CLISessionBackendKind]) -> Void)?
   /// Whether the daemon-heartbeat experiment is on, read fresh at every gate — creation,
   /// and every tick — so flipping the Settings toggle applies immediately. `nil` (tests
   /// that don't care, and any client that never wires it) means off, which is the
@@ -530,6 +533,7 @@ public actor GraphStore {
     onHeartbeatEnabled: (@Sendable () -> Bool)? = nil,
     onResolvedSessionGrace: (@Sendable () -> Duration?)? = nil,
     onDefaultBackend: (@Sendable () -> CLISessionBackendKind)? = nil,
+    onLoopsCreated: (@Sendable ([CLISessionBackendKind]) -> Void)? = nil,
     onComposeBoard: (
       @Sendable (LoopNode, LoopSummary, String?, String?) async -> SummaryBoard?
     )? = nil,
@@ -613,6 +617,7 @@ public actor GraphStore {
     self.onAnnounceError = onAnnounceError
     self.onHeartbeatEnabled = onHeartbeatEnabled
     self.onDefaultBackend = onDefaultBackend
+    self.onLoopsCreated = onLoopsCreated
     self.onComposeBoard = onComposeBoard
     self.onBoardsEnabled = onBoardsEnabled
     self.onResolveTemplate = onResolveTemplate
@@ -1554,6 +1559,7 @@ public actor GraphStore {
           broadcastErrors: broadcastErrors)
       }
       graph.nodes.append(node)
+      announceCreated(node)
       linkToCreator(of: node, declaredBy: draft)
       // A child is handed the report-back route at birth, verbatim. The briefing
       // describes `node send` in general terms, but a backend that only skims it
@@ -2023,6 +2029,7 @@ public actor GraphStore {
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,
+      onLoopsCreated: onLoopsCreated,
       // The board's gate forwards like any other side effect: a loop inside a piloted
       // composite is a real loop whose session got the standard briefing — teaching
       // verbs the child store would refuse is exactly the incoherence the gate exists
@@ -4150,6 +4157,10 @@ public actor GraphStore {
     }
   }
 
+  private func announceCreated(_ node: LoopNode) {
+    onLoopsCreated?([node.backend] + (node.subGraph?.nodesAtAnyDepth.map(\.backend) ?? []))
+  }
+
   /// Draws the loop that asked for a node to the node it asked for.
   ///
   /// Without this, five loops a session fans out to are five nodes with no inbound edge —
@@ -4203,6 +4214,7 @@ public actor GraphStore {
       pilotState: isComposite ? .armed : .notPiloted,
       state: template.loopType == .goalBased || isComposite ? .running : .idle)
     graph.nodes.append(instance)
+    announceCreated(instance)
 
     if instance.runsUnattended { ensureSession(instance) }
     if instance.loopType == .goalBased { armGoalPoller(for: instance) }
@@ -5767,6 +5779,7 @@ public actor GraphStore {
       onRefinePlaybook: onRefinePlaybook,
       onRollbackPlaybook: onRollbackPlaybook,
       onAnnounceError: effects.errors.append,
+      onLoopsCreated: onLoopsCreated,
       onMailroomEnabled: onMailroomEnabled,
       goalCache: goalCache,
       work: work,
