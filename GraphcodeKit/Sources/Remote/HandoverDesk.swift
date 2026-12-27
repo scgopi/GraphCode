@@ -15,6 +15,14 @@ public protocol HandoverService: Sendable {
   func removeFromHost(_ projectPath: String) async throws
   /// Returns when the host runs this Mac's version.
   func updateHost(_ projectPath: String) async throws
+  /// A host answered, and runs `version` if it says so. Also one that is then refused.
+  func hostAnswered(_ host: String, version: String?) async
+  func hostWentAway(_ host: String) async
+}
+
+extension HandoverService {
+  public func hostAnswered(_ host: String, version: String?) async {}
+  public func hostWentAway(_ host: String) async {}
 }
 
 /// Stands between the apps connected to this daemon and the one `HandoverService`.
@@ -33,6 +41,8 @@ actor HandoverDesk {
   /// Projects with a request that has no answer yet.
   private var asking: Set<String> = []
   private var lastSend: Task<Void, Never>?
+  /// The hosts that are there, with what each runs. Kept for a service that comes later.
+  private var hosts: [String: String?] = [:]
 
   init(limit: Duration = .seconds(120), send: @escaping Send) {
     self.limit = limit
@@ -48,6 +58,17 @@ actor HandoverDesk {
     reported = []
     self.service = service
     for window in windows { tell(window, .underWay(all)) }
+    for (host, version) in hosts { await service.hostAnswered(host, version: version) }
+  }
+
+  func hostAnswered(_ host: String, version: String?) async {
+    hosts.updateValue(version, forKey: host)
+    await service?.hostAnswered(host, version: version)
+  }
+
+  func hostWentAway(_ host: String) async {
+    guard hosts.removeValue(forKey: host) != nil else { return }
+    await service?.hostWentAway(host)
   }
 
   func announced(_ capabilities: Set<String>, by window: UUID) {

@@ -25,6 +25,19 @@ public struct HostStatus: Codable, Equatable, Sendable {
     }
   }
 
+  /// An update of the host that nobody asked for. Older apps skip it.
+  public struct Update: Codable, Equatable, Sendable {
+    /// What the host is brought to.
+    public var version: String
+    /// Why that did not happen. Until then it is under way.
+    public var failure: String?
+
+    public init(version: String, failure: String? = nil) {
+      self.version = version
+      self.failure = failure
+    }
+  }
+
   /// As the projects' paths begin: `ssh://user@host:port`.
   public var host: String
   public var state: State
@@ -33,12 +46,14 @@ public struct HostStatus: Codable, Equatable, Sendable {
   public var projects: [Project]
   /// The version of GraphCode it last said it runs. Absent from one that does not say.
   public var version: String?
+  public var update: Update?
 
   public init(
     host: String, state: State, waitingMessages: Int = 0, projects: [Project] = [],
-    version: String? = nil
+    version: String? = nil, update: Update? = nil
   ) {
     self.version = version
+    self.update = update
     self.host = host
     self.state = state
     self.waitingMessages = waitingMessages

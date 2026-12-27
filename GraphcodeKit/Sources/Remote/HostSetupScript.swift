@@ -16,7 +16,7 @@ enum HostSetupScript {
   }
 
   static let source = #"""
-    # usage: check | receive ID BYTES SHA256 [update] | start ID [update] | restart | status | remove
+    # usage: check | receive ID BYTES SHA256 [update] | start ID [update [HEALTHY]] | restart | status | remove
     #        owner PATH | own PATH mac|host NUMBER ATTEMPT | outbox | outbox-taken SHA256
     set -u
     umask 077
@@ -379,6 +379,8 @@ enum HostSetupScript {
       may_go_on "$2"
       locked
       may_go_on "$2"
+      # Another Mac may have started a newer one since the caller looked.
+      [ -z "$3" ] || [ "$(get healthy)" = "$3" ] || fail version-changed "$(get healthy)"
       verified "$V/$id" || fail not-installed "$id"
       if fd=$(foreign_daemon); then fail foreign-daemon "$fd"; fi
       [ ! -e "$units/$unit" ] || unit_is_ours || fail foreign-unit
@@ -592,7 +594,7 @@ enum HostSetupScript {
       raise) [ $# = 5 ] || fail bad-request; raise "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;
       receive) [ $# = 4 ] || [ $# = 5 ] || fail bad-request; receive "$2" "$3" "$4" "${5:-}";;
-      start) [ $# = 2 ] || [ $# = 3 ] || fail bad-request; start "$2" "${3:-}";;
+      start) [ $# -ge 2 ] && [ $# -le 4 ] || fail bad-request; start "$2" "${3:-}" "${4:-}";;
       *) fail bad-request;;
     esac
     say "done" yes

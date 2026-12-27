@@ -41,6 +41,14 @@ public actor HandoverDirector: HandoverService {
   private var sleeping: [String: Task<Void, Never>] = [:]
   /// Hosts whose daemon is being removed or updated.
   private var changing: Set<String> = []
+  private let showUpdate: @Sendable (HostStatus.Update?, _ host: String) async -> Void
+  private let isReleased: Bool
+  private let updateTiming: HostAutoUpdate.Timing
+  private lazy var autoUpdate = HostAutoUpdate(
+    version: isReleased ? files.version : nil, supportDirectory: supportDirectory,
+    timing: updateTiming,
+    attempt: { [weak self] in await self?.updateByItself($0) ?? .waits("it is over") },
+    show: showUpdate)
 
   /// The setup of the host tells this from outside the actor.
   private final class Detached: @unchecked Sendable {
@@ -53,20 +61,25 @@ public actor HandoverDirector: HandoverService {
   public init(
     registry: ProjectRegistry, supportDirectory: URL = SupportDirectory.url,
     files: any HostFiles = HandoverDirector.ownFiles(),
+    isReleased: Bool = HandoverDirector.isReleased(),
     report: @escaping @Sendable (HandoverProgress) async -> Void
   ) {
     self.init(
       registry: registry, supportDirectory: supportDirectory, files: files,
       runner: FoundationProcessRunner(), workspaces: nil, retry: .seconds(20),
-      pause: { try await Task.sleep(for: $0) }, report: report)
+      pause: { try await Task.sleep(for: $0) }, isReleased: isReleased, report: report)
   }
 
   init(
     registry: ProjectRegistry, supportDirectory: URL, files: any HostFiles,
     runner: any ProcessRunner, workspaces: HostWorkspaces?, retry: Duration,
     pause: @escaping @Sendable (Duration) async throws -> Void,
+    isReleased: Bool = false, updateTiming: HostAutoUpdate.Timing = .init(),
     report: @escaping @Sendable (HandoverProgress) async -> Void
   ) {
+    self.isReleased = isReleased
+    self.updateTiming = updateTiming
+    showUpdate = { await registry.show($0, of: $1) }
     self.supportDirectory = supportDirectory
     self.files = files
     self.runner = runner
@@ -128,6 +141,20 @@ public actor HandoverDirector: HandoverService {
     return HostFileCache(version: DaemonIdentity.version)
   }
 
+  /// Whether hosts may be brought to this daemon's version without a person asking. A folder
+  /// named by hand counts as a release.
+  public static func isReleased(
+    version: String = DaemonIdentity.version,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Bool {
+    if environment["GRAPHCODE_HOST_FILES"] != nil { return true }
+    #if DEBUG
+      return false
+    #else
+      return ReleaseHostFiles.url(of: "SHA256SUMS", version: version) != nil
+    #endif
+  }
+
   // MARK: - What a person sees
 
   static func progress(
@@ -165,6 +192,7 @@ public actor HandoverDirector: HandoverService {
 
   public func underWay() -> [HandoverProgress] {
     Task { await leftovers.follow() }
+    Task { await autoUpdate.begin() }
     let (known, damaged) = records.all()
     for name in damaged { DaemonLog.shared.record("handover", [("damaged_record", name)]) }
     for record in known { run(record) }
@@ -258,20 +286,56 @@ public actor HandoverDirector: HandoverService {
     if let reason = refusalToChange(host) { throw Refusal(reason) }
     changing.insert(host)
     defer { changing.remove(host) }
+    do {
+      try await bringUpToDate(location, isAsked: true)
+    } catch {
+      await autoUpdate.endedByHand(host, error)
+      throw error
+    }
+    await autoUpdate.endedByHand(host, nil)
+  }
+
+  public func hostAnswered(_ host: String, version: String?) async {
+    await autoUpdate.answered(host, version: version)
+  }
+
+  public func hostWentAway(_ host: String) async { await autoUpdate.wentAway(host) }
+
+  /// No wait between the look and the mark, as in `begin`.
+  private func updateByItself(_ location: RemoteProjectLocation) async -> HostAutoUpdate.Attempt {
+    let host = DelegatedProjects.host(of: location)
+    if let reason = refusalToChange(host) { return .waits(reason) }
+    changing.insert(host)
+    defer { changing.remove(host) }
+    await showUpdate(.init(version: files.version), host)
+    do {
+      try await bringUpToDate(location, isAsked: false)
+      return .ended(nil)
+    } catch {
+      return .ended(error)
+    }
+  }
+
+  private func bringUpToDate(_ location: RemoteProjectLocation, isAsked: Bool) async throws {
     let setup = HostSetup(location: location, runner: runner)
     let status = try await setup.status()
-    if let there = status["healthy"].flatMap(HostVersion.init(id:)),
-      let here = HostVersion(files.version), here < there
-    {
-      throw Refusal("The host runs GraphCode \(there), and this Mac has \(here). Update this Mac")
+    let there = status["healthy"].flatMap(HostVersion.init(id:))
+    let here = HostVersion(files.version)
+    if isAsked {
+      if let there, let here, here < there {
+        throw Refusal("The host runs GraphCode \(there), and this Mac has \(here). Update this Mac")
+      }
+    } else {
+      guard let there, let here, there < here else { return }
     }
     if status["healthy"].flatMap(HostVersion.version(ofID:)) == files.version,
       status["daemon_pid"] != nil
     {
       return
     }
+    guard let healthy = status["healthy"] else { throw HostSetupError.nothingToUpdate }
     _ = try await setup.update(
-      to: files, listed: DelegatedProjects(directory: supportDirectory))
+      to: files, listed: DelegatedProjects(directory: supportDirectory), replacing: healthy)
     await followHosts()
   }
 

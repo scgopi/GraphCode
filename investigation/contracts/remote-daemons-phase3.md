@@ -90,6 +90,7 @@ the defaults, which allow more. That makes this the most urgent area.
 | `worktreePolicies` | Not relevant | Only the app reads it, and its keys are the person's folders |
 | `showsActivityStrip`, `betaUpdates` | Not relevant | App only |
 | `keepsMacAwakeWhileLoopsRun` | Not relevant | A host's loops do not need the Mac awake, and without a store they no longer hold it |
+| `keepsLinuxHostsUpToDate` | Not relevant | The Mac updates its hosts; a host updates nobody |
 | `nod.engine`, `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Not relevant | Nod does not run on another machine |
 | `nod.shellAllowlist`, `nod.disabledMCPServers` | Never sent | As above, and free text that may hold a secret |
 | Nod's `ramp.on`, `multiplex.on` | Not relevant | Nod; the Mac's own codespace connections |

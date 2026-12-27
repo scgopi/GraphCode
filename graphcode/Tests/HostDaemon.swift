@@ -91,7 +91,8 @@ final class HostDaemon: @unchecked Sendable {
 
   convenience init(
     _ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"], isServing: Bool? = nil,
-    platformPaths: any PlatformPaths = CurrentPlatformPaths.value, hanging: HangingProjects? = nil
+    platformPaths: any PlatformPaths = CurrentPlatformPaths.value, hanging: HangingProjects? = nil,
+    software: String? = DaemonIdentity.announcedVersion
   ) throws {
     let root = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
     let registry = ProjectRegistry(
@@ -107,20 +108,21 @@ final class HostDaemon: @unchecked Sendable {
       enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
     try self.init(
       at: rig.hostSocket, registry: registry, capabilities: capabilities, isServing: isServing,
-      hanging: hanging)
+      hanging: hanging, software: software)
   }
 
   /// `registry` behind a socket at `path`: a Mac's, or a host's that another test made. The
   /// first `dropping` connections are accepted and closed without a word.
   init(
     at path: String, registry: ProjectRegistry, capabilities: [String]? = ["relay.v1"],
-    isServing: Bool? = nil, dropping: Int = 0, hanging: HangingProjects? = nil
+    isServing: Bool? = nil, dropping: Int = 0, hanging: HangingProjects? = nil,
+    software: String? = DaemonIdentity.announcedVersion
   ) throws {
     let taken = Counter()
     let replayStore = DaemonReplayStore()
     let received = Counter()
     var policy = DaemonConnectionSession.Policy.unix
-    policy.software = DaemonIdentity.announcedVersion
+    policy.software = software
     policy.capabilities = capabilities
     self.registry = registry
     self.received = received

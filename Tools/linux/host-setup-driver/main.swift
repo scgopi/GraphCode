@@ -32,7 +32,10 @@ do {
   case ("start", 3): show(try await setup.start(arguments[2]))
   case ("update", 4):
     let folder = URL(fileURLWithPath: arguments[2], isDirectory: true)
-    show(try await setup.update(to: FolderHostFiles(folder: folder, version: arguments[3])))
+    show(
+      try await setup.update(
+        to: FolderHostFiles(folder: folder, version: arguments[3]),
+        replacing: try await setup.status()["healthy"]))
   case ("delegate", 2): try DelegatedProjects().add(macName: arguments[0])
   case ("restart", 2): show(try await setup.restart())
   case ("status", 2): show(try await setup.status())
