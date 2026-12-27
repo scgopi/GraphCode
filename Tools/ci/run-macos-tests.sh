@@ -11,7 +11,9 @@
 # The last group is everything the other groups leave out, so a suite the split misses
 # still runs.
 #
-# GRAPHCODE_TEST_GROUPS sets how many processes run the suites.
+# GRAPHCODE_TEST_GROUPS sets how many processes run the suites. GRAPHCODE_TEST_BUILD_ONLY=1
+# stops after the build. GRAPHCODE_COMPILATION_CACHE names a directory for Xcode's
+# compilation cache.
 #
 # Usage: run-macos-tests.sh WORKSPACE SCHEME DESTINATION
 # Tests: bash Tools/ci/tests/run-macos-tests.test.sh
@@ -37,10 +39,18 @@ settings=(
   COMPILER_INDEX_STORE_ENABLE=NO SWIFT_EMIT_LOC_STRINGS=NO
   ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO
 )
+if [[ -n "${GRAPHCODE_COMPILATION_CACHE:-}" ]]; then
+  settings+=(
+    COMPILATION_CACHE_ENABLE_CACHING=YES
+    "COMPILATION_CACHE_CAS_PATH=$GRAPHCODE_COMPILATION_CACHE"
+    COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=NO
+  )
+fi
 
 xcodebuild -workspace "$workspace" -scheme "$scheme" -destination "$destination" \
   -derivedDataPath "$derived" "${settings[@]}" \
   build-for-testing | xcbeautify || exit 1
+[[ -n "${GRAPHCODE_TEST_BUILD_ONLY:-}" ]] && exit 0
 
 test_runs=("$derived"/Build/Products/*.xctestrun)
 if [[ ${#test_runs[@]} -ne 1 || ! -f "${test_runs[0]}" ]]; then

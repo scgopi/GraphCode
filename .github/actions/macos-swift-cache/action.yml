@@ -1,15 +1,15 @@
-name: macOS Swift dependencies
+name: macOS Swift build cache
 description: >-
-  Restores Tuist's dependency checkouts and the dependencies as Tuist built them. Tuist
-  looks every build up by a hash of its inputs, so an old cache makes a build slower, never
-  wrong.
+  Restores Tuist's dependency checkouts and Xcode's compilation cache. Xcode looks every
+  entry up by a hash of the compiler and its inputs, so an old cache makes a build slower,
+  never wrong.
 
 outputs:
   cache-hit:
     description: "'true' when the exact key was restored, so there is nothing to save."
     value: ${{ steps.cache.outputs.cache-hit }}
   key:
-    description: The key to save under after building them.
+    description: The key to save under after a build.
     value: ${{ steps.key.outputs.key }}
 
 runs:
@@ -21,10 +21,10 @@ runs:
       id: key
       shell: bash
       env:
-        INPUTS_HASH: ${{ hashFiles('Tuist/Package.swift', 'Tuist/Package.resolved', 'mise.toml', '.github/actions/macos-swift-cache/action.yml') }}
+        INPUTS_HASH: ${{ hashFiles('Tuist/Package.swift', 'Tuist/Package.resolved', 'mise.toml', 'Tools/ci/run-macos-tests.sh', '.github/actions/macos-swift-cache/action.yml') }}
       run: |
         toolchain="$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)"
-        echo "key=macos-swift-v2-$(uname -m)-$toolchain-$INPUTS_HASH" >>"$GITHUB_OUTPUT"
+        echo "key=macos-swift-v1-$(uname -m)-$toolchain-$INPUTS_HASH" >>"$GITHUB_OUTPUT"
 
     - name: Restore the cache
       id: cache
@@ -32,5 +32,5 @@ runs:
       with:
         path: |
           Tuist/.build
-          ~/.cache/tuist/Binaries
+          .build/compilation-cache
         key: ${{ steps.key.outputs.key }}

@@ -71,6 +71,9 @@ check "runs as many processes as it is told to" 3 "$(grep -c test-without-buildi
 GRAPHCODE_TEST_GROUPS=9999 run ok
 check "a split that fails fails the run" 1 "$?"
 check "a split that fails runs nothing" 0 "$(wc -l <"$work/calls" | tr -d ' ')"
+GRAPHCODE_TEST_BUILD_ONLY=1 run ok
+check "build-only passes" 0 "$?"
+check "build-only runs no tests" 0 "$(grep -c test-without-building "$work/calls")"
 for mode in build-fails group-fails rest-fails empty-group; do
   run "$mode"
   check "$mode fails the run" 1 "$?"
