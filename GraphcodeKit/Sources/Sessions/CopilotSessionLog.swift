@@ -84,6 +84,14 @@ public enum CopilotSessionLog {
     }
   }
 
+  static func lookup(_ name: String) async -> CopilotSessionIndex.Lookup {
+    await CopilotSessionIndex.shared(for: stateDirectory).lookup(name)
+  }
+
+  static func settledDirectory(forSessionNamed name: String) async -> URL? {
+    await CopilotSessionIndex.shared(for: stateDirectory).settled(name)
+  }
+
   static func newestFirst(_ entries: [URL], modifiedAt: (URL) -> Date = modificationDate) -> [URL] {
     entries.map { ($0, modifiedAt($0)) }.sorted { $0.1 > $1.1 }.map(\.0)
   }
@@ -100,6 +108,10 @@ public enum CopilotSessionLog {
       let contents = try? String(
         contentsOf: directory.appendingPathComponent("workspace.yaml"), encoding: .utf8)
     else { return nil }
+    return name(inWorkspace: contents)
+  }
+
+  static func name(inWorkspace contents: String) -> String? {
     for line in contents.split(separator: "\n") where line.hasPrefix("name: ") {
       return String(line.dropFirst("name: ".count)).trimmingCharacters(in: .whitespaces)
     }
@@ -202,8 +214,8 @@ public enum CopilotSessionLog {
   /// writes a `user.message` event the moment a message is submitted, so absence after a
   /// sensible wait means the keystrokes went somewhere else: a trust dialog, a composer
   /// that was not up yet.
-  static func hasUserMessage(containing text: String, inSessionNamed name: String) -> Bool {
-    guard let directory = directory(forSessionNamed: name) else { return false }
+  static func hasUserMessage(containing text: String, inSessionNamed name: String) async -> Bool {
+    guard let directory = await settledDirectory(forSessionNamed: name) else { return false }
     return lines(
       tailLines(ofLogAt: directory.appendingPathComponent("events.jsonl")),
       containUserMessage: text)
@@ -242,7 +254,7 @@ public enum CopilotSessionLog {
     }
     guard await ZmxSessionLauncher.sendGate(node) else { return false }
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-    guard let directory = directory(forSessionNamed: name) else { return true }
+    guard case .found(let directory) = await lookup(name) else { return true }
     return holdsADecision(
       tailLines(ofLogAt: directory.appendingPathComponent("events.jsonl")),
       expectingOpening: node.sessionPrompt != nil)
@@ -333,7 +345,7 @@ public enum CopilotSessionLog {
     }
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     guard ZmxLocator.isInstalled, await ZmxSessionLauncher.sessionExists(node),
-      let directory = directory(forSessionNamed: name)
+      case .found(let directory) = await lookup(name)
     else { return nil }
     return lastActivity(inLogAt: directory.appendingPathComponent("events.jsonl"))
   }
@@ -443,7 +455,7 @@ public enum CopilotSessionLog {
       return await remoteSummary(of: node, at: remote, metricSamples: node.metricHistory)
     }
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-    guard let directory = directory(forSessionNamed: name) else { return nil }
+    guard case .found(let directory) = await lookup(name) else { return nil }
     let log = directory.appendingPathComponent("events.jsonl")
     guard await TranscriptFreshness.shared.hasChanged(log, forNode: node.id) else { return nil }
     let reading = reading(inLogAt: log, metricSamples: node.metricHistory)
@@ -493,7 +505,12 @@ public enum CopilotSessionLog {
     case .absent, .exited: return .absent
     case .alive: break
     }
-    guard let directory = directory(forSessionNamed: name),
+    return presence(ofLiveSession: await lookup(name))
+  }
+
+  static func presence(ofLiveSession session: CopilotSessionIndex.Lookup) -> PresenceReading {
+    if session == .notReady { return .unknown }
+    guard case .found(let directory) = session,
       let presence = lastStateChange(
         inLogAt: directory.appendingPathComponent("events.jsonl"))
     else {

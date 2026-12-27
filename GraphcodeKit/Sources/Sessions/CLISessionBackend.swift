@@ -384,7 +384,7 @@ extension CLISessionBackend {
   /// in one place because none of them needs the adapter's session plumbing.
   public static let readGoalVerdict: @Sendable (LoopNode, String?) async -> GoalVerdict? = {
     node, path in
-    GoalVerdictReader.verdict(of: node, projectPath: path)
+    await GoalVerdictReader.verdict(of: node, projectPath: path)
   }
 
   /// The activity-reading hook `GraphStore` is wired with.
