@@ -278,8 +278,8 @@ from a cache keyed on the submodule commits, the Xcode version, and the build sc
 and builds them only on a miss. `.github/workflows/macos-cache-warmer.yml` fills that
 cache from `main`, the only place every pull request can read it from. A new input to
 either build belongs in that key. Submodules and zig are fetched only on a miss.
-`.github/actions/macos-swift-cache` does the same for Tuist's checkouts and Xcode's
-compilation cache.
+`.github/actions/macos-swift-cache` does the same for Tuist's checkouts and the
+dependencies as `tuist cache` builds them. GraphCode itself is always compiled.
 
 When GitHub has no Mac free it cancels the job after 15 minutes without running it.
 `.github/workflows/macos-runner-retry.yml` re-runs that case, up to six attempts. A job
