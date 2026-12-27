@@ -27,7 +27,7 @@ bundle="graphcodeTests"
 derived="${GRAPHCODE_TEST_DERIVED_DATA:-$PWD/.build/xcode}"
 logs="${GRAPHCODE_TEST_LOGS:-$PWD/.build/test-logs}"
 
-split="$(python3 "$(dirname "$0")/split-macos-tests.py" --groups "${GRAPHCODE_TEST_GROUPS:-8}")" || exit 1
+split="$(python3 "$(dirname "$0")/split-macos-tests.py" --groups "${GRAPHCODE_TEST_GROUPS:-5}")" || exit 1
 groups=()
 while IFS= read -r suites; do groups+=("$suites"); done <<<"$split"
 

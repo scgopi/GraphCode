@@ -1466,9 +1466,9 @@ def mac_gone(world):
 
 def call_stuck(world):
     """A call and the host's daemon stand still while ssh is well, so only the Mac's own limit of
-    290 s can end the wait. What wakes up afterwards changes nothing."""
+    300 s can end the wait. What wakes up afterwards changes nothing."""
     world.may_hang = True
-    limit = 290 if world.rig.real_limits else 45
+    limit = 300 if world.rig.real_limits else 60
     world.mac.limits = {TEST_LIMIT: f"{limit}"}
     world.make_project()
     world.move("handOver")

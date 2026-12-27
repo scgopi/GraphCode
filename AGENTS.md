@@ -266,7 +266,8 @@ pull request that touches macOS-relevant paths. It runs
 `Tools/ci/background.sh`, so their results come at the end of the job.
 
 `make test-ci` runs the same tests as `make test`, split by
-`Tools/ci/run-macos-tests.sh` over eight processes on the one Mac.
+`Tools/ci/run-macos-tests.sh` over five processes on the one Mac: with eight, tests of real
+connections ran out of time.
 `Tools/ci/split-macos-tests.py` balances them with the times in
 `Tools/ci/macos-test-seconds.txt`, and spreads new suites by their number of tests.
 Processes share the app's `UserDefaults`, so a suite that imports `graphcode` stays in the

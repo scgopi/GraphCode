@@ -11,6 +11,7 @@ on:
       - mise.toml
       - Tools/zig-sdk-shim/**
       - Tuist/**
+      - Tools/ci/run-macos-tests.sh
       - .github/actions/macos-third-party/**
       - .github/actions/macos-swift-cache/**
       - .github/workflows/macos-cache-warmer.yml

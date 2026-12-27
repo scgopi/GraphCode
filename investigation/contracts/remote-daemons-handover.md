@@ -101,8 +101,8 @@ are built and tested against fakes; nothing is measured on real daemons yet. Sco
   fixed order the same project sometimes gave another one, which refused a good copy.
 - `GRAPHCODE_HOST_FILES`, as `VERSION=FOLDER`, takes the Linux files from a folder instead of
   the release, for builds that have none.
-- `GRAPHCODE_TEST_HANDOVER_LIMIT`, in seconds, shortens two limits for the test over ssh: how
-  long a host waits for its Mac, and how long the Mac waits for a call. It cannot lengthen
+- `GRAPHCODE_TEST_HANDOVER_LIMIT`, in seconds, shortens limits for the test over ssh: how
+  long a host waits for its Mac, and how long the Mac waits for a step. It cannot lengthen
   them. The test runs with the real limits once a week.
 
 ## Late calls

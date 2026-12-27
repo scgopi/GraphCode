@@ -493,6 +493,7 @@ actor HandoverEngine {
   private func bounded<Value: Sendable>(
     _ limit: Duration, _ call: @escaping @Sendable () async throws -> Value
   ) async throws -> Value {
+    let limit = HandoverTestLimit.shortened(limit)
     let result = await withDeadline(limit) { () async -> Result<Value, any Error> in
       do { return .success(try await call()) } catch { return .failure(error) }
     }

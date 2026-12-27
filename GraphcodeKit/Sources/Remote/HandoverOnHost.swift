@@ -10,7 +10,7 @@ struct HandoverOnHost: HandoverHost {
     let here: Duration
 
     static let short = Limit(there: 90, here: .seconds(110))
-    static let medium = Limit(there: 240, here: HandoverTestLimit.shortened(.seconds(290)))
+    static let medium = Limit(there: 240, here: .seconds(290))
     static let bundle = Limit(there: 800, here: .seconds(880))
     static let stage = Limit(there: 1_700, here: .seconds(1_780))
   }

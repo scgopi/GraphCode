@@ -51,7 +51,7 @@ run() { # run MODE
 run ok
 check "passes when every group passes" 0 "$?"
 check "builds once" 1 "$(grep -c build-for-testing "$work/calls")"
-check "runs eight processes" 8 "$(grep -c test-without-building "$work/calls")"
+check "runs five processes" 5 "$(grep -c test-without-building "$work/calls")"
 check "what the named groups run is exactly what the last group skips" \
   "$(grep -oE -- '-only-testing:\S+' "$work/calls" | cut -d: -f2 | sort)" \
   "$(grep -oE -- '-skip-testing:\S+' "$work/calls" | cut -d: -f2 | sort)"

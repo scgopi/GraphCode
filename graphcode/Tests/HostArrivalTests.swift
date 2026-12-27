@@ -201,7 +201,8 @@ struct HostArrivalTests: HostArrivalTesting {
       try written(host, secondsAgo: 61)
       await registry.recoverSessions()
       #expect(await settles { posts(host) == ["1"] })
-      #expect(try await waiting(host).map(\.projectPath) == [elsewhere])
+      // It leaves the outbox only after it has been applied.
+      #expect(await settles { (try? await waiting(host).map(\.projectPath)) == [elsewhere] })
     }
   }
 
