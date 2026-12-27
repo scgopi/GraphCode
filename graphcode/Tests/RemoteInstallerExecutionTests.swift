@@ -244,4 +244,162 @@ struct RemoteInstallerExecutionTests {
       !FileManager.default.fileExists(
         atPath: home.appendingPathComponent(".graphcode/dials.log").path))
   }
+
+  // MARK: - While somebody reads
+
+  private static let shimFile = String(RemoteGraphAccess.cliInstallPath.dropFirst(2))
+
+  private func home(withShim text: String) throws -> (home: URL, shim: URL) {
+    let home = try scratchHome()
+    let shim = home.appendingPathComponent(Self.shimFile)
+    try FileManager.default.createDirectory(
+      at: shim.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try text.write(to: shim, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
+    return (home, shim)
+  }
+
+  private func delivery(_ files: [String: String]) throws -> String {
+    try #require(
+      RemoteGraphAccess.installerScript(
+        files: files, receipt: (path: RemoteGraphAccess.shimStampPath, content: "stamp-v2"),
+        neutered: false))
+  }
+
+  private func names(besides file: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+      .sorted()
+  }
+
+  @Test(.enabled(if: hasPython3))
+  func whoHasAFileOpenKeepsTheWholeOldOne() throws {
+    let briefing = RemoteGraphAccess.briefingPath(forProjectPath: "/home/dev/widget")
+    let paths = [RemoteGraphAccess.cliInstallPath, briefing, RemoteGraphAccess.shimStampPath]
+    let (home, _) = try home(withShim: "old")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let files = paths.map { home.appendingPathComponent(String($0.dropFirst(2))) }
+    for file in files {
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try "old".write(to: file, atomically: true, encoding: .utf8)
+    }
+    let readers = try files.map { try FileHandle(forReadingFrom: $0) }
+
+    #expect(try run(try delivery([paths[0]: "new shim", briefing: "new text"]), home: home) == 0)
+
+    for reader in readers {
+      #expect(try reader.readToEnd().map { String(decoding: $0, as: UTF8.self) } == "old")
+    }
+    #expect(
+      try files.map { try String(contentsOf: $0, encoding: .utf8) }
+        == ["new shim", "new text", "stamp-v2"])
+  }
+
+  /// An empty script exits 0 and prints nothing, so a message sent at that moment was
+  /// reported as sent and never existed. Any other answer counts too: Linux says "Text file
+  /// busy" while the file is open for writing.
+  @Test(.enabled(if: hasPython3))
+  func aCommandRunWhileItIsInstalledIsNeverEmpty() throws {
+    let text = "#!/bin/sh\necho whole; exit 0\n" + String(repeating: "# padding\n", count: 8_000)
+    let (home, shim) = try home(withShim: text)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let install = try delivery([RemoteGraphAccess.cliInstallPath: text])
+    let script = """
+      readers=
+      for reader in 1 2 3; do
+        ( calls=0
+          while [ ! -e "$HOME/done" ] && [ $calls -lt 20000 ]; do
+            calls=$((calls + 1))
+            said=$("\(shim.path)" 2>&1); code=$?
+            [ "$code $said" = "0 whole" ] || echo "exit $code: $said" >>"$HOME/bad"
+          done
+          echo $calls >>"$HOME/calls" ) &
+        readers="$readers $!"
+      done
+      installers=
+      for lane in 1 2 3 4; do
+        ( for round in $(seq 40); do ( \(install) ) || exit 1; done ) &
+        installers="$installers $!"
+      done
+      failed=0
+      for installer in $installers; do wait $installer || failed=1; done
+      : >"$HOME/done"
+      wait $readers
+      exit $failed
+      """
+
+    #expect(try run(script, home: home) == 0)
+
+    let calls = try String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)
+      .split(separator: "\n").compactMap { Int($0) }
+    #expect(calls.count == 3 && calls.allSatisfy { $0 > 0 })
+    let bad = (try? String(contentsOf: home.appendingPathComponent("bad"), encoding: .utf8)) ?? ""
+    #expect(bad.isEmpty, "\(bad.split(separator: "\n").count) of \(calls): \(bad.prefix(300))")
+    #expect(try names(besides: shim) == [".shim-stamp", "graphcode"])
+  }
+
+  @Test(.enabled(if: hasPython3))
+  func aLinkedCommandStaysALinkAndItsTargetIsReplaced() throws {
+    let (home, shim) = try home(withShim: "old")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let target = home.appendingPathComponent("elsewhere/graphcode-cli")
+    try FileManager.default.createDirectory(
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.moveItem(at: shim, to: target)
+    try FileManager.default.createSymbolicLink(
+      atPath: shim.path, withDestinationPath: "../../elsewhere/graphcode-cli")
+
+    #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) == 0)
+
+    #expect(
+      try FileManager.default.destinationOfSymbolicLink(atPath: shim.path)
+        == "../../elsewhere/graphcode-cli")
+    #expect(try String(contentsOf: target, encoding: .utf8) == "new")
+    #expect(FileManager.default.isExecutableFile(atPath: target.path))
+    #expect(try names(besides: target) == ["graphcode-cli"])
+  }
+
+  @Test(.enabled(if: hasPython3 && geteuid() != 0))
+  func aCommandThatMayNotBeWrittenStaysAndLeavesNoReceipt() throws {
+    let (home, shim) = try home(withShim: "somebody else's")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shim.path)
+
+    #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) != 0)
+
+    #expect(try String(contentsOf: shim, encoding: .utf8) == "somebody else's")
+    #expect(try names(besides: shim) == ["graphcode"])
+  }
+
+  @Test(.enabled(if: hasPython3))
+  func aDeliveryThatCannotBeMovedIntoPlaceLeavesNothingBehind() throws {
+    let (home, shim) = try home(withShim: "old")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.removeItem(at: shim)
+    try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+
+    #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) != 0)
+
+    #expect(try names(besides: shim) == ["graphcode"])
+  }
+
+  /// No second file can be made there, but this one can be written, and always was.
+  @Test(.enabled(if: hasPython3 && geteuid() != 0))
+  func aWritableCommandInAClosedFolderIsStillUpdated() throws {
+    let (home, shim) = try home(withShim: "old")
+    let folder = shim.deletingLastPathComponent().path
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+      try? FileManager.default.removeItem(at: home)
+    }
+    try "stamp-v1".write(
+      to: home.appendingPathComponent(String(RemoteGraphAccess.shimStampPath.dropFirst(2))),
+      atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+
+    #expect(try run(try delivery([RemoteGraphAccess.cliInstallPath: "new"]), home: home) == 0)
+
+    #expect(try String(contentsOf: shim, encoding: .utf8) == "new")
+    #expect(try names(besides: shim) == [".shim-stamp", "graphcode"])
+  }
 }

@@ -228,7 +228,7 @@ struct RemoteSessionResumeTests {
 
     // Written by a statement that follows the comprehension, so a raise anywhere inside
     // it skips the receipt entirely.
-    let write = try #require(script.range(of: "open(os.path.expanduser(sys.argv[2])"))
+    let write = try #require(script.range(of: "w(sys.argv[2],sys.argv[3])"))
     let comprehension = try #require(script.range(of: "for p,c in sorted(m.items())]"))
     #expect(comprehension.upperBound < write.lowerBound)
     #expect(script.contains(RemoteGraphAccess.shimStampPath))
