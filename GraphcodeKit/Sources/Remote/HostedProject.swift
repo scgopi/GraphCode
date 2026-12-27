@@ -146,6 +146,15 @@ actor HostedProject {
     }
   }
 
+  /// For a client that has to ask again for something the graph speaks of.
+  func showAgain() async {
+    guard var next = graph else { return }
+    revision += 1
+    next.revision = revision
+    graph = next
+    await send(.graphChanged(next))
+  }
+
   /// Its host has deleted the loops. What the host sends next starts from nothing.
   func empty() async {
     revision += 1

@@ -84,6 +84,8 @@ struct HostBoardTests: ProjectHubTesting {
           mailLeftToDrop -= 1
           return mailLeftToDrop >= 0
         }
+        // Late enough for the Mac to have called the host connected.
+        if isDropped { usleep(500_000) }
         if isDropped { return .error(id: id, code: "request_failed", message: "not now") }
         let mailbox = Mailroom.serve(query, from: room) { _ in nil }
         return .response(id: id, event: .mailbox(projectPath: folder, mailbox: mailbox))
@@ -229,7 +231,7 @@ struct HostBoardTests: ProjectHubTesting {
       // Anything but a request for posts still waits until every project is open.
       let edit = await mac.registry.apply(
         create(UUID(), in: mac.remote), connectionID: app.window.id)
-      #expect(edit?.error?.contains("is not connected yet") == true)
+      #expect(edit?.error?.hasPrefix("not done") == true)
     }
   }
 
@@ -238,6 +240,18 @@ struct HostBoardTests: ProjectHubTesting {
       let (app, daemon) = try await start(mac, host, isRunning: false, second: .isRefused)
       defer { daemon.stop() }
       await settle { shows(app, host) }
+    }
+  }
+
+  @Test func aRequestThatFailsOnceTheHostIsConnectedIsMadeAgain() async throws {
+    try await withHost { mac, host in
+      host.dropMail(1)
+      let (app, daemon) = try await start(mac, host, isRunning: false, second: .blocks)
+      defer { daemon.stop() }
+      await settle { app.asked == 1 }
+      host.secondProject = .opens
+      await settle { shows(app, host) }
+      #expect(host.mailRequests == 2)
     }
   }
 
