@@ -227,12 +227,14 @@ enum HostSetupScript {
     unset GRAPHCODE_SUPPORT_DIR ZMX_SESSION
     . "$S/env"
     daemon() { printf '%s\n' "$G/$(readlink "$G/current")/graphcoded"; }
-    [ "${1:-}" = --keep ] || exec "$(daemon)" 2>"$S/start.log"
+    # Each start empties the log. What the one before said stays readable meanwhile.
+    keep_reason() { [ ! -s "$S/start.log" ] || mv -f "$S/start.log" "$S/start.last"; }
+    [ "${1:-}" = --keep ] || { keep_reason; exec "$(daemon)" 2>"$S/start.log"; }
     # Without systemd nothing else brings it back after a crash. Asked to stop, it exits 0.
     exec 8>>"$S/keeper"
     flock -w 5 8 || exit 0
     # A removal takes this file away, and the stop file with it.
-    until [ ! -e "$S/run" ] || [ -e "$S/stop" ] || "$(daemon)" 2>"$S/start.log" 8>&-; do sleep 2; done
+    until [ ! -e "$S/run" ] || [ -e "$S/stop" ] || { keep_reason; "$(daemon)" 2>"$S/start.log" 8>&-; }; do sleep 2; done
     RUN
     }
     write_unit() {
@@ -298,7 +300,7 @@ enum HostSetupScript {
     }
     run_version() {
       stop_daemon && point "$G/current" "versions/$1" || return 1
-      rm -f "${S:?}/stop" "${S:?}/start.log"
+      rm -f "${S:?}/stop" "${S:?}/start.log" "${S:?}/start.last"
       if [ "$(get service)" = systemd ]; then
         timeout 40 systemctl --user reset-failed $unit >/dev/null 2>&1
         timeout 40 systemctl --user start $unit >/dev/null 2>&1
@@ -317,6 +319,9 @@ enum HostSetupScript {
       done
       return 1
     }
+
+    # The last thing a daemon that did not start has said. The log comes last, being newer.
+    start_reason() { cat "$S/start.last" "$S/start.log" 2>/dev/null | tail -n 1; }
 
     is_launcher() { grep -qF "$made_by" "$G/bin/graphcode" 2>/dev/null; }
     # A file, never a link: released Macs write their Python client through whatever is
@@ -397,7 +402,7 @@ enum HostSetupScript {
         say service "$(get service)"; say running "$id"; say daemon_pid "$(daemon_pid)"
         return 0
       fi
-      reason=$(tail -n 1 "$S/start.log" 2>/dev/null)
+      reason=$(start_reason)
       if [ -z "$healthy" ]; then
         if undo_start; then put phase installed; failure=did-not-start; else put phase down; failure=undo-failed; fi
         report_sessions "$before"
@@ -418,7 +423,7 @@ enum HostSetupScript {
       id=$(get healthy); [ -n "$id" ] || fail not-running
       login_seen=$(login); was_set PATH || fail login-shell
       before=$(sessions "$(our_zmx)")
-      if ! run_version "$id"; then put phase down; fail nothing-runs "$(tail -n 1 "$S/start.log" 2>/dev/null)"; fi
+      if ! run_version "$id"; then put phase down; fail nothing-runs "$(start_reason)"; fi
       put phase running
       report_sessions "$before"
       say running "$id"; say daemon_pid "$(daemon_pid)"
