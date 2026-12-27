@@ -17,12 +17,22 @@ extension HostLinkTesting {
       open: .seconds(5), ping: .seconds(1), silence: .seconds(3))
   }
 
+  /// In the order of the real limits: a project that hangs is given up before the host counts
+  /// as silent.
+  static var patient: HostLink.Timing {
+    var timing = quick
+    (timing.open, timing.silence, timing.hello) = (.seconds(3), .seconds(9), .seconds(2))
+    timing.retryRefused = .seconds(1)
+    return timing
+  }
+
   func withLink(
+    timing: HostLink.Timing? = nil,
     _ body: (LoopbackSSH, HostLink, SeenUpdates) async throws -> Void
   ) async throws {
     let rig = try LoopbackSSH()
     defer { rig.stop() }
-    let link = link(rig)
+    let link = link(rig, timing: timing)
     let seen = SeenUpdates()
     let watching = Task { for await update in link.updates { await seen.saw(update) } }
     defer { watching.cancel() }
@@ -39,10 +49,10 @@ extension HostLinkTesting {
   /// `mac` is the rig that stands for the Mac, when `rig` is one of several hosts.
   func link(
     _ rig: LoopbackSSH, from mac: LoopbackSSH? = nil, supplier: HostSupplier? = nil,
-    open: Duration? = nil
+    open: Duration? = nil, timing: HostLink.Timing? = nil
   ) -> HostLink {
     let list = (mac ?? rig).list
-    var timing = Self.quick
+    var timing = timing ?? Self.quick
     if let open { (timing.open, timing.silence) = (open, open) }
     return HostLink(
       tunnel: HostTunnel(
@@ -92,6 +102,7 @@ actor SeenUpdates {
   private(set) var hasUpdates = false
   private(set) var paths: Set<String> = []
   private(set) var refusedProjects: [String] = []
+  private(set) var joinedProjects: [String] = []
   private var graphs: [String: LoopGraph] = [:]
   private var live: [String: Set<UUID>] = [:]
 
@@ -113,6 +124,7 @@ actor SeenUpdates {
     case .event(.nodesChanged(let path, _, let nodes)):
       paths.insert(path)
       live[path, default: []].formUnion(nodes.map(\.id))
+    case .projectJoined(let name): joinedProjects.append(name)
     case .event, .reached, .version: break
     }
   }
