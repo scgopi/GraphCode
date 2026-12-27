@@ -9,7 +9,7 @@ import Testing
 struct HostSettingsTests {
   private static let staysOnTheMac: Set<String> = [
     "defaultModelTier", "worktreePolicies", "showsActivityStrip", "betaUpdates",
-    "keepsMacAwakeWhileLoopsRun", "nod",
+    "keepsMacAwakeWhileLoopsRun", "keepsLinuxHostsUpToDate", "nod",
   ]
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "modelsByLoopType", "compositeChildModel", "goalEvaluatorModel", "shell",
