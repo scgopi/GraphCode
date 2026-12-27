@@ -6,12 +6,12 @@ import Testing
 /// When a host is brought to this Mac's version by itself, and when not. The update is a script.
 @Suite(.timeLimit(.minutes(1)))
 struct HostAutoUpdateTests {
-  private static let one = "ssh://dev@one"
-  private static let two = "ssh://dev@two"
-  private static let mine = "0.1.92"
-  private static let older = "0.1.91"
+  fileprivate static let one = "ssh://dev@one"
+  fileprivate static let two = "ssh://dev@two"
+  fileprivate static let mine = "0.1.92"
+  fileprivate static let older = "0.1.91"
 
-  private final class Script: @unchecked Sendable {
+  fileprivate final class Script: @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String: [HostAutoUpdate.Attempt]] = [:]
     private var log: [String] = []
@@ -51,7 +51,7 @@ struct HostAutoUpdateTests {
     }
   }
 
-  private struct Rig {
+  fileprivate struct Rig {
     let directory: URL
     let script = Script()
 
@@ -88,7 +88,7 @@ struct HostAutoUpdateTests {
     func staysQuiet() async -> Bool { await tries(0) }
   }
 
-  private func withRig(
+  fileprivate func withRig(
     isRampedOn: Bool = true, hosts: [String] = [one, two], _ body: (Rig) async throws -> Void
   ) async throws {
     let directory = FileManager.default.temporaryDirectory
@@ -100,12 +100,13 @@ struct HostAutoUpdateTests {
     try await RemoteDaemons.$rampOverride.withValue(isRampedOn) { try await body(rig) }
   }
 
-  private static func failed(_ code: String) -> HostAutoUpdate.Attempt {
+  fileprivate static func failed(_ code: String) -> HostAutoUpdate.Attempt {
     .ended(HostSetupError.failed(.init(code: code)))
   }
 
-  private static let lost = HostAutoUpdate.Attempt.ended(HostSetupError.unreachable("no route"))
-  private static let startTimedOut = HostAutoUpdate.Attempt.ended(HostSetupError.timedOut("start"))
+  fileprivate static let lost = HostAutoUpdate.Attempt.ended(HostSetupError.unreachable("no route"))
+  fileprivate static let startTimedOut = HostAutoUpdate.Attempt.ended(
+    HostSetupError.timedOut("start"))
 
   @Test(arguments: [("0.1.91", 1), ("0.1.92-beta3", 1), ("0.1.92", 0), ("0.1.93-beta1", 0)])
   func onlyAnOlderHostIsUpdated(version: String, tries: Int) async throws {
@@ -134,6 +135,10 @@ struct HostAutoUpdateTests {
       await daemon.answered(Self.one, version: Self.older)
       await daemon.answered(Self.two, version: nil)
       #expect(await rig.staysQuiet())
+      let file = rig.directory.appendingPathComponent("host-updates.json")
+      try Data("a release's".utf8).write(to: file)
+      await daemon.endedByHand(Self.one, nil)
+      #expect(try Data(contentsOf: file) == Data("a release's".utf8))
     }
     #expect(!HandoverDirector.isReleased(version: "unversioned", environment: [:]))
     #expect(!HandoverDirector.isReleased(version: "0.1.92", environment: [:]))
@@ -345,7 +350,9 @@ struct HostAutoUpdateTests {
       #expect(await rig.tries(4))
     }
   }
+}
 
+extension HostAutoUpdateTests {
   @Test func aLineThatIsTooSlowIsNotTriedEveryHour() async throws {
     try await withRig { rig in
       rig.script.answer(Self.one, .ended(ReleaseHostFiles.tooSlow))

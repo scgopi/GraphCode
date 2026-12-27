@@ -333,9 +333,9 @@ public actor HandoverDirector: HandoverService {
     {
       return
     }
+    guard let healthy = status["healthy"] else { throw HostSetupError.nothingToUpdate }
     _ = try await setup.update(
-      to: files, listed: DelegatedProjects(directory: supportDirectory),
-      replacing: status["healthy"])
+      to: files, listed: DelegatedProjects(directory: supportDirectory), replacing: healthy)
     await followHosts()
   }
 
