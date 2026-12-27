@@ -189,16 +189,24 @@ public final class PTYProcessSession: @unchecked Sendable {
   /// *answer* is on stdout rather than in the exit status — reading a session's presence
   /// label, for one.
   public func waitCollectingOutput() async -> (succeeded: Bool, output: String) {
-    var succeeded = false
+    let (status, output) = await waitForExit()
+    return (status == 0, output)
+  }
+
+  /// Same, with the exit status. `nil` when there is none: a signal ended the process, or
+  /// the waiting task was cancelled.
+  public func waitForExit() async -> (status: Int32?, output: String) {
+    var hasEnded = false
     var output = ""
     for await event in events {
       switch event {
       case .output(let chunk):
         output += chunk
-      case .terminated(let didSucceed):
-        succeeded = didSucceed
+      case .terminated:
+        hasEnded = true
       }
     }
-    return (succeeded, output)
+    guard hasEnded, process.terminationReason == .exit else { return (nil, output) }
+    return (process.terminationStatus, output)
   }
 }

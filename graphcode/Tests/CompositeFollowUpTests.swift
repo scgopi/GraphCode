@@ -43,7 +43,8 @@ struct CompositeFollowUpTests {
     }
     return GraphStore(
       graph: LoopGraph(project: ProjectRef(path: "/tmp/root", name: "root"), nodes: nodes),
-      onDeliverMessage: { node, text, path in await world.deliver(node, text, path) },
+      onDeliverMessage: { node, text, path in MessageDelivery(await world.deliver(node, text, path))
+      },
       onReadPresence: { _, _ in await world.read() },
       onMailroomEnabled: { true },
       followUpPollInterval: poll)

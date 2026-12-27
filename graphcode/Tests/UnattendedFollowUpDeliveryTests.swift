@@ -77,7 +77,7 @@ struct UnattendedFollowUpDeliveryTests {
       restartSession: nil,
       evaluatePredicate: { _ in false },
       checkPredicate: nil,
-      deliverMessage: { node, text, _ in await world.deliver(node, text) },
+      deliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
       awaitRenameWindow: nil,
       captureScript: nil,
       readUsage: nil,
@@ -176,7 +176,7 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         followUpPollInterval: .milliseconds(30))
       await store.handle(
@@ -204,7 +204,7 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         followUpPollInterval: .milliseconds(30))
       await store.handle(
@@ -227,7 +227,7 @@ struct UnattendedFollowUpDeliveryTests {
       await world.set("Bystander", .busy)
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         followUpPollInterval: .milliseconds(30))
       await store.handle(
@@ -261,7 +261,7 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         followUpPollInterval: .milliseconds(40))
       await store.handle(
@@ -296,7 +296,7 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         onMailroomEnabled: { true },
         followUpPollInterval: .milliseconds(40))
@@ -356,7 +356,7 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         followUpPollInterval: .milliseconds(30),
         followUpPollMaxInterval: .milliseconds(400))
@@ -406,7 +406,7 @@ struct UnattendedFollowUpDeliveryTests {
           scope: LoopGraphScope(
             projectPath: "codespace://stopped-cs/workspaces/repo", name: "repo")),
         onEnsureSession: { _, _ in },
-        onDeliverMessage: { node, text, _ in await world.deliver(node, text) },
+        onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
         onSessionLiveness: { node, _ in await world.liveness(node) },
         followUpPollInterval: .milliseconds(30),

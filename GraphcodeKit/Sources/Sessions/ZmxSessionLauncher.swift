@@ -561,16 +561,56 @@ public enum ZmxSessionLauncher {
   /// landed in the composer, rendered, and sat there unsent — which is exactly how the
   /// bug was found, a `[graphcode]` message blinking in a Claude input box. A separate
   /// send, after the composer has had a beat to settle, reads as a keystroke.
-  static func submitArguments(forNode node: LoopNode) -> [String] {
-    ["send", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "\r"]
-  }
+  static let submitKey = "\r"
 
   /// How long the composer gets between the text and the Enter. Generous rather than
   /// minimal: this path is a message between loops, where an extra beat costs nothing
   /// and a lost message costs the whole point of sending it.
   static let submitDelay: Duration = .milliseconds(400)
 
-  static func send(_ text: String, to node: LoopNode, projectPath: String? = nil) async -> Bool {
+  /// `zmx send`'s exit statuses for a text it did not hand over (its `src/main.zig`): one says
+  /// that nothing was typed, the other that the connection broke while it was being written.
+  /// A zmx from before them exits 0 in both cases, and is believed.
+  static let zmxNothingTyped: Int32 = 75
+  static let zmxUnknown: Int32 = 74
+
+  /// How long a piece that was not typed is tried again: the first for a moment, since the
+  /// caller can still keep the whole message, the others longer, since the text before them
+  /// already waits in the composer.
+  static let firstPiecePatience: Duration = .seconds(5)
+  static let laterPiecesPatience: Duration = .seconds(20)
+
+  /// Types the pieces of one message and then the Enter, repeating only a piece that was not
+  /// typed. A session that is gone took what was typed with it, so the message may be typed
+  /// again into the next one.
+  static func typeInOrder(
+    _ pieces: [String], firstPatience: Duration = firstPiecePatience,
+    laterPatience: Duration = laterPiecesPatience, isGone: () async -> Bool,
+    send: (String) async -> Int32?
+  ) async -> MessageDelivery {
+    var giveUp = ContinuousClock.now.advanced(by: firstPatience)
+    for (index, piece) in (pieces + [submitKey]).enumerated() {
+      if index > 0 {
+        try? await Task.sleep(for: index == pieces.count ? submitDelay : interChunkDelay)
+      }
+      if index == 1 { giveUp = ContinuousClock.now.advanced(by: laterPatience) }
+      while true {
+        let status = await send(piece)
+        if status == 0 { break }
+        guard let status, status != zmxUnknown else { return .maybeTyped }
+        let untyped: MessageDelivery = index == 0 ? .notTyped : .maybeTyped
+        guard status == zmxNothingTyped else { return untyped }
+        if await isGone() { return .notTyped }
+        guard ContinuousClock.now < giveUp, !Task.isCancelled else { return untyped }
+        try? await Task.sleep(for: .milliseconds(250))
+      }
+    }
+    return .typed
+  }
+
+  static func send(
+    _ text: String, to node: LoopNode, projectPath: String? = nil
+  ) async -> MessageDelivery {
     // A remote loop's session lives in another host's zmx daemon — the local socket has
     // never heard of it, so a local send was a guaranteed failure (observed as every
     // message to a remote loop landing in "staged to its memory"). The send rides ssh
@@ -578,35 +618,33 @@ public enum ZmxSessionLauncher {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
       return await sendRemote(text, to: node, at: remote)
     }
-    guard ZmxLocator.isInstalled, !text.isEmpty else { return false }
-    guard await sendGate(node) else { return false }
+    guard ZmxLocator.isInstalled, !text.isEmpty else { return .notTyped }
+    guard await sendGate(node) else { return .notTyped }
     // Typed as the writes `sendWrites` frames it into — plain keystrokes when it is
     // short, a bracketed paste when it is not, which is what keeps a long message's head
     // from being swallowed by the composer (`maxUnbracketedSendBytes`, issue #277). The
-    // pieces just accumulate in the composer, exactly as the text and the later `\r`
-    // already do; nothing is submitted until the one Enter below.
+    // pieces just accumulate in the composer; nothing is submitted until the one Enter,
+    // a second, separate keystroke — see `submitKey`.
     let sessionName = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-    for (index, chunk) in sendWrites(text).enumerated() {
-      if index > 0 { try? await Task.sleep(for: interChunkDelay) }
-      guard
-        let session = try? PTYProcessSession(
-          executable: ZmxLocator.binaryURL.path,
-          arguments: ["send", sessionName, chunk])
-      else { return false }
-      guard await session.waitUntilFinished() else { return false }
-    }
-    // Typed is not sent: submit as a second, separate keystroke — see `submitArguments`.
-    try? await Task.sleep(for: submitDelay)
-    guard
-      let submit = try? PTYProcessSession(
-        executable: ZmxLocator.binaryURL.path,
-        arguments: submitArguments(forNode: node))
-    else { return false }
-    let delivered = await submit.waitUntilFinished()
+    let delivery = await typeInOrder(
+      sendWrites(text),
+      isGone: {
+        switch await sessionTaskState(node, fresh: true) {
+        case .absent, .exited: return true
+        case .alive, .unknown: return false
+        }
+      },
+      send: { piece in
+        guard
+          let session = try? PTYProcessSession(
+            executable: ZmxLocator.binaryURL.path, arguments: ["send", sessionName, piece])
+        else { return zmxNothingTyped }
+        return await session.waitForExit().status
+      })
     // Typing into a Codex session starts a turn, and Codex has no way to say so itself.
     // Clearing the label here is that missing edge — see `codexPresence`.
-    if delivered, node.backend == .codex { await clearPresenceLabel(of: node) }
-    return delivered
+    if delivery == .typed, node.backend == .codex { await clearPresenceLabel(of: node) }
+    return delivery
   }
 
   /// Issue #215's gate: whether a keystroke typed now reaches the node's agent rather than
@@ -2594,11 +2632,15 @@ public enum ZmxSessionLauncher {
   /// The remote twin of the local text-then-Enter delivery, in one ssh round-trip:
   /// type, give the composer its beat, then the Enter as its own keystroke — the same
   /// paste-heuristic dance the local path does, run on the host that owns the session.
-  /// `zmx send` into a session that doesn't exist exits non-zero — but into a session
-  /// whose *task* has ended it exits 0, typing the message at the husk's shell prompt
-  /// and reporting a delivery nobody received (#215). So the whole delivery is gated on
-  /// the same alive check the remote ensure uses, and a dead remote loop reports
-  /// failure and the caller stages the message, exactly like local.
+  /// `zmx send` into a session whose *task* has ended exits 0, typing the message at the
+  /// husk's shell prompt and reporting a delivery nobody received (#215), and an older zmx
+  /// exits 0 for a session that does not exist. So the whole delivery is gated on the same
+  /// alive check the remote ensure uses, and a dead remote loop reports failure and the
+  /// caller stages the message, exactly like local.
+  ///
+  /// `typeInOrder` as shell, because only the host can repeat one piece without a second
+  /// dial. It ends with zmx's own two statuses, and prints `remoteTypingMarker` before the
+  /// first piece: a link that breaks after it may have broken after the typing.
   static func remoteSendInvocation(
     _ text: String, toNode node: LoopNode, at location: RemoteProjectLocation
   ) -> [String] {
@@ -2606,35 +2648,66 @@ public enum ZmxSessionLauncher {
     // program with the same appetite (issue #277) — but chained into the one ssh
     // round-trip, with the same drain beat between writes.
     let sessionName = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-    let sends = sendWrites(text)
-      .map { quotedCommand(["zmx", "send", sessionName, $0]) }
-      .joined(separator: " && sleep 0.15 && ")
-    let submit = quotedCommand(["zmx"] + submitArguments(forNode: node))
-    let clearCodexPresence =
-      node.backend == .codex
-      ? " && " + quotedCommand(["zmx", "set", sessionName, "presence="]) : ""
+    let row = RemoteProjectLocation.shellQuoted("name=\(sessionName)\t")
+    let gone =
+      "gc_gone() { gc_ls=$(zmx ls 2>/dev/null) || return 1; "
+      + "gc_row=$(printf '%s\\n' \"$gc_ls\" | grep \(row)); "
+      + "[ -z \"$gc_row\" ] || printf '%s' \"$gc_row\" | grep -q $'\\tended='; }; "
+    let send =
+      "gc_send() { while :; do \(quotedCommand(["zmx", "send", sessionName])) \"$1\"; gc_code=$?; "
+      + "[ $gc_code -eq 0 ] && return 0; "
+      + "if [ $gc_code -eq \(zmxUnknown) ] || [ $gc_code -gt 128 ]; then return \(zmxUnknown); fi; "
+      + "[ $gc_code -eq \(zmxNothingTyped) ] || return $2; "
+      + "gc_gone && return \(zmxNothingTyped); "
+      + "[ $(date +%s) -lt $gc_end ] || return $2; sleep 0.25; done; }; "
+    let patience = { (duration: Duration) in
+      "gc_end=$(($(date +%s) + \(duration.components.seconds)))"
+    }
+    var steps = ["printf '%s\\n' \(remoteTypingMarker)", patience(firstPiecePatience)]
+    let pieces = sendWrites(text)
+    for (index, piece) in (pieces + [submitKey]).enumerated() {
+      if index == 1 { steps.append(patience(laterPiecesPatience)) }
+      if index > 0 { steps.append(index == pieces.count ? "sleep 0.4" : "sleep 0.15") }
+      let otherwise = index == 0 ? zmxNothingTyped : zmxUnknown
+      steps.append("gc_send \(RemoteProjectLocation.shellQuoted(piece)) \(otherwise)")
+    }
+    if node.backend == .codex {
+      steps.append("{ \(quotedCommand(["zmx", "set", sessionName, "presence="])) || true; }")
+    }
     let script =
       aliveCheckCommand(zmxPath: "zmx", forNode: node)
       + " >/dev/null 2>&1 && "
       + ownedLaunch(
-        "\(sends) && sleep 0.4 && \(submit)\(clearCodexPresence)", of: node, at: location,
-        dial: "send")
+        gone + send + steps.joined(separator: " && "), of: node, at: location, dial: "send")
     return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
+  }
+
+  static let remoteTypingMarker = "graphcode-typing"
+
+  /// ssh's own failure (255) looks the same before and after the script ran, so the marker
+  /// decides it.
+  static func remoteDelivery(status: Int32?, output: String) -> MessageDelivery {
+    switch status {
+    case 0: return .typed
+    case zmxNothingTyped: return .notTyped
+    case zmxUnknown: return .maybeTyped
+    default: return output.contains(remoteTypingMarker) ? .maybeTyped : .notTyped
+    }
   }
 
   static func sendRemote(
     _ text: String, to node: LoopNode, at location: RemoteProjectLocation
-  ) async -> Bool {
-    guard !text.isEmpty else { return false }
+  ) async -> MessageDelivery {
+    guard !text.isEmpty else { return .notTyped }
     RemoteProjectLocation.prepareControlSocketDirectory()
     let invocation = remoteSendInvocation(text, toNode: node, at: location)
     guard
       let session = try? PTYProcessSession(
         executable: invocation[0], arguments: Array(invocation.dropFirst()))
-    else { return false }
-    let result = await session.waitCollectingOutput()
+    else { return .notTyped }
+    let result = await session.waitForExit()
     OutdatedNotices.shared.read(result.output, from: location)
-    return result.succeeded
+    return remoteDelivery(status: result.status, output: result.output)
   }
 
   /// What a remote session probe learned — and the three-way split is the point.
@@ -3445,12 +3518,14 @@ public enum ZmxSessionLauncher {
       var confirmed = false
       while attempt < firstPassAttempts, !confirmed {
         attempt += 1
-        guard await send(message, to: node, projectPath: projectPath) else { break }
+        let delivery = await send(message, to: node, projectPath: projectPath)
+        if delivery == .notTyped { break }
         let verifyDeadline = Date().addingTimeInterval(firstPassVerifySeconds)
         while Date() < verifyDeadline, !confirmed {
           confirmed = CopilotSessionLog.hasUserMessage(containing: message, inSessionNamed: name)
           if !confirmed { try? await Task.sleep(for: .seconds(firstPassPollSeconds)) }
         }
+        if delivery == .maybeTyped { break }
       }
       if confirmed {
         NodeMemory.recordFirstPass(session, projectPath: projectPath, nodeID: node.id)

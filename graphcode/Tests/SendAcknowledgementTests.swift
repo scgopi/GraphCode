@@ -134,7 +134,7 @@ struct SendAcknowledgementTests {
     await store.handle(.messageNode(nodeID, text: "later", from: nil, followUp: true))
     await store.finishSessionTyping()
 
-    #expect(remembered.value.contains("while you were away: [graphcode] now"))
+    #expect(remembered.value.contains("\(GraphStore.mayBeThereTwice): [graphcode] now"))
     #expect(typed.value == ["[graphcode] later"])
   }
 
@@ -164,7 +164,7 @@ struct SendAcknowledgementTests {
 
     #expect(attempts.value == 1)
     #expect(ensured.value == 0)
-    #expect(remembered.value == ["while you were away: [graphcode] now"])
+    #expect(remembered.value == ["\(GraphStore.mayBeThereTwice): [graphcode] now"])
   }
 
   @Test
@@ -188,7 +188,7 @@ struct SendAcknowledgementTests {
     try? await Task.sleep(for: GraphStore.respawnedSessionSettle + .milliseconds(500))
 
     #expect(attempts.value == 1)
-    #expect(remembered.value == ["while you were away: [graphcode] now"])
+    #expect(remembered.value == ["\(GraphStore.mayBeThereTwice): [graphcode] now"])
   }
 
   @Test

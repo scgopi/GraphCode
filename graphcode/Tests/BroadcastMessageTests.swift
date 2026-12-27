@@ -76,7 +76,7 @@ struct BroadcastMessageTests {
           counts[node.title, default: 0] += 1
           return counts[node.title] ?? 0
         }
-        return node.id == crashed.id && attempt > 1
+        return MessageDelivery(node.id == crashed.id && attempt > 1)
       },
       onAppendMemory: { id, entry in memos.withValue { $0[id, default: []].append(entry) } },
       onAnnounceError: { message in errors.withValue { $0.append(message) } })
@@ -102,7 +102,7 @@ struct BroadcastMessageTests {
     let titles = [reachable.id: "Reachable", gone.id: "Gone", alsoGone.id: "AlsoGone"]
     let store = GraphStore(
       graph: LoopGraph(project: Self.project, nodes: [reachable, gone, alsoGone]),
-      onDeliverMessage: { node, _, _ in node.id == reachable.id },
+      onDeliverMessage: { node, _, _ in MessageDelivery(node.id == reachable.id) },
       onAppendMemory: { id, entry in
         memos.withValue { $0[titles[id] ?? "?", default: []].append(entry) }
       },
@@ -147,7 +147,7 @@ struct BroadcastMessageTests {
       graph: graph,
       onDeliverMessage: { node, _, path in
         delivered.withValue { $0[node.title] = path }
-        return !failing.contains(node.title)
+        return MessageDelivery(!failing.contains(node.title))
       },
       onAnnounceError: { message in errors.withValue { $0.append(message) } },
       onMailroomEnabled: { true })
