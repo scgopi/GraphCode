@@ -86,11 +86,24 @@ struct HandoverFreezes: Sendable {
   }
 }
 
+/// `GRAPHCODE_TEST_HANDOVER_LIMIT`, in seconds, lets a test over real ssh see a long wait end
+/// without sitting through it. It can only make a limit shorter.
+enum HandoverTestLimit {
+  static let variable = "GRAPHCODE_TEST_HANDOVER_LIMIT"
+
+  static func shortened(
+    _ limit: Duration, environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Duration {
+    guard let given = environment[variable].flatMap(Int.init), given > 0 else { return limit }
+    return min(limit, .seconds(given))
+  }
+}
+
 /// Says when a frozen project has waited long enough for its Mac. It counts from when this
 /// daemon first saw the last sign of life, so a restart begins again and a changed wall clock
 /// does not matter.
 struct HandoverThawClock: Sendable {
-  static let limit: Duration = .seconds(900)
+  static let limit = HandoverTestLimit.shortened(.seconds(900))
 
   private var seen: [String: (sign: String, since: ContinuousClock.Instant)] = [:]
 

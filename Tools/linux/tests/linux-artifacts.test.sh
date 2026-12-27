@@ -74,6 +74,7 @@ check_contains "workflow packages artifacts via Tools/linux/package-artifacts.sh
 check_contains "workflow uploads workflow artifacts" "actions/upload-artifact@" "$workflow"
 check_contains "workflow downloads workflow artifacts for verification" "actions/download-artifact@" "$workflow"
 check_contains "workflow verifies artifacts in clean ubuntu:22.04 container" "ubuntu:22.04" "$workflow"
+check_contains "workflow verifies with the read-only downloaded artifact" '$PWD/downloaded-artifact:/verify/artifact:ro' "$workflow"
 check_contains "workflow runs Tools/linux/verify-artifacts.sh" "Tools/linux/verify-artifacts.sh" "$workflow"
 check_contains "workflow runs linux-artifacts.test.sh in changes job" "Tools/linux/tests/linux-artifacts.test.sh" "$workflow"
 

@@ -262,11 +262,16 @@ both. Both files are gitignored; `.env.example` is tracked and documents the
 pull request that touches macOS-relevant paths. It runs
 `python3 Tools/portable-prepare.py`, installs mise and the pinned tools, then runs
 `make check`, `swift test --package-path investigation/spikes/swift-portable`,
-`tuist install`, and `make test-ci`.
+`tuist install`, and `make test-ci`. The first two run beside the downloads through
+`Tools/ci/background.sh`, so their results come at the end of the job.
 
 `make test-ci` runs the same tests as `make test`, split by
-`Tools/ci/run-macos-tests.sh` over three processes on the one Mac. Suites that wait out
-real timers are named there; everything else, new suites included, runs in the last group.
+`Tools/ci/run-macos-tests.sh` over five processes on the one Mac: with eight, tests of real
+connections ran out of time.
+`Tools/ci/split-macos-tests.py` balances them with the times in
+`Tools/ci/macos-test-seconds.txt`, and spreads new suites by their number of tests.
+Processes share the app's `UserDefaults`, so a suite that imports `graphcode` stays in the
+last group unless that file names it. Add a line there for a new suite that takes seconds.
 
 GhosttyKit and zmx come from `.github/actions/macos-third-party`, which restores them
 from a cache keyed on the submodule commits, the Xcode version, and the build scripts,

@@ -42,22 +42,27 @@ make_version() { # NAME [COMMANDS run inside the unpacked folder]
   tar -xzf "$artifacts/$archive" -C "$at/u"
   (cd "$at/u/$folder" && echo "test version $1" >>COMPATIBILITY.txt && eval "${2:-}" \
     && sha256sum graphcoded graphcode zmx >SHA256SUMS)
-  tar -czf "$at/$archive" -C "$at/u" "$folder"
+  tar -I 'gzip -1' -cf "$at/$archive" -C "$at/u" "$folder"
   (cd "$at" && sha256sum "$archive" >SHA256SUMS)
 }
-make_version 1.0.0
-make_version 1.0.1
-make_version 1.1.0
-make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphcoded'
+# Side by side: each unpacks and packs a whole build.
+making=()
+make_version 1.0.0 & making+=("$!")
+make_version 1.0.1 & making+=("$!")
+make_version 1.1.0 & making+=("$!")
+make_version 1.0.2 'printf "#!/bin/sh\necho broken build >&2\nexit 3\n" >graphcoded' & making+=("$!")
 # Passes the trial in a private directory, then fails as the host's daemon.
 make_version 1.0.3 'mv graphcoded graphcoded.real
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
-    "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded'
+    "echo cannot start here >&2" "exit 4" >graphcoded; chmod +x graphcoded' & making+=("$!")
 # Fails as the host's daemon and comes back however often it is killed.
 make_version 1.0.4 'mv graphcoded graphcoded.real; cp "$(command -v sleep)" graphcoded.sleeper
   printf "%s\n" "#!/bin/sh" "[ -z \"\${GRAPHCODE_SUPPORT_DIR:-}\" ] || exec \"\${0%/*}/graphcoded.real\"" \
     "trap \"\" TERM; while :; do \"\${0%/*}/graphcoded.sleeper\" 1000 & echo \$! >\"\$HOME/.graphcode/graphcoded.lock\"; wait; done" \
-    >graphcoded; chmod +x graphcoded'
+    >graphcoded; chmod +x graphcoded' & making+=("$!")
+for pid in "${making[@]}"; do
+  wait "$pid" || { echo "host-setup: a version could not be made" >&2; exit 1; }
+done
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
 chmod 644 "$work/host.sh"
@@ -71,8 +76,10 @@ sudo sed -i '/^XDG_/d' /etc/environment
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 mkdir -p ~/.ssh
+# The runner image's /etc/skel holds whole toolchains, which take most of a minute to copy.
+mkdir "$work/skeleton"
 new_user() { # NAME: an account like a real host's, with zmx, an agent and a Mac's Python client
-  sudo useradd -m -s "$(command -v zsh)" "$1"
+  sudo useradd -m -k "$work/skeleton" -s "$(command -v zsh)" "$1"
   sudo install -d -o "$1" -g "$1" -m 700 "/home/$1/.ssh"
   sudo install -o "$1" -g "$1" -m 600 "$work/key.pub" "/home/$1/.ssh/authorized_keys"
   cat >>~/.ssh/config <<CONFIG

@@ -86,7 +86,8 @@ struct HandoverRelayedTests: HostArrivalTesting {
       await registry.handle(post("new", in: macName), connectionID: loop.id)
       #expect(await delivered(registry, host) == nil)
       #expect(await settles { arrivals.load(host.project)?.stage == .settled })
-      #expect(posts(host) == ["new"])
+      // The graph is written to the disk by a writer of its own, after the answer.
+      #expect(await settles { posts(host) == ["new"] })
       #expect(try await waiting(host).isEmpty)
     }
   }

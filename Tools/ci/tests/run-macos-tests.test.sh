@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for Tools/ci/run-macos-tests.sh, against stand-ins for xcodebuild and xcbeautify.
+# Tests for Tools/ci/run-macos-tests.sh and split-macos-tests.py, against stand-ins for
+# xcodebuild and xcbeautify.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,6 +32,7 @@ case " $* " in
     count=7
     [[ "${STUB_MODE:-}" == empty-group && "$*" == *-only-testing:* ]] && count=0
     echo "✔ Test run with $count tests in 1 suite passed after 0.1 seconds."
+    [[ "${STUB_MODE:-}" == crashes ]] && echo "Restarting after unexpected exit in SlowTests" && exit 65
     [[ "${STUB_MODE:-}" == group-fails && "$*" == *-only-testing:*ZmxUnknown* ]] && exit 65
     [[ "${STUB_MODE:-}" == rest-fails && "$*" == *-skip-testing:* ]] && exit 65 ;;
 esac
@@ -50,15 +52,19 @@ run() { # run MODE
 run ok
 check "passes when every group passes" 0 "$?"
 check "builds once" 1 "$(grep -c build-for-testing "$work/calls")"
-check "runs three processes" 3 "$(grep -c test-without-building "$work/calls")"
+check "runs five processes" 5 "$(grep -c test-without-building "$work/calls")"
 check "what the named groups run is exactly what the last group skips" \
   "$(grep -oE -- '-only-testing:\S+' "$work/calls" | cut -d: -f2 | sort)" \
   "$(grep -oE -- '-skip-testing:\S+' "$work/calls" | cut -d: -f2 | sort)"
 check "no suite is in two groups" "" \
   "$(grep -oE -- '-only-testing:\S+' "$work/calls" | sort | uniq -d)"
-for suite in $(grep -oE -- '-only-testing:\S+' "$work/calls" | sed 's|.*/||'); do
-  check "$suite exists" 1 "$(grep -rhE "^struct $suite( |\$)" "$here/../../../graphcode/Tests" | wc -l | tr -d ' ')"
-done
+check "suites that share the app's settings stay out of the named groups" 0 \
+  "$(grep -cE -- '-only-testing:graphcodeTests/(ProjectFeatureTests|LoopWorkspaceFeatureTests)( |$)' "$work/calls")"
+GRAPHCODE_TEST_GROUPS=3 run ok
+check "runs as many processes as it is told to" 3 "$(grep -c test-without-building "$work/calls")"
+GRAPHCODE_TEST_GROUPS=9999 run ok
+check "a split that fails fails the run" 1 "$?"
+check "a split that fails runs nothing" 0 "$(wc -l <"$work/calls" | tr -d ' ')"
 GRAPHCODE_TEST_BUILD_ONLY=1 run ok
 check "build-only passes" 0 "$?"
 check "build-only runs no tests" 0 "$(grep -c test-without-building "$work/calls")"
@@ -66,6 +72,33 @@ for mode in build-fails group-fails rest-fails empty-group; do
   run "$mode"
   check "$mode fails the run" 1 "$?"
 done
+printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$work/bin/xcbeautify"
+run crashes
+check "a test process that died is named, though xcbeautify hides it" 5 \
+  "$(grep -c 'Restarting after unexpected exit in SlowTests' "$work/out")"
+
+mkdir "$work/tests"
+suite() { # suite NAME TESTS [IMPORT]
+  printf '%s\n@Suite\nstruct %s {\n' "${3:-import GraphcodeKit}" "$1"
+  for ((index = 0; index < $2; index++)); do printf '  @Test func t%s() {}\n' "$index"; done
+  printf '}\n'
+}
+suite SlowTests 1 >"$work/tests/Slow.swift"
+suite MediumTests 1 >"$work/tests/Medium.swift"
+suite QuickTests 3 >"$work/tests/Quick.swift"
+suite ScreenTests 9 '@testable import graphcode' >"$work/tests/Screen.swift"
+suite TimedScreenTests 1 '@testable import graphcode' >"$work/tests/TimedScreen.swift"
+printf 'extension QuickTests {\n  @Test func more() {}\n}\nstruct Helper {}\n' >"$work/tests/More.swift"
+printf '# comment\n50.0 SlowTests\n30 MediumTests\n25 TimedScreenTests\n99 GoneTests\n' >"$work/seconds"
+split() { python3 "$here/../split-macos-tests.py" --tests "$work/tests" --seconds "$work/seconds" "$@"; }
+check "puts the longest suites first, each in the emptiest group" \
+  "SlowTests|MediumTests|" "$(split --groups 3 | tr '\n' '|')"
+check "an app suite leaves the last group only when it is timed" \
+  "SlowTests|MediumTests|TimedScreenTests|QuickTests|" "$(split --groups 5 | tr '\n' '|')"
+check "stops when there are more groups than suites" 1 "$(split --groups 9 >/dev/null 2>&1; echo $?)"
+printf 'Suite SlowTests passed after 7.25 seconds.\nSuite QuickTests passed after 0.5 seconds.\n' >"$work/run.log"
+check "measures the slow suites of a run" "7.2 SlowTests" \
+  "$(python3 "$here/../split-macos-tests.py" --measure "$work/run.log")"
 
 echo "run-macos-tests: $passed passed, $failed failed"
 [[ $failed -eq 0 ]]
