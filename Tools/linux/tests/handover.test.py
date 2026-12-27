@@ -34,7 +34,7 @@ import threading
 import time
 import traceback
 
-CAPABILITIES = ["handover.v1"]
+CAPABILITIES = ["handover.v1", "hosts.v1"]
 TO_HOST = [
     "check", "hostFiles", "freeze", "fence", "copy", "compare", "install", "service", "settings",
     "own", "take", "start", "deliver", "finish", "close"]
@@ -199,6 +199,7 @@ class Window:
     def __init__(self, path, projects):
         self.path, self.projects = path, projects
         self.told, self.changed = [], threading.Condition()
+        self.updates = []
         self.socket, self.ready, self.closed = None, False, False
         threading.Thread(target=self.stay, daemon=True).start()
 
@@ -231,6 +232,8 @@ class Window:
                 if kind == "underWay":
                     self.ready = True
                 self.told.append((kind, value))
+            elif "hostsChanged" in event:
+                self.updates += [host.get("update") for host in event["hostsChanged"]["_0"]]
             elif "errorOccurred" in event:
                 self.told.append(("error", event["errorOccurred"]["_0"]))
             self.changed.notify_all()
@@ -431,6 +434,10 @@ class Mac:
             open(path, "w").close()
         elif os.path.exists(path):
             os.remove(path)
+
+    def keep_hosts_up_to_date(self, is_on):
+        with open(f"{self.support}/settings.json", "w") as file:
+            json.dump({"keepsLinuxHostsUpToDate": is_on}, file)
 
     @property
     def environment(self):
@@ -1069,6 +1076,8 @@ class World:
         self.same(f"{title}: every mark on the host is closed", still, [])
 
     def update(self, version):
+        """By hand. The one by itself could come first."""
+        self.mac.keep_hosts_up_to_date(False)
         self.mac.stop()
         self.mac.version = version
         self.mac.start()
@@ -1204,6 +1213,42 @@ def there_and_back(world):
     world.update("1.0.2")
     world.remove()
     world.reaches(world.busy, world.loops[0], "a last word")
+
+
+def updated_by_itself(world):
+    """A newer Mac updates the host without a request, also when it dies in the middle, and not
+    while the setting is off."""
+    world.make_project()
+    world.move("handOver")
+    host, mac = world.host, world.mac
+    runs_it = lambda version: host.version().startswith(f"{version}-")  # noqa: E731
+
+    def restart(version, number=signal.SIGTERM):
+        mac.stop(number)
+        mac.version = version
+        mac.start()
+
+    restart("1.0.1")
+    world.same("the host gets the Mac's version", bool(until(lambda: runs_it("1.0.1"), 300, 1)), True)
+    shown = until(lambda: world.window.updates[-1:] == [None] and [u for u in world.window.updates if u], 60, 1) or []
+    world.same("the app was told that it is under way, and that it is over", shown[:1], [{"version": "1.0.1"}])
+    world.same("nobody had asked", [e for e in world.window.told if e[0] == "hostUpdate"], [])
+    world.same("it keeps both loops' process ids", host.sessions(), world.before)
+
+    mac.keep_hosts_up_to_date(False)
+    restart("1.0.2")
+    time.sleep(75)
+    world.same("nothing happens with the setting off", runs_it("1.0.1"), True)
+    mac.keep_hosts_up_to_date(True)
+    state = lambda: host.read(".graphcode/host-setup/state")  # noqa: E731
+    starting = until(lambda: "phase=starting" in state() or runs_it("1.0.2"), 300, 0.05)
+    world.expect("the host starts the new version", starting and "phase=starting" in state(), state())
+    restart("1.0.2", signal.SIGKILL)
+    world.same("it is there though the Mac died meanwhile", bool(until(lambda: runs_it("1.0.2"), 300, 1)), True)
+    time.sleep(60)
+    world.same("no failure was shown", [u for u in world.window.updates if u and "failure" in u], [])
+    world.check("host", "after both updates")
+    world.reaches(world.busy, world.loops[0], "a word after the updates")
 
 
 def in_every_step(world, name, kind, act):
@@ -1882,6 +1927,7 @@ SCENARIOS = {
     "there_and_back": (there_and_back, "systemd"),
     "without_systemd": (there_and_back, "detached"),
     "made_on_host": (made_on_host, "systemd"),
+    "updated_by_itself": (updated_by_itself, "systemd"),
     "mac_killed": (mac_killed, "systemd"),
     "mac_killed_delivering": (mac_killed_delivering, "systemd"),
     "host_killed": (host_killed, "systemd"),

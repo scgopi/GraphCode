@@ -17,6 +17,8 @@ struct HandoverState: Equatable {
   var unseen: [String: HandoverProgress] = [:]
   /// Work on a host's daemon, by the project it was asked for. It outlives its sheet.
   var chores: [String: Chore] = [:]
+  /// Failed updates that nobody had asked for and that were looked at, by host.
+  var seenUpdates: [String: HostStatus.Update] = [:]
   /// By project, because it outlives the sheet it was asked for in.
   var callOffs: [String: CallOff] = [:]
   var sheet: Sheet?
@@ -127,8 +129,22 @@ extension AppFeature.State {
     let name =
       RemoteProjectLocation.parse(projectPath: host).map(DelegatedProjects.host(of:)) ?? host
     let there = handover.chores.filter { $0.key.hasPrefix(name + "/") }
-    return (there.first { $0.value.isRunning } ?? there.min { $0.key < $1.key })
-      .map { ($0.key, $0.value) }
+    if let asked = there.first(where: { $0.value.isRunning }) ?? there.min(by: { $0.key < $1.key })
+    {
+      return (asked.key, asked.value)
+    }
+    guard let status = hosts.first(where: { $0.host == name }), let update = status.update,
+      handover.seenUpdates[name] != update
+    else { return nil }
+    return (pathOn(status), .init(purpose: .update, refusal: update.failure))
+  }
+
+  /// What a project's own row says: what was asked for there, or an update of its host that
+  /// nobody asked for.
+  func choreOnRow(_ path: String) -> HandoverState.Chore? {
+    if let asked = handover.chores[path] { return asked }
+    guard let (asked, chore) = chore(on: path), handover.chores[asked] == nil else { return nil }
+    return chore
   }
 
   private func hasRunningChore(_ path: String) -> Bool {
@@ -155,6 +171,7 @@ extension AppFeature {
       case .daemonEvent(.handover(let event)):
         return take(event, &state)
       case .daemonEvent(.hostsChanged(let hosts)):
+        settleUnaskedUpdate(by: hosts, &state)
         return settleChores(by: hosts, &state)
       case .handover(let action):
         return handle(action, &state)
@@ -239,7 +256,12 @@ extension AppFeature {
       state.handover.sheet = .init(
         path: asked, purpose: chore.purpose,
         stage: chore.refusal.map { .failed($0) } ?? .running(nil))
-      if !chore.isRunning { state.handover.chores[asked] = nil }
+      guard !chore.isRunning else { return }
+      if state.handover.chores.removeValue(forKey: asked) == nil,
+        let host = state.hosts.first(where: { path.hasPrefix($0.host + "/") })
+      {
+        state.handover.seenUpdates[host.host] = host.update
+      }
     }
   }
 
@@ -324,6 +346,23 @@ extension AppFeature {
       state.handover.chores[path] = .init(purpose: purpose, refusal: refusal)
     }
     return .cancel(id: HandoverState.CancelID.chore(path))
+  }
+
+  /// The open sheet of an update that nobody asked for. One that is tried again later only
+  /// closes it: the row shows the next try.
+  private func settleUnaskedUpdate(by hosts: [HostStatus], _ state: inout State) {
+    guard let sheet = state.handover.sheet, sheet.purpose == .update, case .running = sheet.stage,
+      state.handover.chores[sheet.path] == nil,
+      let host = hosts.first(where: { sheet.path.hasPrefix($0.host + "/") })
+    else { return }
+    if let failure = host.update?.failure {
+      state.handover.sheet?.stage = .failed(failure)
+      state.handover.seenUpdates[host.host] = host.update
+    } else if host.update == nil {
+      let isDone = host.version == state.handover.macVersion
+      state.handover.sheet = isDone ? state.handover.sheet : nil
+      state.handover.sheet?.stage = .over(.finished)
+    }
   }
 
   /// The answer goes to the connection that asked, and is lost with it. The host then still

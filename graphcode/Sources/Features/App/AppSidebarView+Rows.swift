@@ -67,7 +67,7 @@ extension AppSidebarView {
       Spacer()
       HandoverMark(
         progress: store.handover.underWay[project.id], unseen: store.handover.unseen[project.id],
-        chore: store.handover.chores[project.id], callOff: store.handover.callOffs[project.id]
+        chore: store.state.choreOnRow(project.id), callOff: store.handover.callOffs[project.id]
       ) { store.send(.handover(.progressTapped(project.id))) }
       if let host = project.host, host.waitingMessages > 0 {
         Label("\(host.waitingMessages)", systemImage: "envelope")
@@ -134,7 +134,7 @@ extension AppSidebarView {
         if let host = store.hosts.first(where: { $0.project(path) != nil }) {
           HStack(spacing: 6) {
             ProjectWithoutRow(status: host, path: path) { show(path) }
-            mark(path, store.handover.chores[path])
+            mark(path, store.state.choreOnRow(path))
           }
           .contextMenu {
             Button("Show") { show(path) }

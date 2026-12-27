@@ -338,8 +338,9 @@ front of each `graphcode` command on the Mac.
 
 ### e. A new version of GraphCode
 
-Do this when a newer beta comes out while your project runs on the Linux machine. After an update of
-GraphCode on the Mac, the Linux machine keeps its older version and goes on working until you update it.
+Do this when a newer beta comes out while your project runs on the Linux machine. From 0.1.92-beta3 on,
+the Mac brings the machine to its own version by itself. Until that is done, the machine goes on
+working with its older version.
 
 **Linux,** before:
 
@@ -348,13 +349,35 @@ readlink ~/.graphcode/current
 zsh -l -i -c 'zmx ls'
 ```
 
+**By itself:**
+
+1. Update GraphCode on the Mac and open it. Do nothing else.
+2. **[screen]** About half a minute after the machine is connected, the row says **Updating…**. That can
+   take many minutes. You can go on working. Handing over and taking back wait until it is done.
+3. The row says nothing any more when the machine runs the new version.
+
+A machine that is away is updated when it is connected again. When the connection is lost in the middle,
+the Mac tries again by itself, at first after a minute, later once an hour. Several machines are updated
+one after the other.
+
+If the row says **Not updated**, click it to read why, and send us that text. The Mac does not try that
+version again on this machine by itself. If the new version did not start there, your other machines wait
+too, until you have updated one of them by hand.
+
+To turn it off: **Settings**, **Keep Linux hosts up to date**. The switch is there only while the
+feature is on.
+
+**By hand,** when it is turned off, or after **Not updated**:
+
 1. Update GraphCode on the Mac and open it.
 2. **[screen]** In the project's menu choose **Update GraphCode on This Host…**. It is there only when
    the machine is connected and its version is known and older than the Mac's.
 3. The sheet names both versions: "build-box runs GraphCode … This Mac has …". Choose **Update**.
 4. The row says **Updating…**. It can take many minutes, at most 48. It cannot be called off.
 
-It ends with "build-box runs GraphCode … now." Then run the two commands on **Linux** again:
+It ends with "build-box runs GraphCode … now."
+
+After either way run the two commands on **Linux** again:
 
 - [ ] `current` points to the new version.
 - [ ] `zmx ls` lists the same sessions, and your loops went on working.
@@ -510,6 +533,6 @@ texts, their conversations' ids or your shell's settings.
 | `pmset` | On a Mac that had not slept, so it printed nothing |
 | Collecting the logs | With test logs on a Mac, where the service lines are missing. Names were taken out, and no message text was in the log |
 | The menus, sheets and rows of steps 4 to 7 | Not run. The words are from the app's code, compared with pictures of some of the sheets |
-| Updating the Linux machine (5e) | The update itself in our automatic tests on Linux. Not from the app's menu |
+| Updating the Linux machine (5e) | By itself and by request in our automatic tests on Linux, with two real daemons. Not from the app's menu, and not with a real release |
 | A whole handover, there and back (steps 4 and 6) | In our automatic tests on Linux: two real GraphCode daemons, the "Mac's" and the machine's, over real `ssh`, with a stand-in for the agent. Also with the link cut (24 of 24 went well), with either daemon killed in most of the steps, and with the link cut 104 times in an hour. Sessions kept running. In one earlier run a post was lost when a daemon was killed; it did not happen again in 13 repeats, and the cause is not proven |
 | The same with your Mac, your Linux machine and a real agent | **Not run.** Nor the Mac's sleep, nor a restart of the Linux machine. That is what this test is for |

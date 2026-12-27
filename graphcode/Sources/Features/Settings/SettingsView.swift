@@ -239,6 +239,19 @@ struct SettingsView: View {
         .foregroundStyle(.secondary)
       }
 
+      if RemoteDaemons.isRampedOn {
+        Section {
+          Toggle("Keep Linux hosts up to date", isOn: $model.settings.keepsLinuxHostsUpToDate)
+        } footer: {
+          Text(
+            "On, a machine that runs a project for this Mac gets this Mac's version of GraphCode "
+              + "by itself. Its loops keep their sessions. Off, update it from the project's menu."
+          )
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        }
+      }
+
     }
     .formStyle(.grouped)
   }

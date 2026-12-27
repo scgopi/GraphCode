@@ -527,6 +527,10 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
   /// assertion without restarting anything.
   public var keepsMacAwakeWhileLoopsRun: Bool
 
+  /// Whether `graphcoded` brings the hosts it handed projects over to up to its own version
+  /// without being asked (`HostAutoUpdate`).
+  public var keepsLinuxHostsUpToDate: Bool
+
   // There is deliberately no window-opacity setting here any more. graphcode used to own
   // one and apply it as `NSWindow.alphaValue`, which fades the whole window — terminal
   // text included — rather than only the background behind it. Ghostty already has
@@ -555,6 +559,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     daemonHeartbeatEnabled: Bool = false,
     mailroomEnabled: Bool = true,
     keepsMacAwakeWhileLoopsRun: Bool = false,
+    keepsLinuxHostsUpToDate: Bool = true,
     endsResolvedSessionsAfterMinutes: Int = 10,
     worktreePolicies: [String: WorktreeHygienePolicy] = [:]
   ) {
@@ -579,6 +584,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     self.daemonHeartbeatEnabled = daemonHeartbeatEnabled
     self.mailroomEnabled = mailroomEnabled
     self.keepsMacAwakeWhileLoopsRun = keepsMacAwakeWhileLoopsRun
+    self.keepsLinuxHostsUpToDate = keepsLinuxHostsUpToDate
     self.worktreePolicies = worktreePolicies
   }
 
@@ -653,6 +659,8 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     // start holding a power assertion on a machine whose owner did not choose that.
     keepsMacAwakeWhileLoopsRun =
       try container.decodeIfPresent(Bool.self, forKey: .keepsMacAwakeWhileLoopsRun) ?? false
+    keepsLinuxHostsUpToDate =
+      try container.decodeIfPresent(Bool.self, forKey: .keepsLinuxHostsUpToDate) ?? true
     worktreePolicies =
       try container.decodeIfPresent(
         [String: WorktreeHygienePolicy].self, forKey: .worktreePolicies) ?? [:]

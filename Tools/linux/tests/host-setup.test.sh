@@ -227,6 +227,9 @@ whole_life() { # systemd|detached
   kept_through "a crash" "$before"
 
   has "without the flag a version is not started" "$(drive_flag_off start "$second")" '^error=.*not turned on'
+  out="$(as_script start "$second" update 0.9.9-aaaaaaaa </dev/null)"
+  has "nor over another version than the caller saw" "$out" '^gc:error=version-changed$'
+  has "which it names" "$out" "^gc:detail=$second\$"
   out="$(drive_flag_off update "$work/files-1.1.0" 1.1.0)"
   has "but the host is updated" "$out" '^running=1\.1\.0-[0-9a-f]{8}$'
   expect "which reports no lost session" "$(value sessions_lost "$out")" ""

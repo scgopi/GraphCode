@@ -73,21 +73,24 @@ public struct HostSetup: Sendable {
   }
 
   private func start(
-    _ id: String, updating list: DelegatedProjects?
+    _ id: String, updating list: DelegatedProjects?, replacing seen: String? = nil
   ) async throws -> HostSetupAnswer {
     guard HostArchive.isSafe(id) else { throw HostSetupError.failed(.init(code: "bad-request")) }
-    return try await run(.start, [id], updating: list)
+    return try await run(.start, [id], updating: list, replacing: seen)
   }
 
   /// Brings the daemon of a host in `list` to the version of `files`, with every safeguard of
   /// `install` and `start`. Not behind the ramp, since a project may have to be taken back
   /// from a host that is too old for it. It cannot set up a host: the script there looks for
   /// our daemon itself before it writes anything.
+  ///
+  /// `seen` is the version there that the caller compared with its own.
   @discardableResult
   public func update(
-    to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects()
+    to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects(),
+    replacing seen: String? = nil
   ) async throws -> HostSetupAnswer {
-    try await start(try await install(files, updating: list), updating: list)
+    try await start(try await install(files, updating: list), updating: list, replacing: seen)
   }
 
   @discardableResult
@@ -194,19 +197,21 @@ public struct HostSetup: Sendable {
 
   private func run(
     _ step: Step, _ arguments: [String] = [], input: Data? = nil,
-    updating list: DelegatedProjects? = nil
+    updating list: DelegatedProjects? = nil, replacing seen: String? = nil
   ) async throws -> HostSetupAnswer {
-    try Self.answer(from: try await output(step, arguments, input: input, updating: list))
+    try Self.answer(
+      from: try await output(step, arguments, input: input, updating: list, replacing: seen))
   }
 
   private func output(
     _ step: Step, _ arguments: [String] = [], input: Data? = nil,
-    updating list: DelegatedProjects? = nil
+    updating list: DelegatedProjects? = nil, replacing seen: String? = nil
   ) async throws -> ProcessResult {
     var arguments = arguments
     if let list {
       guard list.lists(location) == true else { throw HostSetupError.notListed }
       if step != .check { arguments.append("update") }
+      if let seen { arguments.append(seen) }
     } else if step.isRamped, !RemoteDaemons.isRampedOn {
       throw HostSetupError.notEnabled
     }
@@ -297,6 +302,8 @@ extension HostSetupError.Failure {
       return "The new daemon does not run on this host. Nothing was installed.\(reason)"
     case "damaged-install":
       return "The files of the running version were changed on the host. Install another version."
+    case "version-changed":
+      return "The host got another version in the meantime. Nothing was started. Look again."
     case "not-installed": return "That version is not installed on the host, or is damaged."
     case "foreign-daemon", "foreign-unit":
       return "The host has a graphcoded that GraphCode did not install. Remove it first.\(reason)"
