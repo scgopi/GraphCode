@@ -13,3 +13,7 @@ buttondown_username: scgopi
 
 plugins:
   - jekyll-sitemap
+
+# Readable in the repository, not a page of the site.
+exclude:
+  - remote-daemons-linux-test.md
