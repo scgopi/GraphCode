@@ -188,7 +188,8 @@ private let goodHost = """
     let id = "0.1.92-\(sum.prefix(8))"
     try await delegated { list in
       let answer = try await RemoteDaemons.$rampOverride.withValue(isRampedOn) {
-        try await HostSetup(location: location, runner: runner).update(to: Files(), listed: list)
+        try await HostSetup(location: location, runner: runner).update(
+          to: Files(), listed: list, replacing: "0.1.91-aa")
       }
       #expect(answer["running"] == "new")
     }
@@ -197,7 +198,8 @@ private let goodHost = """
     }
     #expect(
       steps == [
-        "'check'", "'receive' '\(id)' '7' '\(sum)' 'update'", "'start' '\(id)' 'update'",
+        "'check'", "'receive' '\(id)' '7' '\(sum)' 'update'",
+        "'start' '\(id)' 'update' '0.1.91-aa'",
       ])
   }
 

@@ -169,6 +169,83 @@ struct HostChoreTests {
     #expect(removing.withState { $0.handover.chores.isEmpty })
   }
 
+  private func tellUpdate(
+    _ store: StoreOf<AppFeature>, _ update: HostStatus.Update?, version: String = "0.1.91"
+  ) {
+    store.send(
+      .daemonEvent(
+        .hostsChanged([
+          HostStatus(
+            host: Self.host, state: .connected,
+            projects: [.init(path: Self.path), .init(path: Self.other)], version: version,
+            update: update)
+        ])))
+  }
+
+  private func row(_ store: StoreOf<AppFeature>, _ path: String = Self.path) -> String? {
+    store.withState {
+      HandoverMark(progress: nil, unseen: nil, chore: $0.choreOnRow(path), onTap: {}).words
+    }
+  }
+
+  @Test func anUpdateThatNobodyAskedForIsShownLikeOneByHand() {
+    let store = store()
+    tellUpdate(store, .init(version: "0.1.92"))
+    for path in [Self.path, Self.other] {
+      #expect(row(store, path) == "Updating…")
+      #expect(store.withState { $0.versionsToUpdate(path) } == nil)
+    }
+    store.send(.handover(.progressTapped(Self.path)))
+    #expect(stage(store) == .running(nil))
+    store.send(.handover(.closed))
+
+    tellUpdate(store, .init(version: "0.1.92", failure: "It did not start."))
+    #expect(row(store) == "Not updated")
+    #expect(store.withState { $0.versionsToUpdate(Self.path) } != nil)
+    store.send(.handover(.progressTapped(Self.path)))
+    #expect(stage(store) == .failed("It did not start."))
+    #expect(row(store) == nil)
+    tellUpdate(store, .init(version: "0.1.92", failure: "It did not start."))
+    #expect(row(store) == nil)
+    #expect(store.withState { $0.versionsToUpdate(Self.path) } != nil)
+    tellUpdate(store, .init(version: "0.1.93", failure: "It did not start."))
+    #expect(row(store) == "Not updated")
+  }
+
+  @Test func anUpdateThatNobodyAskedForEndsQuietly() {
+    let store = store()
+    tellUpdate(store, .init(version: "0.1.92"))
+    store.send(.handover(.progressTapped(Self.path)))
+    tellUpdate(store, nil, version: "0.1.92")
+    #expect(row(store) == nil)
+    #expect(stage(store) == .over(.finished))
+  }
+
+  @Test func theSheetOfAnUpdateThatNobodyAskedForFollowsIt() {
+    let store = store()
+    tellUpdate(store, .init(version: "0.1.92"))
+    store.send(.handover(.progressTapped(Self.path)))
+    tellUpdate(store, .init(version: "0.1.92", failure: "It did not start."))
+    #expect(stage(store) == .failed("It did not start."))
+    #expect(row(store) == nil)
+
+    tellUpdate(store, .init(version: "0.1.92"))
+    store.send(.handover(.progressTapped(Self.path)))
+    tellUpdate(store, nil)
+    #expect(stage(store) == nil)
+    #expect(row(store) == nil)
+  }
+
+  /// One by hand on one project keeps its place, and is not shown on the others.
+  @Test func whatWasAskedForGoesBeforeWhatWasNot() async {
+    let store = store()
+    await start(.updateTapped(Self.other), store)
+    store.send(.handover(.closed))
+    tellUpdate(store, .init(version: "0.1.92", failure: "earlier"))
+    #expect(row(store, Self.other) == "Updating…")
+    #expect(row(store) == nil)
+  }
+
   @Test func theListSaysWhyTheDaemonCannotBeRemovedYet() {
     let store = store()
     #expect(store.withState { $0.removalObstacle(Self.path) }?.contains("a project") == true)
