@@ -42,6 +42,9 @@ export class Transcript {
       case "permissionResolved":
         this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
         return;
+      case "permissionDecided":
+        this.line(`  ${record.decision === "allow" ? "✓ Auto allowed" : "✗ Auto declined"} ${record.subject} — ${record.reason}`);
+        return;
       case "goalCheck":
         this.line(`  ◎ Goal check · ${record.met ? "holds" : "not yet"} · ${record.clauses.filter((c) => c.met).length}/${record.clauses.length}`);
         return;

@@ -79,6 +79,13 @@ export type NodEvent =
       answerableFromCard: boolean;
     }
   | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  | {
+      type: "permissionDecided";
+      kind: NodPermissionKind;
+      subject: string;
+      decision: "allow" | "deny";
+      reason: string;
+    }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
   | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string }
   | {

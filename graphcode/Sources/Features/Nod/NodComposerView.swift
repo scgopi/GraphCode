@@ -102,7 +102,7 @@ struct NodComposerView: View {
 
       Menu {
         Button("Ask before edits") { store.send(.delegate(.editPolicyChosen(.reviewHunks))) }
-        Button("Auto-accept edits") { store.send(.delegate(.editPolicyChosen(.auto))) }
+        Button("Auto: Nod decides, asks if risky") { store.send(.delegate(.editPolicyChosen(.auto))) }
       } label: {
         NodChip { Text("\(Self.editPolicyLabel(store.editPolicy)) ▾") }
       }

@@ -54,6 +54,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
 | `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
 | `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
+| `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
 | `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?` | |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1) | running totals for the run, so the newest one is the answer |

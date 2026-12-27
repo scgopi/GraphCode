@@ -47,6 +47,8 @@ export interface RuntimeOptions {
   projectPath?: string;
   /** graphcoded's socket; a client on the default socket when absent. */
   daemon?: GraphDaemon;
+  /** The settings as they are now; without it, the ones the session started with. */
+  currentSettings?: () => NodSettings;
   /** Read per call, so Settings › Agents › Nod applies without a restart. */
   messagesOtherLoops?: () => MessagePolicy;
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
@@ -90,6 +92,8 @@ export class NodRuntime {
   private closed = false;
   private idleWaiters: (() => void)[] = [];
   private readonly unattended: boolean;
+  private readonly settings: () => NodSettings;
+  private lastRequest = "";
   private readonly graph: GraphcodeToolContext;
   /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
   private drafts = new Map<string, string>();
@@ -97,8 +101,13 @@ export class NodRuntime {
   constructor(private readonly options: RuntimeOptions) {
     const { log, settings, cwd } = options;
     this.unattended = options.unattended ?? options.loopType === "timed";
+    this.settings = options.currentSettings ?? (() => settings);
     this.gate = new PermissionGate({
-      settings,
+      settings: this.settings,
+      auto: {
+        judge: (prompt) => options.engine.ask(prompt, options.engine.kind === "claude" ? "haiku" : undefined),
+        task: () => [this.goal?.goal, this.lastRequest].filter(Boolean).join("\n\n"),
+      },
       worktree: cwd,
       unattended: this.unattended,
       log,
@@ -223,6 +232,7 @@ export class NodRuntime {
   /** A user message: queued for the next turn, or steered into this one at a tool boundary. */
   send(text: string, delivery: NodDelivery, attachments: NodAttachment[] = [], origin?: NodTurnOrigin, fromNodeID?: string): void {
     this.options.log.append({ type: "userMessage", id: randomUUID(), text, delivery, attachments, fromNodeID });
+    if (!fromNodeID) this.lastRequest = text;
     this.goalContinuations = 0;
     if (delivery === "steer" && this.busy) {
       this.steerBuffer.push(text);
@@ -383,7 +393,7 @@ export class NodRuntime {
         this.fail({ kind: "permissionUnavailable", message: verdict.message });
         return { allow: false, message: verdict.message, interrupt: true };
       case "stage": {
-        const auto = this.options.settings.editsInWorktree === "auto";
+        const auto = this.settings().editsInWorktree === "auto";
         if (!request.edit) {
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.

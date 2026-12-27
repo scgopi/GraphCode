@@ -71,6 +71,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const settings = loadSettings();
+  let latestSettings = settings;
   const engineKind = (values.engine ?? settings.engine) as NodEngineKind;
   if (engineKind !== "claude" && engineKind !== "copilot") throw new Error(`unknown engine ${engineKind}`);
 
@@ -126,7 +127,8 @@ async function main(argv: string[]): Promise<number> {
     inherit: values.inherit && !values.resume ? readBrief(values.inherit) : undefined,
     unattended: values.unattended || undefined,
     projectPath: process.env.NOD_PROJECT_PATH || undefined,
-    messagesOtherLoops: () => loadSettings().messagesOtherLoops,
+    currentSettings: () => (latestSettings = loadSettings(undefined, latestSettings)),
+    messagesOtherLoops: () => loadSettings(undefined, latestSettings).messagesOtherLoops,
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));

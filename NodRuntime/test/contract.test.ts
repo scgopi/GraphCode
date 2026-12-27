@@ -19,6 +19,7 @@ const everyEvent: NodEvent[] = [
   { type: "hunkResolved", hunkID: "h1", decision: "comment", note: "use 51" },
   { type: "permissionAsked", askID: "p1", kind: "editOutsideWorktree", subject: "/etc/hosts", reason: "r", answerableFromCard: false },
   { type: "permissionResolved", askID: "p1", decision: "alwaysAllow" },
+  { type: "permissionDecided", kind: "shell", subject: "swift test", decision: "allow", reason: "Runs the tests." },
   { type: "goalCheck", turn: 1, evaluatorModel: "haiku", clauses: [{ text: "a", met: true, evidence: "e" }, { text: "b", met: false }], met: false },
   { type: "turnEnded", turn: 1, filesChanged: 1, added: 2, removed: 1, summary: "s" },
   { type: "usage", inputTokens: 10, outputTokens: 5, costUSD: 0.01, premiumRequests: 1, contextUsed: 0.42 },

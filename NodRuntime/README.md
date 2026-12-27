@@ -98,6 +98,13 @@ bun src/main.ts -p "hello"     # from source
   loops (and `--unattended` composite children) fail the run with `permissionUnavailable`
   instead of waiting. *Always allow* holds for the session; persisting it to the allowlist
   is the app's job when it sees `permissionResolved {alwaysAllow}`.
+- **Auto mode** (`editsInWorktree: auto`, `autoDecider.ts`) answers what is set to `ask`, for
+  shell, network, out-of-worktree edits and project MCP tools; `always`, `never` and messages to
+  other loops are unchanged. Plain reads run on rules, and credentials, destructive, publishing
+  or remote commands always ask a human. A tool-less model call decides the rest, and asks when
+  it is unsure, unreadable or silent for 30 s. Its answers are `permissionDecided`. The
+  command rules are pattern matching, a backstop and not a sandbox. The policy is read on
+  every call, so changing it applies to a running chat.
 - **The goal** (`--goal-file`) is re-split into clauses on every stop and judged by the
   evaluator model (`goalEvaluatorModel`, default Haiku on Claude) from the agent's last
   message and recent tool results. Anything the judge doesn't clearly mark met counts as

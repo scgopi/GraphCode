@@ -97,6 +97,12 @@ struct NodLog {
       ])
   }
 
+  mutating func decided(_ subject: String, decision: String, reason: String) {
+    add(
+      "permissionDecided",
+      ["kind": "shell", "subject": subject, "decision": decision, "reason": reason])
+  }
+
   mutating func goalCheck(turn: Int, met: Bool, clauses: [(String, Bool, String?)]) {
     add(
       "goalCheck",

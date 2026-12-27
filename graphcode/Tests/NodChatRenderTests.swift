@@ -55,6 +55,23 @@ struct NodChatRenderTests {
   }
 
   @Test
+  func whatAutoModeDecided() throws {
+    var log = NodLog()
+    log.session()
+    log.user("fix the build", id: "u1")
+    log.turn(1)
+    log.decided("git status --short", decision: "allow", reason: "Only reads.")
+    log.tool("c1", turn: 1, tool: "Bash", title: "git status --short", status: "ok")
+    log.decided(
+      "npx some-unrelated-tool --install", decision: "deny", reason: "Not part of this task.")
+    log.say("The build is fixed.", turn: 1, id: "m1")
+    log.endTurn(1)
+    try render(
+      "11-auto-decisions", width: 900, height: 480,
+      NodChatPaneView(store: store(log), projectName: "graphcode"))
+  }
+
+  @Test
   func theGoalHeaderOpenWithAToolCardOpen() throws {
     let pane = NodChatPaneView(
       store: store(.monetization) {

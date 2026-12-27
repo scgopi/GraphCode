@@ -41,6 +41,7 @@ struct NodTranscript: Equatable {
     case tool(ToolCard)
     case hunk(HunkCard)
     case permission(PermissionCard)
+    case autoDecision(AutoDecision)
     case goalCheck(NodEvent.GoalCheck)
     case plan(NodEvent.PlanProposed)
     case mailDraft(NodEvent.MailDraft)
@@ -52,6 +53,7 @@ struct NodTranscript: Equatable {
       case .tool(let card): return "tool:\(card.call.callID)"
       case .hunk(let card): return "hunk:\(card.staged.hunkID)"
       case .permission(let card): return "ask:\(card.ask.askID)"
+      case .autoDecision(let decision): return "auto:\(decision.seq)"
       case .goalCheck(let check): return "goal:\(check.turn)"
       case .plan(let plan): return "plan:\(plan.planID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
@@ -84,6 +86,12 @@ struct NodTranscript: Equatable {
   struct PermissionCard: Equatable {
     var ask: NodEvent.PermissionAsked
     var decision: NodPermissionDecision?
+  }
+
+  struct AutoDecision: Equatable {
+    /// The record's own number: the same command can be decided twice in one turn.
+    var seq: Int
+    var decided: NodEvent.PermissionDecided
   }
 
   private(set) var session: Session?
@@ -172,6 +180,8 @@ struct NodTranscript: Equatable {
     case .toolCall(let call): append(.tool(ToolCard(call: call)), toTurn: call.turn)
     case .hunkStaged(let staged): append(.hunk(HunkCard(staged: staged)), toTurn: staged.turn)
     case .permissionAsked(let ask): append(.permission(PermissionCard(ask: ask)), toTurn: openTurn)
+    case .permissionDecided(let decided):
+      append(.autoDecision(AutoDecision(seq: lastSeq, decided: decided)), toTurn: openTurn)
     case .goalCheck(let check): recordGoalCheck(check)
     case .planProposed(let plan): append(.plan(plan), toTurn: openTurn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)

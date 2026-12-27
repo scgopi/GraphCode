@@ -251,6 +251,8 @@ struct NodChatPaneView: View {
       NodPermissionCardView(card: card, projectName: projectName) {
         store.send(.permissionDecided(askID: card.ask.askID, $0))
       }
+    case .autoDecision(let decision):
+      NodAutoDecisionRow(decided: decision.decided)
     case .goalCheck(let check):
       NodGoalCheckCardView(
         check: check, goalTint: goalTint,

@@ -293,6 +293,19 @@ public enum NodEvent: Equatable, Sendable {
     public var decision: NodPermissionDecision
   }
 
+  /// Auto mode answered instead of a human: nothing waits on it, it only says what Nod did.
+  public struct PermissionDecided: Codable, Equatable, Sendable {
+    public enum Decision: String, Codable, Sendable {
+      case allow
+      case deny
+    }
+
+    public var kind: NodPermissionKind
+    public var subject: String
+    public var decision: Decision
+    public var reason: String
+  }
+
   public struct GoalCheck: Codable, Equatable, Sendable {
     public var turn: Int
     public var evaluatorModel: String
@@ -359,6 +372,7 @@ public enum NodEvent: Equatable, Sendable {
   case hunkResolved(HunkResolved)
   case permissionAsked(PermissionAsked)
   case permissionResolved(PermissionResolved)
+  case permissionDecided(PermissionDecided)
   case goalCheck(GoalCheck)
   case turnEnded(TurnEnded)
   case usage(Usage)
@@ -505,6 +519,7 @@ extension NodEvent: Codable {
     case .hunkResolved: return "hunkResolved"
     case .permissionAsked: return "permissionAsked"
     case .permissionResolved: return "permissionResolved"
+    case .permissionDecided: return "permissionDecided"
     case .goalCheck: return "goalCheck"
     case .turnEnded: return "turnEnded"
     case .usage: return "usage"
@@ -530,6 +545,7 @@ extension NodEvent: Codable {
     case "hunkResolved": self = .hunkResolved(try .init(from: decoder))
     case "permissionAsked": self = .permissionAsked(try .init(from: decoder))
     case "permissionResolved": self = .permissionResolved(try .init(from: decoder))
+    case "permissionDecided": self = .permissionDecided(try .init(from: decoder))
     case "goalCheck": self = .goalCheck(try .init(from: decoder))
     case "turnEnded": self = .turnEnded(try .init(from: decoder))
     case "usage": self = .usage(try .init(from: decoder))
@@ -556,6 +572,7 @@ extension NodEvent: Codable {
     case .hunkResolved(let payload): try payload.encode(to: encoder)
     case .permissionAsked(let payload): try payload.encode(to: encoder)
     case .permissionResolved(let payload): try payload.encode(to: encoder)
+    case .permissionDecided(let payload): try payload.encode(to: encoder)
     case .goalCheck(let payload): try payload.encode(to: encoder)
     case .turnEnded(let payload): try payload.encode(to: encoder)
     case .usage(let payload): try payload.encode(to: encoder)

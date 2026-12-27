@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { decideAutomatically, type AutoJudge } from "./autoDecider";
 import type { EventLog } from "./eventLog";
 import { serverName } from "./mcp";
 import type { NodPermissionDecision, NodPermissionKind } from "./protocol";
@@ -23,13 +24,16 @@ export type GateVerdict =
   | { verdict: "fail"; message: string };
 
 export interface GateOptions {
-  settings: NodSettings;
+  /** Read on every check, so a policy changed mid-chat applies to the next tool call. */
+  settings: () => NodSettings;
   worktree: string;
   /** Timed loops and composite children: nobody is there to answer. */
   unattended: boolean;
   log: EventLog;
   /** Called when an ask opens and when the last one closes, for presence. */
   onAwaiting?: (awaiting: boolean) => void;
+  /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
+  auto?: { judge: AutoJudge; task: () => string };
 }
 
 interface OpenAsk {
@@ -46,6 +50,7 @@ export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
   private nextID = 1;
+  private stops = 0;
 
   constructor(private readonly options: GateOptions) {}
 
@@ -54,7 +59,7 @@ export class PermissionGate {
   }
 
   async check(intent: ToolIntent): Promise<GateVerdict> {
-    const { settings } = this.options;
+    const settings = this.options.settings();
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -97,6 +102,7 @@ export class PermissionGate {
 
   /** A stopped turn takes its open asks with it. */
   denyAll(): void {
+    this.stops += 1;
     for (const askID of [...this.asks.keys()]) this.resolve(askID, "deny");
   }
 
@@ -108,6 +114,22 @@ export class PermissionGate {
 
   private async ask(kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> {
     if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
+    const { auto } = this.options;
+    if (auto && kind !== "messageLoop" && this.options.settings().editsInWorktree === "auto") {
+      const stops = this.stops;
+      const verdict = await decideAutomatically(
+        { kind, subject, worktree: this.options.worktree, task: auto.task() }, auto.judge);
+      if (stops !== this.stops) return { verdict: "deny", message: "The turn was stopped." };
+      if (verdict.decision !== "ask") {
+        this.options.log.append({
+          type: "permissionDecided", kind, subject, decision: verdict.decision, reason: verdict.reason,
+        });
+        return verdict.decision === "allow"
+          ? { verdict: "allow" }
+          : { verdict: "deny", message: `Auto mode declined to ${describe(kind)} \`${subject}\`: ${verdict.reason} Find another way, or tell the human why it is needed.` };
+      }
+      reason = verdict.reason || reason;
+    }
     if (this.options.unattended) {
       return {
         verdict: "fail",

@@ -42,6 +42,25 @@ struct NodTranscriptTests {
   }
 
   @Test
+  func whatAutoModeDecidedIsShownWithoutWaitingOnAnyone() {
+    var log = NodLog()
+    log.turn(1)
+    log.decided("swift test", decision: "allow", reason: "Runs the tests.")
+    log.decided("swift test", decision: "deny", reason: "Already ran.")
+
+    let items = log.transcript.turns[0].items
+    #expect(Set(items.map(\.id)).count == 2)
+    guard case .autoDecision(let first) = items[0], case .autoDecision(let second) = items[1]
+    else {
+      Issue.record("expected two decisions, got \(items)")
+      return
+    }
+    #expect(first.decided.decision == .allow)
+    #expect(second.decided.reason == "Already ran.")
+    #expect(log.transcript.openAsks.isEmpty)
+  }
+
+  @Test
   func aToolResultLandsOnItsCall() {
     var log = NodLog()
     log.turn(1)
