@@ -4610,7 +4610,7 @@ public actor GraphStore {
         message, to: target, resolved: true, mayWake: watchedPostID == nil)
       return
     }
-    if watchedPostID == nil, await canWakeClosedSession(of: target) {
+    if watchedPostID == nil, await canReachByWaking(target) {
       await typeAfterAcknowledging(message, to: target, resolved: true, mayWake: true)
       return
     }
@@ -4725,11 +4725,12 @@ public actor GraphStore {
     }
   }
 
-  /// Whether a message addressed to this loop alone may bring its closed session back: a
-  /// finished loop, never a stopped one, whose session is known to be gone.
-  private func canWakeClosedSession(of node: LoopNode) async -> Bool {
+  /// Whether a message addressed to this loop alone reaches a session, bringing a closed one
+  /// back if need be: a finished loop, never a stopped one. Live counts, because the message
+  /// before this one may have resumed the session since the caller looked.
+  private func canReachByWaking(_ node: LoopNode) async -> Bool {
     guard isWakeable(node) else { return false }
-    return await closedSessionLiveness(of: node) == .absent
+    return await closedSessionLiveness(of: node) != .unknown
   }
 
   private func isWakeable(_ node: LoopNode) -> Bool {
@@ -5206,7 +5207,7 @@ public actor GraphStore {
       hasSession =
         await withDeadline(livenessDeadline) { await self.hasSessionToTypeInto(target) } ?? false
     }
-    let wakes = send.isBroadcast ? false : await canWakeClosedSession(of: target)
+    let wakes = send.isBroadcast ? false : await canReachByWaking(target)
     if hasSession || wakes {
       await typeLogged(
         send.text, to: target.id, resolved: true, mayWake: !send.isBroadcast,

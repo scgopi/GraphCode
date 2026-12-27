@@ -17,6 +17,7 @@ struct WakeOnSendTests {
     let resumed = LockIsolated<[LoopNode]>([])
     let memory = LockIsolated<[String]>([])
     let isEnding = LockIsolated(false)
+    let comesUpAfterFirstLook = LockIsolated(false)
     let endTakes = LockIsolated<Duration>(.zero)
     let node: LoopNode
 
@@ -64,7 +65,11 @@ struct WakeOnSendTests {
           case .unknown: return .unknown
           }
         },
-        onSessionAlive: { [self] _, _ in !isRemote && liveness.value == .live },
+        onSessionAlive: { [self] _, _ in
+          let wasLive = liveness.value == .live
+          if comesUpAfterFirstLook.value { liveness.setValue(.live) }
+          return !isRemote && wasLive
+        },
         onSessionLiveness: { [self] _, _ in isRemote ? .absent : liveness.value },
         onEndSession: { [self] _, _ in
           isEnding.setValue(true)
@@ -227,6 +232,15 @@ struct WakeOnSendTests {
       session.events.value == [
         "resume", "[graphcode] one", "[graphcode] two", "[graphcode] three",
       ])
+  }
+
+  @Test
+  func aSessionThatCameUpBetweenTheTwoLooksIsTypedInto() async {
+    let session = Session()
+    session.comesUpAfterFirstLook.setValue(true)
+    await session.send(to: session.store())
+    #expect(session.events.value == ["[graphcode] hello"])
+    #expect(!session.staged)
   }
 
   @Test
