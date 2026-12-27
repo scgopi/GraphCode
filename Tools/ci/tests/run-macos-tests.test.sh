@@ -32,6 +32,7 @@ case " $* " in
     count=7
     [[ "${STUB_MODE:-}" == empty-group && "$*" == *-only-testing:* ]] && count=0
     echo "✔ Test run with $count tests in 1 suite passed after 0.1 seconds."
+    [[ "${STUB_MODE:-}" == crashes ]] && echo "Restarting after unexpected exit in SlowTests" && exit 65
     [[ "${STUB_MODE:-}" == group-fails && "$*" == *-only-testing:*ZmxUnknown* ]] && exit 65
     [[ "${STUB_MODE:-}" == rest-fails && "$*" == *-skip-testing:* ]] && exit 65 ;;
 esac
@@ -71,6 +72,10 @@ for mode in build-fails group-fails rest-fails empty-group; do
   run "$mode"
   check "$mode fails the run" 1 "$?"
 done
+printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$work/bin/xcbeautify"
+run crashes
+check "a test process that died is named, though xcbeautify hides it" 5 \
+  "$(grep -c 'Restarting after unexpected exit in SlowTests' "$work/out")"
 
 mkdir "$work/tests"
 suite() { # suite NAME TESTS [IMPORT]

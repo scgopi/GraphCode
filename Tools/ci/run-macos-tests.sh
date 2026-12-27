@@ -101,6 +101,8 @@ for index in "${!names[@]}"; do
   echo "== $name ran ${ran:-0} tests in $(($(<"$logs/$name.end") - started)) s"
   if [[ $status -ne 0 || "${ran:-0}" -eq 0 ]]; then
     echo "::error title=macOS tests::$name failed (exit $status, ${ran:-0} tests ran)"
+    # xcbeautify leaves out that a test process died, and in which test.
+    grep -aE -A3 'Restarting after|Crash:|Fatal error|crashed' "$logs/$name.log" | head -40
     failed=1
   fi
 done

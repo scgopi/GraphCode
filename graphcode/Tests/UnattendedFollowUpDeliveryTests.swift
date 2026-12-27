@@ -120,6 +120,10 @@ struct UnattendedFollowUpDeliveryTests {
       let world = World()
       let registry = makeRegistry(in: dir, world: world)
       let peer = Peer()
+      // Without this it may go, and close its end, before the channel has armed the socket
+      // against SIGPIPE, which macOS refuses once the peer has gone. The next write then
+      // ends the test process.
+      defer { withExtendedLifetime(peer) {} }
       let connectionID = UUID()
       await registry.addConnection(id: connectionID, fileDescriptor: peer.daemonEnd)
       await registry.handle(.openProject(path: project.path), connectionID: connectionID)
