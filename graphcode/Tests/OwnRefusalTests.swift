@@ -69,6 +69,31 @@ struct OwnRefusalTests {
     #expect(message.hasPrefix("First isn't live right now"))
   }
 
+  /// Every command ends by typing what is waiting. What does not get in stays on the queue,
+  /// so it is no refusal of the command.
+  @Test
+  func aFollowUpThatDoesNotGetInYetIsNotRefused() async throws {
+    let tries = LockIsolated(0)
+    let store = GraphStore(
+      onDeliverMessage: { _, _, _ in
+        tries.withValue { $0 += 1 }
+        return false
+      },
+      onReadPresence: { _, _ in PresenceReading(presence: .idle, confidence: .reported) },
+      onAppendMemory: { _, _ in })
+    let target = NodeDraft(title: "Target", loopType: .turnBased, firstInstruction: "Work")
+    await store.handle(.createNode(target))
+
+    let sent = await store.handle(
+      .messageNode(target.id, text: "later", from: nil, followUp: true))
+
+    #expect(tries.value == 1)
+    guard case .applied = sent else {
+      Issue.record("the sender was told: \(sent)")
+      return
+    }
+  }
+
   /// An error, also somebody else's, takes the place of the graph for everyone. The client that
   /// was told it went through prints from that graph.
   @Test

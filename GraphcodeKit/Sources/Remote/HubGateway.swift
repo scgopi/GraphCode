@@ -73,8 +73,8 @@ actor HubGateway {
   }
 
   /// Runs `command` for a v1 client and returns what became of it. Every answer goes through
-  /// `deliver`. Without `mayOpen` an
-  /// open shows what was last known: on the Mac, opening an unknown folder makes a project.
+  /// `deliver`. Without `mayOpen` an open shows what was last known: on the Mac, opening an
+  /// unknown folder makes a project.
   func run(
     _ command: DaemonCommand, mayOpen: Bool = true, for id: UUID,
     by deadline: ContinuousClock.Instant,
