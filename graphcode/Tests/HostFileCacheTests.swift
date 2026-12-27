@@ -142,7 +142,7 @@ private struct World {
 }
 
 @Suite struct HostFileCacheTests {
-  private func ramped(
+  fileprivate func ramped(
     _ isOn: Bool = true, _ body: (World) async throws -> Void
   ) async throws {
     let world = try World()
@@ -169,12 +169,14 @@ private struct World {
     let window = Window()
     await registry.addConnection(id: window.id, connection: window)
     let answer = await registry.apply(.openProject(path: path), connectionID: window.id)
-    #expect(answer != nil && answer?.error == nil)
+    #expect(answer?.succeeded == true, "\(answer?.error ?? "no answer")")
   }
 
   @Test
   func openingAProjectFetchesTheFilesOfItsHost() async throws {
     try await ramped { world in
+      ProjectPersistence(baseDirectory: world.support)
+        .saveOpenProjects([world.location.projectPath])
       let registry = registry(world, world.cache())
       await open(world.location.projectPath, registry)
       #expect(await world.settles { world.has(World.name()) })
@@ -419,7 +421,9 @@ private struct World {
       #expect(world.lines.all.isEmpty)
     }
   }
+}
 
+extension HostFileCacheTests {
   // MARK: - With a handover
 
   @Test
@@ -553,6 +557,14 @@ private struct World {
       #expect(id == "0.1.92-\(GraphcodeSHA256.hex(data).prefix(8))")
       #expect(world.runner.all.count == calls)
     }
+  }
+
+  @Test
+  func aConnectionThatDiedDoesNotHoldADownloadForLong() throws {
+    let url = try #require(ReleaseHostFiles.url(of: FakeRunner.arm, version: "0.1.92"))
+    let arguments = ReleaseHostFiles.arguments(for: url)
+    let limit = try #require(arguments.firstIndex(of: "--speed-limit"))
+    #expect(arguments[limit...].prefix(4) == ["--speed-limit", "1000", "--speed-time", "30"])
   }
 
   private struct Host: ProcessRunner {

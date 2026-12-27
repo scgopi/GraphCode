@@ -79,9 +79,26 @@ public actor HostFileCache: HostFiles {
   /// Returns at once. Changes nothing on the host.
   public nonisolated func connected(_ location: RemoteProjectLocation) {
     guard RemoteDaemons.isRampedOn, !location.isCodespace, isRelease else { return }
+    Task(priority: .utility) { await self.prepare(for: location) }
   }
 
-  func prepare(for location: RemoteProjectLocation) async {}
+  func prepare(for location: RemoteProjectLocation) async {
+    let name = location.authority
+    if hosts[name] == nil {
+      guard !isRecent(asked[name]) else { return }
+      asked[name] = now()
+      try? await Task.sleep(for: settling)
+      guard RemoteDaemons.isRampedOn else { return }
+      do {
+        hosts[name] = try await ask(location)
+      } catch {
+        // What ssh says names the host.
+        report(nil, "the host did not say what it is")
+        return
+      }
+    }
+    if case .runs(let machine)? = hosts[name] { fetchEarly(machine) }
+  }
 
   private func ask(_ location: RemoteProjectLocation) async throws -> Host {
     let script = "echo gc:system=$(uname -s); echo gc:machine=$(uname -m); echo gc:done=yes"
@@ -155,7 +172,20 @@ public actor HostFileCache: HostFiles {
   // MARK: - For a handover
 
   public func archive(for machine: HostCheck.Machine) async throws -> HostArchive {
-    try await HostArchive.fetch(from: files, machine: machine)
+    guard RemoteDaemons.isRampedOn, isRelease else {
+      return try await HostArchive.fetch(from: files, machine: machine)
+    }
+    if let kept = await folder.checkedArchive(for: machine) { return kept }
+    if let early = downloads[machine], early.isEarly {
+      downloads[machine]?.mayBeStopped = false
+      if let archive = try? await Self.outcome(of: early.task) { return archive }
+      try Task.checkCancellation()
+    }
+    for (other, download) in downloads where other != machine && download.mayBeStopped {
+      download.task.cancel()
+    }
+    let download = downloads[machine] ?? start(machine, isEarly: false)
+    return try await Self.outcome(of: download.task)
   }
 
   /// Being cancelled ends the wait, not the download: somebody else may wait for it too.

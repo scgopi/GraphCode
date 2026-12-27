@@ -764,7 +764,9 @@ import GraphcodeKit
     await registry.startSessionRecovery()
     // Goes on with a handover that the last daemon left unfinished.
     if !isHostWithOwnDaemon {
-      await registry.connectHandover { HandoverDirector(registry: registry, files: hostFiles, report: $0) }
+      await registry.connectHandover {
+        HandoverDirector(registry: registry, files: hostFiles, report: $0)
+      }
     }
   }
 
