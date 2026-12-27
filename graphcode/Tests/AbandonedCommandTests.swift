@@ -134,6 +134,49 @@ struct AbandonedCommandTests {
     }
   }
 
+  /// The reader ends while the registry is still removing its connection, and the next client
+  /// is given the number of its descriptor.
+  @Test
+  func aRemovalThatEndsLateDoesNotTouchTheNextClient() async throws {
+    let rig = try Rig()
+    let (first, firstClient) = makePair()
+    // High up, where nothing that runs beside this is given a number.
+    let number = fcntl(first, F_DUPFD, 900)
+    close(first)
+    let gate = Gate()
+    let old = LateToClose(
+      UnixSocketConnection(
+        fileDescriptor: number, bufferedWrites: true, closesDescriptorOnClose: false), gate)
+    await rig.registry.addConnection(id: old.id, connection: old)
+    let removal = Task { await rig.registry.removeConnection(old.id) }
+    await gate.reached()
+    close(firstClient)
+    OutboundChannels.close(number)
+
+    let (second, client) = makePair()
+    defer { close(client) }
+    var timeout = timeval(tv_sec: 10, tv_usec: 0)
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    try #require(fcntl(second, F_DUPFD, number) == number)
+    close(second)
+    let new = UnixSocketConnection(
+      fileDescriptor: number, bufferedWrites: true, closesDescriptorOnClose: false)
+    await rig.registry.addConnection(id: new.id, connection: new)
+
+    await gate.open()
+    await removal.value
+    await #expect(throws: (any Error).self) { try await old.sendFrame(Data("not yours".utf8)) }
+    await rig.registry.handle(.listRecentProjects, connectionID: new.id)
+    let answer = try JSONDecoder().decode(
+      DaemonEvent.self, from: FramedMessageIO.readFrame(from: client))
+    guard case .recentProjectsListed = answer else {
+      Issue.record("the next client got \(answer)")
+      return
+    }
+    await rig.registry.removeConnection(new.id)
+    OutboundChannels.close(number)
+  }
+
   @Test
   func aClientThatHangsIsStillLetGo() async throws {
     for isNegotiated in [false, true] {
@@ -168,6 +211,36 @@ struct AbandonedCommandTests {
     } else {
       OutboundChannels.close(descriptor)
     }
+  }
+}
+
+private actor Gate {
+  private var isReached = false
+  private var isOpen = false
+  func pass() async {
+    isReached = true
+    while !isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+  }
+  func reached() async { while !isReached { try? await Task.sleep(for: .milliseconds(5)) } }
+  func open() { isOpen = true }
+}
+
+private final class LateToClose: DaemonConnection {
+  private let connection: UnixSocketConnection
+  private let gate: Gate
+  var id: UUID { connection.id }
+  var endpoint: DaemonEndpoint { connection.endpoint }
+
+  init(_ connection: UnixSocketConnection, _ gate: Gate) {
+    self.connection = connection
+    self.gate = gate
+  }
+
+  func receiveFrame() async throws -> Data { try await connection.receiveFrame() }
+  func sendFrame(_ data: Data) async throws { try await connection.sendFrame(data) }
+  func close() async throws {
+    await gate.pass()
+    try await connection.close()
   }
 }
 
