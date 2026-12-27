@@ -393,7 +393,7 @@ extension CodespaceDialScheduleTests {
     let home = try scratch()
     let forwarded = home.appendingPathComponent("forwarded")
     let script =
-      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); "
+      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); \(RemoteSocketForwarder.hurried)"
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'live:/remote'", check: "printf ino:5",
         forward: "touch \(RemoteProjectLocation.shellQuoted(forwarded.path))",
@@ -401,7 +401,7 @@ extension CodespaceDialScheduleTests {
 
     _ = try await runShell(
       script, limit: 120,
-      until: { occurrences(of: "standby", in: dialsLog(in: home)) > 0 }, window: 5)
+      until: { occurrences(of: "standby", in: dialsLog(in: home)) > 0 }, window: 2)
 
     #expect(!FileManager.default.fileExists(atPath: forwarded.path))
     let log = dialsLog(in: home)
@@ -414,13 +414,13 @@ extension CodespaceDialScheduleTests {
     let home = try scratch()
     let binds = home.appendingPathComponent("binds")
     let script =
-      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); "
+      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); \(RemoteSocketForwarder.hurried)"
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'free:/remote'", check: "printf ino:5",
         forward: "echo bind >> \(RemoteProjectLocation.shellQuoted(binds.path)); sleep 30",
         host: "build-box", recheck: 1)
 
-    _ = try await runShell(script, limit: 120, until: { lines(in: binds) > 0 }, window: 7)
+    _ = try await runShell(script, limit: 120, until: { lines(in: binds) > 0 }, window: 2)
 
     #expect(lines(in: binds) == 1)
     #expect(!dialsLog(in: home).contains("endpoint-"))
@@ -432,7 +432,7 @@ extension CodespaceDialScheduleTests {
     let binds = home.appendingPathComponent("binds")
     let seen = RemoteProjectLocation.shellQuoted(home.appendingPathComponent("seen").path)
     let script =
-      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); "
+      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); \(RemoteSocketForwarder.hurried)"
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'free:/remote'",
         check: "if [ -f \(seen) ]; then printf ino:; else touch \(seen); printf ino:5; fi",
@@ -452,7 +452,7 @@ extension CodespaceDialScheduleTests {
     let home = try scratch()
     let seen = RemoteProjectLocation.shellQuoted(home.appendingPathComponent("seen").path)
     let script =
-      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); "
+      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); \(RemoteSocketForwarder.hurried)"
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'free:/remote'",
         check: "if [ -f \(seen) ]; then printf ino:6; else touch \(seen); printf ino:5; fi",
@@ -469,13 +469,13 @@ extension CodespaceDialScheduleTests {
   func aHostThatStaysDownIsLoggedOnce() async throws {
     let home = try scratch()
     let script =
-      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); "
+      "HOME=\(RemoteProjectLocation.shellQuoted(home.path)); \(RemoteSocketForwarder.hurried)"
       + RemoteSocketForwarder.sshForwardScript(
         claim: "false", check: "true", forward: "true", host: "build-box")
 
     _ = try await runShell(
       script, limit: 120,
-      until: { occurrences(of: "claim-failed", in: dialsLog(in: home)) > 0 }, window: 13)
+      until: { occurrences(of: "claim-failed", in: dialsLog(in: home)) > 0 }, window: 3)
 
     let log = dialsLog(in: home)
     #expect(occurrences(of: "claim-failed", in: log) == 1)
@@ -517,6 +517,12 @@ extension CodespaceDialScheduleTests {
     let (_, survivors) = try await runShell("pgrep -f '\(marker)' || true")
     #expect(survivors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
+}
+
+extension RemoteSocketForwarder {
+  /// Before a forwarder's script this makes each second that it waits a tenth of one. The
+  /// script counts its waits, so it still does the same in the same order.
+  static let hurried = "sleep() { [ \"$1\" = 1 ] && set -- 0.1; command sleep \"$1\"; }; "
 }
 
 /// A unix listener standing in for sshd's end of a forward: it answers each framed

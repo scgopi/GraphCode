@@ -105,10 +105,15 @@ final class HandoverWorld: @unchecked Sendable {
 
   // MARK: - Faults
 
+  /// Whether the point given to `fail` was reached. When it was not, no later one is either,
+  /// and all of them make the same run without a fault.
+  private(set) var isStruck = false
+
   func fail(at index: Int, _ kind: Fault) {
     locked {
       points = 0
       fault = (index, kind)
+      isStruck = false
     }
   }
 
@@ -150,6 +155,7 @@ final class HandoverWorld: @unchecked Sendable {
         return try work()
       }
       guard let fault, fault.index == index else { return try work() }
+      isStruck = true
       switch fault.kind {
       case .killBefore:
         isDead = true
