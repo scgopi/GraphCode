@@ -340,7 +340,7 @@ struct RemoteDaemonsTrialTests {
       try FileManager.default.removeItem(at: trial)
       try await refresh(percent)
       #expect(!FileManager.default.fileExists(atPath: trial.path))
-      #expect(RemoteDaemons.isRampedOn(flag: flag) == (percent == 100))
+      #expect(RemoteDaemons.isRampedOn(flag: flag) == (percent != 0))
     }
   }
 
