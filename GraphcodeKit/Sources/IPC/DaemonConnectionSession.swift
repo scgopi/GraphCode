@@ -303,6 +303,9 @@ public struct DaemonConnectionSession: Sendable {
         requestID: DaemonWireProtocol.requestIDIfPresent(in: data),
         code: .malformedEnvelope,
         message: "\(error)")
+      if channel.mode == .v1 {
+        await registry.refuse(CommandFrame.replyID(in: data), "\(error)", to: connection.id)
+      }
     }
   }
 
@@ -312,12 +315,14 @@ public struct DaemonConnectionSession: Sendable {
     let receipt = Receipt(
       command: command, byteCount: data.count, received: received, decoded: Date())
     try await handling(receipt) {
+      let replyID = CommandFrame.replyID(in: data)
       if let command {
-        await registry.handle(command, connectionID: connection.id)
+        await registry.handle(command, connectionID: connection.id, replyID: replyID)
       } else if let message = policy.legacyDecodeFailureMessage {
         // Version skew, not a dead socket: a newer client sent a command this daemon
         // predates. It still understands the others, so it answers and stays connected.
         try await channel.sendError(message: message)
+        await registry.refuse(replyID, message, to: connection.id)
       }
     }
   }

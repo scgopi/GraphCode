@@ -68,4 +68,42 @@ struct OwnRefusalTests {
     }
     #expect(message.hasPrefix("First isn't live right now"))
   }
+
+  /// An error, also somebody else's, takes the place of the graph for everyone. The client that
+  /// was told it went through prints from that graph.
+  @Test
+  func aChangeBesideSomebodysErrorStillGetsItsGraph() async throws {
+    let gate = Gate()
+    let second = LockIsolated<UUID?>(nil)
+    let store = GraphStore(
+      onSessionAlive: { node, _ in
+        if node.id == second.value { await gate.pass() }
+        return false
+      },
+      onAppendMemory: { _, _ in },
+      onMailroomEnabled: { true })
+    let first = await finishedWatcher(in: store, "First")
+    let other = await finishedWatcher(in: store, "Second")
+    second.setValue(other)
+    let window = Window()
+    await store.addConnection(id: window.id, connection: window)
+    let opened = await window.events.count
+
+    let post = Task { await store.handle(.mailroomPost(text: "news", topic: nil, from: nil)) }
+    await gate.reached()
+    let slip = ReplySlip { reply in
+      try? await window.sendFrame(JSONEncoder().encode(DaemonEvent.reply(id: window.id, reply)))
+    }
+    let memo = await store.handle(
+      .memoNode(first, text: "a note", from: nil), from: window.id, reply: slip)
+    await gate.open()
+    _ = await post.value
+
+    guard case .applied = memo else {
+      Issue.record("the memo was told: \(memo)")
+      return
+    }
+    let heard = await window.events.dropFirst(opened).prefix(2).map(\.kindName)
+    #expect(heard == ["errorOccurred", "graphChanged"])
+  }
 }

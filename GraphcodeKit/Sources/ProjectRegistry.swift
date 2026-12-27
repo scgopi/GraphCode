@@ -13,6 +13,12 @@ public struct ProjectRegistryCommandResult: Equatable, Sendable {
   /// Refused before any store saw the command, so none has told its clients.
   var isHeld = false
 
+  var reply: OwnReply {
+    if let error { return .refused(error) }
+    guard case .graphChanged(let graph) = response else { return .accepted(waitsForHost: nil) }
+    return .accepted(waitsForHost: graph.waitsForHost)
+  }
+
   public init(
     response: DaemonEvent? = nil,
     error: String? = nil,
@@ -880,28 +886,53 @@ public actor ProjectRegistry {
 
   // MARK: - Commands
 
-  public func handle(_ command: DaemonCommand, connectionID: UUID) async {
+  /// With a `replyID` the client also hears what became of this very command.
+  public func handle(
+    _ command: DaemonCommand, connectionID: UUID, replyID: UUID? = nil
+  ) async {
+    let reply = replyID.map { id in
+      ReplySlip { [weak self] in await self?.send(.reply(id: id, $0), to: connectionID) }
+    }
+    if let replyID, command.pathToOpen != nil {
+      await send(.reply(id: replyID, .received), to: connectionID)
+    }
     let command = (try? translated(command)) ?? command
     await noteArrival(of: command)
-    if runApart(command, connectionID: connectionID) { return }
-    if await runThroughHub(command, connectionID: connectionID) { return }
+    if runApart(command, connectionID: connectionID, reply: reply) { return }
+    if let outcome = await runThroughHub(command, connectionID: connectionID) {
+      await reply?.give(outcome)
+      return
+    }
+    let result = await carryOut(command, connectionID: connectionID, reply: reply)
+    await reply?.give(result?.reply ?? .refused("the connection is no longer registered"))
+  }
+
+  /// Refuses a command that this daemon cannot read, when its frame had a `replyID`.
+  public func refuse(_ replyID: UUID?, _ reason: String, to connectionID: UUID) async {
+    guard let replyID else { return }
+    await send(.reply(id: replyID, .refused(reason)), to: connectionID)
+  }
+
+  private func carryOut(
+    _ command: DaemonCommand, connectionID: UUID, reply: ReplySlip?
+  ) async -> ProjectRegistryCommandResult? {
     let isAbandoned = connections[connectionID] == nil
-    guard
-      let result = isAbandoned
-        ? await carryOut(abandoned: command, from: connectionID)
-        : await apply(command, connectionID: connectionID),
-      let message = result.error
-    else { return }
+    let result =
+      isAbandoned
+      ? await carryOut(abandoned: command, from: connectionID)
+      : await apply(command, connectionID: connectionID, reply: reply)
+    guard let message = result?.error else { return result }
     noteRefusal(of: command, from: connectionID, message)
     guard !isAbandoned, let channel = connections[connectionID], case .v1 = channel.mode
-    else { return }
-    if !result.isHeld, case .graphCommand(let path, _) = command,
+    else { return result }
+    if result?.isHeld != true, case .graphCommand(let path, _) = command,
       stores[Self.canonicalize(path, platformPaths: platformPaths)] != nil
     {
       // GraphStore has already emitted this rejection to its v1 subscribers.
-      return
+      return result
     }
     await send(.errorOccurred(message), to: connectionID)
+    return result
   }
 
   /// A client may hang up once it has sent its command, and a broadcast that fails then removes
@@ -965,6 +996,12 @@ public actor ProjectRegistry {
   public func apply(
     _ named: DaemonCommand,
     connectionID: UUID
+  ) async -> ProjectRegistryCommandResult? {
+    await apply(named, connectionID: connectionID, reply: nil)
+  }
+
+  private func apply(
+    _ named: DaemonCommand, connectionID: UUID, reply: ReplySlip?
   ) async -> ProjectRegistryCommandResult? {
     guard let channel = connections[connectionID] else { return nil }
     let command: DaemonCommand
@@ -1295,7 +1332,7 @@ public actor ProjectRegistry {
       await broadcast(response!)
 
     case .graphCommand(let path, let inner):
-      return await run(inner, at: path, for: connectionID, mode: channel.mode)
+      return await run(inner, at: path, for: connectionID, mode: channel.mode, reply: reply)
 
     case .announce(let capabilities):
       // Reaches every store this connection has already joined too: the app's launch
@@ -1862,7 +1899,9 @@ public actor ProjectRegistry {
   /// Runs a v1 client's command to another machine beside its other commands, in order among
   /// themselves. One window sends everything over one connection, and a slow host must not
   /// hold up what it asks of a project on this machine.
-  private func runApart(_ command: DaemonCommand, connectionID: UUID) -> Bool {
+  private func runApart(
+    _ command: DaemonCommand, connectionID: UUID, reply: ReplySlip?
+  ) -> Bool {
     let named: String
     switch command {
     case .graphCommand(let path, _), .mailbox(let path, _), .deleteProjectGraph(let path):
@@ -1894,6 +1933,7 @@ public actor ProjectRegistry {
         noteRefusal(of: command, from: connectionID, error)
         await send(.errorOccurred(error), to: connectionID)
       }
+      await reply?.give(result.reply)
       // After the error, which a client that reads one frame has to read first.
       await project.release(connectionID)
       if hostedTails[connectionID]?.id == id { hostedTails.removeValue(forKey: connectionID) }
@@ -1904,7 +1944,7 @@ public actor ProjectRegistry {
 
   private func run(
     _ inner: GraphCommand, at path: String, for connectionID: UUID, mode: DaemonProtocolMode,
-    isAbandoned: Bool = false
+    isAbandoned: Bool = false, reply: ReplySlip? = nil
   ) async -> ProjectRegistryCommandResult {
     // Nobody but its sender should hear why an abandoned command was refused.
     let broadcastErrors: Bool = if case .v1 = mode { !isAbandoned } else { false }
@@ -1937,7 +1977,8 @@ public actor ProjectRegistry {
           inner, from: requester,
           serializeCommands: true,
           broadcastErrors: broadcastErrors,
-          v2PayloadLimit: v2PayloadLimit)
+          v2PayloadLimit: v2PayloadLimit,
+          reply: reply)
         switch result {
         case .applied(let graph):
           return ProjectRegistryCommandResult(response: .graphChanged(graph))
@@ -2002,11 +2043,12 @@ public actor ProjectRegistry {
   }
 
   /// On a host, answers a v1 client's command about anything this machine does not own.
-  /// The Mac's own link speaks v2 and never comes here.
-  private func runThroughHub(_ command: DaemonCommand, connectionID: UUID) async -> Bool {
+  /// The Mac's own link speaks v2 and never comes here. Nil when the command is for this
+  /// machine to carry out.
+  private func runThroughHub(_ command: DaemonCommand, connectionID: UUID) async -> OwnReply? {
     guard RemoteDaemons.isHost(directory: persistenceDirectory),
       let mode = v1Mode(of: connectionID, for: command)
-    else { return false }
+    else { return nil }
     let channel = connections[connectionID]
     let deadline = HubGateway.answerBy
     var command = command
@@ -2017,17 +2059,17 @@ public actor ProjectRegistry {
       let known = Set(own.map(\.path))
       let theirs = await gateway.recentProjects().filter { !known.contains($0.path) }
       await send(.recentProjectsListed(own + theirs), to: connectionID)
-      return true
+      return .accepted(waitsForHost: nil)
     case .openGlobalGraph: break
     default:
-      guard let path = command.projectPath else { return false }
+      guard let path = command.projectPath else { return nil }
       if !HubGateway.isForeign(path) {
-        guard !sidebarConnections.contains(connectionID), !isKnownHere(path) else { return false }
+        guard !sidebarConnections.contains(connectionID), !isKnownHere(path) else { return nil }
         switch await gateway.reach(folder: path) {
         case .refused(let reason):
           noteRefusal(of: command, from: connectionID, reason)
           await send(.errorOccurred(reason), to: connectionID)
-          return true
+          return .refused(reason)
         // The Mac refuses to open an unknown name of a remote project, but not of a folder.
         case .name(path, let isCurrent): mayOpen = isCurrent
         case .name(let name, _):
@@ -2035,16 +2077,18 @@ public actor ProjectRegistry {
           do {
             command = try names.translate(command, to: .mac)
           } catch {
-            await send(
-              .errorOccurred("this cannot be sent to the Mac: \(error)"), to: connectionID)
-            return true
+            let reason = "this cannot be sent to the Mac: \(error)"
+            await send(.errorOccurred(reason), to: connectionID)
+            return .refused(reason)
           }
         }
       }
     }
-    if await queueBehindHeld(command, for: connectionID, mode: mode) { return true }
+    if let queued = await queueBehindHeld(command, for: connectionID, mode: mode) { return queued }
     let sent = command
-    await gateway.run(sent, mayOpen: mayOpen, for: connectionID, by: deadline) { data in
+    let outcome = await gateway.run(
+      sent, mayOpen: mayOpen, for: connectionID, by: deadline
+    ) { data in
       do {
         guard let channel else { throw FramedMessageIO.IOError.connectionClosed }
         try await channel.sendEncodedV1Event(data)
@@ -2057,7 +2101,7 @@ public actor ProjectRegistry {
     }
     // It may have left while the Mac was thinking, and then nothing else ends its passage.
     if channel == nil || connections[connectionID] !== channel { await gateway.leave(connectionID) }
-    return true
+    return outcome
   }
 
   private func isKnownHere(_ path: String) -> Bool {
@@ -2334,10 +2378,10 @@ public actor ProjectRegistry {
   }
 
   /// A message for a project that a Mac has taken back, while older ones are still held here for
-  /// it: it has to queue behind those. False when nothing is held any more.
+  /// it: it has to queue behind those. Nil when nothing is held any more.
   private func queueBehindHeld(
     _ command: DaemonCommand, for connectionID: UUID, mode: DaemonProtocolMode
-  ) async -> Bool {
+  ) async -> OwnReply? {
     guard case .graphCommand(let macName, let message) = command, message.maySaveForLater,
       let arrival = arrivals.all(macName: macName).first(where: {
         holds.reason($0.project) != nil
@@ -2345,15 +2389,15 @@ public actor ProjectRegistry {
       case .graphCommand(let path, let renamed)? = try? ProjectNames(
         hubNames.names.pairs + arrival.names.pairs
       ).translate(command, to: .host)
-    else { return false }
+    else { return nil }
     let relayed = RelayedCommand(origin: "handover", projectPath: path, command: renamed)
     do {
-      if try await gate.perform(relayed, { true }) == true { return false }
-      _ = await answerSaved(in: path, for: connectionID, mode: mode)
+      if try await gate.perform(relayed, { true }) == true { return nil }
+      return await answerSaved(in: path, for: connectionID, mode: mode).reply
     } catch {
       await send(.errorOccurred("\(error)"), to: connectionID)
+      return .refused("\(error)")
     }
-    return true
   }
 
   /// Opens a project for its first command when `adoptOwned` has not come by yet.
