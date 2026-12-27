@@ -41,11 +41,11 @@ struct HostLinkRelayTests: HostLinkTesting {
     #expect(reply == .unreachable)
   }
 
-  /// The daemon as it is today, which relays nothing yet.
+  /// A daemon with the feature off, which relays nothing.
   @Test
   func aDaemonThatDoesNotRelayYetMeansLater() async throws {
     try await withLink { rig, link, _ in
-      let daemon = try HostDaemon(rig)
+      let daemon = try HostDaemon(rig, isServing: false)
       defer { daemon.stop() }
       await start(link)
       try #require(await settles { await link.state == .connected })

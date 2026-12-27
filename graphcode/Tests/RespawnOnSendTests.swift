@@ -33,7 +33,7 @@ struct RespawnOnSendTests {
       onDeliverMessage: { _, _, _ in
         // First attempt: the session is a husk — the gate refuses it. Second: relaunched.
         deliveries.withValue { $0 += 1 }
-        return deliveries.value > 1
+        return MessageDelivery(deliveries.value > 1)
       },
       onAppendMemory: { _, entry in remembered.withValue { $0.append(entry) } })
     let nodeID = graph.nodes[0].id

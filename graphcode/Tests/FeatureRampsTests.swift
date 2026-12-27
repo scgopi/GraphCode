@@ -144,12 +144,12 @@ struct RemoteDaemonsRampTests {
   }
 
   @Test
-  func remoteDaemonsIsOffByDefaultOnBothChannels() {
-    #expect(FeatureRamps.Feature.remoteDaemons.defaultPercents == ["beta": 0, "stable": 0])
+  func remoteDaemonsIsBetaOnlyByDefault() {
+    #expect(FeatureRamps.Feature.remoteDaemons.defaultPercents == ["beta": 100, "stable": 0])
     for _ in 0..<20 {
       let id = UUID().uuidString
       #expect(
-        !FeatureRamps.isEnabled(
+        FeatureRamps.isEnabled(
           .remoteDaemons, configuration: nil, channel: "beta", installID: id))
       #expect(
         !FeatureRamps.isEnabled(
@@ -158,17 +158,17 @@ struct RemoteDaemonsRampTests {
   }
 
   @Test
-  func theShippedRampsFileHoldsRemoteDaemonsOffOnBothChannels() throws {
+  func theShippedRampsFileHoldsRemoteDaemonsToBeta() throws {
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("docs/ramps.json")
     let configuration = try JSONDecoder().decode(
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
-    #expect(configuration.features["remoteDaemons"] == ["beta": 0, "stable": 0])
+    #expect(configuration.features["remoteDaemons"] == ["beta": 100, "stable": 0])
     let id = UUID().uuidString
     #expect(
-      !FeatureRamps.isEnabled(
+      FeatureRamps.isEnabled(
         .remoteDaemons, configuration: configuration, channel: "beta", installID: id))
     #expect(
       !FeatureRamps.isEnabled(

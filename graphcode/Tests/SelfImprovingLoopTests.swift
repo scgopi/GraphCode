@@ -28,7 +28,7 @@ struct SelfImprovingLoopTests {
       onEvaluatePredicate: { _ in false },
       onDeliverMessage: { node, text, _ in
         delivered.withValue { $0.append((node.title, text)) }
-        return deliverySucceeds
+        return MessageDelivery(deliverySucceeds)
       },
       onCaptureScript: { _ in scriptOutput },
       onAppendMemory: { nodeID, entry in

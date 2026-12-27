@@ -112,7 +112,7 @@ public actor GraphStore {
   /// failing stop condition can tell the session *why* it isn't done; the plain hook
   /// stays for the `until`-guard and for every test that stubs a bare yes/no.
   private let onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
-  private let onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> Bool)?
+  private let onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
   private let onAwaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onCaptureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -494,7 +494,7 @@ public actor GraphStore {
     onRestartSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onEvaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)? = nil,
     onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)? = nil,
-    onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> Bool)? = nil,
+    onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? = nil,
     onAwaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onCaptureScript: (@Sendable (ShellPredicate) async -> String?)? = nil,
     onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)? = nil,
@@ -712,11 +712,13 @@ public actor GraphStore {
   /// Every delivery goes through here for the same reason: the path is what lets a
   /// send reach a remote session over ssh instead of asking the local zmx about a
   /// session it has never heard of.
-  /// What came of one typing. `deferredUnknown` is its own case because `false` is read as
+  /// What came of one typing. `deferredUnknown` is its own case because `failed` is read as
   /// "the session is gone" by the two callers that kill or relaunch on it, and a session zmx
-  /// could not classify is neither gone nor reachable.
+  /// could not classify is neither gone nor reachable. `maybe` is the session that may hold
+  /// the text already: it is kept with a word about that, and never typed again.
   enum DeliveryOutcome: Sendable, Equatable {
     case delivered
+    case maybe
     case deferredUnknown
     case failed
   }
@@ -734,12 +736,20 @@ public actor GraphStore {
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
       if known == .unknown { return .deferredUnknown }
     }
-    if await onDeliverMessage(target, message, effectPath) { return .delivered }
+    switch await onDeliverMessage(target, message, effectPath) {
+    case .typed: return .delivered
+    case .maybeTyped: return .maybe
+    case .notTyped: break
+    }
     if onSessionLiveness != nil, await sessionLiveness(of: target) == .unknown {
       return .deferredUnknown
     }
     return .failed
   }
+
+  static let mayBeThereTwice =
+    "while you were away (this may already have been typed into your session, so do not act on "
+    + "it twice)"
 
   /// Every session start goes through here rather than calling `onEnsureSession` directly,
   /// so no call site can forget the project path — and there are six of them, across node
@@ -1236,15 +1246,26 @@ public actor GraphStore {
     broadcastErrors: Bool = true,
     v2PayloadLimit: Int? = nil
   ) async -> GraphStoreCommandResult {
+    await handle(
+      command, from: connectionID, serializeCommands: serializeCommands,
+      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit, reply: nil)
+  }
+
+  /// `reply` hears of a refusal, and of a message that is accepted, before what is waiting is
+  /// typed. The caller gives it the rest.
+  func handle(
+    _ command: GraphCommand, from connectionID: UUID?, serializeCommands: Bool = true,
+    broadcastErrors: Bool = true, v2PayloadLimit: Int? = nil, reply: ReplySlip?
+  ) async -> GraphStoreCommandResult {
     await enqueueCommand(
       command, from: connectionID, serializeCommands: serializeCommands,
-      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit)
+      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit, reply: reply)
   }
 
   private func enqueueCommand(
     _ command: GraphCommand, from connectionID: UUID?,
     serializeCommands: Bool, broadcastErrors: Bool, v2PayloadLimit: Int?,
-    checkedImport: CheckedImport? = nil
+    checkedImport: CheckedImport? = nil, reply: ReplySlip? = nil
   ) async -> GraphStoreCommandResult {
     // A loop inside a composite addresses itself by its own id; route it through the
     // composite that owns it before previewing or applying the command.
@@ -1259,7 +1280,7 @@ public actor GraphStore {
       || (serializeCommands && !Self.allowsDrainRecoveryWhileHandling(command))
     guard serializes else {
       return await applyCommand(
-        command, from: connectionID, broadcastErrors: broadcastErrors)
+        command, from: connectionID, broadcastErrors: broadcastErrors, reply: reply)
     }
     let previous = commandTail
     let commandID = nextCommandID
@@ -1283,7 +1304,7 @@ public actor GraphStore {
       }
       return await self.applyCommand(
         command, from: connectionID, broadcastErrors: broadcastErrors,
-        checkedImport: checkedImport)
+        checkedImport: checkedImport, reply: reply)
     }
     commandTail = operation
     commandTailID = commandID
@@ -1423,7 +1444,24 @@ public actor GraphStore {
     _ command: GraphCommand,
     from connectionID: UUID? = nil,
     broadcastErrors: Bool = true,
-    checkedImport: CheckedImport? = nil
+    checkedImport: CheckedImport? = nil,
+    reply: ReplySlip? = nil
+  ) async -> GraphStoreCommandResult {
+    let refusals = CommandRefusals(reply: reply)
+    let result = await CommandRefusals.$current.withValue(refusals) {
+      await carryOut(
+        command, from: connectionID, broadcastErrors: broadcastErrors,
+        checkedImport: checkedImport)
+    }
+    guard case .applied(let graph) = result, let refusal = refusals.close() else { return result }
+    return .rejected(message: refusal, graph: graph)
+  }
+
+  private func carryOut(
+    _ command: GraphCommand,
+    from connectionID: UUID?,
+    broadcastErrors: Bool,
+    checkedImport: CheckedImport?
   ) async -> GraphStoreCommandResult {
     switch command {
     case .createNode(var draft):
@@ -1806,19 +1844,20 @@ public actor GraphStore {
         "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) may be lost "
           + "if graphcoded restarts before it is delivered")
     }
-    var errors: [String] = []
+    // What the drains below run into is no refusal of this command.
+    _ = CommandRefusals.current?.close()
     var acknowledged: LoopGraph?
     if case .messageNode = command {
-      errors = await drainPendingErrors(broadcastErrors: broadcastErrors)
-      if errors.isEmpty {
+      if await !drainPendingErrors(broadcastErrors: broadcastErrors) {
         await broadcast()
         acknowledged = graph
       }
+      await CommandRefusals.current?.giveReply()
     }
-    errors += await drainAndBroadcast(
+    let isShown = await drainAndBroadcast(
       broadcastErrors: broadcastErrors, unlessStillAt: acknowledged)
-    if let error = errors.first {
-      return .rejected(message: error, graph: graph)
+    if !isShown, let connectionID, CommandRefusals.current?.awaitsItsGraph == true {
+      _ = await send(.graphChanged(snapshotToSend()), to: connectionID)
     }
     return .applied(graph: graph)
   }
@@ -2989,7 +3028,12 @@ public actor GraphStore {
           MessageBus.deliverability(to: target) == nil
         else { return }
         // Typed only after the fresh answer above; the transport's send gate is the last check.
-        guard await deliverToSession(target, message, liveness: .live) == .delivered else { break }
+        let outcome = await deliverToSession(target, message, liveness: .live)
+        if outcome == .maybe {
+          recordMemory(nodeID, "\(Self.mayBeThereTwice): \(message)")
+        } else if outcome != .delivered {
+          break
+        }
         remaining.removeFirst()
       }
       if remaining.isEmpty { return }
@@ -3893,9 +3937,11 @@ public actor GraphStore {
     // through to the kill this exists to avoid.
     var asked = false
     var undecided = false
+    var maybeAsked = false
     if MessageBus.deliverability(to: node) == nil {
       switch await deliverToSession(node, MessageBus.stopRequest) {
       case .delivered: asked = true
+      case .maybe: maybeAsked = true
       case .deferredUnknown: undecided = true
       case .failed: break
       }
@@ -3912,11 +3958,14 @@ public actor GraphStore {
       node.id,
       asked
         ? "\(reason) — its session was asked to stop looping"
-        : undecided
-          ? "\(reason) — zmx could not tell whether its session is running, so it was not "
-            + "killed or asked to stop"
-          : "\(reason) — its session could not be reached, so it was killed")
-    if !asked && !undecided { terminateSession(node) }
+        : maybeAsked
+          ? "\(reason) — its session was asked to stop looping, but may not have got the "
+            + "request"
+          : undecided
+            ? "\(reason) — zmx could not tell whether its session is running, so it was not "
+              + "killed or asked to stop"
+            : "\(reason) — its session could not be reached, so it was killed")
+    if !asked && !undecided && !maybeAsked { terminateSession(node) }
     fireOutgoingEdges(from: node.id, sourceSucceeded: false)
   }
 
@@ -4290,7 +4339,10 @@ public actor GraphStore {
         undeliveredMessages.append((edgeID, .emptyMessage))
         continue
       }
-      guard await deliverToSession(target, text) == .delivered else {
+      switch await deliverToSession(target, text) {
+      case .delivered: break
+      case .maybe: recordMemory(target.id, "\(Self.mayBeThereTwice): \(text)")
+      case .failed, .deferredUnknown:
         undeliveredMessages.append((edgeID, .transportFailed))
         continue
       }
@@ -4420,13 +4472,17 @@ public actor GraphStore {
       }
       let message = "[graphcode] " + parts.joined(separator: " ")
 
-      var delivered = false
+      var outcome = DeliveryOutcome.failed
       if MessageBus.deliverability(to: target) == nil {
-        delivered = await deliverToSession(target, message) == .delivered
+        outcome = await deliverToSession(target, message)
       }
       // Staged, not dropped: the wake digest carries it into the next session.
-      recordMemory(
-        target.id, delivered ? "delivered: \(message)" : "while you were away: \(message)")
+      switch outcome {
+      case .delivered: recordMemory(target.id, "delivered: \(message)")
+      case .maybe: recordMemory(target.id, "\(Self.mayBeThereTwice): \(message)")
+      case .failed, .deferredUnknown:
+        recordMemory(target.id, "while you were away: \(message)")
+      }
     }
   }
 
@@ -4628,7 +4684,7 @@ public actor GraphStore {
       // The abandoned typing may still land; a copy in memory is the cheaper mistake
       // than a message neither typed nor kept.
       if let target = Self.locate(nodeID, in: graph)?.node {
-        stageUntyped(message, to: target)
+        stageMaybeTyped(message, to: target)
       }
       DaemonLog.shared.record("send-staged", fields + [("reason", "deadline")])
     }
@@ -4658,12 +4714,14 @@ public actor GraphStore {
       let outcome = await deliverToSession(target, message)
       if outcome == .delivered { return .typed }
       if Task.isCancelled { return .staged(reason: "deadline") }
+      if outcome == .maybe { return stageMaybeTyped(message, to: target) }
       stageUntyped(message, to: target)
       return .staged(reason: outcome == .deferredUnknown ? "session-unknown" : "session-gone")
     }
     let first = await deliverToSession(target, message)
     if first == .delivered { return .typed }
     if Task.isCancelled { return .staged(reason: "deadline") }
+    if first == .maybe { return stageMaybeTyped(message, to: target) }
     if first == .deferredUnknown {
       // Not relaunched: a second agent beside one that may be running is the harm.
       stageUntyped(message, to: target)
@@ -4684,8 +4742,10 @@ public actor GraphStore {
       ensureSession(target)
       try? await Task.sleep(for: Self.respawnedSessionSettle)
       if Task.isCancelled { return .staged(reason: "deadline") }
-      if await deliverToSession(target, message) == .delivered { return .typed }
+      let second = await deliverToSession(target, message)
+      if second == .delivered { return .typed }
       if Task.isCancelled { return .staged(reason: "deadline") }
+      if second == .maybe { return stageMaybeTyped(message, to: target) }
     }
     stageUntyped(message, to: target)
     return .staged(reason: "delivery-failed")
@@ -4696,6 +4756,15 @@ public actor GraphStore {
     onAnnounceError?(
       "delivery to \(target.title)'s session failed — message staged to its memory; "
         + "it will read it when it next wakes")
+  }
+
+  @discardableResult
+  private func stageMaybeTyped(_ message: String, to target: LoopNode) -> TypingOutcome {
+    recordMemory(target.id, "\(Self.mayBeThereTwice): \(message)")
+    onAnnounceError?(
+      "delivery to \(target.title)'s session could not be confirmed — message staged to its "
+        + "memory; it may see it twice")
+    return .staged(reason: "maybe-typed")
   }
 
   /// `GraphCommand.broadcastMessage`, as one operation over the whole tree rather than a
@@ -4742,16 +4811,21 @@ public actor GraphStore {
     }
     var delivered = await typeConcurrently(message, into: typeable)
     let revivable = typeable.filter {
-      delivered[$0.id] != true && $0.runsUnattended && MessageBus.deliverability(to: $0) == nil
+      ![.typed, .maybeTyped].contains(delivered[$0.id]) && $0.runsUnattended
+        && MessageBus.deliverability(to: $0) == nil
     }
     if !revivable.isEmpty {
       revivable.forEach(ensureSession)
       try? await Task.sleep(for: Self.respawnedSessionSettle)
-      delivered.merge(await typeConcurrently(message, into: revivable)) { $0 || $1 }
+      delivered.merge(await typeConcurrently(message, into: revivable)) { $1 }
     }
-    let missed = targets.filter { delivered[$0.id] != true }
+    let missed = targets.filter { delivered[$0.id] != .typed }
     guard !missed.isEmpty else { return }
-    for target in missed { recordMemory(target.id, "while you were away: \(message)") }
+    for target in missed {
+      let away =
+        delivered[target.id] == .maybeTyped ? Self.mayBeThereTwice : "while you were away"
+      recordMemory(target.id, "\(away): \(message)")
+    }
     let finished = missed.filter(\.isResolved).count
     var staged = missed.filter { !$0.isResolved }.map(\.title)
     if finished > 0 {
@@ -4764,15 +4838,15 @@ public actor GraphStore {
   }
 
   private func typeConcurrently(_ message: String, into targets: [LoopNode]) async
-    -> [UUID: Bool]
+    -> [UUID: MessageDelivery]
   {
     guard let onDeliverMessage, !targets.isEmpty else { return [:] }
     let path = effectPath
-    return await withTaskGroup(of: (UUID, Bool).self) { group in
+    return await withTaskGroup(of: (UUID, MessageDelivery).self) { group in
       for target in targets {
         group.addTask { (target.id, await onDeliverMessage(target, message, path)) }
       }
-      var results: [UUID: Bool] = [:]
+      var results: [UUID: MessageDelivery] = [:]
       for await (id, landed) in group { results[id] = landed }
       return results
     }
@@ -4823,6 +4897,12 @@ public actor GraphStore {
     var recorded = pending
     recorded.recorded = true
     return recorded
+  }
+
+  /// Such a follow-up leaves the queue as a typed one does: the queue would type it again.
+  private func keepMaybeTyped(_ pending: PendingFollowUp) {
+    guard !pending.recorded else { return }
+    recordMemory(pending.nodeID, "\(Self.mayBeThereTwice): \(pending.text)")
   }
 
   private var savesQueuedMail: Bool {
@@ -5269,8 +5349,9 @@ public actor GraphStore {
       pendingDeliveryAttempts.insert(pending.id)
       let attempt = DeliveryAttempt()
       let delivered = await withDeadline(deliveryDeadline) {
-        let result =
-          await self.deliverToSession(node, pending.text, liveness: liveness) == .delivered
+        let outcome = await self.deliverToSession(node, pending.text, liveness: liveness)
+        if outcome == .maybe { await self.keepMaybeTyped(pending) }
+        let result = outcome == .delivered || outcome == .maybe
         await attempt.complete(result)
         return result
       }
@@ -5342,6 +5423,7 @@ public actor GraphStore {
       relay.refuse(message)
       return
     }
+    CommandRefusals.current?.add(message)
     pendingErrors.append(message)
   }
 
@@ -5354,6 +5436,7 @@ public actor GraphStore {
       announceError(message)
       return
     }
+    CommandRefusals.current?.add(message)
     _ = await send(.errorOccurred(message), to: connectionID)
     onAnnounceError?(message)
   }
@@ -5363,7 +5446,7 @@ public actor GraphStore {
     broadcastErrors: Bool
   ) async -> GraphStoreCommandResult {
     announceError(message)
-    _ = await drainAndBroadcast(broadcastErrors: broadcastErrors)
+    await drainAndBroadcast(broadcastErrors: broadcastErrors)
     return .rejected(message: message, graph: graph)
   }
 
@@ -5793,7 +5876,8 @@ public actor GraphStore {
     let message =
       "[graphcode] Goal not met yet: `\(predicate)` still exits non-zero. "
       + "Its output ends with: \(tail)"
-    guard await deliverToSession(node, message) == .delivered else { return }
+    let outcome = await deliverToSession(node, message)
+    guard outcome == .delivered || outcome == .maybe else { return }
     goalCache.setFeedback(tail, for: node.id)
     recordMemory(node.id, "predicate feedback: \(tail)")
   }
@@ -5803,29 +5887,38 @@ public actor GraphStore {
   /// fired from a poll must not wait for the next unrelated command to be delivered.
   /// `unlessStillAt` skips the closing broadcast when the graph is exactly the one
   /// already broadcast — a `node send` acknowledged before its drain.
+  /// False when errors, also of other commands, took the place of the graph.
+  @discardableResult
   private func drainAndBroadcast(
     broadcastErrors: Bool = true, unlessStillAt broadcasted: LoopGraph? = nil
-  ) async -> [String] {
-    if RelayApplication.current != nil { return [] }
+  ) async -> Bool {
+    if RelayApplication.current != nil { return true }
     releaseHeldCompletions()
-    let errors = await drainPendingErrors(broadcastErrors: broadcastErrors)
+    let hadErrors = await drainPendingErrors(broadcastErrors: broadcastErrors)
     await drainPendingMessages()
     await drainPendingCycleReentries()
     await drainPendingHandoffDeliveries()
     await drainPendingNudges()
     await drainPendingFollowUps()
-    if errors.isEmpty, broadcasted == nil || graph != broadcasted {
-      await broadcast()
-    }
-    return errors
+    guard !hadErrors else { return false }
+    if broadcasted == nil || graph != broadcasted { await broadcast() }
+    return true
   }
 
-  private func drainPendingErrors(broadcastErrors: Bool) async -> [String] {
-    guard !pendingErrors.isEmpty else { return [] }
+  /// Tells everyone what was refused, also by other commands, and says whether there was
+  /// anything.
+  private func drainPendingErrors(broadcastErrors: Bool) async -> Bool {
+    let hadErrors = await sendPendingErrors(broadcastErrors: broadcastErrors)
+    if CommandRefusals.current?.refusal != nil { await CommandRefusals.current?.giveReply() }
+    return hadErrors
+  }
+
+  private func sendPendingErrors(broadcastErrors: Bool) async -> Bool {
+    guard !pendingErrors.isEmpty else { return false }
     let errors = pendingErrors
     pendingErrors.removeAll()
     for message in errors { onAnnounceError?(message) }
-    guard broadcastErrors else { return errors }
+    guard broadcastErrors else { return true }
     for message in errors {
       for (connectionID, channel) in connections {
         do {
@@ -5835,7 +5928,7 @@ public actor GraphStore {
         }
       }
     }
-    return errors
+    return true
   }
 
   /// Every state write outside the two stall paths goes through here. `stallReason`
@@ -6440,6 +6533,42 @@ public actor GraphStore {
     guard connections.removeValue(forKey: connectionID) != nil else { return }
     connectionCapabilities.removeValue(forKey: connectionID)
     onConnectionFailure?(connectionID)
+  }
+}
+
+/// What the command that the current task carries out was refused for. Others run beside it,
+/// and `pendingErrors` holds the refusals of all of them.
+private final class CommandRefusals: @unchecked Sendable {
+  @TaskLocal static var current: CommandRefusals?
+
+  private let reply: ReplySlip?
+  private let lock = NSLock()
+  private var first: String?
+  private var isClosed = false
+
+  init(reply: ReplySlip?) { self.reply = reply }
+
+  var refusal: String? { lock.withLock { first } }
+  /// Its client prints from the graph, and nobody else needs it.
+  var awaitsItsGraph: Bool { reply != nil && refusal == nil }
+
+  func giveReply() async {
+    await reply?.give(refusal.map(OwnReply.refused) ?? .accepted(waitsForHost: nil))
+  }
+
+  /// A task started along the way, a poller above all, inherits the binding and outlives it.
+  func add(_ message: String) {
+    lock.withLock {
+      guard !isClosed else { return }
+      first = first ?? message
+    }
+  }
+
+  func close() -> String? {
+    lock.withLock {
+      isClosed = true
+      return first
+    }
   }
 }
 

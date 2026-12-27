@@ -58,7 +58,7 @@ let loop = UUID(uuidString: arguments[4])!
 // Types nothing: the session is busy, and only the daemon that comes after may type.
 let registry = ProjectRegistry(
   persistenceDirectory: support, ensureSession: nil, restoreRebootedSessions: nil,
-  terminateSession: nil, deliverMessage: { _, _, _ in false },
+  terminateSession: nil, deliverMessage: { _, _, _ in .notTyped },
   readPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) })
 let client = Client()
 await registry.addConnection(id: client.id, connection: client, mode: .v2(version: 2))

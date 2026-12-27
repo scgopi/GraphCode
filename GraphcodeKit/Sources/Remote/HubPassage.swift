@@ -18,6 +18,11 @@ actor HubPassage {
   /// came meanwhile. The client would take that graph for the answer.
   private var held: (project: String, missed: LoopGraph?)?
   private var waiting: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
+  /// The Mac's daemon says which answer is whose. An older one does not, and then the first
+  /// graph or error after a command is taken for its answer.
+  private var isTold = false
+  private var asked: UUID?
+  private var reply: OwnReply?
 
   init(
     socket: URL, deliver: @escaping @Sendable (Data) async -> Void,
@@ -33,7 +38,7 @@ actor HubPassage {
 
   enum Outcome: Equatable, Sendable {
     /// The client has the Mac's answer, a refusal included.
-    case answered
+    case answered(OwnReply)
     case notSent
     /// Sent, and nothing came back. It may have been applied.
     case unanswered
@@ -42,10 +47,14 @@ actor HubPassage {
   /// Returns within `limit`, connecting included.
   func run(_ command: DaemonCommand, limit: Duration) async -> Outcome {
     let deadline = ContinuousClock.now + limit
-    guard let frame = try? JSONEncoder().encode(command), let connection = await connected(limit)
+    let id = UUID()
+    guard let frame = try? JSONEncoder().encode(CommandFrame(command, replyID: id)),
+      let connection = await connected(limit)
     else { return .notSent }
     if let path = command.pathToOpen, !projects.contains(path) { projects.append(path) }
     let before = answers
+    (asked, reply) = (id, nil)
+    defer { asked = nil }
     let sent = await withCheckedContinuation { continuation in
       connection.send(frame) { continuation.resume(returning: $0) }
     }
@@ -53,7 +62,8 @@ actor HubPassage {
       lost(connection)
       return .notSent
     }
-    return await waitForAnswer(since: before, limit: deadline - .now) ? .answered : .unanswered
+    let isAnswered = await waitForAnswer(since: before, limit: deadline - .now)
+    return isAnswered ? .answered(reply ?? .accepted(waitsForHost: nil)) : .unanswered
   }
 
   /// Whether the client was given an answer after `before`, now or within `limit`.
@@ -89,6 +99,13 @@ actor HubPassage {
   enum Answer: Sendable {
     case error(String)
     case graph(waitsForHost: String?)
+
+    var reply: OwnReply {
+      switch self {
+      case .error(let reason): .refused(reason)
+      case .graph(let waitsForHost): .accepted(waitsForHost: waitsForHost)
+      }
+    }
   }
 
   private func deliver(_ event: DaemonEvent) async {
@@ -107,9 +124,10 @@ actor HubPassage {
     guard let fresh = dialed ?? nil else { return nil }
     connection = fresh
     unasked = 0
+    isTold = false
     for path in projects {
-      guard let frame = try? JSONEncoder().encode(DaemonCommand.openProject(path: path))
-      else { continue }
+      let again = CommandFrame(.openProject(path: path), replyID: UUID())
+      guard let frame = try? JSONEncoder().encode(again) else { continue }
       unasked += 1
       fresh.send(frame) { _ in }
     }
@@ -126,6 +144,14 @@ actor HubPassage {
   private func received(_ data: Data, on source: HostLinkConnection) async {
     guard connection === source else { return }
     let event = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+    if case .reply(let id, let given) = event {
+      if given == .received {
+        isTold = true
+      } else if id == asked {
+        answered(given)
+      }
+      return
+    }
     if case .graphChanged(let graph) = event { onGraph(graph) }
     if unasked > 0, event?.isVerdict == true {
       unasked -= 1
@@ -139,7 +165,12 @@ actor HubPassage {
       return settle(true)
     }
     await deliver(data)
-    guard event?.isVerdict == true else { return }
+    guard !isTold, let first = event?.asAnswer else { return }
+    answered(first)
+  }
+
+  private func answered(_ given: OwnReply) {
+    reply = reply ?? given
     answers += 1
     settle(true)
   }
@@ -171,14 +202,17 @@ extension DaemonCommand {
 }
 
 extension DaemonEvent {
-  /// Whether a client that reads one frame after its command may take this one for the
-  /// answer.
-  fileprivate var isVerdict: Bool {
+  fileprivate var isVerdict: Bool { asAnswer != nil }
+
+  /// What a client that reads one frame after its command takes this one for.
+  fileprivate var asAnswer: OwnReply? {
     switch self {
-    case .graphChanged, .errorOccurred, .mailbox, .recentProjectsListed: return true
+    case .errorOccurred(let reason): return .refused(reason)
+    case .graphChanged(let graph): return .accepted(waitsForHost: graph.waitsForHost)
+    case .mailbox, .recentProjectsListed: return .accepted(waitsForHost: nil)
     case .nodesChanged, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .handover, .hostsChanged:
-      return false
+      .quickChatActivity, .handover, .hostsChanged, .reply:
+      return nil
     }
   }
 }

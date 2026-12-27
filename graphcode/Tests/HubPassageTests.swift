@@ -329,6 +329,55 @@ extension HubPassageTests {
     }
   }
 
+  private func replies(
+    _ registry: ProjectRegistry, _ window: Window, _ command: DaemonCommand
+  ) async -> [OwnReply] {
+    let id = UUID()
+    await registry.handle(command, connectionID: window.id, replyID: id)
+    // On the Mac a command for a host runs apart from the client's others.
+    _ = await settles { await window.replies(to: id).contains { $0 != .received } }
+    return await window.replies(to: id)
+  }
+
+  private func memo(_ node: UUID, in path: String) -> DaemonCommand {
+    .graphCommand(projectPath: path, command: .memoNode(node, text: "x", from: nil))
+  }
+
+  /// Both ways: the Mac's project asked for on the host, and the host's on the Mac.
+  @Test
+  func aCommandThatGoesToTheOtherMachineIsAnsweredOnceToo() async throws {
+    try await withMachines { both in
+      let missing = UUID()
+      let accepted = OwnReply.accepted(waitsForHost: nil)
+      let hub = await both.host.registry
+      let loop = Window()
+      await hub.addConnection(id: loop.id, connection: loop)
+      #expect(await replies(hub, loop, .openProject(path: both.other)) == [.received, accepted])
+      let window = await both.mac.window()
+      #expect(
+        await replies(both.mac.registry, window, .openProject(path: both.mac.remote))
+          == [.received, accepted])
+      for (registry, client, path) in [
+        (hub, loop, both.other), (both.mac.registry, window, both.mac.remote),
+      ] {
+        #expect(await replies(registry, client, post("news", in: path)) == [accepted])
+        let refused = await replies(registry, client, memo(missing, in: path))
+        #expect(refused.count == 1 && refused.first?.reason?.contains("no loop") == true)
+      }
+
+      both.macDaemon.stop()
+      #expect(
+        await settles {
+          await replies(hub, loop, post("later", in: both.other))
+            == [.accepted(waitsForHost: "the Mac")]
+        })
+      let away = await replies(
+        hub, loop,
+        .graphCommand(projectPath: both.other, command: .renameNode(missing, title: "x")))
+      #expect(away.count == 1 && away.first?.reason?.contains("the Mac") == true, "\(away)")
+    }
+  }
+
   @Test
   func aProjectNobodyKnowsIsRefusedAndMakesNothing() async throws {
     try await withMachines { both in

@@ -179,7 +179,7 @@ public struct ProjectNames: Equatable, Sendable {
           return translate(project, to: side)
         })
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-      .errorOccurred, .handover, .hostsChanged:
+      .errorOccurred, .handover, .hostsChanged, .reply:
       return event
     }
   }

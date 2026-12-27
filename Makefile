@@ -3,7 +3,7 @@
         dev-generate dev-build-app dev-build-daemon dev-install-daemon \
         dev-install-zmx dev-run-app dev-status \
         third-party build-zmx install-zmx build-ghostty vendor-sdk zig-sdk \
-        build-cli install-cli release-dmg notarize signing-doctor tap-bump build-nod
+        build-cli install-cli release-dmg check-packaged-daemon notarize signing-doctor tap-bump build-nod
 
 SCHEME_APP := graphcode
 SCHEME_DAEMON := graphcoded
@@ -420,6 +420,27 @@ NOTARY_PROFILE ?= graphcode
 # quarantines it. Never publish the output of a NOTARIZE=0 run.
 NOTARIZE ?= 1
 
+# check-packaged-daemon — reads the files of APP and starts none of them.
+#
+# `graphcoded` fetches a host's Linux files from the release of its own version, so without
+# one every handover is refused. And macOS keeps the permissions a person gave under the
+# signed identifier, which codesign takes from an embedded CFBundleIdentifier if there is one.
+check-packaged-daemon:
+	@set -e; \
+	DAEMON="$(APP)/Contents/Resources/bin/graphcoded"; \
+	for key in CFBundleShortVersionString CFBundleVersion; do \
+		WANT=$$(plutil -extract $$key raw "$(APP)/Contents/Info.plist"); \
+		HAVE=$$(xcrun segedit "$$DAEMON" -extract __TEXT __info_plist - 2>/dev/null \
+			| plutil -extract $$key raw - 2>/dev/null) || HAVE=missing; \
+		[ "$$HAVE" = "$$WANT" ] \
+			|| { echo "$$key is $$WANT in the app and $$HAVE in its graphcoded"; exit 1; }; \
+		echo "  graphcoded and the app agree: $$key $$HAVE"; \
+	done; \
+	if [ -n "$(SIGN_ID)" ]; then \
+		codesign -dv "$$DAEMON" 2>&1 | grep -qx 'Identifier=graphcoded' \
+			|| { echo "graphcoded is no longer signed as 'graphcoded'"; exit 1; }; \
+	fi
+
 release-dmg: generate build-zmx build-nod
 	@set -e; \
 	for scheme in $(SCHEME_APP) $(SCHEME_DAEMON) $(SCHEME_CLI); do \
@@ -448,6 +469,7 @@ release-dmg: generate build-zmx build-nod
 		codesign --verify --deep "$$APP" \
 			|| { echo "the packaged app failed signature verification"; exit 1; }; \
 		echo "  ad-hoc — this DMG opens only on this Mac. See 'make signing-doctor'."; \
+		$(SUBMAKE) --no-print-directory check-packaged-daemon APP="$$APP"; \
 	else \
 		echo "  identity: $(SIGN_ID)"; \
 		for helper in zmx graphcoded graphcode; do \
@@ -471,6 +493,7 @@ release-dmg: generate build-zmx build-nod
 			|| { echo "signing graphcode.app failed"; exit 1; }; \
 		codesign --verify --strict --verbose=2 "$$APP" \
 			|| { echo "the packaged app failed signature verification"; exit 1; }; \
+		$(SUBMAKE) --no-print-directory check-packaged-daemon APP="$$APP" SIGN_ID="$(SIGN_ID)"; \
 		if [ "$(NOTARIZE)" = "1" ]; then \
 			$(SUBMAKE) --no-print-directory notarize TARGET="$$APP"; \
 		else echo "  NOTARIZE=0 — skipping notarization of the app"; fi; \

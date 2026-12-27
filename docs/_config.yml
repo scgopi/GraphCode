@@ -13,3 +13,9 @@ buttondown_username: scgopi
 
 plugins:
   - jekyll-sitemap
+
+# Readable in the repository, not a page of the site.
+# A list here replaces the default of GitHub Pages, which keeps CNAME off the site.
+exclude:
+  - CNAME
+  - remote-daemons-linux-test.md
