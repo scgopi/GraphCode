@@ -209,6 +209,22 @@ struct CopilotPresenceTests {
   }
 
   @Test
+  func eachFolderDateIsReadOnceToSort() {
+    let entries = (0..<200).map { URL(fileURLWithPath: "/sessions/\($0)") }
+    let age = Dictionary(
+      uniqueKeysWithValues: entries.enumerated().map { ($1, Double(($0 * 37) % 200)) })
+    var reads: [URL: Int] = [:]
+
+    let sorted = CopilotSessionLog.newestFirst(entries) { url in
+      reads[url, default: 0] += 1
+      return Date(timeIntervalSince1970: age[url] ?? 0)
+    }
+
+    #expect(reads.values.reduce(0, +) == entries.count)
+    #expect(sorted == entries.sorted { (age[$0] ?? 0) > (age[$1] ?? 0) })
+  }
+
+  @Test
   func theKeyIsNameNotAnythingEndingInName() throws {
     // `client_name: github/cli` sits two lines above `name:` in every workspace.yaml, and
     // a suffix match would read every Copilot session as belonging to "github/cli".

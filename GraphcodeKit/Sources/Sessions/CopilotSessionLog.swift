@@ -79,18 +79,18 @@ public enum CopilotSessionLog {
       let entries = try? manager.contentsOfDirectory(
         at: root, includingPropertiesForKeys: [.contentModificationDateKey])
     else { return nil }
-    let newestFirst = entries.sorted { left, right in
-      let leftDate =
-        (try? left.resourceValues(forKeys: [.contentModificationDateKey]))?
-        .contentModificationDate ?? .distantPast
-      let rightDate =
-        (try? right.resourceValues(forKeys: [.contentModificationDateKey]))?
-        .contentModificationDate ?? .distantPast
-      return leftDate > rightDate
-    }
-    return newestFirst.first { directory in
+    return newestFirst(entries).first { directory in
       names(directory).map { CLISessionBackendKind.isCopilotSessionName($0, for: name) } ?? false
     }
+  }
+
+  static func newestFirst(_ entries: [URL], modifiedAt: (URL) -> Date = modificationDate) -> [URL] {
+    entries.map { ($0, modifiedAt($0)) }.sorted { $0.1 > $1.1 }.map(\.0)
+  }
+
+  static func modificationDate(_ url: URL) -> Date {
+    (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+      ?? .distantPast
   }
 
   /// The `name:` line out of a session's `workspace.yaml`. Matched on the whole key rather
