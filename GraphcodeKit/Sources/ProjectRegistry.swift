@@ -317,7 +317,11 @@ public actor ProjectRegistry {
     makeLink: makeHostLink,
     onConnectionFailure: { [weak self] id in Task { await self?.removeConnection(id) } },
     onRefused: { [weak self] command, reason in await self?.tellSender(of: command, reason) },
-    onChange: { [weak self] in Task { await self?.hostBoard.changed() } })
+    onChange: { [weak self] in Task { await self?.hostBoard.changed() } },
+    onAnswer: { [weak self] in await self?.handoverDesk.hostAnswered($0, version: $1) },
+    onAway: { [weak self] in await self?.handoverDesk.hostWentAway($0) })
+  /// Updates that nobody asked for, by host.
+  private var hostUpdates: [String: HostStatus.Update] = [:]
   private lazy var hostBoard: HostBoard = HostBoard(
     read: { [weak self] in await self?.hostStatuses() ?? [] },
     send: { [weak self] in await self?.show(.hostsChanged($0), to: $1) ?? false })
@@ -2194,7 +2198,15 @@ public actor ProjectRegistry {
   /// because every look at the list is itself a change that is told.
   private func hostStatuses() async -> [HostStatus] {
     if hubPass == 0 { await followHosts() }
-    return await hub.statuses()
+    var statuses = await hub.statuses()
+    for index in statuses.indices { statuses[index].update = hostUpdates[statuses[index].host] }
+    return statuses
+  }
+
+  func show(_ update: HostStatus.Update?, of host: String) async {
+    guard hostUpdates[host] != update else { return }
+    hostUpdates[host] = update
+    await hostBoard.changed()
   }
 
   private func move(_ path: String, from store: GraphStore, to project: HostedProject) async {

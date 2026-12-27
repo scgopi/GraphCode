@@ -83,9 +83,12 @@ public struct HostSetup: Sendable {
   /// `install` and `start`. Not behind the ramp, since a project may have to be taken back
   /// from a host that is too old for it. It cannot set up a host: the script there looks for
   /// our daemon itself before it writes anything.
+  ///
+  /// `seen` is the version there that the caller compared with its own.
   @discardableResult
   public func update(
-    to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects()
+    to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects(),
+    replacing seen: String? = nil
   ) async throws -> HostSetupAnswer {
     try await start(try await install(files, updating: list), updating: list)
   }

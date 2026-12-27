@@ -15,6 +15,7 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   private var log: [String] = []
   private var offline = false
   private var held: String?
+  private var refusals: [String: [String]] = [:]
   private let gate = DispatchSemaphore(value: 0)
 
   init(_ rig: LoopbackSSH, startDaemon: @escaping @Sendable () throws -> HostDaemon) {
@@ -24,12 +25,16 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   }
 
   var daemon: HostDaemon? { lock.withLock { running } }
+  func runs(_ daemon: HostDaemon) { lock.withLock { running = daemon } }
   var healthy: String? { lock.withLock { state["healthy"] } }
   var steps: [String] { lock.withLock { log } }
   func setOffline(_ isOffline: Bool) { lock.withLock { offline = isOffline } }
   /// The next call of this name waits before its work until `letOn`.
   func hold(_ name: String) { lock.withLock { held = name } }
   func letOn() { gate.signal() }
+
+  /// The next calls of this setup step fail with these codes, one each.
+  func refuse(_ step: String, _ codes: String...) { lock.withLock { refusals[step] = codes } }
 
   private func note(_ name: String) {
     let waits = lock.withLock {
@@ -86,8 +91,12 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
   }
 
   private func setup(_ words: [String]) throws -> ProcessResult {
-    try lock.withLock {
-      log.append(words[0])
+    note(words[0])
+    return try lock.withLock {
+      if let code = refusals[words[0]]?.first {
+        refusals[words[0]]?.removeFirst()
+        return refused(code)
+      }
       switch words[0] {
       case "check":
         return said(
@@ -100,6 +109,7 @@ final class HostMachine: ProcessRunner, @unchecked Sendable {
         state["installed"] = words[1]
         return said(["received": "new"])
       case "start":
+        if words.count > 3, words[3] != state["healthy"] { return refused("version-changed") }
         try Data().write(to: RemoteDaemons.hostMark(in: support))
         running?.stop()
         running = try startDaemon()

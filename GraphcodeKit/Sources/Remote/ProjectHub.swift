@@ -40,6 +40,8 @@ actor ProjectHub {
   private let onRefused: @Sendable (GraphCommand, String) async -> Void
   /// Something `statuses()` tells may be different now.
   private let onChange: @Sendable () -> Void
+  private let onAnswer: @Sendable (_ host: String, _ version: String?) async -> Void
+  private let onAway: @Sendable (_ host: String) async -> Void
   private let directory: URL
   private var senders: [String: RelaySender] = [:]
   private var marks: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -57,9 +59,13 @@ actor ProjectHub {
     directory: URL, graphs: HostedGraphs, replayStore: DaemonReplayStore, makeLink: MakeLink?,
     onConnectionFailure: @escaping @Sendable (UUID) -> Void,
     onRefused: @escaping @Sendable (GraphCommand, String) async -> Void,
-    onChange: @escaping @Sendable () -> Void
+    onChange: @escaping @Sendable () -> Void,
+    onAnswer: @escaping @Sendable (_ host: String, _ version: String?) async -> Void = { _, _ in },
+    onAway: @escaping @Sendable (_ host: String) async -> Void = { _ in }
   ) {
     self.directory = directory
+    self.onAnswer = onAnswer
+    self.onAway = onAway
     self.onChange = onChange
     self.onRefused = onRefused
     list = DelegatedProjects(directory: directory)
@@ -207,6 +213,7 @@ actor ProjectHub {
       hosts[host]?.state = state
       onChange()
       show(problems.hosts[host] ?? .init(), of: host)
+      if case .offline = state { await onAway(host) }
       if state == .connected {
         hosts[host]?.timesConnected += 1
         for path in unread where Self.host(of: path) == host {
@@ -221,6 +228,7 @@ actor ProjectHub {
       }
     case .version(let version):
       hosts[host]?.version = version
+      await onAnswer(host, version)
     case .projectRefused(let path, let reason):
       refusals[path] = reason
       onChange()
