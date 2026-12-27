@@ -90,7 +90,7 @@ public actor ProjectRegistry {
   private let enumerateQuickChatSessions: (@Sendable () async -> [UUID])?
   private let evaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)?
   private let checkPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
-  private let deliverMessage: (@Sendable (LoopNode, String, String?) async -> Bool)?
+  private let deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
   private let awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let captureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let readUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -156,7 +156,7 @@ public actor ProjectRegistry {
       .evaluate,
     checkPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)? =
       ShellPredicateEvaluator.check,
-    deliverMessage: (@Sendable (LoopNode, String, String?) async -> Bool)? =
+    deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? =
       CLISessionBackend.deliverMessage,
     awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? =
       CLISessionBackend.awaitRenameWindow,

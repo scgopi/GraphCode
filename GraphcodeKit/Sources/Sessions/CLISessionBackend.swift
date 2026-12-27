@@ -37,6 +37,15 @@ public enum SessionLiveness: Sendable, Equatable {
   case absent
   case unknown
 }
+
+/// What came of typing one message into a session. `.notTyped` may be typed again;
+/// `.maybeTyped` must not be, because the session may already hold the text.
+public enum MessageDelivery: Sendable, Equatable {
+  case typed
+  case notTyped
+  case maybeTyped
+}
+
 public struct CLISessionBackend: Sendable {
   public let kind: CLISessionBackendKind
   public var capabilities: BackendCapabilities { kind.capabilities }
@@ -57,11 +66,11 @@ public struct CLISessionBackend: Sendable {
   /// (`ZmxSessionLauncher.restart`). Answers whether the old session is confirmed gone.
   public var restart: @Sendable (LoopNode, String?) async -> Bool
   /// Push text into a live session. The transport behind a `.message` edge — see
-  /// `MessageBusClient`. Returns false when the backend can't accept mid-session input
+  /// `MessageBusClient`. `.notTyped` when the backend can't accept mid-session input
   /// or the session isn't live. `projectPath` routes the send the same way `terminate`'s
   /// is routed: the local zmx has never heard of a remote loop's session, so every
   /// delivery to one failed (and staged) until the send learned to ride ssh.
-  public var sendInput: @Sendable (LoopNode, String, String?) async -> Bool
+  public var sendInput: @Sendable (LoopNode, String, String?) async -> MessageDelivery
   /// What the session is doing right now. `projectPath` routes the reading the same way
   /// `terminate`'s is routed: a remote loop's session can only be asked over ssh, and a
   /// probe of the local zmx answered `.absent` for every healthy remote loop there was.
@@ -90,7 +99,7 @@ public struct CLISessionBackend: Sendable {
     launch: @escaping @Sendable (LoopNode, String?) async -> Void,
     terminate: @escaping @Sendable (LoopNode, String?) async -> Void,
     restart: @escaping @Sendable (LoopNode, String?) async -> Bool = { _, _ in false },
-    sendInput: @escaping @Sendable (LoopNode, String, String?) async -> Bool,
+    sendInput: @escaping @Sendable (LoopNode, String, String?) async -> MessageDelivery,
     presence: @escaping @Sendable (LoopNode, String?) async -> PresenceReading,
     usage: @escaping @Sendable (LoopNode, String?) async -> UsageSample?,
     activity: @escaping @Sendable (LoopNode, String?) async -> String? = { _, _ in nil },
@@ -156,7 +165,7 @@ extension CLISessionBackend {
       },
       sendInput: { node, text, projectPath in
         if kind == .nod, let delivered = await NodSessionLog.deliver(text, to: node) {
-          return delivered
+          return delivered ? .typed : .notTyped
         }
         return await ZmxSessionLauncher.send(text, to: node, projectPath: projectPath)
       },
@@ -288,7 +297,7 @@ extension CLISessionBackend {
       terminate: { node, projectPath in
         await ZmxSessionLauncher.kill(node, projectPath: projectPath)
       },
-      sendInput: { _, _, _ in false },
+      sendInput: { _, _, _ in .notTyped },
       presence: { _, _ in PresenceReading(presence: .absent, confidence: .reported) },
       usage: { _, _ in nil },
       startResult: { _, _ in .failure(.unavailable("backend is not spiked")) },
@@ -369,10 +378,11 @@ extension CLISessionBackend {
 
   /// The `.message` transport `GraphStore` is wired with — routed through the *target's*
   /// backend, since it's the target's session being typed into.
-  public static let deliverMessage: @Sendable (LoopNode, String, String?) async -> Bool = {
-    node, text, path in
-    await backend(for: node).sendInput(node, text, path)
-  }
+  public static let deliverMessage: @Sendable (LoopNode, String, String?) async -> MessageDelivery =
+    {
+      node, text, path in
+      await backend(for: node).sendInput(node, text, path)
+    }
 
   /// The usage-reading hook `GraphStore` is wired with.
   public static let readUsage: @Sendable (LoopNode, String?) async -> UsageSample? = {

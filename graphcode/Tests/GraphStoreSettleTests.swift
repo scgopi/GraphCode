@@ -83,7 +83,7 @@ struct GraphStoreSettleTests {
         await world.check()
         return await check?() ?? PredicateOutcome(passed: false)
       },
-      onDeliverMessage: { _, text, _ in await world.deliver(text) },
+      onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
       onReadPresence: { _, _ in
         PresenceReading(presence: await world.presence, confidence: .reported)
       },

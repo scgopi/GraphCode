@@ -100,7 +100,7 @@ struct RelayReceiverTests {
       graph: ProjectPersistence(baseDirectory: directory).loadGraph(path: path) ?? graph,
       onGraphChanged: { disk.save($0) },
       onSaveDurably: { disk.saveDurably($0, $1) },
-      onDeliverMessage: { _, text, _ in await sessions.type(text) },
+      onDeliverMessage: { _, text, _ in MessageDelivery(await sessions.type(text)) },
       onReadPresence: { _, _ in await sessions.read() },
       onSessionAlive: { _, _ in true },
       onMailroomEnabled: { true },

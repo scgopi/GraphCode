@@ -1,9 +1,6 @@
 import ComposableArchitecture
-
 import Foundation
-
 import IdentifiedCollections
-
 import Testing
 
 /// Addressing a sub-graph child by its own id — the fix for issue #217 item 15.
@@ -22,7 +19,7 @@ struct SubGraphAddressingTests {
     onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
     onRefinePlaybook: (@Sendable (UUID, String) -> Bool)? = nil,
-    onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> Bool)? = nil,
+    onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? = nil,
     onAnnounceError: (@Sendable (String) -> Void)? = nil
   ) -> (store: GraphStore, compositeID: UUID) {
     let composite = LoopNode(

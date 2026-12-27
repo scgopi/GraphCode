@@ -33,7 +33,7 @@ struct MessageAndSpawnTests {
       graph: graph,
       onDeliverMessage: { node, text, _ in
         delivered.withValue { $0.append(Delivery(nodeTitle: node.title, text: text)) }
-        return transportSucceeds
+        return MessageDelivery(transportSucceeds)
       },
       onCaptureScript: captureScript)
   }
