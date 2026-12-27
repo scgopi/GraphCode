@@ -23,6 +23,11 @@ struct HubPassageTests: ProjectHubTesting {
     func ask(_ command: DaemonCommand) async -> DaemonEvent? {
       guard let frame = try? JSONEncoder().encode(command) else { return nil }
       connection.send(frame) { _ in }
+      return await next()
+    }
+
+    /// The same, of what comes without asking again.
+    func next() async -> DaemonEvent? {
       let connection = self.connection
       return await withDeadline(.seconds(10)) { () -> DaemonEvent? in
         while let data = try? await connection.receive() {
@@ -421,14 +426,20 @@ extension HubPassageTests {
       kill(try #require(both.rig.sessions.last), SIGSTOP)
 
       let started = ContinuousClock.now
-      let answer = await loop.ask(isPost ? post("late", in: path) : create(UUID(), in: path))
+      var answer = await loop.ask(isPost ? post("late", in: path) : create(UUID(), in: path))
+      // A graph the Mac sent before it hung can still be on its way, and is no answer.
+      while case .graphChanged(let graph)? = answer, graph.waitsForHost == nil {
+        answer = await loop.next()
+      }
 
       #expect(ContinuousClock.now - started < .milliseconds(9500))
       if isPost {
         #expect(isGraph(answer, of: both.other))
         #expect(waitsFor(answer) == "the Mac")
       } else {
-        #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
+        #expect(
+          isError(answer, "may still have been applied") || isError(answer, "not connected"),
+          "\(String(describing: answer))")
       }
     }
   }
