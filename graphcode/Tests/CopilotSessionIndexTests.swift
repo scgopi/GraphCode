@@ -190,6 +190,43 @@ struct CopilotSessionIndexTests {
     #expect(await index.lookup("graphcode-LOOP") == .absent)
   }
 
+  @Test(arguments: [false, true])
+  func oneFailedStatDoesNotLoseAFolderThatIsStillThere(indexed: Bool) async throws {
+    let sessions = try Sessions()
+    defer { sessions.remove() }
+    let older = try sessions.add(name: "graphcode-LOOP", modified: 100)
+    let newer = try sessions.add(name: "graphcode-LOOP", modified: 200)
+    let only = try sessions.add(name: "graphcode-ONLY", modified: 50)
+    try sessions.age()
+    for (failing, name, wanted) in [
+      (only, "graphcode-ONLY", only), (newer, "graphcode-LOOP", newer),
+      (older, "graphcode-LOOP", newer), (sessions.root, "graphcode-ONLY", only),
+    ] {
+      let index = sessions.index()
+      if indexed { #expect(await index.settled(name) == wanted) }
+      sessions.failNextStat(of: failing)
+
+      #expect(await index.settled(name) == wanted, "\(failing.lastPathComponent)")
+    }
+  }
+
+  @Test
+  func aDeletedFolderIsAbsentEvenWhenTheRootsDateHidesIt() async throws {
+    let sessions = try Sessions()
+    defer { sessions.remove() }
+    let folder = try sessions.add(name: "graphcode-LOOP")
+    try sessions.age()
+    let index = sessions.index()
+    #expect(await index.settled("graphcode-LOOP") == folder)
+
+    try FileManager.default.removeItem(at: folder)
+    try sessions.age()
+
+    #expect(await index.settled("graphcode-LOOP") == nil)
+    #expect(await index.settled("graphcode-LOOP") == nil)
+    #expect(sessions.lists.value == 2)
+  }
+
   @Test
   func everyNameAnswersAsTheFullWalkDoes() async throws {
     let sessions = try Sessions()
@@ -347,6 +384,7 @@ private final class Sessions: Sendable {
   let reads = LockIsolated<[String]>([])
   let lists = LockIsolated(0)
   let stamps = LockIsolated(0)
+  private let failing = LockIsolated<Set<String>>([])
   private let created = Date(timeIntervalSinceNow: -600)
 
   init() throws {
@@ -355,13 +393,15 @@ private final class Sessions: Sendable {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
 
+  func failNextStat(of url: URL) { failing.withValue { _ = $0.insert(url.path) } }
+
   func remove() { try? FileManager.default.removeItem(at: root) }
 
   func index(
     _ pace: CopilotSessionIndex.Pace = CopilotSessionIndex.Pace(batch: .seconds(60))
   ) -> CopilotSessionIndex {
     let disk = CopilotSessionIndex.Files.disk
-    let (reads, lists, stamps) = (reads, lists, stamps)
+    let (reads, lists, stamps, failing) = (reads, lists, stamps, failing)
     return CopilotSessionIndex(
       root: root,
       files: CopilotSessionIndex.Files(
@@ -371,7 +411,7 @@ private final class Sessions: Sendable {
         },
         stamp: { path in
           stamps.withValue { $0 += 1 }
-          return disk.stamp(path)
+          return failing.withValue { $0.remove(path) } == nil ? disk.stamp(path) : nil
         },
         read: { path in
           let folder = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent

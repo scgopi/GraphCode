@@ -132,6 +132,10 @@ final class CopilotSessionIndex: @unchecked Sendable {
     var checkedAll = false
     waiters.removeAll { waiter in
       var result = current(waiter.name)
+      if result != .notReady, listedRoot == nil {
+        listIfChanged()
+        result = current(waiter.name)
+      }
       if result == .absent, waiter.needsCheck, !checkedAll {
         checkedAll = true
         checkAll()
@@ -149,8 +153,10 @@ final class CopilotSessionIndex: @unchecked Sendable {
   private func newestMatch(for name: String) -> Unread? {
     var newest: Unread?
     for id in Self.keys(for: name).reduce(into: Set(), { $0.formUnion(idsByKey[$1] ?? []) }) {
+      // Gone, or one failed `stat`. The next listing tells which, and only it may drop the
+      // folder: a launch that missed one would start its conversation over.
       guard let modified = files.stamp(path(id))?.modified else {
-        forget(id)
+        listedRoot = nil
         continue
       }
       check(id)
@@ -178,8 +184,6 @@ final class CopilotSessionIndex: @unchecked Sendable {
 
   private func listIfChanged() {
     guard let stamp = files.stamp(root.path) else {
-      for id in Array(folders.keys) { forget(id) }
-      unread = []
       listedRoot = nil
       return
     }
@@ -196,7 +200,7 @@ final class CopilotSessionIndex: @unchecked Sendable {
     let known = Set(unread.map(\.id))
     let added = names.filter { folders[$0] == nil && !known.contains($0) }
     guard !added.isEmpty else { return }
-    unread += added.map { Unread(id: $0, modified: files.stamp(path($0))?.modified ?? .min) }
+    unread += added.map { Unread(id: $0, modified: files.stamp(path($0))?.modified ?? .max) }
     unread.sort { $0.modified < $1.modified }
   }
 
