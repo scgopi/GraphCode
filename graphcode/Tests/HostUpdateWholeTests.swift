@@ -29,6 +29,10 @@ struct HostUpdateWholeTests: ProjectHubTesting {
       get async { await window.hosts.compactMap(\.first).map(\.update) }
     }
 
+    var state: HostStatus.State? {
+      get async { await window.hosts.last?.first?.state }
+    }
+
     /// The Mac's daemon starts its part of this, also for a second time.
     @discardableResult
     func begin() async -> HandoverDirector {
@@ -152,6 +156,32 @@ struct HostUpdateWholeTests: ProjectHubTesting {
       try await Task.sleep(for: .seconds(1))
       #expect(world.host.healthy == "0.1.93-0badc0de")
       #expect(world.starts == 1)
+    }
+  }
+
+  @Test func aHostThatWasThereBeforeTheServiceIsUpdatedToo() async throws {
+    try await withWorld { world in
+      #expect(await settles { await world.state == .connected })
+      await world.begin()
+      #expect(await isUpdated(world))
+    }
+  }
+
+  @Test func aHostThatWentAwayIsNotTried() async throws {
+    try await withWorld { world in
+      let settings = world.mac.rig.directory.appendingPathComponent("settings.json")
+      GraphcodeSettingsStore.save(.init(keepsLinuxHostsUpToDate: false), to: settings)
+      #expect(await settles { await world.state == .connected })
+      await world.begin()
+      world.host.daemon?.stop()
+      #expect(
+        await settles {
+          guard case .away = await world.state else { return false }
+          return true
+        })
+      GraphcodeSettingsStore.save(.init(keepsLinuxHostsUpToDate: true), to: settings)
+      try await Task.sleep(for: .seconds(1))
+      #expect(world.host.steps.isEmpty)
     }
   }
 

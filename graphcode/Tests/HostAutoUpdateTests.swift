@@ -218,7 +218,9 @@ struct HostAutoUpdateTests {
       #expect(rig.script.shown(Self.two).isEmpty)
 
       let next = rig.daemon()
+      let before = rig.script.shown(Self.one).count
       await next.begin()
+      #expect(rig.script.shown(Self.one).count == before + 1)
       #expect(rig.script.shown(Self.one).last??.failure?.isEmpty == false)
       await next.answered(Self.one, version: Self.older)
       await next.answered(Self.two, version: Self.older)
