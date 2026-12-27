@@ -422,7 +422,16 @@ extension HubPassageTests {
     try await withMachines { both in
       let loop = try Loop(both.rig)
       let path = namesTheFolder ? both.otherFolder : both.other
-      _ = await loop.ask(.openProject(path: path))
+      var before = await loop.ask(.openProject(path: path))
+      // The graph comes before the Mac says that the open is done. Without that, the host
+      // would first wait for the open and only then turn to the next command. It answers one
+      // command after the other, so with this list the open is over.
+      if case .graphChanged? = before { before = await loop.ask(.listRecentProjects) }
+      while case .graphChanged? = before { before = await loop.next() }
+      guard case .recentProjectsListed? = before else {
+        Issue.record("no list: \(String(describing: before))")
+        return
+      }
       kill(try #require(both.rig.sessions.last), SIGSTOP)
 
       let started = ContinuousClock.now
