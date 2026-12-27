@@ -119,7 +119,7 @@ struct ProjectHubCommandTests: ProjectHubTesting {
     }
   }
 
-  /// The later ones must not overtake what the same client sent while it was still there.
+  /// The last one must not overtake what the same client sent while it was still there.
   @Test
   func whatAWindowSentBeforeItWentReachesTheHostInOrder() async throws {
     try await withMac { mac in
@@ -129,12 +129,15 @@ struct ProjectHubCommandTests: ProjectHubTesting {
       let reader = await mac.window(restoring: true)
       try await connected(mac, window)
 
-      await mac.registry.handle(post("one", in: mac.remote), connectionID: window.id)
+      let texts = (0..<20).map(String.init)
+      for text in texts.dropLast() {
+        await mac.registry.handle(post(text, in: mac.remote), connectionID: window.id)
+      }
       await mac.registry.removeConnection(window.id)
-      await mac.registry.handle(post("two", in: mac.remote), connectionID: window.id)
-      await mac.registry.handle(post("three", in: mac.remote), connectionID: window.id)
+      await mac.registry.handle(post(texts[19], in: mac.remote), connectionID: window.id)
 
-      #expect(await settles { await room(mac, reader) == ["one", "two", "three"] })
+      #expect(await settles { await room(mac, reader).count == texts.count })
+      #expect(await room(mac, reader) == texts)
     }
   }
 
