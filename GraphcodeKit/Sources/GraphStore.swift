@@ -4839,7 +4839,8 @@ public actor GraphStore {
   public struct WakeTiming: Sendable {
     /// Longer than the two minutes a remote resume may take.
     var resumeDeadline: Duration = .seconds(150)
-    var readyDeadline: Duration = .seconds(45)
+    /// Claude Code was seen to take 40 s to open two long conversations at once.
+    var readyDeadline: Duration = .seconds(120)
     var settle: Duration = .seconds(3)
     var poll: Duration = .milliseconds(500)
 
