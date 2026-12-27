@@ -73,7 +73,7 @@ struct OrchestratorClientTests {
     try await client.send(.listRecentProjects)
 
     let announce = try #require(await daemon.nextCommand())
-    #expect(announce == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+    #expect(announce == .announce(capabilities: OrchestratorClient.capabilities))
     let command = try #require(await daemon.nextCommand())
     #expect(command == .listRecentProjects)
 
@@ -155,7 +155,7 @@ struct OrchestratorClientTests {
     async let received = firstEvent(of: events)
     try await client.send(.listRecentProjects)
     let announce = try #require(await daemon.nextCommand())
-    #expect(announce == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+    #expect(announce == .announce(capabilities: OrchestratorClient.capabilities))
     let opening = try #require(await daemon.nextCommand())
     #expect(opening == .listRecentProjects)
 
@@ -163,7 +163,7 @@ struct OrchestratorClientTests {
     daemon.closeConnection(at: 0)
 
     let reannounce = try #require(await daemon.nextCommand(onConnection: 1))
-    #expect(reannounce == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+    #expect(reannounce == .announce(capabilities: OrchestratorClient.capabilities))
     let rejoin = try #require(await daemon.nextCommand(onConnection: 1))
     #expect(rejoin == .restoreOpenProjects)
     let joinGlobal = try #require(await daemon.nextCommand(onConnection: 1))
@@ -186,7 +186,7 @@ struct OrchestratorClientTests {
     try await client.send(.listRecentProjects)
     #expect(
       await daemon.nextCommand()
-        == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+        == .announce(capabilities: OrchestratorClient.capabilities))
     #expect(await daemon.nextCommand() == .listRecentProjects)
 
     daemon.closeConnection(at: 0)
@@ -196,7 +196,7 @@ struct OrchestratorClientTests {
 
     #expect(
       await daemon.nextCommand(onConnection: 1)
-        == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+        == .announce(capabilities: OrchestratorClient.capabilities))
     #expect(await daemon.nextCommand(onConnection: 1) == .restoreOpenProjects)
     #expect(await daemon.nextCommand(onConnection: 1) == .openGlobalGraph)
     #expect(
@@ -255,7 +255,7 @@ struct OrchestratorClientTests {
     try await client.send(.listRecentProjects)
     #expect(
       await daemon.nextCommand()
-        == .announce(capabilities: [ClientCapability.nodesChanged.rawValue]))
+        == .announce(capabilities: OrchestratorClient.capabilities))
     _ = try #require(await daemon.nextCommand())
 
     try daemon.replyRaw(Data(#"{"somethingNewer":{"_0":42}}"#.utf8))

@@ -39,8 +39,11 @@ struct OutboundChannelReviewTests {
     let storeB = GraphStore(
       graph: LoopGraph(project: ProjectRef(path: "/tmp/review/b", name: "b")))
     let sidebar = UUID()
-    await storeA.addConnection(id: sidebar, fileDescriptor: daemon)
-    await storeB.addConnection(id: sidebar, fileDescriptor: daemon)
+    // With the feature on, a descriptor gets a writer of its own beside the parked one.
+    await RemoteDaemons.$servingOverride.withValue(false) {
+      await storeA.addConnection(id: sidebar, fileDescriptor: daemon)
+      await storeB.addConnection(id: sidebar, fileDescriptor: daemon)
+    }
     let sentinel = frame("sentinel", bytes: 16)
     OutboundChannels.send(sentinel, to: daemon)
 
