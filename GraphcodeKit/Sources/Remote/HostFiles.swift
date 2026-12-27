@@ -6,6 +6,14 @@ public protocol HostFiles: Sendable {
   /// The version these files belong to, without a leading `v`.
   var version: String { get }
   func contents(of name: String) async throws -> Data
+  /// The checked archive for one kind of machine.
+  func archive(for machine: HostCheck.Machine) async throws -> HostArchive
+}
+
+extension HostFiles {
+  public func archive(for machine: HostCheck.Machine) async throws -> HostArchive {
+    try await HostArchive.fetch(from: self, machine: machine)
+  }
 }
 
 /// A folder holding what `Tools/linux/package-artifacts.sh` made. For tests and trials.
@@ -63,6 +71,8 @@ public struct ReleaseHostFiles: HostFiles {
   static func arguments(for url: URL) -> [String] {
     [
       "-q", "-fsSL", "--proto", "=https", "--connect-timeout", "20", "--max-time", "600",
+      // A connection that died while the Mac slept.
+      "--speed-limit", "1000", "--speed-time", "30",
       "--max-filesize", String(largestBytes), "--", url.absoluteString,
     ]
   }
@@ -90,10 +100,19 @@ public struct ReleaseHostFiles: HostFiles {
 }
 
 /// The checked archive for one kind of machine, and the name its version gets on the host.
-struct HostArchive: Equatable {
+public struct HostArchive: Equatable, Sendable {
   let id: String
   let sha256: String
   let data: Data
+
+  /// Nil when the version cannot be a directory name on the host.
+  init?(version: String, sha256: String, data: Data) {
+    // The digest is part of the name, so files built twice under one version never mix.
+    id = "\(version)-\(sha256.prefix(8))"
+    self.sha256 = sha256
+    self.data = data
+    guard Self.isSafe(id) else { return nil }
+  }
 
   static func fetch(
     from files: any HostFiles, machine: HostCheck.Machine
@@ -107,10 +126,10 @@ struct HostArchive: Equatable {
     guard GraphcodeSHA256.hex(data) == expected else {
       throw HostSetupError.filesDamaged(name)
     }
-    // The digest is part of the name, so files built twice under one version never mix.
-    let id = "\(files.version)-\(expected.prefix(8))"
-    guard isSafe(id) else { throw HostSetupError.filesUnavailable("version \(files.version)") }
-    return HostArchive(id: id, sha256: expected, data: data)
+    guard let archive = HostArchive(version: files.version, sha256: expected, data: data) else {
+      throw HostSetupError.filesUnavailable("version \(files.version)")
+    }
+    return archive
   }
 
   static func checksum(of name: String, in sums: String) -> String? {
