@@ -138,7 +138,7 @@ class World:
     def memory(self, mark):
         found = []
         for path in glob.glob(self.support + "/**/*", recursive=True):
-            if "/memory/" in path and os.path.isfile(path):
+            if "/memory/" in path and path.endswith("/LOG.txt"):
                 with open(path, errors="replace") as file:
                     found += [line for line in file if mark in line]
         return found
