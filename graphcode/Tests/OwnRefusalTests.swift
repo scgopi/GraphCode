@@ -1,0 +1,71 @@
+import ComposableArchitecture
+import Foundation
+import Testing
+
+@testable import GraphcodeKit
+
+/// Messages, posts and memos run beside each other in the store. Each is told what became of
+/// it, not of its neighbour.
+@Suite
+struct OwnRefusalTests {
+  private actor Gate {
+    private var isOpen = false
+    private(set) var isReached = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+      isReached = true
+      guard !isOpen else { return }
+      await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+      isOpen = true
+      for one in waiting { one.resume() }
+      waiting = []
+    }
+
+    func reached() async {
+      while !isReached { await Task.yield() }
+    }
+  }
+
+  private func finishedWatcher(in store: GraphStore, _ title: String) async -> UUID {
+    let draft = NodeDraft(title: title, loopType: .goalBased, goal: GoalSpec(summary: "done"))
+    await store.handle(.createNode(draft))
+    await store.handle(.mailroomWatch(on: true, topic: nil, from: draft.id))
+    await store.handle(.completeNode(draft.id, result: "done", from: draft.id))
+    return draft.id
+  }
+
+  @Test
+  func aCommandDoesNotGetTheRefusalOfTheOneBesideIt() async throws {
+    let gate = Gate()
+    let second = LockIsolated<UUID?>(nil)
+    let store = GraphStore(
+      onSessionAlive: { node, _ in
+        if node.id == second.value { await gate.pass() }
+        return false
+      },
+      onAppendMemory: { _, _ in },
+      onMailroomEnabled: { true })
+    let first = await finishedWatcher(in: store, "First")
+    let other = await finishedWatcher(in: store, "Second")
+    second.setValue(other)
+
+    let post = Task { await store.handle(.mailroomPost(text: "news", topic: nil, from: nil)) }
+    await gate.reached()
+    let memo = await store.handle(.memoNode(first, text: "a note", from: nil))
+    await gate.open()
+
+    guard case .applied = memo else {
+      Issue.record("the memo was told: \(memo)")
+      return
+    }
+    guard case .rejected(let message, _) = await post.value else {
+      Issue.record("the post was not told that First isn't live")
+      return
+    }
+    #expect(message.hasPrefix("First isn't live right now"))
+  }
+}

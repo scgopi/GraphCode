@@ -1395,6 +1395,22 @@ public actor GraphStore {
     broadcastErrors: Bool = true,
     checkedImport: CheckedImport? = nil
   ) async -> GraphStoreCommandResult {
+    let refusals = CommandRefusals()
+    let result = await CommandRefusals.$current.withValue(refusals) {
+      await carryOut(
+        command, from: connectionID, broadcastErrors: broadcastErrors,
+        checkedImport: checkedImport)
+    }
+    guard case .applied(let graph) = result, let refusal = refusals.close() else { return result }
+    return .rejected(message: refusal, graph: graph)
+  }
+
+  private func carryOut(
+    _ command: GraphCommand,
+    from connectionID: UUID?,
+    broadcastErrors: Bool,
+    checkedImport: CheckedImport?
+  ) async -> GraphStoreCommandResult {
     switch command {
     case .createNode(var draft):
       // A child inherits its creator's backend unless one was named: a Copilot loop
@@ -1776,20 +1792,16 @@ public actor GraphStore {
         "queued, but not saved to disk: a follow-up waiting in \(graph.project.name) may be lost "
           + "if graphcoded restarts before it is delivered")
     }
-    var errors: [String] = []
+    // What the drains below run into is no refusal of this command.
+    _ = CommandRefusals.current?.close()
     var acknowledged: LoopGraph?
     if case .messageNode = command {
-      errors = await drainPendingErrors(broadcastErrors: broadcastErrors)
-      if errors.isEmpty {
+      if await !drainPendingErrors(broadcastErrors: broadcastErrors) {
         await broadcast()
         acknowledged = graph
       }
     }
-    errors += await drainAndBroadcast(
-      broadcastErrors: broadcastErrors, unlessStillAt: acknowledged)
-    if let error = errors.first {
-      return .rejected(message: error, graph: graph)
-    }
+    await drainAndBroadcast(broadcastErrors: broadcastErrors, unlessStillAt: acknowledged)
     return .applied(graph: graph)
   }
 
@@ -5286,6 +5298,7 @@ public actor GraphStore {
       relay.refuse(message)
       return
     }
+    CommandRefusals.current?.add(message)
     pendingErrors.append(message)
   }
 
@@ -5298,6 +5311,7 @@ public actor GraphStore {
       announceError(message)
       return
     }
+    CommandRefusals.current?.add(message)
     _ = await send(.errorOccurred(message), to: connectionID)
     onAnnounceError?(message)
   }
@@ -5307,7 +5321,7 @@ public actor GraphStore {
     broadcastErrors: Bool
   ) async -> GraphStoreCommandResult {
     announceError(message)
-    _ = await drainAndBroadcast(broadcastErrors: broadcastErrors)
+    await drainAndBroadcast(broadcastErrors: broadcastErrors)
     return .rejected(message: message, graph: graph)
   }
 
@@ -5749,27 +5763,28 @@ public actor GraphStore {
   /// already broadcast — a `node send` acknowledged before its drain.
   private func drainAndBroadcast(
     broadcastErrors: Bool = true, unlessStillAt broadcasted: LoopGraph? = nil
-  ) async -> [String] {
-    if RelayApplication.current != nil { return [] }
+  ) async {
+    if RelayApplication.current != nil { return }
     releaseHeldCompletions()
-    let errors = await drainPendingErrors(broadcastErrors: broadcastErrors)
+    let hadErrors = await drainPendingErrors(broadcastErrors: broadcastErrors)
     await drainPendingMessages()
     await drainPendingCycleReentries()
     await drainPendingHandoffDeliveries()
     await drainPendingNudges()
     await drainPendingFollowUps()
-    if errors.isEmpty, broadcasted == nil || graph != broadcasted {
+    if !hadErrors, broadcasted == nil || graph != broadcasted {
       await broadcast()
     }
-    return errors
   }
 
-  private func drainPendingErrors(broadcastErrors: Bool) async -> [String] {
-    guard !pendingErrors.isEmpty else { return [] }
+  /// Tells everyone what was refused, also by other commands, and says whether there was
+  /// anything.
+  private func drainPendingErrors(broadcastErrors: Bool) async -> Bool {
+    guard !pendingErrors.isEmpty else { return false }
     let errors = pendingErrors
     pendingErrors.removeAll()
     for message in errors { onAnnounceError?(message) }
-    guard broadcastErrors else { return errors }
+    guard broadcastErrors else { return true }
     for message in errors {
       for (connectionID, channel) in connections {
         do {
@@ -5779,7 +5794,7 @@ public actor GraphStore {
         }
       }
     }
-    return errors
+    return true
   }
 
   /// Every state write outside the two stall paths goes through here. `stallReason`
@@ -6384,6 +6399,31 @@ public actor GraphStore {
     guard connections.removeValue(forKey: connectionID) != nil else { return }
     connectionCapabilities.removeValue(forKey: connectionID)
     onConnectionFailure?(connectionID)
+  }
+}
+
+/// What the command that the current task carries out was refused for. Others run beside it,
+/// and `pendingErrors` holds the refusals of all of them.
+private final class CommandRefusals: @unchecked Sendable {
+  @TaskLocal static var current: CommandRefusals?
+
+  private let lock = NSLock()
+  private var first: String?
+  private var isClosed = false
+
+  /// A task started along the way, a poller above all, inherits the binding and outlives it.
+  func add(_ message: String) {
+    lock.withLock {
+      guard !isClosed else { return }
+      first = first ?? message
+    }
+  }
+
+  func close() -> String? {
+    lock.withLock {
+      isClosed = true
+      return first
+    }
   }
 }
 
