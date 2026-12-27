@@ -849,6 +849,18 @@ class World:
             found[name[:20]] = (f"{len(saved)} saved, {len(left)} not settled", runs(texts))
         return found
 
+    def waiting(self, title):
+        """The messages with this title that the host has saved and nobody has settled."""
+        found = []
+        for name in self.host.files(r"relay/outbox-.*"):
+            lines = self.host.read(f".graphcode/{name}").splitlines()
+            settled = {i for line in lines if '"settled"' in line for i in re.findall(r"[0-9A-F-]{36}", line)}
+            for line in lines:
+                text = re.search(re.escape(title) + r" \d{4}", line)
+                if text and '"saved"' in line and not settled & set(re.findall(r"[0-9A-F-]{36}", line)):
+                    found.append(text[0])
+        return found
+
     def on_disk(self, text):
         """Every line on either side that has the message or its id."""
         folders = (self.mac.root, f"/home/{self.host.user}")
@@ -1275,8 +1287,9 @@ def left_behind(world):
         while not ends.wait(0.2):
             run("sudo", "pkill", "-KILL", "-u", host.user, "-f", r'S="\$D/hub\.sock"')
 
-    def waiting():
-        return sum(int(re.search(r"(\d+) not", count)[1]) for count, _ in world.unsent().values())
+    def held():
+        # Those to the project only. The ones to a project of the Mac pass between two cuts.
+        return world.waiting("left, loop to its project")
 
     senders = world.send_all_ways("left", 3)
     cutter = threading.Thread(target=cut, daemon=True)
@@ -1284,12 +1297,13 @@ def left_behind(world):
     try:
         since = world.begin("handOver")
         until(lambda: (world.mac.step() or "own") == "own", HANDOVER_LIMIT, 0.01)
-        until(lambda: waiting() >= 12 or mac.step() != "own", 60, 1)
+        until(lambda: len(held()) >= 5 or mac.step() != "own", 60, 1)
         # Known limit: a post sent after the undo can pass these until the Mac has fetched them.
         for sender in senders:
             sender.stop()
-        left, step = waiting(), mac.step()
-        world.expect(f"{left} messages wait on the host, and the handover in {step}", left >= 12 and step == "own", world.unsent())
+        left, step = held(), mac.step()
+        world.expect(
+            f"{len(left)} messages wait on the host, and the handover in {step}", len(left) >= 5 and step == "own", left)
         world.window.ask("cancel", projectPath=world.path)
         world.same("it is undone without the link", world.finish(since), "undone")
     finally:
