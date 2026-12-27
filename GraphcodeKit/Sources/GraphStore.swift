@@ -668,6 +668,33 @@ public actor GraphStore {
     return reading
   }
 
+  private func goalVerdict(
+    of node: LoopNode, _ read: @escaping @Sendable (LoopNode, String?) async -> GoalVerdict?
+  ) async -> GoalVerdict? {
+    let path = effectPath
+    return await Self.read("verdict", of: node, within: presenceReadDeadline) {
+      await read(node, path)
+    } ?? nil
+  }
+
+  /// `nil` when the read ran out of time, and a line in the log: a host that is always too
+  /// slow would otherwise lose its label or its summary with nothing to say why.
+  private static func read<T: Sendable>(
+    _ kind: String, of node: LoopNode, within deadline: Duration,
+    _ operation: @escaping @Sendable () async -> T
+  ) async -> T? {
+    let answer = await withDeadline(deadline, operation)
+    if answer == nil {
+      DaemonLog.shared.record(
+        "read-stall",
+        [
+          ("read", kind), ("node", node.id.uuidString),
+          ("deadline_ms", DaemonLog.milliseconds(deadline.timeInterval)),
+        ])
+    }
+    return answer
+  }
+
   private func recordMemory(_ nodeID: UUID, _ entry: String) {
     onAppendMemory?(nodeID, entry)
   }
@@ -2086,10 +2113,15 @@ public actor GraphStore {
         node.presence?.presence == .busy
         || (node.backend == .nod && node.presence?.presence == .awaitingInput)
       let asks = node.presence?.presence == .awaitingInput && !node.isResolved
-      let reported =
-        working
-        ? await onReadActivity(node, graph.project.path)
-        : asks ? onReadStrictReason?(node.backend) : nil
+      var reported = asks ? onReadStrictReason?(node.backend) : nil
+      if working {
+        let path = graph.project.path
+        let read = await Self.read("activity", of: node, within: presenceReadDeadline) {
+          await onReadActivity(node, path)
+        }
+        guard let read else { continue }
+        reported = read
+      }
       guard graph.nodes[id: node.id]?.activity != reported else { continue }
       graph.nodes[id: node.id]?.activity = reported
       changed = true
@@ -2142,9 +2174,23 @@ public actor GraphStore {
     // is over, so a reading can tell it nothing new — but finding that out costs a
     // directory walk per backend, and Codex's is over every rollout on the machine.
     let nodes = graph.nodes.filter { !$0.isResolved || $0.summary != nil }
+    let deadline = presenceReadDeadline
     let readings = await withTaskGroup(of: (UUID, SummaryReading?).self) { group in
       for node in nodes {
-        group.addTask { (node.id, await onReadSummary(node, path)) }
+        group.addTask {
+          let read = await Self.read("summary", of: node, within: deadline) {
+            let reading = await onReadSummary(node, path)
+            if Task.isCancelled { await TranscriptFreshness.shared.forget(node.id) }
+            return reading
+          }
+          guard let read else {
+            // The read may have marked the transcript seen before it ran out of time, and
+            // its beats would then never be asked for again.
+            await TranscriptFreshness.shared.forget(node.id)
+            return (node.id, nil)
+          }
+          return (node.id, read)
+        }
       }
       var collected: [UUID: SummaryReading] = [:]
       for await (id, reading) in group {
@@ -5574,7 +5620,7 @@ public actor GraphStore {
     // the `/goal` it was launched with. A turn ending is never asked — it is not a verdict.
     guard let predicate = goal.effectivePredicate else {
       guard let onReadGoalVerdict,
-        let verdict = await onReadGoalVerdict(node, effectPath), verdict.met,
+        let verdict = await goalVerdict(of: node, onReadGoalVerdict), verdict.met,
         let current = graph.nodes[id: nodeID], !current.isResolved,
         current.goalSetAt == node.goalSetAt, current.goal?.summary == goal.summary,
         Self.verdict(verdict, isCurrentFor: current)

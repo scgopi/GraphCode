@@ -1219,10 +1219,10 @@ public enum ZmxSessionLauncher {
       return true
     }
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-    let hadConversation =
-      SessionIDStore.load(forNodeID: node.id) != nil
-      || (node.backend == .copilotCLI
-        && CopilotSessionLog.directory(forSessionNamed: name) != nil)
+    var hadConversation = SessionIDStore.load(forNodeID: node.id) != nil
+    if !hadConversation, node.backend == .copilotCLI {
+      hadConversation = await CopilotSessionLog.settledDirectory(forSessionNamed: name) != nil
+    }
     await start(node, projectPath: projectPath)
     return hadConversation
       && (node.backend == .copilotCLI || SessionIDStore.load(forNodeID: node.id) != nil)
@@ -3217,6 +3217,18 @@ public enum ZmxSessionLauncher {
     return !FileManager.default.fileExists(atPath: directory)
   }
 
+  /// Copilot banks no id of its own, so its folder's name is the id. `nil` launches a fresh
+  /// conversation, so this waits for the index rather than answer early.
+  static func resumableID(
+    forNode node: LoopNode, index: CopilotSessionIndex? = nil
+  ) async -> String? {
+    if let banked = SessionIDStore.load(forNodeID: node.id) { return banked }
+    guard node.backend == .copilotCLI else { return nil }
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    let index = index ?? .shared(for: CopilotSessionLog.stateDirectory)
+    return await index.settled(name)?.lastPathComponent
+  }
+
   private static func startLocal(
     _ node: LoopNode, projectPath: String?, resumeOnly: Bool
   ) async -> StartOutcome {
@@ -3250,17 +3262,7 @@ public enum ZmxSessionLauncher {
     // unattended (issue #215), which a `zmx get` check could never do. And it is
     // unknown-aware (`launchDecisionScript`): a session `zmx` could not get an answer
     // out of is skipped, not launched into.
-    let bankedID: String? =
-      SessionIDStore.load(forNodeID: node.id)
-      ?? {
-        switch node.backend {
-        case .copilotCLI:
-          let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-          return CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent
-        case .claudeCode, .codex, .openCode, .pi, .antigravity, .nod:
-          return nil
-        }
-      }()
+    let bankedID = await resumableID(forNode: node)
     // Codex only: its notify hook can bank a thread Codex never persisted, and resuming
     // that id fails over to a fresh launch (#346).
     let sessionID =
@@ -3341,7 +3343,7 @@ public enum ZmxSessionLauncher {
     // started from one this ensure found already running.
     let copilotSessionBefore =
       firstPassMessage(for: node) != nil
-      ? CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent : nil
+      ? await CopilotSessionLog.settledDirectory(forSessionNamed: name)?.lastPathComponent : nil
     SessionNaming.recordLaunchTitle(for: node)
     await atomicCheckOrRun(
       sessionName: name, agent: readinessAgent(forNode: node), runArguments: runArgs,
@@ -3401,9 +3403,10 @@ public enum ZmxSessionLauncher {
       let deadline = Date().addingTimeInterval(firstPassWaitSeconds)
       var observed: String?
       while Date() < deadline, observed == nil {
-        let current = CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent
-        if let current, current != previous {
-          observed = current
+        if case .found(let current) = await CopilotSessionLog.lookup(name),
+          current.lastPathComponent != previous
+        {
+          observed = current.lastPathComponent
         } else {
           try? await Task.sleep(for: .seconds(firstPassPollSeconds))
         }
@@ -3448,7 +3451,8 @@ public enum ZmxSessionLauncher {
         guard await send(message, to: node, projectPath: projectPath) else { break }
         let verifyDeadline = Date().addingTimeInterval(firstPassVerifySeconds)
         while Date() < verifyDeadline, !confirmed {
-          confirmed = CopilotSessionLog.hasUserMessage(containing: message, inSessionNamed: name)
+          confirmed = await CopilotSessionLog.hasUserMessage(
+            containing: message, inSessionNamed: name)
           if !confirmed { try? await Task.sleep(for: .seconds(firstPassPollSeconds)) }
         }
       }

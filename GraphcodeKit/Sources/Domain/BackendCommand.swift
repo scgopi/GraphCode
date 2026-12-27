@@ -492,7 +492,7 @@ extension CLISessionBackendKind {
 
   private static let copilotNameLimit = 100
 
-  private static func copilotNameSuffix(of sessionName: String) -> String {
+  static func copilotNameSuffix(of sessionName: String) -> String {
     let id =
       sessionName.hasPrefix("graphcode-")
       ? sessionName.dropFirst("graphcode-".count) : Substring(sessionName)

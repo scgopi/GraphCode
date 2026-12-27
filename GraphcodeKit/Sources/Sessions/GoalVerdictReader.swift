@@ -19,7 +19,7 @@ public enum GoalVerdictReader {
   public static var codexGoalsDatabase: URL = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent(".codex/goals_1.sqlite")
 
-  public static func verdict(of node: LoopNode, projectPath: String?) -> GoalVerdict? {
+  public static func verdict(of node: LoopNode, projectPath: String?) async -> GoalVerdict? {
     guard node.loopType == .goalBased, let goal = node.goal else { return nil }
     if let projectPath, RemoteProjectLocation.parse(projectPath: projectPath) != nil {
       return nil
@@ -39,7 +39,7 @@ public enum GoalVerdictReader {
       return codexVerdict(threadID: threadID, database: codexGoalsDatabase)
     case .copilotCLI:
       let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
-      guard let directory = CopilotSessionLog.directory(forSessionNamed: name) else { return nil }
+      guard case .found(let directory) = await CopilotSessionLog.lookup(name) else { return nil }
       return copilotVerdict(
         lines: CopilotSessionLog.tailLines(
           ofLogAt: directory.appendingPathComponent("events.jsonl")))

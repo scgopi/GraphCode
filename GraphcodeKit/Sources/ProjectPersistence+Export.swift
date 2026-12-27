@@ -186,7 +186,8 @@ extension ProjectPersistence {
       var artifacts: [String: SessionTransplant.Artifact] = [:]
       for (index, node) in nodes.enumerated() {
         if Task.isCancelled { break }
-        if let artifact = SessionTransplant.exportArtifact(forNode: node, projectPath: projectPath)
+        if let artifact = await SessionTransplant.indexedExportArtifact(
+          forNode: node, projectPath: projectPath)
         {
           artifacts[node.id.uuidString] = artifact
         }

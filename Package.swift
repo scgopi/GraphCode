@@ -57,6 +57,7 @@ import PackageDescription
       "Sessions/CodespaceDialBreaker.swift",
       "Sessions/CodespaceSSHUser.swift",
       "Sessions/CondemnedSessions.swift",
+      "Sessions/CopilotSessionIndex.swift",
       "Sessions/CopilotSessionLog.swift",
       "Sessions/CopilotTrust.swift",
       "Sessions/OpenCodePresencePlugin.swift",
