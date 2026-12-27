@@ -37,13 +37,28 @@ struct CopilotUntouchedLogTests {
   @Test(arguments: [sameSecond, after])
   func whatThisRunWroteStillCounts(at: String) throws {
     for (type, presence) in [
-      ("session.shutdown", Presence.absent), ("permission.requested", .awaitingInput),
+      ("permission.requested", Presence.awaitingInput),
       ("assistant.turn_end", .awaitingInput), ("tool.execution_start", .busy),
     ] {
       let log = try Log(
         Self.finishedRun(Self.before, ending: "session.shutdown") + [Self.event(type, at)])
       defer { log.remove() }
       let expected = PresenceReading(presence: presence, confidence: .scanned)
+      #expect(log.presence(since: Self.created) == expected)
+      #expect(try remote(log, created: 1_798_394_400) == expected)
+    }
+  }
+
+  @Test
+  func aShutdownWrittenWhileTheNextSessionStartsIsTheEarlierRuns() throws {
+    for (at, expected) in [
+      ("2026-12-27T18:00:00.660Z", Self.idle), ("2026-12-27T18:00:02.900Z", Self.idle),
+      ("2026-12-27T18:00:03.100Z", PresenceReading(presence: .absent, confidence: .scanned)),
+    ] {
+      let log = try Log(
+        Self.finishedRun(Self.before, ending: "assistant.turn_end")
+          + [Self.event("session.shutdown", at)])
+      defer { log.remove() }
       #expect(log.presence(since: Self.created) == expected)
       #expect(try remote(log, created: 1_798_394_400) == expected)
     }

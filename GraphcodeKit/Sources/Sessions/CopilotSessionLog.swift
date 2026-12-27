@@ -351,6 +351,19 @@ public enum CopilotSessionLog {
     return line[from..<end] < start
   }
 
+  /// A Copilot that is being closed can write its shutdown after the session that replaces it
+  /// was created; measured at 0.7 s when a message arrives as the session ends. One that shuts
+  /// down this soon after its own start leaves no live session to ask about.
+  private static func endsEarlierRun(_ event: String, at written: Any?, since start: String?)
+    -> Bool
+  {
+    guard event == "session.shutdown", let start,
+      let written = SummaryBeatBuilder.date(fromTimestamp: written),
+      let created = SummaryBeatBuilder.date(fromTimestamp: start + "Z")
+    else { return false }
+    return written.timeIntervalSince(created) < 3
+  }
+
   private static func id<Line: StringProtocol>(_ name: String, in line: Line) -> String? {
     let key = "\"\(name)\":\""
     guard let start = line.range(of: key)?.upperBound,
@@ -535,7 +548,11 @@ public enum CopilotSessionLog {
       guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
         let event = (object as? [String: Any])?["type"] as? String
       else { continue }
-      if lifecycleBoundaries.contains(event) { return nil }
+      if lifecycleBoundaries.contains(event)
+        || endsEarlierRun(event, at: (object as? [String: Any])?["timestamp"], since: start)
+      {
+        return nil
+      }
       if let presence = presence(forEvent: event) { return presence }
     }
     return nil
@@ -683,7 +700,7 @@ public enum CopilotSessionLog {
       return PresenceReading(presence: .idle, confidence: .scanned, exitCode: code)
     case .live(let label):
       guard let label, let event = parseCopilotEventLabel(label),
-        let p = presence(forEvent: event), !isFromEarlierRun(remoteLabel: label)
+        let p = presence(forEvent: event), !isFromEarlierRun(event, remoteLabel: label)
       else {
         return PresenceReading(presence: .idle, confidence: .heuristic)
       }
@@ -698,12 +715,13 @@ public enum CopilotSessionLog {
     return event.isEmpty ? nil : event
   }
 
-  private static func isFromEarlierRun(remoteLabel label: String) -> Bool {
+  private static func isFromEarlierRun(_ event: String, remoteLabel label: String) -> Bool {
     let fields = label.split(separator: " ")
     guard let written = fields.first(where: { $0.hasPrefix("at=") })?.dropFirst("at=".count),
       let created = fields.first(where: { $0.hasPrefix("created=") })?.dropFirst("created=".count),
       !written.isEmpty, let start = ZmxSessionLauncher.stamp(fromCreated: created)
     else { return false }
     return written.prefix(start.count) < start
+      || endsEarlierRun(event, at: String(written), since: start)
   }
 }
