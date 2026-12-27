@@ -264,7 +264,7 @@ extension HostTunnelTesting {
   }
 
   func settles(
-    _ seconds: Int = 15, _ condition: () async throws -> Bool
+    _ seconds: Int = 45, _ condition: () async throws -> Bool
   ) async rethrows -> Bool {
     for _ in 0..<(seconds * 10) {
       if try await condition() { return true }

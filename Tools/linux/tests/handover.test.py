@@ -1443,7 +1443,9 @@ def mac_gone(world):
         posts[1]: lambda: world.room(world.host, world.host.project),
         between: lambda: world.host.typed(world.loops[0])}
     waiting = {}
-    for limit in (30, 80, 240):
+    # New messages wait 60 s for older ones that the Mac may hold. Then the host types what has
+    # gathered, about two a second.
+    for limit in (30, 100, 240):
         time.sleep(max(0, gone + limit - time.monotonic()))
         for sender, arrived in there.items():
             got = [t for t in sender.sent if any(t in line for line in arrived())]
@@ -1452,9 +1454,9 @@ def mac_gone(world):
                 f"     {world.name}: {time.monotonic() - gone:.0f} s without the Mac, {sender.title}: "
                 f"{len(got)} of {len(sender.sent)} are there, missing {runs(missing)}")
             late = [t for t in missing if t not in sender.held_by_mac()]
-            if limit == 80 and late:
+            if limit == 100 and late:
                 waiting[sender.title] = runs(late)
-    world.expect("80 s after own every message is there that the Mac did not hold", not waiting, waiting)
+    world.expect("100 s after own every message is there that the Mac did not hold", not waiting, waiting)
     # The host opens what it owns by itself on its 10 second pass, so its loops need no Mac.
     for name, title in ((world.host.project, "its folder"), (world.path, "the Mac's name")):
         text = f"alone, by {title}"

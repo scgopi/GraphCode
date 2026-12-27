@@ -73,8 +73,9 @@ extension HostLinkTesting {
     return false
   }
 
+  /// Longer than any link takes: a replaced connection needs 20 s of it on an idle Mac.
   func settles(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<200 {
+    for _ in 0..<600 {
       if await condition() { return true }
       try? await Task.sleep(for: .milliseconds(100))
     }

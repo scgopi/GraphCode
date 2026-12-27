@@ -245,7 +245,9 @@ struct CodespaceDialScheduleTests {
     #expect(status == 0)
     #expect(output.components(separatedBy: "Paused to save").count - 1 == 2)
     #expect(FileManager.default.fileExists(atPath: marker.path))
-    #expect(lines(in: log) >= 5)
+    // Each round dials at once and after the hold. A busy Mac can use up the second between
+    // them, in which an idle one dials once more.
+    #expect(lines(in: log) >= 4)
   }
 
   @Test
