@@ -12,7 +12,7 @@ public enum RemoteDaemons {
     SupportDirectory.url.appendingPathComponent("remote-daemons.on")
   }
 
-  /// Made by hand, to try the feature where the ramp is 0, as in a stable. At 0 every launch of the
+  /// Made by hand, to try the feature where the ramp is 0. At 0 every launch of the
   /// app deletes `rampFlag`; this one GraphCode only ever reads.
   public static var trialFlag: URL { trialFlag(beside: rampFlag) }
 
