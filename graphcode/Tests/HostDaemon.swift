@@ -40,6 +40,22 @@ private final class HostListener: @unchecked Sendable {
     }
   }
 
+  func dropNewest() {
+    lock.withLock { if let client = clients.last { shutdown(client, SHUT_RDWR) } }
+  }
+
+  var openConnections: Int {
+    lock.withLock {
+      clients.count {
+        var state = pollfd(fd: $0, events: Int16(POLLIN), revents: 0)
+        poll(&state, 1, 0)
+        guard state.revents & Int16(POLLHUP) == 0 else { return false }
+        var byte: UInt8 = 0
+        return recv($0, &byte, 1, MSG_PEEK | MSG_DONTWAIT) != 0
+      }
+    }
+  }
+
   private func admit(_ client: Int32) -> Bool {
     var noSignal: Int32 = 1
     setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
@@ -75,11 +91,12 @@ final class HostDaemon: @unchecked Sendable {
 
   convenience init(
     _ rig: LoopbackSSH, capabilities: [String]? = ["relay.v1"], isServing: Bool? = nil,
+    platformPaths: any PlatformPaths = CurrentPlatformPaths.value, hanging: HangingProjects? = nil,
     software: String? = DaemonIdentity.announcedVersion
   ) throws {
     let root = URL(fileURLWithPath: rig.home + "/.graphcode", isDirectory: true)
     let registry = ProjectRegistry(
-      persistenceDirectory: root, ensureSession: { _, _ in },
+      persistenceDirectory: root, platformPaths: platformPaths, ensureSession: { _, _ in },
       restoreRebootedSessions: nil, terminateSession: { _, _ in }, restartSession: nil,
       evaluatePredicate: { _ in false }, checkPredicate: nil, deliverMessage: nil,
       awaitRenameWindow: nil, captureScript: nil, readUsage: nil, readGoalVerdict: nil,
@@ -91,14 +108,14 @@ final class HostDaemon: @unchecked Sendable {
       enumerateQuickChatSessions: { [] }, releaseRemoteHost: nil, admitRemoteHost: nil)
     try self.init(
       at: rig.hostSocket, registry: registry, capabilities: capabilities, isServing: isServing,
-      software: software)
+      hanging: hanging, software: software)
   }
 
   /// `registry` behind a socket at `path`: a Mac's, or a host's that another test made. The
   /// first `dropping` connections are accepted and closed without a word.
   init(
     at path: String, registry: ProjectRegistry, capabilities: [String]? = ["relay.v1"],
-    isServing: Bool? = nil, dropping: Int = 0,
+    isServing: Bool? = nil, dropping: Int = 0, hanging: HangingProjects? = nil,
     software: String? = DaemonIdentity.announcedVersion
   ) throws {
     let taken = Counter()
@@ -125,8 +142,9 @@ final class HostDaemon: @unchecked Sendable {
           nextFrame: { try await connection.receiveFrame(firstByteTimeout: nil, stallTimeout: 5) },
           discard: { try await connection.discard($0, stallTimeout: 5) },
           isTimeout: { $0 as? FramedMessageIO.IOError == .readFailed(errno: ETIMEDOUT) }),
-        handling: { _, operation in
+        handling: { receipt, operation in
           received.add()
+          await hanging?.pass(receipt.command)
           try await operation()
         })
       let outcome = await RemoteDaemons.$servingOverride.withValue(isServing) {
@@ -138,6 +156,11 @@ final class HostDaemon: @unchecked Sendable {
   }
 
   func stop() { listener.stop() }
+
+  /// Connections the other side has not closed, also those this daemon is busy with.
+  var openConnections: Int { listener.openConnections }
+
+  func dropNewest() { listener.dropNewest() }
 
   /// Does what a loop on the host does with its own `graphcode`: an ordinary v1 client.
   func applyLocally(_ command: GraphCommand, in project: String) async throws {
@@ -162,6 +185,23 @@ final class HostDaemon: @unchecked Sendable {
       return "the daemon hung up"
     }
     if let reason = refusal ?? "no answer in time" { throw HostLink.LinkError.refused(reason) }
+  }
+}
+
+/// Projects whose open does not answer. Its connection waits behind it, and no other does.
+actor HangingProjects {
+  private var hanging: Set<String>
+  private(set) var opens: [String: Int] = [:]
+
+  init(_ paths: String...) { hanging = Set(paths) }
+  init(_ paths: [String]) { hanging = Set(paths) }
+
+  func answer(for path: String) { hanging.remove(path) }
+
+  func pass(_ command: DaemonCommand?) async {
+    guard case .openProject(let path) = command else { return }
+    opens[path, default: 0] += 1
+    while hanging.contains(path), (try? await Task.sleep(for: .milliseconds(20))) != nil {}
   }
 }
 

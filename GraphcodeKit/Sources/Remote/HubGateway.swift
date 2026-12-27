@@ -87,6 +87,7 @@ actor HubGateway {
       let result: HubPassage.Answer
       switch await sender.send(inner, in: path, limit: deadline - .now) {
       case .failed(let reason): result = .error(reason)
+      case .unknown(let reason): result = .error(reason, isUnknown: true)
       case .saved: result = .graph(waitsForHost: HubRelay.peer)
       case .waitsFor(let host): result = .graph(waitsForHost: host)
       case .done:
@@ -110,7 +111,7 @@ actor HubGateway {
       ? "not done: \(HubRelay.peer), which runs this, is not connected to this machine"
       : "\(HubRelay.peer) did not answer. The command may still have been applied"
     await answer(.errorOccurred(reason), deliver)
-    return .refused(reason)
+    return .refused(reason, isUnknown: outcome == .notSent ? nil : true)
   }
 
   // MARK: - The Mac's projects

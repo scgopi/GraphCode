@@ -1450,8 +1450,10 @@ public actor GraphStore {
         command, from: connectionID, broadcastErrors: broadcastErrors,
         checkedImport: checkedImport)
     }
-    guard case .applied(let graph) = result, let refusal = refusals.close() else { return result }
-    return .rejected(message: refusal, graph: graph)
+    guard case .applied(let graph) = result else { return result }
+    if let refusal = refusals.close() { return .rejected(message: refusal, graph: graph) }
+    if let note = refusals.note { await reply?.give(.accepted(waitsForHost: nil, note: note)) }
+    return result
   }
 
   private func carryOut(
@@ -4586,6 +4588,11 @@ public actor GraphStore {
     }
     if MessageBus.deliverability(to: target) != nil {
       recordMemory(nodeID, "while you were away: \(message)")
+      // The post is on the board all the same.
+      if watchedPostID != nil {
+        CommandRefusals.current?.notReached(target.title)
+        return
+      }
       announceError(
         "\(target.title) isn't live right now — message staged to its memory; "
           + "it will read it when it next wakes")
@@ -6534,16 +6541,27 @@ private final class CommandRefusals: @unchecked Sendable {
   private let reply: ReplySlip?
   private let lock = NSLock()
   private var first: String?
+  private var watchers: [String] = []
   private var isClosed = false
 
   init(reply: ReplySlip?) { self.reply = reply }
 
   var refusal: String? { lock.withLock { first } }
+  /// Who watches the Mailroom and was not reached by the post that this command made.
+  var note: String? {
+    let titles = lock.withLock { watchers }
+    guard let one = titles.first else { return nil }
+    return titles.count == 1
+      ? "\(one) isn't live right now — message staged to its memory; it will read it when it next "
+        + "wakes"
+      : "\(titles.joined(separator: ", ")) aren't live right now — message staged to their "
+        + "memories; they will read it when they next wake"
+  }
   /// Its client prints from the graph, and nobody else needs it.
   var awaitsItsGraph: Bool { reply != nil && refusal == nil }
 
   func giveReply() async {
-    await reply?.give(refusal.map(OwnReply.refused) ?? .accepted(waitsForHost: nil))
+    await reply?.give(refusal.map { .refused($0) } ?? .accepted(waitsForHost: nil))
   }
 
   /// A task started along the way, a poller above all, inherits the binding and outlives it.
@@ -6552,6 +6570,10 @@ private final class CommandRefusals: @unchecked Sendable {
       guard !isClosed else { return }
       first = first ?? message
     }
+  }
+
+  func notReached(_ watcher: String) {
+    lock.withLock { if !isClosed { watchers.append(watcher) } }
   }
 
   func close() -> String? {

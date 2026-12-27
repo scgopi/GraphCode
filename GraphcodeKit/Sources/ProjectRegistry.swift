@@ -12,11 +12,19 @@ public struct ProjectRegistryCommandResult: Equatable, Sendable {
   public let errorCode: DaemonWireErrorCode
   /// Refused before any store saw the command, so none has told its clients.
   var isHeld = false
+  /// `error` is that the machine which was to do it did not say whether it did.
+  var isUnknown = false
 
   var reply: OwnReply {
-    if let error { return .refused(error) }
+    if let error { return .refused(error, isUnknown: isUnknown ? true : nil) }
     guard case .graphChanged(let graph) = response else { return .accepted(waitsForHost: nil) }
     return .accepted(waitsForHost: graph.waitsForHost)
+  }
+
+  static func unknown(_ reason: String) -> Self {
+    var result = Self(error: reason)
+    result.isUnknown = true
+    return result
   }
 
   public init(
@@ -2019,6 +2027,7 @@ public actor ProjectRegistry {
     let waitsForHost: String?
     switch await hub.run(command, in: project.path, limit: limit) {
     case .failed(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .unknown(let reason): return .unknown(reason)
     case .done: waitsForHost = nil
     case .waitsFor(let host): waitsForHost = host
     case .saved:
@@ -2041,7 +2050,9 @@ public actor ProjectRegistry {
   ) async -> ProjectRegistryCommandResult {
     let answer = await hub.posts(query, in: project.path, limit: Self.hostLimit(mode))
     switch answer {
-    case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
+    case .failure(let failure):
+      return failure.isUnknown
+        ? .unknown(failure.reason) : ProjectRegistryCommandResult(error: failure.reason)
     case .success(let event):
       guard case .mailbox = event, let event else {
         return ProjectRegistryCommandResult(error: "\(project.path) returned no mail")
@@ -3009,8 +3020,11 @@ public actor ProjectRegistry {
         let answer = try await gate.work(on: canonicalPath) {
           await self.hub.run(.createNode(draft), in: project.path, limit: Self.v2HostLimit)
         }
-        guard case .failed(let reason) = answer else { return }
-        await spawnFailed(draft, into: canonicalPath, from: source, reason)
+        switch answer {
+        case .failed(let reason), .unknown(let reason):
+          await spawnFailed(draft, into: canonicalPath, from: source, reason)
+        case .done, .saved, .waitsFor: break
+        }
       } catch {
         await spawnFailed(draft, into: canonicalPath, from: source, "\(error)")
       }

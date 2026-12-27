@@ -10,9 +10,13 @@ public enum OwnReply: Codable, Sendable, Equatable {
   /// The first answer to an open, before its graph: this daemon replies. Without it the
   /// client has to take the first graph or error for the answer.
   case received
-  /// `waitsForHost` names the machine a saved message waits for.
-  case accepted(waitsForHost: String?)
-  case refused(String)
+  /// `waitsForHost` names the machine a saved message waits for. `note` is what else the sender
+  /// should know, though the command was carried out.
+  case accepted(waitsForHost: String?, note: String? = nil)
+  /// `isUnknown` when it may have been carried out all the same. Optional, like `note`: daemons
+  /// and clients of before do not send or read them, and a case of its own would end the Python
+  /// command line of before.
+  case refused(String, isUnknown: Bool? = nil)
 }
 
 public struct CommandFrame: Encodable, Sendable {

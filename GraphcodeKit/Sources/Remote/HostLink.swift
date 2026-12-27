@@ -29,6 +29,8 @@ public actor HostLink {
     case event(DaemonEvent)
     /// The host is connected but would not open this one project.
     case projectRefused(macName: String, reason: String)
+    /// A project that was not opened with the connection is open now.
+    case projectJoined(macName: String)
     /// Everything that arrived before `mark(_:)` was called has been seen.
     case reached(UUID)
   }
@@ -66,7 +68,13 @@ public actor HostLink {
     var silence: Duration = .seconds(120)
     /// How often a project the host would not open is asked for again.
     var retryRefused: Duration = .seconds(60)
+
+    /// How long the host has to say hello on a second connection, before an open is given up.
+    var check: Duration { min(hello, open / 2) }
   }
+
+  /// The host's daemon has to keep each of these connections, and this Mac a thread for it.
+  static let mostQuestions = 4
 
   private struct Pending {
     let continuation: CheckedContinuation<DaemonEvent?, any Error>
@@ -116,6 +124,12 @@ public actor HostLink {
   private var pending: [UUID: Pending] = [:]
   private var lastHeard = ContinuousClock.now
   private var hasGoneSilent = false
+  /// Projects that are not opened on the connection until the host has answered for them on
+  /// another one. An open that hangs holds up whatever is sent after it.
+  private var doubtful: Set<String> = []
+  private var questions: [String: Task<Void, Never>] = [:]
+  private var isHeldUp = false
+  private var socket: URL?
 
   public init(tunnel: HostTunnel, list: DelegatedProjects = DelegatedProjects()) {
     self.init(tunnel: tunnel, list: list, timing: Timing(), supplier: nil)
@@ -168,7 +182,9 @@ public actor HostLink {
   /// Opens projects added to the delegated list since the host was connected to, and tells
   /// the host which are its own now.
   public func openNewProjects() async {
-    guard isReady, !isOpening else { return }
+    guard isReady else { return }
+    dropQuestions()
+    guard !isOpening else { return }
     do {
       try await openProjects()
       tellNames()
@@ -180,11 +196,16 @@ public actor HostLink {
 
   /// Opens a project again that the host has forgotten.
   func reopen(_ macName: String) async {
-    while isReady, isOpening {
-      guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-    }
+    guard await isDoneOpening() else { return }
     opened.remove(macName)
     await openNewProjects()
+  }
+
+  private func isDoneOpening() async -> Bool {
+    while isReady, isOpening {
+      guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
+    }
+    return true
   }
 
   /// Sends the host what changed of the Mac's settings and of the templates that loops of
@@ -213,6 +234,7 @@ public actor HostLink {
     _ command: DaemonCommand, limit: Duration = .seconds(30)
   ) async throws -> DaemonEvent? {
     guard isReady || isPostsOfOpenProject(command) else { throw LinkError.offline(unavailable) }
+    if let path = command.projectPath, let reason = hangs(path) { throw LinkError.refused(reason) }
     let answer = try await request(try names.translate(command, to: .host), limit: limit)
     return try answer.map { try names.translate($0, to: .mac) }
   }
@@ -233,6 +255,7 @@ public actor HostLink {
     _ command: RelayedCommand, limit: Duration = .seconds(30)
   ) async -> RelayReply {
     guard isReady else { return .retryLater(unavailable) }
+    if let reason = hangs(command.projectPath) { return .retryLater(reason) }
     do {
       _ = try await request(names.translate(.relayedCommand(command), to: .host), limit: limit)
       return .applied
@@ -314,6 +337,8 @@ public actor HostLink {
     isReady = false
     opened = []
     opening = nil
+    for question in questions.values { question.cancel() }
+    questions = [:]
     for id in Array(pending.keys) {
       settle(
         id, .failure(LinkError.outcomeUnknown("the connection to \(host) was lost midway")))
@@ -327,6 +352,7 @@ public actor HostLink {
     while !Task.isCancelled {
       var ending: Ending
       hasGoneSilent = false
+      isHeldUp = false
       do {
         try await converse(over: socket)
         ending = .offline("the connection to \(host) was lost")
@@ -345,6 +371,7 @@ public actor HostLink {
       if hasGoneSilent { ending = .silent }
       if state == .connected { wait = timing.firstWait }
       endConnection()
+      if isHeldUp { continue }
       switch ending {
       case .silent:
         markOffline(describe(HostTunnel.Problem.timedOut))
@@ -369,6 +396,7 @@ public actor HostLink {
     else { throw notRunning }
     guard !Task.isCancelled else { return connection.close() }
     self.connection = connection
+    self.socket = socket
 
     let clientID = self.clientID
     let answer = await withDeadline(timing.hello) {
@@ -406,6 +434,7 @@ public actor HostLink {
     isReady = true
     change(to: .connected)
     tellNames()
+    askForDoubtful()
     await reader.value
   }
 
@@ -419,7 +448,8 @@ public actor HostLink {
     let known = missedAnEvent ? [] : opened
     missedAnEvent = false
     _ = try await request(announcement, limit: timing.open)
-    for project in try projects() where !known.contains(project.macName) {
+    for project in try projects()
+    where !known.contains(project.macName) && !doubtful.contains(project.macName) {
       let reason: String
       do {
         try await open(project)
@@ -432,10 +462,110 @@ public actor HostLink {
       }
       opening = nil
       opened.remove(project.macName)
-      guard refusals[project.macName] != reason else { continue }
-      refusals[project.macName] = reason
-      publish.yield(.projectRefused(macName: project.macName, reason: reason))
+      refuse(project.macName, reason)
     }
+  }
+
+  private func refuse(_ macName: String, _ reason: String) {
+    guard refusals[macName] != reason else { return }
+    refusals[macName] = reason
+    publish.yield(.projectRefused(macName: macName, reason: reason))
+  }
+
+  // MARK: - A project that hangs
+
+  /// Sends the open of one project. If only that project hangs, this connection is stuck
+  /// behind it: the next one starts without it, and without those still to be opened.
+  private func requestOpen(
+    _ command: DaemonCommand, of project: DelegatedProject
+  ) async throws -> DaemonEvent? {
+    let check = Task { [socket, timing, host] in
+      guard let socket, (try? await Task.sleep(for: timing.open - timing.check)) != nil
+      else { return false }
+      let other = await HostLinkWire.meet(socket, from: host, limit: timing.check)
+      other?.close()
+      return other != nil
+    }
+    defer { check.cancel() }
+    let connection = self.connection
+    do {
+      return try await request(command, limit: timing.open)
+    } catch let error as LinkError {
+      guard case .timedOut = error, await check.value, self.connection === connection
+      else { throw error }
+      doubtful.formUnion(try projects().map(\.macName).filter { !opened.contains($0) })
+      doubtful.insert(project.macName)
+      isHeldUp = true
+      if state == .connected { change(to: .connecting) }
+      refuse(project.macName, isHanging(project.macName))
+      throw error
+    }
+  }
+
+  /// One question for each project, which stays open until it is answered: the host's daemon
+  /// goes on working on one that was given up.
+  private func askForDoubtful() {
+    guard isReady, let connection, let socket, let listed = try? projects() else { return }
+    for project in listed where doubtful.contains(project.macName) {
+      let name = project.macName
+      guard questions[name] == nil, questions.count < Self.mostQuestions,
+        let path = project.hostName ?? RemoteProjectLocation.parse(projectPath: name)?.remotePath
+      else { continue }
+      questions[name] = Task { [weak self, timing, host] in
+        while !Task.isCancelled {
+          let naming = Task { [weak self] in
+            guard (try? await Task.sleep(for: timing.hello)) != nil else { return }
+            await self?.nameHanging(name)
+          }
+          let other = await HostLinkWire.meet(socket, from: host, limit: timing.hello)
+          let isAnswered = await other?.answers(.openProject(path: path)) ?? false
+          naming.cancel()
+          if isAnswered { break }
+          try? await Task.sleep(for: timing.retryRefused)
+        }
+        guard !Task.isCancelled else { return }
+        await self?.join(name, over: connection)
+      }
+    }
+  }
+
+  private func nameHanging(_ macName: String) {
+    guard doubtful.contains(macName) else { return }
+    refuse(macName, isHanging(macName))
+  }
+
+  private func join(_ macName: String, over connection: HostLinkConnection) async {
+    guard self.connection === connection else { return }
+    doubtful.remove(macName)
+    questions[macName] = nil
+    guard await isDoneOpening() else { return }
+    if !opened.contains(macName) { await openNewProjects() }
+    if self.connection === connection, opened.contains(macName) {
+      publish.yield(.projectJoined(macName: macName))
+    }
+  }
+
+  /// Those of projects that are no longer in the list.
+  private func dropQuestions() {
+    guard let listed = try? projects().map(\.macName) else { return }
+    for name in doubtful.subtracting(listed) {
+      doubtful.remove(name)
+      questions.removeValue(forKey: name)?.cancel()
+    }
+    askForDoubtful()
+  }
+
+  private func hangs(_ path: String) -> String? {
+    let name = ProjectRegistry.canonicalize(path)
+    guard doubtful.contains(where: { ProjectRegistry.canonicalize($0) == name })
+    else { return nil }
+    return isHanging(path)
+  }
+
+  private func isHanging(_ macName: String) -> String {
+    let folder = RemoteProjectLocation.parse(projectPath: macName)?.remotePath ?? macName
+    return "\(host) does not answer for \(folder), but it does for others. The project is "
+      + "opened as soon as it answers"
   }
 
   private func supply(
@@ -478,7 +608,7 @@ public actor HostLink {
     let path = project.hostName ?? remotePath
     opening = Opening(hostName: project.hostName)
     let connection = self.connection
-    let answer = try await request(.openProject(path: path), limit: timing.open)
+    let answer = try await requestOpen(.openProject(path: path), of: project)
     guard self.connection === connection else {
       throw LinkError.offline("the connection to \(host) was lost")
     }

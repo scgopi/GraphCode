@@ -113,6 +113,76 @@ struct RelaySenderTests {
     }
   }
 
+  @Test
+  func aMessageNobodyKnowsToBeSavedIsNotCalledFailed() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-sender-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    struct DiskFull: Error {}
+    for tearsTheFile in [true, false] {
+      let outbox = try RelayOutbox(
+        host: "\(tearsTheFile)", directory: directory,
+        append: { data, url in
+          if tearsTheFile { try data.prefix(5).write(to: url) }
+          throw DiskFull()
+        },
+        replace: { _, _ in throw DiskFull() })
+      let sender = RelaySender(
+        to: "box", directory: directory, isReachable: { true },
+        transmit: { _ in .init(reply: .applied) }, onRefused: { _, _ in }, outbox: outbox)
+      let answer = await post("one", sender)
+      switch answer {
+      case .unknown(let reason): #expect(tearsTheFile && reason.contains("may still go out"))
+      case .failed(let reason): #expect(!tearsTheFile && reason.contains("could not be saved"))
+      default: Issue.record("\(answer)")
+      }
+      let passedOn = await sender.forward(relayed("two"), limit: .seconds(5)).reply
+      guard case .retryLater = passedOn else {
+        Issue.record("\(passedOn)")
+        continue
+      }
+    }
+  }
+
+  /// The save goes on when its sender stops waiting.
+  @Test
+  func aMessageThatIsStillBeingSavedIsNotCalledFailed() async throws {
+    try await withSender(.unreachable) { sender, _ in
+      var answers: [RelaySender.Answer] = []
+      for _ in 0..<50
+      where !answers.contains(where: { if case .unknown = $0 { true } else { false } }) {
+        answers.append(
+          await sender.send(
+            .mailroomPost(text: "x", topic: nil, from: nil), in: "ssh://box/srv/app", limit: .zero))
+      }
+      guard case .unknown? = answers.last else {
+        Issue.record("\(answers)")
+        return
+      }
+      #expect(answers.dropLast().allSatisfy { $0 == .saved })
+    }
+  }
+
+  /// The same on a host, where the client's own daemon turns it into the reply.
+  @Test
+  func aHostDoesNotCallAMessageRefusedThatIsStillBeingSaved() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gc-sender-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let gateway = HubGateway(
+      directory: directory, graphs: HostedGraphs(directory: directory), onRefused: { _, _ in })
+    let command = DaemonCommand.graphCommand(
+      projectPath: "ssh://box/srv/app", command: .mailroomPost(text: "x", topic: nil, from: nil))
+    var replies: [OwnReply] = []
+    for _ in 0..<50 where replies.last?.reason == nil {
+      replies.append(await gateway.run(command, for: UUID(), by: .now) { _ in })
+    }
+    #expect(replies.last?.isUnknown == true, "\(replies)")
+    #expect(replies.last?.reason?.contains("may still go out") == true)
+  }
+
   private func relayed(_ text: String, hops: Int = 0) -> RelayedCommand {
     RelayedCommand(
       origin: "other", hops: hops, projectPath: "ssh://box/srv/app",

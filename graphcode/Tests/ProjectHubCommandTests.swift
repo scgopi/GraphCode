@@ -165,6 +165,34 @@ struct ProjectHubCommandTests: ProjectHubTesting {
     }
   }
 
+  @Test(arguments: [false, true])
+  func whatAHostMayHaveDoneIsToldApartFromWhatItWasNotAsked(isRead: Bool) async throws {
+    try await withMac { mac in
+      let window = await mac.window(restoring: true)
+      let command =
+        isRead
+        ? DaemonCommand.mailbox(
+          projectPath: mac.remote, query: MailboxQuery(selection: .board))
+        : create(UUID(), in: mac.remote)
+      func ask() async -> [OwnReply] {
+        let id = UUID()
+        await mac.registry.handle(command, connectionID: window.id, replyID: id)
+        _ = await settles { await !window.replies(to: id).isEmpty }
+        return await window.replies(to: id)
+      }
+      let away = await ask()
+      #expect(away.count == 1 && away.first?.reason?.contains("is offline") == true, "\(away)")
+      #expect(away.first?.isUnknown == false)
+
+      let daemon = try HostDaemon(mac.rig, isServing: true)
+      defer { daemon.stop() }
+      try await connected(mac, window)
+      kill(try #require(mac.rig.sessions.last), SIGSTOP)
+      let silent = await ask()
+      #expect(silent.count == 1 && silent.first?.isUnknown == true, "\(silent)")
+    }
+  }
+
   /// The CLI reads one frame after its command. A change by someone else, just before the
   /// host refuses, must not look like success.
   @Test
