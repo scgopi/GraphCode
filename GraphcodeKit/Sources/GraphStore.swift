@@ -562,7 +562,8 @@ public actor GraphStore {
     unrecordedRelayed = savedMail.relayed
     loadedSavedMail = !savedMail.isEmpty
     writtenMail = savedMail
-    securedMail = savedMail
+    // The daemon before may have died before the Mailroom was written, or either file flushed.
+    securedMail = savedMail.isEmpty ? savedMail : nil
     self.onSaveDurably = onSaveDurably
     self.subGraphDepth = subGraphDepth
     self.remoteProjectPath = remoteProjectPath
