@@ -117,6 +117,40 @@ def runs(texts):
     return [f"{a}-{b}" for a, b in found]
 
 
+# Run as root with a daemon's pid: whom its threads wait for, and who else holds its pipes and
+# sockets. Such a holder keeps a call open after its own child has ended.
+INSIDE = r"""
+import glob, os, platform, subprocess, sys
+pid = sys.argv[1]
+wait4, waitid = ("260", "95") if platform.machine() == "aarch64" else ("61", "247")
+def text(path):
+    try:
+        with open(path, errors="replace") as file: return file.read()
+    except OSError: return ""
+def links(p):
+    found = {}
+    for path in glob.glob(f"/proc/{p}/fd/*"):
+        try: found[os.path.basename(path)] = os.readlink(path)
+        except OSError: pass
+    return found
+for path in glob.glob(f"/proc/{pid}/task/*/syscall"):
+    call = text(path).split()
+    if call and call[0] in (wait4, waitid):
+        print(f"thread {path.split('/')[4]} waits for child {int(call[1 if call[0] == wait4 else 2], 16)}")
+lines = [l.split() for l in subprocess.run(["ss", "-xanH"], capture_output=True, text=True).stdout.splitlines()]
+other_end = {f"socket:[{l[5]}]": f"socket:[{l[7]}]" for l in lines if len(l) >= 8 and l[7] != "0"}
+holders = {}
+for path in glob.glob("/proc/[0-9]*"):
+    p = os.path.basename(path)
+    for fd, to in links(p).items():
+        if p != pid: holders.setdefault(to, []).append((p, fd))
+for fd, to in sorted(links(pid).items(), key=lambda link: int(link[0])):
+    if not to.startswith(("pipe:", "socket:")): continue
+    for p, theirs in holders.get(other_end.get(to, to), []):
+        print(f"fd {fd} {to} is shared with {p} fd {theirs}: {text(f'/proc/{p}/cmdline')[-120:].split(chr(0))}")
+"""
+
+
 class Files:
     """The packaged files as several versions, which only differ in a text."""
 
@@ -907,7 +941,7 @@ class World:
             self.slow = self.slow or record.get("direction") == "toMac" and not trouble
         elif place and now - self.stuck[1] > 60 and place not in self.shown:
             self.shown.add(place)
-            user = self.host.user
+            user, daemon = self.host.user, str(getattr(self.mac.process, "pid", 0))
             looks = {
                 "the record": lambda: json.dumps(self.mac.record()),
                 "sockets on the host": lambda: run(
@@ -919,6 +953,12 @@ class World:
                 "connections of the Mac": lambda: run(
                     "sh", "-c", f"ps -axww -o pid,ppid,etime,command | grep '{user}[.-]' | grep -v 'grep\\|ps -ax'; "
                     f"ss -xlp | grep {self.mac.support}").text,
+                # Not by user name: an ended child nobody has heard has lost its arguments.
+                "children of the Mac's daemon": lambda: run(
+                    "ps", "--ppid", daemon, "-o", "pid,stat,etime,args", "-ww").text,
+                "what the Mac's daemon waits for": lambda: run("sudo", "python3", "-c", INSIDE, daemon).text,
+                "threads of the Mac's daemon": lambda: run(
+                    "sudo", "gdb", "-p", daemon, "-batch", "-ex", "thread apply all bt 12", limit=120).stdout,
                 "the Mac's folder": lambda: run(
                     "find", self.mac.support, "-maxdepth", "3", "-not", "-path", "*/memory/*", "-printf", "%P %s\n").text,
                 "the host's log": lambda: "\n".join(
@@ -927,7 +967,9 @@ class World:
                 "the Mac's log": lambda: "\n".join(
                     line for line in self.mac.log(4000).splitlines()
                     if not re.search(r"kind=|connect conn|persist", line))[-3000:]}
-            texts = [f"--- {self.name}, over a minute in {place}: {name}\n{look()[:6000]}" for name, look in looks.items()]
+            texts = [
+                f"--- {self.name}, over a minute in {place}: {name}\n{look()[:20000 if 'threads' in name else 6000]}"
+                for name, look in looks.items()]
             print("\n".join(texts), flush=True)
         return False
 
