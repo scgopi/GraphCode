@@ -45,7 +45,7 @@ public struct DaemonSocketClient: Sendable {
   }
 
   private let connection: any DaemonConnection
-  private let timeout: TimeInterval
+  let timeout: TimeInterval
 
   /// How long a single read waits before giving up. Generous on purpose: it exists to
   /// turn "hangs forever with no output" into a diagnosable error, not to bound how long
@@ -214,8 +214,8 @@ public struct DaemonSocketClient: Sendable {
   /// needs no cancellation plumbing. Without it a caller waiting on an event the daemon
   /// never sends — because nothing it sent would cause one — blocks forever with no
   /// output at all, which is exactly how `status` used to hang.
-  public func send(_ command: DaemonCommand) throws {
-    let data = try JSONEncoder().encode(command)
+  public func send(_ command: DaemonCommand, replyID: UUID? = nil) throws {
+    let data = try JSONEncoder().encode(CommandFrame(command, replyID: replyID))
     #if canImport(Darwin) || canImport(Glibc)
       try (connection as! UnixSocketConnection).sendFrameSync(data)
     #else
@@ -233,18 +233,20 @@ public struct DaemonSocketClient: Sendable {
   /// slow, which is why this fails loudly instead of blocking: `limit` bounds how many
   /// frames may arrive without satisfying the caller, and the socket's receive timeout
   /// bounds how long a single read may produce nothing at all.
+  ///
+  /// `deadline` bounds the whole wait instead, however many frames arrive.
   public func waitForEvent(
     matching isSatisfied: (DaemonEvent) -> Bool,
-    limit: Int = 64
+    limit: Int = 64, by deadline: Date? = nil
   ) throws -> DaemonEvent? {
     #if os(Windows)
-      let responseDeadline = Date().addingTimeInterval(timeout)
+      let responseDeadline = deadline ?? Date().addingTimeInterval(timeout)
     #endif
-    for _ in 0..<limit {
+    for _ in 0..<(deadline == nil ? limit : Int.max) {
       let data: Data
       do {
         #if canImport(Darwin) || canImport(Glibc)
-          data = try (connection as! UnixSocketConnection).receiveFrameSync()
+          data = try (connection as! UnixSocketConnection).receiveFrameSync(by: deadline)
         #else
           data = try Self.blocking {
             if let pipe = connection as? WindowsNamedPipeConnection {
