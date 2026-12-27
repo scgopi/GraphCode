@@ -5,7 +5,7 @@ and notices when one is done. From 0.1.92-beta2 on you can hand such a project o
 0.1.92-beta1 shows the menu entry too, but refuses the handover: update first.
 Its loops then go on while the Mac sleeps, and you still see and steer them from the Mac.
 
-**This is in testing: on in every beta, off in a stable version.** You download only the Mac app: it
+**It is on in every version from 0.1.92 on, and still new.** You download only the Mac app: it
 fetches the Linux files itself when you hand a project over.
 
 Two parts take most of an hour, mostly waiting: the Mac asleep, and a restart of the Linux machine.
@@ -96,7 +96,7 @@ know it; nothing is handed over yet.
 
 ## 3. Check that it is on
 
-In a beta there is nothing to switch on. Choose **GraphCode > About GraphCode**. It must show the
+There is nothing to switch on. Choose **GraphCode > About GraphCode**. It must show the
 version 0.1.92-beta2 or newer, the workspace your test project is in, and `Remote daemons: on`:
 
 ```text
@@ -106,26 +106,6 @@ Remote daemons: on
 
 If those lines are missing, quit GraphCode and open it again. If they still are, this build does not
 have the feature, or we have switched it off for everyone.
-
-**Only in a stable version** you switch it on yourself. The switch is an empty file. It counts for one
-workspace on one Mac, and it must lie in the folder of
-**the workspace your test project is in**. This lists the workspaces and their folders, with `*` at the
-default one or the one your terminal is set to:
-
-```sh
-~/.graphcode/bin/graphcode workspaces
-```
-
-**Mac.** Run the one line that fits, with your workspace's name for `NAME`:
-
-```sh
-touch ~/.graphcode/remote-daemons.trial        # the project is in the default workspace
-touch ~/.graphcode-NAME/remote-daemons.trial   # it is in the workspace NAME
-```
-
-Quit GraphCode and open it again. Do it when no loop on this Mac is in the middle of something: a
-loop whose terminal is open can be interrupted, and goes on when you open it again. Then look at
-**About GraphCode** as above. If the lines are missing, the file is in another workspace's folder.
 
 ## 4. Hand the project over
 
@@ -427,15 +407,9 @@ pgrep -u "$(id -u)" -l graphcoded || echo "not running"
 These stay on purpose: the projects and notes in `~/.graphcode`, the records in `ownership/`, and the
 logs. If setup switched linger or its own `zmx` on and sessions still need them, those stay too.
 
-**Switching it off.** In a beta it stays on. Your projects run where they did until you hand one over. If
-you made the file of step 3 in a stable version, remove it on the **Mac**, then quit and open
-GraphCode. For another workspace than the default one the file is in `~/.graphcode-NAME`:
+**Switching it off.** It stays on. Your projects run where they did until you hand one over.
 
-```sh
-rm ~/.graphcode/remote-daemons.trial
-```
-
-If it is switched off while a project still runs on the Linux machine, nothing breaks. It keeps
+If we switch it off for everyone while a project still runs on the Linux machine, nothing breaks. It keeps
 running there, About says `off, but a project still runs on its host`, and you can still take it back.
 If only GraphCode's daemon was left there, About says `off, but GraphCode’s daemon is still on a host`.
 
