@@ -1987,9 +1987,7 @@ public actor ProjectRegistry {
     _ query: MailboxQuery, in project: HostedProject, for connectionID: UUID,
     mode: DaemonProtocolMode
   ) async -> ProjectRegistryCommandResult {
-    let answer = await hub.ask(
-      .mailbox(projectPath: project.path, query: query), about: project.path,
-      limit: Self.hostLimit(mode))
+    let answer = await hub.posts(query, in: project.path, limit: Self.hostLimit(mode))
     switch answer {
     case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
     case .success(let event):
