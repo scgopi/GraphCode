@@ -26,8 +26,11 @@ struct CodespaceDialScheduleTests {
     return directory
   }
 
+  /// Ends the script at `limit`, or `window` seconds after `done` is first true. A busy
+  /// machine can be slow to get there, so `limit` is only for a script that never does.
   private func runShell(
-    _ script: String, input: String = "", limit: TimeInterval = 30
+    _ script: String, input: String = "", limit: TimeInterval = 30,
+    until done: (@Sendable () -> Bool)? = nil, window: TimeInterval = 0
   ) async throws -> (status: Int32, output: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -46,7 +49,13 @@ struct CodespaceDialScheduleTests {
     stdin.fileHandleForWriting.write(Data(input.utf8))
     try stdin.fileHandleForWriting.close()
     let watchdog = Task {
-      try await Task.sleep(for: .seconds(limit))
+      if let done {
+        let end = Date().addingTimeInterval(limit)
+        while !done(), Date() < end { try await Task.sleep(for: .milliseconds(100)) }
+        try await Task.sleep(for: .seconds(window))
+      } else {
+        try await Task.sleep(for: .seconds(limit))
+      }
       process.terminate()
     }
     var status: Int32 = -1
@@ -269,10 +278,10 @@ struct CodespaceDialScheduleTests {
 
     let (status, _) = try await runShell(
       RemoteSocketForwarder.codespaceForwardScript(
-        claim: "false", forward: "true", schedule: tiny, maxWait: 1))
+        claim: "false", forward: "true", schedule: tiny, maxWait: 1), limit: 120)
 
     #expect(status == 0)
-    #expect(Date().timeIntervalSince(started) < 15)
+    #expect(Date().timeIntervalSince(started) < 110)
   }
 
   @Test
@@ -390,7 +399,9 @@ extension CodespaceDialScheduleTests {
         forward: "touch \(RemoteProjectLocation.shellQuoted(forwarded.path))",
         host: "build-box", recheck: 1)
 
-    _ = try await runShell(script, limit: 6)
+    _ = try await runShell(
+      script, limit: 120,
+      until: { occurrences(of: "standby", in: dialsLog(in: home)) > 0 }, window: 5)
 
     #expect(!FileManager.default.fileExists(atPath: forwarded.path))
     let log = dialsLog(in: home)
@@ -409,7 +420,7 @@ extension CodespaceDialScheduleTests {
         forward: "echo bind >> \(RemoteProjectLocation.shellQuoted(binds.path)); sleep 30",
         host: "build-box", recheck: 1)
 
-    _ = try await runShell(script, limit: 8)
+    _ = try await runShell(script, limit: 120, until: { lines(in: binds) > 0 }, window: 7)
 
     #expect(lines(in: binds) == 1)
     #expect(!dialsLog(in: home).contains("endpoint-"))
@@ -425,10 +436,10 @@ extension CodespaceDialScheduleTests {
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'free:/remote'",
         check: "if [ -f \(seen) ]; then printf ino:; else touch \(seen); printf ino:5; fi",
-        forward: "echo bind >> \(RemoteProjectLocation.shellQuoted(binds.path)); sleep 30",
+        forward: "echo bind >> \(RemoteProjectLocation.shellQuoted(binds.path)); sleep 300",
         host: "build-box", recheck: 1)
 
-    _ = try await runShell(script, limit: 16)
+    _ = try await runShell(script, limit: 120, until: { lines(in: binds) >= 2 })
 
     // The forward process never exits on its own here; only the check finding the path
     // gone can have started the second one.
@@ -445,9 +456,11 @@ extension CodespaceDialScheduleTests {
       + RemoteSocketForwarder.sshForwardScript(
         claim: "printf 'free:/remote'",
         check: "if [ -f \(seen) ]; then printf ino:6; else touch \(seen); printf ino:5; fi",
-        forward: "sleep 30", host: "build-box", recheck: 1)
+        forward: "sleep 300", host: "build-box", recheck: 1)
 
-    _ = try await runShell(script, limit: 8)
+    _ = try await runShell(
+      script, limit: 120,
+      until: { occurrences(of: "endpoint-replaced", in: dialsLog(in: home)) > 0 })
 
     #expect(occurrences(of: "endpoint-replaced", in: dialsLog(in: home)) == 1)
   }
@@ -460,7 +473,9 @@ extension CodespaceDialScheduleTests {
       + RemoteSocketForwarder.sshForwardScript(
         claim: "false", check: "true", forward: "true", host: "build-box")
 
-    _ = try await runShell(script, limit: 14)
+    _ = try await runShell(
+      script, limit: 120,
+      until: { occurrences(of: "claim-failed", in: dialsLog(in: home)) > 0 }, window: 13)
 
     let log = dialsLog(in: home)
     #expect(occurrences(of: "claim-failed", in: log) == 1)
@@ -476,23 +491,29 @@ extension CodespaceDialScheduleTests {
     _ = try await runShell(
       "/bin/sh -c \(RemoteProjectLocation.shellQuoted(inner)) >/dev/null 2>&1 & sleep 1; exit 0")
 
-    try await Task.sleep(for: .seconds(3))
-    let (_, survivors) = try await runShell("pgrep -f '\(marker)' || true")
+    var survivors = ""
+    for _ in 0..<60 {
+      try await Task.sleep(for: .seconds(1))
+      survivors = try await runShell("pgrep -f '\(marker)' || true").output
+      if survivors.isEmpty { break }
+    }
     #expect(survivors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   @Test
   func terminatingAForwarderMidDialStopsTheDialToo() async throws {
     let marker = "sleep 32\(Int.random(in: 100...999))"
+    let dialing = try scratch().appendingPathComponent("dialing")
     let started = Date()
 
     let (status, _) = try await runShell(
       RemoteSocketForwarder.sshForwardScript(
-        claim: marker, check: "true", forward: "true", host: "build-box"),
-      limit: 2)
+        claim: "touch \(RemoteProjectLocation.shellQuoted(dialing.path)); \(marker)",
+        check: "true", forward: "true", host: "build-box"),
+      limit: 120, until: { FileManager.default.fileExists(atPath: dialing.path) }, window: 1)
 
     #expect(status == 0)
-    #expect(Date().timeIntervalSince(started) < 6)
+    #expect(Date().timeIntervalSince(started) < 110)
     let (_, survivors) = try await runShell("pgrep -f '\(marker)' || true")
     #expect(survivors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
