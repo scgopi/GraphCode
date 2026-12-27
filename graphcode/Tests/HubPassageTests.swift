@@ -19,6 +19,25 @@ struct HubPassageTests: ProjectHubTesting {
 
     deinit { connection.close() }
 
+    /// Whether the daemon said that this open is done. Its graph comes a moment before that,
+    /// and a Mac that stops in between leaves the open without an answer.
+    func open(_ path: String) async -> Bool {
+      let id = UUID()
+      let command = CommandFrame(.openProject(path: path), replyID: id)
+      guard let frame = try? JSONEncoder().encode(command) else { return false }
+      connection.send(frame) { _ in }
+      let connection = self.connection
+      return await withDeadline(.seconds(10)) {
+        while let data = try? await connection.receive() {
+          let event = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+          if case .reply(id, let reply) = event, reply != .received {
+            return reply == .accepted(waitsForHost: nil)
+          }
+        }
+        return false
+      } ?? false
+    }
+
     /// The first graph, mail, list or error after it, within the 10 seconds a client reads.
     func ask(_ command: DaemonCommand) async -> DaemonEvent? {
       guard let frame = try? JSONEncoder().encode(command) else { return nil }
@@ -417,7 +436,7 @@ extension HubPassageTests {
     try await withMachines { both in
       let loop = try Loop(both.rig)
       let path = namesTheFolder ? both.otherFolder : both.other
-      _ = await loop.ask(.openProject(path: path))
+      try #require(await loop.open(path))
       kill(try #require(both.rig.sessions.last), SIGSTOP)
 
       let started = ContinuousClock.now
