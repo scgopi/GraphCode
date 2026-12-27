@@ -309,6 +309,7 @@ struct HostFileFolder: Sendable {
 
   let url: URL
   let version: String
+  var readBack: @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
 
   /// Off the caller's actor, because it reads and hashes the whole file. What does not match
   /// is deleted.
@@ -336,10 +337,9 @@ struct HostFileFolder: Sendable {
       "\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).partial")
     defer { try? files.removeItem(at: partial) }
     try archive.data.write(to: partial)
-    guard try Data(contentsOf: partial) == archive.data else {
+    guard try readBack(partial) == archive.data else {
       throw HostSetupError.filesDamaged(file.lastPathComponent)
     }
-    guard !files.fileExists(atPath: file.path) else { return }
     do {
       try files.moveItem(at: partial, to: file)
     } catch {

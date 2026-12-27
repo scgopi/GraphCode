@@ -218,6 +218,17 @@ private struct World {
   }
 
   @Test
+  func aConnectWithoutTheRampDoesNotUseUpTheHour() async throws {
+    let world = try World()
+    defer { try? FileManager.default.removeItem(at: world.support) }
+    let cache = world.cache()
+    RemoteDaemons.$rampOverride.withValue(false) { cache.connected(world.location) }
+    try await Task.sleep(for: .milliseconds(200))
+    RemoteDaemons.$rampOverride.withValue(true) { cache.connected(world.location) }
+    #expect(await world.settles { world.has(World.name()) })
+  }
+
+  @Test
   func aRampThatGoesOffBeforeTheCallStopsIt() async throws {
     let world = try World()
     defer { try? FileManager.default.removeItem(at: world.support) }
@@ -317,7 +328,9 @@ private struct World {
       for _ in 0..<3 { await cache.prepare(for: world.location) }
       #expect(world.runner.all == ["ssh"])
       #expect(world.lines.all.count == 1)
-      #expect(world.lines.all.first?.contains(world.support.path) == false)
+      let line = try #require(world.lines.all.first)
+      #expect(
+        line.wholeMatch(of: /version=0.1.92 processor=arm64 reason=NS\w+ \d+/) != nil, "\(line)")
     }
   }
 
@@ -538,10 +551,57 @@ extension HostFileCacheTests {
       let handover = Task { try await cache.archive(for: .arm64) }
       try await Task.sleep(for: .milliseconds(50))
       handover.cancel()
+      let limit = Task {
+        try await Task.sleep(for: .seconds(2))
+        world.runner.letGo(FakeRunner.arm)
+      }
+      defer { limit.cancel() }
       await #expect(throws: CancellationError.self) { try await handover.value }
       #expect(world.runner.downloads(FakeRunner.arm) == 1)
       world.runner.letGo(FakeRunner.arm)
       #expect(await world.settles { world.has(World.name()) })
+    }
+  }
+
+  @Test
+  func aKeptFileIsNotFetchedAgainAfterAnHour() async throws {
+    try await ramped { world in
+      _ = try await world.cache().archive(for: .arm64)
+      world.clock.advance(7_200)
+      await world.cache().prepare(for: world.location)
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(world.runner.asked == 1)
+      #expect(world.runner.downloads(FakeRunner.arm) == 1)
+    }
+  }
+
+  private func folder(_ world: World, _ readBack: @escaping @Sendable (URL) throws -> Data)
+    -> HostFileFolder
+  {
+    HostFileFolder(url: world.folder, version: "0.1.92", readBack: readBack)
+  }
+
+  @Test
+  func whatDoesNotReadBackAsWrittenIsNotKept() async throws {
+    try await ramped { world in
+      let archive = try await world.cache(free: 0).archive(for: .arm64)
+      await #expect(throws: HostSetupError.filesDamaged(World.name())) {
+        try await folder(world) { try Data(contentsOf: $0).dropLast() }.keep(archive, for: .arm64)
+      }
+      #expect(world.names.isEmpty)
+    }
+  }
+
+  @Test
+  func anotherDaemonThatIsFirstIsNoError() async throws {
+    try await ramped { world in
+      let archive = try await world.cache(free: 0).archive(for: .arm64)
+      let file = world.folder.appendingPathComponent(World.name())
+      try await folder(world) {
+        try archive.data.write(to: file)
+        return try Data(contentsOf: $0)
+      }.keep(archive, for: .arm64)
+      #expect(world.names == [World.name()])
     }
   }
 
