@@ -4788,7 +4788,7 @@ public actor GraphStore {
     let clock = ContinuousClock()
     let started = clock.now
     let isRemote = RemoteProjectLocation.parse(projectPath: effectPath) != nil
-    // Over ssh a Copilot session reads absent until its log has a line from this run.
+    // Only a local session can be asked whether it is gone.
     var mayBeGone = !isRemote
     // A local resume comes back only after this wait of its own.
     let settle =
@@ -4801,6 +4801,13 @@ public actor GraphStore {
       }
       if Self.takesInput(
         reading, backend: node.backend, hasSettled: clock.now - started >= settle)
+      {
+        return true
+      }
+      // A turn that ended since the resume leaves Copilot at its prompt.
+      if node.backend == .copilotCLI, reading.presence == .awaitingInput,
+        clock.now - started >= settle,
+        await onRestsAtPrompt?(node, graph.project.path) == true
       {
         return true
       }
@@ -4832,7 +4839,8 @@ public actor GraphStore {
   public struct WakeTiming: Sendable {
     /// Longer than the two minutes a remote resume may take.
     var resumeDeadline: Duration = .seconds(150)
-    var readyDeadline: Duration = .seconds(45)
+    /// Claude Code was seen to take 40 s to open two long conversations at once.
+    var readyDeadline: Duration = .seconds(120)
     var settle: Duration = .seconds(3)
     var poll: Duration = .milliseconds(500)
 

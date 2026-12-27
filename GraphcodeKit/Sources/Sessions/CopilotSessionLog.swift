@@ -294,7 +294,8 @@ public enum CopilotSessionLog {
   /// where the run began. No whenever the log can't be found or read.
   static func restsAtPrompt(
     _ node: LoopNode, projectPath: String?,
-    lookup: (String) async -> CopilotSessionIndex.Lookup = CopilotSessionLog.lookup
+    lookup: (String) async -> CopilotSessionIndex.Lookup = CopilotSessionLog.lookup,
+    sessionStart: (LoopNode) async -> String? = { await ZmxSessionLauncher.sessionStart($0) }
   ) async -> Bool {
     if let projectPath, RemoteProjectLocation.parse(projectPath: projectPath) != nil {
       return false
@@ -302,18 +303,21 @@ public enum CopilotSessionLog {
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     guard case .found(let directory) = await lookup(name) else { return false }
     return restsAtPrompt(
-      tailLines(ofLogAt: directory.appendingPathComponent("events.jsonl"), bytes: .max))
+      tailLines(ofLogAt: directory.appendingPathComponent("events.jsonl"), bytes: .max),
+      since: await sessionStart(node))
   }
 
   /// Newest first, back to where the running session began. Every prompt sits inside a tool
   /// call that has not completed, and both are matched by id because several can be open.
   /// Background agents share the log, so each agent's own newest turn has to have ended.
-  static func restsAtPrompt<Line: StringProtocol>(_ lines: [Line]) -> Bool {
+  static func restsAtPrompt<Line: StringProtocol>(
+    _ lines: [Line], since start: String? = nil
+  ) -> Bool {
     var closed: Set<String> = []
     var agentsAtRest: Set<String> = []
     for line in lines.reversed() {
       func opens(_ event: String) -> Bool { line.hasPrefix("{\"type\":\"\(event)\"") }
-      if opens("session.resume") { return true }
+      if opens("session.resume") || isFromEarlierRun(line, since: start) { return true }
       if opens("session.start") { return !agentsAtRest.isEmpty }
       if opens("assistant.turn_end") {
         agentsAtRest.insert(id("agentId", in: line) ?? "")
@@ -333,6 +337,31 @@ public enum CopilotSessionLog {
       }
     }
     return false
+  }
+
+  /// Whether a line is older than the running session. A resumed Copilot may write nothing,
+  /// not even `session.resume`, until its first turn (#1161), so the boundary events alone
+  /// can't tell. `start` is a UTC stamp in whole seconds, rounded down, which compares as text
+  /// and is never later than a line of this run.
+  static func isFromEarlierRun<Line: StringProtocol>(_ line: Line, since start: String?) -> Bool {
+    let key = "\"timestamp\":\""
+    guard let start, let from = line.range(of: key, options: .backwards)?.upperBound,
+      let end = line.index(from, offsetBy: start.count, limitedBy: line.endIndex)
+    else { return false }
+    return line[from..<end] < start
+  }
+
+  /// A Copilot that is being closed can write its shutdown after the session that replaces it
+  /// was created; measured at 0.7 s when a message arrives as the session ends. One that shuts
+  /// down this soon after its own start leaves no live session to ask about.
+  private static func endsEarlierRun(_ event: String, at written: Any?, since start: String?)
+    -> Bool
+  {
+    guard event == "session.shutdown", let start,
+      let written = SummaryBeatBuilder.date(fromTimestamp: written),
+      let created = SummaryBeatBuilder.date(fromTimestamp: start + "Z")
+    else { return false }
+    return written.timeIntervalSince(created) < 3
   }
 
   private static func id<Line: StringProtocol>(_ name: String, in line: Line) -> String? {
@@ -513,12 +542,17 @@ public enum CopilotSessionLog {
   ///
   /// The scan stops at a `lifecycleBoundaries` event rather than reading past it: a
   /// record written before this run began describes a process that no longer exists.
-  static func lastStateChange(inLogAt url: URL) -> Presence? {
+  static func lastStateChange(inLogAt url: URL, since start: String? = nil) -> Presence? {
     for line in tailLines(ofLogAt: url).reversed() {
+      if isFromEarlierRun(line, since: start) { return nil }
       guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
         let event = (object as? [String: Any])?["type"] as? String
       else { continue }
-      if lifecycleBoundaries.contains(event) { return nil }
+      if lifecycleBoundaries.contains(event)
+        || endsEarlierRun(event, at: (object as? [String: Any])?["timestamp"], since: start)
+      {
+        return nil
+      }
       if let presence = presence(forEvent: event) { return presence }
     }
     return nil
@@ -551,14 +585,17 @@ public enum CopilotSessionLog {
     case .absent, .exited: return .absent
     case .alive: break
     }
-    return presence(ofLiveSession: await lookup(name))
+    return presence(
+      ofLiveSession: await lookup(name), since: await ZmxSessionLauncher.sessionStart(node))
   }
 
-  static func presence(ofLiveSession session: CopilotSessionIndex.Lookup) -> PresenceReading {
+  static func presence(
+    ofLiveSession session: CopilotSessionIndex.Lookup, since start: String? = nil
+  ) -> PresenceReading {
     if session == .notReady { return .unknown }
     guard case .found(let directory) = session,
       let presence = lastStateChange(
-        inLogAt: directory.appendingPathComponent("events.jsonl"))
+        inLogAt: directory.appendingPathComponent("events.jsonl"), since: start)
     else {
       // A live session graphcode can see but whose log it can't — a Copilot too old to
       // take `--name`, a session started before this shipped. Same answer the zmx path
@@ -618,18 +655,26 @@ public enum CopilotSessionLog {
     // then blanks it, which is how the local scan's "stop, report nothing" reaches a
     // shell. An empty `copilot=` is heuristic idle in `parseRemotePresence`, exactly
     // what `lastStateChange` returning nil gives locally.
+    let events =
+      "user\\.message|assistant\\.turn_start|tool\\.execution_start|tool\\.execution_complete"
+      + "|permission\\.completed|permission\\.requested|assistant\\.turn_end"
+      + "|session\\.shutdown|session\\.start|session\\.resume"
     let readEvent =
-      "E=$(tail -c 65536 \"$D/events.jsonl\" 2>/dev/null"
-      + " | grep -o '\"type\":\"[^\"]*\"'"
-      + " | grep -E 'user\\.message|assistant\\.turn_start|tool\\.execution_start|tool\\.execution_complete|permission\\.completed|permission\\.requested|assistant\\.turn_end|session\\.shutdown|session\\.start|session\\.resume'"
+      "L=$(tail -c 65536 \"$D/events.jsonl\" 2>/dev/null"
+      + " | grep -aE '\"type\":\"(\(events))\"' | tail -1); "
+      + "E=$(printf '%s\\n' \"$L\" | grep -ao '\"type\":\"[^\"]*\"' | grep -E '\(events)'"
       + " | tail -1 | sed 's/.*\"type\":\"//;s/\"//'); "
-      + "case \"$E\" in session.start|session.resume) E='';; esac"
+      + "case \"$E\" in session.start|session.resume) E='';; esac; "
+      + "T=$(printf '%s\\n' \"$L\" | LC_ALL=C sed -n 's/.*\"timestamp\":\"\\([^\"]*\\)\".*/\\1/p'); "
+      + "C=$(zmx ls 2>/dev/null | grep \"name=\(name)$(printf '\\t')\""
+      + " | grep -v -e \"$(printf '\\t')ended=\" -e \"$(printf '\\t')err=\""
+      + " | sed -n 's/.*created=\\([0-9]*\\).*/\\1/p' | tail -1)"
 
     let script =
       "if \(check) >/dev/null 2>&1; then "
       + "\(findDir); "
       + "if [ -n \"$D\" ]; then \(readEvent); "
-      + "echo \"\(marker) live copilot=$E\"; "
+      + "echo \"\(marker) live copilot=$E at=$T created=$C\"; "
       + "else echo \"\(marker) live\"; fi; "
       + "else echo '\(marker) absent'; fi"
 
@@ -655,7 +700,7 @@ public enum CopilotSessionLog {
       return PresenceReading(presence: .idle, confidence: .scanned, exitCode: code)
     case .live(let label):
       guard let label, let event = parseCopilotEventLabel(label),
-        let p = presence(forEvent: event)
+        let p = presence(forEvent: event), !isFromEarlierRun(event, remoteLabel: label)
       else {
         return PresenceReading(presence: .idle, confidence: .heuristic)
       }
@@ -666,7 +711,17 @@ public enum CopilotSessionLog {
   static func parseCopilotEventLabel(_ label: String) -> String? {
     let trimmed = label.trimmingCharacters(in: .whitespaces)
     guard trimmed.hasPrefix("copilot=") else { return nil }
-    let event = String(trimmed.dropFirst("copilot=".count))
+    let event = String(trimmed.dropFirst("copilot=".count).prefix { $0 != " " })
     return event.isEmpty ? nil : event
+  }
+
+  private static func isFromEarlierRun(_ event: String, remoteLabel label: String) -> Bool {
+    let fields = label.split(separator: " ")
+    guard let written = fields.first(where: { $0.hasPrefix("at=") })?.dropFirst("at=".count),
+      let created = fields.first(where: { $0.hasPrefix("created=") })?.dropFirst("created=".count),
+      !written.isEmpty, let start = ZmxSessionLauncher.stamp(fromCreated: created)
+    else { return false }
+    return written.prefix(start.count) < start
+      || endsEarlierRun(event, at: String(written), since: start)
   }
 }
