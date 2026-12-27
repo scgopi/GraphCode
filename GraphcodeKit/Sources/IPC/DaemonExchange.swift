@@ -11,11 +11,15 @@ public final class DaemonExchange {
     /// The last graph and mail that came before the daemon said it was done.
     case done(LoopGraph?, Mailbox?)
     case refused(String)
+    /// The daemon answered, but another machine that may have done it did not.
+    case unknown(String)
   }
 
   private let client: DaemonSocketClient
   private var isTold = false
   private var graph: LoopGraph?
+  /// What the daemon said beside its last answer, which is `done`.
+  public private(set) var note: String?
 
   public init(_ client: DaemonSocketClient) { self.client = client }
 
@@ -33,9 +37,11 @@ public final class DaemonExchange {
       matching: { event in
         switch event {
         case .reply(id, .received): isTold = true
-        case .reply(id, .refused(let reason)): answer = .refused(reason)
-        case .reply(id, .accepted(let waitsForHost)):
+        case .reply(id, .refused(let reason, let isUnknown)):
+          answer = isUnknown == true ? .unknown(reason) : .refused(reason)
+        case .reply(id, .accepted(let waitsForHost, let said)):
           graph?.waitsForHost = waitsForHost
+          note = said
           answer = .done(graph, mailbox)
         case .graphChanged(let changed):
           graph = changed

@@ -661,8 +661,12 @@ public enum RemoteGraphAccess {
                     if "received" in outcome:
                         self.is_told = True
                     elif "refused" in outcome:
-                        fail(outcome["refused"]["_0"])
+                        fail(outcome["refused"]["_0"],
+                             EXIT_AMBIGUOUS if outcome["refused"].get("isUnknown")
+                             else EXIT_USAGE)
                     else:
+                        if outcome["accepted"].get("note"):
+                            sys.stderr.write("graphcode: %s\n" % outcome["accepted"]["note"])
                         if wanted == "graphChanged":
                             found = found or {"_0": self.graph}
                             found["_0"]["waitsForHost"] = outcome["accepted"].get("waitsForHost")

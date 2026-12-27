@@ -58,7 +58,7 @@ public struct HostSetup: Sendable {
     guard let machine = check.machine else {
       throw HostSetupError.refused(.unsupportedMachine("unknown"))
     }
-    let archive = try await HostArchive.fetch(from: files, machine: machine)
+    let archive = try await files.archive(for: machine)
     _ = try await run(
       .receive, [archive.id, String(archive.data.count), archive.sha256], input: archive.data,
       updating: list)

@@ -338,7 +338,7 @@ private let goodHost = """
     let version = try #require(
       Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     #expect(DaemonIdentity.version == version)
-    let files = try #require(HandoverDirector.ownFiles(environment: [:]) as? ReleaseHostFiles)
+    let files = try #require(HandoverDirector.ownFiles(environment: [:]) as? HostFileCache)
     #expect(files.version == version)
     let tag = version.contains("-") ? version : "v\(version)"
     #expect(

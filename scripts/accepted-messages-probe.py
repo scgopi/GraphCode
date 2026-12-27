@@ -8,6 +8,9 @@ so with many senders some have gone before the daemon reads their message.
 And who is refused must be told so, also when somebody else's change comes first. That is
 checked for the command line and for the Python one that loops on a host use.
 
+A post that is on the board ends with 0, also when a loop that watches is not live, and what a
+host may have done all the same ends with 75.
+
 usage: accepted-messages-probe.py <graphcoded> <graphcode>
 """
 import concurrent.futures
@@ -79,12 +82,14 @@ class World:
     def cli(self, *arguments):
         return self.run([cli_binary], *arguments)
 
-    def run(self, program, *arguments, support=None):
+    def run(self, program, *arguments, support=None, loop=None, errors=subprocess.STDOUT):
         environment = dict(self.environment, GRAPHCODE_SUPPORT_DIR=support or self.support)
+        if loop:
+            environment["ZMX_SESSION"] = "graphcode-" + loop
         try:
             return subprocess.run(
                 [*program, *arguments], env=environment, timeout=60,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
                 text=True)
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(arguments, 124, "no answer in 60 s")
@@ -109,10 +114,10 @@ class World:
                     pass
         return "\n".join(text)
 
-    def make_loop(self, project):
+    def make_loop(self, project, *kind):
         os.makedirs(project)
-        made = self.cli("node", "create", project, "--title", "Target",
-                        "--type", "turn", "--check", "none", "--prompt", "hello")
+        kind = kind or ("--type", "turn", "--check", "none", "--prompt", "hello")
+        made = self.cli("node", "create", project, "--title", "Target", *kind)
         found = re.search(r"[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}",
                           self.cli("status", project).stdout)
         return (found.group(), "") if found else (None, made.stdout[-300:])
@@ -241,6 +246,76 @@ class SomebodyFirst:
             client.close()
 
 
+class HostGone(SomebodyFirst):
+    """Passes on the open, and answers what comes after it as a daemon whose host fell silent."""
+
+    def __init__(self, world, refusal):
+        self.refusal = refusal
+        super().__init__(world, None)
+
+    def serve(self):
+        client, _ = self.listener.accept()
+        daemon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        daemon.connect(os.path.join(self.world.support, "graphcoded.sock"))
+        threading.Thread(target=self.answers, args=(daemon, client), daemon=True).start()
+        try:
+            while True:
+                command = self.frame(client)
+                asked = json.loads(command[4:])
+                if "openProject" in asked or "replyID" not in asked:
+                    daemon.sendall(command)
+                    continue
+                reply = json.dumps({"reply": {"id": asked["replyID"], "_1": {
+                    "refused": self.refusal}}}).encode()
+                client.sendall(struct.pack(">I", len(reply)) + reply)
+        except (EOFError, OSError):
+            daemon.close()
+
+
+def end_with_the_right_code(flag):
+    label = f"flag {'on' if flag else 'off'}"
+    world = World(flag)
+    try:
+        if not world.is_up():
+            check(f"{label}: the daemon starts", False)
+            return
+        shim = os.path.join(world.root, "graphcode.py")
+        write_shim(shim)
+        clients = {"command line": [cli_binary], "Python one": [sys.executable, shim]}
+        project = os.path.join(world.root, "watched")
+        loop, trouble = world.make_loop(project, "--type", "goal", "--goal", "done")
+        if not loop:
+            check(f"{label}: a loop that watches", False, trouble)
+            return
+        ready = [world.run([cli_binary], "mail", "watch", project, loop=loop),
+                 world.run([cli_binary], "node", "done", project, loop, "over", loop=loop)]
+        check(f"{label}: a loop watches and is over", not any(one.returncode for one in ready),
+              " ".join(one.stdout.strip()[-120:] for one in ready))
+        said = {}
+        for name, program in clients.items():
+            mark = f"watched-{name}-end".replace(" ", "-")
+            answer = world.run(program, "mail", "post", project, mark, errors=subprocess.PIPE)
+            kept = world.cli("mail", "list", project, "--json").stdout.count(mark)
+            check(f"{label}: {name}: a post is posted though a loop that watches is not live",
+                  answer.returncode == 0 and kept == 1 and answer.stdout.startswith("posted #"),
+                  f"exit {answer.returncode}, there {kept} times: {answer.stdout.strip()}")
+            check(f"{label}: {name}: who was not reached is said beside the answer",
+                  "Target" in answer.stderr, answer.stderr.strip()[-200:])
+            said[name] = answer.stderr
+            for refusal, code in (({"_0": "box fell silent", "isUnknown": True}, 75),
+                                  ({"_0": "no such loop"}, 1)):
+                for verb in (("node", "memo", project, loop, "x"), ("mail", "list", project)):
+                    between = HostGone(world, refusal)
+                    answer = world.run(program, *verb, support=between.support)
+                    check(f"{label}: {name}: {' '.join(verb[:2])} ends with {code} after "
+                          f"'{refusal['_0']}'",
+                          answer.returncode == code and refusal["_0"] in answer.stdout,
+                          f"exit {answer.returncode}: {answer.stdout.strip()[-160:]}")
+        check(f"{label}: both say it in the same words", len(set(said.values())) == 1, str(said))
+    finally:
+        world.close()
+
+
 def refuse_some(flag):
     label = f"flag {'on' if flag else 'off'}"
     world = World(flag)
@@ -305,5 +380,6 @@ def refuse_some(flag):
 for flag in (False, True):
     send_many(flag)
     refuse_some(flag)
+    end_with_the_right_code(flag)
 print("accepted: " + ("PASS" if not failures else f"{failures} FAILED"))
 sys.exit(1 if failures else 0)
