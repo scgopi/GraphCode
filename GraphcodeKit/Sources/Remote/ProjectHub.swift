@@ -225,6 +225,12 @@ actor ProjectHub {
       refusals[path] = reason
       onChange()
       DaemonLog.shared.record("hub", [("project-refused", reason)])
+    case .projectJoined:
+      Task {
+        await self.sender(to: host).drain()
+        self.onChange()
+        await self.supply(host)
+      }
     case .event(.graphChanged(let graph)):
       if refusals.removeValue(forKey: graph.project.path) != nil { onChange() }
       await projects[graph.project.path]?.show(.graphChanged(graph))
@@ -300,7 +306,8 @@ actor ProjectHub {
         .graphCommand(projectPath: path, command: command), about: path, limit: limit)
       {
       case .success: return .done
-      case .failure(let failure): return .failed(failure.reason)
+      case .failure(let failure):
+        return failure.isUnknown ? .unknown(failure.reason) : .failed(failure.reason)
       }
     }
     let answer = await sender(to: host).send(command, in: path, limit: limit)

@@ -61,6 +61,93 @@ struct ResolvedSessionTests {
     #expect(await harness.store.graph.nodes[id: harness.id]?.state == .succeeded)
   }
 
+  /// A send can still be typing, or typed but not yet noticed by the agent, when both
+  /// readings are quiet.
+  private func finished(
+    _ backend: CLISessionBackendKind,
+    whileReading: @escaping @Sendable (Int, GraphStore, UUID) async -> Void = { _, _, _ in }
+  ) async -> Harness {
+    let node = LoopNode(
+      title: "Docs", loopType: .goalBased, goal: GoalSpec(summary: "Write it"),
+      backend: backend, state: .succeeded)
+    let ended = LockIsolated<[UUID]>([])
+    let readings = LockIsolated(0)
+    let running = LockIsolated<GraphStore?>(nil)
+    let quiet = idle
+    let store = GraphStore(
+      graph: LoopGraph(project: ProjectRef(path: "/tmp/p", name: "p"), nodes: [node]),
+      onDeliverMessage: { _, _, _ in .typed },
+      onReadPresence: { _, _ in
+        let count = readings.withValue { value -> Int in
+          value += 1
+          return value
+        }
+        if let store = running.value { await whileReading(count, store, node.id) }
+        return quiet
+      },
+      onSessionAlive: { _, _ in true },
+      onEndSession: { node, _ in
+        ended.withValue { $0.append(node.id) }
+        return true
+      },
+      onAttachedClients: { _, _ in 0 },
+      onRestsAtPrompt: { _, _ in true })
+    running.setValue(store)
+    return Harness(store: store, id: node.id, ended: ended)
+  }
+
+  private static let backends: [CLISessionBackendKind] = [.claudeCode, .codex, .copilotCLI]
+
+  @Test(arguments: backends)
+  func withNoMessageTheSessionEndsOnTheSecondReading(backend: CLISessionBackendKind) async {
+    let harness = await finished(backend)
+
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value.isEmpty)
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value == [harness.id])
+  }
+
+  @Test(arguments: backends, [false, true])
+  func aMessageBetweenTheReadingsPostponesTheEnd(
+    backend: CLISessionBackendKind, isBroadcast: Bool
+  ) async {
+    let harness = await finished(backend)
+
+    await harness.store.endResolvedSession(harness.id)
+    await harness.store.handle(
+      isBroadcast
+        ? .broadcastMessage(text: "one more thing", from: nil)
+        : .messageNode(harness.id, text: "one more thing", from: nil, followUp: false))
+    await harness.store.finishSessionTyping()
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value.isEmpty)
+
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value == [harness.id])
+  }
+
+  @Test(arguments: backends, [false, true])
+  func aMessageDuringTheSecondReadingPostponesTheEnd(
+    backend: CLISessionBackendKind, isBroadcast: Bool
+  ) async {
+    let harness = await finished(backend) { reading, store, id in
+      guard reading == 2 else { return }
+      await store.handle(
+        isBroadcast
+          ? .broadcastMessage(text: "one more thing", from: nil)
+          : .messageNode(id, text: "one more thing", from: nil, followUp: false))
+      await store.finishSessionTyping()
+    }
+
+    await harness.store.endResolvedSession(harness.id)
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value.isEmpty)
+
+    await harness.store.endResolvedSession(harness.id)
+    #expect(harness.ended.value == [harness.id])
+  }
+
   @Test
   func theScheduledEndActuallyRuns() async {
     let harness = await resolved(presence: idle, grace: .milliseconds(10))

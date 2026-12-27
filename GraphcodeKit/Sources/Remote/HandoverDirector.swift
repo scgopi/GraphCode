@@ -125,7 +125,7 @@ public actor HandoverDirector: HandoverService {
         folder: URL(fileURLWithPath: String(given[given.index(after: end)...]), isDirectory: true),
         version: String(given[..<end]))
     }
-    return ReleaseHostFiles(version: DaemonIdentity.version)
+    return HostFileCache(version: DaemonIdentity.version)
   }
 
   // MARK: - What a person sees

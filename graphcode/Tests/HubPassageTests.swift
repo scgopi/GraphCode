@@ -19,15 +19,29 @@ struct HubPassageTests: ProjectHubTesting {
 
     deinit { connection.close() }
 
+    /// Whether the daemon said that this open is done. Its graph comes a moment before that,
+    /// and a Mac that stops in between leaves the open without an answer.
+    func open(_ path: String) async -> Bool {
+      let id = UUID()
+      let command = CommandFrame(.openProject(path: path), replyID: id)
+      guard let frame = try? JSONEncoder().encode(command) else { return false }
+      connection.send(frame) { _ in }
+      let connection = self.connection
+      return await withDeadline(.seconds(10)) {
+        while let data = try? await connection.receive() {
+          let event = try? JSONDecoder().decode(DaemonEvent.self, from: data)
+          if case .reply(id, let reply) = event, reply != .received {
+            return reply == .accepted(waitsForHost: nil)
+          }
+        }
+        return false
+      } ?? false
+    }
+
     /// The first graph, mail, list or error after it, within the 10 seconds a client reads.
     func ask(_ command: DaemonCommand) async -> DaemonEvent? {
       guard let frame = try? JSONEncoder().encode(command) else { return nil }
       connection.send(frame) { _ in }
-      return await next()
-    }
-
-    /// The same, of what comes without asking again.
-    func next() async -> DaemonEvent? {
       let connection = self.connection
       return await withDeadline(.seconds(10)) { () -> DaemonEvent? in
         while let data = try? await connection.receive() {
@@ -422,34 +436,33 @@ extension HubPassageTests {
     try await withMachines { both in
       let loop = try Loop(both.rig)
       let path = namesTheFolder ? both.otherFolder : both.other
-      var before = await loop.ask(.openProject(path: path))
-      // The graph comes before the Mac says that the open is done. Without that, the host
-      // would first wait for the open and only then turn to the next command. It answers one
-      // command after the other, so with this list the open is over.
-      if case .graphChanged? = before { before = await loop.ask(.listRecentProjects) }
-      while case .graphChanged? = before { before = await loop.next() }
-      guard case .recentProjectsListed? = before else {
-        Issue.record("no list: \(String(describing: before))")
-        return
-      }
+      try #require(await loop.open(path))
       kill(try #require(both.rig.sessions.last), SIGSTOP)
 
       let started = ContinuousClock.now
-      var answer = await loop.ask(isPost ? post("late", in: path) : create(UUID(), in: path))
-      // A graph the Mac sent before it hung can still be on its way, and is no answer.
-      while case .graphChanged(let graph)? = answer, graph.waitsForHost == nil {
-        answer = await loop.next()
-      }
+      let answer = await loop.ask(isPost ? post("late", in: path) : create(UUID(), in: path))
 
       #expect(ContinuousClock.now - started < .milliseconds(9500))
       if isPost {
         #expect(isGraph(answer, of: both.other))
         #expect(waitsFor(answer) == "the Mac")
       } else {
-        #expect(
-          isError(answer, "may still have been applied") || isError(answer, "not connected"),
-          "\(String(describing: answer))")
+        #expect(isError(answer, "may still have been applied") || isError(answer, "not connected"))
       }
+    }
+  }
+
+  @Test
+  func whatAMacMayHaveDoneIsNotRefused() async throws {
+    try await withMachines { both in
+      let hub = await both.host.registry
+      let loop = Window()
+      await hub.addConnection(id: loop.id, connection: loop)
+      _ = await replies(hub, loop, .openProject(path: both.other))
+      kill(try #require(both.rig.sessions.last), SIGSTOP)
+      let answer = await replies(hub, loop, create(UUID(), in: both.other))
+      #expect(answer.count == 1 && answer.first?.isUnknown == true, "\(answer)")
+      #expect(answer.first?.reason?.contains("may still have been applied") == true)
     }
   }
 

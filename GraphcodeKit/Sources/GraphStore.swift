@@ -119,6 +119,7 @@ public actor GraphStore {
   private let onReadGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)?
   private let onEndSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)?
+  private let onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResolvedSessionGrace: (@Sendable () -> Duration?)?
   private let onReadActivity: (@Sendable (LoopNode, String?) async -> String?)?
@@ -454,6 +455,8 @@ public actor GraphStore {
   /// the PTY directly and lets an exited session fail the send harmlessly.
   private var pendingResolutionNudges: [(nodeID: UUID, text: String)] = []
   private var resolvedSessionEnders: [UUID: Task<Void, Never>] = [:]
+  /// Finished loops whose session was quiet once. Typing a message takes a loop out again: its
+  /// agent may not have the message, or may not have logged it, when the next reading is made.
   private var sessionEndCandidates: Set<UUID> = []
   /// When a human last opened a resolved loop, so its session is read again even though the
   /// last reading found none. Cleared by the first reading that finds it live; a resume over
@@ -507,6 +510,7 @@ public actor GraphStore {
     onSessionLiveness: (@Sendable (LoopNode, String?) async -> SessionLiveness)? = nil,
     onEndSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)? = nil,
+    onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onSpawnIntoProject: (@Sendable (String, NodeDraft) -> Void)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
@@ -586,6 +590,7 @@ public actor GraphStore {
     self.onReadGoalVerdict = onReadGoalVerdict
     self.onEndSession = onEndSession
     self.onAttachedClients = onAttachedClients
+    self.onRestsAtPrompt = onRestsAtPrompt
     self.onResumeSession = onResumeSession
     self.onResolvedSessionGrace = onResolvedSessionGrace
     self.onSessionAlive = onSessionAlive
@@ -728,6 +733,7 @@ public actor GraphStore {
     _ target: LoopNode, _ message: String, liveness: SessionLiveness? = nil
   ) async -> DeliveryOutcome {
     guard let onDeliverMessage else { return .failed }
+    sessionEndCandidates.remove(target.id)
     if onSessionLiveness != nil {
       let known: SessionLiveness
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
@@ -1450,8 +1456,10 @@ public actor GraphStore {
         command, from: connectionID, broadcastErrors: broadcastErrors,
         checkedImport: checkedImport)
     }
-    guard case .applied(let graph) = result, let refusal = refusals.close() else { return result }
-    return .rejected(message: refusal, graph: graph)
+    guard case .applied(let graph) = result else { return result }
+    if let refusal = refusals.close() { return .rejected(message: refusal, graph: graph) }
+    if let note = refusals.note { await reply?.give(.accepted(waitsForHost: nil, note: note)) }
+    return result
   }
 
   private func carryOut(
@@ -3328,8 +3336,15 @@ public actor GraphStore {
       return
     }
     var quiet = reading?.presence == .idle && reading?.confidence != .heuristic
-    if quiet, let onAttachedClients {
+    // Copilot reads the same after a finished turn as at an open question; its log knows.
+    let asksLog =
+      node.backend == .copilotCLI
+      && (reading?.presence == .awaitingInput || reading?.presence == .idle)
+    if quiet || asksLog, let onAttachedClients {
       quiet = await onAttachedClients(node, graph.project.path) == 0
+    }
+    if quiet, asksLog {
+      quiet = await onRestsAtPrompt?(node, graph.project.path) == true
     }
     guard quiet, graph.nodes[id: nodeID]?.isResolved == true else {
       sessionEndCandidates.remove(nodeID)
@@ -4586,6 +4601,11 @@ public actor GraphStore {
     }
     if MessageBus.deliverability(to: target) != nil {
       recordMemory(nodeID, "while you were away: \(message)")
+      // The post is on the board all the same.
+      if watchedPostID != nil {
+        CommandRefusals.current?.notReached(target.title)
+        return
+      }
       announceError(
         "\(target.title) isn't live right now — message staged to its memory; "
           + "it will read it when it next wakes")
@@ -4831,6 +4851,7 @@ public actor GraphStore {
     -> [UUID: MessageDelivery]
   {
     guard let onDeliverMessage, !targets.isEmpty else { return [:] }
+    sessionEndCandidates.subtract(targets.map(\.id))
     let path = effectPath
     return await withTaskGroup(of: (UUID, MessageDelivery).self) { group in
       for target in targets {
@@ -6534,16 +6555,27 @@ private final class CommandRefusals: @unchecked Sendable {
   private let reply: ReplySlip?
   private let lock = NSLock()
   private var first: String?
+  private var watchers: [String] = []
   private var isClosed = false
 
   init(reply: ReplySlip?) { self.reply = reply }
 
   var refusal: String? { lock.withLock { first } }
+  /// Who watches the Mailroom and was not reached by the post that this command made.
+  var note: String? {
+    let titles = lock.withLock { watchers }
+    guard let one = titles.first else { return nil }
+    return titles.count == 1
+      ? "\(one) isn't live right now — message staged to its memory; it will read it when it next "
+        + "wakes"
+      : "\(titles.joined(separator: ", ")) aren't live right now — message staged to their "
+        + "memories; they will read it when they next wake"
+  }
   /// Its client prints from the graph, and nobody else needs it.
   var awaitsItsGraph: Bool { reply != nil && refusal == nil }
 
   func giveReply() async {
-    await reply?.give(refusal.map(OwnReply.refused) ?? .accepted(waitsForHost: nil))
+    await reply?.give(refusal.map { .refused($0) } ?? .accepted(waitsForHost: nil))
   }
 
   /// A task started along the way, a poller above all, inherits the binding and outlives it.
@@ -6552,6 +6584,10 @@ private final class CommandRefusals: @unchecked Sendable {
       guard !isClosed else { return }
       first = first ?? message
     }
+  }
+
+  func notReached(_ watcher: String) {
+    lock.withLock { if !isClosed { watchers.append(watcher) } }
   }
 
   func close() -> String? {

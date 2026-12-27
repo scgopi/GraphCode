@@ -13,6 +13,13 @@ import Testing
 /// is the process lifetime, and that needs no host.
 @Suite
 struct RemoteDialReapTests {
+  private static let limit = Duration.milliseconds(500)
+
+  private struct DidNotStart: Error, CustomStringConvertible {
+    let took: Duration
+    var description: String { "the dial did not start: it was back after \(took)" }
+  }
+
   private func sleeper() throws -> (invocation: [String], pidFile: URL) {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("remote-dial-reap-\(UUID().uuidString)", isDirectory: true)
@@ -34,6 +41,22 @@ struct RemoteDialReapTests {
     throw CocoaError(.fileReadNoSuchFile)
   }
 
+  /// Runs `body` until its dial has said who it is, and returns that. A slow machine may reach
+  /// the limit first, and a dial that was killed before it did anything proves nothing. One that
+  /// is back before its limit was not killed: it never started, and that is not tried again.
+  private func dialed(_ body: ([String]) async -> Void) async throws -> pid_t {
+    for attempt in 1...5 {
+      let (invocation, pidFile) = try sleeper()
+      let started = ContinuousClock.now
+      await body(invocation)
+      let took = ContinuousClock.now - started
+      guard took >= Self.limit else { throw DidNotStart(took: took) }
+      if let pid = try? await pid(in: pidFile) { return pid }
+      print("note: dial \(attempt) was killed after \(took), before it had written its pid")
+    }
+    throw CocoaError(.fileReadNoSuchFile)
+  }
+
   private func isGone(_ pid: pid_t, within limit: Duration = .seconds(5)) async -> Bool {
     let clock = ContinuousClock()
     let end = clock.now + limit
@@ -46,41 +69,35 @@ struct RemoteDialReapTests {
 
   @Test
   func aTranscriptProbeIsKilledAtItsOwnLimit() async throws {
-    let (invocation, pidFile) = try sleeper()
-    let started = ContinuousClock.now
-
-    let reply = await RemoteTranscriptProbe.run(invocation, timeout: .milliseconds(500))
-
-    #expect(reply == .nothing)
-    #expect(ContinuousClock.now - started < .seconds(10))
-    let pid = try await pid(in: pidFile)
+    let pid = try await dialed { invocation in
+      let started = ContinuousClock.now
+      let reply = await RemoteTranscriptProbe.run(invocation, timeout: Self.limit)
+      #expect(reply == .nothing)
+      #expect(ContinuousClock.now - started < .seconds(10))
+    }
     #expect(await isGone(pid))
   }
 
   @Test
   func aReadAbandonedByADeadlineStillTakesItsDialDown() async throws {
-    let (invocation, pidFile) = try sleeper()
-
-    let answer = await withDeadline(.milliseconds(500)) {
-      await RemoteTranscriptProbe.run(invocation, timeout: .seconds(60))
+    let pid = try await dialed { invocation in
+      let answer = await withDeadline(Self.limit) {
+        await RemoteTranscriptProbe.run(invocation, timeout: .seconds(60))
+      }
+      #expect(answer == nil)
     }
-
-    #expect(answer == nil)
-    let pid = try await pid(in: pidFile)
     #expect(await isGone(pid))
   }
 
   @Test
   func aRemoteReadPastItsOwnLimitIsKilled() async throws {
-    let (invocation, pidFile) = try sleeper()
-    let started = ContinuousClock.now
-
-    let result = await ZmxSessionLauncher.collectRemoteOutput(
-      invocation, timeout: .milliseconds(500))
-
-    #expect(result.succeeded == false)
-    #expect(ContinuousClock.now - started < .seconds(10))
-    let pid = try await pid(in: pidFile)
+    let pid = try await dialed { invocation in
+      let started = ContinuousClock.now
+      let result = await ZmxSessionLauncher.collectRemoteOutput(
+        invocation, timeout: Self.limit)
+      #expect(result.succeeded == false)
+      #expect(ContinuousClock.now - started < .seconds(10))
+    }
     #expect(await isGone(pid))
   }
 

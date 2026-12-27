@@ -20,6 +20,26 @@ enum HostLinkWire {
     return nil
   }
 
+  /// A connection of its own to the daemon behind `socket`, or `nil` when that did not say
+  /// hello in time.
+  static func meet(
+    _ socket: URL, from peer: String, limit: Duration
+  ) async -> HostLinkConnection? {
+    let deadline = ContinuousClock.now + limit
+    guard
+      let dialed = await withDeadline(limit, { try? HostLinkConnection(socket: socket) }),
+      let connection = dialed
+    else { return nil }
+    let hello = await withDeadline(max(deadline - .now, .zero)) {
+      (try? await greet(connection, clientID: UUID())) ?? nil
+    }
+    guard let hello, let hello, objection(to: hello, from: peer) == nil else {
+      connection.close()
+      return nil
+    }
+    return connection
+  }
+
   /// Why the daemon behind this answer cannot be used, or `nil` when it can.
   static func objection(to hello: Data, from peer: String) -> String? {
     guard let envelope = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: hello),
@@ -91,5 +111,27 @@ enum HostLinkWire {
       !CharacterSet.controlCharacters.contains($0)
     }
     return String(String.UnicodeScalarView(scalars.prefix(500)))
+  }
+}
+
+extension HostLinkConnection {
+  /// Whether an answer to `command` came, whatever it says, before the connection ended or the
+  /// task was cancelled. Closes the connection.
+  func answers(_ command: DaemonCommand) async -> Bool {
+    defer { close() }
+    let id = UUID()
+    guard
+      let frame = try? JSONEncoder().encode(DaemonWireEnvelope.request(id: id, command: command))
+    else { return false }
+    return await withTaskCancellationHandler {
+      send(frame) { sent in if !sent { self.close() } }
+      while let data = try? await receive() {
+        let envelope = try? JSONDecoder().decode(DaemonWireEnvelope.self, from: data)
+        if envelope?.requestID == id { return true }
+      }
+      return false
+    } onCancel: {
+      close()
+    }
   }
 }
