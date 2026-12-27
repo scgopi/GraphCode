@@ -11,6 +11,7 @@ private final class FakeRunner: ProcessRunner, @unchecked Sendable {
   private var most = 0
   private var held: Set<String> = []
   private var broken: Set<String> = []
+  private var slow = false
   private var machine = "aarch64"
   private var system = "Linux"
   private var sshExit: Int32 = 0
@@ -38,6 +39,8 @@ private final class FakeRunner: ProcessRunner, @unchecked Sendable {
   func breakDown(_ name: String, _ isBroken: Bool = true) {
     lock.withLock { if isBroken { broken.insert(name) } else { broken.remove(name) } }
   }
+
+  func isSlow(_ isSlow: Bool) { lock.withLock { slow = isSlow } }
 
   func run(_ request: ProcessRequest, timeout: Duration?) async throws -> ProcessResult {
     guard request.executable.lastPathComponent == "curl" else {
@@ -68,6 +71,13 @@ private final class FakeRunner: ProcessRunner, @unchecked Sendable {
       return ProcessResult(
         exitCode: 5, standardOutput: Data(),
         standardError: Data("curl: (5) Could not resolve proxy: secret-proxy".utf8))
+    }
+    if isArchive, lock.withLock({ slow }) {
+      return ProcessResult(
+        exitCode: 28, standardOutput: Data("for".utf8),
+        standardError: Data(
+          "curl: (28) Operation timed out after 600001 milliseconds with 3 out of 7 bytes received"
+            .utf8))
     }
     let sums = Self.archives.map { "\(GraphcodeSHA256.hex($1))  \($0)\n" }.joined()
     return ProcessResult(
@@ -602,6 +612,54 @@ extension HostFileCacheTests {
         return try Data(contentsOf: $0)
       }.keep(archive, for: .arm64)
       #expect(world.names == [World.name()])
+    }
+  }
+
+  @Test
+  func aLineThatIsTooSlowWaitsADayButNotForAHandover() async throws {
+    try await ramped { world in
+      world.runner.isSlow(true)
+      await world.cache().prepare(for: world.location)
+      #expect(await world.settles { !world.lines.all.isEmpty })
+      #expect(
+        world.lines.all == [
+          "version=0.1.92 processor=arm64 reason=Couldn't get the Linux files: "
+            + "the connection is too slow to download them in 10 minutes."
+        ])
+      world.clock.advance(86_000)
+      await world.cache().prepare(for: world.location)
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(world.runner.downloads(FakeRunner.arm) == 1)
+
+      await #expect(throws: ReleaseHostFiles.tooSlow) {
+        try await world.cache().archive(for: .arm64)
+      }
+      #expect(world.runner.downloads(FakeRunner.arm) == 2)
+
+      world.runner.isSlow(false)
+      world.clock.advance(400)
+      await world.cache().prepare(for: world.location)
+      #expect(await world.settles { world.has(World.name()) })
+    }
+  }
+
+  @Test(arguments: [
+    "curl: (28) Connection timed out after 20002 milliseconds",
+    "curl: (28) Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds",
+  ])
+  func aConnectionThatNeverCameOrDiedIsNotASlowLine(_ words: String) async {
+    let runner = HostAnswer(exit: 28, words: words)
+    await #expect(throws: HostSetupError.filesUnavailable(words)) {
+      try await ReleaseHostFiles(version: "0.1.92", runner: runner).contents(of: "SHA256SUMS")
+    }
+  }
+
+  private struct HostAnswer: ProcessRunner {
+    let exit: Int32
+    let words: String
+    func run(_ request: ProcessRequest, timeout: Duration?) async throws -> ProcessResult {
+      ProcessResult(
+        exitCode: exit, standardOutput: Data(), standardError: Data(words.utf8))
     }
   }
 

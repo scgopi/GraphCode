@@ -7,6 +7,7 @@ import Foundation
 /// downloads as if this did not exist. Without the ramp it only passes requests on.
 public actor HostFileCache: HostFiles {
   static let retryAfter: TimeInterval = 3_600
+  static let retryWhenTooSlowAfter: TimeInterval = 86_400
   static let neededBytes: Int64 = 1_000_000_000
 
   private enum Host {
@@ -126,7 +127,8 @@ public actor HostFileCache: HostFiles {
     }
     folder.removeLeftovers(at: now())
     guard folder.archives(for: machine).isEmpty, !isRecent(tried[machine]),
-      !isRecent(folder.lastTry(for: machine))
+      !isRecent(folder.lastTry(for: machine)),
+      !isRecent(folder.lastTry(for: machine, tooSlow: true), Self.retryWhenTooSlowAfter)
     else { return }
     tried[machine] = now()
     do {
@@ -145,8 +147,8 @@ public actor HostFileCache: HostFiles {
   private var hasRoom: Bool { (freeBytes() ?? 0) >= Self.neededBytes }
 
   /// A time that lies ahead came from a clock that was wrong.
-  private func isRecent(_ date: Date?) -> Bool {
-    date.map { (0..<Self.retryAfter).contains(now().timeIntervalSince($0)) } ?? false
+  private func isRecent(_ date: Date?, _ wait: TimeInterval = retryAfter) -> Bool {
+    date.map { (0..<wait).contains(now().timeIntervalSince($0)) } ?? false
   }
 
   private func report(_ machine: HostCheck.Machine?, _ reason: String) {
@@ -240,6 +242,9 @@ public actor HostFileCache: HostFiles {
         folder.forgetTry(for: machine)
         waiting.insert(machine)
       } else if isEarly {
+        if error as? HostSetupError == ReleaseHostFiles.tooSlow {
+          try? folder.noteTry(for: machine, at: now(), tooSlow: true)
+        }
         report(machine, Self.reason(error))
       }
       throw error
@@ -356,18 +361,22 @@ struct HostFileFolder: Sendable {
     }
   }
 
-  func lastTry(for machine: HostCheck.Machine) -> Date? {
-    ours().first { _, name, _ in
+  /// With `tooSlow`, only a try that `noteTry` marked so.
+  func lastTry(for machine: HostCheck.Machine, tooSlow: Bool = false) -> Date? {
+    ours().first { file, name, _ in
       name.machine == machine && name.version == version && name.kind == .tried
+        && (!tooSlow || (try? Data(contentsOf: file)) == Self.slowMark)
     }?.date
   }
 
-  func noteTry(for machine: HostCheck.Machine, at date: Date) throws {
+  private static let slowMark = Data("too slow".utf8)
+
+  func noteTry(for machine: HostCheck.Machine, at date: Date, tooSlow: Bool = false) throws {
     let files = FileManager.default
     try files.createDirectory(at: url, withIntermediateDirectories: true)
     let file = url.appendingPathComponent(
       "graphcode-linux-\(machine.rawValue)-\(version).tried")
-    try Data().write(to: file)
+    try (tooSlow ? Self.slowMark : Data()).write(to: file)
     try files.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
   }
 

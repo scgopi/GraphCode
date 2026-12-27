@@ -67,6 +67,9 @@ public struct ReleaseHostFiles: HostFiles {
     #endif
   }
 
+  static let tooSlow = HostSetupError.filesUnavailable(
+    "the connection is too slow to download them in 10 minutes")
+
   /// Without the person's `.curlrc`, and only over https, redirects included.
   static func arguments(for url: URL) -> [String] {
     [
@@ -94,6 +97,8 @@ public struct ReleaseHostFiles: HostFiles {
     case 22: throw HostSetupError.filesUnavailable("release \(version) has no \(name)")
     default:
       let detail = String(decoding: result.standardError.prefix(300), as: UTF8.self)
+      // The whole time limit. A connection that never came, or died, has other words.
+      if result.exitCode == 28, detail.contains("Operation timed out after") { throw Self.tooSlow }
       throw HostSetupError.filesUnavailable(detail.trimmingCharacters(in: .whitespacesAndNewlines))
     }
   }
