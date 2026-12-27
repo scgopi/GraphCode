@@ -14,6 +14,7 @@ usage: handover.test.py --artifacts FOLDER [--part K/N] [--only SCENARIO]...
 import argparse
 import collections
 import contextlib
+import copy
 import glob
 import json
 import os
@@ -327,13 +328,16 @@ class Host:
         return int(found[0]) if found else None
 
     def kill(self):
-        """Kills the daemon, and keeps what it left on the disk before the service starts another."""
+        """Kills the daemon, and keeps what it left on the disk before the service starts another.
+        False when none ran."""
         kept = f"/tmp/{self.user}-kill-{len(self.kills) + 1}"
         folders = " ".join(f"{self.home}/.graphcode/{name}" for name in ("projects", "ownership", "handover", "relay"))
         done = run(
-            "sudo", "sh", "-c", f"mkdir {kept}; pkill -KILL -u {self.user} -x graphcoded; date +%s.%N; "
+            "sudo", "sh", "-c", f"mkdir {kept}; pkill -KILL -u {self.user} -x graphcoded; echo $?; date +%s.%N; "
             f"cp -a {folders} {kept}/ 2>/dev/null; chmod -R a+rX {kept}")
-        self.kills.append((float(done.stdout.split()[0]), kept))
+        missed, when = done.stdout.split()[:2]
+        self.kills.append((float(when), kept))
+        return missed == "0"
 
     def was_unwritten(self, text, ended):
         """See `Mac.was_unwritten`. Only for a project that was the host's own at the kill."""
@@ -705,7 +709,7 @@ class World:
         self.host = Host(rig, f"gh{name}", service)
         self.mac = Mac(rig, name)
         self.path = f"ssh://{self.host.user}.test{self.host.project}"
-        self.window = None
+        self.window, self.confirmed = None, []
         self.stuck, self.shown, self.missing = (None, 0), set(), []
         # Set where a scenario itself makes the host or the link stand still.
         self.slow, self.may_hang, self.longest_freeze = False, False, 0
@@ -862,7 +866,7 @@ class World:
 
     def begin(self, name):
         """Asks for it and returns once it is written down."""
-        values = {"confirmedProjects": []} if name == "handOver" else {}
+        values = {"confirmedProjects": self.confirmed} if name == "handOver" else {}
         since = self.window.ask(name, projectPath=self.path, **values)
         until(lambda: self.mac.record() or self.window.wait(("refused",), since, 0), 130, 0.005)
         if refused := self.window.wait(("refused", "error"), since, 0):
@@ -1428,51 +1432,199 @@ def second_mac(world):
         other.stop()
 
 
+def silence(world, signal_name):
+    """`STOP` lets every open connection to the host fall silent, and new ones are not touched."""
+    return run("sudo", "pkill", f"-{signal_name}", "-u", world.host.user, "-x", "sshd").returncode == 0
+
+
+def fall_silent(world, name, places, lasting=False, after_miss=lambda: None):
+    """Begins `name` until the Mac has waited for a silent call. Mostly a call is under way, but
+    the steps are short, and new connections are not silent: then the handover just goes on.
+    `lasting` silences each new connection too, until the step is over or the Mac waits."""
+    for number in range(1, 7):
+        since = world.begin(name)
+        until(lambda: world.mac.place() in (*places, None), HANDOVER_LIMIT, 0.001)
+        waits = lambda: (world.mac.record() or {"trouble": "over"}).get("trouble")  # noqa: E731
+        first, began, hits = world.mac.place(), time.monotonic(), int(silence(world, "STOP"))
+        while lasting and world.mac.place() in places and not waits():
+            hits += silence(world, "STOP")
+            time.sleep(0.02)
+        trouble = until(waits, 400)
+        took = time.monotonic() - began
+        world.say(
+            f"     {world.name}: {name}, try {number}: silent in {first}, {hits} times a connection was there, "
+            f"after {took:.0f} s: {trouble} in {world.mac.place()}")
+        # A silent connection is given up after 20 s. Trouble at once is something else.
+        if first in places and hits and trouble and trouble != "over" and took >= 5:
+            return since, first
+        silence(world, "CONT")
+        world.same(f"{name} ends without a silent call", world.finish(since) in ("finished", "over"), True)
+        world.move("takeBack" if name == "handOver" else "handOver")
+        after_miss()
+    raise Failed(f"no call of {name} was silent in {places[0]}: 6 tries went on without waiting")
+
+
+def goes_on_without(world, name, since):
+    """The Mac goes on while the old call is still silent. That one wakes up when all is done."""
+    outcome = world.finish(since)
+    goes_on = outcome in ("finished", "over")
+    world.expect(f"{name} goes on over a new connection", goes_on, outcome)
+    settled = world.traces()
+    silence(world, "CONT")
+    time.sleep(10)
+    if goes_on:
+        world.same(f"{name}: the call that wakes up late changes nothing", world.traces(), settled)
+    else:
+        world.same(f"{name} finishes once it wakes up", world.finish(since) in ("finished", "over"), True)
+
+
+def silent_setup(world):
+    """The connection falls silent in the long steps that set the host up, each time on a host
+    that has nothing of GraphCode yet."""
+    world.may_hang = True
+    world.make_project()
+    for place in ("hostFiles", "service", "settings"):
+        try:
+            since, _ = fall_silent(world, "handOver", [place], lasting=True, after_miss=world.remove)
+            goes_on_without(world, "handOver", since)
+        finally:
+            silence(world, "CONT")
+        world.check("host", f"handOver, silent in {place}")
+        world.move("takeBack")
+        world.remove()
+    world.check("mac", "after three silent setups")
+
+
+def silent_after_own(world):
+    """The connection falls silent once the host owns the project, before the Mac has let go."""
+    world.may_hang = True
+    world.make_project()
+    after_own = TO_HOST[TO_HOST.index("own") + 1:]
+    try:
+        since, place = fall_silent(world, "handOver", after_own, lasting=True)
+        world.same("the host owns it already", (world.host.owner() or ("mac",))[0], "host")
+        goes_on_without(world, "handOver", since)
+    finally:
+        silence(world, "CONT")
+    world.check("host", f"handOver, silent in {place}")
+    world.reaches(world.busy, world.loops[0], "a word after the silence")
+
+
+def fence_answer_lost(world):
+    """The host raises the owner's number, and the Mac never hears of it. The host's script waits
+    for its lock before that, so the connection can fall silent in between."""
+    world.make_project()
+    host = world.host
+    for number in range(1, 7):
+        before = (host.owner() or ("mac", 0))[1]
+        since = world.begin("handOver")
+        until(lambda: world.mac.place() in ("freeze", "fence", "fence asked", None), HANDOVER_LIMIT, 0.001)
+        lock = subprocess.Popen(
+            ["sudo", "-n", "-u", host.user, "flock", "-o", f"{host.home}/.graphcode/host-setup/lock", "cat"],
+            stdin=subprocess.PIPE)
+        try:
+            asks = until(
+                lambda: run("sudo", "pgrep", "-u", host.user, "-f", "^flock -w 10 9").stdout
+                or world.mac.place() not in ("freeze", "fence", "fence asked"), 60, 0.01)
+            asked = asks and world.mac.place() == "fence asked"
+            silent = asked and silence(world, "STOP")
+        finally:
+            lock.stdin.close()
+            lock.wait()
+        raised = silent and until(lambda: (host.owner() or ("mac", 0))[1] == before + 1, 8, 0.05)
+        unheard = raised and world.mac.place() == "fence asked"
+        run("sudo", "pkill", "-KILL", "-u", host.user, "-x", "sshd")
+        world.say(
+            f"     {world.name}: try {number}: asked {bool(asked)}, silent {bool(silent)}, "
+            f"number raised {bool(raised)}, unheard {bool(unheard)}")
+        outcome = world.finish(since)
+        world.expect("the handover goes on", outcome in ("finished", "over"), outcome)
+        if unheard:
+            break
+        world.move("takeBack")
+    else:
+        raise Failed("no answer of the fence was lost: 6 tries went on without that")
+    world.same("the number went up once for the fence and once for the owner", host.owner(), ("host", before + 2))
+    world.check("host", "after a lost answer of the fence")
+
+
+def host_killed_early(world):
+    """The host's daemon already runs another project of this Mac when a handover begins, and dies
+    in each step before `service`. The other project keeps working."""
+    world.make_project()
+    host, mac = world.host, world.mac
+    second, folder = copy.copy(world), f"{host.home}/second"
+    second.host = copy.copy(host)
+    second.host.project, second.path = folder, f"ssh://{host.user}.test{folder}"
+    host.sudo("mkdir", "-p", folder)
+    world.window.projects.append(second.path)
+    world.window.say({"openProject": {"path": second.path}})
+    if not until(lambda: mac.graphcode("status", second.path).returncode == 0, 60):
+        raise Failed("the second project did not open")
+    node = second.create("--title", "Second", "--type", "goal", "--goal", "waits for mail")
+    session = f"graphcode-{node}"
+    if not until(lambda: host.launches()[session], 45, 1):
+        raise Failed(f"the second project's loop did not start: {host.launches()}")
+    world.loops.append(session)
+    world.before = host.sessions()
+    world.same("three loops run on the host", set(world.before), set(world.loops))
+    second.move("handOver")
+    owner = second.host.owner()
+    world.same("the host owns the second project", owner and owner[0], "host")
+    world.confirmed = [folder]
+
+    posts = Sender(
+        world, "second project, loop to it",
+        lambda text: host.graphcode("mail", "post", second.path, text, session=session),
+        lambda: world.room(host, folder), 10)
+    early = TO_HOST[: TO_HOST.index("service")]
+    hits = collections.Counter()
+    for number in range(1, 19):
+        left = [step for step in early if not hits[step]]
+        if not left:
+            break
+        if not until(host.daemon, 60):
+            raise Failed("the host's daemon did not come back")
+        since = world.begin("handOver")
+        later = (*TO_HOST[TO_HOST.index(left[0]):], None)
+        until(lambda: world.mac.step() in later, HANDOVER_LIMIT, 0.001)
+        step = world.mac.step()
+        died = step in early and host.kill()
+        hits[step] += died
+        world.say(f"     {world.name}: try {number}: wanted {left[0]}, killed in {step}: {died}, then in {world.mac.step()}")
+        outcome = world.finish(since)
+        world.expect(f"killed in {step}: it ends as {outcome}", outcome in ("finished", "over", "undone"), outcome)
+        world.same("the host still owns the second project, with the same number", second.host.owner(), owner)
+        if (host.owner() or ("mac",))[0] == "host":
+            world.move("takeBack")
+    posts.stop()
+    world.same("the daemon was killed in each step before service", [step for step in early if not hits[step]], [])
+    posts.judge()
+    text = "a word to the second project"
+    sent = mac.graphcode("node", "send", second.path, node, text)
+    until(lambda: any(text in t for t in host.typed(session)), 60, 1)
+    time.sleep(3)
+    world.same(
+        "the Mac still reaches its loop, once",
+        (sent.returncode, sum(text in t for t in host.typed(session))), (0, 1))
+    world.expect("the host still has its loop", node in second.nodes(second.host), second.graph(second.host))
+    world.check("mac", "after the kills, with a second project")
+
+
 def link_silent(world):
     """The connection of a call says nothing any more. The call ends by itself, and what it still
     does once the connection wakes up changes nothing."""
     world.may_hang = True
     world.make_project()
 
-    def silence(signal_name):
-        return run("sudo", "pkill", f"-{signal_name}", "-u", world.host.user, "-x", "sshd")
-
-    def fall_silent(name, places):
-        """Begins `name` until the Mac has waited for a silent call. Mostly a call is under way, but
-        the steps are short, and new connections are not silent: then the handover just goes on."""
-        for number in range(1, 7):
-            since = world.begin(name)
-            until(lambda: world.mac.place() in (*places, None), HANDOVER_LIMIT, 0.001)
-            silence("STOP")
-            began, first = time.monotonic(), world.mac.place()
-            trouble = until(lambda: (world.mac.record() or {"trouble": "over"}).get("trouble"), 400)
-            took = time.monotonic() - began
-            world.say(f"     {world.name}: {name}, try {number}: silent in {first}, after {took:.0f} s: {trouble} in {world.mac.place()}")
-            # A silent connection is given up after 20 s. Trouble at once is something else.
-            if trouble and trouble != "over" and took >= 5:
-                return since, first
-            silence("CONT")
-            world.same(f"{name} ends without a silent call", world.finish(since) in ("finished", "over"), True)
-            world.move("takeBack" if name == "handOver" else "handOver")
-        raise Failed(f"no call of {name} was silent in {places[0]}: 6 tries went on without waiting")
-
     for name, owner, places in (
         ("handOver", "host", ["copy"]), ("takeBack", "mac", ["freeze"]),
         ("handOver", "host", ["own asked"]), ("takeBack", "mac", TO_MAC[7:])):
         try:
-            since, place = fall_silent(name, places)
-            # Woken only now, so that the Mac has gone on by the time the late call gets to its work.
-            outcome = world.finish(since, 200)
-            goes_on = outcome in ("finished", "over")
-            world.expect(f"{name} goes on over a new connection", goes_on, outcome)
-            settled = world.traces()
+            since, place = fall_silent(world, name, places)
+            goes_on_without(world, name, since)
         finally:
-            silence("CONT")
-        time.sleep(10)
-        if goes_on:
-            world.same(f"{name}: the call that wakes up late changes nothing", world.traces(), settled)
-        else:
-            world.same(f"{name} finishes once it wakes up", world.finish(since) in ("finished", "over"), True)
+            silence(world, "CONT")
         world.check(owner, f"{name}, silent in {place}")
 
 
@@ -1675,13 +1827,19 @@ SCENARIOS = {
     "link_silent": (link_silent, "systemd"),
     "host_away": (host_away, "systemd"),
     "mac_gone": (mac_gone, "systemd"),
+    "silent_setup": (silent_setup, "systemd"),
+    "silent_after_own": (silent_after_own, "systemd"),
+    "fence_answer_lost": (fence_answer_lost, "systemd"),
+    "host_killed_early": (host_killed_early, "systemd"),
     "call_stuck": (call_stuck, "systemd"),
     "host_clock": (host_clock, "systemd"),
 }
 # Those with a limit of 5 or 15 minutes, which `--slow` waits for in full.
 SLOW = ("call_stuck", "host_clock")
-# Longer than the job may take: only by name.
-BY_HAND = ("many_cuts", "many_cuts_detached")
+# Too long for every pull request, or for the job: only by name.
+BY_HAND = (
+    "many_cuts", "many_cuts_detached", "silent_setup", "silent_after_own", "fence_answer_lost",
+    "host_killed_early")
 
 
 def main():
