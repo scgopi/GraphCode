@@ -171,7 +171,7 @@ let composite = LoopNode(
       points.reach("r.typing")
       log("\(node.id.uuidString.suffix(1)) \(text)", to: "typed.log")
       points.reach("r.typed")
-      return true
+      return .typed
     },
     onReadPresence: { _, _ in
       let isBusy = FileManager.default.fileExists(

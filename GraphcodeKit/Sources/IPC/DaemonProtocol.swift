@@ -111,6 +111,8 @@ public enum ClientCapability: String, Sendable {
   case settingsV1 = "settings.v1"
   /// Takes `DaemonCommand.followedTemplates`.
   case templatesV1 = "templates.v1"
+  /// Never announced: `DaemonEvent.reply` goes to whoever sent a `replyID`, frame by frame.
+  case replyV1 = "reply.v1"
 }
 
 extension DaemonEvent {
@@ -130,6 +132,7 @@ extension DaemonEvent {
     case .nodesChanged: return .nodesChanged
     case .handover: return .handoverV1
     case .hostsChanged: return .hostsV1
+    case .reply: return .replyV1
     }
   }
 }
@@ -356,4 +359,6 @@ public enum DaemonEvent: Codable, Sendable, Equatable {
   /// Every host that owns projects, whenever one of them changes. Sent only to a connection
   /// that announced `ClientCapability.hostsV1`, and first as the answer to that.
   case hostsChanged([HostStatus])
+  /// To the one connection that sent a frame with this `replyID` (`CommandFrame`).
+  case reply(id: UUID, OwnReply)
 }

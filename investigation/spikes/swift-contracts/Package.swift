@@ -27,6 +27,7 @@ let package = Package(
         "Domain/BackendCommand.swift",
         "Domain/SessionBriefing.swift",
         "IPC/DaemonConnectionSession.swift",
+        "IPC/DaemonExchange.swift",
         "IPC/DaemonSocketClient.swift",
         "IPC/OutboundChannel.swift",
         "MailroomKit",

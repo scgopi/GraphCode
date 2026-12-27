@@ -71,7 +71,9 @@ struct WaitingMessageTests: HostLinkTesting {
       socket: URL(fileURLWithPath: socket), deliver: { await read.add($0) }, onGraph: { _ in })
 
     await passage.hold(path)
-    #expect(await passage.run(.listRecentProjects, limit: .seconds(5)) == .answered)
+    #expect(
+      await passage.run(.listRecentProjects, limit: .seconds(5))
+        == .answered(.accepted(waitsForHost: nil)))
     #expect(await settles { await read.names == ["list"] })
     await passage.release(isRefused ? .error("no") : .graph(waitsForHost: "the Mac")) {
       .unseen(path)

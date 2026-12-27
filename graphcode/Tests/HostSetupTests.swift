@@ -332,6 +332,20 @@ private let goodHost = """
     #expect(ReleaseHostFiles.url(of: name, version: "1/../../x") == nil)
   }
 
+  /// The tests run inside the app, which has its version from the same place as `graphcoded`.
+  @Test
+  func thisBuildTakesTheLinuxFilesFromItsOwnRelease() throws {
+    let version = try #require(
+      Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    #expect(DaemonIdentity.version == version)
+    let files = try #require(HandoverDirector.ownFiles(environment: [:]) as? ReleaseHostFiles)
+    #expect(files.version == version)
+    let tag = version.contains("-") ? version : "v\(version)"
+    #expect(
+      ReleaseHostFiles.url(of: "SHA256SUMS", version: files.version)?.absoluteString
+        == "https://github.com/scgopi/GraphCode/releases/download/\(tag)/SHA256SUMS")
+  }
+
   @Test
   func aReleaseWithoutTheFilesSaysSo() async {
     let runner = HostRunner { _, request in

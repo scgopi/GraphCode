@@ -212,9 +212,16 @@ public actor HostLink {
   public func send(
     _ command: DaemonCommand, limit: Duration = .seconds(30)
   ) async throws -> DaemonEvent? {
-    guard isReady else { throw LinkError.offline(unavailable) }
+    guard isReady || isPostsOfOpenProject(command) else { throw LinkError.offline(unavailable) }
     let answer = try await request(try names.translate(command, to: .host), limit: limit)
     return try answer.map { try names.translate($0, to: .mac) }
+  }
+
+  /// The app asks for a project's posts as soon as it sees its graph. They need nothing else
+  /// that a connection starts with, so the projects opened after it need not delay them.
+  private func isPostsOfOpenProject(_ command: DaemonCommand) -> Bool {
+    guard case .mailbox(let macName, _) = command else { return false }
+    return opened.contains(macName)
   }
 
   /// Sends one saved command, and says what became of it. The only way the outbox sends.
@@ -305,6 +312,7 @@ public actor HostLink {
     connection?.close()
     connection = nil
     isReady = false
+    opened = []
     opening = nil
     for id in Array(pending.keys) {
       settle(
@@ -387,7 +395,6 @@ public actor HostLink {
       reader.cancel()
       watch.cancel()
     }
-    opened = []
     refusals = [:]
     missedAnEvent = false
     await supplier?.connected(capabilities: HostLinkWire.capabilities(in: answer)) {
@@ -470,7 +477,11 @@ public actor HostLink {
     else { throw DelegatedProjects.ListError.invalidMacName(project.macName) }
     let path = project.hostName ?? remotePath
     opening = Opening(hostName: project.hostName)
+    let connection = self.connection
     let answer = try await request(.openProject(path: path), limit: timing.open)
+    guard self.connection === connection else {
+      throw LinkError.offline("the connection to \(host) was lost")
+    }
     guard case .graphChanged(let graph) = answer else {
       throw LinkError.refused("\(host) did not return the project")
     }
@@ -622,7 +633,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred, .handover, .hostsChanged:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged, .reply:
       return nil
     }
   }

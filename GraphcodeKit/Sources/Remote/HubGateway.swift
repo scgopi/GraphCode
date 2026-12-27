@@ -72,13 +72,14 @@ actor HubGateway {
     await sender.forward(relayed, limit: .seconds(5)).reply
   }
 
-  /// Runs `command` for a v1 client. Every answer goes through `deliver`. Without `mayOpen` an
-  /// open shows what was last known: on the Mac, opening an unknown folder makes a project.
+  /// Runs `command` for a v1 client and returns what became of it. Every answer goes through
+  /// `deliver`. Without `mayOpen` an open shows what was last known: on the Mac, opening an
+  /// unknown folder makes a project.
   func run(
     _ command: DaemonCommand, mayOpen: Bool = true, for id: UUID,
     by deadline: ContinuousClock.Instant,
     deliver: @escaping @Sendable (Data) async -> Void
-  ) async {
+  ) async -> OwnReply {
     let passage = passage(for: id, deliver: deliver)
     if case .graphCommand(let path, let inner) = command, inner.maySaveForLater {
       await passage.hold(path)
@@ -93,20 +94,23 @@ actor HubGateway {
         _ = await passage.waitForAnswer(since: before, limit: .seconds(1))
         result = .graph(waitsForHost: nil)
       }
-      return await passage.release(result) { [graphs] in graphs.load(path) ?? .unseen(path) }
+      await passage.release(result) { [graphs] in graphs.load(path) ?? .unseen(path) }
+      return result.reply
     }
     let outcome =
       command.pathToOpen != nil && !mayOpen
       ? .notSent : await passage.run(command, limit: deadline - .now)
-    guard outcome != .answered else { return }
+    if case .answered(let reply) = outcome { return reply }
     if let path = command.pathToOpen, let graph = offlineGraph(path) {
-      return await answer(.graphChanged(graph), deliver)
+      await answer(.graphChanged(graph), deliver)
+      return .accepted(waitsForHost: nil)
     }
-    await answer(
-      .errorOccurred(
-        outcome == .notSent
-          ? "not done: \(HubRelay.peer), which runs this, is not connected to this machine"
-          : "\(HubRelay.peer) did not answer. The command may still have been applied"), deliver)
+    let reason =
+      outcome == .notSent
+      ? "not done: \(HubRelay.peer), which runs this, is not connected to this machine"
+      : "\(HubRelay.peer) did not answer. The command may still have been applied"
+    await answer(.errorOccurred(reason), deliver)
+    return .refused(reason)
   }
 
   // MARK: - The Mac's projects
@@ -121,7 +125,7 @@ actor HubGateway {
       socket: socket, deliver: { await collected.add($0) }, onGraph: { _ in })
     let outcome = await passage.run(.listRecentProjects, limit: Self.recentsLimit)
     await passage.close()
-    guard outcome == .answered, let listed = await collected.projects else { return nil }
+    guard case .answered = outcome, let listed = await collected.projects else { return nil }
     if listed != lastRecents(), let data = try? JSONEncoder().encode(listed) {
       try? data.write(to: recentsFile, options: .atomic)
     }

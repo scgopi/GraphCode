@@ -89,7 +89,7 @@ struct SubGraphProjectPathTests {
       onDeliverMessage: { _, text, path in
         texts.withValue { $0.append(text) }
         calls.add("deliver", path)
-        return delivers
+        return MessageDelivery(delivers)
       },
       onAwaitRenameWindow: {
         calls.add("window", $1)

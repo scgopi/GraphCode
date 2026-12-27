@@ -30,6 +30,20 @@ import ProjectDescription
 let bundleIdPrefix = Environment.bundleIdPrefix.getString(default: "dev.graphcode")
 let appDisplayName = Environment.appDisplayName.getString(default: "GraphCode")
 
+// The app reported Tuist's default 1.0 while every release was tagged v0.0.x, so About said
+// one thing and the download page another. Keep this in step with the git tag when cutting a
+// release — suffix and all: since 0.1.15-beta3 a beta carries its full version here, which is
+// how Check for Updates knows the install is on the beta channel (#33). Before that the suffix
+// lived on the tag only, so betas 48/49 of the 0.1.15 line read "0.1.15" and are told by the
+// build number apart.
+//
+// `graphcoded` carries the same two: it takes a host's Linux files from the release of its
+// own version. `make tap-bump` reads the first version line of this file.
+let appVersion: [String: Plist.Value] = [
+    "CFBundleShortVersionString": "0.1.92-beta2",
+    "CFBundleVersion": "345",
+]
+
 let project = Project(
     name: "graphcode",
     organizationName: "Graphcode",
@@ -92,17 +106,7 @@ let project = Project(
                 "NSLocalNetworkUsageDescription": .string(
                     "\(appDisplayName) runs terminals and coding agents that connect to machines on your local network, such as SSH hosts and remote projects."
                 ),
-                // The app reported Tuist's default 1.0 while every release was tagged
-                // v0.0.x, so About said one thing and the download page another. Keep
-                // this in step with the git tag when cutting a release — suffix and
-                // all: since 0.1.15-beta3 a beta carries its full version here, which
-                // is how Check for Updates knows the install is on the beta channel
-                // (#33). Before that the suffix lived on the tag only, so betas 48/49
-                // of the 0.1.15 line read "0.1.15" and are told by the build number
-                // apart.
-                "CFBundleShortVersionString": "0.1.92-beta1",
-                "CFBundleVersion": "344",
-            ]),
+            ].merging(appVersion) { own, _ in own }),
             resources: [
                 "graphcode/Resources/**"
             ],
@@ -165,12 +169,18 @@ let project = Project(
             product: .commandLineTool,
             bundleId: "\(bundleIdPrefix).graphcoded",
             deploymentTargets: .macOS("15.0"),
+            // Only the version. With a bundle id in here codesign would sign the daemon under
+            // that id, and macOS would ask again for each permission it had been given.
+            infoPlist: .dictionary(appVersion),
             buildableFolders: [
                 "graphcoded/Sources"
             ],
             dependencies: [
                 .target(name: "GraphcodeKit")
-            ]
+            ],
+            settings: .settings(base: [
+                "CREATE_INFOPLIST_SECTION_IN_BINARY": "YES"
+            ])
         ),
     ]
 )

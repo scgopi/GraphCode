@@ -1,4 +1,5 @@
 import Foundation
+import MailroomKit
 
 /// The projects that daemons on other machines own: one `HostLink` per host, and one
 /// `HostedProject` per project.
@@ -27,6 +28,7 @@ actor ProjectHub {
     let link: HostLink
     let watcher: Task<Void, Never>
     var state: HostLink.State = .connecting
+    var timesConnected = 0
     var version: String?
   }
 
@@ -44,6 +46,8 @@ actor ProjectHub {
   private var hosts: [String: Host] = [:]
   private var projects: [String: HostedProject] = [:]
   private var refusals: [String: String] = [:]
+  /// Projects whose posts were asked for in vain since their host was last connected.
+  private var unread: Set<String> = []
   private var problems = HostSupplyProblems()
   /// The templates each project's loops followed when its host last sent the graph.
   private var followed: [String: Set<UUID>] = [:]
@@ -133,6 +137,7 @@ actor ProjectHub {
     for path in gone {
       projects.removeValue(forKey: path)
       refusals.removeValue(forKey: path)
+      unread.remove(path)
       followed.removeValue(forKey: path)
     }
     var changed = Set(
@@ -203,6 +208,11 @@ actor ProjectHub {
       onChange()
       show(problems.hosts[host] ?? .init(), of: host)
       if state == .connected {
+        hosts[host]?.timesConnected += 1
+        for path in unread where Self.host(of: path) == host {
+          unread.remove(path)
+          await projects[path]?.showAgain()
+        }
         Task {
           await self.sender(to: host).drain()
           self.onChange()
@@ -360,6 +370,29 @@ actor ProjectHub {
     let link = hosts[host]?.link
     Task { await link?.reopen(path) }
     return nil
+  }
+
+  private static func host(of path: String) -> String? {
+    RemoteProjectLocation.parse(projectPath: path).map(DelegatedProjects.host(of:))
+  }
+
+  /// The app asks for posts once, when a graph says that there are others. If that fails it
+  /// gets the graph again once the host is connected, and then asks again.
+  func posts(
+    _ query: MailboxQuery, in path: String, limit: Duration
+  ) async -> Result<DaemonEvent?, Failure> {
+    let host = Self.host(of: path) ?? ""
+    let before = hosts[host]?.timesConnected
+    let answer = await ask(
+      .mailbox(projectPath: path, query: query), about: path, limit: limit)
+    if case .success = answer {
+      unread.remove(path)
+    } else if hosts[host]?.timesConnected == before {
+      unread.insert(path)
+    } else {
+      await projects[path]?.showAgain()
+    }
+    return answer
   }
 
   /// Sends one command that cannot wait, and returns what the host answered.

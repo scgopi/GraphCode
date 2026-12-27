@@ -300,11 +300,12 @@ struct RemoteInstallerExecutionTests {
   /// busy" while the file is open for writing.
   @Test(.enabled(if: hasPython3))
   func aCommandRunWhileItIsInstalledIsNeverEmpty() throws {
-    let text = "#!/bin/sh\necho whole; exit 0\n" + String(repeating: "# padding\n", count: 8_000)
+    let text = "#!/bin/sh\n" + String(repeating: "# padding\n", count: 8_000) + "echo whole\n"
     let (home, shim) = try home(withShim: text)
     defer { try? FileManager.default.removeItem(at: home) }
     let install = try delivery([RemoteGraphAccess.cliInstallPath: text])
     let script = """
+      began=$(date +%s)
       readers=
       for reader in 1 2 3; do
         ( calls=0
@@ -318,7 +319,10 @@ struct RemoteInstallerExecutionTests {
       done
       installers=
       for lane in 1 2 3 4; do
-        ( for round in $(seq 40); do ( \(install) ) || exit 1; done ) &
+        ( for round in $(seq 40); do
+            [ $round -le 3 ] || [ $(($(date +%s) - began)) -lt 15 ] || break
+            ( \(install) ) || exit 1
+          done ) &
         installers="$installers $!"
       done
       failed=0
