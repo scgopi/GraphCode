@@ -48,7 +48,7 @@ import Testing
       try list.add(macName: Self.project)
       let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(2))
       #expect(count("claims") == 0)
       #expect(count("binds") == 0)
       await forwarder.release(location)
@@ -59,7 +59,7 @@ import Testing
       try Data("{".utf8).write(to: list.fileURL)
       let forwarder = try forwarder()
       await forwarder.ensureForwarding(to: location)
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(2))
       #expect(count("claims") == 0)
       await forwarder.release(location)
     }
@@ -84,7 +84,7 @@ import Testing
 
       #expect(await settles { self.count("ended") == 1 })
       let claims = count("claims")
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(2))
       #expect(count("claims") == claims)
       #expect(count("binds") == 1)
       await forwarder.release(location)
@@ -110,7 +110,7 @@ import Testing
       await forwarder.ensureForwarding(to: location)
       #expect(await settles { count("binds") == 1 })
       try Data(#"{"projects":[{"host":1}],"version":1}"#.utf8).write(to: list.fileURL)
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(2))
       #expect(count("ended") == 0)
 
       await forwarder.ensureForwarding(to: location)
@@ -130,7 +130,7 @@ import Testing
       #expect(await settles { count("binds") == 1 })
       try list.add(macName: "ssh://dev@elsewhere/srv/first")
       try list.recordHostName("/srv/first", forMacName: "ssh://dev@elsewhere/srv/first")
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(3))
       #expect(count("ended") == 0)
       await forwarder.release(location)
     }
@@ -142,9 +142,9 @@ import Testing
       #expect(await settles { count("claims") >= 2 })
 
       try list.add(macName: Self.project)
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(3))
       let claims = count("claims")
-      try await Task.sleep(for: .seconds(1))
+      try await Task.sleep(for: .seconds(3))
 
       #expect(count("claims") == claims)
       await forwarder.release(location)
@@ -159,11 +159,10 @@ import Testing
           let forward =
             "trap 'echo x >> \(directory.path)/ended; exit' TERM; "
             + "echo x >> \(directory.path)/binds; while :; do sleep 1; done"
-          return RemoteSocketForwarder.hurried
-            + RemoteSocketForwarder.sshForwardScript(
-              claim: "echo x >> \(directory.path)/claims; printf '\(claim):/remote'",
-              check: "printf ino:5", forward: forward, host: "build-box", recheck: 1,
-              delegated: RemoteSocketForwarder.delegatedCheck(for: location, in: list))
+          return RemoteSocketForwarder.sshForwardScript(
+            claim: "echo x >> \(directory.path)/claims; printf '\(claim):/remote'",
+            check: "printf ino:5", forward: forward, host: "build-box", recheck: 1,
+            delegated: RemoteSocketForwarder.delegatedCheck(for: location, in: list))
         },
         hostOwnsSocket: { list.hostOwnsSocket($0) })
     }
@@ -175,9 +174,9 @@ import Testing
     }
 
     private func settles(_ condition: () -> Bool) async -> Bool {
-      for _ in 0..<100 {
+      for _ in 0..<40 {
         if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: .milliseconds(250))
       }
       return false
     }
