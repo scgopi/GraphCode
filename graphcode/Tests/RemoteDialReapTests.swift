@@ -13,6 +13,13 @@ import Testing
 /// is the process lifetime, and that needs no host.
 @Suite
 struct RemoteDialReapTests {
+  private static let limit = Duration.milliseconds(500)
+
+  private struct DidNotStart: Error, CustomStringConvertible {
+    let took: Duration
+    var description: String { "the dial did not start: it was back after \(took)" }
+  }
+
   private func sleeper() throws -> (invocation: [String], pidFile: URL) {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("remote-dial-reap-\(UUID().uuidString)", isDirectory: true)
@@ -35,12 +42,17 @@ struct RemoteDialReapTests {
   }
 
   /// Runs `body` until its dial has said who it is, and returns that. A slow machine may reach
-  /// the limit first, and a dial that was killed before it did anything proves nothing.
+  /// the limit first, and a dial that was killed before it did anything proves nothing. One that
+  /// is back before its limit was not killed: it never started, and that is not tried again.
   private func dialed(_ body: ([String]) async -> Void) async throws -> pid_t {
-    for _ in 0..<5 {
+    for attempt in 1...5 {
       let (invocation, pidFile) = try sleeper()
+      let started = ContinuousClock.now
       await body(invocation)
+      let took = ContinuousClock.now - started
+      guard took >= Self.limit else { throw DidNotStart(took: took) }
       if let pid = try? await pid(in: pidFile) { return pid }
+      print("note: dial \(attempt) was killed after \(took), before it had written its pid")
     }
     throw CocoaError(.fileReadNoSuchFile)
   }
@@ -59,7 +71,7 @@ struct RemoteDialReapTests {
   func aTranscriptProbeIsKilledAtItsOwnLimit() async throws {
     let pid = try await dialed { invocation in
       let started = ContinuousClock.now
-      let reply = await RemoteTranscriptProbe.run(invocation, timeout: .milliseconds(500))
+      let reply = await RemoteTranscriptProbe.run(invocation, timeout: Self.limit)
       #expect(reply == .nothing)
       #expect(ContinuousClock.now - started < .seconds(10))
     }
@@ -69,7 +81,7 @@ struct RemoteDialReapTests {
   @Test
   func aReadAbandonedByADeadlineStillTakesItsDialDown() async throws {
     let pid = try await dialed { invocation in
-      let answer = await withDeadline(.milliseconds(500)) {
+      let answer = await withDeadline(Self.limit) {
         await RemoteTranscriptProbe.run(invocation, timeout: .seconds(60))
       }
       #expect(answer == nil)
@@ -82,7 +94,7 @@ struct RemoteDialReapTests {
     let pid = try await dialed { invocation in
       let started = ContinuousClock.now
       let result = await ZmxSessionLauncher.collectRemoteOutput(
-        invocation, timeout: .milliseconds(500))
+        invocation, timeout: Self.limit)
       #expect(result.succeeded == false)
       #expect(ContinuousClock.now - started < .seconds(10))
     }
