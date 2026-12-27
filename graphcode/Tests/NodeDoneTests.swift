@@ -50,13 +50,13 @@ struct NodeDoneTests {
   }
 
   @Test
-  func aPiLoopWithNoVerdictOfItsOwnResolvesByReportingDone() async {
+  func aPiLoopWithNoVerdictOfItsOwnResolvesByReportingDone() async throws {
     // pi has no `/goal`, so nothing in its session records a verdict: the report is the
     // only way its predicate-less goal can resolve.
     let fixture = await goalStore(backend: .pi)
     let node = await fixture.store.graph.nodes[id: fixture.goalID]
     #expect(node?.backend == .pi)
-    #expect(node.flatMap { GoalVerdictReader.verdict(of: $0, projectPath: nil) } == nil)
+    #expect(await GoalVerdictReader.verdict(of: try #require(node), projectPath: nil) == nil)
 
     await fixture.store.handle(.completeNode(fixture.goalID, result: nil, from: fixture.goalID))
 

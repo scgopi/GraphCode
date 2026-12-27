@@ -51,6 +51,25 @@ public enum SessionTransplant {
   /// The node's portable session state, or nil when there's nothing to carry: no
   /// banked session, or its files are gone.
   public static func exportArtifact(forNode node: LoopNode, projectPath: String) -> Artifact? {
+    exportArtifact(forNode: node, projectPath: projectPath) {
+      CopilotSessionLog.directory(forSessionNamed: $0)
+    }
+  }
+
+  static func indexedExportArtifact(
+    forNode node: LoopNode, projectPath: String
+  ) async -> Artifact? {
+    var directory: URL?
+    if node.backend == .copilotCLI, SessionIDStore.load(forNodeID: node.id) == nil {
+      let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+      directory = await CopilotSessionLog.settledDirectory(forSessionNamed: name)
+    }
+    return exportArtifact(forNode: node, projectPath: projectPath) { _ in directory }
+  }
+
+  private static func exportArtifact(
+    forNode node: LoopNode, projectPath: String, copilotDirectory: (String) -> URL?
+  ) -> Artifact? {
     let workingDirectory = node.worktreeBinding?.worktreePath ?? projectPath
     switch node.backend {
     case .claudeCode:
@@ -69,7 +88,7 @@ public enum SessionTransplant {
       let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
       guard
         let sessionID = SessionIDStore.load(forNodeID: node.id)
-          ?? CopilotSessionLog.directory(forSessionNamed: name)?.lastPathComponent
+          ?? copilotDirectory(name)?.lastPathComponent
       else { return nil }
       let directory = CopilotSessionLog.stateDirectory
         .appendingPathComponent(sessionID, isDirectory: true)
