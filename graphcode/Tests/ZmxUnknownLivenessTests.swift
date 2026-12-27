@@ -400,6 +400,11 @@ private final class Fixture {
     let python = directory.appendingPathComponent("python3")
     try "#!/bin/sh\nexit 0\n".write(to: python, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+    // The scripts wait in rounds that they count, so shorter rounds change none of their
+    // decisions, and most of these tests' time was spent in them.
+    let sleep = directory.appendingPathComponent("sleep")
+    try "#!/bin/sh\nexec /bin/sleep 0.01\n".write(to: sleep, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sleep.path)
     if let listing {
       try listing.write(
         to: directory.appendingPathComponent("ls.out"), atomically: true, encoding: .utf8)

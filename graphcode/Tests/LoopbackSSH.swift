@@ -99,6 +99,16 @@ final class LoopbackSSH: @unchecked Sendable {
       ssh: ssh ?? self.ssh)
   }
 
+  /// An ssh that gives a silent connection up after 3 seconds and not after 15. ssh takes the
+  /// first value it is given for an option, and the dial's own comes later.
+  func impatientSSH() throws -> String {
+    let path = directory.path + "/ssh-impatient"
+    try Self.script(
+      path,
+      "exec /usr/bin/ssh -F \(directory.path)/ssh_config -o ServerAliveInterval=1 \"$@\"")
+    return path
+  }
+
   /// Ends every connection, and lets no new one through until it is called with false.
   func cut(_ isCut: Bool) throws {
     let aside = ssh + ".aside"
@@ -246,7 +256,8 @@ extension HostTunnelTesting {
   static var quick: HostTunnel.Timing {
     HostTunnel.Timing(
       firstWait: .milliseconds(200), longestWait: .seconds(1), steadyAfter: .seconds(30),
-      sshLimit: .seconds(20), codespaceLimit: .seconds(20), answerLimit: .seconds(2))
+      sshLimit: .seconds(20), codespaceLimit: .seconds(20), listCheck: .milliseconds(200),
+      answerLimit: .seconds(2))
   }
 
   func start(_ tunnel: HostTunnel) async {

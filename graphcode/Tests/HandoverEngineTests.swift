@@ -115,7 +115,8 @@ import Testing
 
   @Test(arguments: [Direction.toHost, .toMac], HandoverWorld.Fault.allCases)
   func stoppedAnywhereItGoesOn(_ direction: Direction, _ fault: HandoverWorld.Fault) async throws {
-    for point in 0..<Self.points {
+    var isPast = false
+    for point in 0..<Self.points where !isPast {
       let world = try await world(readyFor: direction)
       defer { world.remove() }
       world.fail(at: point, fault)
@@ -126,6 +127,7 @@ import Testing
       var messages = [world.sendFromMac()]
       if world.hostMayAct || world.hostFrozen { messages.append(world.sendFromHost()) }
       let outcome = try await settle(world)
+      isPast = !world.isStruck
       // Dead before the record was first written, it never began.
       let began = outcome != nil || world.owner.owner == direction.newOwner
       if began { #expect(outcome == nil || outcome == .finished, note) }
@@ -142,7 +144,8 @@ import Testing
   func stoppedAnywhereItCanBeCalledOff(
     _ direction: Direction, _ fault: HandoverWorld.Fault
   ) async throws {
-    for point in 0..<Self.points {
+    var isPast = false
+    for point in 0..<Self.points where !isPast {
       let world = try await world(readyFor: direction)
       defer { world.remove() }
       let macBefore = world.mac.live
@@ -153,6 +156,7 @@ import Testing
       let worked = world.work("while stopped") ? ["while stopped"] : []
       let messages = [world.sendFromMac()]
       try await settle(world, cancelling: true)
+      isPast = !world.isStruck
 
       let owner = world.owner.owner ?? .mac
       expectOneOwner(world, owner, note)
@@ -172,7 +176,8 @@ import Testing
   func anUndoStoppedAnywhereIsFinished(
     _ direction: Direction, _ fault: HandoverWorld.Fault
   ) async throws {
-    for point in 0..<40 {
+    var isPast = false
+    for point in 0..<40 where !isPast {
       let world = try await world(readyFor: direction)
       defer { world.remove() }
       // Out of reach with `own` asked for: the longest undo there is.
@@ -186,6 +191,7 @@ import Testing
       _ = try? await world.engine().cancel(project)
       let note: Comment = "\(direction) \(fault) at \(point), \(world.calls.last ?? "")"
       try await settle(world, cancelling: true)
+      isPast = !world.isStruck
       world.arrive()
 
       expectOneOwner(world, direction.oldOwner, note)
@@ -251,7 +257,8 @@ import Testing
   func aLateCallChangesNothing(_ direction: Direction, _ isCalledOff: Bool) async throws {
     var ignored = Set<String>()
     for lateBy in [1, 2, 4, 7, nil] {
-      for point in 0..<Self.points {
+      var isPast = false
+      for point in 0..<Self.points where !isPast {
         let world = try await world(readyFor: direction)
         defer { world.remove() }
         let macBefore = world.mac.live
@@ -262,6 +269,7 @@ import Testing
         let note: Comment = "\(direction) late at \(point) by \(lateBy ?? -1)"
         let messages = [world.sendFromMac()]
         try await settle(world, cancelling: isCalledOff)
+        isPast = !world.isStruck
         world.arrive()
         ignored.formUnion(world.ignored)
 
@@ -449,7 +457,8 @@ extension HandoverEngineTests {
   /// With the ramp off the host refuses to be made the owner, so nothing can finish it.
   @Test
   func turningTheRampOffHalfwayUndoesOrGoesOn() async throws {
-    for point in 0..<Self.points {
+    var isPast = false
+    for point in 0..<Self.points where !isPast {
       let world = try await world(readyFor: .toHost)
       defer { world.remove() }
       world.fail(at: point, .cutAfter)
@@ -457,6 +466,7 @@ extension HandoverEngineTests {
       let hadWon = world.owner.owner == .host
       world.isEnabled = false
       try await settle(world)
+      isPast = !world.isStruck
       expectOneOwner(world, hadWon ? .host : .mac, "off after \(point)")
     }
   }

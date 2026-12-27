@@ -8,7 +8,8 @@ protocol HostLinkTesting {}
 extension HostLinkTesting {
   private static var quickTunnel: HostTunnel.Timing {
     HostTunnel.Timing(
-      firstWait: .milliseconds(200), longestWait: .seconds(1))
+      firstWait: .milliseconds(200), longestWait: .seconds(1), listCheck: .milliseconds(200),
+      answerLimit: .seconds(2))
   }
 
   private static var quick: HostLink.Timing {
@@ -86,7 +87,7 @@ extension HostLinkTesting {
     return false
   }
 
-  /// Longer than any link takes: a replaced connection needs 20 s of it on an idle Mac.
+  /// Longer than any link takes, on a busy Mac too.
   func settles(_ condition: () async -> Bool) async -> Bool {
     for _ in 0..<600 {
       if await condition() { return true }

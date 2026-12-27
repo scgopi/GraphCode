@@ -81,7 +81,7 @@ struct HostTunnelTests: HostTunnelTesting {
       try #require(await settles { await isUp(tunnel) })
       let intact = try Data(contentsOf: rig.list.fileURL)
       try Data("{".utf8).write(to: rig.list.fileURL)
-      try await Task.sleep(for: .seconds(2))
+      try await Task.sleep(for: .seconds(1))
       #expect(await isUp(tunnel))
       let dials = rig.sessions.count
 
@@ -148,7 +148,9 @@ struct HostTunnelTests: HostTunnelTesting {
   @Test
   func aLinkThatGoesSilentIsReplacedWhileTheHostStillHoldsTheOldOne() async throws {
     try await withRig { rig in
-      let tunnel = HostTunnel(dial: rig.dial(hubID: hubID), list: rig.list, timing: Self.quick)
+      let tunnel = HostTunnel(
+        dial: rig.dial(hubID: hubID, ssh: try rig.impatientSSH()), list: rig.list,
+        timing: Self.quick)
       await start(tunnel)
       try #require(await settles { await isUp(tunnel) })
       let first = LoopbackSSH.inode(rig.hubSocket)

@@ -131,11 +131,12 @@ struct HostArrivalTests: HostArrivalTesting {
       #expect(arrivals.hasWaitedLongEnough(host.project, now: Date(timeIntervalSinceNow: 10)))
       #expect(arrivals.hasWaitedLongEnough(host.project, now: Date(timeIntervalSinceNow: -99)))
       try written(host, secondsAgo: 60)
-      let second = await host.registry()
+      let restarted = try host.killed()
+      let second = await restarted.registry()
       let again = await client(second, .v1)
       await second.handle(post("b", in: macName), connectionID: again.id)
       await second.recoverSessions()
-      #expect(await settles { posts(host) == ["a", "b"] })
+      #expect(await settles { posts(restarted) == ["a", "b"] })
     }
   }
 
@@ -328,10 +329,11 @@ struct HostArrivalTests: HostArrivalTesting {
       }
       try arrivals.reach(stage, for: host.project)
       if stage == .waiting { try written(host, secondsAgo: 61) }
-      let second = await host.registry()
-      await second.recoverSessions()
-      #expect(await settles { posts(host) == ["1", "2", "3", "4"] })
-      #expect(await settles { arrivals.load(host.project)?.stage == .settled })
+      let restarted = try host.killed()
+      await restarted.registry().recoverSessions()
+      #expect(await settles { posts(restarted) == ["1", "2", "3", "4"] })
+      let after = HandoverArrivals(supportDirectory: restarted.support)
+      #expect(await settles { after.load(host.project)?.stage == .settled })
     }
   }
 
