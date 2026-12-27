@@ -3126,6 +3126,7 @@ public actor ProjectRegistry {
       onSessionLiveness: sessionLiveness,
       onEndSession: CLISessionBackend.endSession,
       onAttachedClients: CLISessionBackend.attachedClients,
+      onRestsAtPrompt: { await CopilotSessionLog.restsAtPrompt($0, projectPath: $1) },
       onResumeSession: { [ownership] node, project in
         guard ownership.refusal(path) == nil else { return false }
         return await CLISessionBackend.resumeSession(node, project)
