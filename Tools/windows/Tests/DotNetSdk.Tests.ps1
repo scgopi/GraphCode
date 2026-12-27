@@ -311,6 +311,7 @@ Describe 'Private SDK integrity and atomic publication' {
       [IO.File]::WriteAllText((Join-Path $DestinationPath 'dotnet.exe'),'fixture only; not executed')
     }
     Mock Get-GraphCodeDotNetSdkProbe { [pscustomobject]@{Valid=$true;Reason='';Executable=$Executable} }
+    Mock Start-Sleep {}
   }
   It 'verifies checksum before extraction and publishes only a verified staged SDK' {
     $result=Install-GraphCodeDotNetSdk $fixtureRepo $toolRoot '10.0.403'
@@ -330,6 +331,17 @@ Describe 'Private SDK integrity and atomic publication' {
     Mock Invoke-WebRequest { throw [IO.IOException]::new('controlled download failure') }
     { Install-GraphCodeDotNetSdk $fixtureRepo $toolRoot '10.0.403' } | Should -Throw '*controlled download failure*'
     Should -Invoke Expand-Archive -Times 0
+    Should -Invoke Invoke-WebRequest -Times 3 -Exactly
+  }
+  It 'downloads again after a transfer was cut off' {
+    $script:downloads=0
+    Mock Invoke-WebRequest {
+      if (++$script:downloads -eq 1) { throw [IO.IOException]::new('The response ended prematurely.') }
+      Copy-Item -LiteralPath $archiveSource -Destination $OutFile
+    }
+    $result=Install-GraphCodeDotNetSdk $fixtureRepo $toolRoot '10.0.403'
+    Test-Path -LiteralPath $result -PathType Leaf | Should -BeTrue
+    Should -Invoke Invoke-WebRequest -Times 2 -Exactly
   }
   It 'rejects a downloaded payload with missing runtime/reference inputs before publication' {
     Mock Get-GraphCodeDotNetSdkProbe { [pscustomobject]@{Valid=$false;Reason='missing WindowsDesktop runtime';Executable=$Executable} }

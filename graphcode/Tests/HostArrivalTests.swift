@@ -123,7 +123,9 @@ struct HostArrivalTests: HostArrivalTesting {
       await first.handle(post("a", in: macName), connectionID: loop.id)
       try written(host, secondsAgo: 50)
       #expect(!arrivals.hasWaitedLongEnough(host.project))
-      await first.recoverSessions()
+      // Not a whole pass: what that leaves running beside it would go on after the restart,
+      // and this first daemon could then apply "a" in place of the second.
+      await first.followArrivals()
       #expect(posts(host).isEmpty)
       // Also over a restart, and with a clock that was set back.
       #expect(arrivals.hasWaitedLongEnough(host.project, now: Date(timeIntervalSinceNow: 10)))
