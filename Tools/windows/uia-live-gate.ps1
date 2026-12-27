@@ -12033,7 +12033,10 @@ try {
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
       if (Test-Path -LiteralPath $renameStubResultPath) {
         try {
-          return (Get-Content -LiteralPath $renameStubResultPath -Raw | ConvertFrom-Json -ErrorAction Stop)
+          # The stub may be writing the file, and an empty one converts to nothing
+          # without an error.
+          $result = Get-Content -LiteralPath $renameStubResultPath -Raw | ConvertFrom-Json -ErrorAction Stop
+          if ($null -ne $result) { return $result }
         } catch { }
       }
       Start-Sleep -Milliseconds 50
