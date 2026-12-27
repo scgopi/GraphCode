@@ -1243,15 +1243,26 @@ public actor GraphStore {
     broadcastErrors: Bool = true,
     v2PayloadLimit: Int? = nil
   ) async -> GraphStoreCommandResult {
+    await handle(
+      command, from: connectionID, serializeCommands: serializeCommands,
+      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit, reply: nil)
+  }
+
+  /// `reply` hears of a refusal, and of a message that is accepted, before what is waiting is
+  /// typed. The caller gives it the rest.
+  func handle(
+    _ command: GraphCommand, from connectionID: UUID?, serializeCommands: Bool = true,
+    broadcastErrors: Bool = true, v2PayloadLimit: Int? = nil, reply: ReplySlip?
+  ) async -> GraphStoreCommandResult {
     await enqueueCommand(
       command, from: connectionID, serializeCommands: serializeCommands,
-      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit)
+      broadcastErrors: broadcastErrors, v2PayloadLimit: v2PayloadLimit, reply: reply)
   }
 
   private func enqueueCommand(
     _ command: GraphCommand, from connectionID: UUID?,
     serializeCommands: Bool, broadcastErrors: Bool, v2PayloadLimit: Int?,
-    checkedImport: CheckedImport? = nil
+    checkedImport: CheckedImport? = nil, reply: ReplySlip? = nil
   ) async -> GraphStoreCommandResult {
     // A loop inside a composite addresses itself by its own id; route it through the
     // composite that owns it before previewing or applying the command.
@@ -1266,7 +1277,7 @@ public actor GraphStore {
       || (serializeCommands && !Self.allowsDrainRecoveryWhileHandling(command))
     guard serializes else {
       return await applyCommand(
-        command, from: connectionID, broadcastErrors: broadcastErrors)
+        command, from: connectionID, broadcastErrors: broadcastErrors, reply: reply)
     }
     let previous = commandTail
     let commandID = nextCommandID
@@ -1290,7 +1301,7 @@ public actor GraphStore {
       }
       return await self.applyCommand(
         command, from: connectionID, broadcastErrors: broadcastErrors,
-        checkedImport: checkedImport)
+        checkedImport: checkedImport, reply: reply)
     }
     commandTail = operation
     commandTailID = commandID
@@ -1430,9 +1441,10 @@ public actor GraphStore {
     _ command: GraphCommand,
     from connectionID: UUID? = nil,
     broadcastErrors: Bool = true,
-    checkedImport: CheckedImport? = nil
+    checkedImport: CheckedImport? = nil,
+    reply: ReplySlip? = nil
   ) async -> GraphStoreCommandResult {
-    let refusals = CommandRefusals()
+    let refusals = CommandRefusals(reply: reply)
     let result = await CommandRefusals.$current.withValue(refusals) {
       await carryOut(
         command, from: connectionID, broadcastErrors: broadcastErrors,
@@ -1837,8 +1849,13 @@ public actor GraphStore {
         await broadcast()
         acknowledged = graph
       }
+      await CommandRefusals.current?.giveReply()
     }
-    await drainAndBroadcast(broadcastErrors: broadcastErrors, unlessStillAt: acknowledged)
+    let isShown = await drainAndBroadcast(
+      broadcastErrors: broadcastErrors, unlessStillAt: acknowledged)
+    if !isShown, let connectionID, CommandRefusals.current?.awaitsItsGraph == true {
+      _ = await send(.graphChanged(snapshotToSend()), to: connectionID)
+    }
     return .applied(graph: graph)
   }
 
@@ -5860,10 +5877,12 @@ public actor GraphStore {
   /// fired from a poll must not wait for the next unrelated command to be delivered.
   /// `unlessStillAt` skips the closing broadcast when the graph is exactly the one
   /// already broadcast — a `node send` acknowledged before its drain.
+  /// False when errors, also of other commands, took the place of the graph.
+  @discardableResult
   private func drainAndBroadcast(
     broadcastErrors: Bool = true, unlessStillAt broadcasted: LoopGraph? = nil
-  ) async {
-    if RelayApplication.current != nil { return }
+  ) async -> Bool {
+    if RelayApplication.current != nil { return true }
     releaseHeldCompletions()
     let hadErrors = await drainPendingErrors(broadcastErrors: broadcastErrors)
     await drainPendingMessages()
@@ -5871,14 +5890,20 @@ public actor GraphStore {
     await drainPendingHandoffDeliveries()
     await drainPendingNudges()
     await drainPendingFollowUps()
-    if !hadErrors, broadcasted == nil || graph != broadcasted {
-      await broadcast()
-    }
+    guard !hadErrors else { return false }
+    if broadcasted == nil || graph != broadcasted { await broadcast() }
+    return true
   }
 
   /// Tells everyone what was refused, also by other commands, and says whether there was
   /// anything.
   private func drainPendingErrors(broadcastErrors: Bool) async -> Bool {
+    let hadErrors = await sendPendingErrors(broadcastErrors: broadcastErrors)
+    if CommandRefusals.current?.refusal != nil { await CommandRefusals.current?.giveReply() }
+    return hadErrors
+  }
+
+  private func sendPendingErrors(broadcastErrors: Bool) async -> Bool {
     guard !pendingErrors.isEmpty else { return false }
     let errors = pendingErrors
     pendingErrors.removeAll()
@@ -6506,9 +6531,20 @@ public actor GraphStore {
 private final class CommandRefusals: @unchecked Sendable {
   @TaskLocal static var current: CommandRefusals?
 
+  private let reply: ReplySlip?
   private let lock = NSLock()
   private var first: String?
   private var isClosed = false
+
+  init(reply: ReplySlip?) { self.reply = reply }
+
+  var refusal: String? { lock.withLock { first } }
+  /// Its client prints from the graph, and nobody else needs it.
+  var awaitsItsGraph: Bool { reply != nil && refusal == nil }
+
+  func giveReply() async {
+    await reply?.give(refusal.map(OwnReply.refused) ?? .accepted(waitsForHost: nil))
+  }
 
   /// A task started along the way, a poller above all, inherits the binding and outlives it.
   func add(_ message: String) {

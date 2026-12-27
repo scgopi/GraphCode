@@ -146,6 +146,20 @@ struct DaemonConnectionSessionTests {
   }
 
   @Test
+  func aFrameThatCannotBeReadIsRefusedUnderItsID() throws {
+    let client = try Client()
+    let id = UUID()
+    try client.send(raw: Data(#"{"fromTheFuture":{},"replyID":"\#(id.uuidString)"}"#.utf8))
+    let message = DaemonWireProtocol.unrecognizedCommandMessage
+    for expected in [DaemonEvent.errorOccurred(message), .reply(id: id, .refused(message))] {
+      #expect(try JSONDecoder().decode(DaemonEvent.self, from: client.receive()) == expected)
+    }
+    try client.send(CommandFrame(.listRecentProjects, replyID: nil))
+    let listed = try JSONDecoder().decode(DaemonEvent.self, from: client.receive())
+    #expect(listed == .recentProjectsListed([]))
+  }
+
+  @Test
   func anUndecodableFirstFrameGetsTheV1AnswerAndTheConnectionStays() throws {
     let client = try Client()
     try client.send(raw: Data(#"{"commandFromTheFuture":{}}"#.utf8))
