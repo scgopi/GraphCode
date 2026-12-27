@@ -415,6 +415,7 @@ public actor GraphStore {
   private let livenessDeadline: Duration
 
   private let deliveryDeadline: Duration
+  private let wakeTiming: WakeTiming
 
   /// How long a drain may hold the queue before another is allowed to take over. Far
   /// longer than any healthy pass (milliseconds) and longer than a pass that meets
@@ -458,6 +459,9 @@ public actor GraphStore {
   /// Finished loops whose session was quiet once. Typing a message takes a loop out again: its
   /// agent may not have the message, or may not have logged it, when the next reading is made.
   private var sessionEndCandidates: Set<UUID> = []
+  /// Loops whose session is being killed right now: a wake waits, or the kill's retry would
+  /// take the session it just started.
+  private var sessionsBeingEnded: Set<UUID> = []
   /// When a human last opened a resolved loop, so its session is read again even though the
   /// last reading found none. Cleared by the first reading that finds it live; a resume over
   /// ssh can take minutes, so absent readings before that do not end the watch.
@@ -482,6 +486,7 @@ public actor GraphStore {
   public init(
     graph: LoopGraph = LoopGraph(project: ProjectRef(path: "", name: "Untitled")),
     deliveryDeadline: Duration = .seconds(45),
+    wakeTiming: WakeTiming = WakeTiming(),
     onGraphChanged: (@Sendable (LoopGraph) -> Void)? = nil,
     onSaveDurably: (
       @Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void
@@ -621,6 +626,7 @@ public actor GraphStore {
     self.livenessDeadline = livenessDeadline
     self.mailSaveDeadline = mailSaveDeadline
     self.deliveryDeadline = deliveryDeadline
+    self.wakeTiming = wakeTiming
     self.drainLeaseDuration = drainLeaseDuration
     self.followUpPollIntervalOverride = followUpPollInterval
     self.followUpPollMaxIntervalOverride = followUpPollMaxInterval
@@ -3358,7 +3364,10 @@ public actor GraphStore {
       return
     }
     sessionEndCandidates.remove(nodeID)
-    if await onEndSession(node, graph.project.path) {
+    sessionsBeingEnded.insert(nodeID)
+    let ended = await onEndSession(node, graph.project.path)
+    sessionsBeingEnded.remove(nodeID)
+    if ended {
       recordMemory(
         nodeID, "session ended after resolving — transcript kept; opening the loop resumes it")
     }
@@ -4597,7 +4606,12 @@ public actor GraphStore {
       target.backend.capabilities.supportsMidSessionInput,
       await hasSessionToTypeInto(target)
     {
-      await typeAfterAcknowledging(message, to: target, resolved: true)
+      await typeAfterAcknowledging(
+        message, to: target, resolved: true, mayWake: watchedPostID == nil)
+      return
+    }
+    if watchedPostID == nil, await canReachByWaking(target) {
+      await typeAfterAcknowledging(message, to: target, resolved: true, mayWake: true)
       return
     }
     if MessageBus.deliverability(to: target) != nil {
@@ -4648,18 +4662,20 @@ public actor GraphStore {
   /// order between them, and nothing the parent could wait on. Its parent does not
   /// acknowledge early either, so inline costs nothing that was ever saved.
   private func typeAfterAcknowledging(
-    _ message: String, to target: LoopNode, resolved: Bool
+    _ message: String, to target: LoopNode, resolved: Bool, mayWake: Bool = false
   ) async {
     let context = DaemonRequestContext.fields
     guard subGraphDepth == 0 else {
-      await typeLogged(message, to: target.id, resolved: resolved, context: context)
+      await typeLogged(
+        message, to: target.id, resolved: resolved, mayWake: mayWake, context: context)
       return
     }
     let previous = sessionTyping[target.id]?.task
     let token = UUID()
     let task = Task { [self] in
       await previous?.value
-      await typeLogged(message, to: target.id, resolved: resolved, context: context)
+      await typeLogged(
+        message, to: target.id, resolved: resolved, mayWake: mayWake, context: context)
       if sessionTyping[target.id]?.token == token {
         sessionTyping.removeValue(forKey: target.id)
       }
@@ -4671,9 +4687,17 @@ public actor GraphStore {
   }
 
   private func typeLogged(
-    _ message: String, to nodeID: UUID, resolved: Bool, context: [(String, String)]
+    _ message: String, to nodeID: UUID, resolved: Bool, mayWake: Bool = false,
+    context: [(String, String)]
   ) async {
     let started = Date()
+    if mayWake, await wakeClosedSession(nodeID) == .failed {
+      if let target = Self.locate(nodeID, in: graph)?.node { stageUntyped(message, to: target) }
+      DaemonLog.shared.record(
+        "send-staged",
+        context + [("node", nodeID.uuidString), ("reason", "session-not-resumed")])
+      return
+    }
     let id = work.begin("a message being typed")
     let outcome = await withDeadline(deliveryDeadline) { [work] in
       defer { work.end(id) }
@@ -4699,6 +4723,120 @@ public actor GraphStore {
       }
       DaemonLog.shared.record("send-staged", fields + [("reason", "deadline")])
     }
+  }
+
+  /// Whether a message addressed to this loop alone reaches a session, bringing a closed one
+  /// back if need be: a finished loop, never a stopped one. Live counts, because the message
+  /// before this one may have resumed the session since the caller looked.
+  private func canReachByWaking(_ node: LoopNode) async -> Bool {
+    guard isWakeable(node) else { return false }
+    return await closedSessionLiveness(of: node) != .unknown
+  }
+
+  private func isWakeable(_ node: LoopNode) -> Bool {
+    onResumeSession != nil && node.isResolved && node.state != .stopped
+      && node.loopType != .composite && node.backend.capabilities.supportsMidSessionInput
+      && graph.nodes[id: node.id] != nil
+  }
+
+  /// `sessionLiveness` answers absent for every remote session; presence over ssh knows.
+  private func closedSessionLiveness(of node: LoopNode) async -> SessionLiveness {
+    guard RemoteProjectLocation.parse(projectPath: effectPath) != nil else {
+      return await sessionLiveness(of: node)
+    }
+    guard let reading = await presenceReading(of: node), reading.presence != .unknown else {
+      return .unknown
+    }
+    return reading.presence == .absent || reading.exitCode != nil ? .absent : .live
+  }
+
+  private enum WakeOutcome {
+    case notNeeded
+    case awake
+    case failed
+  }
+
+  /// Resumes a finished loop's closed session, as opening the loop does, and waits until it
+  /// takes input. Runs inside the loop's typing chain, so messages sent meanwhile wait for
+  /// this one resume instead of starting their own.
+  private func wakeClosedSession(_ nodeID: UUID) async -> WakeOutcome {
+    sessionEndCandidates.remove(nodeID)
+    let clock = ContinuousClock()
+    let endingLimit = clock.now + wakeTiming.resumeDeadline
+    while sessionsBeingEnded.contains(nodeID) {
+      guard clock.now < endingLimit else { return .failed }
+      try? await Task.sleep(for: wakeTiming.poll)
+    }
+    guard let node = graph.nodes[id: nodeID], isWakeable(node) else { return .notNeeded }
+    switch await closedSessionLiveness(of: node) {
+    case .live: return .notNeeded
+    case .unknown: return .failed
+    case .absent: break
+    }
+    let id = work.begin("a finished session being resumed")
+    let resumed = await withDeadline(wakeTiming.resumeDeadline) { [work] in
+      defer { work.end(id) }
+      await self.resumeResolvedSession(nodeID)
+      return true
+    }
+    guard resumed == true, await resumedSessionTakesInput(node) else { return .failed }
+    scheduleSessionEnd(nodeID)
+    return .awake
+  }
+
+  private func resumedSessionTakesInput(_ node: LoopNode) async -> Bool {
+    let clock = ContinuousClock()
+    let started = clock.now
+    let isRemote = RemoteProjectLocation.parse(projectPath: effectPath) != nil
+    // Over ssh a Copilot session reads absent until its log has a line from this run.
+    var mayBeGone = !isRemote
+    // A local resume comes back only after this wait of its own.
+    let settle =
+      wakeTiming.settle
+      + (isRemote ? .seconds(ZmxSessionLauncher.resumeSettleSeconds) : .zero)
+    while clock.now - started < wakeTiming.readyDeadline {
+      guard let reading = await presenceReading(of: node) else {
+        try? await Task.sleep(for: settle)
+        return true
+      }
+      if Self.takesInput(
+        reading, backend: node.backend, hasSettled: clock.now - started >= settle)
+      {
+        return true
+      }
+      if mayBeGone {
+        guard await sessionLiveness(of: node) != .absent else { return false }
+        mayBeGone = false
+      }
+      try? await Task.sleep(for: wakeTiming.poll)
+    }
+    return false
+  }
+
+  /// Whether a session that was just resumed can be typed into. Claude Code, pi and OpenCode
+  /// say so themselves; until they do, a dialog may be waiting that Enter would answer. The
+  /// others say nothing before their first turn, so theirs is a wait for the composer.
+  static func takesInput(
+    _ reading: PresenceReading, backend: CLISessionBackendKind, hasSettled: Bool
+  ) -> Bool {
+    guard reading.exitCode == nil, reading.presence == .idle || reading.presence == .busy else {
+      return false
+    }
+    if reading.confidence == .reported { return true }
+    switch backend {
+    case .claudeCode, .pi, .openCode: return false
+    case .codex, .copilotCLI, .antigravity, .nod: return hasSettled
+    }
+  }
+
+  public struct WakeTiming: Sendable {
+    /// Longer than the two minutes a remote resume may take.
+    var resumeDeadline: Duration = .seconds(150)
+    var readyDeadline: Duration = .seconds(45)
+    var settle: Duration = .seconds(3)
+    var poll: Duration = .milliseconds(500)
+
+    public init() {}
   }
 
   private enum TypingOutcome: Sendable {
@@ -5069,9 +5207,11 @@ public actor GraphStore {
       hasSession =
         await withDeadline(livenessDeadline) { await self.hasSessionToTypeInto(target) } ?? false
     }
-    if hasSession {
+    let wakes = send.isBroadcast ? false : await canReachByWaking(target)
+    if hasSession || wakes {
       await typeLogged(
-        send.text, to: target.id, resolved: true, context: [("relayed", send.id.uuidString)])
+        send.text, to: target.id, resolved: true, mayWake: !send.isBroadcast,
+        context: [("relayed", send.id.uuidString)])
     } else {
       recordMemory(target.id, "while you were away: \(send.text)")
     }
