@@ -27,7 +27,7 @@ bundle="graphcodeTests"
 derived="${GRAPHCODE_TEST_DERIVED_DATA:-$PWD/.build/xcode}"
 logs="${GRAPHCODE_TEST_LOGS:-$PWD/.build/test-logs}"
 
-split="$(python3 "$(dirname "$0")/split-macos-tests.py" --groups "${GRAPHCODE_TEST_GROUPS:-5}")" || exit 1
+split="$(python3 "$(dirname "$0")/split-macos-tests.py" --groups "${GRAPHCODE_TEST_GROUPS:-4}")" || exit 1
 groups=()
 while IFS= read -r suites; do groups+=("$suites"); done <<<"$split"
 
@@ -101,8 +101,9 @@ for index in "${!names[@]}"; do
   echo "== $name ran ${ran:-0} tests in $(($(<"$logs/$name.end") - started)) s"
   if [[ $status -ne 0 || "${ran:-0}" -eq 0 ]]; then
     echo "::error title=macOS tests::$name failed (exit $status, ${ran:-0} tests ran)"
-    # xcbeautify leaves out that a test process died, and in which test.
-    grep -aE -A3 'Restarting after|Crash:|Fatal error|crashed' "$logs/$name.log" | head -40
+    # xcbeautify leaves out that a test process died, and which case of a test with
+    # arguments failed and why.
+    grep -aE -A3 'Restarting after|Crash:|Fatal error|crashed|recorded an issue' "$logs/$name.log" | head -60
     failed=1
   fi
 done
