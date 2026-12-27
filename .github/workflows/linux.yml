@@ -31,7 +31,9 @@ jobs:
         run: bash Tools/ci/tests/classify-changes.test.sh
       - name: Test the macOS test runner
         shell: bash
-        run: bash Tools/ci/tests/run-macos-tests.test.sh
+        run: |
+          bash Tools/ci/tests/run-macos-tests.test.sh
+          bash Tools/ci/tests/background.test.sh
       - name: Test the Linux artifact scripts and workflow contract
         shell: bash
         run: bash Tools/linux/tests/linux-artifacts.test.sh
@@ -84,9 +86,13 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # Ubuntu 22.04 LTS (glibc 2.35) is the oldest distro supported by official Swift 6.2
-    # images and satisfies PTYProcessSession's glibc >= 2.34 openpty requirement.
-    container: swift:6.2-jammy
+    # On the machine itself, so that one job can build in one container and then verify in
+    # another that never had Swift. A second job for that waited for a machine of its own.
+    env:
+      # Ubuntu 22.04 LTS (glibc 2.35) is the oldest distro supported by official Swift 6.2
+      # images and satisfies PTYProcessSession's glibc >= 2.34 openpty requirement.
+      BUILD_IMAGE: swift:6.2-jammy
+      VERIFY_IMAGE: ubuntu:22.04
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -97,7 +103,6 @@ jobs:
         env:
           INPUTS_HASH: ${{ hashFiles('Tools/linux/build-zmx.sh', 'mise.toml') }}
         run: |
-          git config --global --add safe.directory "$PWD"
           zmx_commit="$(git rev-parse HEAD:ThirdParty/zmx)"
           echo "key=linux-zmx-v1-${{ matrix.arch }}-${zmx_commit}-${INPUTS_HASH}" >>"$GITHUB_OUTPUT"
 
@@ -108,10 +113,19 @@ jobs:
           path: .build/linux-zmx/${{ matrix.arch }}
           key: ${{ steps.zmx-key.outputs.key }}
 
+      # Steps that build name this container as their shell.
+      - name: Start the build container
+        run: |
+          docker pull --quiet "$VERIFY_IMAGE" >"$RUNNER_TEMP/verify-image.log" 2>&1 &
+          docker run --detach --name build --workdir "$PWD" \
+            --volume "$(dirname "$RUNNER_TEMP"):$(dirname "$RUNNER_TEMP")" \
+            "$BUILD_IMAGE" sleep infinity
+
       - name: Build zmx (${{ matrix.arch }})
         if: steps.zmx-cache.outputs.cache-hit != 'true'
-        shell: bash
+        shell: docker exec build bash -euo pipefail {0}
         run: |
+          git config --global --add safe.directory "$PWD"
           git submodule update --init ThirdParty/zmx
           git config --global --add safe.directory "$PWD/ThirdParty/zmx"
           bash Tools/linux/build-zmx.sh \
@@ -119,13 +133,13 @@ jobs:
             --output ".build/linux-zmx/${{ matrix.arch }}/zmx"
 
       - name: Build graphcoded and graphcode (release, static Swift stdlib)
-        shell: bash
+        shell: docker exec build bash -euo pipefail {0}
         run: |
           swift build -c release --static-swift-stdlib --product graphcoded
           swift build -c release --static-swift-stdlib --product graphcode
 
       - name: Package artifacts (${{ matrix.arch }})
-        shell: bash
+        shell: docker exec build bash -euo pipefail {0}
         run: |
           bin_dir="$(swift build -c release --static-swift-stdlib --show-bin-path)"
           bash Tools/linux/package-artifacts.sh \
@@ -144,24 +158,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify-artifacts:
-    needs: [changes, artifacts]
-    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
-    name: Verify Linux artifacts on Ubuntu 22.04 (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: ubuntu:22.04
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
       - name: Download workflow artifact (${{ matrix.arch }})
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -169,8 +165,12 @@ jobs:
           path: downloaded-artifact
 
       - name: Verify binaries start on clean Ubuntu 22.04 (glibc 2.35)
-        shell: bash
-        run: bash Tools/linux/verify-artifacts.sh --arch "${{ matrix.arch }}" --artifact-dir downloaded-artifact
+        run: |
+          docker run --rm --workdir /verify \
+            --volume "$PWD/Tools/linux:/verify/Tools/linux:ro" \
+            --volume "$PWD/downloaded-artifact:/verify/artifact:ro" \
+            --volume "$GITHUB_STEP_SUMMARY:/verify/summary" --env GITHUB_STEP_SUMMARY=/verify/summary \
+            "$VERIFY_IMAGE" bash Tools/linux/verify-artifacts.sh --arch "${{ matrix.arch }}" --artifact-dir artifact
 
   loop-smoke:
     needs: changes

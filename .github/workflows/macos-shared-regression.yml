@@ -44,26 +44,35 @@ jobs:
       GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Prepare portable Swift sources
-        run: python3 Tools/portable-prepare.py
-      - name: Install pinned mise tools
+      # The downloads below leave the Mac's processors idle, so the portable package and the
+      # lint run beside them. Their results are read at the end of the job.
+      - name: Start the shared portable Swift package and the pinned mise tools
         run: |
-          brew install mise
-          mise install tuist swiftlint xcbeautify
-      - name: Validate macOS lint and formatting
-        run: mise exec -- make check
-      - name: Validate shared portable Swift package
-        run: mise exec -- swift test --package-path investigation/spikes/swift-portable
-      - name: Prepare GhosttyKit and zmx
-        uses: ./.github/actions/macos-third-party
+          python3 Tools/portable-prepare.py
+          Tools/ci/background.sh start portable swift test --package-path investigation/spikes/swift-portable
+          Tools/ci/background.sh start tools bash -ec 'brew install mise; mise install tuist swiftlint xcbeautify'
       - name: Restore Swift dependencies and compiler outputs
         id: swift-cache
         uses: ./.github/actions/macos-swift-cache
+      - name: Install pinned mise tools
+        run: Tools/ci/background.sh finish tools
+      - name: Start macOS lint and formatting
+        run: Tools/ci/background.sh start lint mise exec -- make check
+      - name: Prepare GhosttyKit and zmx
+        uses: ./.github/actions/macos-third-party
+      # The cache holds what this installs, and its key covers everything that decides it.
       - name: Install Tuist dependencies
+        if: steps.swift-cache.outputs.cache-hit != 'true'
         run: mise exec -- tuist install
       - name: Validate macOS app, daemon, and CLI
         timeout-minutes: 30
         run: mise exec -- make test-ci -o build-ghostty
+      - name: Validate macOS lint and formatting
+        if: ${{ !cancelled() }}
+        run: Tools/ci/background.sh finish lint
+      - name: Validate shared portable Swift package
+        if: ${{ !cancelled() }}
+        run: Tools/ci/background.sh finish portable
       - name: Save Swift dependencies and compiler outputs
         if: steps.swift-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
