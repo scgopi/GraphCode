@@ -152,7 +152,6 @@ struct CopilotSessionIndexTests {
     try sessions.write(name: "Fix login · 11111111", in: folder)
 
     #expect(await index.settled("graphcode-11111111-2222") == folder)
-    _ = await rechecking.lookup("graphcode-11111111-2222")
     #expect(await rechecking.lookup("graphcode-11111111-2222") == .found(folder))
   }
 

@@ -672,7 +672,27 @@ public actor GraphStore {
     of node: LoopNode, _ read: @escaping @Sendable (LoopNode, String?) async -> GoalVerdict?
   ) async -> GoalVerdict? {
     let path = effectPath
-    return await withDeadline(presenceReadDeadline) { await read(node, path) } ?? nil
+    return await Self.read("verdict", of: node, within: presenceReadDeadline) {
+      await read(node, path)
+    } ?? nil
+  }
+
+  /// `nil` when the read ran out of time, and a line in the log: a host that is always too
+  /// slow would otherwise lose its label or its summary with nothing to say why.
+  private static func read<T: Sendable>(
+    _ kind: String, of node: LoopNode, within deadline: Duration,
+    _ operation: @escaping @Sendable () async -> T
+  ) async -> T? {
+    let answer = await withDeadline(deadline, operation)
+    if answer == nil {
+      DaemonLog.shared.record(
+        "read-stall",
+        [
+          ("read", kind), ("node", node.id.uuidString),
+          ("deadline_ms", DaemonLog.milliseconds(deadline.timeInterval)),
+        ])
+    }
+    return answer
   }
 
   private func recordMemory(_ nodeID: UUID, _ entry: String) {
@@ -2096,7 +2116,9 @@ public actor GraphStore {
       var reported = asks ? onReadStrictReason?(node.backend) : nil
       if working {
         let path = graph.project.path
-        let read = await withDeadline(presenceReadDeadline, { await onReadActivity(node, path) })
+        let read = await Self.read("activity", of: node, within: presenceReadDeadline) {
+          await onReadActivity(node, path)
+        }
         guard let read else { continue }
         reported = read
       }
@@ -2156,7 +2178,7 @@ public actor GraphStore {
     let readings = await withTaskGroup(of: (UUID, SummaryReading?).self) { group in
       for node in nodes {
         group.addTask {
-          let read = await withDeadline(deadline) {
+          let read = await Self.read("summary", of: node, within: deadline) {
             let reading = await onReadSummary(node, path)
             if Task.isCancelled { await TranscriptFreshness.shared.forget(node.id) }
             return reading

@@ -55,6 +55,8 @@ final class CopilotSessionIndex: @unchecked Sendable {
 
   private struct Waiter {
     var name: String
+    /// Folders were read before it asked, so they are checked again before it hears "absent".
+    var needsCheck: Bool
     var answer: CheckedContinuation<URL?, Never>
   }
 
@@ -71,7 +73,6 @@ final class CopilotSessionIndex: @unchecked Sendable {
   private var awaitingName: [String: Int64] = [:]
   /// Oldest first, so the newest is the cheap one to take.
   private var unread: [Unread] = []
-  private var unchecked: [String] = []
   private var lastCheck = ContinuousClock.now
   private var batchIsQueued = false
   private var waiters: [Waiter] = []
@@ -98,7 +99,7 @@ final class CopilotSessionIndex: @unchecked Sendable {
   func lookup(_ name: String) async -> Lookup {
     await withCheckedContinuation { answer in
       queue.async {
-        self.refresh()
+        self.refresh(for: name)
         answer.resume(returning: self.current(name))
         self.queueBatch()
       }
@@ -109,8 +110,9 @@ final class CopilotSessionIndex: @unchecked Sendable {
   func settled(_ name: String) async -> URL? {
     await withCheckedContinuation { answer in
       queue.async {
-        self.refresh()
-        self.waiters.append(Waiter(name: name, answer: answer))
+        let needsCheck = !self.folders.isEmpty
+        self.refresh(for: name)
+        self.waiters.append(Waiter(name: name, needsCheck: needsCheck, answer: answer))
         self.serveWaiters()
         self.queueBatch()
       }
@@ -130,10 +132,9 @@ final class CopilotSessionIndex: @unchecked Sendable {
     var checkedAll = false
     waiters.removeAll { waiter in
       var result = current(waiter.name)
-      if result == .absent, !checkedAll {
+      if result == .absent, waiter.needsCheck, !checkedAll {
         checkedAll = true
-        for id in Array(folders.keys) { check(id) }
-        noteChecked()
+        checkAll()
         result = current(waiter.name)
       }
       switch result {
@@ -165,16 +166,14 @@ final class CopilotSessionIndex: @unchecked Sendable {
 
   // MARK: - Keeping up with the disk
 
-  private func refresh() {
+  private func refresh(for name: String) {
     listIfChanged()
     let hourAgo = Self.now - 3_600_000_000_000
     for (id, modified) in awaitingName {
       if modified < hourAgo { awaitingName[id] = nil } else { check(id) }
     }
-    if unchecked.isEmpty, ContinuousClock.now - lastCheck >= pace.recheck {
-      unchecked = Array(folders.keys)
-    }
-    if !batchIsQueued { readNewFolders(since: .now) }
+    if ContinuousClock.now - lastCheck >= pace.recheck { checkAll() }
+    if !batchIsQueued { readBatch(until: name) }
   }
 
   private func listIfChanged() {
@@ -202,7 +201,7 @@ final class CopilotSessionIndex: @unchecked Sendable {
   }
 
   private func queueBatch() {
-    guard !batchIsQueued, !unread.isEmpty || !unchecked.isEmpty else { return }
+    guard !batchIsQueued, !unread.isEmpty else { return }
     batchIsQueued = true
     pace.next {
       self.queue.async {
@@ -214,25 +213,21 @@ final class CopilotSessionIndex: @unchecked Sendable {
     }
   }
 
-  private func readBatch() {
+  private func readBatch(until wanted: String? = nil) {
     let start = ContinuousClock.now
-    readNewFolders(since: start)
-    while unread.isEmpty, let id = unchecked.popLast() {
-      if folders[id] != nil { check(id) }
-      if unchecked.isEmpty { noteChecked() }
-      if ContinuousClock.now - start >= min(pace.batch, .milliseconds(5)) { return }
-    }
-  }
-
-  private func readNewFolders(since start: ContinuousClock.Instant) {
     while let next = unread.popLast() {
       check(next.id)
+      if let wanted, let name = folders[next.id]?.name,
+        CLISessionBackendKind.isCopilotSessionName(name, for: wanted)
+      {
+        return
+      }
       if ContinuousClock.now - start >= pace.batch { return }
     }
   }
 
-  private func noteChecked() {
-    unchecked = []
+  private func checkAll() {
+    for id in Array(folders.keys) { check(id) }
     lastCheck = .now
   }
 
