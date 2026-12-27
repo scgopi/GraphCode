@@ -139,7 +139,7 @@ struct OwnReplyTests {
       let replies = await rig.run(command, window)
       #expect(replies.count == 1, "\(command.kindName): \(replies)")
       // What it is refused for is also what a client without an id is told.
-      if case .refused(let reason)? = replies.first {
+      if let reason = replies.first?.reason {
         #expect(await window.errors.dropFirst(heard).contains(reason), "\(command.kindName)")
       }
     }
@@ -206,6 +206,34 @@ struct OwnReplyTests {
     #expect(mailbox.posts.map(\.body) == ["once"])
   }
 
+  /// `OwnReply` as 0.1.92-beta2 has it.
+  private enum Before: Codable, Equatable {
+    case received
+    case accepted(waitsForHost: String?)
+    case refused(String)
+  }
+
+  @Test
+  func clientsAndDaemonsOfBeforeUnderstandTheReply() throws {
+    let pairs: [(OwnReply, Before)] = [
+      (.received, .received), (.accepted(waitsForHost: "box"), .accepted(waitsForHost: "box")),
+      (.accepted(waitsForHost: nil), .accepted(waitsForHost: nil)),
+      (.refused("no"), .refused("no")),
+    ]
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    for (now, before) in pairs {
+      #expect(try encoder.encode(now) == encoder.encode(before))
+      #expect(try JSONDecoder().decode(OwnReply.self, from: encoder.encode(before)) == now)
+    }
+    for (now, before) in [
+      (.accepted(waitsForHost: nil, note: "who"), .accepted(waitsForHost: nil)),
+      (.refused("silent", isUnknown: true), .refused("silent")),
+    ] as [(OwnReply, Before)] {
+      #expect(try JSONDecoder().decode(Before.self, from: encoder.encode(now)) == before)
+    }
+  }
+
   @Test
   func theIDStandsBesideTheCommand() throws {
     let command = DaemonCommand.openProject(path: "/tmp/a")
@@ -227,7 +255,8 @@ struct OwnReplyTests {
 }
 
 extension OwnReply {
-  var reason: String? { if case .refused(let reason) = self { reason } else { nil } }
+  var reason: String? { if case .refused(let reason, _) = self { reason } else { nil } }
+  var isUnknown: Bool { if case .refused(_, true) = self { true } else { false } }
 }
 
 extension Window {

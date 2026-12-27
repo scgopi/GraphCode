@@ -112,6 +112,29 @@ struct DaemonExchangeTests {
   }
 
   @Test
+  func whatMayHaveBeenDoneIsNoRefusal() throws {
+    let answer = try run { id in [.reply(id: id!, .refused("silent", isUnknown: true))] }
+    #expect(answer == .unknown("silent"))
+    #expect(try run { id in [.reply(id: id!, .refused("no", isUnknown: false))] } == .refused("no"))
+  }
+
+  @Test
+  func aNoteBelongsToOneAnswer() throws {
+    let notes = LockedNotes(["who", nil])
+    let client = connected { id in
+      [.reply(id: id!, .accepted(waitsForHost: nil, note: notes.next()))]
+    }
+    defer { client.closeConnection() }
+    let exchange = DaemonExchange(client)
+    _ = try exchange.ask(.openProject(path: Self.path))
+    #expect(exchange.note == nil)
+    #expect(try exchange.ask(Self.command) == .done(Self.opened, nil))
+    #expect(exchange.note == "who")
+    _ = try exchange.ask(Self.command)
+    #expect(exchange.note == nil)
+  }
+
+  @Test
   func anOlderDaemonIsReadAsBeforeAndSentNoID() throws {
     let ids = LockedIDs()
     let answer = try run(knowsReplies: false) { id in
@@ -139,6 +162,13 @@ struct DaemonExchangeTests {
     let waited = ContinuousClock.now - began
     #expect(waited > .milliseconds(900) && waited < .seconds(5))
   }
+}
+
+private final class LockedNotes: @unchecked Sendable {
+  private let lock = NSLock()
+  private var notes: [String?]
+  init(_ notes: [String?]) { self.notes = notes }
+  func next() -> String? { lock.withLock { notes.removeFirst() } }
 }
 
 private final class LockedIDs: @unchecked Sendable {

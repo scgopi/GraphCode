@@ -453,6 +453,20 @@ extension HubPassageTests {
   }
 
   @Test
+  func whatAMacMayHaveDoneIsNotRefused() async throws {
+    try await withMachines { both in
+      let hub = await both.host.registry
+      let loop = Window()
+      await hub.addConnection(id: loop.id, connection: loop)
+      _ = await replies(hub, loop, .openProject(path: both.other))
+      kill(try #require(both.rig.sessions.last), SIGSTOP)
+      let answer = await replies(hub, loop, create(UUID(), in: both.other))
+      #expect(answer.count == 1 && answer.first?.isUnknown == true, "\(answer)")
+      #expect(answer.first?.reason?.contains("may still have been applied") == true)
+    }
+  }
+
+  @Test
   func aFolderIsNotCalledUnknownWhenTheMacCannotBeAsked() async throws {
     try await withMachines { both in
       both.macDaemon.stop()

@@ -86,7 +86,7 @@ actor HubPassage {
     let missed = held?.missed
     held = nil
     switch answer {
-    case .error(let reason):
+    case .error(let reason, _):
       await deliver(.errorOccurred(reason))
       if let missed { await deliver(.graphChanged(missed)) }
     case .graph(let waitsForHost):
@@ -97,12 +97,12 @@ actor HubPassage {
   }
 
   enum Answer: Sendable {
-    case error(String)
+    case error(String, isUnknown: Bool = false)
     case graph(waitsForHost: String?)
 
     var reply: OwnReply {
       switch self {
-      case .error(let reason): .refused(reason)
+      case .error(let reason, let isUnknown): .refused(reason, isUnknown: isUnknown ? true : nil)
       case .graph(let waitsForHost): .accepted(waitsForHost: waitsForHost)
       }
     }
