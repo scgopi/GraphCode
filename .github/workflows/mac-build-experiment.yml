@@ -31,13 +31,16 @@ jobs:
           grep -A25 'Build Timing Summary' /tmp/raw.log; grep -c 'SwiftCompile\|SwiftDriver' /tmp/raw.log; grep 'Using cache bin' -A3 /tmp/out.log
           [ $r = 0 ] || tail -40 /tmp/out.log
           S
-      - name: The build as it is
-        run: bash /tmp/measure.sh baseline
-      - name: Without previews and their extra library
-        run: EXTRA_SETTINGS="ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO" bash /tmp/measure.sh no-previews
-      - name: With the packages built once by Tuist
+      - name: Build the packages once with Tuist
         run: |
-          mise exec -- tuist cache --help | tail -40
-          s=$(date +%s); mise exec -- tuist cache --external-only --configuration Debug; echo "RESULT tuist cache: exit $?, $(( $(date +%s) - s )) s"
-          du -sh ~/.cache/tuist/* || true
-          bash /tmp/measure.sh tuist-binaries
+          s=$(date +%s); mise exec -- tuist cache --external-only --configuration Debug > /tmp/cache.log 2>&1; echo "RESULT tuist cache: exit $?, $(( $(date +%s) - s )) s"
+      - name: A, with the compilation cache
+        run: bash /tmp/measure.sh A1
+      - name: B, without the compilation cache
+        run: GRAPHCODE_COMPILATION_CACHE= bash /tmp/measure.sh B1
+      - name: C, also without previews
+        run: GRAPHCODE_COMPILATION_CACHE= EXTRA_SETTINGS="ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO" bash /tmp/measure.sh C1
+      - name: B again
+        run: GRAPHCODE_COMPILATION_CACHE= bash /tmp/measure.sh B2
+      - name: A again
+        run: bash /tmp/measure.sh A2
