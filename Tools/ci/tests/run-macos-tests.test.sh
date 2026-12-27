@@ -22,7 +22,8 @@ check() { # check NAME WANT GOT
 mkdir "$work/bin"
 cat >"$work/bin/xcodebuild" <<'STUB'
 #!/usr/bin/env bash
-echo "$*" >>"$CALLS"
+# A file for each call: the groups run at the same time, and lines this long would mix.
+echo "$*" >"$CALLS/$$"
 case " $* " in
   *" build-for-testing "*)
     [[ "${STUB_MODE:-}" == build-fails ]] && exit 65
@@ -32,7 +33,8 @@ case " $* " in
     count=7
     [[ "${STUB_MODE:-}" == empty-group && "$*" == *-only-testing:* ]] && count=0
     echo "✔ Test run with $count tests in 1 suite passed after 0.1 seconds."
-    [[ "${STUB_MODE:-}" == crashes ]] && echo "Restarting after unexpected exit in SlowTests" && exit 65
+    [[ "${STUB_MODE:-}" == crashes ]] && printf '%s\n' "Restarting after unexpected exit in SlowTests" \
+      '✘ Test late(isPost:) recorded an issue with 1 argument isPost → true' && exit 65
     [[ "${STUB_MODE:-}" == group-fails && "$*" == *-only-testing:*ZmxUnknown* ]] && exit 65
     [[ "${STUB_MODE:-}" == rest-fails && "$*" == *-skip-testing:* ]] && exit 65 ;;
 esac
@@ -42,17 +44,21 @@ printf '#!/usr/bin/env bash\ncat\n' >"$work/bin/xcbeautify"
 chmod +x "$work/bin/"*
 
 run() { # run MODE
-  : >"$work/calls"
-  rm -rf "$work/derived"
-  PATH="$work/bin:$PATH" CALLS="$work/calls" STUB_MODE="$1" \
+  local status
+  rm -rf "$work/derived" "$work/calls.d"
+  mkdir "$work/calls.d"
+  PATH="$work/bin:$PATH" CALLS="$work/calls.d" STUB_MODE="$1" \
     GRAPHCODE_TEST_DERIVED_DATA="$work/derived" GRAPHCODE_TEST_LOGS="$work/logs" \
     bash "$runner" w.xcworkspace graphcode platform=macOS >"$work/out" 2>&1
+  status=$?
+  find "$work/calls.d" -type f -exec cat {} + >"$work/calls"
+  return "$status"
 }
 
 run ok
 check "passes when every group passes" 0 "$?"
 check "builds once" 1 "$(grep -c build-for-testing "$work/calls")"
-check "runs five processes" 5 "$(grep -c test-without-building "$work/calls")"
+check "runs four processes" 4 "$(grep -c test-without-building "$work/calls")"
 check "what the named groups run is exactly what the last group skips" \
   "$(grep -oE -- '-only-testing:\S+' "$work/calls" | cut -d: -f2 | sort)" \
   "$(grep -oE -- '-skip-testing:\S+' "$work/calls" | cut -d: -f2 | sort)"
@@ -74,8 +80,10 @@ for mode in build-fails group-fails rest-fails empty-group; do
 done
 printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$work/bin/xcbeautify"
 run crashes
-check "a test process that died is named, though xcbeautify hides it" 5 \
+check "a test process that died is named, though xcbeautify hides it" 4 \
   "$(grep -c 'Restarting after unexpected exit in SlowTests' "$work/out")"
+check "so is the case that failed of a test with arguments" 4 \
+  "$(grep -c 'recorded an issue with 1 argument isPost → true' "$work/out")"
 
 mkdir "$work/tests"
 suite() { # suite NAME TESTS [IMPORT]

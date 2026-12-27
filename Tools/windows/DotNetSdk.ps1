@@ -174,7 +174,17 @@ function Install-GraphCodeDotNetSdk([string] $RepositoryRoot, [string] $ToolRoot
   try {
     $asset = Get-GraphCodeDotNetAsset $Version
     $archive = Join-Path $scratch 'sdk.zip'
-    Invoke-WebRequest -Uri $asset.Uri -OutFile $archive -TimeoutSec 900 -MaximumRedirection 0 -ErrorAction Stop
+    # A download that is cut off is tried again. The checksum below still decides what is used.
+    for ($attempt = 1; ; $attempt++) {
+      try {
+        Invoke-WebRequest -Uri $asset.Uri -OutFile $archive -TimeoutSec 900 -MaximumRedirection 0 -ErrorAction Stop
+        break
+      } catch {
+        if ($attempt -ge 3) { throw }
+        Write-Warning "SDK $Version download failed, attempt $attempt of 3: $($_.Exception.Message)"
+        Start-Sleep -Seconds (5 * $attempt)
+      }
+    }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash -cne $asset.Sha512) {
       throw "SDK $Version SHA-512 checksum mismatch; archive was not extracted"
     }

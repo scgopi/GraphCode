@@ -391,6 +391,83 @@ struct RelayReceiverTests {
 }
 
 extension RelayReceiverTests {
+  /// What is on the disk when a daemon dies, for the next one. The Mailroom's file is `room`'s.
+  private func afterDeath(_ graph: URL, room: URL) throws -> URL {
+    let next = graph.appendingPathComponent("next-\(UUID().uuidString)", isDirectory: true)
+    let files = FileManager.default
+    try files.createDirectory(
+      at: next.appendingPathComponent("projects"), withIntermediateDirectories: true)
+    for (source, isRoom) in [(graph, false), (room, true)] {
+      let projects = source.appendingPathComponent("projects")
+      for name in try files.contentsOfDirectory(atPath: projects.path)
+      where name.hasSuffix(".json")
+        && name.hasSuffix(ProjectPersistence.roomFileSuffix) == isRoom
+      {
+        try files.copyItem(
+          at: projects.appendingPathComponent(name),
+          to: next.appendingPathComponent("projects").appendingPathComponent(name))
+      }
+    }
+    let relay = graph.appendingPathComponent("relay")
+    if files.fileExists(atPath: relay.path) {
+      try files.copyItem(at: relay, to: next.appendingPathComponent("relay"))
+    }
+    return next
+  }
+
+  /// Both daemons die after they wrote the graph and before they wrote the Mailroom.
+  @Test
+  func anAcknowledgedPostOutlivesTwoDeaths() async throws {
+    try await onHost { directory, sessions, disk in
+      let first = try start(directory, sessions, disk)
+      let earlier = relayed(.mailroomPost(text: "earlier", topic: nil, from: nil))
+      #expect(await first.receiver.receive(earlier) == .applied)
+      let before = try afterDeath(directory, room: directory)
+      let post = relayed(.mailroomPost(text: "acknowledged", topic: nil, from: nil))
+      #expect(await first.store.applyRelayed(post) == .applied)
+
+      let secondDirectory = try afterDeath(directory, room: before)
+      #expect(onDisk(secondDirectory)?.mailroom.map(\.body) == ["earlier"])
+      let second = try start(secondDirectory, sessions, Disk(secondDirectory))
+      #expect(await second.store.applyRelayed(post) == .applied)
+      let atAnswer = try afterDeath(secondDirectory, room: secondDirectory)
+      #expect(onDisk(atAnswer)?.mailroom.map(\.body) == ["earlier", "acknowledged"])
+      try await second.ledger.record(post)
+      await second.store.forgetRelayed([post.id])
+      _ = await second.store.handle(.memoNode(target.id, text: "the next save", from: nil))
+      await wait { onDisk(secondDirectory)?.savedMail == nil }
+      #expect(onDisk(secondDirectory)?.savedMail == nil)
+
+      let thirdDirectory = try afterDeath(secondDirectory, room: atAnswer)
+      let third = try start(thirdDirectory, sessions, Disk(thirdDirectory))
+      #expect(await third.receiver.receive(post) == .applied)
+      #expect(await third.store.graph.mailroom.map(\.body) == ["earlier", "acknowledged"])
+    }
+  }
+
+  /// The daemon before may have died before its files were flushed.
+  @Test
+  func whatWasReadFromAFileIsSavedAgainBeforeItIsAcknowledged() async throws {
+    try await onHost { directory, sessions, disk in
+      let post = relayed(.mailroomPost(text: "written", topic: nil, from: nil))
+      let first = try start(directory, sessions, disk)
+      #expect(await first.store.applyRelayed(post) == .applied)
+
+      let next = try afterDeath(directory, room: directory)
+      let nextDisk = Disk(next)
+      nextDisk.fail(true)
+      let second = try start(next, sessions, nextDisk)
+      #expect(
+        await second.store.applyRelayed(post)
+          == .retryLater("the command could not be saved to disk"))
+      nextDisk.fail(false)
+      #expect(await second.store.applyRelayed(post) == .applied)
+      #expect(await second.store.graph.mailroom.map(\.body) == ["written"])
+    }
+  }
+}
+
+extension RelayReceiverTests {
   @Test
   func aHandedOverProjectIsServedWithTheFlagOff() async throws {
     try await onHost { directory, sessions, disk in
