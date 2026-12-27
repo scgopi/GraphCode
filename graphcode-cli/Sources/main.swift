@@ -129,9 +129,19 @@ let mailroomReader = SurfaceRef.nodeID(
 
 let exchange = DaemonExchange(client)
 
-func ask(_ command: DaemonCommand) throws -> DaemonExchange.Answer {
+/// The answer to `command`, or stops with the reason why it was refused or is not known to have
+/// been carried out.
+func ask(_ command: DaemonCommand) throws -> (graph: LoopGraph?, mailbox: Mailbox?) {
   framesSent += 1
-  return try exchange.ask(command)
+  switch try exchange.ask(command) {
+  case .refused(let message): fail(message)
+  case .unknown(let message): fail(message, code: ExitCode.ambiguous)
+  case .done(let graph, let mailbox):
+    if let note = exchange.note {
+      FileHandle.standardError.write(Data("graphcode: \(note)\n".utf8))
+    }
+    return (graph, mailbox)
+  }
 }
 
 /// Joins the project every verb addresses, and stops here when the daemon refuses it: a path
@@ -140,10 +150,7 @@ func ask(_ command: DaemonCommand) throws -> DaemonExchange.Answer {
 @discardableResult
 func openProject(_ projectPath: String) throws -> LoopGraph? {
   phase = "waiting for the project snapshot"
-  switch try ask(.openProject(path: projectPath)) {
-  case .refused(let message): fail(message)
-  case .done(let graph, _): return graph
-  }
+  return try ask(.openProject(path: projectPath)).graph
 }
 
 /// Has the daemon carry `command` out and returns the graph with what it changed, or stops
@@ -151,10 +158,7 @@ func openProject(_ projectPath: String) throws -> LoopGraph? {
 @discardableResult
 func carryOut(_ command: GraphCommand, in projectPath: String) throws -> LoopGraph? {
   phase = "waiting for the daemon to acknowledge the command"
-  switch try ask(.graphCommand(projectPath: projectPath, command: command)) {
-  case .refused(let message): fail(message)
-  case .done(let graph, _): return graph
-  }
+  return try ask(.graphCommand(projectPath: projectPath, command: command)).graph
 }
 
 /// Asks the daemon for posts — the read half of every mail verb, answered on this
@@ -190,9 +194,7 @@ func awaitBundle(
 
 func fetchMailbox(_ projectPath: String, _ query: MailboxQuery) throws -> Mailbox {
   phase = "waiting for the mailbox answer"
-  let answer = try ask(.mailbox(projectPath: projectPath, query: query))
-  if case .refused(let message) = answer { fail(message) }
-  guard case .done(_, let mailbox?) = answer else {
+  guard let mailbox = try ask(.mailbox(projectPath: projectPath, query: query)).mailbox else {
     fail("graphcoded never answered the mailbox request", code: ExitCode.ambiguous)
   }
   return mailbox

@@ -10,6 +10,8 @@ actor RelaySender {
     /// On the disk of the machine it was sent to, which passes it on to the named one.
     case waitsFor(String)
     case failed(String)
+    /// It may still go out.
+    case unknown(String)
   }
 
   /// What the other machine said, and the machine it now waits for there, if any.
@@ -23,6 +25,7 @@ actor RelaySender {
     case refused(String)
     /// It is not on the disk, for a reason that may pass.
     case notSaved(String)
+    case mayBeSaved(String)
     case none
   }
 
@@ -45,8 +48,10 @@ actor RelaySender {
   init(
     to host: String, directory: URL, isReachable: @escaping @Sendable () async -> Bool,
     transmit: @escaping @Sendable (RelayedCommand) async -> Transmitted,
-    onRefused: @escaping @Sendable (GraphCommand, String) async -> Void
+    onRefused: @escaping @Sendable (GraphCommand, String) async -> Void,
+    outbox: RelayOutbox? = nil
   ) {
+    self.outbox = outbox
     self.host = host
     self.directory = directory
     self.isReachable = isReachable
@@ -69,7 +74,8 @@ actor RelaySender {
     case .applied(let host?): return .waitsFor(host)
     case .applied: return .done
     case .refused(let reason), .notSaved(let reason): return .failed(reason)
-    case .none: return isSaved ? .saved : .failed(unsaved)
+    case .mayBeSaved(let reason): return .unknown(reason)
+    case .none: return isSaved ? .saved : .unknown(unsaved)
     }
   }
 
@@ -85,7 +91,7 @@ actor RelaySender {
     switch outcome {
     case .applied: return (.applied, false)
     case .refused(let reason): return (.refused(reason), false)
-    case .notSaved(let reason): return (.retryLater(reason), false)
+    case .notSaved(let reason), .mayBeSaved(let reason): return (.retryLater(reason), false)
     case .none: return isSaved ? (.applied, true) : (.retryLater(unsaved), false)
     }
   }
@@ -172,7 +178,11 @@ actor RelaySender {
     do {
       try await open().save(relayed)
     } catch let error as RelayOutbox.SaveError {
-      finish(relayed.id, error.mayPass ? .notSaved("\(error)") : .refused("\(error)"))
+      if case .mayBeWritten = error {
+        finish(relayed.id, .mayBeSaved("\(error)"))
+      } else {
+        finish(relayed.id, error.mayPass ? .notSaved("\(error)") : .refused("\(error)"))
+      }
       return
     } catch let error as RelayedCommand.ValidationError {
       finish(relayed.id, .refused("\(error)"))

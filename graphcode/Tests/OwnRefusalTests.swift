@@ -38,35 +38,112 @@ struct OwnRefusalTests {
     return draft.id
   }
 
+  /// A store where a follow-up to a finished loop is refused and then waits for `gate`, which
+  /// holds the save of the queue behind it.
+  private func refusingBehind(_ gate: Gate) async -> (store: GraphStore, first: UUID) {
+    // Until all is made ready no save succeeds, so that there is still one to hold.
+    let isReady = LockIsolated(false)
+    let isHeld = LockIsolated(false)
+    let store = GraphStore(
+      onSaveDurably: { _, done in
+        guard isReady.value else { return done(false) }
+        let isFirst = isHeld.withValue { held in
+          defer { held = true }
+          return !held
+        }
+        Task {
+          if isFirst { await gate.pass() }
+          done(true)
+        }
+      },
+      onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
+      onSessionAlive: { _, _ in false },
+      onAppendMemory: { _, _ in },
+      onMailroomEnabled: { true },
+      mailSaveDeadline: .seconds(30))
+    let first = await finishedWatcher(in: store, "First")
+    let busy = NodeDraft(title: "Busy", loopType: .turnBased, firstInstruction: "Work")
+    await store.handle(.createNode(busy))
+    await store.handle(.messageNode(busy.id, text: "later", from: nil, followUp: true))
+    isReady.setValue(true)
+    return (store, first)
+  }
+
   @Test
   func aCommandDoesNotGetTheRefusalOfTheOneBesideIt() async throws {
-    let gate = Gate()
-    let second = LockIsolated<UUID?>(nil)
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let gate = Gate()
+      let (store, first) = await refusingBehind(gate)
+
+      let send = Task {
+        await store.handle(.messageNode(first, text: "news", from: nil, followUp: true))
+      }
+      await gate.reached()
+      let memo = await store.handle(.memoNode(first, text: "a note", from: nil))
+      await gate.open()
+
+      guard case .applied = memo else {
+        Issue.record("the memo was told: \(memo)")
+        return
+      }
+      guard case .rejected(let message, _) = await send.value else {
+        Issue.record("the sender was not told that First isn't live")
+        return
+      }
+      #expect(message.hasPrefix("First isn't live right now"))
+    }
+  }
+
+  /// The post is on the board, so nobody hears an error, also not a client that asked for no
+  /// reply and takes the first graph or error for the answer.
+  @Test(arguments: [["First"], ["First", "Second"]])
+  func aPostIsPostedThoughSomeWhoWatchAreNotLive(titles: [String]) async throws {
+    let staged = LockIsolated<[UUID: String]>([:])
     let store = GraphStore(
-      onSessionAlive: { node, _ in
-        if node.id == second.value { await gate.pass() }
-        return false
-      },
-      onAppendMemory: { _, _ in },
+      onSessionAlive: { _, _ in false },
+      onAppendMemory: { id, text in staged.withValue { $0[id] = text } },
       onMailroomEnabled: { true })
-    let first = await finishedWatcher(in: store, "First")
-    let other = await finishedWatcher(in: store, "Second")
-    second.setValue(other)
+    var watchers: [UUID] = []
+    for title in titles { watchers.append(await finishedWatcher(in: store, title)) }
+    let (window, bystander) = (Window(), Window())
+    for one in [window, bystander] { await store.addConnection(id: one.id, connection: one) }
+    let opened = await window.events.count
+    let given = LockIsolated<[OwnReply]>([])
 
-    let post = Task { await store.handle(.mailroomPost(text: "news", topic: nil, from: nil)) }
-    await gate.reached()
-    let memo = await store.handle(.memoNode(first, text: "a note", from: nil))
-    await gate.open()
+    let post = await store.handle(
+      .mailroomPost(text: "news", topic: nil, from: nil), from: window.id,
+      reply: ReplySlip { reply in given.withValue { $0.append(reply) } })
 
-    guard case .applied = memo else {
-      Issue.record("the memo was told: \(memo)")
+    guard case .applied(let graph) = post else {
+      Issue.record("the post was told: \(post)")
       return
     }
-    guard case .rejected(let message, _) = await post.value else {
-      Issue.record("the post was not told that First isn't live")
+    #expect(graph.mailroom.map(\.body) == ["news"])
+    #expect(await window.events.dropFirst(opened).map(\.kindName) == ["graphChanged"])
+    #expect(await bystander.errors.isEmpty)
+    for id in watchers { #expect(staged.value[id]?.contains("news") == true) }
+    guard case .accepted(nil, let note?) = given.value.first, given.value.count == 1 else {
+      Issue.record("\(given.value)")
       return
     }
-    #expect(message.hasPrefix("First isn't live right now"))
+    #expect(note.hasPrefix(titles.joined(separator: ", ") + " "))
+    #expect(note.contains("live right now"))
+  }
+
+  @Test
+  func aPostThatIsNotMadeIsStillRefused() async throws {
+    let store = GraphStore(
+      onSessionAlive: { _, _ in false }, onAppendMemory: { _, _ in }, onMailroomEnabled: { true })
+    _ = await finishedWatcher(in: store, "First")
+    let given = LockIsolated<[OwnReply]>([])
+    let post = await store.handle(
+      .mailroomPost(text: " ", topic: nil, from: nil), from: nil,
+      reply: ReplySlip { reply in given.withValue { $0.append(reply) } })
+    guard case .rejected = post else {
+      Issue.record("an empty post was told: \(post)")
+      return
+    }
+    #expect(given.value == [.refused("mail post refused: empty note")])
   }
 
   /// Every command ends by typing what is waiting. What does not get in stays on the queue,
@@ -98,37 +175,31 @@ struct OwnRefusalTests {
   /// was told it went through prints from that graph.
   @Test
   func aChangeBesideSomebodysErrorStillGetsItsGraph() async throws {
-    let gate = Gate()
-    let second = LockIsolated<UUID?>(nil)
-    let store = GraphStore(
-      onSessionAlive: { node, _ in
-        if node.id == second.value { await gate.pass() }
-        return false
-      },
-      onAppendMemory: { _, _ in },
-      onMailroomEnabled: { true })
-    let first = await finishedWatcher(in: store, "First")
-    let other = await finishedWatcher(in: store, "Second")
-    second.setValue(other)
-    let window = Window()
-    await store.addConnection(id: window.id, connection: window)
-    let opened = await window.events.count
+    try await RemoteDaemons.$rampOverride.withValue(true) {
+      let gate = Gate()
+      let (store, first) = await refusingBehind(gate)
+      let window = Window()
+      await store.addConnection(id: window.id, connection: window)
+      let opened = await window.events.count
 
-    let post = Task { await store.handle(.mailroomPost(text: "news", topic: nil, from: nil)) }
-    await gate.reached()
-    let slip = ReplySlip { reply in
-      try? await window.sendFrame(JSONEncoder().encode(DaemonEvent.reply(id: window.id, reply)))
-    }
-    let memo = await store.handle(
-      .memoNode(first, text: "a note", from: nil), from: window.id, reply: slip)
-    await gate.open()
-    _ = await post.value
+      let send = Task {
+        await store.handle(.messageNode(first, text: "news", from: nil, followUp: true))
+      }
+      await gate.reached()
+      let slip = ReplySlip { reply in
+        try? await window.sendFrame(JSONEncoder().encode(DaemonEvent.reply(id: window.id, reply)))
+      }
+      let memo = await store.handle(
+        .memoNode(first, text: "a note", from: nil), from: window.id, reply: slip)
+      let heard = await window.events.dropFirst(opened).prefix(2).map(\.kindName)
+      await gate.open()
+      _ = await send.value
 
-    guard case .applied = memo else {
-      Issue.record("the memo was told: \(memo)")
-      return
+      guard case .applied = memo else {
+        Issue.record("the memo was told: \(memo)")
+        return
+      }
+      #expect(heard == ["errorOccurred", "graphChanged"])
     }
-    let heard = await window.events.dropFirst(opened).prefix(2).map(\.kindName)
-    #expect(heard == ["errorOccurred", "graphChanged"])
   }
 }
