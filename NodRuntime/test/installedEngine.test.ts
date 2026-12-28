@@ -72,7 +72,8 @@ describe("versions", () => {
     chmodSync(program, 0o755);
     expect(await readVersion(program)).toBe("1.23.4");
     expect(await readVersion("/nowhere/codex")).toBeUndefined();
-  });
+    // `readVersion` has a limit of its own, and a busy Mac needs seconds to start a program.
+  }, 20_000);
 });
 
 describe("readiness", () => {

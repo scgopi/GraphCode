@@ -1,6 +1,6 @@
 // The real `graphcode-nod` process with an engine that is a script, so a test can end it anywhere.
 // NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { EngineSession } from "../src/engine";
 import { EventLog } from "../src/eventLog";
@@ -30,7 +30,7 @@ class ScriptedEngine extends FakeEngine {
   isReady?: boolean;
   wake?: () => Promise<EngineSession | undefined>;
 
-  /** NOD_TEST_WAKE: an engine that opens with a message. It "opens", is "slow" to, or "fails" to. */
+  /** NOD_TEST_WAKE: an engine that opens with a message. It "opens", "fails" to, or is "held" until the file "open" is there. */
   constructor(private how = process.env.NOD_TEST_WAKE) {
     super();
     if (!how) return;
@@ -38,7 +38,7 @@ class ScriptedEngine extends FakeEngine {
     this.wake = async () => {
       if (this.isReady || how === "fails") return undefined;
       appendFileSync(join(state, "waking"), "1\n");
-      if (how === "slow") await Bun.sleep(500);
+      while (how === "held" && !existsSync(join(state, "open"))) await Bun.sleep(10);
       this.isReady = true;
       return { conversationID: "conv-1", model: "m" };
     };
@@ -68,6 +68,8 @@ class ScriptedEngine extends FakeEngine {
         await never;
       }
       if (stuck && text.includes("WORK")) await never;
+      // After the failure, and by this process's own clock.
+      if (text.includes("END")) setTimeout(() => process.kill(process.pid, "SIGTERM"), 50);
       if (text.includes("FAIL")) return { lastMessage: "", failure: { kind: "engineError", message: "broken" } };
       return { lastMessage: "ok" };
     });

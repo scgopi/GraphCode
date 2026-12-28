@@ -35,9 +35,9 @@ function loop() {
   const log = () => linesOf<NodEventRecord>(join(state, "events.jsonl"));
   const all = <T extends NodEvent["type"]>(type: T) => log().filter((r): r is Of<T> => r.type === type);
   const received = () => linesOf<{ text: string; attachments: { reference: string }[] }>(join(state, "received.jsonl"));
-  const until = async (what: string, holds: () => boolean) => {
+  const until = async (what: string, holds: () => boolean | Promise<boolean>) => {
     const giveUp = performance.now() + 25_000;
-    while (!holds()) {
+    while (!(await holds())) {
       if (performance.now() > giveUp) throw new Error(`never: ${what}\n${JSON.stringify(received())}\n${log().slice(-6).map((r) => JSON.stringify(r)).join("\n")}`);
       await Bun.sleep(10);
     }
@@ -73,10 +73,20 @@ function loop() {
     until("quiet", () => {
       const records = log();
       const ends = records.filter((r) => r.type === "turnEnded").length;
-      return ends > 0 && records.findLastIndex((r) => r.type === "turnEnded") > records.findLastIndex((r) => r.type === "turnStarted" || r.type === "sessionStarted") && kept().queue === undefined;
+      return ends > 0 && records.findLastIndex((r) => r.type === "turnEnded") > records.findLastIndex((r) => r.type === "turnStarted" || r.type === "sessionStarted") && isDone();
     });
-  const kept = () => (JSON.parse(readFileSync(join(state, "conversation.json"), "utf8")).waiting ?? {}) as Record<string, unknown> & { queue?: { text: string; held?: boolean; origin: string }[] };
-  return { root, state, work, start, command, send, end, until, quiet, all, log, received, kept, exited: () => child.exited };
+  /** On its way from the queue to its turn, a message is only in `current`. */
+  const isDone = () => ["queue", "current", "checking"].every((what) => kept()[what] === undefined);
+  const conversation = join(state, "conversation.json");
+  // The log names a new session before the first save.
+  const kept = () => ((existsSync(conversation) && JSON.parse(readFileSync(conversation, "utf8")).waiting) || {}) as Record<string, unknown> & { queue?: { text: string; held?: boolean; origin: string }[] };
+  const listening = () =>
+    new Promise<boolean>((resolve) => {
+      const socket = connect(join(state, "control.sock"));
+      socket.on("error", () => resolve(false));
+      socket.on("connect", () => (resolve(true), socket.end()));
+    });
+  return { root, state, work, start, listening, isDone, command, send, end, until, quiet, all, log, received, kept, exited: () => child.exited };
 }
 
 const isCarryOn = (text: string) => text.includes("A restart cut off your last turn");
@@ -325,7 +335,7 @@ describe.each(signals)("an engine that opens with a message, ended by %s", (sign
 
   test("while it opens: the message was not sent, and is sent as it was", async () => {
     const nod = loop();
-    await nod.start({ env: wake("slow") });
+    await nod.start({ env: wake("held") });
     await nod.send("one");
     await nod.until("it opens", () => existsSync(join(nod.state, "waking")));
     await nod.end(signal);
@@ -375,10 +385,11 @@ test("a stop while the engine opens sends nothing and keeps the note for the nex
   await nod.send("one");
   await nod.quiet();
   await nod.end("SIGTERM");
-  await nod.start({ resume: true, env: { NOD_TEST_WAKE: "slow" } });
+  await nod.start({ resume: true, env: { NOD_TEST_WAKE: "held" } });
   await nod.send("two");
   await nod.until("it opens", () => existsSync(join(nod.state, "waking")));
   await nod.command({ type: "stop" });
+  writeFileSync(join(nod.state, "open"), "");
   await nod.until("the stop", () => nod.all("turnEnded").length === 2);
   await nod.send("three");
   await nod.until("the message", () => nod.received().length === 1);
@@ -388,10 +399,8 @@ test("a stop while the engine opens sends nothing and keeps the note for the nex
 test("an engine that ends a moment before the runtime does not make the turn a failed one", async () => {
   const nod = loop();
   await nod.start();
-  await nod.send("FAIL");
-  await nod.until("turn 1", () => nod.received().length === 1);
-  await Bun.sleep(100);
-  await nod.end("SIGTERM");
+  await nod.send("FAIL and END");
+  await nod.exited();
   expect(nod.all("failure")).toEqual([]);
   await nod.start({ resume: true });
   await nod.until("the carry-on turn", () => nod.received().length === 2);
@@ -426,7 +435,7 @@ describe("ended at every step", () => {
       if (!ended) await nod.end(signal);
       await nod.exited();
       await nod.start({ resume: true });
-      await nod.until(`all after ${die}`, () => nod.received().some((r) => request(r.text).endsWith("three")) && nod.kept().queue === undefined && nod.kept().current === undefined);
+      await nod.until(`all after ${die}`, () => nod.received().some((r) => request(r.text).endsWith("three")) && nod.isDone());
       const got = nod.received().map((r) => request(r.text));
       const direct = got.filter((text) => !text.startsWith("again:"));
       const order = [...new Set(got.map((text) => text.replace("again:", "")))];
@@ -446,7 +455,7 @@ describe("a kill between two steps", () => {
   test("of a stop or a failure does not bring the turn back", async () => {
     const stopped = loop();
     await stopped.start({ stuck: true, die: "SIGKILL after queueChanged" });
-    await stopped.until("the socket", () => existsSync(join(stopped.state, "control.sock")));
+    await stopped.until("the socket", stopped.listening);
     await stopped.send("WORK");
     await stopped.until("turn 1", () => stopped.received().length === 1);
     await stopped.send("waits");
@@ -466,7 +475,7 @@ describe("a kill between two steps", () => {
   test("of an approved plan keeps the plan", async () => {
     const nod = loop();
     await nod.start({ die: "SIGKILL after planResolved" });
-    await nod.until("the socket", () => existsSync(join(nod.state, "control.sock")));
+    await nod.until("the socket", nod.listening);
     void nod.command({ type: "runPlan", planID: "p", mode: "here", steps: [{ id: "1", text: "Add a type", files: [], editedByHuman: false }] }).catch(() => {});
     await nod.exited();
     await nod.start({ resume: true });
@@ -477,7 +486,7 @@ describe("a kill between two steps", () => {
   test("of a message sent into the running turn keeps it, and one the agent had is told again", async () => {
     const nod = loop();
     await nod.start({ stuck: true, die: "SIGKILL after queueChanged" });
-    await nod.until("the socket", () => existsSync(join(nod.state, "control.sock")));
+    await nod.until("the socket", nod.listening);
     await nod.send("WORK");
     await nod.until("turn 1", () => nod.received().length === 1);
     await nod.send("now");
@@ -500,14 +509,13 @@ describe("what is saved", () => {
     await nod.until("turn 1", () => nod.received().length === 1);
     await nod.send("two");
     await nod.end("SIGKILL");
-    const socket = join(nod.state, "control.sock");
     const comesEarly = async (text: string, slow: string) => {
-      const before = Bun.file(socket).lastModified;
       void nod.start({ resume: true, env: { NOD_TEST_SLOW: slow } }).catch(() => {});
-      await nod.until("a new socket", () => existsSync(socket) && Bun.file(socket).lastModified !== before);
+      // The file is still there from the process before; only a new one answers.
+      await nod.until("a new socket", nod.listening);
       await nod.send(text);
     };
-    await comesEarly("early", "5000");
+    await comesEarly("early", "60000");
     await nod.end("SIGKILL");
     expect(nod.all("sessionStarted").length).toBe(1);
     await comesEarly("later", "300");
