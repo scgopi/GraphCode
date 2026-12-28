@@ -82,6 +82,8 @@ struct NodComposerTextView: NSViewRepresentable {
     textView.placeholder = placeholder
 
     let scroll = ComposerScrollView()
+    scroll.contentView = ComposerClipView()
+    scroll.verticalScrollElasticity = .none
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
@@ -123,11 +125,11 @@ struct NodComposerTextView: NSViewRepresentable {
     guard let textView = nsView.documentView as? NSTextView else { return nil }
     let proposed = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     let width = proposed ?? max(nsView.frame.width, 1)
-    return CGSize(
-      width: width,
-      height: Self.height(
-        forUsedHeight: Self.usedHeight(of: textView.string, width: width, style: style),
-        style: style, maximum: maximumHeight))
+    let height = Self.height(
+      forUsedHeight: Self.usedHeight(of: textView.string, width: width, style: style),
+      style: style, maximum: maximumHeight)
+    // AppKit rounds the text view up to whole pixels and the box to the nearest one.
+    return CGSize(width: width, height: height.rounded(.up))
   }
 
   /// Measured on a scratch layout, never the live one: SwiftUI asks for sizes it will not
@@ -203,15 +205,31 @@ struct NodComposerTextView: NSViewRepresentable {
   final class ComposerScrollView: NSScrollView {
     override func layout() {
       super.layout()
-      guard let textView = documentView as? NSTextView else { return }
-      if textView.frame.height <= contentView.bounds.height + 0.5 {
-        if contentView.bounds.origin != .zero {
-          contentView.scroll(to: .zero)
-          reflectScrolledClipView(contentView)
-        }
+      guard let textView = documentView as? ComposerTextView else { return }
+      if textView.fits(contentView.bounds.size) {
+        showFromTheTop()
       } else {
         textView.scrollRangeToVisible(textView.selectedRange())
       }
+    }
+
+    func showFromTheTop() {
+      guard contentView.bounds.origin != .zero else { return }
+      contentView.scroll(to: .zero)
+      reflectScrolledClipView(contentView)
+    }
+  }
+
+  /// AppKit counts the space under a line when it scrolls to the caret, which it does after
+  /// every key, and so scrolled past the end and moved a text that fits.
+  final class ComposerClipView: NSClipView {
+    override func scroll(to newOrigin: NSPoint) {
+      var origin = newOrigin
+      if let textView = documentView as? ComposerTextView {
+        let end = textView.fits(bounds.size) ? 0 : textView.frame.height - bounds.height
+        origin.y = min(max(origin.y, 0), max(end, 0))
+      }
+      super.scroll(to: origin)
     }
   }
 
@@ -219,6 +237,23 @@ struct NodComposerTextView: NSViewRepresentable {
     weak var coordinator: Coordinator?
     var placeholder = ""
     var style: NodTokens.TextStyle?
+
+    override func setFrameSize(_ newSize: NSSize) {
+      super.setFrameSize(newSize)
+      guard let scroll = enclosingScrollView as? ComposerScrollView,
+        fits(scroll.contentView.bounds.size)
+      else { return }
+      scroll.showFromTheTop()
+    }
+
+    /// The view can be taller than its text by the space under the last line.
+    func fits(_ box: NSSize) -> Bool {
+      guard box.height > 0 else { return false }
+      if frame.height <= box.height + 0.5 { return true }
+      guard let style, frame.height <= box.height + style.lineSpacing + 1 else { return false }
+      let needed = NodComposerTextView.usedHeight(of: string, width: frame.width, style: style)
+      return needed <= box.height + 0.5
+    }
 
     /// ⌘⏎ never reaches `insertNewline` — AppKit treats it as a key equivalent — so it is
     /// caught here first.

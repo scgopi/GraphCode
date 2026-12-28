@@ -100,9 +100,28 @@ struct NodComposerHeightTests {
   @Test
   func aBoxWhoseTextFitsIsNeverLeftScrolled() throws {
     let (box, _) = try type("first\nsecond")
-    box.contentView.scroll(to: NSPoint(x: 0, y: line))
+    box.contentView.setBoundsOrigin(NSPoint(x: 0, y: line))
     box.needsLayout = true
     box.layoutSubtreeIfNeeded()
+
+    #expect(visible(box).minY <= 0.5)
+  }
+
+  /// AppKit may give the text view the space under its last line, which the box leaves out.
+  /// It can do so before the box is laid out or after.
+  @Test(arguments: [true, false])
+  func aTextViewWithSpaceUnderItsLastLineStaysAtTheTop(boxIsLaidOutLast: Bool) throws {
+    let (box, text) = try type("first\nsecond")
+    let spacing = NodTokens.Typography.body.lineSpacing
+
+    text.setFrameSize(NSSize(width: text.frame.width, height: tall(2) + spacing))
+    box.contentView.setBoundsOrigin(NSPoint(x: 0, y: spacing))
+    if boxIsLaidOutLast {
+      box.needsLayout = true
+      box.layoutSubtreeIfNeeded()
+    } else {
+      text.setFrameSize(NSSize(width: text.frame.width, height: tall(2) + spacing))
+    }
 
     #expect(visible(box).minY <= 0.5)
   }
@@ -115,6 +134,21 @@ struct NodComposerHeightTests {
     #expect(abs(box.frame.height - tall(2)) < 2)
     #expect(visible(box).height >= tall(2) - 1)
     #expect(visible(box).minY <= 0.5)
+  }
+
+  /// Every key asks AppKit to show the caret, also a key that does not make the box grow.
+  @Test
+  func theFirstLineStaysWhileTheSecondIsTyped() throws {
+    for typed in ["first\ns", "first\nse", "first\nsecond"] {
+      let (box, _) = try type(typed)
+      #expect(visible(box).minY <= 0.5)
+    }
+  }
+
+  @Test
+  func aLongDraftIsNotScrolledPastItsEnd() throws {
+    let (box, text) = try type((1...10).map { "line \($0)" }.joined(separator: "\n"))
+    #expect(visible(box).maxY <= text.frame.height + 0.5)
   }
 
   /// The visible part of the text view, in its own coordinates.
