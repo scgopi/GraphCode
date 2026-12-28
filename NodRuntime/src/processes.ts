@@ -12,24 +12,38 @@ export function elapsedSeconds(text: string): number {
   return clock!.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86_400;
 }
 
+const startedAt = Date.now() - process.uptime() * 1000;
+/** Every `ps` that may be in the answer of another one: they are no part of a command. */
+const ownLooks = new Set<number | undefined>();
+let looking = 0;
+
 function rows(): Promise<Row[]> {
+  looking += 1;
   return new Promise((resolve) => {
     const ps = execFile("ps", ["-axo", "pid=,ppid=,etime="], (error, out) => {
+      const own = new Set(ownLooks);
+      looking -= 1;
+      if (looking === 0) ownLooks.clear();
       if (error) return resolve([]);
       resolve(
         out.split("\n").flatMap((line) => {
           const [pid, parent, etime] = line.trim().split(/\s+/);
-          return pid && parent && etime && Number(pid) !== ps.pid ? [{ pid: Number(pid), parent: Number(parent), seconds: elapsedSeconds(etime) }] : [];
+          return pid && parent && etime && !own.has(Number(pid)) ? [{ pid: Number(pid), parent: Number(parent), seconds: elapsedSeconds(etime) }] : [];
         }),
       );
     });
+    ownLooks.add(ps.pid);
   });
 }
 
 /** What this process started, directly or not, no earlier than `since`. */
 async function startedSince(since: number, root: number): Promise<number[]> {
+  const asked = Date.now();
   const all = await rows();
-  const oldest = (Date.now() - since) / 1000 + 1;
+  // On a busy Mac `ps` starts late or answers late. The age it gives this process says when it looked.
+  const age = all.find((row) => row.pid === process.pid)?.seconds ?? 0;
+  const looked = Math.min(Date.now(), Math.max(asked, startedAt + age * 1000));
+  const oldest = (looked - since) / 1000 + 1;
   const found: number[] = [];
   const visit = (parent: number) => {
     for (const row of all) {
