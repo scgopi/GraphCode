@@ -400,7 +400,6 @@ extension NodRowBuilder {
       let shown = NodPromptText.shown(prompt.text)
       let text = markdown(
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
-      // The gap over it is its own: its time and buttons appear there.
       made.add(
         "prompt", gap: NodTokens.Space.xl,
         .prompt(prompt, origin: turn.origin, text: text, at: turn.startedAt, place.version))

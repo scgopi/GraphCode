@@ -87,7 +87,9 @@ struct NodModeMenu: View {
         }
       }
       NodMenuLine()
-      NodMenuRow(symbol: "lock", title: Text("Commands that never ask")) {
+      NodMenuRow(
+        symbol: "lock", title: Text("Commands that never ask").font(NodMenuMetrics.choiceFont)
+      ) {
         store.send(.settingsTapped)
         onDone()
       }
@@ -182,7 +184,8 @@ struct NodModelMenu: View {
   private func group(_ offer: NodEngineOffer) -> some View {
     let isOpen = opened == offer.engine
     NodMenuRow(
-      symbol: isOpen ? "chevron.down" : "chevron.right", title: Text(offer.title),
+      symbol: isOpen ? "chevron.down" : "chevron.right",
+      title: Text(offer.title).font(NodMenuMetrics.choiceFont),
       hint: offer.statusWords
     ) { opened = isOpen ? nil : offer.engine }
     .accessibilityValue(isOpen ? "Open" : "Closed")
@@ -192,7 +195,7 @@ struct NodModelMenu: View {
           .font(.nod(size: 12.5))
           .foregroundStyle(NodStyle.secondary)
           .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 4, leading: 33, bottom: 6, trailing: 9))
+          .padding(EdgeInsets(top: 4, leading: NodMenuMetrics.textInset, bottom: 6, trailing: 9))
       }
       switch offer.status {
       case .signedIn:
@@ -260,7 +263,7 @@ struct NodChoiceRow: View {
           .font(.nod(size: 11, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .opacity(isOn ? 1 : 0)
-          .frame(width: 14)
+          .frame(width: NodMenuMetrics.iconWidth)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
