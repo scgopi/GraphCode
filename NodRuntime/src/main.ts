@@ -42,7 +42,7 @@ export function chosenEngine(stateDir: string): NodEngineKind | undefined {
   return isEngine(kind) ? kind : undefined;
 }
 
-export function makeEngine(kind: NodEngineKind): Engine {
+export function engineFor(kind: NodEngineKind): Engine {
   if (kind === "copilot") {
     return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime() });
   }
@@ -53,7 +53,7 @@ export function makeEngine(kind: NodEngineKind): Engine {
   });
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], makeEngine = engineFor): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
