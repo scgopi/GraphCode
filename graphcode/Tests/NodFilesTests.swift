@@ -572,8 +572,11 @@ struct NodFilesRenderTests {
       try await Task.sleep(for: .milliseconds(150))
     }
     let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: rep)
-    #expect(NodSetupRenderTests.distinctColours(rep) > 3)
+    #expect(
+      await eventually {
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return NodSetupRenderTests.distinctColours(rep) > 3
+      })
     let folder = URL(fileURLWithPath: "/tmp/nod-chat-renders")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }
     try #require(rep.representation(using: .png, properties: [:]))

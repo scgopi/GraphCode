@@ -44,9 +44,16 @@ struct NodMessageListTests {
       style: NodMarkdownStyle())
   }
 
-  private func settle() async throws {
-    try await Task.sleep(for: .milliseconds(150))
-    controller.table.layoutSubtreeIfNeeded()
+  private func eventually(_ holds: () -> Bool) async -> Bool {
+    await graphcodeTests.eventually {
+      controller.table.layoutSubtreeIfNeeded()
+      return holds()
+    }
+  }
+
+  /// The rows of every turn are there, and the heights they were given have settled.
+  private func shows(turns: Int) -> Bool {
+    controller.rows.first?.id == "1.prompt" && controller.rows.last?.turn == turns
   }
 
   private var place: CGFloat { controller.scroll.contentView.bounds.minY }
@@ -64,10 +71,9 @@ struct NodMessageListTests {
   func aLongChatOpensAtItsEndAndDrawsOnlyWhatIsInView() async throws {
     controller.submit(input(chat(turns: 400)))
     #expect(!controller.rows.isEmpty, "the newest turns are there at once")
-    try await settle()
+    #expect(await eventually { shows(turns: 400) && abs(distanceToEnd) < 1 })
     #expect(controller.rows.count > 1500)
     #expect(controller.rows.first?.id == "1.prompt")
-    #expect(abs(distanceToEnd) < 1)
     var views = 0
     controller.table.enumerateAvailableRowViews { _, _ in views += 1 }
     #expect(views < 60)
@@ -77,21 +83,26 @@ struct NodMessageListTests {
   @Test
   func aShortChatSitsNextToTheMessageBoxAndStaysThereWhenThePaneGrows() async throws {
     controller.submit(input(chat(turns: 1)))
-    try await settle()
-    #expect(place < -100)
+    let isNextToTheBox = {
+      let last = controller.table.rect(ofRow: controller.rows.count - 1).maxY
+      return abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1
+    }
+    #expect(await eventually { shows(turns: 1) && place < -100 && isNextToTheBox() })
     #expect(model.isAtBottom)
     let last = controller.table.rect(ofRow: controller.rows.count - 1).maxY
-    #expect(abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1)
 
     window.setContentSize(NSSize(width: 900, height: 700))
-    try await settle()
-    #expect(abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1)
+    #expect(
+      await eventually {
+        controller.scroll.contentView.bounds.height == 700
+          && abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1
+      })
   }
 
   @Test
   func theArrowKeysMoveFromMessageToMessage() async throws {
     controller.submit(input(chat(turns: 30)))
-    try await settle()
+    #expect(await eventually { shows(turns: 30) && abs(distanceToEnd) < 1 })
     model.moveKey(0)
     #expect(model.keyRow == "30.prompt")
     model.moveKey(-1)
@@ -112,40 +123,43 @@ struct NodMessageListTests {
     model.scrollToRow("61.prompt", 0)
     asked.transcript = chat(turns: 90).transcript
     controller.submit(asked)
-    try await settle()
-    try await settle()
-    let index = try #require(controller.rows.firstIndex { $0.id == "61.prompt" })
-    #expect(abs(controller.table.rect(ofRow: index).minY - place) < 1)
+    #expect(
+      await eventually {
+        guard let index = controller.rows.firstIndex(where: { $0.id == "61.prompt" }) else {
+          return false
+        }
+        return abs(controller.table.rect(ofRow: index).minY - place) < 1
+      })
   }
 
   @Test
   func anArrivingAnswerKeepsItsEndInView() async throws {
     for words in stride(from: 5, through: 400, by: 40) {
-      controller.submit(input(chat(turns: 6, last: String(repeating: "word ", count: words))))
-      try await settle()
-      #expect(abs(distanceToEnd) < 1)
+      let next = input(chat(turns: 6, last: String(repeating: "word ", count: words)))
+      let rows = NodRowBuilder().update(next).rows
+      controller.submit(next)
+      #expect(await eventually { controller.rows == rows && abs(distanceToEnd) < 1 })
     }
   }
 
   @Test
   func aReaderFurtherUpIsNotMovedByNewText() async throws {
     controller.submit(input(chat(turns: 40)))
-    try await settle()
+    #expect(await eventually { shows(turns: 40) && abs(distanceToEnd) < 1 })
     scroll(to: 1500)
-    try await settle()
-    #expect(!model.isAtBottom)
+    #expect(await eventually { !model.isAtBottom })
     let row = controller.table.row(at: NSPoint(x: 1, y: place))
     let id = controller.rows[row].id
     let offset = place - controller.table.rect(ofRow: row).minY
-    controller.submit(input(chat(turns: 40, last: String(repeating: "word ", count: 900))))
-    try await settle()
+    let next = input(chat(turns: 40, last: String(repeating: "word ", count: 900)))
+    let rows = NodRowBuilder().update(next).rows
+    controller.submit(next)
+    #expect(await eventually { controller.rows == rows })
     let now = try #require(controller.rows.firstIndex { $0.id == id })
     #expect(abs(place - controller.table.rect(ofRow: now).minY - offset) < 1)
 
     model.scrollToBottom()
-    try await settle()
-    #expect(abs(distanceToEnd) < 1)
-    #expect(model.isAtBottom)
+    #expect(await eventually { abs(distanceToEnd) < 1 && model.isAtBottom })
   }
 
   @Test
@@ -154,13 +168,15 @@ struct NodMessageListTests {
     controller.makeRow = { row in
       AnyView(GrowingRow(growing: growing, isTall: row.id == "3.actions"))
     }
+    let height = { () -> CGFloat? in
+      controller.rows.firstIndex { $0.id == "3.actions" }.map {
+        controller.table.rect(ofRow: $0).height - controller.rows[$0].gap
+      }
+    }
     controller.submit(input(chat(turns: 4)))
-    try await settle()
-    let row = try #require(controller.rows.firstIndex { $0.id == "3.actions" })
-    #expect(controller.table.rect(ofRow: row).height == 30 + controller.rows[row].gap)
+    #expect(await eventually { shows(turns: 4) && height() == 30 })
     growing.isOpen = true
-    try await settle()
-    #expect(controller.table.rect(ofRow: row).height == 200 + controller.rows[row].gap)
+    #expect(await eventually { height() == 200 })
   }
 
   @Test

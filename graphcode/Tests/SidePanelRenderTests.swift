@@ -48,8 +48,11 @@ struct SidePanelRenderTests {
     try await Task.sleep(for: .milliseconds(120))
     host.layoutSubtreeIfNeeded()
     let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: rep)
-    #expect(NodSetupRenderTests.distinctColours(rep) > 3)
+    #expect(
+      await eventually {
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return NodSetupRenderTests.distinctColours(rep) > 3
+      })
     let folder = URL(fileURLWithPath: "/tmp/nod-chat-renders")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }
     try #require(rep.representation(using: .png, properties: [:]))
@@ -190,11 +193,15 @@ struct SidePanelRenderTests {
     window.isReleasedWhenClosed = false
     window.contentView = host
     host.layoutSubtreeIfNeeded()
+    #expect(
+      await eventually {
+        host.layoutSubtreeIfNeeded()
+        return window.firstResponder is NSTextView
+      }, "the side chat's message box has the keyboard")
     try await Task.sleep(for: .milliseconds(400))
     host.layoutSubtreeIfNeeded()
     let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: rep)
-    #expect(window.firstResponder is NSTextView, "the side chat's message box has the keyboard")
     guard FileManager.default.fileExists(atPath: "/tmp/nod-chat-renders") else { return }
     try rep.representation(using: .png, properties: [:])?
       .write(to: URL(fileURLWithPath: "/tmp/nod-chat-renders/\(name).png"))

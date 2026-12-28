@@ -325,8 +325,7 @@ struct NodStatesRenderTests {
       style: NodMarkdownStyle())
     search.open(input)
     search.query = "works"
-    try await Task.sleep(for: .milliseconds(300))
-    #expect(search.count == "7 of 7")
+    #expect(await eventually { search.count == "7 of 7" })
     search.move(by: -2)
     let match = try #require(search.current)
     list.query = "works"
