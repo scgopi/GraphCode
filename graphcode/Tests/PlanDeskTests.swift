@@ -91,7 +91,7 @@ private func until(_ words: String, _ isTrue: () -> Bool) async throws {
   Issue.record("never happened: \(words)")
 }
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct PlanDeskTests {
   private static let chat = UUID()
 

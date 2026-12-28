@@ -265,7 +265,7 @@ struct PlanRequestTests {
   }
 }
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct PlanRelayTests {
   @Test
   func theSignInIsPutOnAndTheRestStays() async throws {
