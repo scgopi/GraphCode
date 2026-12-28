@@ -79,7 +79,7 @@ the defaults, which allow more. That makes this the most urgent area.
 | --- | --- | --- |
 | `claudePermissionMode`, `copilotPermissions`, `codexApprovals`, `openCodePermissions`, `piProjectTrust`, `antigravityPermissions` | Sent | Decide each launch |
 | `copilotPreferredVersion` | Sent | Launch argument. The host checks it with `normalizedCopilotPreferredVersion` |
-| `defaultBackend` | Sent; `nod` only with `nod` below | Loops made by the CLI. Without Nod the host keeps its own |
+| `defaultBackend` | Sent, except `nod` | Loops made by the CLI. With `nod` the host keeps its own, since the Mac cannot show such a chat yet |
 | `autoSelectsModel` | Sent | Model of each launch |
 | `briefsSessionsAboutTheGraph` | Sent | Launch text |
 | `endsResolvedSessionsAfterMinutes` | Sent, 0 to 10080 | The host's daemon ends the sessions |
@@ -122,8 +122,8 @@ when `GraphcodeSettings` or `NodSettings` has a field that is in no list.
   daemon writes, since a new event would break older apps.
 - Four refusals name `~/.graphcode/settings.json` (`GraphStore.swift` 1289, 3151, 3294, 3333).
   On a marked host they say "in Settings on the Mac" instead.
-- `nod` on a host's project is refused in words at creation while the Mac has Nod off or its
-  files have not arrived (`NodAvailability`).
+- `nod` on a host's project is refused in words at creation, by the Mac and by the host itself,
+  also when Nod is on and its files are there (`NodAvailability`).
 
 ## 2. Followed templates
 

@@ -325,11 +325,10 @@ public actor HandoverDirector: HandoverService {
       let status = try await setup.status()
       guard let healthy = status["healthy"] else { throw HostSetupError.nothingToUpdate }
       // Put there with this very version, so by a Mac that had the same files.
-      if status["nod"] == nil {
-        try await setup.addNod(
-          from: files, to: healthy, listed: DelegatedProjects(directory: supportDirectory))
-      }
-      return .ended(nil)
+      if status["nod"] != nil { return .ended(nil) }
+      let isThere = try await setup.addNod(
+        from: files, to: healthy, listed: DelegatedProjects(directory: supportDirectory))
+      return isThere ? .ended(nil) : .waits
     } catch {
       return .ended(error)
     }

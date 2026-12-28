@@ -12,8 +12,8 @@ extension HostSettings {
     piProjectTrust = settings.piProjectTrust.rawValue
     antigravityPermissions = settings.antigravityPermissions.rawValue
     copilotPreferredVersion = settings.normalizedCopilotPreferredVersion ?? ""
-    defaultBackend =
-      settings.defaultBackend == .nod && !hasNod ? nil : settings.defaultBackend.rawValue
+    // Nod does not run on another machine.
+    defaultBackend = settings.defaultBackend == .nod ? nil : settings.defaultBackend.rawValue
     nod = hasNod ? HostNodSettings(settings.nod) : nil
     autoSelectsModel = settings.autoSelectsModel
     briefsSessionsAboutTheGraph = settings.briefsSessionsAboutTheGraph
@@ -71,9 +71,7 @@ extension HostSettings {
       result.settings[keyPath: path] = value
     }
     if let defaultBackend {
-      if let backend = CLISessionBackendKind(rawValue: defaultBackend),
-        backend != .nod || nod != nil
-      {
+      if let backend = CLISessionBackendKind(rawValue: defaultBackend), backend != .nod {
         result.settings.defaultBackend = backend
       } else {
         result.unusable.append(CodingKeys.defaultBackend.rawValue)
@@ -102,7 +100,6 @@ extension HostSettings {
   var withoutNod: HostSettings {
     var copy = self
     copy.nod = nil
-    if copy.defaultBackend == CLISessionBackendKind.nod.rawValue { copy.defaultBackend = nil }
     return copy
   }
 

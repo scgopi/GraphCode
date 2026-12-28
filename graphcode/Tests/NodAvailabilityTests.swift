@@ -69,33 +69,28 @@ struct NodAvailabilityTests {
   }
 
   /// The host's own daemon: its Mac has to have Nod on, and the files have to be there.
-  @Test func aHostTakesNodLoopsOnceItsMacHasNodOnAndTheFilesAreThere() async {
-    func create() async -> String? {
-      await store(at: "/p").handle(
-        .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod))
-      ).refusal
-    }
+  /// The Mac cannot show such a loop's chat yet.
+  @Test(arguments: [true, false])
+  func aHostRefusesNodAlsoWhenItsMacHasItOnAndTheFilesAreThere(isOn: Bool) async {
     await NodAvailability.$hostOverride.withValue(true) {
-      await withNod(false) {
-        #expect(await create()?.contains("is not enabled on this install yet") == true)
-      }
-      await withNod {
-        #expect(await create() == nil)
-        await NodRuntimeLocator.$binaryHere.withValue(nil) {
-          #expect(await create()?.contains("has not arrived on this machine yet") == true)
-        }
+      await withNod(isOn) {
+        let refusal = await store(at: "/p").handle(
+          .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod))
+        ).refusal
+        #expect(refusal?.contains("can't run on remote machines yet") == true)
       }
     }
   }
 
-  @Test func nodAsTheUsualAgentGoesToAHostOnlyWithNodItself() async throws {
+  @Test func nodIsNeverAHostsUsualAgent() async throws {
     try await withNod {
       let mac = GraphcodeSettings(defaultBackend: .nod)
-      let settings = HostSettings(mac, namesSessions: false, hasNod: true)
-      #expect(settings.defaultBackend == "nod")
-      #expect(settings.applied(to: GraphcodeSettings()).settings.defaultBackend == .nod)
-      #expect(settings.withoutNod.defaultBackend == nil)
-      #expect(HostSettings(mac, namesSessions: false).defaultBackend == nil)
+      var settings = HostSettings(mac, namesSessions: false, hasNod: true)
+      #expect(settings.nod != nil)
+      #expect(settings.defaultBackend == nil)
+      settings.defaultBackend = "nod"
+      let own = GraphcodeSettings(defaultBackend: .codex)
+      #expect(settings.applied(to: own).settings.defaultBackend == .codex)
     }
   }
 

@@ -162,6 +162,23 @@ struct HostSupplierTests {
     #expect(await toOld.problems.nod == nil)
   }
 
+  @Test
+  func aRuleChangedWhileTheOldOneIsOnItsWayGoesOnTheNextPass() async {
+    let host = Host()
+    let settings = Settings()
+    let supplier = supplier(settings)
+    let next = strict()
+    await supplier.connected(capabilities: Self.everything) {
+      if await host.got.isEmpty { settings.set(next) }
+      try await host.take($0)
+    }
+    #expect(await host.got == [.hostSettings(HostSettings())])
+    #expect(await !supplier.hasConfirmedSettings())
+    await supplier.refresh { [] }
+    #expect(await host.got == [.hostSettings(HostSettings()), .hostSettings(next)])
+    #expect(await supplier.hasConfirmedSettings())
+  }
+
   // MARK: - The files they are read from
 
   private func withDirectory(_ body: (URL) throws -> Void) throws {

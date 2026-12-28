@@ -15,6 +15,8 @@ public enum NodRuntimeLocator {
 
   /// Wins over both overrides, for the task of one test: suites run side by side.
   @TaskLocal static var rampHere: Bool?
+  /// For a test that turns Nod off and on under running work.
+  @TaskLocal static var switchHere: (@Sendable () -> Bool)?
   @TaskLocal static var binaryHere: URL?
 
   /// Present while `FeatureRamps.nod` is on for this install. The app mirrors the ramp
@@ -39,7 +41,7 @@ public enum NodRuntimeLocator {
   /// Whether Nod may be created or launched at all on this install. A host does as its Mac said
   /// last.
   public static var isRampedOn: Bool {
-    if let isOn = rampHere ?? rampOverride { return isOn }
+    if let isOn = switchHere?() ?? rampHere ?? rampOverride { return isOn }
     guard !isTestHost else { return false }
     return HostSettingsFile().hasNod ?? FileManager.default.fileExists(atPath: rampFlag.path)
   }

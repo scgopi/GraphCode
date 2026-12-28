@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 
@@ -44,6 +45,7 @@ struct HostUpdateWholeTests: ProjectHubTesting {
           retry: .milliseconds(200), pause: { _ in }, isReleased: true,
           updateTiming: .init(
             settling: .milliseconds(50), look: .milliseconds(50), firstPause: .milliseconds(100)),
+          nodTiming: .init(look: .milliseconds(100)),
           report: report)
         made.director = director
         return director
@@ -81,6 +83,15 @@ struct HostUpdateWholeTests: ProjectHubTesting {
 
   private func isUpdated(_ world: World) async -> Bool {
     await settles { world.host.healthy?.hasPrefix("0.1.92-") == true }
+  }
+
+  /// A function of its own: beside the closures of `#expect` in one test, Swift 6.4 gave this
+  /// one the code of another.
+  private func lookUntilChecked(_ world: World) async {
+    _ = await settles {
+      await world.mac.registry.followHosts()
+      return world.host.steps.contains("check")
+    }
   }
 
   @Test(arguments: [["relay.v1"], []])
@@ -123,6 +134,31 @@ struct HostUpdateWholeTests: ProjectHubTesting {
       #expect(
         problem()?.contains("SHA256SUMS-nod does not list") == true, "steps \(world.host.steps)")
       #expect(!world.host.steps.contains("start"))
+    }
+  }
+
+  @Test func nodTurnedOffAndOnAgainWhileAHostGetsItStillReachesThatHost() async throws {
+    let isOn = LockIsolated(true)
+    let ramp: @Sendable () -> Bool = { isOn.value }
+    try await NodRuntimeLocator.$switchHere.withValue(ramp) {
+      try await withWorld(version: "0.1.92") { world in
+        world.host.put("healthy", "0.1.92-0badc0de")
+        world.host.hold("status")
+        await world.begin()
+        #expect(await settles { world.host.steps.contains("status") })
+        // The host is asked before its link counts as connected.
+        #expect(await settles { await world.state == .connected })
+        let before = await world.window.hosts.count
+        isOn.setValue(false)
+        world.host.letOn()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!world.host.steps.contains("check"))
+        isOn.setValue(true)
+        await lookUntilChecked(world)
+        #expect(world.host.steps.contains("check"), "steps \(world.host.steps)")
+        let since = await world.window.hosts.dropFirst(before).compactMap(\.first).map(\.state)
+        #expect(since.allSatisfy { $0 == .connected }, "a new connection would bring them too")
+      }
     }
   }
 

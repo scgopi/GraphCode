@@ -45,18 +45,10 @@ public enum NodAvailability {
 
   /// The part of `refusal` that is about where the project's loops run.
   public static func placeRefusal(forProjectAt path: String?) -> Refusal? {
-    if isHost { return refusalOnHost }
+    // Also with Nod on and its files here: no Mac can show a chat from here yet.
+    if isHost { return .remoteMachine }
     guard let path, RemoteProjectLocation.parse(projectPath: path) != nil else { return nil }
     return missing(forProjectAt: path) ?? .remoteMachine
-  }
-
-  /// A host has neither an app nor a ramp of its own: its Mac says whether Nod is on, and puts
-  /// the files there.
-  private static var refusalOnHost: Refusal? {
-    guard NodRuntimeLocator.isRampedOn else { return .notEnabled }
-    return NodRuntimeLocator.binaryURL() == nil
-      ? .missingThere("\(CLISessionBackendKind.nod.fullName) has not arrived on this machine yet")
-      : nil
   }
 
   /// What this Mac's daemon wrote down about the host that owns the project at `path`.
