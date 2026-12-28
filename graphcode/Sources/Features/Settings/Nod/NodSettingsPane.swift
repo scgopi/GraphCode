@@ -190,7 +190,6 @@ struct NodSettingsPane: View {
             .frame(width: 100)
             .multilineTextAlignment(.trailing)
         }
-        .help("For Codex and OpenCode, which report tokens and no dollars. 0 is no limit.")
       }
     } header: {
       Text("Spend cap")
@@ -199,6 +198,8 @@ struct NodSettingsPane: View {
         "Applies to Timed loops and Composite children; 0 is no cap. A loop that reaches it "
           + "stops and says so on its card. Copilot reports premium requests instead of "
           + "dollars and is capped by its plan."
+          + (NodEngine.offered.contains(where: \.isInstalledProgram)
+            ? " Codex and OpenCode report tokens only: their limit counts in every chat." : "")
       )
       .font(.caption2)
       .foregroundStyle(.secondary)

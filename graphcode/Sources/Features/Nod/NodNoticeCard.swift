@@ -81,7 +81,7 @@ struct NodNoticeCard: View {
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
     case .spendCap(let limit):
-      Button(limit.map { "Allow \($0) more" } ?? "Allow as much again") {
+      Button(allowMore(limit)) {
         store.send(.continueTapped)
       }
       .buttonStyle(NodButtonStyle(weight: .primary))
@@ -100,6 +100,12 @@ struct NodNoticeCard: View {
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
     }
+  }
+
+  private func allowMore(_ limit: String?) -> String {
+    guard let limit else { return "Allow as much again" }
+    return limit.hasSuffix(" tokens")
+      ? "Allow \(limit.dropLast(" tokens".count)) more tokens" : "Allow \(limit) more"
   }
 
   @ViewBuilder

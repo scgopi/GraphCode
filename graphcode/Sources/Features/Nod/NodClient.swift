@@ -181,18 +181,19 @@ struct NodSettingsClient: Sendable {
   var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// The service one chat goes on with, whatever Settings says for the others.
   var chooseEngine:
-    @Sendable (_ engine: NodEngine, _ model: String?, _ stateDirectory: URL) async throws -> Void = {
-      engine, model, directory in
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try Data(engine.rawValue.utf8)
-      .write(to: directory.appendingPathComponent("engine"), options: .atomic)
-    let chosen = directory.appendingPathComponent("engine-model")
-    if let model {
-      try Data(model.utf8).write(to: chosen, options: .atomic)
-    } else {
-      try? FileManager.default.removeItem(at: chosen)
-    }
-  }
+    @Sendable (_ engine: NodEngine, _ model: String?, _ stateDirectory: URL) async throws -> Void =
+      {
+        engine, model, directory in
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(engine.rawValue.utf8)
+          .write(to: directory.appendingPathComponent("engine"), options: .atomic)
+        let chosen = directory.appendingPathComponent("engine-model")
+        if let model {
+          try Data(model.utf8).write(to: chosen, options: .atomic)
+        } else {
+          try? FileManager.default.removeItem(at: chosen)
+        }
+      }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.

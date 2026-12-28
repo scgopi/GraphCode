@@ -203,7 +203,7 @@ struct NodSettingsTests {
   }
 
   @Test(arguments: [
-    #""engine":"codex""#, #""engine":"claude","engineID":"codex""#,
+    #""engine":"later""#, #""engine":"claude","engineID":"later""#,
   ])
   func anEngineFromANewerBuildCostsNoOtherSettingAndSurvivesASave(engine: String) throws {
     let json = """
@@ -223,10 +223,30 @@ struct NodSettingsTests {
     let nod = try #require(
       (try JSONSerialization.jsonObject(with: saved) as? [String: Any])?["nod"] as? [String: Any])
     #expect(nod["engine"] as? String == "claude")
-    #expect(nod["engineID"] as? String == "codex")
+    #expect(nod["engineID"] as? String == "later")
 
     settings.nod.engine = .copilotSDK
     #expect(settings.nod.unrecognizedEngine == nil)
+  }
+
+  @Test(arguments: [NodEngine.codex, .openCode])
+  func anInstalledProgramIsSavedWhereAnOlderReleaseDoesNotLook(engine: NodEngine) throws {
+    var settings = NodSettings(engine: .copilotSDK, shell: .never, tokenCap: 500)
+    settings.engine = engine
+
+    let saved = try JSONEncoder().encode(settings)
+    let nod = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    #expect(nod["engine"] as? String == "copilot")
+    #expect(nod["engineID"] as? String == engine.rawValue)
+
+    var read = try JSONDecoder().decode(NodSettings.self, from: saved)
+    #expect(read == settings)
+    #expect(read.engine == engine && read.tokenCap == 500 && read.shell == .never)
+
+    read.engine = .claudeAgentSDK
+    let back = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any])
+    #expect(back["engine"] as? String == "claude" && back["engineID"] == nil)
   }
 
   @Test

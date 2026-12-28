@@ -227,8 +227,10 @@ extension NodEngine {
     }
   }
 
+  @TaskLocal static var offeredOverride: [NodEngine]?
+
   /// The engines this install may use.
   static var offered: [NodEngine] {
-    allCases.filter { $0.ramp.map { FeatureRamps.isEnabled($0) } ?? true }
+    offeredOverride ?? allCases.filter { $0.ramp.map { FeatureRamps.isEnabled($0) } ?? true }
   }
 }

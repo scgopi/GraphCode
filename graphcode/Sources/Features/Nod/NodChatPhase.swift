@@ -72,7 +72,8 @@ enum NodNotice: Equatable {
       switch failure.kind {
       case .signInExpired: self = .signInRejected(state.engine)
       case .spendCap:
-        self = .spendCap(failure.message.firstMatch(of: /\$\d+(?:\.\d+)?|[\d,]+ tokens/).map { String($0.0) })
+        self = .spendCap(
+          failure.message.firstMatch(of: /\$\d+(?:\.\d+)?|[\d,]+ tokens/).map { String($0.0) })
       case .contextFull:
         self = .nearlyFull(percent: Self.percent(transcript.usage?.contextUsed ?? 1))
       case .permissionUnavailable: self = .failed(failure.message)

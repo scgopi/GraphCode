@@ -14,7 +14,8 @@ enum NodChatPresentation {
     }
     if transcript.session?.engine.isInstalledProgram == true {
       let count = transcript.totalTokens
-      return count == 0 ? nil : "\(count.formatted(.number.locale(Locale(identifier: "en_US")))) tokens"
+      return count == 0
+        ? nil : "\(count.formatted(.number.locale(Locale(identifier: "en_US")))) tokens"
     }
     guard transcript.totalCostUSD > 0 else { return nil }
     return String(format: "$%.2f", transcript.totalCostUSD)

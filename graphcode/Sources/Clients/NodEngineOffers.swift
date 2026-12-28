@@ -110,7 +110,9 @@ enum NodEngineOffers {
   static func status(of program: NodProgramState) -> NodEngineOffer.Status {
     if !program.isInstalled { return .notInstalled }
     if program.problem == nil { return .signedIn }
-    if program.fit == "tested" || program.fit == "newer", !program.isSignedIn { return .notSignedIn }
+    if program.fit == "tested" || program.fit == "newer", !program.isSignedIn {
+      return .notSignedIn
+    }
     return .unusable(program.problem ?? "")
   }
 
@@ -168,7 +170,9 @@ enum NodEngineOffers {
         of: URL(fileURLWithPath: invocation[0]), Array(invocation.dropFirst()))
     else { return }
     // A login shell may print words of its own first.
-    guard let line = data.split(separator: UInt8(ascii: "\n")).last.map({ Data($0) }) else { return }
+    guard let line = data.split(separator: UInt8(ascii: "\n")).last.map({ Data($0) }) else {
+      return
+    }
     let found = states(from: line)
     guard !found.isEmpty else { return }
     try? FileManager.default.createDirectory(
