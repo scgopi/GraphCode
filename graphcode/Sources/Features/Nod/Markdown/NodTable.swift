@@ -15,6 +15,12 @@ struct NodTable: Equatable {
   static let foldAbove = 12
   static let foldedRows = 8
 
+  /// Tells it from the other tables of an answer.
+  var name: String {
+    let titles = columns.map { plain($0.title) }.filter { !$0.isEmpty }
+    return titles.isEmpty ? "\(rows.count) rows" : titles.prefix(3).joined(separator: ", ")
+  }
+
   // MARK: Copying
 
   private func plain(_ text: NSAttributedString) -> String {

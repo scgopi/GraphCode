@@ -8,6 +8,19 @@ struct NodAnswer: Equatable {
   var seconds: TimeInterval
   var isNewest: Bool
   var canFork = false
+  var tables: [NodPlacedTable] = []
+
+  var when: String {
+    guard let endedAt else { return "" }
+    let took = NodChatPresentation.elapsed(seconds: Int(seconds))
+    return NodMoment.short(endedAt) + (seconds >= 1 ? ", took \(took)" : "")
+  }
+}
+
+/// A table of an answer, by the row that shows it.
+struct NodPlacedTable: Equatable, Identifiable {
+  var id: String
+  var table: NodTable
 }
 
 /// A loop that began as a copy of this chat.
@@ -84,6 +97,11 @@ struct NodRow: Equatable, Identifiable {
     case .prompt, .activity, .answerActions: return true
     default: return false
     }
+  }
+
+  var part: NodMessagePart {
+    if case .prompt = content { return NodMessagePart(turn: turn, isPrompt: true) }
+    return NodMessagePart(turn: turn, isPrompt: false)
   }
 
   var isProse: Bool { if case .prose = content { return true } else { return false } }
@@ -384,7 +402,7 @@ extension NodRowBuilder {
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
       // The gap over it is its own: its time and buttons appear there.
       made.add(
-        "prompt", gap: 0,
+        "prompt", gap: NodTokens.Space.xl,
         .prompt(prompt, origin: turn.origin, text: text, at: turn.startedAt, place.version))
     } else if turn.origin == .timer || turn.origin == .goalCheck {
       made.add(
@@ -465,7 +483,11 @@ extension NodRowBuilder {
           NodAnswer(
             message: answer, endedAt: turn.endedAt,
             seconds: turn.endedAt.map { $0.timeIntervalSince(turn.startedAt) } ?? 0,
-            isNewest: isNewest, canFork: place.canFork)))
+            isNewest: isNewest, canFork: place.canFork,
+            tables: made.rows.compactMap {
+              guard case .table(let table) = $0.content else { return nil }
+              return NodPlacedTable(id: $0.id, table: table)
+            })))
     }
     if !turn.isRunning { addDocuments(changes, to: &made) }
     if isStopped {
