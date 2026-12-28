@@ -177,7 +177,8 @@
       case "subscription_sharing_invalid_user": problem = .signedOut
       case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable":
         problem = .unavailable
-      case "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported":
+      case "subscription_sharing_unsupported_capability",
+        "subscription_sharing_route_not_supported":
         problem = .refused
       default:
         switch status {

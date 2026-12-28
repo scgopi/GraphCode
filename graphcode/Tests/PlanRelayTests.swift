@@ -238,13 +238,15 @@ struct PlanRequestTests {
   @Test
   func theModelIsTheOneOpenAIReads() {
     func model(_ text: String) -> String? { PlanJSON.model(of: Data(text.utf8)) }
-    #expect(model(#"{"a":[{"model":"no"}],"model":"x","b":{"model":"no"},"c":"\"model\":"}"#) == "x")
+    #expect(
+      model(#"{"a":[{"model":"no"}],"model":"x","b":{"model":"no"},"c":"\"model\":"}"#) == "x")
     #expect(model(#"{"model":"x","model":"y"}"#) == nil)
     #expect(model(#"{"model":"x","mod\u0065l":"y"}"#) == nil)
     #expect(model(#"{"model":1}"#) == nil)
     #expect(model(#"[{"model":"x"}]"#) == nil)
     #expect(model("") == nil)
-    #expect(PlanJSON.model(of: Data(#"{"model":"x"}"#.utf16.flatMap { [UInt8($0 & 255), 0] })) == nil)
+    #expect(
+      PlanJSON.model(of: Data(#"{"model":"x"}"#.utf16.flatMap { [UInt8($0 & 255), 0] })) == nil)
   }
 
   @Test
@@ -310,13 +312,14 @@ struct PlanRelayTests {
       try? await Task.sleep(for: .seconds(30))
       connection.cancel()
     }
+    let began = ContinuousClock.now
     let connection = rig.connect()
     await connection.write(rig.text())
     var said = ""
     while !said.contains("data: one"), let data = await connection.read() {
       said += String(decoding: data, as: UTF8.self)
     }
-    #expect(said.contains("data: one"))
+    #expect(said.contains("data: one") && ContinuousClock.now - began < .seconds(15))
     connection.cancel()
     try await until("OpenAI hears that Codex went away") { rig.openAI.left == 1 }
   }
@@ -327,6 +330,7 @@ struct PlanRelayTests {
       await connection.write(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 500\r\n\r\n"
           + "data: one\n\n")
+      try? await Task.sleep(for: .milliseconds(300))
       connection.cancel()
     }
     let said = await rig.ask()
@@ -461,8 +465,67 @@ struct PlanRelayTests {
     var limits = PlanRelay.Limits()
     limits.toBegin = .milliseconds(300)
     let rig = try await Rig(limits: limits) { _, _, _ in try? await Task.sleep(for: .seconds(30)) }
+    let began = ContinuousClock.now
     #expect(await rig.ask().hasPrefix("HTTP/1.1 502"))
+    #expect(ContinuousClock.now - began < .seconds(15))
     #expect(rig.notices.all.map(\.problem) == [.unreachable])
+  }
+
+  @Test
+  func aStrangerCannotKeepTheRelayBusy() async throws {
+    var limits = PlanRelay.Limits()
+    limits.toRead = .seconds(2)
+    limits.connections = 1
+    let rig = try await Rig(limits: limits) { _, _, connection in await connection.events(1) }
+    let began = ContinuousClock.now
+    // Said at once, without the body that was announced.
+    let announced =
+      "POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer no\r\nContent-Length: 9\r\n\r\n"
+    #expect(await rig.say(announced).hasPrefix("HTTP/1.1 401"))
+
+    try await until("it is gone") { await rig.relay.connectionCount == 0 }
+    let silent = rig.connect()
+    await silent.write("POST")
+    try await until("the silent one is there") { await rig.relay.connectionCount == 1 }
+    #expect(await rig.ask() == "")
+    #expect(await silent.read() == nil)
+    #expect(ContinuousClock.now - began < .seconds(15))
+    try await until("that one is gone too") { await rig.relay.connectionCount == 0 }
+    #expect(await rig.ask().hasPrefix("HTTP/1.1 200"))
+  }
+
+  @Test
+  func aChatThatIsOverIsNotAdmitted() async throws {
+    let rig = try await Rig { _, _, connection in await connection.events(1) }
+    let isAdmitted = await rig.relay.admit(UUID(), key: "another", bytes: 1) {}
+    guard case .no(let failure) = isAdmitted else {
+      Issue.record("it was admitted")
+      return
+    }
+    #expect(failure.status == 401)
+  }
+
+  @Test
+  func aTokenThatStaysTheSameIsNotTriedAgain() async throws {
+    let openAI = StandInOpenAI { _, _, connection in await connection.answer(401, error("no")) }
+    let relay = PlanRelay(
+      token: { _ in ChatGPTSecret("same") }, models: [model], service: try await openAI.start())
+    let pass = try await relay.open(limit: 0) { _ in }
+    var request = URLRequest(url: try #require(URL(string: pass.address + "/responses")))
+    request.httpMethod = "POST"
+    request.setValue("Bearer \(pass.key)", forHTTPHeaderField: "Authorization")
+    request.httpBody = Data("{\"model\":\"\(model)\"}".utf8)
+    let (_, response) = try await URLSession.shared.data(for: request)
+    #expect((response as? HTTPURLResponse)?.statusCode == 401)
+    #expect(openAI.requests.count == 1)
+    await relay.close(pass.key)
+  }
+
+  @Test
+  func onlyThisMacReachesIt() async throws {
+    let rig = try await Rig { _, _, connection in await connection.events(1) }
+    #expect(canConnect(to: rig.port))
+    for address in otherAddresses() { #expect(!canConnect(to: rig.port, at: address)) }
   }
 
   @Test
@@ -518,17 +581,34 @@ struct PlanRelayTests {
     }
   }
 
-  private func canConnect(to port: UInt16) -> Bool {
+  private func canConnect(to port: UInt16, at host: String = "127.0.0.1") -> Bool {
     let descriptor = socket(AF_INET, SOCK_STREAM, 0)
     defer { close(descriptor) }
     var address = sockaddr_in()
     address.sin_family = sa_family_t(AF_INET)
     address.sin_port = port.bigEndian
-    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    address.sin_addr.s_addr = inet_addr(host)
     return withUnsafePointer(to: &address) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
         connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
       }
+    }
+  }
+
+  /// The addresses under which others see this Mac.
+  private func otherAddresses() -> [String] {
+    var first: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&first) == 0 else { return [] }
+    defer { freeifaddrs(first) }
+    return sequence(first: first, next: { $0?.pointee.ifa_next }).compactMap { entry in
+      guard let address = entry?.pointee.ifa_addr, address.pointee.sa_family == AF_INET else {
+        return nil
+      }
+      let number = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+        $0.pointee.sin_addr
+      }
+      let text = String(cString: inet_ntoa(number))
+      return text.hasPrefix("127.") ? nil : text
     }
   }
 

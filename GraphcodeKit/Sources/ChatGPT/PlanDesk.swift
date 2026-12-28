@@ -92,6 +92,9 @@
 
     private func serve(_ descriptor: Int32) {
       _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+      var noSignal: Int32 = 1
+      setsockopt(
+        descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
       guard rules.isNod(descriptor), let line = lines.open(descriptor) else {
         Darwin.close(descriptor)
         return
@@ -183,9 +186,6 @@
       self.closed = closed
       (received, continuation) = AsyncStream<Data>.makeStream(
         bufferingPolicy: .bufferingOldest(16))
-      var noSignal: Int32 = 1
-      setsockopt(
-        descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
       _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
       source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
       source.setCancelHandler { Darwin.close(descriptor) }

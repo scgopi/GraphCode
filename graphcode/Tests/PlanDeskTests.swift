@@ -136,6 +136,24 @@ struct PlanDeskTests {
   }
 
   @Test
+  func aChatThatIsGoneRaisesNoSignal() async throws {
+    let path = socketPath()
+    let desk = try PlanDesk(
+      path: path, relay: StandInRelay(),
+      rules: .init(
+        isNod: { descriptor in
+          var isQuiet: Int32 = 0
+          var size = socklen_t(MemoryLayout<Int32>.size)
+          getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &isQuiet, &size)
+          return isQuiet != 0
+        }, isChat: { _ in true }, account: { nil }, tokenLimit: { 0 }))
+    defer { desk.close() }
+    let chat = try #require(Chat(path))
+    #expect(await chat.ask("{\"account\":true}")?.contains("isSignedIn") == true)
+    chat.end()
+  }
+
+  @Test
   func thisProgramIsNotNod() async throws {
     let path = socketPath()
     let desk = try PlanDesk(

@@ -64,6 +64,7 @@
     }
 
     var isListening: Bool { listening != nil }
+    var connectionCount: Int { connections.count }
 
     // MARK: Chats
 
@@ -149,7 +150,7 @@
     }
 
     private func add(_ connection: NWConnection, _ id: UUID) -> Bool {
-      guard !chats.isEmpty, connections.count < limits.connections else { return false }
+      guard connections.count < limits.connections else { return false }
       connections[id] = connection
       return true
     }

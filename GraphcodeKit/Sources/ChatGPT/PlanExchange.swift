@@ -15,7 +15,7 @@
       "transfer-encoding", "upgrade",
     ]
     static let notPassedBack: Set<String> = [
-      "alt-svc", "connection", "content-encoding", "content-length", "keep-alive", "location",
+      "alt-svc", "connection", "content-encoding", "content-length", "keep-alive",
       "set-cookie", "trailer", "transfer-encoding", "upgrade",
     ]
     private static let largestLine = 8 * 1024 * 1024
