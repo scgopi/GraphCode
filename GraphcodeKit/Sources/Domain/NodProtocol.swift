@@ -138,6 +138,8 @@ public struct NodBrief: Codable, Equatable, Sendable {
   public enum Kind: String, Codable, Sendable {
     case compositeChild
     case fork
+    /// Context for a side chat, never sent as a message.
+    case sideChat
   }
 
   /// Where a fork branches: the parent's engine conversation, cut after `messageID`.

@@ -13,6 +13,7 @@ import { FakeEngine, tick, until } from "./fakeEngine";
 interface Setup {
   loopType?: LoopType;
   inherit?: NodBrief;
+  sideChat?: NodBrief;
   resume?: string;
   goal?: string;
   settings?: Partial<NodSettings>;
@@ -41,6 +42,7 @@ function setup(engine: FakeEngine, options: Setup = {}) {
     goal: options.goal,
     unattended: options.unattended,
     inherit: options.inherit,
+    sideChat: options.sideChat,
     resume: options.resume,
   });
   const types = () => records.map((r) => r.type);
@@ -449,5 +451,44 @@ describe("goal loops", () => {
     await runtime.whenIdle();
     expect(engine.turns.length).toBe(3);
     expect(records.at(-1)).toMatchObject({ type: "activity", line: "Goal not met after 2 checks · waiting for you" });
+  });
+});
+
+describe("side chat", () => {
+  const brief: NodBrief = {
+    kind: "sideChat",
+    text: "Person: build the thing\n\nNod: built",
+    attachments: [],
+    fork: { conversationID: "main-conv", messageID: "" },
+  };
+
+  test("copies the main conversation and sends nothing by itself", async () => {
+    const engine = new FakeEngine();
+    const { runtime, types } = setup(engine, { sideChat: brief });
+    await runtime.start();
+    await tick();
+    expect(engine.started?.forkFrom).toBe("main-conv");
+    expect(engine.started?.systemAppend).toContain("This is a side chat");
+    expect(engine.started?.systemAppend).not.toContain("built");
+    expect(engine.turns).toEqual([]);
+    expect(types()).toEqual(["sessionStarted"]);
+  });
+
+  test("gives an engine that cannot copy the main chat's words, also when resumed", async () => {
+    for (const resume of [undefined, "side-conv"]) {
+      const engine = new FakeEngine();
+      engine.canFork = false;
+      const { runtime } = setup(engine, { sideChat: brief, resume });
+      await runtime.start();
+      expect(engine.started?.systemAppend).toContain("Nod: built");
+    }
+  });
+
+  test("continues its own conversation when resumed", async () => {
+    const engine = new FakeEngine();
+    const { runtime } = setup(engine, { sideChat: brief, resume: "side-conv" });
+    await runtime.start();
+    expect(engine.started?.resume).toBe("side-conv");
+    expect(engine.started?.forkFrom).toBeUndefined();
   });
 });

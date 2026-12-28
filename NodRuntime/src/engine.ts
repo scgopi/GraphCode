@@ -82,6 +82,8 @@ export interface ModelListing {
 
 export interface Engine {
   readonly kind: NodEngineKind;
+  /** Whether `EngineStart.forkFrom` works on this engine. */
+  readonly canFork: boolean;
   start(options: EngineStart): Promise<EngineSession>;
   /** Runs one turn to its end. Only one turn runs at a time. */
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;

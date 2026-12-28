@@ -207,6 +207,7 @@ struct NodSlashCommand: Equatable, Identifiable {
     .init(name: "goal", detail: "Set or edit the done condition", group: .thisLoop),
     .init(name: "fork", detail: "Branch the conversation from here", group: .thisLoop),
     .init(name: "compact", detail: "Summarise older turns, keep the goal", group: .thisLoop),
+    .init(name: "side", detail: "Ask beside this chat while it works", group: .thisLoop),
     .init(name: "handoff", detail: "Pass a brief to a downstream loop", group: .graph),
     .init(name: "ask", detail: "Message a sibling loop", group: .graph),
     .init(name: "promote", detail: "Turn this Main loop into a type", group: .graph),

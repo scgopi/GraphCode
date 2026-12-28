@@ -348,7 +348,7 @@ struct NodComposerMenuTests {
 
   @Test
   func slashCommandsFilterByPrefixAndKeepTheirGroups() {
-    #expect(NodSlashCommand.matching("").count == 6)
+    #expect(NodSlashCommand.matching("").count == 7)
     #expect(NodSlashCommand.matching("p").map(\.name) == ["promote"])
     #expect(NodSlashCommand.matching("ha").map(\.group) == [.graph])
   }

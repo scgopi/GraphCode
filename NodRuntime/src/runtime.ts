@@ -18,7 +18,7 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate } from "./permissions";
 import type { PresenceReporter } from "./presence";
 import type { NodAttachment, NodCommand, NodDelivery, NodTurnOrigin } from "./protocol";
-import type { NodBrief } from "./brief";
+import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
 import { describeTool } from "./tools";
 
@@ -39,6 +39,8 @@ export interface RuntimeOptions {
   resume?: string;
   /** `--inherit`: sent as turn 1 on a fresh start, never on a resume. */
   inherit?: NodBrief;
+  /** `--side-chat`: context only. Nothing is sent until the person types. */
+  sideChat?: NodBrief;
   /** Timed loops and composite children: nobody is there to answer an ask. */
   unattended?: boolean;
   /** Consecutive "not yet" goal checks before Nod stops and waits for a human. */
@@ -149,14 +151,18 @@ export class NodRuntime {
 
   async start(firstPrompt?: string): Promise<void> {
     const { engine, log, presence, nodeID, cwd } = this.options;
-    const systemAppend = this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined;
+    const { sideChat } = this.options;
+    const notes = [
+      this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
+      sideChat ? sideChatNote(sideChat, engine.canFork) : undefined,
+    ].filter(Boolean);
     const inherit = this.options.resume ? undefined : this.options.inherit;
     const session = await engine.start({
       cwd,
       model: this.options.model,
       resume: this.options.resume,
-      forkFrom: inherit?.fork?.conversationID,
-      systemAppend,
+      forkFrom: this.options.resume ? undefined : (inherit ?? sideChat)?.fork?.conversationID,
+      systemAppend: notes.length ? notes.join("\n\n") : undefined,
       mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
     });
     this.conversationID = session.conversationID;

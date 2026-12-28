@@ -98,6 +98,15 @@ brief as turn 1 with origin `handoff`.
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
 | `fork?` | `{conversationID?, messageID}`: resume the source's engine conversation forked after `messageID` (Claude Agent SDK `resume` + `forkSession`), instead of summarising it |
 
+### Side chats: `--side-chat <path>`
+
+A side chat runs beside a loop's main chat, in the same folder, as a child process of the
+app. It gets the loop's `--node`, but its own `$NOD_STATE`. The brief has `kind: sideChat`,
+and nothing is sent from it: `fork.conversationID` is the main conversation to copy, and
+`text` is what was said in it, which goes into the system prompt on an engine that cannot
+copy. The app passes the flag on every start, also with `--resume`. Standard input carries
+no messages; when it closes, the runtime ends.
+
 ## The graphcode MCP server
 
 `src/mcp/` is the built-in server Nod always mounts (`serverName` = `graphcode`).

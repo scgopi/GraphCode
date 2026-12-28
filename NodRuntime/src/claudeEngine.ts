@@ -83,6 +83,7 @@ const NO_KEY = "Nod needs an Anthropic API key. Add one in Settings â€º Agents â
  */
 export class ClaudeEngine implements Engine {
   readonly kind = "claude" as const;
+  readonly canFork = true;
   private q?: Query;
   private inbox?: Inbox<SDKUserMessage>;
   private start_?: EngineStart;

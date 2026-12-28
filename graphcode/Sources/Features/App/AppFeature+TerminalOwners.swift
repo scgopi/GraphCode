@@ -15,7 +15,7 @@ extension AppFeature {
         return .none
       }
       let closed = terminalSurfaceClient.retireForNewOwner()
-      let open = state.openLoop?.layout.tabs.flatMap(\.surfaces).map(\.id) ?? []
+      let open = state.openLoop?.layout.terminals.map(\.id) ?? []
       if !closed.isDisjoint(with: open) { state.openLoop?.terminalGeneration += 1 }
       return .none
     }

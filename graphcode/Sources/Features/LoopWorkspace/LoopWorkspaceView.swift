@@ -25,6 +25,16 @@ struct LoopWorkspaceView: View {
   var body: some View {
     HStack(spacing: 0) {
       workspace
+      if showsSidePanel {
+        SidePanelView(store: store) { ref in
+          terminal(
+            ref: ref, isActive: store.isSideFocused, isVisible: true, isDimmable: false,
+            onFocus: { store.send(.side(.focused)) },
+            onExit: { store.send(.side(.tabClosed(ref.id))) })
+        }
+        .frame(width: sideWidth)
+        .overlay(alignment: .leading) { sideResizeHandle }
+      }
       // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
       if store.isRailVisible && railHasContent {
         LoopWorkspaceRail(
@@ -55,6 +65,7 @@ struct LoopWorkspaceView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onGeometryChange(for: CGFloat.self, of: \.size.width) { totalWidth = $0 }
     .overlay { expandedBoard }
     .onReceive(CanvasClock.tick) { now = $0 }
     .onChange(of: mailroomHasContent, initial: true) { _, hasContent in
@@ -151,6 +162,11 @@ struct LoopWorkspaceView: View {
           }
       )
   }
+
+  @State private var totalWidth: CGFloat = 0
+  @State private var sideDragWidth: CGFloat?
+
+  @State private var sideDragStart: CGFloat?
 
   /// Whether this loop gives the rail anything to say — see `LoopWorkspaceRail`.
   var railHasContent: Bool {
@@ -267,6 +283,11 @@ struct LoopWorkspaceView: View {
         tabBarIconButton("plus", help: "New tab (plain shell)") {
           store.send(.newTabButtonTapped)
         }
+        if store.hasSidePanel, !store.layout.side.isVisible {
+          tabBarIconButton("sidebar.right", help: "Browser, terminal, diff and side chat (⌥⌘B)") {
+            store.send(.side(.toggled))
+          }
+        }
       }
     }
     .padding(.horizontal, 8)
@@ -347,7 +368,7 @@ struct LoopWorkspaceView: View {
       // only the second half, and two identical black rectangles said neither.
       PaneHeaderView(
         title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
-        isFocused: isFocused && tab.id == store.layout.selectedTabID,
+        isFocused: isFocused && tab.id == store.layout.selectedTabID && !store.isSideFocused,
         detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
         canClose: tab.isSplit,
         onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
@@ -426,7 +447,39 @@ struct LoopWorkspaceView: View {
     }
   }
 
+}
+
+extension LoopWorkspaceView {
   private func terminal(tab: TabLayout, ref: SurfaceRef) -> some View {
+    terminal(
+      ref: ref,
+      // Only *one* surface in the whole workspace is the live one: the showing tab's
+      // focused pane. Every other surface stays mounted and must not hold the keyboard —
+      // including the other half of this tab's own split, which is what stops both panes
+      // drawing a filled cursor as though each of them had it.
+      isActive: tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id
+        && !store.isSideFocused,
+      // Visible is the weaker claim, and the one libghostty renders on: this tab is
+      // showing, whether or not this pane of it has the keyboard. A hidden tab's surfaces
+      // are told so and stop drawing entirely — without that they render frames nobody
+      // can see, at the same thread priority as the pane you're actually looking at.
+      isVisible: tab.id == store.layout.selectedTabID,
+      isDimmable: tab.isSplit,
+      isFocusedInSplit: ref.id == tab.focusedSurface.id,
+      onFocus: { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) },
+      // A plain shell has no success/failure of its own to report — whatever the
+      // process did, the pane's job is done once it exits (including the "process
+      // exited, press any key" screen: closing on ANY exit means that keypress
+      // reaches here and actually dismisses it, instead of only firing when the
+      // surface was force-closed mid-run).
+      onExit: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+  }
+
+  private func terminal(
+    ref: SurfaceRef, isActive: Bool, isVisible: Bool, isDimmable: Bool,
+    isFocusedInSplit: Bool = false, onFocus: @escaping () -> Void,
+    onExit: @escaping () -> Void
+  ) -> some View {
     GhosttyTerminalView(
       // The pane's own id, which is also the key its live surface is held under while
       // some other loop is on screen — see `TerminalSurfaceStore`.
@@ -451,25 +504,15 @@ struct LoopWorkspaceView: View {
       // should open there, not wherever the app process happened to launch from. A
       // global-graph loop belongs to no folder at all: home, the same answer the
       // daemon's `ZmxSessionLauncher.workingDirectory` gives its unattended launches.
-      workingDirectory: store.node.worktreeBinding?.worktreePath
-        ?? (store.projectPath.hasPrefix("graphcode://")
-          ? NSHomeDirectory() : store.projectPath),
+      workingDirectory: store.state.workingDirectory,
       // The graph's own project, for the session briefing — deliberately not the
       // worktree, whose path names a graph that doesn't exist. Every surface gets it,
       // not just the agent's: a remote project's plain-shell tabs open on the remote
       // host, and which host that is lives in this path.
       projectPath: store.projectPath,
-      // Only *one* surface in the whole workspace is the live one: the showing tab's
-      // focused pane. Every other surface stays mounted and must not hold the keyboard —
-      // including the other half of this tab's own split, which is what stops both panes
-      // drawing a filled cursor as though each of them had it.
-      isActive: tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id,
-      // Visible is the weaker claim, and the one libghostty renders on: this tab is
-      // showing, whether or not this pane of it has the keyboard. A hidden tab's surfaces
-      // are told so and stop drawing entirely — without that they render frames nobody
-      // can see, at the same thread priority as the pane you're actually looking at.
-      isVisible: tab.id == store.layout.selectedTabID,
-      onFocusRequested: { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) },
+      isActive: isActive,
+      isVisible: isVisible,
+      onFocusRequested: onFocus,
       // Only the agent pane lingers after its process exits (it holds the loop's
       // resolution, so `.primarySurfaceExited` leaves it mounted) — which left the
       // "Press any key to close" screen with no key that did anything. The keypress is
@@ -482,12 +525,7 @@ struct LoopWorkspaceView: View {
       if ref.launchesClaudeCode {
         store.send(.primarySurfaceExited(succeeded: succeeded))
       } else {
-        // A plain shell has no success/failure of its own to report — whatever the
-        // process did, the pane's job is done once it exits (including the "process
-        // exited, press any key" screen: closing on ANY exit means that keypress
-        // reaches here and actually dismisses it, instead of only firing when the
-        // surface was force-closed mid-run).
-        store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id))
+        onExit()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -496,18 +534,53 @@ struct LoopWorkspaceView: View {
     // terminal look faded. `allowsHitTesting(false)` so the veil never swallows the very
     // click that would focus the pane underneath it.
     .overlay {
-      if tab.isSplit && ref.id != tab.focusedSurface.id {
+      if isDimmable && !isFocusedInSplit {
         Theme.unfocusedPaneVeil.allowsHitTesting(false)
       }
     }
     // The focused pane of a split carries an inset ring as well as the header's tint —
     // at a glance across a four-way split the ring is what you actually see.
     .overlay {
-      if tab.isSplit && ref.id == tab.focusedSurface.id {
+      if isDimmable && isFocusedInSplit {
         Rectangle()
           .stroke(Theme.paneFocusTint.opacity(0.28), lineWidth: 1)
           .allowsHitTesting(false)
       }
     }
+  }
+
+  private var showsSidePanel: Bool { store.hasSidePanel && store.layout.side.isVisible }
+
+  /// The chat keeps enough room to read; the panel gets what is left of a narrow window.
+  private var sideWidth: CGFloat {
+    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    return Self.sideWidth(
+      wanted: sideDragWidth ?? store.layout.side.width.map { CGFloat($0) },
+      available: totalWidth - rail)
+  }
+
+  static func sideWidth(wanted: CGFloat?, available: CGFloat) -> CGFloat {
+    min(max(wanted ?? available * 0.45, 320), max(available - 380, 280))
+  }
+
+  private var sideResizeHandle: some View {
+    Rectangle()
+      .fill(.clear)
+      .frame(width: 8)
+      .contentShape(Rectangle())
+      .pointerStyle(.columnResize)
+      .gesture(
+        // Global, because the handle moves with the edge it drags.
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .onChanged { value in
+            sideDragWidth = (sideDragStart ?? sideWidth) - value.translation.width
+            if sideDragStart == nil { sideDragStart = sideWidth }
+          }
+          .onEnded { _ in
+            store.send(.side(.widthChanged(Double(sideWidth))))
+            sideDragWidth = nil
+            sideDragStart = nil
+          }
+      )
   }
 }

@@ -53,6 +53,7 @@ export interface CopilotEngineOptions {
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
+  readonly canFork = false;
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;

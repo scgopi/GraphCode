@@ -123,6 +123,10 @@ struct GraphcodeCommands: Commands {
       // renames itself to "Close Tab" collides with the item below it, and a menu with
       // the same words twice teaches nobody which key does what.
       Button("Close Pane") {
+        if let open = store.openLoop, open.isSideFocused, let tab = open.layout.side.selectedTab {
+          store.send(.openLoop(.side(.tabClosed(tab.id))))
+          return
+        }
         guard let layout = store.openLoop?.layout, let focused = layout.focusedSurface
         else { return }
         store.send(.openLoop(.paneClosed(tabID: layout.selectedTabID, surfaceID: focused.id)))
@@ -145,6 +149,12 @@ struct GraphcodeCommands: Commands {
       Button("Split Down") { store.send(.openLoop(.splitButtonTapped(direction: .vertical))) }
         .keyboardShortcut("d", modifiers: [.command, .shift])
         .disabled(!hasWorkspace)
+
+      Divider()
+
+      Button("Toggle Side Panel") { store.send(.openLoop(.side(.toggled))) }
+        .keyboardShortcut("b", modifiers: [.command, .option])
+        .disabled(store.openLoop?.hasSidePanel != true)
 
       Divider()
 

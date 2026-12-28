@@ -10,6 +10,7 @@ export class FakeEngine implements Engine {
   started?: EngineStart;
   interrupted = 0;
   model = "fake-model";
+  canFork = true;
   private abort?: () => void;
 
   constructor(

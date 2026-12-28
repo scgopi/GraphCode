@@ -48,6 +48,8 @@ struct NodChatFeature {
     var unavailableCommands: Set<String> = ["fork"]
     /// esc closed the `/` or `@` menu; it stays closed until that word is finished.
     var isMenuDismissed = false
+    /// The next batch is the log from its start: the pane was put back on screen.
+    var isReplaying = false
 
     init(
       nodeID: UUID, stateDirectory: URL? = nil, loopTitle: String, loopType: LoopType,
@@ -86,6 +88,9 @@ struct NodChatFeature {
     /// esc — closes an open menu first, and only then stops Nod.
     case escapePressed
     case stopTapped
+    /// Text written elsewhere, such as the diff's comments. The draft stays as it is.
+    case messageSent(String)
+    case startFailed(String)
     case slashCommandChosen(NodSlashCommand)
     /// `alternate` is ⇥'s other action: attach a running loop, message a finished one.
     case mentionChosen(NodMention, alternate: Bool)
@@ -131,6 +136,8 @@ struct NodChatFeature {
       /// `/handoff`, `/ask`, `/promote` — verbs that act on other loops.
       case graphCommand(name: String, argument: String)
       case messageLoop(UUID)
+      /// `/side`, with the question if one was typed.
+      case sideChat(question: String)
       case editPolicyChosen(NodSettings.EditPolicy)
       /// Nothing is running behind the pane: ask graphcoded to start or resume the session.
       case runtimeNeeded
@@ -162,6 +169,7 @@ struct NodChatFeature {
       switch action {
       case .task:
         let directory = state.stateDirectory
+        state.isReplaying = true
         return .run { send in
           for await batch in nodClient.events(directory) {
             await send(.eventsReceived(batch))
@@ -170,6 +178,10 @@ struct NodChatFeature {
         .cancellable(id: CancelID.events, cancelInFlight: true)
 
       case .eventsReceived(let records):
+        if state.isReplaying {
+          state.transcript = NodTranscript()
+          state.isReplaying = false
+        }
         for record in records { state.transcript.apply(record) }
         return .none
 
@@ -201,6 +213,13 @@ struct NodChatFeature {
 
       case .stopTapped:
         return command(.stop, state)
+
+      case .messageSent(let text):
+        return command(.send(.init(text: text, delivery: .queue)), state)
+
+      case .startFailed(let message):
+        state.sendError = message
+        return .none
 
       case .slashCommandChosen(let slash):
         state.draft = "/\(slash.name) "
@@ -368,6 +387,9 @@ struct NodChatFeature {
         guard let messageID = state.transcript.lastAssistantMessageID else { return .none }
         state.draft = ""
         return .send(.forkMenuToggled(messageID: messageID))
+      case "side":
+        state.draft = ""
+        return .send(.delegate(.sideChat(question: argument)))
       case "handoff", "ask", "promote":
         state.draft = ""
         return .send(.delegate(.graphCommand(name: name, argument: argument)))

@@ -61,6 +61,9 @@ extension LoopWorkspaceFeature {
       state.nodChat?.editPolicy = policy
       return .run { _ in await nodSettings.setEditPolicy(policy) }
 
+    case .sideChat(let question):
+      return .send(.side(.chatAsked(question)))
+
     case .runtimeNeeded:
       return requestNodSession(state)
     }

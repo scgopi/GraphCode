@@ -81,6 +81,11 @@ struct LoopWorkspaceFeature {
     /// the agent pane first appears rather than here, so every place that makes this
     /// state gets it without knowing what a chat is.
     var nodChat: NodChatFeature.State?
+    /// Side chats that have been on screen; the others are only tabs in the layout.
+    var sideChats: IdentifiedArrayOf<NodChatFeature.State> = []
+    var sideDiff: SideDiffFeature.State?
+    /// Whether the keyboard is in the side panel rather than in a pane of the workspace.
+    var isSideFocused = false
     /// Plan cards as the human has edited them, by plan id, so Run as Composite runs
     /// what is on screen rather than what Nod proposed.
     var nodPlanEdits: [String: NodEditablePlan] = [:]
@@ -161,6 +166,9 @@ struct LoopWorkspaceFeature {
     case nodGoalDraftChanged(String?)
     case nodGoalSaved
     case nodGraphActionFailed(String)
+    case side(SidePanelAction)
+    case sideChats(IdentifiedActionOf<NodChatFeature>)
+    case sideDiff(SideDiffFeature.Action)
   }
 
   @Dependency(\.terminalLayoutStore) var terminalLayoutStore
@@ -169,6 +177,8 @@ struct LoopWorkspaceFeature {
   /// `TerminalSurfaceStore` — so without telling it here, a closed pane's terminal would
   /// linger until it aged out of the cache.
   @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
+  @Dependency(\.sideBrowserClient) var sideBrowserClient
+  @Dependency(\.sideChatClient) var sideChatClient
   @Dependency(\.nodSettings) var nodSettings
   @Dependency(\.nodGraphActions) var nodGraphActions
   @Dependency(\.orchestratorClient) var orchestratorClient
@@ -180,11 +190,13 @@ struct LoopWorkspaceFeature {
         let tab = TabLayout(primary: SurfaceRef(id: UUID(), launchesClaudeCode: false))
         state.layout.tabs.append(tab)
         state.layout.selectedTabID = tab.id
+        state.isSideFocused = false
         persist(state)
         return .none
 
       case .tabSelected(let id):
         guard state.layout.tabs[id: id] != nil else { return .none }
+        state.isSideFocused = false
         state.layout.selectedTabID = id
         persist(state)
         return .none
@@ -238,11 +250,13 @@ struct LoopWorkspaceFeature {
         // asked for another shell because you want to type in it. Leaving focus behind
         // would also mean the pane you just created came up dimmed.
         tab.focusedSurfaceID = addition.id
+        state.isSideFocused = false
         state.layout.tabs[id: tab.id] = tab
         persist(state)
         return .none
 
       case .paneFocused(let tabID, let surfaceID):
+        state.isSideFocused = false
         guard var tab = state.layout.tabs[id: tabID], tab.isSplit else { return .none }
         guard tab.focusedSurfaceID != surfaceID else { return .none }
         tab.focusedSurfaceID = surfaceID
@@ -375,7 +389,20 @@ struct LoopWorkspaceFeature {
       case .nodChat(.delegate(let delegate)):
         return nodChatDelegate(&state, delegate)
 
-      case .nodChat:
+      case .nodChat(.eventsReceived(let records)),
+        .sideChats(.element(_, .eventsReceived(let records))):
+        return refreshDiff(after: records, state)
+
+      case .side(let action):
+        return sidePanel(&state, action)
+
+      case .sideChats(.element(let id, .delegate(let delegate))):
+        return sideChatDelegate(&state, id: id, delegate)
+
+      case .sideDiff(.delegate(.send(let message))):
+        return .send(.nodChat(.messageSent(message)))
+
+      case .nodChat, .sideChats, .sideDiff:
         return .none
 
       case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
@@ -389,6 +416,8 @@ struct LoopWorkspaceFeature {
       }
     }
     .ifLet(\.nodChat, action: \.nodChat) { NodChatFeature() }
+    .forEach(\.sideChats, action: \.sideChats) { NodChatFeature() }
+    .ifLet(\.sideDiff, action: \.sideDiff) { SideDiffFeature() }
   }
 
   private func stepPaneFocus(_ state: inout State, by offset: Int) {
@@ -409,7 +438,7 @@ struct LoopWorkspaceFeature {
     persist(state)
   }
 
-  private func persist(_ state: State) {
+  func persist(_ state: State) {
     terminalLayoutStore.save(state.layout, forNode: state.node.id)
   }
 }
