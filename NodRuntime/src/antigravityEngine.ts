@@ -24,7 +24,7 @@ const EDITS = new Set(["write_file", "edit_file"]);
 export interface AntigravityOptions extends InstalledEngineOptions {
   /** Nod's own folder for Antigravity's settings and conversations. The sign-in stays where Antigravity keeps it. */
   home?: string;
-  /** How long a step may be shown before the hook has asked about it. */
+  /** How long Nod waits for what has to come before it calls the start, or a step, wrong. */
   patienceMs?: number;
 }
 
@@ -203,7 +203,7 @@ export class AntigravityEngine extends AcpEngine {
   /** Antigravity falls back to its own agent without a word when it does not find Nod's. */
   private async confirm(sessionId: string, modes: Params | undefined): Promise<void> {
     const { offered } = this.running!;
-    for (let waited = 0; !offered.has(sessionId) && waited < 10_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let waited = 0; !offered.has(sessionId) && waited < (this.options.patienceMs ?? 10_000); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
     const commands = offered.get(sessionId);
     if (!commands || commands.some((name) => !OWN_COMMANDS.has(name))) throw unlike("the agent");
     if (modes?.currentModeId !== "default" || (this.choice("mode")?.currentValue ?? "default") !== "default") throw unlike("the mode");
