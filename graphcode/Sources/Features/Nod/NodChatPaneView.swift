@@ -167,7 +167,8 @@ struct NodChatPaneView: View {
 
   private var facts: NodFileFacts {
     NodFileFacts(
-      directory: store.directory, index: store.files, pullRequests: store.pullRequests)
+      host: store.hosted?.host, directory: store.directory, index: store.files,
+      pullRequests: store.pullRequests)
   }
 
   private func attach(_ url: URL) {
@@ -178,6 +179,7 @@ struct NodChatPaneView: View {
     links.facts = facts
     links.show = { store.send(.delegate(.show($0))) }
     links.ask = { question = $0 }
+    links.tell = { store.send(.startFailed($0)) }
     links.showPicture = { viewer = NodPictureChoice([$0], at: 0) }
     links.goToHeading = { list.scrollToHeading($0) }
     links.goToMessage = goTo
@@ -285,6 +287,12 @@ struct NodChatPaneView: View {
         NodLinkQuestionCard(question: question, project: facts.project) { answer(question, $0) }
       }
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
+      if let hosted = store.hosted, let reason = store.hostAway {
+        Text("No news from \(hosted.host): \(reason). The chat goes on when it is back.")
+          .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
       if let error = store.sendError {
         HStack(spacing: 8) {
           Text(error).font(.nod(size: 13)).foregroundStyle(NodStyle.failed)

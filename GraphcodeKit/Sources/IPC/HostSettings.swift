@@ -118,6 +118,17 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     spendCapUSD = read(.spendCapUSD)
   }
 
+  /// What a host with these starts `node` on. A fork made here keeps its engine only if a host
+  /// has it (`asked` in NodRuntime/src/main.ts does the same).
+  public func start(for node: LoopNode) -> NodStart {
+    let start = onAHost.start(for: node)
+    guard start.engine != .copilotSDK else { return start }
+    return onAHost.start(for: node.loopType, tier: node.modelTier)
+  }
+
+  /// What a host makes of these, but for the lists it keeps itself.
+  public var onAHost: NodSettings { applied(to: NodSettings()) }
+
   /// `own` with these over it. A permission that is missing or unknown counts as the strictest
   /// that can still be answered. `hostNodSettings` in NodRuntime/src/settings.ts does the same.
   func applied(to own: NodSettings) -> NodSettings {

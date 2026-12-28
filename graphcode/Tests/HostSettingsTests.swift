@@ -126,7 +126,8 @@ struct HostSettingsTests {
     #expect(applied.settings.nod.shellAllowlist == ["make *"])
 
     mac.nod.setDefault("gpt-6-sol", on: .copilotSDK, for: .goalBased)
-    for engine in [NodEngine.copilotSDK, .claudeAgentSDK] {
+    mac.nod.setDefault("gpt-6.1-sol", on: .codex, for: .turnBased)
+    for engine in NodEngine.allCases {
       mac.nod.engine = engine
       #expect(
         HostSettings(mac, namesSessions: true, hasNod: true).nod?.modelsByLoopType

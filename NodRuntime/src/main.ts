@@ -71,6 +71,13 @@ export function conversationEngine(stateDir: string): NodEngineKind | undefined 
 /** `LoopType.rawValue` in GraphcodeKit, by the word of `--loop-type`. */
 const settingsKeys: Record<LoopType, string> = { main: "sketch", goal: "goalBased", timed: "timeBased", turn: "turnBased", composite: "composite" };
 
+/** A host runs Copilot whatever a loop was started with elsewhere, and that engine's model means nothing to it. */
+export function asked(values: { engine?: string; model?: string }, settings: NodSettings): { engine: NodEngineKind; model?: string } {
+  const engine = (values.engine ?? settings.engine) as NodEngineKind;
+  if (!isHost() || engine === "copilot") return { engine, model: values.model };
+  return { engine: "copilot" };
+}
+
 /** What a chat runs on: what was chosen in it, then where it was, then what it was launched with. */
 export function chatStart(stateDir: string, asked: { engine: NodEngineKind; model?: string }, settings: NodSettings, loopType: LoopType): { engine: NodEngineKind; model?: string } {
   const own = chosenEngine(stateDir);
@@ -135,7 +142,8 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const settings = loadSettings();
   let latestSettings = settings;
   const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
-  const engineKind = (isHost() ? "copilot" : values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : settings.engine)) as NodEngineKind;
+  const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model }, settings);
+  const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
   if (values.engines) {
@@ -163,7 +171,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     const prompt = values.print === "-" ? readFileSync(0, "utf8") : values.print;
     const engine = makeEngine(engineKind);
     try {
-      const answer = await engine.ask(prompt, values.model);
+      const answer = await engine.ask(prompt, request.model);
       process.stdout.write(answer.endsWith("\n") ? answer : answer + "\n");
       return 0;
     } finally {
@@ -184,7 +192,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const transcript = new Transcript((text) => process.stdout.write(text));
   log.onRecord((record) => transcript.render(record));
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
-  const { engine: chosen, model } = chatStart(stateDir, { engine: engineKind, model: values.model }, settings, loopType);
+  const { engine: chosen, model } = chatStart(stateDir, request, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
   const engine = makeEngine(chosen, { unattended: values.unattended ?? (loopType === "timed" || (isInstalledKind(chosen) && programs[chosen].onlyChats && loopType !== "main")) });
   const runtime = new NodRuntime({

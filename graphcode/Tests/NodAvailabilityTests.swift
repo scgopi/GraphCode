@@ -69,28 +69,33 @@ struct NodAvailabilityTests {
   }
 
   /// The host's own daemon: its Mac has to have Nod on, and the files have to be there.
-  /// The Mac cannot show such a loop's chat yet.
-  @Test(arguments: [true, false])
-  func aHostRefusesNodAlsoWhenItsMacHasItOnAndTheFilesAreThere(isOn: Bool) async {
+  @Test func aHostTakesNodLoopsOnceItsMacHasNodOnAndTheFilesAreThere() async {
+    func create() async -> String? {
+      await store(at: "/p").handle(
+        .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod))
+      ).refusal
+    }
     await NodAvailability.$hostOverride.withValue(true) {
-      await withNod(isOn) {
-        let refusal = await store(at: "/p").handle(
-          .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod))
-        ).refusal
-        #expect(refusal?.contains("can't run on remote machines yet") == true)
+      await withNod(false) {
+        #expect(await create()?.contains("is not enabled on this install yet") == true)
+      }
+      await withNod {
+        #expect(await create() == nil)
+        await NodRuntimeLocator.$binaryHere.withValue(nil) {
+          #expect(await create()?.contains("has not arrived on this machine yet") == true)
+        }
       }
     }
   }
 
-  @Test func nodIsNeverAHostsUsualAgent() async throws {
+  @Test func nodAsTheUsualAgentGoesToAHostOnlyWithNodItself() async throws {
     try await withNod {
       let mac = GraphcodeSettings(defaultBackend: .nod)
-      var settings = HostSettings(mac, namesSessions: false, hasNod: true)
-      #expect(settings.nod != nil)
-      #expect(settings.defaultBackend == nil)
-      settings.defaultBackend = "nod"
-      let own = GraphcodeSettings(defaultBackend: .codex)
-      #expect(settings.applied(to: own).settings.defaultBackend == .codex)
+      let settings = HostSettings(mac, namesSessions: false, hasNod: true)
+      #expect(settings.defaultBackend == "nod")
+      #expect(settings.applied(to: GraphcodeSettings()).settings.defaultBackend == .nod)
+      #expect(settings.withoutNod.defaultBackend == nil)
+      #expect(HostSettings(mac, namesSessions: false).defaultBackend == nil)
     }
   }
 
@@ -100,25 +105,33 @@ struct NodAvailabilityTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let path = "ssh://dev@box/srv/app"
-    let host = DelegatedProjects.host(of: try #require(.parse(projectPath: path)))
-    var notes = HostNodNotes()
-    notes.hosts[host] = .init(version: "1", problem: "There is too little disk space.")
-    notes.save(in: folder)
+    let location = try #require(RemoteProjectLocation.parse(projectPath: path))
+    let host = DelegatedProjects.host(of: location)
+    func refusal() -> NodAvailability.Refusal? {
+      NodAvailability.refusal(at: location, projectPath: path, in: folder)
+    }
+    func note(_ problem: String?) {
+      var notes = HostNodNotes()
+      notes.hosts[host] = .init(version: "1", problem: problem)
+      notes.save(in: folder)
+    }
     try await withNod {
-      #expect(NodAvailability.missing(forProjectAt: path, in: folder) == nil)
+      note(nil)
+      #expect(refusal() == .remoteMachine)
       try DelegatedProjects(directory: folder).add(macName: path)
-      #expect(
-        NodAvailability.missing(forProjectAt: path, in: folder)
-          == .missingThere("There is too little disk space"))
+      #expect(refusal() == nil)
+      note("There is too little disk space.")
+      #expect(refusal() == .missingThere("There is too little disk space"))
+      HostNodNotes().save(in: folder)
+      #expect(refusal() == .missingThere("GraphCode Nod has not arrived on box yet"))
+      note(nil)
       var problems = HostSupplyProblems()
       problems.hosts[host] = .init(nod: "GraphCode on box is too old")
       problems.save(in: folder)
-      #expect(
-        NodAvailability.missing(forProjectAt: path, in: folder)
-          == .missingThere("GraphCode on box is too old"))
+      #expect(refusal() == .missingThere("GraphCode on box is too old"))
     }
     await withNod(false) {
-      #expect(NodAvailability.missing(forProjectAt: path, in: folder) == nil)
+      #expect(refusal() == .notEnabled)
     }
   }
 

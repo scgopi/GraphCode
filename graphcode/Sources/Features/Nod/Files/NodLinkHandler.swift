@@ -28,6 +28,8 @@ final class NodLinkHandler {
   var show: (NodLinkTarget) -> Void = { _ in }
   var ask: (NodLinkQuestion) -> Void = { _ in }
   var showPicture: (NodPicture) -> Void = { _ in }
+  /// Says something under the chat.
+  var tell: (String) -> Void = { _ in }
   var goToHeading: (String) -> Void = { _ in }
   var goToMessage: (NodMessageLink) -> Void = { _ in }
   var addToMessage: (String) -> Void = { _ in }
@@ -55,7 +57,9 @@ final class NodLinkHandler {
     case .heading(let name): goToHeading(name)
     case .misleading(let says, let url): ask(.misleading(says: says, url))
     case .file(let reference):
-      if let file = facts.find(reference) {
+      if let host = facts.host {
+        tell("\(reference.name) is on \(host) and cannot be opened here yet.")
+      } else if let file = facts.find(reference) {
         open(file, elsewhere: elsewhere)
       } else {
         ask(

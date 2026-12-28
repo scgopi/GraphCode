@@ -211,7 +211,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return .accepted(waitsForHost: graph.waitsForHost)
     case .mailbox, .recentProjectsListed: return .accepted(waitsForHost: nil)
     case .nodesChanged, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .handover, .hostsChanged, .reply:
+      .quickChatActivity, .handover, .hostsChanged, .reply, .nod:
       return nil
     }
   }

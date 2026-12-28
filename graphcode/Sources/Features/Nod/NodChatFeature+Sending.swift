@@ -54,14 +54,46 @@ extension NodChatFeature {
   /// makes it outlive the run. What is no command has no list to land in.
   func persistAlwaysAllow(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
     guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
-      let ask = state.transcript.ask(id: resolved.askID)
+      state.transcript.ask(id: resolved.askID) != nil
     else { return .none }
-    let agreed = state.rulesToKeep.removeValue(forKey: resolved.askID)
-    let patterns =
-      agreed ?? (ask.kind == .shell ? NodAlwaysRule.rules(for: ask).first?.patterns ?? [] : [])
+    let patterns = rulesToKeep(after: command, state)
+    state.rulesToKeep.removeValue(forKey: resolved.askID)
+    // A host keeps its own list, and has been sent these with the command.
+    guard state.hosted == nil else { return .none }
     return .run { [project = state.projectPath] _ in
       for pattern in patterns { await nodSettings.addAllowlistPattern(pattern, project) }
     }
+  }
+
+  func rulesToKeep(after command: NodCommand, _ state: State) -> [String] {
+    guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
+      let ask = state.transcript.ask(id: resolved.askID)
+    else { return [] }
+    return state.rulesToKeep[resolved.askID]
+      ?? (ask.kind == .shell ? NodAlwaysRule.rules(for: ask).first?.patterns ?? [] : [])
+  }
+
+  func followHost(_ state: State) -> Effect<Action> {
+    guard let hosted = state.hosted else { return .none }
+    return .run { send in
+      for await news in nodHostClient.news(hosted) { await send(.hostNews(news)) }
+    }
+    .cancellable(id: CancelID.events, cancelInFlight: true)
+  }
+
+  /// `command` with the files it carries copied to the host, and named as they are there.
+  func sendingFiles(
+    of command: NodCommand, addedHere: Set<String>, to hosted: NodHostedLoop
+  ) async throws -> NodCommand {
+    var command = command
+    var attachments = command.attachments
+    guard attachments.contains(where: { addedHere.contains($0.reference) }) else { return command }
+    for index in attachments.indices where addedHere.contains(attachments[index].reference) {
+      attachments[index].reference = try await nodHostClient.put(
+        hosted, URL(fileURLWithPath: attachments[index].reference))
+    }
+    command.attachments = attachments
+    return command
   }
 
   /// A message that never arrived goes back ahead of whatever was typed since.
