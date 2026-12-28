@@ -396,3 +396,34 @@ struct NodChatFeatureTests {
     #expect(cards.map(state.isToolExpanded) == [false, true])
   }
 }
+
+@MainActor
+@Suite
+struct NodChatReplayTests {
+  /// Against the transcript's own speed on this machine, not a clock: applying each record
+  /// to the state in place copied every turn once per record.
+  @Test
+  func openingALongChatTakesNoLongerThanItsRecordsDo() {
+    var log = NodLog()
+    log.session()
+    for turn in 1...1000 {
+      log.user("go on", id: "u\(turn)")
+      log.turn(turn)
+      for part in 1...20 { log.say("word ", turn: turn, id: "m\(turn)", final: part == 20) }
+      log.endTurn(turn)
+    }
+    let records = log.records
+    let clock = ContinuousClock()
+    var direct = NodTranscript()
+    let expected = clock.measure { direct = NodTranscript(replaying: records) }
+
+    let store = Store(
+      initialState: NodChatFeature.State(nodeID: UUID(), loopTitle: "M", loopType: .sketch)
+    ) {
+      NodChatFeature()
+    }
+    let taken = clock.measure { _ = store.send(.eventsReceived(records)) }
+    #expect(store.withState { $0.transcript } == direct)
+    #expect(taken < expected * 8, "\(taken) against \(expected)")
+  }
+}

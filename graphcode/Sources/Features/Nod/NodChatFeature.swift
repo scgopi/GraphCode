@@ -178,11 +178,11 @@ struct NodChatFeature {
         .cancellable(id: CancelID.events, cancelInFlight: true)
 
       case .eventsReceived(let records):
-        if state.isReplaying {
-          state.transcript = NodTranscript()
-          state.isReplaying = false
-        }
-        for record in records { state.transcript.apply(record) }
+        // Applied to a copy: each change to the state in place copies the whole transcript.
+        var transcript = state.isReplaying ? NodTranscript() : state.transcript
+        for record in records { transcript.apply(record) }
+        state.transcript = transcript
+        state.isReplaying = false
         return .none
 
       case .draftChanged(let text):
