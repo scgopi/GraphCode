@@ -43,8 +43,11 @@ export function unwrap(command: string): string {
 
 /** The command as the person reads it, with the folder when it is not the chat's own. */
 export function shownCommand(command: string, cwd: string | undefined, home: string): string {
-  const inner = unwrap(command);
-  return !cwd || realPath(cwd) === realPath(home) ? inner : `cd '${cwd.replaceAll("'", `'\\''`)}' && ${inner}`;
+  return inFolder(unwrap(command), cwd, home);
+}
+
+export function inFolder(command: string, cwd: string | undefined, home: string): string {
+  return !cwd || realPath(cwd) === realPath(home) ? command : `cd '${cwd.replaceAll("'", `'\\''`)}' && ${command}`;
 }
 
 const plainPath = String.raw`(\s+[\w./~@+][\w./~@+-]*)+`;
