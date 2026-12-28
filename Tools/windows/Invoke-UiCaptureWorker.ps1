@@ -6,7 +6,7 @@ param(
     [Parameter()][switch]$DefinitionsOnly
 )
 $ErrorActionPreference = 'Stop'
-# Promoted from Invoke-BCaptureWorker.ps1, FSL-1.1-MIT.
+# Promoted from Invoke-BCaptureWorker.ps1, MIT.
 # SHA256 CDB5FFEDF2848F136DD44CFFF61CAF3048E733D67E16F0F9E28C27DEA5EB6D9E.
 $root = [IO.Path]::GetFullPath($OwnedRoot).TrimEnd('\')
 $modulePath = Join-Path $PSScriptRoot 'UiCaptureDriver.psm1'
