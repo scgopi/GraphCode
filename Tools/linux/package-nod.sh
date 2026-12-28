@@ -34,7 +34,8 @@ mkdir "$stage/$name"
 
 cd "$tools/../../NodRuntime"
 bun install --frozen-lockfile --os linux --cpu "${platform#linux-}"
-bun build src/main.ts --compile --minify --target="$target" --outfile "$stage/$name/graphcode-nod"
+# package.json's build keeps Bun from reading .env and bunfig.toml in the folder Nod starts in: the project.
+bun run build --minify --target="$target" --outfile "$stage/$name/graphcode-nod"
 cp "node_modules/@github/copilot-sdk-$platform/prebuilds/$platform/"{copilot-runtime,runtime.node} \
   "$stage/$name/"
 cd - >/dev/null

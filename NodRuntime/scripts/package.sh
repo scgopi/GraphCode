@@ -16,7 +16,8 @@ platform=$(echo "$target" | sed 's/^bun-//')
 
 bun install --frozen-lockfile
 mkdir -p "$out"
-bun build src/main.ts --compile --minify --target="$target" --outfile "$out/graphcode-nod"
+# package.json's build keeps Bun from reading .env and bunfig.toml in the folder Nod starts in: the project.
+bun run build --minify --target="$target" --outfile "$out/graphcode-nod"
 
 runtime="node_modules/@github/copilot-sdk-$platform/prebuilds/$platform"
 cp "$runtime/copilot-runtime" "$runtime/runtime.node" "$out/"
@@ -27,5 +28,8 @@ if [ -n "${SIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp --entitlements packaging/entitlements.plist \
       --sign "$SIGN_IDENTITY" "$binary"
   done
+fi
+if [ "$platform" = "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/x64/')" ]; then
+  sh scripts/check-program.sh "$out/graphcode-nod"
 fi
 ls -l "$out"

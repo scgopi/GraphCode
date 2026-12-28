@@ -40,6 +40,14 @@ function resolvedExecPath(): string {
 }
 
 /**
+ * The place beside a compiled graphcode-nod, whether or not the runtime is there: with no path
+ * at all the SDKs would look for a package of that name, in the project's folder too.
+ */
+function shipped(name: string, at: Locations): string | undefined {
+  return /^(\/\$bunfs|B:[\\/]~BUN)/.test(at.sourceDir) ? join(dirname(at.execPath), name) : undefined;
+}
+
+/**
  * Claude Code: the build shipped beside graphcode-nod, or the SDK's own in a source checkout
  * (undefined here, which lets the SDK find it). Nod never needs a Claude Code the human
  * installed; `GRAPHCODE_NOD_CLAUDE` can point at one deliberately.
@@ -47,7 +55,7 @@ function resolvedExecPath(): string {
 export function claudeExecutable(at: Locations = here): string | undefined {
   return [at.env.GRAPHCODE_NOD_CLAUDE, join(dirname(at.execPath), "claude")].find(
     (path): path is string => Boolean(path) && at.exists(path!),
-  );
+  ) ?? shipped("claude", at);
 }
 
 /**
@@ -62,5 +70,5 @@ export function copilotRuntime(at: Locations = here): string | undefined {
     "/opt/homebrew/bin/copilot",
     "/usr/local/bin/copilot",
     join(at.home, ".local", "bin", "copilot"),
-  ].find((path): path is string => Boolean(path) && at.exists(path!));
+  ].find((path): path is string => Boolean(path) && at.exists(path!)) ?? shipped("copilot-runtime", at);
 }

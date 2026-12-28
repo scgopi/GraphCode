@@ -303,7 +303,7 @@ describe("the gate over MCP tools", () => {
       claudeToolRequest("mcp__graphcode__handoff", {}, "/work/repo"),
       copilotToolRequest({ kind: "custom-tool", toolName: "graphcode_handoff" } as never, "/work/repo"),
     ]) {
-      expect(await g.check(request.intent)).toEqual({ verdict: "allow" });
+      expect(await g.check(request!.intent)).toEqual({ verdict: "allow" });
     }
   });
 
@@ -313,12 +313,12 @@ describe("the gate over MCP tools", () => {
       copilotToolRequest({ kind: "mcp", serverName: "github", toolName: "create_issue" } as never, "/work/repo"),
     ]) {
       const { gate: g, records } = gate();
-      const verdict = g.check(request.intent);
+      const verdict = g.check(request!.intent);
       await until(() => records.length === 1);
       expect(records[0]).toMatchObject({ type: "permissionAsked", kind: "mcpTool", subject: "github/create_issue" });
       g.resolve((records[0] as { askID: string }).askID, "deny");
       expect(await verdict).toMatchObject({ verdict: "deny" });
-      expect(await gate(true).gate.check(request.intent)).toMatchObject({ verdict: "fail" });
+      expect(await gate(true).gate.check(request!.intent)).toMatchObject({ verdict: "fail" });
     }
   });
 });

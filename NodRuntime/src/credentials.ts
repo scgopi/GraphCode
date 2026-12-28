@@ -33,24 +33,25 @@ export function githubToken(read: KeychainReader = readKeychain): string | undef
   return read(KEYCHAIN_SERVICE, KeychainAccount.githubToken);
 }
 
-/** Variables that would let Claude Code sign in some other way; stripped from its environment. */
-export const FOREIGN_CLAUDE_AUTH = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CONFIG_DIR",
-];
+const ANTHROPIC_ADDRESS = "https://api.anthropic.com";
 
 /**
- * Claude Code's environment: the parent's, without any inherited credential, with Nod's key
- * and a config directory of Nod's own — so Claude Code can't find the human's login there.
+ * Claude Code's environment: the parent's without any switch for Claude Code, which could sign it
+ * in some other way or send its requests, and Nod's key with them, somewhere else; with Nod's key,
+ * and a config directory of Nod's own, so Claude Code can't find the human's login there.
  */
 export function claudeEnvironment(
   apiKey: string,
   configDir: string,
   parent: Record<string, string | undefined> = process.env,
+  address = ANTHROPIC_ADDRESS,
 ): Record<string, string | undefined> {
-  const env = { ...parent };
-  for (const name of FOREIGN_CLAUDE_AUTH) delete env[name];
-  return { ...env, ANTHROPIC_API_KEY: apiKey, CLAUDE_CONFIG_DIR: configDir, CLAUDE_AGENT_SDK_CLIENT_APP: "graphcode-nod" };
+  const env = Object.fromEntries(Object.entries(parent).filter(([name]) => !/^(ANTHROPIC|CLAUDE)/i.test(name)));
+  return {
+    ...env,
+    ANTHROPIC_API_KEY: apiKey,
+    ANTHROPIC_BASE_URL: address,
+    CLAUDE_CONFIG_DIR: configDir,
+    CLAUDE_AGENT_SDK_CLIENT_APP: "graphcode-nod",
+  };
 }

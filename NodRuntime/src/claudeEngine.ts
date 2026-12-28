@@ -13,13 +13,17 @@ import {
 import { claudeEnvironment } from "./credentials";
 import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { claudeMcpServers } from "./mcpServers";
+import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
 import { summarizeResult } from "./tools";
 
-/** Tools the gate must see even when the user's own Claude settings would allow them. */
-const GATED_TOOLS = /^(Bash|Edit|MultiEdit|Write|NotebookEdit|WebFetch|WebSearch|mcp__.*)$/;
-
-const HELPER_TOOLS = /^(Agent|Task)$/;
+/** Tools that only look, or only keep the agent's own notes. Every other one is asked about. */
+const FREE_TOOLS = new Set([
+  "Read", "Glob", "Grep", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskOutput", "TaskStop", "ToolSearch",
+]);
+const RESOURCE_TOOLS = ["ListMcpResourcesTool", "ReadMcpResourceTool"];
+const ASKED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", ...RESOURCE_TOOLS];
+const HELPER_TOOLS = new Set(["Agent", "Task"]);
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 // Used only until the first result reports real spend; then scaled to match it.
@@ -70,6 +74,8 @@ export interface ClaudeEngineOptions {
   apiKey?: string;
   /** Claude Code's config directory, Nod's own rather than `~/.claude`. */
   configDir: string;
+  /** Where requests go instead of Anthropic; only tests set it. */
+  baseURL?: string;
   /** Claude Code to run; the SDK's bundled build when absent. */
   executable?: string;
   /** The SDK's `query`; tests pass a fake to see the options a session opens with. */
@@ -108,6 +114,7 @@ export class ClaudeEngine implements Engine {
   private toolNames = new Map<string, string>();
   private consumer?: Promise<void>;
   private effort?: NodEffort;
+  private words = "";
   /** The helpers at work, each with the tool call that started it. */
   private helpers = new Map<string, string>();
   private thinkingBlocks = 0;
@@ -163,23 +170,28 @@ export class ClaudeEngine implements Engine {
     return this.rewind(EMPTY);
   }
 
+  private environment() {
+    return claudeEnvironment(this.options.apiKey ?? "", this.options.configDir, process.env, this.options.baseURL);
+  }
+
   private open(conversation: Partial<Options>): void {
     const start = this.start_!;
+    this.words = projectWords(start.cwd);
     this.inbox = new Inbox();
     const options: Options = {
       cwd: start.cwd,
       model: this.model,
       ...conversation,
       permissionMode: "default",
-      // Nod has a plan mode of its own, which its gate holds to: this one leaves it to the host.
-      disallowedTools: ["EnterPlanMode", "ExitPlanMode"],
+      // Claude Code gets new tools with new versions, and some run commands. Only those Nod knows are offered.
+      tools: [...FREE_TOOLS, ...ASKED_TOOLS, ...HELPER_TOOLS],
       includePartialMessages: true,
       thinking: { type: "adaptive", display: "summarized" },
       ...(this.effort ? { effort: this.effort } : {}),
       forwardSubagentText: true,
-      // "user" would read Nod's own config directory, not the human's ~/.claude.
-      settingSources: ["project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code", append: start.systemAppend },
+      // A project's settings can run commands and send the key elsewhere before anyone is asked.
+      settingSources: [],
+      systemPrompt: { type: "preset", preset: "claude_code", append: [this.words, start.systemAppend].filter(Boolean).join("\n\n") },
       // Only what Nod mounts: the project's .mcp.json minus disabledMCPServers, read by the runtime.
       mcpServers: start.mcp ? claudeMcpServers(start.mcp) : {},
       strictMcpConfig: true,
@@ -188,7 +200,7 @@ export class ClaudeEngine implements Engine {
         PreToolUse: [{ hooks: [this.preToolUse] }],
         PostToolUse: [{ hooks: [this.postToolUse] }],
       },
-      env: claudeEnvironment(this.options.apiKey ?? "", this.options.configDir),
+      env: this.environment(),
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
     };
@@ -249,7 +261,8 @@ export class ClaudeEngine implements Engine {
         permissionMode: "dontAsk",
         settingSources: [],
         persistSession: false,
-        env: claudeEnvironment(this.options.apiKey, this.options.configDir),
+        strictMcpConfig: true,
+        env: this.environment(),
         ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
         stderr: () => {},
       },
@@ -281,12 +294,15 @@ export class ClaudeEngine implements Engine {
 
   private preToolUse: HookCallback = async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
-    if (HELPER_TOOLS.test(input.tool_name)) {
+    if (HELPER_TOOLS.has(input.tool_name)) {
       // One left in the background would answer after the turn, when nobody listens any more.
-      const updatedInput = { ...(input.tool_input as Record<string, unknown>), run_in_background: false };
+      // A worktree or looser rules of its own are nothing a helper may take unasked.
+      const { isolation: _, mode: __, ...asked } = input.tool_input as Record<string, unknown>;
+      const prompt = [asked.prompt, this.words].filter(Boolean).join("\n\n");
+      const updatedInput = { ...asked, prompt, run_in_background: false };
       return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } };
     }
-    if (!GATED_TOOLS.test(input.tool_name)) return {};
+    if (FREE_TOOLS.has(input.tool_name)) return {};
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -307,6 +323,7 @@ export class ClaudeEngine implements Engine {
     if (!turn) return { behavior: "deny", message: "No turn is running." };
     if (tool === "AskUserQuestion") return askQuestions(input, turn.callbacks);
     const request = toolRequest(tool, input, this.start_!.cwd);
+    if (!request) return { behavior: "deny", message: `Nod does not know the tool ${tool}, so it was not run.` };
     const aborted = new Promise<PermissionResult>((resolve) =>
       signal.addEventListener("abort", () => resolve({ behavior: "deny", message: "The turn was stopped." }), { once: true }),
     );
@@ -545,7 +562,7 @@ function userMessage(text: string, attachments: NodAttachment[], cwd: string): S
 }
 
 /** Maps a Claude Code tool call onto the gate's vocabulary, computing an edit's result for staging. */
-export function toolRequest(tool: string, input: Record<string, unknown>, cwd: string): ToolRequest {
+export function toolRequest(tool: string, input: Record<string, unknown>, cwd: string): ToolRequest | undefined {
   const str = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   const path = (key: string) => {
     const value = str(key);
@@ -576,11 +593,12 @@ export function toolRequest(tool: string, input: Record<string, unknown>, cwd: s
     case "NotebookEdit":
       return { intent: { kind: "edit", path: path("notebook_path") } };
   }
+  if (RESOURCE_TOOLS.includes(tool)) return { intent: { kind: "mcp", server: str("server") || "every server", tool: "resources" } };
   if (tool.startsWith("mcp__")) {
     const [, server = "", name = ""] = tool.split("__");
     return { intent: { kind: "mcp", server, tool: name } };
   }
-  return { intent: { kind: "read" } };
+  return FREE_TOOLS.has(tool) || HELPER_TOOLS.has(tool) ? { intent: { kind: "read" } } : undefined;
 }
 
 /** Claude Code's Edit semantics; undefined when the tool itself would refuse the edit. */

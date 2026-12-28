@@ -28,6 +28,8 @@ export HOME="$root/home" GRAPHCODE_SUPPORT_DIR="$root/home/.graphcode"
 mkdir -p "$GRAPHCODE_SUPPORT_DIR"
 "$root/$name/graphcode-nod" --help | grep -q '^graphcode-nod --node'
 echo "verify-nod: ok   graphcode-nod --help"
+sh "$(dirname "${BASH_SOURCE[0]}")/../../NodRuntime/scripts/check-program.sh" "$root/$name/graphcode-nod"
+echo "verify-nod: ok   takes no settings from the folder it starts in"
 
 said="$(timeout 120 "$root/$name/graphcode-nod" --list-models --engine copilot 2>&1 || true)"
 echo "verify-nod: without a sign-in: ${said:0:600}"

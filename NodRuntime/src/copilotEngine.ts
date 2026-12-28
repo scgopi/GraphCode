@@ -82,6 +82,8 @@ export class CopilotEngine implements Engine {
       model: start.model,
       workingDirectory: start.cwd,
       streaming: true,
+      // A project's hook files run commands before anyone is asked.
+      enableFileHooks: false,
       systemMessage: start.systemAppend ? { mode: "append", content: start.systemAppend } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
       onUserInputRequest: async ({ question, choices }) => {
@@ -211,6 +213,7 @@ export class CopilotEngine implements Engine {
       model: model || this.model || undefined,
       workingDirectory: this.start_?.cwd ?? process.cwd(),
       availableTools: [],
+      enableFileHooks: false,
       onPermissionRequest: () => ({ kind: "reject" }),
     });
     try {
@@ -256,7 +259,9 @@ export class CopilotEngine implements Engine {
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
     const turn = this.turn;
     if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
-    const authorization = await turn.callbacks.authorize(toolRequest(request, this.start_!.cwd));
+    const asked = toolRequest(request, this.start_!.cwd);
+    if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
+    const authorization = await turn.callbacks.authorize(asked);
     if (authorization.allow) return { kind: "approve-once" } as PermissionRequestResult;
     if (authorization.interrupt) {
       turn.interrupted = true;
@@ -370,7 +375,7 @@ export class CopilotEngine implements Engine {
   }
 }
 
-export function toolRequest(request: PermissionRequest, cwd: string): ToolRequest {
+export function toolRequest(request: PermissionRequest, cwd: string): ToolRequest | undefined {
   const r = request as unknown as Record<string, unknown> & { kind: string };
   const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : "");
   const abs = (path: string) => (isAbsolute(path) ? path : resolve(cwd, path));
@@ -389,12 +394,13 @@ export function toolRequest(request: PermissionRequest, cwd: string): ToolReques
     case "custom-tool": {
       const name = str("toolName");
       if (name.startsWith(copilotToolPrefix)) return { intent: { kind: "mcp", server: serverName, tool: name.slice(copilotToolPrefix.length) } };
-      return { intent: { kind: "read" } };
+      return undefined;
     }
     case "read":
+    case "memory":
       return { intent: { kind: "read" } };
   }
-  return { intent: { kind: "read" } };
+  return undefined;
 }
 
 function sessionFailure(errorType: string, message: string): EngineFailure {
