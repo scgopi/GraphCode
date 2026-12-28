@@ -589,7 +589,8 @@ private struct Rig {
     try #require(SecItemCopyMatching(search as CFDictionary, &found) == errSecSuccess)
     let item = unsafeDowncast(try #require(found), to: SecKeychainItem.self)
     var access: SecAccess?
-    try #require(SecKeychainItemCopyAccess(item, &access) == errSecSuccess)
+    let copied = SecKeychainItemCopyAccess(item, &access)
+    try #require(copied == errSecSuccess)
     let lists =
       SecAccessCopyMatchingACLList(try #require(access), kSecACLAuthorizationDecrypt) as? [SecACL]
     return try #require(lists).contains { list in
