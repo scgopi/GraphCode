@@ -28,6 +28,7 @@ final class NodSetupModel {
   var apiKeyDraft = ""
   var apiKeyError: String?
   var showsAPIKeyField = false
+  private(set) var isCheckingKey = false
   var copilotPhase: CopilotPhase = .idle
   private(set) var signedIn: [NodEngine: Bool] = [:]
   private(set) var claudeCodeSignInFound = false
@@ -41,6 +42,7 @@ final class NodSetupModel {
   @ObservationIgnored private let openURL: (URL) -> Void
   @ObservationIgnored private var copilotTask: Task<Void, Never>?
   @ObservationIgnored private let copilotCLISignInFound: () -> Bool
+  @ObservationIgnored private let isKeyRejected: @Sendable (String) async -> Bool
 
   init(
     credentials: NodCredentialStore = .live,
@@ -49,8 +51,10 @@ final class NodSetupModel {
     writeSettings: @escaping (NodSettings) -> Void = { SettingsModel.shared.settings.nod = $0 },
     openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
     claudeCodeSignInFound: () -> Bool = { NodClaudeSignIn.claudeCodeSignInFound() },
-    copilotCLISignInFound: @escaping () -> Bool = { NodCredentialStore.copilotCLISignInFound() }
+    copilotCLISignInFound: @escaping () -> Bool = { NodCredentialStore.copilotCLISignInFound() },
+    isKeyRejected: @escaping @Sendable (String) async -> Bool = NodClaudeSignIn.isKeyRejected
   ) {
+    self.isKeyRejected = isKeyRejected
     self.copilotCLISignInFound = copilotCLISignInFound
     self.credentials = credentials
     self.deviceFlow = deviceFlow
@@ -99,6 +103,24 @@ final class NodSetupModel {
       }
     }
     refreshSignIn()
+  }
+
+  /// Asks Anthropic about the key before it is kept. A key nobody could ask about, for want
+  /// of a network, is kept: the first message will tell.
+  func checkAndSaveAPIKey() async -> Bool {
+    guard case .success(let key) = NodClaudeSignIn.validateAPIKey(apiKeyDraft) else {
+      saveAPIKey()
+      return false
+    }
+    isCheckingKey = true
+    defer { isCheckingKey = false }
+    apiKeyError = nil
+    if await isKeyRejected(key) {
+      apiKeyError = "Anthropic did not accept this key. Check that you copied all of it."
+      return false
+    }
+    saveAPIKey()
+    return apiKeyError == nil
   }
 
   func signOut(_ engine: NodEngine) {

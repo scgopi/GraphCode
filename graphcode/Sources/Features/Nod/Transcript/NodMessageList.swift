@@ -21,8 +21,23 @@ final class NodListModel {
   /// The turn at the top of the view, once its question has scrolled out of it.
   var pinnedTurn: Int?
 
+  /// The turn under the pointer, whose buttons are shown.
+  var hoveredTurn: Int?
+  /// The message the arrow keys are on. The message box keeps the keyboard itself.
+  var keyRow: String?
+  var query = ""
+  var match: (row: String, occurrence: Int)?
+
+  func marks(for row: String) -> NodMarks {
+    NodMarks(query: query, current: match?.row == row ? match?.occurrence : nil)
+  }
+
   @ObservationIgnored var scrollToBottom: () -> Void = {}
-  @ObservationIgnored var scrollToRow: (String) -> Void = { _ in }
+  /// Puts a row this far under the top, once there is such a row.
+  @ObservationIgnored var scrollToRow: (String, CGFloat) -> Void = { _, _ in }
+  @ObservationIgnored var moveKey: (Int) -> Void = { _ in }
+  @ObservationIgnored var moveQuestion: (Int) -> Void = { _ in }
+  @ObservationIgnored var keyedRow: () -> NodRow? = { nil }
 }
 
 /// The chat's messages: a table with one row for each block or card. Only rows on screen
@@ -104,11 +119,25 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     NotificationCenter.default.addObserver(
       self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
       object: scroll.contentView)
+    table.postsFrameChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(resized), name: NSView.frameDidChangeNotification, object: table)
+    scroll.contentView.postsFrameChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(resized), name: NSView.frameDidChangeNotification,
+      object: scroll.contentView)
     model.heightChanged = { [weak self] id, width, height in
       self?.heightChanged(id, width: width, height: height)
     }
     model.scrollToBottom = { [weak self] in self?.goToEnd() }
-    model.scrollToRow = { [weak self] in self?.go(toRow: $0) }
+    model.scrollToRow = { [weak self] in self?.go(toRow: $0, below: $1) }
+    model.moveKey = { [weak self] in self?.moveKey(by: $0) }
+    model.moveQuestion = { [weak self] in self?.moveQuestion(by: $0) }
+    model.keyedRow = { [weak self] in
+      guard let self, let id = self.model.keyRow else { return nil }
+      return self.rows.first { $0.id == id }
+    }
+    followMarks()
   }
 
   // MARK: Building rows
@@ -185,6 +214,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       if !changed.isEmpty { table.noteHeightOfRows(withIndexesChanged: changed) }
     }
     settle(anchor)
+    if let wanted { go(toRow: wanted.id, below: wanted.below) }
   }
 
   /// Redraws a row that is on screen, in the view it already has.
@@ -227,10 +257,18 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   private func scroll(to y: CGFloat) {
     isAdjusting = true
     defer { isAdjusting = false }
-    let most = max(
-      table.frame.height + scroll.contentInsets.bottom - scroll.contentView.bounds.height, 0)
-    scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(y, 0), most)))
+    let most = contentHeight + scroll.contentInsets.bottom - scroll.contentView.bounds.height
+    // A short chat sits at the bottom, next to the message box.
+    let slack = max(-most, 0)
+    if scroll.contentInsets.top != slack { scroll.contentInsets.top = slack }
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(y, -slack), max(most, -slack))))
     scroll.reflectScrolledClipView(scroll.contentView)
+    knownHeight = table.frame.height
+    knownRoom = scroll.contentView.bounds.height
+  }
+
+  private var contentHeight: CGFloat {
+    rows.isEmpty ? 0 : table.rect(ofRow: rows.count - 1).maxY
   }
 
   private func goToEnd() {
@@ -243,23 +281,48 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     updatePlace()
   }
 
-  private func go(toRow id: String) {
-    guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+  /// A row asked for before it was built: a fold that is opening, or an earlier turn.
+  private var wanted: (id: String, below: CGFloat)?
+
+  private func go(toRow id: String, below: CGFloat) {
+    guard let index = rows.firstIndex(where: { $0.id == id }) else {
+      wanted = (id, below)
+      return
+    }
+    wanted = nil
     followsEnd = false
-    scroll(to: table.rect(ofRow: index).minY)
-    table.layoutSubtreeIfNeeded()
-    scroll(to: table.rect(ofRow: index).minY)
+    for _ in 0..<2 {
+      scroll(to: table.rect(ofRow: index).minY - below)
+      table.layoutSubtreeIfNeeded()
+    }
     updatePlace()
+  }
+
+  /// The height the last scroll was made for. AppKit measures rows late and moves the page
+  /// by itself then, which must not be taken for a person scrolling away from the end.
+  private var knownHeight: CGFloat = 0
+  private var knownRoom: CGFloat = 0
+
+  @objc private func resized() {
+    guard !isAdjusting, followsEnd else { return }
+    scroll(to: .greatestFiniteMagnitude)
   }
 
   @objc private func scrolled() {
     guard !isAdjusting else { return }
+    if followsEnd,
+      table.frame.height != knownHeight
+        || scroll.contentView.bounds.height != knownRoom
+    {
+      scroll(to: .greatestFiniteMagnitude)
+      return
+    }
     followsEnd = distanceToEnd < 24
     updatePlace()
   }
 
   private var distanceToEnd: CGFloat {
-    table.frame.height + scroll.contentInsets.bottom - scroll.contentView.bounds.maxY
+    contentHeight + scroll.contentInsets.bottom - scroll.contentView.bounds.maxY
   }
 
   private func updatePlace() {
@@ -278,91 +341,6 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   /// SwiftUI may be in the middle of an update when the list learns where it is.
   private func set(_ change: @escaping (NodListModel) -> Void) {
     DispatchQueue.main.async { [model] in change(model) }
-  }
-
-  // MARK: Sizes
-
-  func setWidth(_ width: CGFloat) {
-    guard width > 0, abs(width - paneWidth) > 0.5 else { return }
-    let isFirst = paneWidth == 0
-    let anchor = anchor()
-    paneWidth = width
-    table.setFrameSize(NSSize(width: width, height: table.frame.height))
-    heights = [:]
-    if isFirst {
-      if let input = waiting {
-        waiting = nil
-        submit(input)
-      }
-      return
-    }
-    guard !rows.isEmpty else { return }
-    withoutAnimation { table.reloadData() }
-    settle(anchor)
-  }
-
-  private var columnWidth: CGFloat { NodTokens.Width.column(forPane: paneWidth) }
-
-  private func contentWidth(_ row: NodRow) -> CGFloat {
-    let width = columnWidth - row.indent
-    return row.isProse ? min(width, NodTokens.Width.paragraph) : width
-  }
-
-  private func exactHeight(_ row: NodRow) -> CGFloat {
-    if let hit = heights[row.id], hit.row == row { return hit.height }
-    let height: CGFloat
-    if case .prose(let text) = row.content {
-      ruler.set(text, width: contentWidth(row))
-      height = ruler.size.height
-    } else {
-      hostRuler.rootView = AnyView(
-        hosted(row).frame(width: contentWidth(row)).fixedSize(horizontal: false, vertical: true))
-      height = ceil(hostRuler.fittingSize.height)
-    }
-    heights[row.id] = (row, height)
-    return height
-  }
-
-  private func hosted(_ row: NodRow) -> some View {
-    makeRow(row).environment(\.colorScheme, .dark)
-  }
-
-  /// Good enough for a row nobody has seen: it is measured when it comes on screen.
-  private func estimate(_ row: NodRow) -> CGFloat {
-    let width = max(contentWidth(row), 100)
-    switch row.content {
-    case .prose(let text):
-      return CGFloat(1 + text.length * 8 / Int(width)) * 26
-    case .code(let code): return CGFloat(code.source.utf8.count { $0 == 10 } + 1) * 21 + 52
-    case .table(let table):
-      return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
-    case .prompt(let message, _, _):
-      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22
-    case .rule: return 1
-    case .work, .note, .turnSummary, .answerActions, .status: return 24
-    default: return 60
-    }
-  }
-
-  private func heightChanged(_ id: String, width: CGFloat, height: CGFloat) {
-    guard let index = rows.firstIndex(where: { $0.id == id }),
-      abs(width - contentWidth(rows[index])) < 1, let known = heights[id],
-      abs(known.height - height) > 0.5
-    else { return }
-    let anchor = anchor()
-    heights[id] = (rows[index], ceil(height))
-    withoutAnimation { table.noteHeightOfRows(withIndexesChanged: [index]) }
-    settle(anchor)
-  }
-
-  private func withoutAnimation(_ change: () -> Void) {
-    isAdjusting = true
-    NSAnimationContext.beginGrouping()
-    NSAnimationContext.current.duration = 0
-    NSAnimationContext.current.allowsImplicitAnimation = false
-    change()
-    NSAnimationContext.endGrouping()
-    isAdjusting = false
   }
 
   // MARK: Table
@@ -422,8 +400,17 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     cell.contentWidth = contentWidth(row)
     cell.leading = max((paneWidth - columnWidth) / 2, 0) + row.indent
     cell.alphaValue = row.isDimmed ? 0.6 : 1
+    let turn = row.turn
+    cell.onHover = { [model] isInside in
+      if isInside {
+        if model.hoveredTurn != turn { model.hoveredTurn = turn }
+      } else if model.hoveredTurn == turn {
+        model.hoveredTurn = nil
+      }
+    }
     if case .prose(let text) = row.content {
       cell.showText(text, onLink: onLink)
+      cell.showMarks(model.marks(for: row.id))
     } else {
       let id = row.id
       let width = contentWidth(row)
@@ -444,6 +431,149 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   }
 }
 
+extension NodMessageListController {
+  /// Prose rows are not SwiftUI, so they are told of a search by hand.
+  private func followMarks() {
+    withObservationTracking {
+      _ = model.query
+      _ = model.match
+    } onChange: { [weak self] in
+      DispatchQueue.main.async {
+        self?.paintMarks()
+        self?.followMarks()
+      }
+    }
+  }
+
+  private func paintMarks() {
+    table.enumerateAvailableRowViews { [weak self] _, index in
+      guard let self, rows.indices.contains(index), rows[index].isProse,
+        let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NodRowCell
+      else { return }
+      cell.showMarks(model.marks(for: rows[index].id))
+    }
+  }
+
+  // MARK: Keys
+
+  private func moveKey(by step: Int) {
+    let stops = rows.indices.filter { rows[$0].isStop }
+    guard !stops.isEmpty else { return }
+    let here = model.keyRow.flatMap { id in stops.firstIndex { rows[$0].id == id } }
+    let next = here.map { min(max($0 + step, 0), stops.count - 1) } ?? stops.count - 1
+    let index = stops[next]
+    model.keyRow = rows[index].id
+    let frame = table.rect(ofRow: index)
+    let shown = scroll.contentView.bounds
+    if frame.minY < shown.minY + 70 {
+      go(toRow: rows[index].id, below: 70)
+    } else if frame.maxY > shown.maxY - 12 {
+      go(toRow: rows[index].id, below: max(shown.height - frame.height - 12, 0))
+    }
+  }
+
+  private func moveQuestion(by step: Int) {
+    let questions = rows.indices.filter { rows[$0].id.hasSuffix(".prompt") }
+    let top = scroll.contentView.bounds.minY
+    let target =
+      step < 0
+      ? questions.last { table.rect(ofRow: $0).minY < top - 2 }
+      : questions.first { table.rect(ofRow: $0).minY > top + 2 }
+    if let target {
+      go(toRow: rows[target].id, below: 0)
+    } else if step > 0 {
+      goToEnd()
+    }
+  }
+
+  // MARK: Sizes
+
+  func setWidth(_ width: CGFloat) {
+    guard width > 0, abs(width - paneWidth) > 0.5 else { return }
+    let isFirst = paneWidth == 0
+    let anchor = anchor()
+    paneWidth = width
+    table.setFrameSize(NSSize(width: width, height: table.frame.height))
+    heights = [:]
+    if isFirst {
+      if let input = waiting {
+        waiting = nil
+        submit(input)
+      }
+      return
+    }
+    guard !rows.isEmpty else { return }
+    withoutAnimation { table.reloadData() }
+    settle(anchor)
+  }
+
+  private var columnWidth: CGFloat { NodTokens.Width.column(forPane: paneWidth) }
+
+  private func contentWidth(_ row: NodRow) -> CGFloat {
+    let width = columnWidth - row.indent
+    return row.isProse ? min(width, NodTokens.Width.paragraph) : width
+  }
+
+  private func exactHeight(_ row: NodRow) -> CGFloat {
+    if let hit = heights[row.id], hit.row == row { return hit.height }
+    let height: CGFloat
+    if case .prose(let text) = row.content {
+      ruler.set(text, width: contentWidth(row))
+      height = ruler.size.height
+    } else {
+      hostRuler.rootView = AnyView(
+        hosted(row).frame(width: contentWidth(row)).fixedSize(horizontal: false, vertical: true))
+      height = ceil(hostRuler.fittingSize.height)
+    }
+    heights[row.id] = (row, height)
+    return height
+  }
+
+  private func hosted(_ row: NodRow) -> some View {
+    makeRow(row).environment(\.colorScheme, .dark)
+  }
+
+  /// Good enough for a row nobody has seen: it is measured when it comes on screen.
+  private func estimate(_ row: NodRow) -> CGFloat {
+    let width = max(contentWidth(row), 100)
+    switch row.content {
+    case .prose(let text):
+      return CGFloat(1 + text.length * 8 / Int(width)) * 26
+    case .code(let code): return CGFloat(code.source.utf8.count { $0 == 10 } + 1) * 21 + 52
+    case .table(let table):
+      return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
+    case .prompt(let message, _, _, _):
+      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.toolsHeight
+    case .rule: return 1
+    case .activity, .note, .turnSummary, .stopped, .status, .divider: return 22
+    case .answerActions: return 26
+    case .step: return 26
+    default: return 60
+    }
+  }
+
+  private func heightChanged(_ id: String, width: CGFloat, height: CGFloat) {
+    guard let index = rows.firstIndex(where: { $0.id == id }),
+      abs(width - contentWidth(rows[index])) < 1, let known = heights[id],
+      abs(known.height - height) > 0.5
+    else { return }
+    let anchor = anchor()
+    heights[id] = (rows[index], ceil(height))
+    withoutAnimation { table.noteHeightOfRows(withIndexesChanged: [index]) }
+    settle(anchor)
+  }
+
+  private func withoutAnimation(_ change: () -> Void) {
+    isAdjusting = true
+    NSAnimationContext.beginGrouping()
+    NSAnimationContext.current.duration = 0
+    NSAnimationContext.current.allowsImplicitAnimation = false
+    change()
+    NSAnimationContext.endGrouping()
+    isAdjusting = false
+  }
+}
+
 /// Text in a row can be selected and its buttons pressed with the first click.
 final class NodListTableView: NSTableView {
   override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
@@ -459,6 +589,7 @@ final class NodRowCell: NSView {
   var gap: CGFloat = 0
   var leading: CGFloat = 0
   var contentWidth: CGFloat = 0
+  var onHover: (Bool) -> Void = { _ in }
   private var text: NodTextView?
   private var host: NSHostingView<AnyView>?
 
@@ -470,6 +601,20 @@ final class NodRowCell: NSView {
   }
 
   required init?(coder: NSCoder) { nil }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        owner: self))
+  }
+
+  override func mouseEntered(with event: NSEvent) { onHover(true) }
+  override func mouseExited(with event: NSEvent) { onHover(false) }
+
+  func showMarks(_ marks: NodMarks) { text?.marks = marks }
 
   func showText(_ string: NSAttributedString, onLink: @escaping (String) -> Void) {
     let view =

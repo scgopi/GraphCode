@@ -188,11 +188,13 @@ struct LoopWorkspaceView: View {
     VStack(spacing: 0) {
       // The loop itself, over its terminals — see `LoopWorkspaceLoopBar` for why a band
       // that was once removed from here is back.
-      LoopWorkspaceLoopBar(
-        node: store.node,
-        now: now,
-        onRestart: { store.send(.restartLoopTapped) },
-        onShowInGraph: { store.send(.showInGraphTapped) })
+      if !isChat {
+        LoopWorkspaceLoopBar(
+          node: store.node,
+          now: now,
+          onRestart: { store.send(.restartLoopTapped) },
+          onShowInGraph: { store.send(.showInGraphTapped) })
+      }
       // No divider under the strip: its own shadow line is that edge now, and stacking a
       // system `Divider` on top of it draws the seam twice.
       tabBar
@@ -483,7 +485,8 @@ extension LoopWorkspaceView {
         .environment(
           \.nodPaneFocus,
           NodPaneFocus(
-            isActive: isInFront(tab, ref), request: store.chatFocusRequests,
+            isActive: isInFront(tab, ref), isSplit: store.splitChat != nil,
+            request: store.chatFocusRequests,
             onFocused: {
               if !isInFront(tab, ref) {
                 store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id))

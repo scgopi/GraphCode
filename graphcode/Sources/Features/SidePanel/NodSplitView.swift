@@ -119,7 +119,8 @@ struct NodSideChatPane: View {
           .environment(
             \.nodPaneFocus,
             NodPaneFocus(
-              isActive: store.isSideFocused, request: store.chatFocusRequests,
+              isActive: store.isSideFocused, isSplit: store.splitChat != nil,
+              request: store.chatFocusRequests,
               onFocused: { if !store.isSideFocused { store.send(.side(.focused)) } }))
       } else {
         NodStyle.paneBackground

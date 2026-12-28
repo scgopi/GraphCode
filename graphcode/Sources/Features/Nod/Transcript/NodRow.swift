@@ -1,6 +1,36 @@
 import AppKit
 import GraphcodeKit
 
+/// The last words of a turn, and when they were done.
+struct NodAnswer: Equatable {
+  var message: NodTranscript.Message
+  var endedAt: Date?
+  var seconds: TimeInterval
+  var isNewest: Bool
+}
+
+/// The turns a shortened chat no longer shows.
+struct NodShortened: Equatable {
+  var first: Int
+  var last: Int
+  var from: Date
+  var to: Date
+
+  init?(_ turns: [NodTranscript.Turn]) {
+    let turns = turns.filter(\.isCompacted)
+    guard let first = turns.first, let last = turns.last else { return nil }
+    self.first = first.number
+    self.last = last.number
+    from = first.startedAt
+    to = last.endedAt ?? last.startedAt
+  }
+
+  var words: String {
+    (first == last ? "Turn \(first)" : "Turns \(first) to \(last)")
+      + " shortened, \(NodMoment.time(from)) to \(NodMoment.time(to))"
+  }
+}
+
 /// One row of the message list: a block of an answer, a card, or a person's message.
 struct NodRow: Equatable, Identifiable {
   enum Content: Equatable {
@@ -9,17 +39,19 @@ struct NodRow: Equatable, Identifiable {
     case table(NodTable)
     case images([NodMarkdown.Image])
     case rule
-    case prompt(NodEvent.UserMessage, origin: NodTurnOrigin, text: NodMarkdown)
+    case prompt(NodEvent.UserMessage, origin: NodTurnOrigin, text: NodMarkdown, at: Date)
+    case divider(String, isStrong: Bool)
     case note(String)
-    case work(NodWorkSummary)
+    case activity(NodActivity, isOpen: Bool)
+    case step(NodStep, isOpen: Bool)
     case item(NodTranscript.Item)
-    case answerActions(NodTranscript.Message)
+    case answerActions(NodAnswer)
     case turnSummary(NodEvent.TurnEnded)
+    case stopped(String, canContinue: Bool)
     case status(String, since: Date)
-    case compacted(Int)
+    case compacted(NodShortened)
     case queued(NodEvent.UserMessage, afterTurn: Int?)
     case afterTurn(Int)
-    case empty(isStarting: Bool)
     case sideMark(NodSideMark)
   }
 
@@ -30,6 +62,14 @@ struct NodRow: Equatable, Identifiable {
   var isDimmed = false
   var content: Content
 
+  /// Where the arrow keys stop.
+  var isStop: Bool {
+    switch content {
+    case .prompt, .activity, .answerActions: return true
+    default: return false
+    }
+  }
+
   var isProse: Bool { if case .prose = content { return true } else { return false } }
 }
 
@@ -37,9 +77,16 @@ struct NodRow: Equatable, Identifiable {
 struct NodRowInput: Equatable {
   var transcript: NodTranscript
   var showsCompacted: Bool
+  /// Steps opened or folded by hand, by row.
+  var folds: [String: Bool] = [:]
+  var opensEverything = false
   var hasAfterTurn: Bool
   var style: NodMarkdownStyle
   var sideMarks: [NodSideMark] = []
+  /// When the person went to another app. Turns that began after it are marked as new.
+  var leftAt: Date?
+  /// The start of the current day, for the dividers between days.
+  var today = Calendar.current.startOfDay(for: Date())
   /// A line above the first message.
   var notice: String?
 }
@@ -53,8 +100,13 @@ final class NodRowBuilder {
     var isNewest: Bool
     var activity: String?
     var rows: [NodRow]
+    var foldable: Set<String>
   }
 
+  private var folds: [String: Bool] = [:]
+  private var opensEverything = false
+  private var leftAt: Date?
+  private var today = Date.distantPast
   private var built: [Int: Built] = [:]
   private var style: NodMarkdownStyle?
   private var hasAfterTurn = false
@@ -72,7 +124,14 @@ final class NodRowBuilder {
   private var shownTurns: [Int] = []
   private var count = 0
 
+  /// Every row there is, for a search.
+  func allRows(_ input: NodRowInput) -> [NodRow] {
+    count = 0
+    return update(input).rows
+  }
+
   func update(_ input: NodRowInput, lastTurns: Int? = nil) -> Update {
+    opensEverything = input.opensEverything
     if style != input.style || hasAfterTurn != input.hasAfterTurn {
       built = [:]
       parsed = [:]
@@ -81,13 +140,20 @@ final class NodRowBuilder {
       style = input.style
       hasAfterTurn = input.hasAfterTurn
     }
-    if sideMarks != input.sideMarks {
+    if folds != input.folds {
+      let changed = Set(folds.keys).union(input.folds.keys)
+        .filter { folds[$0] != input.folds[$0] }
+      built = built.filter { $0.value.foldable.isDisjoint(with: changed) }
+      folds = input.folds
+    }
+    if sideMarks != input.sideMarks || leftAt != input.leftAt || today != input.today {
       sideMarks = input.sideMarks
+      leftAt = input.leftAt
+      today = input.today
       starts = []
       shownTurns = []
     }
     let transcript = input.transcript
-    let compacted = transcript.turns.count(where: \.isCompacted)
     var turns =
       input.showsCompacted ? transcript.turns : transcript.turns.filter { !$0.isCompacted }
     let isPartial = lastTurns.map { $0 < turns.count } ?? false
@@ -97,9 +163,9 @@ final class NodRowBuilder {
     if let notice = input.notice, !transcript.turns.isEmpty {
       header.append(NodRow(id: "notice", turn: 0, gap: NodTokens.Space.l, content: .note(notice)))
     }
-    if compacted > 0, !isPartial {
+    if let shortened = NodShortened(transcript.turns), !isPartial {
       header.append(
-        NodRow(id: "compacted", turn: 0, gap: NodTokens.Space.m, content: .compacted(compacted)))
+        NodRow(id: "compacted", turn: 0, gap: NodTokens.Space.l, content: .compacted(shortened)))
     }
 
     var keep: Int?
@@ -120,7 +186,12 @@ final class NodRowBuilder {
       newStarts.append(rows.count)
       newShown.append(turn.number)
       let made = hit ?? self.rows(for: turn, isNewest: isNewest, activity: activity, input.style)
-      built[turn.number] = Built(turn: turn, isNewest: isNewest, activity: activity, rows: made)
+      if hit == nil {
+        built[turn.number] = Built(
+          turn: turn, isNewest: isNewest, activity: activity, rows: made,
+          foldable: Self.foldable(made))
+      }
+      rows += dividers(before: turn, after: index > 0 ? turns[index - 1] : nil)
       rows += made
       for mark in sideMarks where mark.turn == turn.number {
         rows.append(
@@ -136,17 +207,13 @@ final class NodRowBuilder {
       }
     }
     let tail = keep ?? rows.count
-    for (index, message) in transcript.queued.enumerated() {
+    // While a turn runs, what waits is shown on top of the message box.
+    for (index, message) in (transcript.isRunning ? [] : transcript.queued).enumerated() {
       rows.append(
         NodRow(
           id: "queued.\(message.id)", turn: .max,
           gap: index == 0 ? NodTokens.Space.l : NodTokens.Space.s,
           content: .queued(message, afterTurn: transcript.currentTurn?.number)))
-    }
-    if transcript.turns.isEmpty, transcript.queued.isEmpty, input.notice == nil {
-      rows.append(
-        NodRow(
-          id: "empty", turn: 0, gap: 40, content: .empty(isStarting: transcript.session == nil)))
     }
     starts = newStarts
     shownTurns = newShown
@@ -154,6 +221,29 @@ final class NodRowBuilder {
     self.header = header
     count = rows.count
     return Update(keep: kept, rows: Array(rows[kept...]))
+  }
+
+  private func dividers(before turn: NodTranscript.Turn, after previous: NodTranscript.Turn?)
+    -> [NodRow]
+  {
+    guard let previous else { return [] }
+    var rows: [NodRow] = []
+    func add(_ id: String, _ text: String, isStrong: Bool) {
+      rows.append(
+        NodRow(
+          id: "\(turn.number).\(id)", turn: turn.number, gap: NodTokens.Space.xl,
+          content: .divider(text, isStrong: isStrong)))
+    }
+    if previous.startedAt > .distantPast,
+      !Calendar.current.isDate(previous.startedAt, inSameDayAs: turn.startedAt)
+    {
+      let day = NodMoment.day(turn.startedAt, now: today)
+      add("day", day.prefix(1).uppercased() + day.dropFirst(), isStrong: false)
+    }
+    if let leftAt, turn.startedAt > leftAt, previous.startedAt <= leftAt {
+      add("new", "New since you left, \(NodMoment.time(leftAt))", isStrong: true)
+    }
+    return rows
   }
 
   // MARK: One turn
@@ -176,7 +266,8 @@ final class NodRowBuilder {
       let shown = NodPromptText.shown(prompt.text)
       let text = markdown(
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
-      add("prompt", gap: 24, .prompt(prompt, origin: turn.origin, text: text))
+      // The gap over it is its own: its time and buttons appear there.
+      add("prompt", gap: 0, .prompt(prompt, origin: turn.origin, text: text, at: turn.startedAt))
     } else if turn.origin == .timer || turn.origin == .goalCheck {
       add(
         "origin", gap: 24,
@@ -186,8 +277,8 @@ final class NodRowBuilder {
     let blocks = NodChatPresentation.blocks(for: turn)
     for block in blocks {
       switch block {
-      case .work(let summary):
-        add("work", gap: last == nil ? 10 : NodTokens.Space.m, .work(summary))
+      case .activity(let activity):
+        rows += self.rows(for: activity, in: turn, gap: last == nil ? 10 : NodTokens.Space.m)
         last = nil
       case .item(.text(let message)):
         guard !message.text.allSatisfy(\.isWhitespace) else { continue }
@@ -206,18 +297,87 @@ final class NodRowBuilder {
       }
     }
 
-    if let activity, !turn.items.contains(where: NodChatPaneView.isRunningTool) {
+    if let activity, !turn.items.contains(where: Self.isRunningTool) {
       add("status", gap: NodTokens.Space.m, .status(activity, since: turn.startedAt))
     }
-    if !turn.isRunning, let answer = Self.answer(of: turn) {
-      add("actions", gap: 6, .answerActions(answer))
+    let isStopped = turn.wasStopped || turn.wasInterrupted
+    if !turn.isRunning, !isStopped, let answer = Self.answer(of: turn) {
+      add(
+        "actions", gap: NodTokens.Space.s,
+        .answerActions(
+          NodAnswer(
+            message: answer, endedAt: turn.endedAt,
+            seconds: turn.endedAt.map { $0.timeIntervalSince(turn.startedAt) } ?? 0,
+            isNewest: isNewest)))
     }
-    if let ended = turn.ended, ended.filesChanged > 0 {
+    if isStopped {
+      add("stopped", gap: NodTokens.Space.m, .stopped(Self.stopped(turn), canContinue: isNewest))
+    } else if let ended = turn.ended, ended.filesChanged > 0 {
       add("summary", gap: 6, .turnSummary(ended))
-    } else if turn.wasInterrupted {
-      add("stopped", gap: 10, .note("Stopped"))
     }
     return rows
+  }
+
+  /// The line, the steps under it when it is open, and the ones that never fold: a failure
+  /// and whatever is running now.
+  private func rows(for activity: NodActivity, in turn: NodTranscript.Turn, gap: CGFloat)
+    -> [NodRow]
+  {
+    let prefix = "\(turn.number)."
+    let id = prefix + activity.id
+    let isOpen = opensEverything || folds[id] ?? activity.isLatest
+    var rows: [NodRow] = []
+    func add(_ id: String, indent: CGFloat = 0, _ content: NodRow.Content) {
+      rows.append(
+        NodRow(
+          id: id, turn: turn.number, gap: rows.isEmpty ? gap : 0, indent: indent,
+          isDimmed: turn.isCompacted, content: content))
+    }
+    if !activity.finished.isEmpty || !turn.isRunning {
+      add(id, .activity(activity, isOpen: isOpen))
+    }
+    for step in activity.steps {
+      if step.isRunning, turn.isRunning { continue }
+      guard isOpen || step.isFailed else { continue }
+      let stepID = prefix + step.id
+      add(stepID, indent: 20, .step(step, isOpen: folds[stepID] ?? step.isFailed))
+    }
+    if turn.isRunning {
+      for step in activity.steps where step.isRunning {
+        guard let card = step.tool else { continue }
+        let text = NodStepText(card.call)
+        rows.append(
+          NodRow(
+            id: prefix + step.id + ".now", turn: turn.number,
+            gap: rows.isEmpty ? gap : NodTokens.Space.s,
+            content: .status(
+              [text.running, text.subject].filter { !$0.isEmpty }.joined(separator: " "),
+              since: card.startedAt ?? turn.startedAt)))
+      }
+    }
+    return rows
+  }
+
+  private static func stopped(_ turn: NodTranscript.Turn) -> String {
+    var words = turn.wasStopped ? "You stopped Nod" : "Stopped"
+    if turn.wasStopped, let endedAt = turn.endedAt { words += ", \(NodMoment.time(endedAt))" }
+    guard let files = turn.ended?.filesChanged, files > 0 else { return words + "." }
+    return words + ". Edits to \(files) file\(files == 1 ? " was" : "s were") kept."
+  }
+
+  private static func foldable(_ rows: [NodRow]) -> Set<String> {
+    Set(
+      rows.compactMap { row in
+        switch row.content {
+        case .activity, .step: return row.id
+        default: return nil
+        }
+      })
+  }
+
+  private static func isRunningTool(_ item: NodTranscript.Item) -> Bool {
+    if case .tool(let card) = item { return card.status == .running }
+    return false
   }
 
   private static func answer(of turn: NodTranscript.Turn) -> NodTranscript.Message? {

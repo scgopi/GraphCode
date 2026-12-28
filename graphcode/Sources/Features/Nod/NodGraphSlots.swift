@@ -2,16 +2,15 @@ import GraphcodeKit
 import SwiftUI
 
 /// Where the graph layer (design 1c, owned by the NodGraphLayer stream) plugs into the
-/// chat pane without the pane knowing what a sibling or a handoff is: a context strip under
-/// the goal header, inline mail and handoff offers between turns, and offers above the
+/// chat pane without the pane knowing what a sibling or a handoff is: the goal line on top, inline mail and handoff offers between turns, and offers above the
 /// composer. Every slot defaults to nothing, which is also what a loop with no edges gets.
 ///
 /// Installed with `.environment(\.nodGraphSlots, …)` around `NodChatPaneView`.
 struct NodGraphSlots {
   /// New each time the slots are made, which is when what they draw may have changed.
   let revision = UUID()
-  /// "from Pricing → Monetization → Release notes · beside Billing UI".
-  var contextStrip: (() -> AnyView)?
+  /// The loop's name, state, goal and neighbours, in a line over the chat.
+  var goalLine: (() -> AnyView)?
   /// Drawn after a turn: mail that arrived during it, a handoff it received.
   var afterTurn: ((_ turn: Int) -> AnyView?)?
   /// "Hand off to Release notes with a summary of what changed?"
@@ -29,7 +28,7 @@ struct NodGraphSlots {
   var sideMarks: [NodSideMark] = []
 
   init(
-    contextStrip: (() -> AnyView)? = nil,
+    goalLine: (() -> AnyView)? = nil,
     afterTurn: ((Int) -> AnyView?)? = nil,
     aboveComposer: (() -> AnyView)? = nil,
     mailDraft: ((NodEvent.MailDraft) -> AnyView)? = nil,
@@ -38,7 +37,7 @@ struct NodGraphSlots {
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
     sideMarks: [NodSideMark] = []
   ) {
-    self.contextStrip = contextStrip
+    self.goalLine = goalLine
     self.afterTurn = afterTurn
     self.aboveComposer = aboveComposer
     self.mailDraft = mailDraft

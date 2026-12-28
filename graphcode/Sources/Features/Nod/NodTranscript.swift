@@ -30,6 +30,8 @@ struct NodTranscript: Equatable {
     /// Folded into a "Compacted N turns" divider; the originals stay readable.
     var isCompacted = false
 
+    var wasStopped: Bool { ended?.stopped == true }
+
     var id: Int { number }
     var isRunning: Bool { ended == nil && !wasInterrupted }
   }
@@ -70,6 +72,8 @@ struct NodTranscript: Equatable {
   struct ToolCard: Equatable {
     var call: NodEvent.ToolCall
     var result: NodEvent.ToolResult?
+    var startedAt: Date?
+    var endedAt: Date?
 
     var status: NodToolStatus { result?.status ?? .running }
   }
@@ -100,6 +104,7 @@ struct NodTranscript: Equatable {
   /// its own once the current one ends.
   private(set) var queued: [NodEvent.UserMessage] = []
   private(set) var lastGoalCheck: NodEvent.GoalCheck?
+  private(set) var lastGoalCheckAt: Date?
   /// How many goal checks have run, for the header's "checked 2×".
   private(set) var goalCheckCount = 0
   private(set) var usage: NodEvent.Usage?
@@ -179,7 +184,8 @@ struct NodTranscript: Equatable {
     switch event {
     case .userMessage(let message): receive(message)
     case .assistantText(let text): appendText(text)
-    case .toolCall(let call): append(.tool(ToolCard(call: call)), toTurn: call.turn)
+    case .toolCall(let call):
+      append(.tool(ToolCard(call: call, startedAt: lastAt)), toTurn: call.turn)
     case .hunkStaged(let staged): append(.hunk(HunkCard(staged: staged)), toTurn: staged.turn)
     case .permissionAsked(let ask): append(.permission(PermissionCard(ask: ask)), toTurn: openTurn)
     case .permissionDecided(let decided):
@@ -229,6 +235,7 @@ struct NodTranscript: Equatable {
 
   private mutating func recordGoalCheck(_ check: NodEvent.GoalCheck) {
     lastGoalCheck = check
+    lastGoalCheckAt = lastAt
     goalCheckCount += 1
     append(.goalCheck(check), toTurn: check.turn)
   }
@@ -240,9 +247,11 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func resolveTool(_ result: NodEvent.ToolResult) {
+    let endedAt = lastAt
     updateItems { item in
       guard case .tool(var card) = item, card.call.callID == result.callID else { return false }
       card.result = result
+      card.endedAt = endedAt
       item = .tool(card)
       return true
     }

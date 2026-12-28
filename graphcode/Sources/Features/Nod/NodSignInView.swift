@@ -1,0 +1,227 @@
+import GraphcodeKit
+import SwiftUI
+
+/// The chat's first screen when Nod has nothing to sign in with.
+struct NodSignInView: View {
+  @State var model: NodSetupModel
+  @State var engine: NodEngine
+  /// A chat that has begun belongs to the engine it began with.
+  let isEngineFixed: Bool
+  let onSignedIn: () -> Void
+  let onLater: () -> Void
+
+  @State private var width: CGFloat = 680
+  @FocusState private var isKeyFocused: Bool
+
+  init(
+    model: @autoclosure @escaping () -> NodSetupModel, engine: NodEngine,
+    isEngineFixed: Bool = false, onSignedIn: @escaping () -> Void, onLater: @escaping () -> Void
+  ) {
+    _model = State(wrappedValue: model())
+    _engine = State(wrappedValue: engine)
+    self.isEngineFixed = isEngineFixed
+    self.onSignedIn = onSignedIn
+    self.onLater = onLater
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(isEngineFixed ? "Sign in again" : "Choose how Nod signs in")
+        .font(.system(size: 24, weight: .semibold))
+        .foregroundStyle(NodStyle.ink)
+      Text(
+        isEngineFixed
+          ? "Nod carries on with this chat once it is signed in."
+          : "Nod uses models from one of these. You can change it later in Settings."
+      )
+      .font(.system(size: 15))
+      .foregroundStyle(NodStyle.body)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, 8)
+      .padding(.bottom, 20)
+      Group {
+        if width >= 520 {
+          HStack(alignment: .top, spacing: 14) { choices }
+        } else {
+          VStack(spacing: 10) { choices }
+        }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      Group {
+        switch engine {
+        case .copilotSDK: copilot
+        case .claudeAgentSDK: anthropic
+        }
+      }
+      .padding(.top, 20)
+    }
+    .frame(maxWidth: 680, alignment: .leading)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      width = $0
+    }
+    .padding(.horizontal, width < 520 ? 16 : 40)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(NodStyle.paneBackground)
+    .onChange(of: model.copilotPhase) { _, phase in
+      if case .signedIn = phase { finish() }
+    }
+  }
+
+  private func finish() {
+    model.selectEngine(engine)
+    onSignedIn()
+  }
+
+  @ViewBuilder
+  private var choices: some View {
+    if !isEngineFixed || engine == .copilotSDK {
+      choice(
+        .copilotSDK, "GitHub Copilot",
+        "Uses your Copilot plan. You sign in with GitHub in the browser.")
+    }
+    if !isEngineFixed || engine == .claudeAgentSDK {
+      choice(
+        .claudeAgentSDK, "Anthropic API key", "Claude models, billed to your Anthropic account.")
+    }
+  }
+
+  private func choice(_ value: NodEngine, _ title: String, _ detail: String) -> some View {
+    Button {
+      engine = value
+    } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Image(systemName: engine == value ? "largecircle.fill.circle" : "circle")
+          .font(.system(size: 13))
+          .foregroundStyle(engine == value ? NodStyle.action : NodStyle.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          Text(detail)
+            .font(.system(size: 13))
+            .lineSpacing(4)
+            .foregroundStyle(NodStyle.secondary)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+      .frame(maxHeight: .infinity, alignment: .top)
+      .background(
+        RoundedRectangle(cornerRadius: NodTokens.Radius.card)
+          .fill(NodTokens.Palette.surfaceRaised)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: NodTokens.Radius.card)
+          .stroke(
+            engine == value ? NodStyle.action : NodTokens.Palette.lineStrong,
+            lineWidth: engine == value ? 2 : 1)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(engine == value ? .isSelected : [])
+  }
+
+  private var later: some View {
+    Button("Do this later", action: onLater).buttonStyle(NodButtonStyle(weight: .plain))
+  }
+
+  // MARK: Anthropic
+
+  private var anthropic: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("API key").font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+      HStack(spacing: 8) {
+        SecureField("sk-ant-…", text: $model.apiKeyDraft)
+          .textFieldStyle(.plain)
+          .font(.system(size: 14, design: .monospaced))
+          .foregroundStyle(NodStyle.ink)
+          .focused($isKeyFocused)
+          .onSubmit(check)
+          .padding(.horizontal, 12)
+          .frame(height: 36)
+          .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceRaised))
+          .overlay(
+            RoundedRectangle(cornerRadius: 8)
+              .stroke(
+                isKeyFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
+                lineWidth: isKeyFocused ? 2 : 1))
+        Button(model.isCheckingKey ? "Checking" : "Check and save", action: check)
+          .buttonStyle(NodButtonStyle(weight: .primary))
+          .disabled(model.isCheckingKey)
+      }
+      HStack(spacing: 7) {
+        Image(systemName: model.apiKeyError == nil ? "lock" : "exclamationmark.triangle")
+          .font(.system(size: 12))
+        Text(
+          model.apiKeyError
+            ?? "Kept in the Keychain on this Mac. GraphCode never sends it anywhere but Anthropic."
+        )
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      .font(.system(size: 13))
+      .foregroundStyle(model.apiKeyError == nil ? NodStyle.secondary : NodStyle.failed)
+      later.padding(.leading, -12).padding(.top, 4)
+    }
+    .onAppear { isKeyFocused = true }
+  }
+
+  private func check() {
+    Task {
+      if await model.checkAndSaveAPIKey() { finish() }
+    }
+  }
+
+  // MARK: Copilot
+
+  @ViewBuilder
+  private var copilot: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      HStack(spacing: 8) {
+        if model.isSignedIn(.copilotSDK) {
+          Button("Use GitHub Copilot", action: finish)
+            .buttonStyle(NodButtonStyle(weight: .primary))
+        } else {
+          Button("Sign in with GitHub") { model.startCopilotSignIn() }
+            .buttonStyle(NodButtonStyle(weight: .primary))
+            .disabled(!model.canStartDeviceFlow || model.copilotPhase == .requesting)
+        }
+        later
+      }
+      switch model.copilotPhase {
+      case .waiting(let code): device(code)
+      case .failed(let message):
+        Text(message).font(.system(size: 13)).foregroundStyle(NodStyle.failed)
+          .fixedSize(horizontal: false, vertical: true)
+      case .idle where !model.canStartDeviceFlow && !model.isSignedIn(.copilotSDK):
+        Text(
+          "This build cannot sign in to GitHub. Run “copilot login” in a terminal, then come back."
+        )
+        .font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      default: EmptyView()
+      }
+    }
+  }
+
+  private func device(_ code: CopilotDeviceFlow.DeviceCode) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Rectangle().fill(NodStyle.hairline).frame(height: 1)
+      Text("GitHub asks for this code").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+      HStack(spacing: 14) {
+        Text(code.userCode)
+          .font(.system(size: 24, design: .monospaced))
+          .foregroundStyle(NodStyle.ink)
+          .textSelection(.enabled)
+        Button("Copy code") { model.copyToPasteboard(code.userCode) }
+          .buttonStyle(NodButtonStyle(weight: .secondary))
+        Text("Enter it at github.com/login/device. This screen closes when GitHub answers.")
+          .font(.system(size: 13))
+          .foregroundStyle(NodStyle.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}

@@ -266,7 +266,7 @@ struct NodWorkspaceDelegateTests {
     let store = makeStore(recorded: recorded)
     await store.send(.nodChat(.delegate(.signIn)))
     await store.send(.nodChat(.delegate(.raiseSpendCap)))
-    await store.send(.nodChat(.signInTapped))
+    await store.send(.nodChat(.settingsTapped))
     await store.finish()
     #expect(recorded.openedSettings.value == 3)
   }
@@ -382,7 +382,7 @@ struct NodWorkspaceSlotsTests {
     let humanPrompt = try #require(transcript.turns.last?.prompt)
     let check = try #require(transcript.lastGoalCheck)
 
-    #expect(slots.contextStrip != nil)
+    #expect(slots.goalLine != nil)
     #expect(slots.inboundMessage?(mailPrompt, .mail) != nil)
     #expect(slots.inboundMessage?(humanPrompt, .user) == nil)
     #expect(slots.afterGoalCheck?(check) != nil)

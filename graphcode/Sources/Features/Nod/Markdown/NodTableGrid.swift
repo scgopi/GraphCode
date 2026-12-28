@@ -176,6 +176,7 @@ final class NodTableGrid: NSView {
   private let stickyFirst = NodTableCanvas()
   private let stickyRest = NodTableCanvas()
   private let stickyClip = NSView()
+  private var marks = NodMarks()
   private var anchor: (row: Int, column: Int)?
   private var head: (row: Int, column: Int)?
   private var observers: [NSObjectProtocol] = []
@@ -206,7 +207,15 @@ final class NodTableGrid: NSView {
 
   isolated deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
-  func set(_ table: NodTable, plan: NodTableLayout) {
+  func set(_ table: NodTable, plan: NodTableLayout, marks: NodMarks = NodMarks()) {
+    if marks != self.marks || !marks.query.isEmpty {
+      var before = 0
+      for cell in plan.header + plan.cells.flatMap(\.self) {
+        marks.after(before).paint(cell.manager)
+        before += NodMarks.ranges(of: marks.query, in: cell.storage.string).count
+      }
+      self.marks = marks
+    }
     if table != self.table {
       anchor = nil
       head = nil
@@ -365,7 +374,9 @@ struct NodTableGridView: NSViewRepresentable {
       DispatchQueue.main.async { onHiddenColumns(count) }
     }
     if grid.bounds.width > 0 {
-      grid.set(table, plan: context.coordinator.plan(self, width: grid.bounds.width))
+      grid.set(
+        table, plan: context.coordinator.plan(self, width: grid.bounds.width),
+        marks: context.environment.nodMarks)
     }
   }
 
@@ -373,7 +384,7 @@ struct NodTableGridView: NSViewRepresentable {
   {
     let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 600
     let plan = context.coordinator.plan(self, width: width)
-    nsView.set(table, plan: plan)
+    nsView.set(table, plan: plan, marks: context.environment.nodMarks)
     return CGSize(width: width, height: plan.height)
   }
 }

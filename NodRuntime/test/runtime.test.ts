@@ -310,6 +310,7 @@ describe("NodRuntime", () => {
     expect(records.find((r) => r.type === "hunkResolved")).toMatchObject({ decision: "reject", note: "the turn was stopped" });
     expect(records.find((r) => r.type === "permissionResolved")).toMatchObject({ decision: "deny" });
     expect(engine.turns).toEqual(["go"]);
+    expect(records.find((r) => r.type === "turnEnded")).toMatchObject({ stopped: true });
     expect(records.some((r) => r.type === "goalCheck")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("x\n");
   });

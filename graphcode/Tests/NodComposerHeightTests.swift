@@ -8,13 +8,24 @@ import Testing
 @MainActor
 @Suite
 struct NodComposerHeightTests {
-  private let line = NodComposerTextView.lineHeight
+  private let line: CGFloat = 26
+
+  /// Lines as the box shows them: the last one has no space under it.
+  private func tall(_ lines: Int) -> CGFloat {
+    NodComposerTextView.usedHeight(
+      of: Array(repeating: "x", count: lines).joined(separator: "\n"), width: 1000,
+      style: NodTokens.Typography.body)
+  }
 
   @Test
-  func theBoxGrowsLineByLineUpToFiveThenStops() {
-    #expect(NodComposerTextView.height(forUsedHeight: 0, lineHeight: line) == line)
-    #expect(NodComposerTextView.height(forUsedHeight: line * 3, lineHeight: line) == line * 3)
-    #expect(NodComposerTextView.height(forUsedHeight: line * 12, lineHeight: line) == line * 5)
+  func theBoxGrowsLineByLineUpToItsShareOfThePane() {
+    func height(_ used: CGFloat) -> CGFloat {
+      NodComposerTextView.height(
+        forUsedHeight: used, style: NodTokens.Typography.body, maximum: 135)
+    }
+    #expect(height(0) == tall(1))
+    #expect(height(tall(3)) == tall(3))
+    #expect(height(tall(12)) == tall(5))
   }
 
   /// The draft lives in SwiftUI state, as it does in the pane, so typing goes the live
@@ -24,7 +35,7 @@ struct NodComposerHeightTests {
     var body: some View {
       NodComposerTextView(
         text: $draft, placeholder: "", onReturn: {}, onSteer: {}, onEscape: {},
-        onTab: { false }
+        onTab: { false }, maximumHeight: 135
       )
       .frame(width: 320)
       .fixedSize(horizontal: false, vertical: true)
@@ -101,8 +112,8 @@ struct NodComposerHeightTests {
     let (box, text) = try typeIntoComposer(["what does", "this do"])
 
     #expect(text.string == "what does\nthis do")
-    #expect(abs(box.frame.height - line * 2) < 2)
-    #expect(visible(box).height >= line * 2 - 1)
+    #expect(abs(box.frame.height - tall(2)) < 2)
+    #expect(visible(box).height >= tall(2) - 1)
     #expect(visible(box).minY <= 0.5)
   }
 
@@ -120,9 +131,9 @@ struct NodComposerHeightTests {
   func everyLineOfAShortDraftIsVisible() throws {
     let (box, text) = try type("first\nsecond\nthird")
 
-    #expect(abs(box.frame.height - line * 3) < 2)
-    #expect(text.frame.height >= line * 3 - 1)
-    #expect(visible(box).height >= line * 3 - 1)
+    #expect(abs(box.frame.height - tall(3)) < 2)
+    #expect(text.frame.height >= tall(3) - 1)
+    #expect(visible(box).height >= tall(3) - 1)
   }
 
   /// Narrowing the pane after typing left the box one line tall while the draft wrapped
@@ -155,17 +166,17 @@ struct NodComposerHeightTests {
     window.setContentSize(NSSize(width: to, height: 300))
     for _ in 0..<5 { settle(host) }
 
-    #expect(textView.frame.height > line * 2)
+    #expect(textView.frame.height > tall(2))
     #expect(abs(box.frame.height - textView.frame.height) < 2)
     #expect(visible(box).height >= textView.frame.height - 1)
   }
 
   @Test
-  func aLongDraftShowsFiveLinesAndScrolls() throws {
+  func aLongDraftStopsAtTheLimitAndScrolls() throws {
     let (box, text) = try type((1...10).map { "line \($0)" }.joined(separator: "\n"))
 
-    #expect(abs(box.frame.height - line * 5) < 2)
-    #expect(text.frame.height >= line * 10 - 1)
+    #expect(abs(box.frame.height - tall(5)) < 2)
+    #expect(text.frame.height >= tall(10) - 1)
     #expect(box.hasVerticalScroller)
     // The caret is on the last line, so that is the one in view.
     #expect(visible(box).maxY >= text.frame.height - 1)

@@ -9,6 +9,7 @@ struct NodProseView: NSViewRepresentable {
 
   func updateNSView(_ view: NodTextView, context: Context) {
     view.set(text)
+    view.marks = context.environment.nodMarks
     view.onLink = onLink
   }
 
@@ -28,11 +29,13 @@ struct NodMarkdownView: View {
   @State private var wrapped: Set<Int> = []
 
   @Environment(\.nodContentActions) private var actions
+  @Environment(\.nodMarks) private var marks
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(markdown.blocks.enumerated()), id: \.offset) { index, block in
         content(block, index)
+          .environment(\.nodMarks, marks(before: index))
           .padding(.leading, block.indent)
           .padding(
             .top,
@@ -41,6 +44,13 @@ struct NodMarkdownView: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func marks(before index: Int) -> NodMarks {
+    guard marks.current != nil else { return marks }
+    return marks.after(
+      markdown.blocks[..<index].flatMap(\.searchTexts)
+        .map { NodMarks.ranges(of: marks.query, in: $0).count }.reduce(0, +))
   }
 
   @ViewBuilder

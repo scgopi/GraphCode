@@ -87,7 +87,7 @@ export type NodEvent =
       reason: string;
     }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
-  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string }
+  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean }
   | {
       type: "usage";
       inputTokens: number;

@@ -113,11 +113,44 @@ struct NodChatRenderTests {
   }
 
   @Test
+  func theStepsOfATurn() async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-120))
+    log.session()
+    log.user("Read `README.md` and `PROTOCOL.md`, then run the tests.", id: "u1")
+    log.turn(1)
+    log.tool("a", turn: 1, tool: "Read", title: "Read README.md", summary: "146 lines", ms: 200)
+    log.tool("b", turn: 1, tool: "Read", title: "Read PROTOCOL.md", summary: "146 lines", ms: 200)
+    log.tool(
+      "c", turn: 1, tool: "Bash", title: "git status --short", summary: "2 files changed",
+      output: " M graphcode/Sources/Features/App/GraphcodeCommands.swift\n"
+        + " M graphcode/Sources/Features/Nod/NodStyle.swift", ms: 300)
+    log.decided("make check", decision: "allow", reason: "Part of this task")
+    log.tool("d", turn: 1, tool: "Bash", title: "make check", summary: "Passed", ms: 16_800)
+    log.say("Both are read.", turn: 1, id: "m1")
+    log.tool("e", turn: 1, tool: "Read", title: "Read NodStyle.swift", summary: "94 lines", ms: 90)
+    log.tool(
+      "f", turn: 1, tool: "Bash", title: "make test", status: "error", summary: "exit 65",
+      output: (1...218).map { "Test Case \($0) passed" }.joined(separator: "\n")
+        + "\nNodStyle.swift:29:14: error: invalid redeclaration of 'columnWidth'\n** TEST FAILED **",
+      ms: 24_100)
+    log.say(
+      "I declared the width twice. Removing the old line and running the tests again.", turn: 1,
+      id: "m2")
+    log.tool("g", turn: 1, tool: "Edit", title: "Edit NodStyle.swift", ms: 100)
+    log.tool("h", turn: 1, tool: "Bash", title: "make test", status: nil)
+    try await render(
+      "act-steps", width: 940, height: 900,
+      NodChatPaneView(
+        store: store(log) { $0.folds = ["1.act:tool:a": true, "1.tool:c": true] },
+        projectName: "graphcode"))
+  }
+
+  @Test
   func theGoalHeaderOpenWithAToolCardOpen() async throws {
     let pane = NodChatPaneView(
       store: store(.monetization) {
         $0.isGoalExpanded = true
-        $0.expandedTools = ["c3"]
+        $0.folds = ["1.act:tool:c3": true, "1.tool:c3": true]
       }, projectName: "graphcode")
     try await render("2-goal-open-tool-open", width: 900, height: 1300, pane)
   }
@@ -159,7 +192,7 @@ struct NodChatRenderTests {
       "4-work-open-commenting", width: 900, height: 1100,
       NodChatPaneView(
         store: store(log) {
-          $0.expandedWork = [4]
+          $0.folds = ["4.act:tool:r0": true]
           $0.commentingHunkID = "h2"
           $0.hunkComment = "use 51 so it's past the cap"
         }, projectName: "graphcode"))
@@ -186,28 +219,6 @@ struct NodChatRenderTests {
       "5-goal-holds-fork-menu", width: 900, height: 1500,
       NodChatPaneView(
         store: store(log) { $0.forkMenuMessageID = "m3" }, projectName: "graphcode"))
-  }
-
-  @Test
-  func theThreeFailureBanners() async throws {
-    var expired = NodLog.monetization
-    expired.failure(
-      "signInExpired", "Copilot sign-in expired. Nod paused after turn 6, and nothing was lost.")
-    var context = NodLog.monetization
-    context.usage(cost: 0.2, context: 0.82)
-    var cap = NodLog.monetization
-    cap.failure("spendCap", "Nightly deps hit its $2.00 cap this run. Stopped mid-turn 3.")
-
-    let column = VStack(spacing: 10) {
-      ForEach(Array([expired, context, cap].enumerated()), id: \.offset) { _, log in
-        if let banner = NodChatPresentation.banner(for: log.transcript) {
-          NodBannerView(banner: banner, onSignIn: {}, onCompact: {}, onRaiseCap: {})
-        }
-      }
-    }
-    .padding(20)
-    .background(NodStyle.paneBackground)
-    try await render("6-banners", width: 720, height: 200, column)
   }
 
   @Test
@@ -281,7 +292,7 @@ struct NodChatRenderTests {
               .foregroundStyle(NodStyle.actionInk)))
     }
     let slots = NodGraphSlots(
-      contextStrip: { placeholder("contextStrip") },
+      goalLine: { placeholder("goalLine") },
       afterTurn: { placeholder("afterTurn \($0)") },
       aboveComposer: { placeholder("aboveComposer") },
       inboundMessage: { message, _ in

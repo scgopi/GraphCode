@@ -75,6 +75,50 @@ struct NodMessageListTests {
   }
 
   @Test
+  func aShortChatSitsNextToTheMessageBoxAndStaysThereWhenThePaneGrows() async throws {
+    controller.submit(input(chat(turns: 1)))
+    try await settle()
+    #expect(place < -100)
+    #expect(model.isAtBottom)
+    let last = controller.table.rect(ofRow: controller.rows.count - 1).maxY
+    #expect(abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1)
+
+    window.setContentSize(NSSize(width: 900, height: 700))
+    try await settle()
+    #expect(abs(last + 12 - controller.scroll.contentView.bounds.maxY) < 1)
+  }
+
+  @Test
+  func theArrowKeysMoveFromMessageToMessage() async throws {
+    controller.submit(input(chat(turns: 30)))
+    try await settle()
+    model.moveKey(0)
+    #expect(model.keyRow == "30.prompt")
+    model.moveKey(-1)
+    #expect(model.keyRow == "29.actions")
+    model.moveKey(-1)
+    #expect(model.keyRow == "29.prompt")
+    model.moveQuestion(-1)
+    model.moveQuestion(-1)
+    #expect(!model.isAtBottom || distanceToEnd > 24)
+    model.scrollToBottom()
+    #expect(abs(distanceToEnd) < 1)
+  }
+
+  @Test
+  func aRowAskedForBeforeItIsBuiltIsShownWhenItComes() async throws {
+    var asked = input(chat(turns: 60))
+    controller.submit(asked)
+    model.scrollToRow("61.prompt", 0)
+    asked.transcript = chat(turns: 90).transcript
+    controller.submit(asked)
+    try await settle()
+    try await settle()
+    let index = try #require(controller.rows.firstIndex { $0.id == "61.prompt" })
+    #expect(abs(controller.table.rect(ofRow: index).minY - place) < 1)
+  }
+
+  @Test
   func anArrivingAnswerKeepsItsEndInView() async throws {
     for words in stride(from: 5, through: 400, by: 40) {
       controller.submit(input(chat(turns: 6, last: String(repeating: "word ", count: words))))

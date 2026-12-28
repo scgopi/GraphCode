@@ -194,8 +194,15 @@ extension LoopWorkspaceFeature {
     _ state: inout State, id: UUID, _ delegate: NodChatFeature.Action.Delegate
   ) -> Effect<Action> {
     switch delegate {
-    case .runtimeNeeded:
+    case .runtimeNeeded, .restartNeeded:
       return startSideChat(id, &state)
+    case .mentionsNeeded:
+      let loops = NodMention.loops(in: state.graph, besides: state.node.id)
+      return .send(
+        .sideChats(
+          .element(
+            id: id,
+            action: .mentionsSupplied(loops, directory: state.workingDirectory))))
     case .addToMainChat(let text):
       return .send(.side(.answerAdded(id, text)))
     case .openInShellTab, .signIn, .raiseSpendCap:

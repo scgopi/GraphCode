@@ -10,8 +10,24 @@ struct NodRowView: View {
   let projectName: String
 
   @Environment(\.nodContentActions) private var actions
+  @Environment(\.nodMarkdownStyle) private var style
 
   var body: some View {
+    content
+      .environment(\.nodMarks, list.marks(for: row.id))
+      .overlay {
+        if list.keyRow == row.id, !isPrompt {
+          RoundedRectangle(cornerRadius: NodTokens.Radius.button)
+            .stroke(NodStyle.action, lineWidth: 2)
+            .padding(.horizontal, -6)
+        }
+      }
+  }
+
+  private var isPrompt: Bool { if case .prompt = row.content { return true } else { return false } }
+
+  @ViewBuilder
+  private var content: some View {
     switch row.content {
     case .prose:
       EmptyView()
@@ -31,44 +47,71 @@ struct NodRowView: View {
       NodImagePlaceholder(images: images)
     case .rule:
       Rectangle().fill(NodTokens.Palette.lineStrong).frame(height: 1)
-    case .prompt(let message, let origin, let text):
+    case .prompt(let message, let origin, let text, let sentAt):
       if let inbound = list.slots.inboundMessage?(message, origin) {
-        inbound
+        inbound.padding(.top, 24)
       } else {
         NodPromptBand(
-          message: message, origin: origin, text: text,
-          isOpen: Binding(
-            get: { list.opened.contains(row.id) },
-            set: { if $0 { list.opened.insert(row.id) } else { list.opened.remove(row.id) } }))
+          message: message, origin: origin, text: text, sentAt: sentAt, isOpen: opened(row.id),
+          isActive: list.keyRow == row.id,
+          showsTools: list.keyRow == row.id || list.hoveredTurn == row.turn)
       }
+    case .divider(let text, let isStrong):
+      NodWordsDivider(text: text, isStrong: isStrong)
     case .note(let text):
       quiet(text)
-    case .work(let summary):
-      NodWorkBlockView(
-        summary: summary, isExpanded: store.expandedWork.contains(summary.turn),
-        onToggle: { store.send(.workToggled(turn: summary.turn)) }, toolCard: toolCard)
+    case .activity(let activity, let isOpen):
+      NodActivityLine(activity: activity, isOpen: isOpen) {
+        store.send(.foldChanged(id: row.id, isOpen: !isOpen))
+      }
+    case .step(let step, let isOpen):
+      NodStepRow(
+        step: step, isOpen: isOpen, showsAll: opened(row.id),
+        onToggle: { store.send(.foldChanged(id: row.id, isOpen: !isOpen)) },
+        onOpenInTerminal: { store.send(.openInShellTabTapped(command: $0)) })
     case .item(let item):
       itemView(item)
-    case .answerActions(let message):
-      answerActions(message)
+    case .answerActions(let answer):
+      answerActions(answer)
     case .turnSummary(let ended):
       quiet(
         "\(ended.filesChanged) file\(ended.filesChanged == 1 ? "" : "s") changed, "
           + "+\(ended.added) −\(ended.removed)")
+    case .stopped(let text, let canContinue):
+      HStack(spacing: 10) {
+        RoundedRectangle(cornerRadius: 2).fill(NodStyle.secondary).frame(width: 9, height: 9)
+        Text(text)
+        if canContinue {
+          Button("Continue") { store.send(.continueTapped) }
+            .buttonStyle(NodLinkButtonStyle())
+            .padding(.leading, 6)
+        }
+        Spacer(minLength: 0)
+      }
+      .font(NodTokens.Typography.activity.font)
+      .foregroundStyle(NodStyle.secondary)
     case .status(let line, let since):
       NodStatusLine(text: line.isEmpty ? "Working" : line, since: since)
-    case .compacted(let count):
-      compactedDivider(count)
+    case .compacted(let shortened):
+      NodWordsDivider(
+        text: shortened.words,
+        action: (
+          store.isCompactedExpanded ? "Hide originals" : "Show originals",
+          { store.send(.compactedToggled) }
+        ))
     case .queued(let message, let turn):
       queuedRow(message, turn)
     case .sideMark(let mark):
       sideMark(mark)
     case .afterTurn(let turn):
       if let view = list.slots.afterTurn?(turn) { view }
-    case .empty(let isStarting):
-      quiet(isStarting ? "Waiting for Nod to start…" : "Nod is ready.")
-        .frame(maxWidth: .infinity)
     }
+  }
+
+  private func opened(_ id: String) -> Binding<Bool> {
+    Binding(
+      get: { list.opened.contains(id) },
+      set: { if $0 { list.opened.insert(id) } else { list.opened.remove(id) } })
   }
 
   /// Chosen once, from the header and the first row, so no column moves while rows arrive.
@@ -99,8 +142,8 @@ struct NodRowView: View {
       EmptyView()
     case .steer(let message):
       steerRow(message)
-    case .tool(let card):
-      toolCard(card)
+    case .tool:
+      EmptyView()
     case .hunk(let card):
       NodHunkCardView(
         card: card,
@@ -117,10 +160,9 @@ struct NodRowView: View {
       NodAutoDecisionRow(decided: decision.decided)
     case .goalCheck(let check):
       VStack(alignment: .leading, spacing: 10) {
-        NodGoalCheckCardView(
-          check: check, goalTint: store.loopType.accent,
-          onMarkDone: { store.send(.markGoalDoneTapped) },
-          onEditGoal: { store.send(.editGoalTapped) })
+        NodGoalCheckLine(check: check) {
+          if !store.isGoalExpanded { store.send(.goalHeaderToggled) }
+        }
         if let offer = list.slots.afterGoalCheck?(check) { offer }
       }
     case .plan(let plan):
@@ -144,50 +186,24 @@ struct NodRowView: View {
     }
   }
 
-  private func toolCard(_ card: NodTranscript.ToolCard) -> NodToolCardView {
-    NodToolCardView(
-      card: card,
-      isExpanded: store.state.isToolExpanded(card),
-      onToggle: { store.send(.toolToggled(callID: card.call.callID)) },
-      onOpenInShell: { store.send(.openInShellTabTapped(command: $0)) })
-  }
-
   // MARK: Lines
 
-  private func answerActions(_ message: NodTranscript.Message) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 4) {
-        if store.side != nil {
-          Button {
-            store.send(.delegate(.addToMainChat(message.text)))
-          } label: {
-            HStack(spacing: 7) {
-              Image(systemName: "arrow.right").font(.system(size: 11))
-              Text("Add to main chat")
-            }
+  private func answerActions(_ answer: NodAnswer) -> some View {
+    NodAnswerActions(
+      answer: answer,
+      isShown: answer.isNewest || list.hoveredTurn == row.turn || list.keyRow == row.id,
+      isSideChat: store.side != nil,
+      isForking: Binding(
+        get: { store.forkMenuMessageID == answer.message.id },
+        set: { isOpen in
+          if isOpen != (store.forkMenuMessageID == answer.message.id) {
+            store.send(.forkMenuToggled(messageID: answer.message.id))
           }
-          .buttonStyle(NodTintedButtonStyle())
-          .help("Put this answer into the main message box as a quote. It does not send.")
-          .padding(.leading, 6)
-          .padding(.trailing, 4)
-          NodCopyButton(title: "Copy") { message.text }
-        } else {
-          NodCopyButton(title: "Copy reply") { message.text }
-          NodToolButton(title: "Fork from here", symbol: "arrow.triangle.branch") {
-            store.send(.forkMenuToggled(messageID: message.id))
-          }
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(.leading, -6)
-      .padding(.top, store.side == nil ? 0 : 8)
-      if store.forkMenuMessageID == message.id {
-        NodForkMenuView(
-          canBranch: !store.unavailableCommands.contains("fork"),
-          onBranch: { store.send(.forkChosen(messageID: message.id, asSibling: false)) },
-          onSibling: { store.send(.forkChosen(messageID: message.id, asSibling: true)) })
-      }
-    }
+        }),
+      markdown: { NodMarkdown(answer.message.text, style: style) },
+      onAddToMain: { store.send(.delegate(.addToMainChat(answer.message.text))) },
+      onAskOnSide: { store.send(.delegate(.sideChat(question: ""))) },
+      onFork: { store.send(.forkChosen(messageID: answer.message.id, asSibling: true)) })
   }
 
   private func sideMark(_ mark: NodSideMark) -> some View {
@@ -234,36 +250,20 @@ struct NodRowView: View {
       RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
         .stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
   }
-
-  private func compactedDivider(_ count: Int) -> some View {
-    Button {
-      store.send(.compactedToggled)
-    } label: {
-      HStack(spacing: 12) {
-        Rectangle().fill(NodStyle.hairline).frame(height: 1)
-        Text(
-          "Nod shortened \(count) earlier turn\(count == 1 ? "" : "s"). "
-            + (store.isCompactedExpanded ? "Hide originals" : "Show originals")
-        )
-        .font(NodTokens.Typography.hint.font)
-        .foregroundStyle(NodStyle.muted)
-        .fixedSize()
-        Rectangle().fill(NodStyle.hairline).frame(height: 1)
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-  }
 }
 
 /// A person's message: a band as wide as the column, set like the answer under it.
 struct NodPromptBand: View {
   static let foldAbove = 12
+  static let toolsHeight: CGFloat = 36
 
   let message: NodEvent.UserMessage
   let origin: NodTurnOrigin
   let text: NodMarkdown
+  let sentAt: Date
   @Binding var isOpen: Bool
+  var isActive = false
+  var showsTools = false
 
   @State private var height: CGFloat = 0
 
@@ -273,6 +273,16 @@ struct NodPromptBand: View {
   private var isLong: Bool { height > foldedHeight + style.body.lineHeight }
 
   var body: some View {
+    VStack(spacing: 0) {
+      NodPromptTools(sentAt: sentAt, markdown: text, source: message.text)
+        .opacity(showsTools ? 1 : 0)
+        .frame(height: Self.toolsHeight)
+        .accessibilityHidden(!showsTools)
+      band
+    }
+  }
+
+  private var band: some View {
     VStack(alignment: .leading, spacing: 6) {
       if origin == .handoff || origin == .mail {
         Text(origin == .handoff ? "Handed to this loop" : "Message from another loop")
@@ -293,12 +303,9 @@ struct NodPromptBand: View {
           .buttonStyle(NodLinkButtonStyle())
       }
       if !message.attachments.isEmpty {
-        HStack(spacing: 6) {
+        NodFlowRow(spacing: 6) {
           ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, attachment in
-            NodChip {
-              Text(
-                "\(NodComposerView.glyph(attachment.kind)) \(NodComposerView.label(attachment))")
-            }
+            NodChip { Label(attachment.name, systemImage: attachment.symbol) }
           }
         }
       }
@@ -310,6 +317,12 @@ struct NodPromptBand: View {
       RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
         .fill(NodTokens.Palette.surfaceRaised)
     )
+    .overlay {
+      if isActive {
+        RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
+          .stroke(NodStyle.action, lineWidth: 2)
+      }
+    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("You said")
   }
@@ -332,8 +345,7 @@ struct NodStatusLine: View {
             .foregroundStyle(NodStyle.muted)
         }
       }
-      Spacer(minLength: 8)
-      Text("Esc stops").font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.muted)
+      Spacer(minLength: 0)
     }
     .font(NodTokens.Typography.activity.font)
     .frame(height: 22)
@@ -376,7 +388,7 @@ struct NodPinnedQuestion: View {
       list.slots.inboundMessage?(prompt, .user) == nil
     {
       Button {
-        list.scrollToRow("\(turn).prompt")
+        list.scrollToRow("\(turn).prompt", 0)
       } label: {
         Text(NodPromptText.shown(prompt.text, read: { _ in nil }))
           .font(style.body.font)
@@ -412,7 +424,7 @@ struct NodJumpToLatest: View {
         list.scrollToBottom()
       } label: {
         HStack(spacing: 8) {
-          Image(systemName: "arrow.down").font(.system(size: 11, weight: .medium))
+          Image(systemName: "chevron.down").font(.system(size: 11, weight: .medium))
           Text(store.transcript.isRunning ? "Nod is still writing" : "Go to the latest")
         }
         .font(.system(size: 13))

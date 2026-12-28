@@ -27,21 +27,7 @@ extension LoopWorkspaceFeature {
       }
 
     case .graphCommand(let name, let argument):
-      switch NodGraphVerb.parse("/\(name) \(argument)") {
-      case .failure(.usage(let usage)):
-        return .send(.nodGraphActionFailed("Usage: \(usage)"))
-      case .failure(.notAGraphVerb):
-        return .none
-      case .success(let verb):
-        switch verb.commands(from: node.id, in: graph) {
-        case .failure(let error):
-          return .send(.nodGraphActionFailed(error.message))
-        case .success(let commands):
-          return nodGraphEffect(state) { send in
-            for command in commands { try await send(command) }
-          }
-        }
-      }
+      return runGraphVerb("/\(name) \(argument)", state)
 
     case .messageLoop(let id):
       guard let target = graph.nodesAtAnyDepth.first(where: { $0.id == id }) else {
@@ -61,17 +47,55 @@ extension LoopWorkspaceFeature {
       state.nodChat?.editPolicy = policy
       return .run { _ in await nodSettings.setEditPolicy(policy) }
 
+    case .sideChat, .sideChatReopened, .addToMainChat, .mentionsNeeded, .restartNeeded,
+      .runtimeNeeded:
+      return nodChatRequest(state, delegate)
+    }
+  }
+
+  private func nodChatRequest(_ state: State, _ delegate: NodChatFeature.Action.Delegate)
+    -> Effect<Action>
+  {
+    switch delegate {
     case .sideChat(let question):
       return .send(.side(.chatAsked(question)))
 
     case .sideChatReopened(let id):
       return .send(.side(.closedChatOpened(id)))
 
-    case .addToMainChat:
-      return .none
+    case .mentionsNeeded:
+      return .send(
+        .nodChat(
+          .mentionsSupplied(
+            NodMention.loops(in: state.graph, besides: state.node.id),
+            directory: state.workingDirectory)))
+
+    case .restartNeeded:
+      return .send(.restartLoopTapped)
 
     case .runtimeNeeded:
       return requestNodSession(state)
+
+    default:
+      return .none
+    }
+  }
+
+  private func runGraphVerb(_ command: String, _ state: State) -> Effect<Action> {
+    switch NodGraphVerb.parse(command) {
+    case .failure(.usage(let usage)):
+      return .send(.nodGraphActionFailed("Usage: \(usage)"))
+    case .failure(.notAGraphVerb):
+      return .none
+    case .success(let verb):
+      switch verb.commands(from: state.node.id, in: state.graph) {
+      case .failure(let error):
+        return .send(.nodGraphActionFailed(error.message))
+      case .success(let commands):
+        return nodGraphEffect(state) { send in
+          for command in commands { try await send(command) }
+        }
+      }
     }
   }
 
@@ -90,6 +114,7 @@ extension LoopWorkspaceFeature {
 
     case .nodHandoffTapped(let offer, let brief, let turn):
       state.nodSettledHandoffs.insert(turn)
+      state.nodHandedOn[turn] = NodHandedOn(targets: offer.targets.map(\.title), at: now)
       let commands = offer.commands(brief: brief)
       return nodGraphEffect(state) { send in
         for command in commands { try await send(command) }
@@ -103,7 +128,12 @@ extension LoopWorkspaceFeature {
       guard let command = mail.answerCommand(from: state.node.id, text: text) else {
         return .none
       }
+      state.nodRepliedMail[mail.messageID] = now
       return nodGraphEffect(state) { send in try await send(command) }
+
+    case .nodDraftSent(let draftID, let text, let mailID):
+      state.nodRepliedMail[mailID] = now
+      return .send(.nodChat(.sendDraftTapped(draftID: draftID, text: text)))
 
     case .nodGoalDraftChanged(let draft):
       state.nodGoalDraft = draft
@@ -147,6 +177,25 @@ extension LoopWorkspaceFeature {
       } catch {
         await send(.nodGraphActionFailed(error.localizedDescription))
       }
+    }
+  }
+}
+
+extension NodMention {
+  /// The other loops of a graph, the working ones first.
+  static func loops(in graph: LoopGraph, besides id: UUID) -> [NodMention] {
+    let others = graph.nodesAtAnyDepth.filter { $0.id != id }
+    let working = others.filter { $0.displayState == .running }
+    return (working + others.filter { $0.displayState != .running }).map { node in
+      let isRunning = node.displayState == .running
+      let detail: String
+      if isRunning {
+        detail = "Running" + (LoopCardPresentation(node: node).liveLine.map { ", \($0)" } ?? "")
+      } else {
+        detail = (node.isResolved ? "Finished" : "Not running") + ", adds its transcript"
+      }
+      return NodMention(
+        title: node.title, kind: .loop(id: node.id, isRunning: isRunning, detail: detail))
     }
   }
 }

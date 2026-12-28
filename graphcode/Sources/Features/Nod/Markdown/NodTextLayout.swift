@@ -252,6 +252,11 @@ final class NodTextLayout {
 /// Selectable text in an answer. It never scrolls and never edits.
 final class NodTextView: NSTextView {
   var onLink: ((String) -> Void)?
+  var marks = NodMarks() { didSet { if marks != oldValue { paintMarks() } } }
+
+  private func paintMarks() {
+    if let layoutManager { marks.paint(layoutManager) }
+  }
 
   static func make() -> NodTextView {
     let storage = NSTextStorage()
@@ -283,6 +288,7 @@ final class NodTextView: NSTextView {
 
   func set(_ text: NSAttributedString) {
     guard let storage = textStorage, !storage.isEqual(to: text) else { return }
+    defer { if !marks.query.isEmpty { paintMarks() } }
     guard storage.length > 0, selectedRange().length == 0 else {
       let selection = selectedRange()
       storage.setAttributedString(text)

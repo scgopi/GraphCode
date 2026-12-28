@@ -194,17 +194,18 @@ extension SideDiffClient: DependencyKey {
   private static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
   static let liveValue = SideDiffClient { directory, base in
-    guard let root = try? await git(["rev-parse", "--show-toplevel"], in: directory) else {
+    guard let root = try? await LocalGit.run(["rev-parse", "--show-toplevel"], in: directory) else {
       throw Failure.notARepository
     }
     let top = root.trimmingCharacters(in: .newlines)
     let start = try await startPoint(base, in: top)
-    let diff = try await git(
+    let diff = try await LocalGit.run(
       [
         "-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
         "--src-prefix=a/", "--dst-prefix=b/", "-M", start, "--",
       ], in: top)
-    let names = try await git(["ls-files", "--others", "--exclude-standard", "-z"], in: top)
+    let names = try await LocalGit.run(
+      ["ls-files", "--others", "--exclude-standard", "-z"], in: top)
     let untracked = names.split(separator: "\0").prefix(untrackedFileLimit).map {
       newFile(String($0), in: top)
     }
@@ -215,12 +216,13 @@ extension SideDiffClient: DependencyKey {
   static let testValue = SideDiffClient { _, _ in [] }
 
   private static func startPoint(_ base: Base, in directory: String) async throws -> String {
-    guard (try? await git(["rev-parse", "--verify", "-q", "HEAD"], in: directory)) != nil else {
+    guard (try? await LocalGit.run(["rev-parse", "--verify", "-q", "HEAD"], in: directory)) != nil
+    else {
       return emptyTree
     }
     guard base == .branch else { return "HEAD" }
     for name in ["origin/HEAD", "origin/main", "origin/master", "main", "master"] {
-      if let found = try? await git(["merge-base", "HEAD", name], in: directory) {
+      if let found = try? await LocalGit.run(["merge-base", "HEAD", name], in: directory) {
         return found.trimmingCharacters(in: .whitespacesAndNewlines)
       }
     }
@@ -249,46 +251,6 @@ extension SideDiffClient: DependencyKey {
         })
     ]
     return file
-  }
-
-  /// `GIT_OPTIONAL_LOCKS=0` keeps this read from taking the index lock while the agent
-  /// commits in the same folder.
-  private static func git(_ arguments: [String], in directory: String) async throws -> String {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-    process.arguments = ["-C", directory] + arguments
-    process.environment = ProcessInfo.processInfo.environment.merging(
-      ["GIT_OPTIONAL_LOCKS": "0"]) { $1 }
-    let output = Pipe()
-    let errors = Pipe()
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = output
-    process.standardError = errors
-    let (exits, exited) = AsyncStream<Int32>.makeStream()
-    process.terminationHandler = {
-      exited.yield($0.terminationStatus)
-      exited.finish()
-    }
-    try process.run()
-    // Both pipes are emptied while git runs: a full one would stop it from ever ending.
-    async let printed = read(output)
-    async let complaint = read(errors)
-    let (text, message) = await (printed, complaint)
-    var status: Int32 = -1
-    for await exit in exits { status = exit }
-    guard status == 0 else {
-      throw Failure.git(message.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-    return text
-  }
-
-  private static func read(_ pipe: Pipe) async -> String {
-    await withCheckedContinuation { continuation in
-      DispatchQueue.global(qos: .userInitiated).async {
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        continuation.resume(returning: String(decoding: data, as: UTF8.self))
-      }
-    }
   }
 }
 

@@ -17,8 +17,12 @@ extension NodGraphSlots {
     let open: (UUID) -> Void = { store.send(.railTargetTapped($0)) }
 
     return NodGraphSlots(
-      contextStrip: {
-        AnyView(NodContextStrip(context: NodGraphContext(nodeID: node.id, in: graph), onOpen: open))
+      goalLine: {
+        AnyView(
+          NodGoalLine(
+            chat: chat, context: NodGraphContext(nodeID: node.id, in: graph), onOpenLoop: open,
+            onRestart: { store.send(.restartLoopTapped) },
+            onShowInGraph: { store.send(.showInGraphTapped) }))
       },
       mailDraft: { draft in
         if let inReplyTo = draft.inReplyTo, inbound[inReplyTo] != nil {
@@ -53,13 +57,18 @@ extension NodGraphSlots {
         return AnyView(
           NodInlineMailCard(
             mail: mail, draft: transcript.mailDraft(inReplyTo: mail.messageID),
+            receivedAt: transcript.turns.first { $0.prompt?.id == message.id }?.startedAt,
+            repliedAt: store.nodRepliedMail[mail.messageID],
             onSendReply: { draft, text in
-              chat.send(.sendDraftTapped(draftID: draft.draftID, text: text))
+              store.send(.nodDraftSent(draftID: draft.draftID, text: text, mailID: mail.messageID))
             },
             onAnswerMyself: { store.send(.nodMailAnswered(mail, text: $0)) },
             onOpenTranscript: open))
       },
       afterGoalCheck: { check in
+        if let handedOn = store.nodHandedOn[check.turn] {
+          return AnyView(NodHandedOnLine(handedOn: handedOn))
+        }
         guard
           let offer = NodGraphLayerModel.handoffOffer(
             after: check, in: transcript, node: node, graph: graph,

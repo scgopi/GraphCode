@@ -313,7 +313,13 @@ export class NodRuntime {
     if (result.failure) this.fail(result.failure);
 
     const tally = this.stager.tally(turn);
-    log.append({ type: "turnEnded", turn, ...tally, summary: summaryLine(result.lastMessage) });
+    log.append({
+      type: "turnEnded",
+      turn,
+      ...tally,
+      summary: summaryLine(result.lastMessage),
+      ...(this.stopRequested ? { stopped: true } : {}),
+    });
     this.stager.closeTurn(turn);
     this.busy = false;
 

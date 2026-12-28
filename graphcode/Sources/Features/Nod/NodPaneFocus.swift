@@ -4,6 +4,8 @@ import SwiftUI
 /// Whether the keyboard belongs to this chat, and how it says that a person moved there.
 struct NodPaneFocus {
   var isActive = false
+  /// Beside another chat. The one without the keyboard shows a one-line message box.
+  var isSplit = false
   /// The message box takes the keyboard when this changes while the pane is active.
   var request = 0
   var onFocused: () -> Void = {}

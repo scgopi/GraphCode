@@ -174,6 +174,8 @@ struct NodSettingsClient: Sendable {
   var addAllowlistPattern: @Sendable (String) async -> Void
   /// The composer's edit-policy chip, kept for every Nod loop after this one.
   var setEditPolicy: @Sendable (NodSettings.EditPolicy) async -> Void
+  /// Whether this engine has a key or a login to use.
+  var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.
   var openNodSettings: @Sendable () async -> Void
 }
@@ -188,6 +190,12 @@ extension NodSettingsClient: DependencyKey {
     },
     setEditPolicy: { policy in
       await MainActor.run { SettingsModel.shared.settings.nod.editsInWorktree = policy }
+    },
+    isSignedIn: { engine in
+      await Task.detached {
+        NodCredentialStore.live.isSignedIn(engine)
+          || (engine == .copilotSDK && NodCredentialStore.copilotCLISignInFound())
+      }.value
     },
     openNodSettings: {
       await MainActor.run { SettingsModel.shared.requestedPane = .agent(.nod) }

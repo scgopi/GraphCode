@@ -322,6 +322,8 @@ public enum NodEvent: Equatable, Sendable {
     public var removed: Int
     /// One line for the turn ledger and the summary rail.
     public var summary: String?
+    /// The person stopped it. Absent from runtimes that do not say.
+    public var stopped: Bool?
   }
 
   public struct Usage: Codable, Equatable, Sendable {

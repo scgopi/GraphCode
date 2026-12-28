@@ -94,6 +94,9 @@ struct LoopWorkspaceFeature {
     var nodPlanEdits: [String: NodEditablePlan] = [:]
     /// Goal checks (by turn) whose handoff offer was taken or put away.
     var nodSettledHandoffs: Set<Int> = []
+    var nodHandedOn: [Int: NodHandedOn] = [:]
+    /// When each message from another loop was answered from here.
+    var nodRepliedMail: [String: Date] = [:]
     /// The goal being rewritten in the Edit goal sheet; nil while it is closed.
     var nodGoalDraft: String?
 
@@ -166,6 +169,7 @@ struct LoopWorkspaceFeature {
     case nodHandoffDismissed(turn: Int)
     /// Answer myself: the human's reply to a sibling's mail, sent as this loop.
     case nodMailAnswered(NodInboundMail, text: String)
+    case nodDraftSent(draftID: String, text: String, mailID: String)
     case nodGoalDraftChanged(String?)
     case nodGoalSaved
     case nodGraphActionFailed(String)
@@ -413,7 +417,7 @@ struct LoopWorkspaceFeature {
       case .nodChat, .sideChats, .sideDiff:
         return .none
 
-      case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
+      case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
         .nodGoalDraftChanged, .nodGoalSaved, .nodGraphActionFailed:
         return nodGraphLayer(&state, action)
 

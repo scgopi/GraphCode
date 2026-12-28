@@ -2,147 +2,6 @@ import AppKit
 import GraphcodeKit
 import SwiftUI
 
-/// Design 3a: one line when collapsed — verb, subject, summary — and the output with
-/// "Open in zsh tab" and "Copy output" when open.
-struct NodToolCardView: View {
-  let card: NodTranscript.ToolCard
-  let isExpanded: Bool
-  let onToggle: () -> Void
-  let onOpenInShell: (String) -> Void
-
-  private var verb: NodToolVerb { NodToolVerb(tool: card.call.tool) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Button(action: onToggle) {
-        HStack(spacing: 8) {
-          if card.status == .running {
-            NodSpinner()
-          } else {
-            Text(isExpanded ? "▾" : "▸").font(.system(size: 9))
-          }
-          Text(verb == .other ? card.call.tool : verb.label).foregroundStyle(NodStyle.secondary)
-          Text(subject).font(NodStyle.mono).lineLimit(1).truncationMode(.middle)
-          if let summary = card.result?.summary, !summary.isEmpty {
-            Text("· \(summary)")
-              .foregroundStyle(card.status == .error ? NodStyle.failed : NodStyle.muted)
-              .lineLimit(1)
-          }
-          Spacer(minLength: 8)
-          if let ms = card.result?.durationMs {
-            Text(NodChatPresentation.duration(ms: ms))
-          }
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(NodStyle.muted)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-
-      if isExpanded {
-        expanded
-      }
-    }
-  }
-
-  /// The title minus a leading verb that repeats the tool's name — `Search "UsageGate"`
-  /// under a `Grep` tool reads as its subject, `Read UsageGate.swift` as `UsageGate.swift`.
-  private var subject: String {
-    let title = card.call.title
-    for prefix in [card.call.tool, verb.label] where title.hasPrefix(prefix + " ") {
-      return String(title.dropFirst(prefix.count + 1))
-    }
-    return title
-  }
-
-  private var expanded: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if let output = card.result?.output, !output.isEmpty {
-        ScrollView {
-          Text(output)
-            .font(NodStyle.mono)
-            .foregroundStyle(NodStyle.secondary)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-        }
-        .frame(maxHeight: 220)
-        .fixedSize(horizontal: false, vertical: true)
-      }
-      HStack(spacing: 14) {
-        if verb == .shell {
-          Button("Open in zsh tab") { onOpenInShell(subject) }
-        }
-        if let output = card.result?.output, !output.isEmpty {
-          Button("Copy output") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(output, forType: .string)
-          }
-        }
-        Spacer()
-      }
-      .buttonStyle(NodLinkButtonStyle())
-      .padding(.horizontal, 10)
-      .padding(.vertical, 7)
-      .overlay(alignment: .top) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
-    }
-    .background(RoundedRectangle(cornerRadius: 8).fill(NodStyle.cardBackground))
-    .overlay(RoundedRectangle(cornerRadius: 8).stroke(NodStyle.hairline, lineWidth: 1))
-    .padding(.top, 2)
-    .padding(.bottom, 4)
-  }
-}
-
-/// Design 1b's Work block: a turn's tool calls folded to one row of counts once there are
-/// more than five, opening to one line per call.
-struct NodWorkBlockView: View {
-  let summary: NodWorkSummary
-  let isExpanded: Bool
-  let onToggle: () -> Void
-  let toolCard: (NodTranscript.ToolCard) -> NodToolCardView
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Button(action: onToggle) {
-        HStack(spacing: 8) {
-          Text(isExpanded ? "▾" : "▸").font(.system(size: 9)).foregroundStyle(NodStyle.muted)
-          Text("Work").font(.system(size: 12, weight: .semibold)).foregroundStyle(NodStyle.ink)
-          Text(summary.line).foregroundStyle(NodStyle.muted)
-          if let running = summary.running {
-            Text("· running \(running.call.title)")
-              .foregroundStyle(NodStyle.actionInk)
-              .lineLimit(1)
-          }
-          Spacer(minLength: 8)
-          if summary.durationMs > 0 {
-            Text(NodChatPresentation.duration(ms: summary.durationMs))
-              .foregroundStyle(NodStyle.muted)
-          }
-        }
-        .font(.system(size: 12))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-
-      if isExpanded {
-        VStack(alignment: .leading, spacing: 0) {
-          ForEach(summary.tools, id: \.call.callID) { tool in
-            toolCard(tool)
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .overlay(alignment: .top) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
-      }
-    }
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.03)))
-    .overlay(RoundedRectangle(cornerRadius: 10).stroke(NodStyle.hairline, lineWidth: 1))
-  }
-}
-
 /// Design 3b: one staged hunk — written to the loop's worktree only on Accept.
 struct NodHunkCardView: View {
   let card: NodTranscript.HunkCard
@@ -392,124 +251,29 @@ struct NodAutoDecisionRow: View {
   }
 }
 
-/// Design 3d: the goal split into clauses, each with its evidence, and the way out when
-/// the evaluator is wrong.
-struct NodGoalCheckCardView: View {
+/// A goal check, where it happened. The goal line over the chat has its parts.
+struct NodGoalCheckLine: View {
   let check: NodEvent.GoalCheck
-  let goalTint: Color
-  let onMarkDone: () -> Void
-  let onEditGoal: () -> Void
+  let onDetails: () -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
-        RoundedRectangle(cornerRadius: 2).fill(goalTint).frame(width: 8, height: 8)
-        Text("Goal check · after turn \(check.turn)")
-          .font(.system(size: 12.5, weight: .semibold))
-          .foregroundStyle(NodStyle.ink)
-        Spacer()
-        Text("evaluator: \(NodChatPresentation.modelLabel(check.evaluatorModel))")
-          .font(.system(size: 11))
-          .foregroundStyle(NodStyle.muted)
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .overlay(alignment: .bottom) { Rectangle().fill(goalTint.opacity(0.2)).frame(height: 1) }
-
-      NodGoalClauseList(clauses: check.clauses)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-
-      HStack(spacing: 10) {
-        Text(check.met ? "Goal holds. Nod stops here." : "Not yet. Nod carries on.")
-          .foregroundStyle(Color.white.opacity(0.65))
-        Spacer()
-        if !check.met {
-          Button("Mark done anyway", action: onMarkDone)
-        }
-        Button("Edit goal", action: onEditGoal)
-      }
-      .font(.system(size: 11.5))
-      .buttonStyle(NodLinkButtonStyle())
-      .padding(.horizontal, 12)
-      .padding(.vertical, 8)
-      .overlay(alignment: .top) { Rectangle().fill(goalTint.opacity(0.2)).frame(height: 1) }
+    HStack(spacing: 8) {
+      Image(systemName: check.met ? "checkmark" : "circle")
+        .font(.system(size: 10, weight: .semibold))
+        .frame(width: 10)
+      Text(words)
+      Button("Details", action: onDetails).buttonStyle(NodLinkButtonStyle())
+      Spacer(minLength: 0)
     }
-    .background(RoundedRectangle(cornerRadius: 10).fill(goalTint.opacity(0.06)))
-    .overlay(RoundedRectangle(cornerRadius: 10).stroke(goalTint.opacity(0.4), lineWidth: 1))
-  }
-}
-
-struct NodGoalClauseList: View {
-  let clauses: [NodGoalClause]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      ForEach(Array(clauses.enumerated()), id: \.offset) { _, clause in
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(clause.met ? "✓" : "○")
-            .foregroundStyle(clause.met ? NodStyle.met : NodStyle.attention)
-          Text(clause.text).foregroundStyle(Color.white.opacity(0.82))
-          Spacer(minLength: 8)
-          if let evidence = clause.evidence {
-            Text(evidence)
-              .foregroundStyle(clause.met ? NodStyle.muted : NodStyle.attentionInk.opacity(0.9))
-              .multilineTextAlignment(.trailing)
-          }
-        }
-        .font(.system(size: 12))
-      }
-    }
-  }
-}
-
-/// Design 3e: a branch stays inside the loop; a sibling gets its own worktree and card.
-struct NodForkMenuView: View {
-  var canBranch = true
-  let onBranch: () -> Void
-  let onSibling: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text("Fork as")
-        .font(.system(size: 10.5, weight: .bold))
-        .textCase(.uppercase)
-        .foregroundStyle(NodStyle.muted)
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
-      if canBranch {
-        option(
-          "Branch in this loop",
-          "Try the other approach. Switch with ‹ 1 / 2 › on the message.",
-          action: onBranch)
-      }
-      option(
-        "New sibling loop", "Its own worktree and its own card on the canvas, so both run at once.",
-        action: onSibling)
-    }
-    .padding(.bottom, 6)
-    .frame(width: 300, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.17)))
-    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
-    .shadow(color: .black.opacity(0.4), radius: 12, y: 6)
+    .font(NodTokens.Typography.activity.font)
+    .foregroundStyle(NodStyle.secondary)
+    .frame(height: 22)
   }
 
-  private func option(_ title: String, _ detail: String, action: @escaping () -> Void)
-    -> some View
-  {
-    Button(action: action) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(NodStyle.ink)
-        Text(detail).font(.system(size: 11)).foregroundStyle(NodStyle.muted)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
+  private var words: String {
+    if check.met { return "Goal met" }
+    guard !check.clauses.isEmpty else { return "Checked the goal: not met yet" }
+    return "Checked the goal: \(check.clauses.count(where: \.met)) of \(check.clauses.count) met"
   }
 }
 

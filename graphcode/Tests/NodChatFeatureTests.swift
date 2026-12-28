@@ -291,36 +291,24 @@ struct NodChatFeatureTests {
   }
 
   @Test
-  func aRunningLoopIsMessagedAndAFinishedOneAttachedWithTabSwapping() async {
+  func returnAddsALoopsTranscriptAndTabWritesToTheLoop() async {
     let running = UUID()
-    let done = UUID()
+    let mention = NodMention(
+      title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: ""))
     let store = makeStore()
 
     await store.send(.draftChanged("check that @bi"))
-    await store.send(
-      .mentionChosen(
-        NodMention(title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: "")),
-        alternate: false))
-    await store.receive(\.delegate.messageLoop)
-    #expect(store.state.draft == "check that @Billing UI ")
-
-    await store.send(.draftChanged("@mig"))
-    await store.send(
-      .mentionChosen(
-        NodMention(
-          title: "Billing migration", kind: .loop(id: done, isRunning: false, detail: "")),
-        alternate: false))
+    await store.send(.mentionChosen(mention, alternate: false))
     #expect(
       store.state.attachments == [
-        NodAttachment(kind: .loopTranscript, reference: done.uuidString, label: "Billing migration")
+        NodAttachment(kind: .loopTranscript, reference: running.uuidString, label: "Billing UI")
       ])
 
-    await store.send(.draftChanged("@bi"))
-    await store.send(
-      .mentionChosen(
-        NodMention(title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: "")),
-        alternate: true))
-    #expect(store.state.attachments.count == 2)
+    await store.send(.draftChanged("check that @bi"))
+    await store.send(.mentionChosen(mention, alternate: true))
+    await store.receive(\.delegate.messageLoop)
+    #expect(store.state.draft == "check that @Billing UI ")
+    #expect(store.state.attachments.count == 1)
   }
 
   @Test
@@ -382,18 +370,6 @@ struct NodChatFeatureTests {
     #expect(store.state.sendError == "no such hunk")
     await store.send(.errorDismissed)
     #expect(store.state.sendError == nil)
-  }
-
-  @Test
-  func failedToolCallsOpenOnTheirOwn() {
-    var log = NodLog()
-    log.turn(1)
-    log.tool("ok", turn: 1, tool: "Bash", title: "ls")
-    log.tool("bad", turn: 1, tool: "Bash", title: "swift build", status: "error")
-    var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "M", loopType: .sketch)
-    state.transcript = log.transcript
-    let cards = state.transcript.turns[0].items.toolCards
-    #expect(cards.map(state.isToolExpanded) == [false, true])
   }
 }
 
