@@ -107,7 +107,7 @@ actor HostNodSupplier {
 
   /// Also for when Nod has just been turned on.
   func look() {
-    guard worker == nil, NodRuntimeLocator.isRampedOn, next() != nil else { return }
+    guard worker == nil, next() != nil else { return }
     worker = Task {
       while NodRuntimeLocator.isRampedOn, let (host, at) = next() {
         if at > .now {
