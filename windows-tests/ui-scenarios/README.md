@@ -211,7 +211,7 @@ waits for independent production verification and human review.
 `Tools\windows\UiCaptureDriver.psm1`, `Invoke-UiCapture.ps1`, and
 `Invoke-UiCaptureWorker.ps1` promote the **same A/cap driver lineage**, not a
 second capture engine. The module embeds only the required native fragments
-with source hashes and the repository's FSL-1.1-MIT provenance. Import compiles
+with source hashes and the repository's MIT provenance. Import compiles
 declarations; it does not invoke a desktop operation or the old live gate.
 Both real process-launch binders accept an empty argument array. The supervisor
 attempts `lease-release.json` from `finally`, including refused malformed leases,

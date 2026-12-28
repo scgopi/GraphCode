@@ -1,7 +1,7 @@
 <p align="center"><a href="https://graphcode.app/"><img src="docs/assets/banner.png" alt="GraphCode — graphs of live, steerable coding-agent sessions on macOS" width="100%"></a></p>
 
 <p align="center">
-  <a href="https://github.com/scgopi/GraphCode/releases"><img src="https://img.shields.io/github/v/release/scgopi/GraphCode" alt="Release"></a> <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20(Apple%20Silicon)-blue" alt="Platform"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-FSL--1.1--MIT-green" alt="License: FSL-1.1-MIT"></a>
+  <a href="https://github.com/scgopi/GraphCode/releases"><img src="https://img.shields.io/github/v/release/scgopi/GraphCode" alt="Release"></a> <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20(Apple%20Silicon)-blue" alt="Platform"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
 </p>
 
 <p align="center">
@@ -139,8 +139,5 @@ state separate from the installed release. No production signing profile is need
 Inspired by [Supacode](https://supacode.sh) — same spine of daemon-kept terminal sessions; its unit is the
 worktree, GraphCode's is the graph of loops. Built on [Ghostty](https://ghostty.org) and [zmx](https://zmx.sh).
 
-The app and the daemon are under the [Functional Source License](https://fsl.software) v1.1 with an MIT future
-license ([FSL-1.1-MIT](LICENSE)): use it, change it, self-host it, redistribute it — the one thing it does not
-permit is shipping a competing commercial product built from it, and every release converts to plain MIT two
-years after it goes out. `GraphcodeKit/` and `graphcode-cli/` stay [MIT](GraphcodeKit/LICENSE). Contributions
+GraphCode is open source under the [MIT License](LICENSE): use it, change it, redistribute it. Contributions
 come in under the [Developer Certificate of Origin](DCO) — add `Signed-off-by` with `git commit -s`.
