@@ -112,8 +112,8 @@ export class Commands {
   }
 
   private async look(): Promise<void> {
-    const all = await rows();
     const now = Date.now();
+    const all = await rows();
     const visit = (parent: number) => {
       for (const { pid, parent: of, seconds } of all) {
         if (of !== parent) continue;

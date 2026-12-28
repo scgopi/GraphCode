@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isInside, realPath } from "./permissions";
 import { supportDirectory } from "./settings";
@@ -79,7 +79,8 @@ You are the coding agent of a chat in GraphCode.
   }
 
   prepare(): void {
-    mkdirSync(this.path, { recursive: true, mode: 0o700 });
+    mkdirSync(this.path, { recursive: true });
+    chmodSync(this.path, 0o700);
     for (const name of neverHere) if (!isBlank(join(this.path, name))) rmSync(join(this.path, name), { recursive: true, force: true });
     if (!isBlank(this.empty)) rmSync(this.empty, { recursive: true, force: true });
     mkdirSync(this.empty, { recursive: true });

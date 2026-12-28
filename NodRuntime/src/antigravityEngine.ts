@@ -585,7 +585,7 @@ export function planLeft(text: string): NodPlanLeft[] | undefined {
     const [, percent, day] = new RegExp(`${name} Limit Remaining: (\\d+(?:\\.\\d+)?)%(?: \\(resets (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d))?`).exec(group) ?? [];
     if (percent === undefined) return [];
     const resets = day ? new Date(day.replace(" ", "T")) : undefined;
-    return [{ window, left: Math.min(1, Number(percent) / 100), ...(resets && !Number.isNaN(resets.getTime()) ? { resetsAt: resets.toISOString() } : {}) }];
+    return [{ window, left: Math.min(1, Number(percent) / 100), ...(resets && !Number.isNaN(resets.getTime()) ? { resetsAt: resets.toISOString().replace(".000Z", "Z") } : {}) }];
   });
   return found.length > 0 ? found : undefined;
 }

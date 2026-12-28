@@ -134,7 +134,8 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   }
   const settings = loadSettings();
   let latestSettings = settings;
-  const engineKind = (isHost() ? "copilot" : (values.engine ?? settings.engine)) as NodEngineKind;
+  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
+  const engineKind = (isHost() ? "copilot" : values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : settings.engine)) as NodEngineKind;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
   if (values.engines) {

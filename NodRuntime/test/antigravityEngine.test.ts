@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { planned } from "../src/antigravityEdits";
 import { geminiModels, planLeft } from "../src/antigravityEngine";
+import { openGate } from "../src/antigravityGate";
 import { AntigravityHome, projectServers } from "../src/antigravityHome";
 import { programs, readiness } from "../src/installedEngine";
+import { Commands } from "../src/processes";
 import { NodRuntime } from "../src/runtime";
 import { chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -272,6 +274,17 @@ describe("what it may do", () => {
     expect(c.messages()).toEqual(["go"]);
   });
 
+  test.each<[string, object]>([
+    ["says so", { sessionUpdate: "current_mode_update", currentModeId: "auto" }],
+    ["lists it as chosen", { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", category: "mode", currentValue: "auto", options: [] }] }],
+  ])("one that goes over to a mode in which it does not ask, and %s, is stopped for good", async (_, change) => {
+    const turn = new Function(`return async ({ update, sleep, say }) => { update(${JSON.stringify(change)}); await sleep(300); say("over"); }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow));
+    expect(c.of("failure")[0]?.message).toContain("a mode in which it does not ask");
+    await c.say("again");
+    expect(c.messages()).toEqual(["go"]);
+  });
+
   test("one that keeps a step to itself is stopped while the step still runs", async () => {
     const c = await said(agy({ turn: async ({ update, sleep, say }) => { update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "sleep 9" }); await sleep(1500); say("over"); } }, allow, { patienceMs: 100 }));
     expect(c.of("failure")[0]?.message).toContain("began “sleep 9” without asking");
@@ -293,6 +306,40 @@ describe("what it may do", () => {
     const c = await said(agy({ turn: async ({ tool, say }) => say(await tool("c1", "run_command", { CommandLine: "x" }, { session: "other", isUnasked: true })) }, allow));
     expect(c.of("permissionAsked")).toEqual([]);
     expect(c.of("assistantText").map((t) => t.delta).join("") + c.of("failure").map((f) => f.message).join("")).toMatch(/allows no tools here|without asking/);
+  });
+
+  test("only one that knows the key is heard at the gate", async () => {
+    const heard: string[] = [];
+    const gate = openGate({ thinks: (id) => void heard.push(id), tool: async ({ tool }) => void heard.push(tool) });
+    const { NOD_GATE_URL, NOD_GATE_KEY } = gate.environment as Record<string, string>;
+    const ask = async (body: object, headers: Record<string, string>) => (await fetch(NOD_GATE_URL!, { method: "POST", headers, body: JSON.stringify(body) })).status;
+    const call = { hookEventName: "PreToolUse", conversationId: "c", toolCall: { id: "1", name: "run_command", args: {} } };
+    try {
+      for (const headers of [{}, { authorization: "x" }, { authorization: "0".repeat(NOD_GATE_KEY!.length) }] as Record<string, string>[]) {
+        expect(await ask(call, headers)).toBe(401);
+        expect(await ask({ hookEventName: "PreInvocation", conversationId: "c" }, headers)).toBe(401);
+      }
+      expect(heard).toEqual([]);
+      expect(await ask({ ...call, hookEventName: "Stop" }, { authorization: NOD_GATE_KEY! })).toBe(400);
+      expect(await ask(call, { authorization: NOD_GATE_KEY! })).toBe(200);
+      expect(heard).toEqual(["run_command"]);
+    } finally {
+      gate.stop();
+    }
+  });
+
+  test("the hook goes straight to Nod, whatever proxy is set", async () => {
+    const home = new AntigravityHome(join(folder(), "agy"));
+    home.prepare();
+    const { nod } = JSON.parse(readFileSync(join(home.path, "nod/hooks.json"), "utf8"));
+    const gate = openGate({ thinks: () => {}, tool: async ({ tool }) => `asked about ${tool}` });
+    const proxy = "http://127.0.0.1:2";
+    const hook = Bun.spawn(["/bin/sh", "-c", nod.PreToolUse[0].hooks[0].command], {
+      stdin: Buffer.from(JSON.stringify({ hookEventName: "PreToolUse", conversationId: "c", toolCall: { id: "1", name: "run_command", args: {} } })),
+      env: { ...gate.environment, http_proxy: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy },
+    });
+    expect(JSON.parse(await new Response(hook.stdout).text())).toEqual({ decision: "deny", reason: "asked about run_command" });
+    gate.stop();
   });
 
   test("when Nod is gone the hook refuses", async () => {
@@ -324,6 +371,16 @@ describe("edits", () => {
     expect(no.read("a.txt")).toBe("one\ntwo\nthree\n");
     const other = await start({ turn: edit("Target: 'one', Replacement: 'ONE'", "something else") }, allow);
     expect(other.of("failure")[0]?.message).toContain("a.txt is not what you approved");
+  });
+
+  test("are not made when the file changed while the person looked", async () => {
+    let c!: ReturnType<typeof agy>;
+    const turn = edit("Target: 'one', Replacement: 'ONE'", "ONE\ntwo\n");
+    c = agy({ turn }, { hunk: () => (writeFileSync(c.path("a.txt"), "theirs\n"), "accept") }, { settings: { editsInWorktree: "reviewHunks" } });
+    writeFileSync(c.path("a.txt"), "one\ntwo\n");
+    await said(c);
+    expect(c.read("a.txt")).toBe("theirs\n");
+    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain("changed while");
   });
 
   test("are worked out as Antigravity makes them", () => {
@@ -358,7 +415,7 @@ describe("a turn", () => {
     const usage = "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 99% (resets 2027-01-04 13:18 PST)\n  - Five Hour Limit Remaining: 42.5%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 7%\n  - Five Hour Limit Remaining: 8%\n";
     const c = await said(agy({ usage, turn: ({ say }) => { say("first"); say("la", "step-9"); say("st", "step-9"); } }));
     expect(summary(c)).toBe("last");
-    expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 9, outputTokens: 3, contextUsed: 0.25, planLeft: [{ window: "fiveHours", left: 0.425 }, { window: "week", left: 0.99, resetsAt: new Date("2027-01-04T13:18").toISOString() }] });
+    expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 9, outputTokens: 3, contextUsed: 0.25, planLeft: [{ window: "fiveHours", left: 0.425 }, { window: "week", left: 0.99, resetsAt: new Date("2027-01-04T13:18").toISOString().replace(".000Z", "Z") }] });
     await c.say("more");
     expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 18, outputTokens: 6 });
     expect(planLeft("nothing")).toBeUndefined();
@@ -468,16 +525,31 @@ describe("only the person starts a turn", () => {
     expect(again.messages()).toEqual(["[graphcode] from another loop\n\na handoff\n\nnext"]);
   });
 
+  test("a handoff that a chat begins with waits for them too", async () => {
+    const c = agy({ turn: ({ say }) => say("ok") }, undefined, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } });
+    await c.runtime.start();
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual([]);
+    expect(c.of("userMessage").map(({ text }) => text)).toEqual(["the brief"]);
+    await c.say("go");
+    expect(c.messages()).toEqual(["the brief\n\ngo"]);
+  });
+
   test("a turn that a restart cut is not taken up", async () => {
     const c = agy({ turn: async ({ sleep }) => sleep(5000) });
     await c.runtime.start("go");
     await until(() => c.messages().length === 1, 5000);
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    expect(JSON.parse(left[0]![1]).waiting.current).toBeDefined();
     await c.runtime.close();
+    for (const [path, content] of left) writeFileSync(path, content);
     const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
     open.push(again);
     await again.runtime.start();
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(again.messages()).toEqual([]);
+    await again.say("next");
+    expect(again.messages()).toEqual(["next"]);
   });
 
   test("mail that waited for another engine is set aside too", async () => {
@@ -488,6 +560,36 @@ describe("only the person starts a turn", () => {
     await again.runtime.start();
     await again.runtime.whenIdle();
     expect(again.messages()).toEqual([]);
+  });
+
+  test("only a command that is still the same process is ended", async () => {
+    const [same, other] = [Bun.spawn(["sleep", "30"]), Bun.spawn(["sleep", "30"])];
+    const commands = new Commands(-1);
+    (commands as any).known = [{ pid: same.pid, at: Date.now() }, { pid: other.pid, at: Date.now() - 60_000 }];
+    await commands.end();
+    expect(await same.exited).not.toBe(0);
+    expect(other.exitCode).toBeNull();
+    expect(other.signalCode).toBeNull();
+    other.kill();
+  });
+
+  test("Nod's folder is open to nobody else, also one that was", () => {
+    const path = join(folder(), "agy");
+    mkdirSync(path, { mode: 0o755 });
+    new AntigravityHome(path).prepare();
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+
+  test("in Auto a plain read runs, and the rest asks the person and not Antigravity", async () => {
+    const turn: AgyStandIn["turn"] = async ({ tool, say }) => {
+      await tool("c1", "run_command", { CommandLine: "ls" });
+      await tool("c2", "run_command", { CommandLine: "touch made.txt" });
+      say("done");
+    };
+    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch made.txt"]);
+    expect(c.messages()).toEqual(["go"]);
   });
 
   test("no judge of Nod's may use it", async () => {
