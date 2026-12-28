@@ -13,11 +13,16 @@ struct SideBrowserPick: Equatable, Sendable {
   var html: String
   /// A picture of the element, when one could be taken.
   var imagePath: String?
+  /// Where it is on the page as it is scrolled now.
+  var area = CGRect.zero
+  /// What the person wants done with it.
+  var note = ""
 
   /// What goes into the chat's draft, for the person to finish and send.
   var draft: String {
     let name = text.isEmpty ? "" : " (“\(text)”)"
-    return "On \(url), the element `\(selector)`\(name):\n```html\n\(html)\n```\n"
+    let ask = note.isEmpty ? "" : "\(note)\n\n"
+    return "\(ask)On \(url), the element `\(selector)`\(name):\n```html\n\(html)\n```\n"
   }
 }
 
@@ -33,6 +38,8 @@ final class SideBrowserPage: NSObject {
   private(set) var canGoForward = false
   private(set) var error: String?
   private(set) var isPicking = false
+  /// Chosen, and waiting for the person's words.
+  var picked: SideBrowserPick?
 
   @ObservationIgnored var onMoved: ((URL, String?) -> Void)?
   @ObservationIgnored var onPicked: ((SideBrowserPick) -> Void)?
@@ -93,6 +100,7 @@ final class SideBrowserPage: NSObject {
 
   func togglePicking() {
     isPicking.toggle()
+    picked = nil
     let script = isPicking ? Self.pickScript : "window.__graphcodeStopPicking?.()"
     webView.evaluateJavaScript(script, in: nil, in: Self.world) { [weak self] result in
       if case .failure = result { self?.isPicking = false }
@@ -112,10 +120,11 @@ final class SideBrowserPage: NSObject {
     let area = CGRect(
       x: body["x"] as? Double ?? 0, y: body["y"] as? Double ?? 0,
       width: body["width"] as? Double ?? 0, height: body["height"] as? Double ?? 0
-    ).insetBy(dx: -8, dy: -8).intersection(webView.bounds)
+    )
+    pick.area = area
     Task {
-      pick.imagePath = await picture(of: area)
-      onPicked?(pick)
+      pick.imagePath = await picture(of: area.insetBy(dx: -8, dy: -8).intersection(webView.bounds))
+      picked = pick
     }
   }
 
@@ -226,6 +235,14 @@ extension SideBrowserPage: WKNavigationDelegate, WKUIDelegate {
   func webView(_: WKWebView, didStartProvisionalNavigation _: WKNavigation?) {
     error = nil
     isPicking = false
+    picked = nil
+  }
+
+  func addPicked(_ note: String) {
+    guard var pick = picked else { return }
+    pick.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    picked = nil
+    onPicked?(pick)
   }
 
   func webView(_: WKWebView, didFail _: WKNavigation?, withError error: Error) { failed(error) }

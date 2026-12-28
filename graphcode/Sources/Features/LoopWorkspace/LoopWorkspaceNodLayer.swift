@@ -80,7 +80,7 @@ extension NodGraphSlots {
             onHandOff: { store.send(.nodHandoffTapped(offer, brief: $0, turn: check.turn)) },
             onDismiss: { store.send(.nodHandoffDismissed(turn: check.turn)) }))
       },
-      sideMarks: store.sideMarks)
+      sideMarks: store.sideMarks, gitNotes: store.layout.side.gitNotes)
   }
 }
 

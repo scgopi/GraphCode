@@ -411,6 +411,26 @@ final class GhosttyTerminalNSView: NSView {
 
 }
 
+extension GhosttyTerminalNSView {
+  var shownText: String? {
+    guard let surface else { return nil }
+    var text = ghostty_text_s()
+    if ghostty_surface_has_selection(surface) {
+      guard ghostty_surface_read_selection(surface, &text) else { return nil }
+    } else {
+      let whole = ghostty_selection_s(
+        top_left: ghostty_point_s(
+          tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+        bottom_right: ghostty_point_s(
+          tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+        rectangle: false)
+      guard ghostty_surface_read_text(surface, whole, &text) else { return nil }
+    }
+    defer { ghostty_surface_free_text(surface, &text) }
+    return text.text.map { String(cString: $0) }
+  }
+}
+
 extension GhosttyTerminalNSView: NSTextInputClient {
   func insertText(_ string: Any, replacementRange: NSRange) {
     guard let surface else { return }

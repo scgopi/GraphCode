@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SideDiffView: View {
   @Bindable var store: StoreOf<SideDiffFeature>
+  @FocusState private var isCommenting: Bool
 
   /// A generated file can hold tens of thousands of lines nobody reads here.
   static let lineLimit = 1500
@@ -12,50 +13,59 @@ struct SideDiffView: View {
       header
       Rectangle().fill(NodStyle.hairline).frame(height: 1)
       content
-      if !store.comments.isEmpty { footer }
+        .overlay(alignment: .bottom) { SideGitCard(store: store).padding(12) }
+      if store.error == nil, store.hasLoaded { SideDiffFoot(store: store) }
     }
     .task { store.send(.refresh) }
   }
 
   private var header: some View {
-    HStack(spacing: 8) {
-      Menu {
-        ForEach(SideDiffClient.Base.allCases, id: \.self) { base in
-          Button(base.rawValue) { store.send(.baseChosen(base)) }
-        }
-      } label: {
-        NodChip { Text("\(store.base.rawValue) ▾") }
-      }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+    HStack(spacing: 6) {
+      SideSegments(
+        titles: SideDiffClient.Base.allCases.map(\.rawValue),
+        selected: SideDiffClient.Base.allCases.firstIndex(of: store.base) ?? 0
+      ) { store.send(.baseChosen(SideDiffClient.Base.allCases[$0])) }
       if !store.files.isEmpty {
         Text(store.files.count == 1 ? "1 file" : "\(store.files.count) files")
-          .foregroundStyle(NodStyle.muted)
-        counts(
-          added: store.files.reduce(0) { $0 + $1.added },
-          removed: store.files.reduce(0) { $0 + $1.removed })
+          .font(.system(size: 12.5)).foregroundStyle(NodStyle.secondary)
+          .padding(.leading, 6)
       }
       Spacer(minLength: 4)
       if store.isLoading { ProgressView().controlSize(.mini) }
-      Button {
-        store.send(.refresh)
-      } label: {
-        Image(systemName: "arrow.clockwise").foregroundStyle(NodStyle.muted)
+      SidePanelButton(symbol: "chevron.left", name: "Previous change") {
+        store.send(.stepped(-1))
       }
-      .buttonStyle(.plain)
-      .help("Read the changes again")
-      .accessibilityLabel("Refresh changes")
+      .disabled(store.files.isEmpty)
+      SidePanelButton(symbol: "chevron.right", name: "Next change") { store.send(.stepped(1)) }
+        .disabled(store.files.isEmpty)
+      Menu {
+        Button("Read the Changes Again") { store.send(.refresh) }
+        Button("Copy the List of Files") {
+          NodClipboard.copy(store.files.map(\.path).joined(separator: "\n"))
+        }
+      } label: {
+        Image(systemName: "ellipsis").font(.system(size: 12))
+          .foregroundStyle(NodStyle.secondary)
+          .frame(width: 26, height: 26).contentShape(Rectangle())
+      }
+      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+      .accessibilityLabel("More")
     }
-    .font(.system(size: 11))
-    .padding(.horizontal, 12)
-    .frame(height: 34)
+    .lineLimit(1)
+    .padding(.horizontal, 10)
+    .frame(height: 42)
   }
 
   @ViewBuilder
   private var content: some View {
     if let error = store.error {
-      notice(error)
+      notice("Cannot show the changes", error)
     } else if store.files.isEmpty {
-      notice(store.hasLoaded ? "No changes." : "Reading changes…")
+      if store.hasLoaded {
+        notice("No changes yet", "Edits by you or Nod show up here as they happen.")
+      } else {
+        Color.clear
+      }
     } else {
       ScrollViewReader { scroll in
         ScrollView {
@@ -72,58 +82,73 @@ struct SideDiffView: View {
           .padding(.bottom, 16)
         }
         .onChange(of: store.wantedCount, initial: true) {
-          if let wanted = store.wanted { scroll.scrollTo(wanted, anchor: .top) }
+          if let wanted = store.wanted { scroll.scrollTo(wanted, anchor: UnitPoint(x: 0, y: 0.1)) }
         }
       }
     }
   }
 
-  private func notice(_ text: String) -> some View {
-    Text(text)
-      .font(.system(size: 12.5))
-      .foregroundStyle(NodStyle.muted)
-      .multilineTextAlignment(.center)
-      .padding(24)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  private func counts(added: Int, removed: Int) -> some View {
-    HStack(spacing: 5) {
-      Text("+\(added)").foregroundStyle(NodStyle.added)
-      Text("−\(removed)").foregroundStyle(NodStyle.removed)
+  private func notice(_ title: String, _ text: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+      Text(text).font(.system(size: 14)).foregroundStyle(NodStyle.secondary)
     }
-    .font(.system(size: 11, design: .monospaced))
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(added) added, \(removed) removed")
+    .padding(24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
   private func fileHeader(_ file: SideDiffFile) -> some View {
-    Button {
-      store.send(.fileToggled(file.path))
-    } label: {
-      HStack(spacing: 8) {
-        Image(systemName: store.collapsed.contains(file.path) ? "chevron.right" : "chevron.down")
-          .font(.system(size: 8, weight: .bold))
-          .foregroundStyle(NodStyle.muted)
-          .frame(width: 10)
-        Text(file.path)
-          .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-          .foregroundStyle(NodStyle.ink)
-          .lineLimit(1)
-          .truncationMode(.head)
-        if let label = Self.label(file.status) {
-          Text(label).font(.system(size: 10.5)).foregroundStyle(NodStyle.muted).lineLimit(1)
+    let isOpen = !store.collapsed.contains(file.path)
+    return HStack(spacing: 8) {
+      Button {
+        store.send(.fileToggled(file.path))
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .medium))
+            .rotationEffect(.degrees(isOpen ? 90 : 0))
+            .foregroundStyle(NodStyle.muted)
+            .frame(width: 10)
+          Text(shown(file.path))
+            .font(.system(size: 12.5, design: .monospaced))
+            .foregroundStyle(NodStyle.ink)
+            .truncationMode(.head)
+          if let label = Self.label(file.status) {
+            Text(label).font(.system(size: 12)).foregroundStyle(NodStyle.muted)
+          }
+          if !file.isBinary { NodChangeCount(added: file.added, removed: file.removed).fixedSize() }
+          Spacer(minLength: 4)
         }
-        Spacer(minLength: 6)
-        counts(added: file.added, removed: file.removed)
+        .contentShape(Rectangle())
       }
-      .padding(.horizontal, 12)
-      .frame(height: 30)
-      .background(NodStyle.cardBackground)
-      .overlay(alignment: .bottom) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
-      .contentShape(Rectangle())
+      .buttonStyle(.plain)
+      .help(file.path)
+      .accessibilityLabel("\(file.path), \(file.added) added, \(file.removed) removed")
+      .accessibilityHint(isOpen ? "Hides its changes" : "Shows its changes")
+      Toggle(
+        "Viewed",
+        isOn: Binding(
+          get: { store.viewed[file.path] != nil },
+          set: { _ in store.send(.viewedToggled(file.path)) })
+      )
+      .toggleStyle(.checkbox)
+      .controlSize(.small)
+      .font(.system(size: 12))
+      .foregroundStyle(NodStyle.secondary)
+      .fixedSize()
     }
-    .buttonStyle(.plain)
+    .lineLimit(1)
+    .padding(.horizontal, 14)
+    .frame(height: 36)
+    .background(NodTokens.Palette.surfaceSidebar)
+    .overlay(alignment: .bottom) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
+  }
+
+  /// Its name, with the folder when two of these files share it.
+  private func shown(_ path: String) -> String {
+    let name = (path as NSString).lastPathComponent
+    let isShared = store.files.count { ($0.path as NSString).lastPathComponent == name } > 1
+    return isShared ? path : name
   }
 
   static func label(_ status: SideDiffFile.Status) -> String? {
@@ -173,13 +198,17 @@ struct SideDiffView: View {
     if store.editing?.id == key {
       editor
     } else if let comment = store.comments.first(where: { $0.id == key }) {
-      HStack(alignment: .top, spacing: 8) {
-        Text(comment.text).font(.system(size: 12)).foregroundStyle(NodStyle.body)
-        Spacer(minLength: 4)
-        Button("Edit") { store.send(.commentStarted(path: file.path, line: line)) }
-        Button("Remove") { store.send(.commentRemoved(comment.id)) }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(comment.text).font(.system(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.ink)
+        HStack(spacing: 12) {
+          Text("Line \(line.new ?? line.old ?? 0)")
+            .font(.system(size: 12)).foregroundStyle(NodStyle.muted)
+          Spacer(minLength: 4)
+          Button("Edit") { store.send(.commentStarted(path: file.path, line: line)) }
+          Button("Remove") { store.send(.commentRemoved(comment.id)) }
+        }
+        .buttonStyle(NodLinkButtonStyle())
       }
-      .buttonStyle(NodLinkButtonStyle())
       .modifier(SideDiffNote())
     }
   }
@@ -193,8 +222,11 @@ struct SideDiffView: View {
         axis: .vertical
       )
       .textFieldStyle(.plain)
-      .font(.system(size: 12))
-      .lineLimit(2...8)
+      .font(.system(size: 14))
+      .foregroundStyle(NodStyle.ink)
+      .focused($isCommenting)
+      .onAppear { isCommenting = true }
+      .lineLimit(1...8)
       .onSubmit { store.send(.commentSaved) }
       HStack(spacing: 8) {
         Button("Cancel") { store.send(.commentCancelled) }
@@ -203,21 +235,7 @@ struct SideDiffView: View {
           .buttonStyle(NodButtonStyle(weight: .primary))
       }
     }
-    .modifier(SideDiffNote())
-  }
-
-  private var footer: some View {
-    HStack {
-      Text(store.comments.count == 1 ? "1 comment" : "\(store.comments.count) comments")
-        .font(.system(size: 11.5)).foregroundStyle(NodStyle.secondary)
-      Spacer()
-      Button("Send to Nod") { store.send(.sendTapped) }
-        .buttonStyle(NodButtonStyle(weight: .primary))
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 8)
-    .background(NodStyle.cardBackground)
-    .overlay(alignment: .top) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
+    .modifier(SideDiffNote(isEditing: true))
   }
 }
 
@@ -230,10 +248,14 @@ struct SideDiffRow: Identifiable {
   var id: String
   var content: Content
 
+  static func id(of hunk: SideDiffFile.Hunk, in file: SideDiffFile) -> String {
+    "\(file.path)@\(hunk.id)"
+  }
+
   static func rows(of file: SideDiffFile, limit: Int) -> [SideDiffRow] {
     file.hunks.flatMap { hunk -> [SideDiffRow] in
       guard hunk.id < limit else { return [] }
-      return [SideDiffRow(id: "\(file.path)@\(hunk.id)", content: .hunk(hunk.header))]
+      return [SideDiffRow(id: id(of: hunk, in: file), content: .hunk(hunk.header))]
         + hunk.lines.prefix { $0.id < limit }.map {
           SideDiffRow(id: "\(file.path):\($0.id)", content: .line($0))
         }
@@ -242,13 +264,17 @@ struct SideDiffRow: Identifiable {
 }
 
 private struct SideDiffNote: ViewModifier {
+  var isEditing = false
+
   func body(content: Content) -> some View {
     content
-      .padding(10)
-      .background(RoundedRectangle(cornerRadius: 8).fill(NodStyle.composerBackground))
-      .overlay(RoundedRectangle(cornerRadius: 8).stroke(NodStyle.hairline, lineWidth: 1))
       .padding(.horizontal, 12)
-      .padding(.vertical, 6)
+      .padding(.vertical, 9)
+      .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceMenu))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8).stroke(NodStyle.action, lineWidth: isEditing ? 2 : 0)
+      )
+      .padding(EdgeInsets(top: 4, leading: 64, bottom: 8, trailing: 14))
   }
 }
 
@@ -261,28 +287,28 @@ private struct SideDiffLineRow: View {
   var body: some View {
     HStack(alignment: .top, spacing: 0) {
       Button(action: onComment) {
-        ZStack(alignment: .trailing) {
+        ZStack(alignment: .leading) {
           Text((line.new ?? line.old).map(String.init) ?? "")
-            .foregroundStyle(NodStyle.muted)
+            .foregroundStyle(line.kind == .context ? NodStyle.muted : ink)
             .opacity(isHovering ? 0 : 1)
           Image(systemName: "plus.bubble").foregroundStyle(NodStyle.actionInk)
             .opacity(isHovering ? 1 : 0)
         }
-        .frame(width: 40, alignment: .trailing)
+        .frame(width: 32, alignment: .leading)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .help("Comment on this line")
       .accessibilityLabel("Comment on line \(line.new ?? line.old ?? 0)")
-      Text(marker).foregroundStyle(NodStyle.muted).frame(width: 18)
+      Text(marker).foregroundStyle(ink).frame(width: 18, alignment: .leading)
       Text(line.text.isEmpty ? " " : line.text)
         .foregroundStyle(ink)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .font(NodStyle.mono)
-    .padding(.vertical, 1)
-    .padding(.trailing, 8)
+    .font(.system(size: 12.5, design: .monospaced))
+    .frame(minHeight: 20)
+    .padding(.horizontal, 14)
     .background(ground)
     .onHover { isHovering = $0 }
   }
@@ -298,16 +324,16 @@ private struct SideDiffLineRow: View {
   private var ink: Color {
     switch line.kind {
     case .context: return NodStyle.secondary
-    case .added: return NodStyle.added
-    case .removed: return NodStyle.removed
+    case .added: return NodTokens.Palette.textAdded
+    case .removed: return NodTokens.Palette.textRemoved
     }
   }
 
   private var ground: Color {
     switch line.kind {
     case .context: return .clear
-    case .added: return NodStyle.met.opacity(0.10)
-    case .removed: return NodStyle.failed.opacity(0.10)
+    case .added: return NodTokens.Palette.surfaceAdded
+    case .removed: return NodTokens.Palette.surfaceRemoved
     }
   }
 }

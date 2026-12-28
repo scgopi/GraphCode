@@ -421,8 +421,8 @@ struct LoopWorkspaceFeature {
       case .sideChats(.element(let id, .delegate(let delegate))):
         return sideChatDelegate(&state, id: id, delegate)
 
-      case .sideDiff(.delegate(.send(let message))):
-        return .send(.nodChat(.messageSent(message)))
+      case .sideDiff(.delegate(let delegate)):
+        return diffDelegate(&state, delegate)
 
       case .nodChat(.filesRead):
         return refreshFiles(state)

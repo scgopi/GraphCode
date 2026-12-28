@@ -69,7 +69,7 @@ struct NodChatPaneView: View {
     NodRowInput(
       transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
       folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
-      sideMarks: slots.sideMarks, leftAt: leftAt,
+      sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, leftAt: leftAt,
       notice: store.side.map { side in
         side.moment().map { "Knows the main chat up to \($0)" } ?? "Side chat"
       })

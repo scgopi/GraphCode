@@ -31,6 +31,16 @@ struct SidePanelRenderTests {
       $0.nodClient = .replaying(NodLog.monetization.records)
       $0.continuousClock = ContinuousClock()
       $0.sideDiffClient = SideDiffClient { _, _ in Self.files }
+      $0.sideGitClient.branch = { _ in
+        SideBranch(name: "loop/monetization", repository: "a/billing", hasRemote: true)
+      }
+      $0.sideServersClient = SideServersClient {
+        [
+          SideServer(port: 3000, program: "Vite", session: node.id, age: 5),
+          SideServer(port: 8080, program: "python3", session: nil, age: 7_300),
+        ]
+      }
+      $0.date.now = Date()
     }
     let size = CGSize(width: 1240, height: 760)
     let scoped: StoreOf<NodChatFeature>? = store.scope(state: \.nodChat, action: \.nodChat)

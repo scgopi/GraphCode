@@ -24,16 +24,17 @@ struct LoopWorkspaceView: View {
   private var mailroomEnabled: Bool { SettingsModel.shared.settings.mailroomEnabled }
   var body: some View {
     HStack(spacing: 0) {
-      workspace
+      if !sideCoversChat { workspace }
       if showsSidePanel {
-        sideDivider
-        SidePanelView(store: store) { ref in
+        if !sideCoversChat { sideDivider }
+        SidePanelView(store: store, coversChat: sideCoversChat) { ref in
           terminal(
             ref: ref, isActive: store.isSideFocused, isVisible: true, isDimmable: false,
             onFocus: { store.send(.side(.focused)) },
             onExit: { store.send(.side(.tabClosed(ref.id))) })
         }
-        .frame(width: sideWidth)
+        .frame(width: sideCoversChat ? nil : sideWidth)
+        .frame(maxWidth: sideCoversChat ? .infinity : nil)
       }
       // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
       if store.isRailVisible && railHasContent {
@@ -600,6 +601,16 @@ extension LoopWorkspaceView {
   }
 
   private var showsSidePanel: Bool { store.hasSidePanel && store.layout.side.isVisible }
+
+  /// Too narrow for both: the panel has the whole width, with a way back to the chat.
+  private var sideCoversChat: Bool {
+    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    return showsSidePanel && Self.sideCoversChat(available: totalWidth - rail)
+  }
+
+  static func sideCoversChat(available: CGFloat) -> Bool {
+    available > 0 && available < 2 * NodTokens.Width.minimumPane
+  }
 
   /// The chat keeps enough room to read; the panel gets what is left of a narrow window.
   private var sideWidth: CGFloat {

@@ -20,7 +20,7 @@ extension SidePanelTab.Kind {
     case .browser: return "globe"
     case .terminal: return "terminal"
     case .diff: return "plus.forwardslash.minus"
-    case .chat: return "bubble.left.and.bubble.right"
+    case .chat: return "bubble.left"
     }
   }
 
@@ -40,9 +40,8 @@ extension SidePanelTab.Kind {
 /// its surfaces is built.
 struct SidePanelView<Terminal: View>: View {
   @Bindable var store: StoreOf<LoopWorkspaceFeature>
+  var coversChat = false
   @ViewBuilder let terminal: (SurfaceRef) -> Terminal
-
-  @State private var isMenuOpen = false
 
   private var side: SidePanel { store.layout.side }
 
@@ -61,39 +60,18 @@ struct SidePanelView<Terminal: View>: View {
       }
     }
     .background(NodStyle.paneBackground)
+    .overlay(alignment: .top) {
+      Rectangle().fill(NodStyle.action).frame(height: 2)
+        .opacity(store.isSideFocused ? 1 : 0)
+    }
   }
 
   private var strip: some View {
-    HStack(spacing: 4) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 4) {
-          ForEach(side.tabs) { tab in
-            SidePanelTabPill(
-              tab: tab, title: title(tab), isSelected: tab.id == side.selectedTab?.id,
-              isBusy: store.sideChats[id: tab.id]?.transcript.isRunning == true,
-              onSelect: { store.send(.side(.tabSelected(tab.id))) },
-              onClose: { store.send(.side(.tabClosed(tab.id))) })
-          }
-        }
-      }
-      GlossyIconButton(systemImage: "plus", help: "Open a tab") { isMenuOpen = true }
-        .popover(isPresented: $isMenuOpen, arrowEdge: .bottom) {
-          SidePanelMenu(closedChats: side.closedChats, listensForKeys: true) { kind in
-            isMenuOpen = false
-            open(kind)
-          } onReopen: { id in
-            isMenuOpen = false
-            store.send(.side(.closedChatOpened(id)))
-          }
-          .frame(width: 220)
-          .padding(6)
-        }
-      GlossyIconButton(systemImage: "sidebar.right", help: "Hide side panel") {
-        store.send(.side(.toggled))
-      }
-    }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 6)
+    SidePanelStrip(
+      side: side, title: title,
+      isBusy: { store.sideChats[id: $0.id]?.transcript.isRunning == true },
+      coversChat: coversChat, onOpen: open,
+      onReopen: { store.send(.side(.closedChatOpened($0))) }, send: { store.send(.side($0)) })
   }
 
   private func open(_ kind: SidePanelTab.Kind) { store.send(.side(.opened(kind))) }
@@ -111,7 +89,13 @@ struct SidePanelView<Terminal: View>: View {
   private func content(_ tab: SidePanelTab) -> some View {
     switch tab.kind {
     case .terminal:
-      terminal(SurfaceRef(id: tab.id, launchesClaudeCode: false))
+      VStack(spacing: 0) {
+        terminal(SurfaceRef(id: tab.id, launchesClaudeCode: false))
+        SideTerminalFoot(folder: (store.workingDirectory as NSString).lastPathComponent) {
+          let output = TerminalSurfaceStore.shared.shownText(of: tab.id)
+          if let text = output.flatMap(SideTerminalFoot.message) { fileActions.addToMessage(text) }
+        }
+      }
     case .browser:
       browser(tab)
     case .diff:
@@ -153,13 +137,22 @@ struct SidePanelView<Terminal: View>: View {
       attach: { store.send(.nodChat(.attachmentAdded(NodAttachment(file: $0)))) })
   }
 
+  private func sessionName(_ id: UUID) -> String? {
+    if id == store.node.id || side.tabs.contains(where: { $0.id == id })
+      || store.layout.tabs.contains(where: { $0.surfaces.contains { $0.id == id } })
+    {
+      return "this loop"
+    }
+    return store.graph.nodes[id: id]?.title
+  }
+
   private func browser(_ tab: SidePanelTab) -> some View {
     let page = SideBrowserStore.shared.page(
       for: tab.id, projectPath: store.projectPath, url: tab.url,
       pictures: NodRuntimeLocator.stateDirectory(forNodeID: store.node.id)
         .appendingPathComponent("pages", isDirectory: true))
     return SideBrowserView(
-      page: page, suggestions: store.localServers,
+      page: page, suggestions: store.localServers, sessionName: sessionName,
       onFocused: { store.send(.side(.focused)) }
     )
     .onAppear {
@@ -172,53 +165,6 @@ struct SidePanelView<Terminal: View>: View {
   }
 }
 
-private struct SidePanelTabPill: View {
-  let tab: SidePanelTab
-  let title: String
-  let isSelected: Bool
-  let isBusy: Bool
-  let onSelect: () -> Void
-  let onClose: () -> Void
-
-  @State private var isHovering = false
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Button(action: onSelect) {
-        HStack(spacing: 6) {
-          if isBusy {
-            ProgressView().controlSize(.mini)
-          } else {
-            Image(systemName: tab.kind.symbol).font(.system(size: 10))
-          }
-          Text(title).lineLimit(1)
-        }
-        .frame(maxWidth: 140)
-        .fixedSize(horizontal: true, vertical: false)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(isSelected ? .isSelected : [])
-      Button(action: onClose) {
-        Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
-      }
-      .buttonStyle(.plain)
-      .opacity(isHovering || isSelected ? 0.7 : 0)
-      .help("Close tab")
-      .accessibilityLabel("Close \(title)")
-    }
-    .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
-    .foregroundStyle(isSelected ? NodStyle.ink : NodStyle.muted)
-    .padding(.horizontal, 9)
-    .frame(height: 24)
-    .background(
-      RoundedRectangle(cornerRadius: 6)
-        .fill(isSelected ? Theme.tabSelectedBackground : .clear)
-    )
-    .onHover { isHovering = $0 }
-  }
-}
-
 /// What the panel can open. One letter each while it is up as a menu.
 struct SidePanelMenu: View {
   let closedChats: [SidePanelTab]
@@ -227,12 +173,16 @@ struct SidePanelMenu: View {
   let onReopen: (UUID) -> Void
 
   @State private var monitor: Any?
+  @State private var chosen = 0
+
+  static let kinds: [SidePanelTab.Kind] = [.browser, .terminal, .diff, .chat, .files]
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      ForEach(SidePanelTab.Kind.allCases, id: \.self) { kind in
+      ForEach(Array(Self.kinds.enumerated()), id: \.element) { index, kind in
         SidePanelMenuRow(
-          symbol: kind.symbol, title: kind.name, key: listensForKeys ? kind.key : nil
+          symbol: kind.symbol, title: kind.name, key: listensForKeys ? kind.key : nil,
+          isChosen: listensForKeys && index == chosen
         ) { onOpen(kind) }
       }
       if !closedChats.isEmpty {
@@ -259,10 +209,16 @@ struct SidePanelMenu: View {
     guard listensForKeys, monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
       guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-        let typed = event.charactersIgnoringModifiers?.uppercased(),
-        let kind = SidePanelTab.Kind.allCases.first(where: { $0.key == typed })
+        let typed = event.charactersIgnoringModifiers?.uppercased()
       else { return event }
-      onOpen(kind)
+      switch event.specialKey {
+      case .upArrow: chosen = max(chosen - 1, 0)
+      case .downArrow: chosen = min(chosen + 1, Self.kinds.count - 1)
+      case .carriageReturn, .enter: onOpen(Self.kinds[chosen])
+      default:
+        guard let kind = Self.kinds.first(where: { $0.key == typed }) else { return event }
+        onOpen(kind)
+      }
       return nil
     }
   }
@@ -272,6 +228,7 @@ private struct SidePanelMenuRow: View {
   let symbol: String
   let title: String
   let key: String?
+  var isChosen = false
   let action: () -> Void
 
   @State private var isHovering = false
@@ -290,7 +247,11 @@ private struct SidePanelMenuRow: View {
       .padding(.horizontal, 8)
       .frame(height: 30)
       .background(
-        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(isHovering ? 0.08 : 0))
+        RoundedRectangle(cornerRadius: 6)
+          .fill(
+            isChosen
+              ? NodTokens.Palette.surfaceSelected
+              : isHovering ? NodTokens.Palette.surfaceControl : .clear)
       )
       .contentShape(Rectangle())
     }

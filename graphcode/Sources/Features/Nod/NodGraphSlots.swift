@@ -26,6 +26,7 @@ struct NodGraphSlots {
   var afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)?
   /// Closed side chats, each a quiet line after the turn it began from.
   var sideMarks: [NodSideMark] = []
+  var gitNotes: [NodGitNote] = []
 
   init(
     goalLine: (() -> AnyView)? = nil,
@@ -35,7 +36,7 @@ struct NodGraphSlots {
     plan: ((NodEvent.PlanProposed) -> AnyView)? = nil,
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
-    sideMarks: [NodSideMark] = []
+    sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = []
   ) {
     self.goalLine = goalLine
     self.afterTurn = afterTurn
@@ -45,6 +46,7 @@ struct NodGraphSlots {
     self.inboundMessage = inboundMessage
     self.afterGoalCheck = afterGoalCheck
     self.sideMarks = sideMarks
+    self.gitNotes = gitNotes
   }
 }
 

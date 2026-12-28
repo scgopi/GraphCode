@@ -54,6 +54,7 @@ struct NodRow: Equatable, Identifiable {
     case queued(NodEvent.UserMessage, afterTurn: Int?)
     case afterTurn(Int)
     case sideMark(NodSideMark)
+    case gitNote(NodGitNote)
   }
 
   var id: String
@@ -86,6 +87,7 @@ struct NodRowInput: Equatable {
   /// The folder the files in an answer are looked up in.
   var files = NodFileFacts()
   var sideMarks: [NodSideMark] = []
+  var gitNotes: [NodGitNote] = []
   /// When the person went to another app. Turns that began after it are marked as new.
   var leftAt: Date?
   /// The start of the current day, for the dividers between days.
@@ -115,6 +117,7 @@ final class NodRowBuilder {
   private var files = NodFileFacts()
   private var hasAfterTurn = false
   private var sideMarks: [NodSideMark] = []
+  private var gitNotes: [NodGitNote] = []
   private var header: [NodRow] = []
   private struct Parsed {
     var text: String
@@ -158,8 +161,11 @@ final class NodRowBuilder {
       built = built.filter { $0.value.foldable.isDisjoint(with: changed) }
       folds = input.folds
     }
-    if sideMarks != input.sideMarks || leftAt != input.leftAt || today != input.today {
+    if sideMarks != input.sideMarks || gitNotes != input.gitNotes || leftAt != input.leftAt
+      || today != input.today
+    {
       sideMarks = input.sideMarks
+      gitNotes = input.gitNotes
       leftAt = input.leftAt
       today = input.today
       starts = []
@@ -205,6 +211,12 @@ final class NodRowBuilder {
       }
       rows += dividers(before: turn, after: index > 0 ? turns[index - 1] : nil)
       rows += made
+      for note in gitNotes where note.turn == turn.number {
+        rows.append(
+          NodRow(
+            id: "git.\(note.id)", turn: turn.number, gap: 10, isDimmed: turn.isCompacted,
+            content: .gitNote(note)))
+      }
       for mark in sideMarks where mark.turn == turn.number {
         rows.append(
           NodRow(

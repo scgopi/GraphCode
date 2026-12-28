@@ -9,6 +9,9 @@ enum SidePanelAction: Equatable {
   case opened(SidePanelTab.Kind)
   case tabSelected(UUID)
   case tabClosed(UUID)
+  case tabMoved(UUID, to: Int)
+  /// Between the usual width and as wide as the chat allows.
+  case widened
   /// The keyboard went into the panel. Leaving it is `.paneFocused`.
   case focused
   /// Sent once, when a drag on the panel's edge ends.
@@ -141,6 +144,17 @@ extension LoopWorkspaceFeature {
       let effect = close(id, in: &state)
       persist(state)
       return effect
+
+    case .tabMoved(let id, let place):
+      guard let index = state.layout.side.tabs.firstIndex(where: { $0.id == id }),
+        index != place
+      else { return .none }
+      let tab = state.layout.side.tabs.remove(at: index)
+      state.layout.side.tabs.insert(tab, at: min(max(place, 0), state.layout.side.tabs.count))
+
+    case .widened:
+      let isWide = (state.layout.side.width ?? 0) >= SidePanel.widest
+      state.layout.side.width = isWide ? nil : SidePanel.widest
 
     case .focused:
       state.isSideFocused = true
@@ -305,6 +319,26 @@ extension LoopWorkspaceFeature {
       state.sideChats[id: id]?.sendError = "That works in the main chat only."
       return .none
     }
+  }
+
+  func diffDelegate(_ state: inout State, _ delegate: SideDiffFeature.Action.Delegate)
+    -> Effect<Action>
+  {
+    switch delegate {
+    case .send(let message):
+      return .send(.nodChat(.messageSent(message)))
+    case .ask(let text):
+      addToDraft(text, &state)
+      state.isSideFocused = false
+      state.chatFocusRequests += 1
+    case .committed(var note):
+      note.turn = state.nodChat?.transcript.turns.last?.number
+      state.layout.side.gitNotes = (state.layout.side.gitNotes + [note]).suffix(50)
+      persist(state)
+    case .open(let url):
+      return .send(.side(.linkOpened(.page(url))))
+    }
+    return .none
   }
 
   private func open(_ target: NodLinkTarget, _ state: inout State) -> Effect<Action> {
@@ -593,6 +627,11 @@ extension NodChatFeature.State {
       String($0.replacingOccurrences(of: "\n", with: " ").prefix(40))
     }
   }
+}
+
+extension SidePanel {
+  /// More than any window has: the chat's least width is what limits it.
+  static let widest = 10_000.0
 }
 
 extension AppFeature {

@@ -167,6 +167,21 @@ struct NodGoalLine: View {
 struct NodGoalClauses: View {
   let clauses: [NodGoalClause]
 
+  /// Words between backticks as code. Nothing else in the evidence is read as Markdown.
+  static func marked(_ text: String) -> AttributedString {
+    let parts = text.components(separatedBy: "`")
+    guard parts.count > 2, parts.count % 2 == 1 else { return AttributedString(text) }
+    return parts.enumerated().reduce(into: AttributedString()) { whole, part in
+      var piece = AttributedString(part.element)
+      if part.offset % 2 == 1 {
+        piece.font = .system(size: 12.5, design: .monospaced)
+        piece.foregroundColor = NodStyle.ink
+        piece.backgroundColor = NodTokens.Palette.surfaceMenu
+      }
+      whole += piece
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       ForEach(Array(clauses.enumerated()), id: \.offset) { _, clause in
@@ -178,7 +193,8 @@ struct NodGoalClauses: View {
           VStack(alignment: .leading, spacing: 2) {
             Text(clause.text).font(.system(size: 15)).foregroundStyle(NodStyle.ink)
             if let evidence = clause.evidence {
-              Text(evidence).font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+              Text(Self.marked(evidence)).font(.system(size: 13)).foregroundStyle(
+                NodStyle.secondary)
             }
           }
           .fixedSize(horizontal: false, vertical: true)

@@ -108,8 +108,13 @@ struct SideBrowserTests {
         page.webView.mouseUp(with: event)
       }
     }
-    try await until("picked") { picked != nil }
+    try await until("picked") { page.picked != nil }
+    #expect(picked == nil, "it waits for the person's words")
+    #expect(page.picked?.area == CGRect(x: 0, y: 0, width: 200, height: 100))
+    page.addPicked(" Make it wider ")
+    #expect(page.picked == nil)
     let pick = try #require(picked)
+    #expect(pick.note == "Make it wider")
     #expect(pick.selector == "#pay")
     #expect(pick.text == "Pay now")
     #expect(pick.url == "http://localhost:3000/")

@@ -103,6 +103,8 @@ struct NodRowView: View {
       queuedRow(message, turn)
     case .sideMark(let mark):
       sideMark(mark)
+    case .gitNote(let note):
+      NodGitNoteLine(note: note) { store.send(.delegate(.show(.page($0)))) }
     case .afterTurn(let turn):
       if let view = list.slots.afterTurn?(turn) { view }
     }

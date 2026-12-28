@@ -316,6 +316,39 @@ public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
   }
 }
 
+/// A commit or pull request made from the Diff tab, and the turn it came after.
+public struct NodGitNote: Codable, Equatable, Identifiable, Sendable {
+  public enum Kind: String, Codable, Sendable { case commit, pullRequest }
+
+  public var id: UUID
+  public var kind: Kind
+  public var turn: Int?
+  public var at: Date
+  public var files: Int
+  public var branch: String
+  public var isPushed: Bool
+  public var title: String
+  public var url: String?
+  public var isDraft: Bool
+
+  public init(
+    id: UUID = UUID(), kind: Kind, turn: Int? = nil, at: Date, files: Int = 0,
+    branch: String = "", isPushed: Bool = false, title: String = "", url: String? = nil,
+    isDraft: Bool = false
+  ) {
+    self.id = id
+    self.kind = kind
+    self.turn = turn
+    self.at = at
+    self.files = files
+    self.branch = branch
+    self.isPushed = isPushed
+    self.title = title
+    self.url = url
+    self.isDraft = isDraft
+  }
+}
+
 /// The panel beside a loop's chat: a browser, a terminal, the diff and side chats, as tabs.
 public struct SidePanel: Equatable, Sendable {
   public var tabs: [SidePanelTab]
@@ -327,6 +360,8 @@ public struct SidePanel: Equatable, Sendable {
   public var closedChats: [SidePanelTab]
   /// The side chat that shares the workspace with the main chat, while the panel is hidden.
   public var splitChat: SidePanelTab?
+  /// What was committed from here, oldest first.
+  public var gitNotes: [NodGitNote] = []
   /// How far the edge between the two chats is from the middle, to the left. `nil` is half.
   public var splitOffset: Double?
 
@@ -369,7 +404,7 @@ public struct SidePanel: Equatable, Sendable {
 
 extension SidePanel: Codable {
   private enum CodingKeys: String, CodingKey {
-    case tabs, selectedTabID, isVisible, width, closedChats, splitChat, splitOffset
+    case tabs, selectedTabID, isVisible, width, closedChats, splitChat, splitOffset, gitNotes
   }
 
   /// A tab of a kind this build does not know is left out, and the rest are kept.
@@ -390,6 +425,7 @@ extension SidePanel: Codable {
         .compactMap(\.tab),
       splitChat: try container.decodeIfPresent(KnownTab.self, forKey: .splitChat)?.tab,
       splitOffset: try container.decodeIfPresent(Double.self, forKey: .splitOffset))
+    gitNotes = (try? container.decodeIfPresent([NodGitNote].self, forKey: .gitNotes)) ?? []
   }
 }
 
