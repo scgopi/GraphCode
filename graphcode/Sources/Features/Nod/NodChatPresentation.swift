@@ -181,6 +181,13 @@ enum NodChatPresentation {
     return model
   }
 
+  /// `9s`, `2m 05s`, `1h 12m`.
+  static func elapsed(seconds: Int) -> String {
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return String(format: "%dm %02ds", seconds / 60, seconds % 60) }
+    return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
+  }
+
   static func duration(ms: Int) -> String {
     ms < 1000
       ? String(format: "%.1fs", Double(ms) / 1000) : "\(Int((Double(ms) / 1000).rounded()))s"

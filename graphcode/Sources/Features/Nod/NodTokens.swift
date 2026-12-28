@@ -1,0 +1,131 @@
+import AppKit
+import SwiftUI
+
+/// Nod's design values, named by role. Dark theme only: a light theme gives each colour
+/// a second value and changes nothing else.
+enum NodTokens {
+  enum Palette {
+    static let textStrong = Color(nodHex: 0xF1F4F2)
+    static let textBody = Color(nodHex: 0xD5DAD7)
+    static let textSecondary = Color(nodHex: 0xA3ABA7)
+    static let textQuiet = Color(nodHex: 0x8A928E)
+    static let textLink = Color(nodHex: 0x7CBDFF)
+    static let textNeedsYou = Color(nodHex: 0xFFBE5C)
+    static let textAdded = Color(nodHex: 0xA6F0B8)
+    static let textRemoved = Color(nodHex: 0xFFB3AE)
+    static let codeKeyword = Color(nodHex: 0xC3B4EA)
+    static let codeString = Color(nodHex: 0xA9CFAE)
+    static let codeType = Color(nodHex: 0xE0CD9E)
+    static let surfaceGround = Color(nodHex: 0x0A0C0B)
+    static let surfaceSidebar = Color(nodHex: 0x101312)
+    static let surfaceRaised = Color(nodHex: 0x151918)
+    static let surfaceMenu = Color(nodHex: 0x1C211F)
+    static let surfaceControl = Color(nodHex: 0x242A27)
+    static let surfaceAdded = Color(nodHex: 0x0F1F15)
+    static let surfaceRemoved = Color(nodHex: 0x241413)
+    static let surfaceSelected = Color(nodHex: 0x12395F)
+    static let lineQuiet = Color(nodHex: 0x242A27)
+    static let lineStrong = Color(nodHex: 0x38403C)
+    static let actionFill = Color(nodHex: 0x0A84FF)
+    static let actionOnFill = Color(nodHex: 0x00172E)
+    static let attentionFill = Color(nodHex: 0xFF9F0A)
+  }
+
+  struct TextStyle: Equatable {
+    var size: CGFloat
+    var lineHeight: CGFloat
+    var weight: Font.Weight = .regular
+    var design: Font.Design = .default
+
+    var font: Font { .system(size: size, weight: weight, design: design) }
+
+    var nsFont: NSFont {
+      let nsWeight: NSFont.Weight =
+        weight == .semibold ? .semibold : weight == .medium ? .medium : .regular
+      return design == .monospaced
+        ? .monospacedSystemFont(ofSize: size, weight: nsWeight)
+        : .systemFont(ofSize: size, weight: nsWeight)
+    }
+
+    /// SwiftUI adds this between lines, so the font's own line height comes off first.
+    var lineSpacing: CGFloat {
+      let base = nsFont
+      return max(0, lineHeight - (base.ascender - base.descender + base.leading))
+    }
+  }
+
+  enum Typography {
+    static let heading1 = TextStyle(size: 27, lineHeight: 34, weight: .semibold)
+    static let heading2 = TextStyle(size: 21, lineHeight: 28, weight: .semibold)
+    static let heading3 = TextStyle(size: 16, lineHeight: 26, weight: .semibold)
+    static let body = TextStyle(size: 16, lineHeight: 26)
+    static let bodyNarrow = TextStyle(size: 15, lineHeight: 24)
+    static let cardQuestion = TextStyle(size: 17, lineHeight: 25, weight: .semibold)
+    static let tableCell = TextStyle(size: 14, lineHeight: 21)
+    static let tableHeader = TextStyle(size: 13, lineHeight: 21, weight: .semibold)
+    static let activity = TextStyle(size: 13, lineHeight: 22)
+    static let hint = TextStyle(size: 12, lineHeight: 18)
+    static let code = TextStyle(size: 13.5, lineHeight: 21, design: .monospaced)
+    /// Inline code is this share of the text around it, and never under 12 points.
+    static let inlineCodeScale: CGFloat = 0.875
+  }
+
+  enum Width {
+    static let paragraph: CGFloat = 740
+    static let block: CGFloat = 860
+    static let minimumPane: CGFloat = 380
+    static let rightPanel: CGFloat = 600
+    static let sidebar: CGFloat = 248
+    static let tabStripHeight: CGFloat = 40
+    static let goalLineHeight: CGFloat = 34
+    static let narrowPaneBelow: CGFloat = 700
+    static let compactPaneBelow: CGFloat = 560
+
+    /// The empty space at each side of a pane this wide.
+    static func side(forPane width: CGFloat) -> CGFloat {
+      if width >= narrowPaneBelow { return 40 }
+      return width >= compactPaneBelow ? 28 : 16
+    }
+
+    /// The centred column that tables, code, cards and the message box may fill.
+    static func column(forPane width: CGFloat) -> CGFloat {
+      max(min(block, width - 2 * side(forPane: width)), 120)
+    }
+  }
+
+  enum Space {
+    static let xs: CGFloat = 4
+    static let s: CGFloat = 8
+    static let m: CGFloat = 14
+    static let l: CGFloat = 18
+    static let xl: CGFloat = 28
+    static let xxl: CGFloat = 36
+    static let xxxl: CGFloat = 40
+  }
+
+  enum Radius {
+    static let chip: CGFloat = 5
+    static let button: CGFloat = 7
+    static let panel: CGFloat = 10
+    static let card: CGFloat = 12
+    static let messageBox: CGFloat = 14
+  }
+
+  enum Motion {
+    static let fold: Double = 0.18
+    static let pane: Double = 0.22
+    static let fade: Double = 0.15
+    static let scroll: Double = 0.25
+    static let nodPeriod: Double = 1.6
+  }
+}
+
+extension Color {
+  fileprivate init(nodHex hex: UInt32) {
+    self.init(
+      .sRGB,
+      red: Double((hex >> 16) & 0xFF) / 255,
+      green: Double((hex >> 8) & 0xFF) / 255,
+      blue: Double(hex & 0xFF) / 255)
+  }
+}

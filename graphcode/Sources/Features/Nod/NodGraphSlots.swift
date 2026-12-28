@@ -8,6 +8,8 @@ import SwiftUI
 ///
 /// Installed with `.environment(\.nodGraphSlots, …)` around `NodChatPaneView`.
 struct NodGraphSlots {
+  /// New each time the slots are made, which is when what they draw may have changed.
+  let revision = UUID()
   /// "from Pricing → Monetization → Release notes · beside Billing UI".
   var contextStrip: (() -> AnyView)?
   /// Drawn after a turn: mail that arrived during it, a handoff it received.

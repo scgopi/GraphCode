@@ -11,7 +11,8 @@ import Testing
 @MainActor
 @Suite
 struct SidePanelRenderTests {
-  private func render(_ name: String, configure: (inout LoopWorkspaceFeature.State) -> Void) throws
+  private func render(_ name: String, configure: (inout LoopWorkspaceFeature.State) -> Void)
+    async throws
   {
     let node = LoopNode(
       title: "Monetization", loopType: .goalBased, checkDescription: "", backend: .nod)
@@ -28,6 +29,7 @@ struct SidePanelRenderTests {
       LoopWorkspaceFeature()
     } withDependencies: {
       $0.nodClient = .replaying(NodLog.monetization.records)
+      $0.continuousClock = ContinuousClock()
       $0.sideDiffClient = SideDiffClient { _, _ in Self.files }
     }
     let size = CGSize(width: 1240, height: 760)
@@ -42,6 +44,8 @@ struct SidePanelRenderTests {
       .environment(\.colorScheme, .dark))
     host.appearance = NSAppearance(named: .darkAqua)
     host.frame = CGRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
     host.layoutSubtreeIfNeeded()
     let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: rep)
@@ -85,8 +89,8 @@ struct SidePanelRenderTests {
   }
 
   @Test
-  func theDiff() throws {
-    try render("diff") { state in
+  func theDiff() async throws {
+    try await render("diff") { state in
       state.layout.side = side(.diff)
       var diff = SideDiffFeature.State(directory: "/tmp/billing")
       diff.files = Self.files
@@ -99,8 +103,8 @@ struct SidePanelRenderTests {
   }
 
   @Test
-  func theSideChat() throws {
-    try render("chat") { state in
+  func theSideChat() async throws {
+    try await render("chat") { state in
       state.layout.side = side(.chat)
       let id = state.layout.side.selectedTab?.id ?? UUID()
       var chat = NodChatFeature.State(
@@ -112,13 +116,13 @@ struct SidePanelRenderTests {
   }
 
   @Test
-  func theBrowsersStart() throws {
-    try render("browser") { $0.layout.side = side(.browser) }
+  func theBrowsersStart() async throws {
+    try await render("browser") { $0.layout.side = side(.browser) }
   }
 
   @Test
-  func theMenu() throws {
-    try render("menu") {
+  func theMenu() async throws {
+    try await render("menu") {
       $0.layout.side = SidePanel(
         isVisible: true, closedChats: [SidePanelTab(kind: .chat, title: "Why cents?")])
     }
