@@ -58,7 +58,12 @@ extension LoopWorkspaceFeature.State {
     layout.side.isVisible && layout.side.selectedTab?.kind == .loop
   }
 
-  var hasSidePanel: Bool { node.backend.surface == .chat }
+  var hasSidePanel: Bool { node.backend.surface == .chat && nodRefusal == nil }
+
+  /// Why this loop's chat can never open.
+  var nodRefusal: NodAvailability.Refusal? {
+    NodAvailability.placeRefusal(of: node.backend, forProjectAt: projectPath)
+  }
 
   /// Whether the main chat's own tab is the one on screen.
   var isChatTabSelected: Bool {

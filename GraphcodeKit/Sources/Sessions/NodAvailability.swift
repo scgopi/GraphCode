@@ -1,0 +1,70 @@
+import Foundation
+
+/// The one answer to "can Nod run for this project?", asked by the new-loop form, the CLI,
+/// the store that creates loops and everything that would launch or show one.
+public enum NodAvailability {
+  public enum Refusal: Equatable, Sendable {
+    /// `FeatureRamps.nod` is off for this install.
+    case notEnabled
+    /// The project's loops run on another machine than the person's Mac.
+    case remoteMachine
+
+    /// Beside a greyed menu row.
+    public var note: String {
+      switch self {
+      case .notEnabled: return "not available yet"
+      case .remoteMachine: return "not on remote machines yet"
+      }
+    }
+
+    public var sentence: String {
+      let name = CLISessionBackendKind.nod.fullName
+      switch self {
+      case .notEnabled: return "\(name) is not enabled on this install yet"
+      case .remoteMachine: return "\(name) can't run on remote machines yet"
+      }
+    }
+  }
+
+  /// Wins over the host's mark, for tests only.
+  @TaskLocal static var hostOverride: Bool?
+
+  private static var isHost: Bool {
+    hostOverride ?? RemoteDaemons.isHost(directory: SupportDirectory.url)
+  }
+
+  /// `nil` when a Nod loop of this project may be created and launched.
+  public static func refusal(forProjectAt path: String?) -> Refusal? {
+    if let refusal = placeRefusal(forProjectAt: path) { return refusal }
+    return NodRuntimeLocator.isRampedOn ? nil : .notEnabled
+  }
+
+  /// The part of `refusal` that is about where the project's loops run.
+  public static func placeRefusal(forProjectAt path: String?) -> Refusal? {
+    if isHost { return .remoteMachine }
+    return path.flatMap { RemoteProjectLocation.parse(projectPath: $0) } == nil
+      ? nil : .remoteMachine
+  }
+
+  /// Why `backend` cannot run for the project. Every other backend can, as far as this knows.
+  public static func placeRefusal(
+    of backend: CLISessionBackendKind, forProjectAt path: String?
+  ) -> Refusal? {
+    backend == .nod ? placeRefusal(forProjectAt: path) : nil
+  }
+
+  /// Why the project cannot take these loops, or loops inside them.
+  public static func placeRefusal(of graph: LoopGraph?, forProjectAt path: String?) -> Refusal? {
+    guard graph?.nodesAtAnyDepth.contains(where: { $0.backend == .nod }) == true else {
+      return nil
+    }
+    return placeRefusal(forProjectAt: path)
+  }
+
+  /// The ramp counts only for the draft itself: a composite made while Nod was on keeps its
+  /// Nod loops when it is switched off.
+  public static func refusal(of draft: NodeDraft, forProjectAt path: String?) -> Refusal? {
+    draft.effectiveBackend == .nod
+      ? refusal(forProjectAt: path) : placeRefusal(of: draft.subGraph, forProjectAt: path)
+  }
+}

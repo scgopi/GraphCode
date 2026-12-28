@@ -1503,9 +1503,9 @@ public actor GraphStore {
           "composites are nested \(subGraphDepth) deep (limit \(Self.maxSubGraphDepth))",
           broadcastErrors: broadcastErrors)
       }
-      guard draft.effectiveBackend != .nod || NodRuntimeLocator.isRampedOn else {
+      if let refusal = NodAvailability.refusal(of: draft, forProjectAt: effectPath) {
         return await reject(
-          Self.nodRampRefusal("node creation refused"), broadcastErrors: broadcastErrors)
+          "node creation refused: \(refusal.sentence)", broadcastErrors: broadcastErrors)
       }
       guard draft.isValid else {
         return await reject(
@@ -3704,6 +3704,11 @@ public actor GraphStore {
     }
     if let parent = request.asChildOf, graph.nodes[id: parent] == nil {
       return .rejected("import refused: no loop \(parent) in this graph to import under")
+    }
+    if let refusal = NodAvailability.placeRefusal(
+      of: request.snapshot, forProjectAt: effectPath)
+    {
+      return .rejected("import refused: \(refusal.sentence)")
     }
     guard let plan = GraphImportPlanner.merge(request, into: graph) else {
       return .rejected("import refused: the bundle contains no loops")
@@ -6833,13 +6838,5 @@ extension LoopGraph {
     var copy = self
     copy.savedMail = mail.isEmpty ? nil : mail
     return copy
-  }
-}
-
-extension GraphStore {
-  /// One sentence for every refusal the Nod ramp causes, so the CLI and the app say the
-  /// same thing.
-  static func nodRampRefusal(_ prefix: String) -> String {
-    "\(prefix): \(CLISessionBackendKind.nod.fullName) is not enabled on this install yet"
   }
 }

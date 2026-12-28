@@ -91,6 +91,13 @@ extension ProjectFeature.State {
       }())
   }
 
+  /// Why Nod cannot run what the form describes in this project.
+  var nodRefusal: NodAvailability.Refusal? {
+    NodAvailability.placeRefusal(of: draftBackend, forProjectAt: graph.project.path)
+      ?? NodAvailability.placeRefusal(
+        of: draftLoopType == .composite ? draftSubGraph : nil, forProjectAt: graph.project.path)
+  }
+
   /// The budget field as a number, or nil — a blank field, a typo, or a zero all mean
   /// "no budget", never a budget of garbage. Mirrors `GoalSpec.effectivePredicate`'s
   /// reading of an all-whitespace field.

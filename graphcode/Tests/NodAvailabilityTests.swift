@@ -1,0 +1,195 @@
+import AppKit
+import ComposableArchitecture
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import GraphcodeKit
+@testable import graphcode
+
+@Suite(.serialized)
+struct NodAvailabilityTests {
+  private static let remote = "ssh://someone@box/~/project"
+  private static let codespace = "codespace://fluffy-space/workspaces/project"
+
+  /// Changes nothing for a task that has no ramp of its own.
+  private static let letTasksDecide: Void = {
+    let before = NodRuntimeLocation.isAvailable
+    NodRuntimeLocation.isAvailable = { NodRuntimeLocator.rampHere ?? before() }
+  }()
+
+  private func withNod(_ isOn: Bool = true, _ body: () async throws -> Void) async rethrows {
+    Self.letTasksDecide
+    try await NodRuntimeLocator.$binaryHere.withValue(URL(fileURLWithPath: "/r/graphcode-nod")) {
+      try await NodRuntimeLocator.$rampHere.withValue(isOn) { try await body() }
+    }
+  }
+
+  private func store(at path: String) -> GraphStore {
+    GraphStore(graph: LoopGraph(project: ProjectRef(path: path, name: "project")))
+  }
+
+  @Test func thePlaceDecidesOnceNodIsOn() async {
+    await withNod {
+      #expect(NodAvailability.refusal(forProjectAt: "/p") == nil)
+      #expect(NodAvailability.refusal(forProjectAt: "graphcode://global") == nil)
+      #expect(NodAvailability.refusal(forProjectAt: Self.remote) == .remoteMachine)
+      #expect(NodAvailability.refusal(forProjectAt: Self.codespace) == .remoteMachine)
+      #expect(NodAvailability.placeRefusal(of: .codex, forProjectAt: Self.remote) == nil)
+    }
+    await withNod(false) {
+      #expect(NodAvailability.refusal(forProjectAt: "/p") == .notEnabled)
+    }
+  }
+
+  @Test func theStoreAndTheCommandLineRefuseWithTheSameWords() async throws {
+    try await withNod {
+      let store = store(at: Self.remote)
+      let result = await store.handle(
+        .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod)))
+      guard case .rejected(let message, _) = result else {
+        Issue.record("expected a refusal, got \(result)")
+        return
+      }
+      let words = "GraphCode Nod can't run on remote machines yet"
+      #expect(message == "node creation refused: \(words)")
+      #expect(await store.graph.nodes.isEmpty)
+      #expect(GraphcodeCommand.describe(.nodUnavailable(.remoteMachine)) == "refused: \(words)")
+      #expect(
+        throws: GraphcodeCommand.ParseError.nodUnavailable(.remoteMachine),
+        performing: {
+          try GraphcodeCommand.parse([
+            "node", "create", Self.remote, "--title", "Chat", "--type", "main", "--backend", "nod",
+          ])
+        })
+      _ = await store.handle(
+        .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .codex)))
+      #expect(await store.graph.nodes.count == 1)
+    }
+  }
+
+  @Test func aMachineThatRunsProjectsForAMacRefusesToo() async {
+    await withNod {
+      await NodAvailability.$hostOverride.withValue(true) {
+        let result = await store(at: "/p").handle(
+          .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod)))
+        guard case .rejected(let message, _) = result else {
+          Issue.record("expected a refusal, got \(result)")
+          return
+        }
+        #expect(message.contains("can't run on remote machines yet"))
+      }
+    }
+  }
+
+  @Test func nodLoopsInsideACompositeOrABundleAreRefusedWithTheRest() async {
+    let inside = LoopGraph(
+      project: ProjectRef(path: "/p", name: "p"),
+      nodes: [LoopNode(title: "Chat", backend: .nod)])
+    await withNod {
+      let store = store(at: Self.remote)
+      let composite = await store.handle(
+        .createNode(
+          NodeDraft(title: "Routine", loopType: .composite, backend: .claudeCode, subGraph: inside))
+      )
+      #expect(composite.refusal?.contains("remote machines") == true)
+      _ = await store.handle(
+        .importNodes(GraphImportRequest(snapshot: inside, memoryByNodeID: [:])))
+      #expect(await store.graph.nodes.isEmpty)
+
+      let here = self.store(at: "/p")
+      _ = await here.handle(
+        .importNodes(GraphImportRequest(snapshot: inside, memoryByNodeID: [:])))
+      #expect(await here.graph.nodes.count == 1)
+    }
+  }
+
+  @Test func aLoopThatAlreadyExistsIsStoppedWithTheReason() async throws {
+    await withNod {
+      let node = LoopNode(title: "Chat", loopType: .goalBased, backend: .nod)
+      let failure = await ProviderPath.missingProvider(for: node, projectPath: Self.remote)
+      #expect(failure?.title == "GraphCode Nod can't run on remote machines yet")
+      #expect(failure?.message.contains("PATH") == false)
+      #expect(ZmxSessionLauncher.executable(forNode: node, projectPath: Self.remote) == nil)
+      #expect(ZmxSessionLauncher.executable(forNode: node, projectPath: "/p") != nil)
+      #expect(await ProviderPath.missingProvider(for: node, projectPath: "/p") == nil)
+    }
+    // An older app reads the failure without the words, and an older daemon's has none.
+    let plain = LaunchFailure(executable: "claude", backend: .claudeCode)
+    let sent = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+    #expect(!sent.contains("reason"))
+  }
+
+  /// Nothing of it can be there, so its machine is not called for it.
+  @Test func aLoopThatCannotRunThereNeverCallsItsMachine() async throws {
+    let path = "ssh://nobody@127.0.0.1:1/tmp/p"
+    let location = try #require(RemoteProjectLocation.parse(projectPath: path))
+    let dials = LockIsolated(0)
+    try await withNod {
+      await ZmxSessionLauncher.$dialsForTests.withValue({ _ in
+        dials.withValue { $0 += 1 }
+        return true
+      }) {
+        let nod = LoopNode(title: "Chat", loopType: .goalBased, backend: .nod)
+        _ = await ZmxSessionLauncher.resume(nod, projectPath: path)
+        await ZmxSessionLauncher.kill(nod, projectPath: path)
+        #expect(dials.value == 0)
+        #expect(await !RemoteSocketForwarder.shared.isForwarding(to: location))
+        await ZmxSessionLauncher.kill(
+          LoopNode(title: "Codex", backend: .codex), projectPath: path)
+        #expect(dials.value == 1)
+      }
+    }
+  }
+
+  @Test func theMenuGreysNodAndSaysWhy() async {
+    await withNod {
+      let entry = AgentMenuSection.sections(for: .sketch, projectPath: Self.remote)[0].entries[0]
+      #expect(entry.backend == .nod)
+      #expect(!entry.isEnabled)
+      #expect(entry.note == "not on remote machines yet")
+      let here = AgentMenuSection.sections(for: .sketch, projectPath: "/p")
+      #expect(here[0].entries[0].isEnabled)
+      #expect(
+        AgentMenuSection.sections(for: .sketch, projectPath: Self.remote)[1]
+          == AgentMenuSection.sections(for: .sketch)[1])
+    }
+  }
+
+  @MainActor
+  @Test func theFormStartsWithAnotherAgentAndNeverSendsNod() async {
+    await withNod {
+      var state = ProjectFeature.State(
+        graph: LoopGraph(project: ProjectRef(path: Self.remote, name: "project")))
+      let feature = ProjectFeature()
+      _ = feature.openNodeForm(&state, backend: .nod, parentNodeID: nil)
+      #expect(state.draftBackend != .nod)
+      #expect(state.nodRefusal == nil)
+
+      state.draftBackend = .nod
+      state.draftLoopType = .sketch
+      state.showingNewNodeForm = true
+      #expect(state.nodRefusal == .remoteMachine)
+      #expect(state.draft.isValid)
+      _ = feature.confirmCreateNode(&state)
+      #expect(state.showingNewNodeForm)
+    }
+  }
+
+  @MainActor
+  @Test func anOldLoopsPaneSaysItCannotStart() throws {
+    try NodSetupRenderTests.render(
+      NodUnavailablePane(refusal: .remoteMachine), "nod-unavailable-pane",
+      size: CGSize(width: 720, height: 420))
+    try NodSetupRenderTests.render(
+      DraftWarningNote(
+        text: NodAvailability.Refusal.remoteMachine.sentence + ". Choose another agent."
+      ).padding(20), "nod-unavailable-form", size: CGSize(width: 520, height: 90))
+  }
+}
+
+extension GraphStoreCommandResult {
+  fileprivate var refusal: String? {
+    if case .rejected(let message, _) = self { message } else { nil }
+  }
+}

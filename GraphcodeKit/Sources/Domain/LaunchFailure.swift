@@ -5,14 +5,21 @@ public struct LaunchFailure: Codable, Equatable, Sendable {
   public var executable: String
   public var backend: CLISessionBackendKind
   public var occurredAt: Date
+  /// Set when the agent cannot run where the loop is, so there is nothing to install.
+  public var reason: String?
 
-  public init(executable: String, backend: CLISessionBackendKind, occurredAt: Date = Date()) {
+  public init(
+    executable: String, backend: CLISessionBackendKind, occurredAt: Date = Date(),
+    reason: String? = nil
+  ) {
     self.executable = executable
     self.backend = backend
     self.occurredAt = occurredAt
+    self.reason = reason
   }
 
   public var title: String {
+    if let reason { return reason }
     if executable == "zsh" {
       return "zsh is required and not on your PATH"
     }
@@ -20,6 +27,10 @@ public struct LaunchFailure: Codable, Equatable, Sendable {
   }
 
   public var message: String {
+    if reason != nil {
+      return "It was stopped instead of left looking as if it runs. To do this work here, make "
+        + "a new loop with another agent."
+    }
     if executable == "zsh" {
       return
         "GraphCode requires zsh to run loops, but no executable zsh was found at /bin/zsh or on "
