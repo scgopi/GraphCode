@@ -9,6 +9,7 @@ struct RunsAsAgentMenu: View {
   @Binding var backend: CLISessionBackendKind
   @Binding var modelTier: ModelTier?
   let loopType: LoopType
+  var projectPath: String?
   var nodSettings: NodSettings = SettingsModel.shared.settings.nod
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
@@ -17,7 +18,8 @@ struct RunsAsAgentMenu: View {
   var body: some View {
     Menu {
       ForEach(
-        AgentMenuSection.sections(for: loopType, nodEnabled: FeatureRamps.isEnabled(.nod)),
+        AgentMenuSection.sections(
+          for: loopType, nodEnabled: FeatureRamps.isEnabled(.nod), projectPath: projectPath),
         id: \.surface
       ) { section in
         Section(section.title) {
@@ -49,7 +51,9 @@ struct RunsAsAgentMenu: View {
       backend = .nod
     } label: {
       Text(entry.label)
-      Text(nodSettings.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
+      Text(
+        entry.note
+          ?? nodSettings.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
     }
     .disabled(!entry.isEnabled)
     Menu("Model") {
@@ -90,7 +94,9 @@ struct AgentMenuSection: Equatable {
   }
 
   /// The Chat group exists only while Nod's beta ramp is on; an empty group is dropped.
-  static func sections(for loopType: LoopType, nodEnabled: Bool = true) -> [AgentMenuSection] {
+  static func sections(
+    for loopType: LoopType, nodEnabled: Bool = true, projectPath: String? = nil
+  ) -> [AgentMenuSection] {
     AgentSurface.allCases.compactMap { surface in
       let backends = CLISessionBackendKind.agentsOffered(nodEnabled: nodEnabled)
         .filter { $0.surface == surface }
@@ -100,9 +106,11 @@ struct AgentMenuSection: Equatable {
         entries:
           backends
           .map { backend in
-            Entry(
-              backend: backend, isEnabled: backend.canHost(loopType),
-              note: backend.canHost(loopType) ? nil : missingNote(backend, loopType))
+            let refusal = NodAvailability.placeRefusal(of: backend, forProjectAt: projectPath)
+            let isEnabled = refusal == nil && backend.canHost(loopType)
+            return Entry(
+              backend: backend, isEnabled: isEnabled,
+              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType))
           })
     }
   }

@@ -84,8 +84,7 @@ public enum GraphcodeCommand: Equatable, Sendable {
     case missingArgument(String)
     case invalidValue(argument: String, value: String)
     case invalidDraft
-    /// `FeatureRamps.nod` is off for this install — `NodRuntimeLocator.isRampedOn`.
-    case nodNotEnabled
+    case nodUnavailable(NodAvailability.Refusal)
   }
 
   public static let helpText = """
@@ -378,7 +377,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
           }
           into = id
         }
-        return .createNode(projectPath: path, draft: try parseDraft(arguments), into: into)
+        return .createNode(
+          projectPath: path, draft: try parseDraft(arguments, projectPath: path), into: into)
       case "stop", "restart", "open", "delete", "pilot", "arm", "send", "update", "memo", "promote",
         "refine", "done":
         let raw = try take(&arguments, name: "node-id")
@@ -485,7 +485,9 @@ public enum GraphcodeCommand: Equatable, Sendable {
     }
   }
 
-  private static func parseDraft(_ arguments: [String]) throws -> NodeDraft {
+  private static func parseDraft(_ arguments: [String], projectPath: String) throws
+    -> NodeDraft
+  {
     try validateFlags(
       arguments,
       allowed: [
@@ -583,8 +585,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
 
     // The same validation the daemon applies, run early so the CLI can say what's
     // missing instead of exiting 0 on a command that quietly did nothing.
-    guard draft.effectiveBackend != .nod || NodRuntimeLocator.isRampedOn else {
-      throw ParseError.nodNotEnabled
+    if let refusal = NodAvailability.refusal(of: draft, forProjectAt: projectPath) {
+      throw ParseError.nodUnavailable(refusal)
     }
     guard draft.isValid else { throw ParseError.invalidDraft }
     return draft
@@ -1099,8 +1101,8 @@ extension GraphcodeCommand {
     case .invalidDraft:
       return "incomplete loop: a turn-based node needs --check, a goal-based one --goal, "
         + "a time-based one --prompt, and the backend must be able to host that type"
-    case .nodNotEnabled:
-      return GraphStore.nodRampRefusal("refused")
+    case .nodUnavailable(let refusal):
+      return "refused: \(refusal.sentence)"
     }
   }
 

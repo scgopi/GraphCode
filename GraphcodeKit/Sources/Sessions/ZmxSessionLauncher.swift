@@ -1184,6 +1184,7 @@ public enum ZmxSessionLauncher {
 
   static func kill(_ node: LoopNode, projectPath: String? = nil) async {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      guard executable(forNode: node, projectPath: projectPath) != nil else { return }
       await killRemote(node, at: remote)
       return
     }
@@ -1834,7 +1835,7 @@ public enum ZmxSessionLauncher {
   /// remote launch yet — the bundle it would run from is on this machine.
   static func executable(forNode node: LoopNode, projectPath: String?) -> String? {
     guard node.backend == .nod else { return node.backend.executableName }
-    guard !NodSessionLog.isRemote(projectPath) else { return nil }
+    guard NodAvailability.placeRefusal(forProjectAt: projectPath) == nil else { return nil }
     return NodRuntimeLocator.binaryURL()?.path
   }
 
@@ -2863,6 +2864,9 @@ public enum ZmxSessionLauncher {
     ).succeeded
   }
 
+  /// Takes the place of every remote dial made below it, for tests only.
+  @TaskLocal static var dialsForTests: (@Sendable ([String]) -> Bool)?
+
   /// `runRemoteRetrying`, keeping what the last attempt printed — ssh's own stderr is
   /// the only witness to a dial that failed before the remote script began.
   ///
@@ -2876,6 +2880,7 @@ public enum ZmxSessionLauncher {
     standardInput: Data? = nil,
     timeout: Duration? = nil
   ) async -> (succeeded: Bool, output: String) {
+    if let dialsForTests { return (dialsForTests(invocation), "") }
     RemoteProjectLocation.prepareControlSocketDirectory()
     guard attempts > 0 else { return (false, "") }
     var output = ""
@@ -2996,6 +3001,7 @@ public enum ZmxSessionLauncher {
     _ node: LoopNode, at location: RemoteProjectLocation, onlyAfterReboot: Bool = false,
     resumeOnly: Bool = false
   ) async {
+    guard executable(forNode: node, projectPath: location.projectPath) != nil else { return }
     // A codespace that is down is redialed on the shared schedule, not on every sweep.
     guard await CodespaceRunningCheck.shared.permits(location),
       await CodespaceDialBreaker.shared.permits(location)
