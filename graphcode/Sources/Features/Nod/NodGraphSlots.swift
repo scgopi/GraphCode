@@ -2,44 +2,57 @@ import GraphcodeKit
 import SwiftUI
 
 /// Where the graph layer (design 1c, owned by the NodGraphLayer stream) plugs into the
-/// chat pane without the pane knowing what a sibling or a handoff is: a context strip under
-/// the goal header, inline mail and handoff offers between turns, and offers above the
+/// chat pane without the pane knowing what a sibling or a handoff is: the goal line on top, inline mail and handoff offers between turns, and offers above the
 /// composer. Every slot defaults to nothing, which is also what a loop with no edges gets.
 ///
 /// Installed with `.environment(\.nodGraphSlots, …)` around `NodChatPaneView`.
 struct NodGraphSlots {
-  /// "from Pricing → Monetization → Release notes · beside Billing UI".
-  var contextStrip: (() -> AnyView)?
+  /// New each time the slots are made, which is when what they draw may have changed.
+  let revision = UUID()
+  /// The loop's name, state, goal and neighbours, in a line over the chat.
+  var goalLine: (() -> AnyView)?
   /// Drawn after a turn: mail that arrived during it, a handoff it received.
   var afterTurn: ((_ turn: Int) -> AnyView?)?
   /// "Hand off to Release notes with a summary of what changed?"
   var aboveComposer: (() -> AnyView)?
   /// Replaces the pane's plain draft card for a reply Nod drafted to a sibling.
   var mailDraft: ((NodEvent.MailDraft) -> AnyView)?
-  /// Replaces the pane's plain plan card (design section 4).
-  var plan: ((NodEvent.PlanProposed) -> AnyView)?
+  /// The loops a plan became. Without it a plan runs in this chat only.
+  var loops: ((_ composite: UUID) -> [NodGraphContext.Neighbour])?
+  var openLoop: (UUID) -> Void = { _ in }
   /// A turn's opening message from another loop — mail, a handoff — drawn in place of the
   /// prompt bubble when this returns a view.
   var inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)?
   /// Drawn under a goal-check card: "Hand off to Release notes…?" once the goal holds.
   var afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)?
+  /// Closed side chats, each a quiet line after the turn it began from.
+  var sideMarks: [NodSideMark] = []
+  var gitNotes: [NodGitNote] = []
+  /// Loops that began as a copy of this chat.
+  var forks: [NodForkMark] = []
 
   init(
-    contextStrip: (() -> AnyView)? = nil,
+    goalLine: (() -> AnyView)? = nil,
     afterTurn: ((Int) -> AnyView?)? = nil,
     aboveComposer: (() -> AnyView)? = nil,
     mailDraft: ((NodEvent.MailDraft) -> AnyView)? = nil,
-    plan: ((NodEvent.PlanProposed) -> AnyView)? = nil,
+    loops: ((UUID) -> [NodGraphContext.Neighbour])? = nil,
+    openLoop: @escaping (UUID) -> Void = { _ in },
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
-    afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil
+    afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
+    sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = [], forks: [NodForkMark] = []
   ) {
-    self.contextStrip = contextStrip
+    self.goalLine = goalLine
     self.afterTurn = afterTurn
     self.aboveComposer = aboveComposer
     self.mailDraft = mailDraft
-    self.plan = plan
+    self.loops = loops
+    self.openLoop = openLoop
     self.inboundMessage = inboundMessage
     self.afterGoalCheck = afterGoalCheck
+    self.sideMarks = sideMarks
+    self.gitNotes = gitNotes
+    self.forks = forks
   }
 }
 

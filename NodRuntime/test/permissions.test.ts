@@ -15,7 +15,7 @@ function gate(overrides: Partial<NodSettings> = {}, unattended = false) {
   log.onRecord((r) => records.push(r));
   const awaiting: boolean[] = [];
   const g = new PermissionGate({
-    settings: { ...defaultSettings, ...overrides },
+    settings: () => ({ ...defaultSettings, ...overrides }),
     worktree: "/work/loop",
     unattended,
     log,

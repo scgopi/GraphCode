@@ -7,7 +7,7 @@ import GraphcodeKit
 struct NodGraphActionsClient: Sendable {
   var fork:
     @Sendable (
-      _ source: LoopNode, _ graph: LoopGraph, _ messageID: String, _ conversationID: String?,
+      _ source: LoopNode, _ graph: LoopGraph, _ place: NodForkPlace, _ conversationID: String?,
       _ send: NodGraphActions.Send
     ) async throws -> UUID
   var runAsComposite:
@@ -17,9 +17,9 @@ struct NodGraphActionsClient: Sendable {
 
 extension NodGraphActionsClient: DependencyKey {
   static let liveValue = NodGraphActionsClient(
-    fork: { source, graph, messageID, conversationID, send in
+    fork: { source, graph, place, conversationID, send in
       try await NodGraphActions.fork(
-        source, in: graph, atMessage: messageID, conversationID: conversationID, send: send)
+        source, in: graph, at: place, conversationID: conversationID, send: send)
     },
     runAsComposite: { plan, source, send in
       try await NodGraphActions.runAsComposite(plan, plannedIn: source, send: send)

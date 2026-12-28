@@ -296,7 +296,7 @@ struct AppView: View {
 
   @ViewBuilder
   private var railToggle: some View {
-    let showing = store.openLoop?.isRailVisible ?? false
+    let showing = store.openLoop?.showsLoopPanel ?? false
     Button {
       store.send(.openLoop(.railToggled))
     } label: {

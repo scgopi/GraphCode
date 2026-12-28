@@ -27,6 +27,8 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot --loop-type ma
   permission it would have to ask about fails the run (`permissionUnavailable`).
 - `--inherit <path>` hands a fresh composite child or fork the brief it starts from. It is
   never passed on `--resume`.
+- `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
+  only. It wins over `--engine`, and `--model` is then left out.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
@@ -54,12 +56,25 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
 | `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
 | `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
+| `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
-| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?` | |
+| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1) | running totals for the run, so the newest one is the answer |
-| `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]` | `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
+| `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
+| `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
+| `thinking` | `turn`, `thinkingID`, `delta`, `final`, `durationMs?` | streamed like `assistantText`; the texts may be empty when the engine hides them. `durationMs` comes with `final` |
+| `checklist` | `turn`, `listID`, `items[{id, text, status}]` (`open` `current` `done`) | the whole list on every change; the same `listID` replaces it in place. The calls behind it are not in `toolCall` |
+| `helper` | `turn`, `helperID`, `title`, `line?`, `status` (`running` `done` `failed` `stopped`), `durationMs?` | one agent the turn started and waits for; repeated when its line or status changes |
+| `helperText` | `helperID`, `text` | what a helper wrote |
+| `questionAsked` | `turn`, `askID`, `questions[{id, text, multiple, options[{label, detail?}]}]` | Needs you until resolved |
+| `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?` | no answers: left to Nod, unless `stopped` |
+| `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
+| `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
+| `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command or a stop; `id` is the `userMessage`'s |
+| `options` | `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
 | `compacted` | `fromTurn`, `throughTurn` | |
+| `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
 | `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
@@ -71,12 +86,28 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `stop` | |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
-| `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`) |
+| `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`), `loops?`, `nodeID?`. `here` starts the work and leaves plan mode; `composite` only records that the loops were made |
 | `fork` | `messageID` |
 | `sendDraft` | `draftID`, `text` |
 | `compact` | |
 | `setModel` | `model` |
 | `markGoalDone` | |
+| `checkGoal` | judges the goal now; an error while a turn runs |
+| `answerQuestion` | `askID`, `answers[]`; none leaves it to Nod |
+| `resolveConflict` | `askID`, `decision` |
+| `stopHelpers` | ends the helpers, not the turn |
+| `setMode` | `mode`; applies from the next step |
+| `setEffort` | `effort`; applies from the next step |
+| `holdQueued` | `id`; the message keeps its place and does not start |
+| `editQueued` | `id`, `text`, `attachments[]`; also ends the hold |
+| `removeQueued` | `id` |
+| `sendQueuedNow` | `id`; it joins the running turn as a `steer` |
+| `editMessage` | `turn`, `text`, `attachments[]`; the conversation goes back to before that turn, then this is sent. Refused while a turn runs, and for a turn without a `mark` or before a `compacted` |
+| `undoEdits` | `turn`; puts back what the newest turn wrote, once it was stopped. Nothing is written when one of its files has changed since |
+| `stopCommand` | `callID`; ends that command and not the turn. Refused while other steps run beside it |
+| `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
+
+`setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
 
 The runtime answers each command line with `{"ok":true}` or `{"ok":false,"error":"…"}`.
 
@@ -95,7 +126,25 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `fork?` | `{conversationID?, messageID}`: resume the source's engine conversation forked after `messageID` (Claude Agent SDK `resume` + `forkSession`), instead of summarising it |
+| `fork?` | `{conversationID?, messageID, mark?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied |
+
+### Side chats: `--side-chat <path>`
+
+A side chat runs beside a loop's main chat, in the same folder, as a child process of the
+app. It gets the loop's `--node`, but its own `$NOD_STATE`. The brief has `kind: sideChat`,
+and nothing is sent from it: `fork.conversationID` is the main conversation to copy, and
+`text` is what was said in it, which goes into the system prompt on an engine that cannot
+copy. The app passes the flag on every start, also with `--resume`. Standard input carries
+no messages; when it closes, the runtime ends.
+
+## Two chats, one file
+
+A turn claims each file it changes, in `edits/` beside the state directories, until the turn
+ends. A chat of the same folder that wants a claimed file stops before staging and asks
+(`conflictAsked`). Nobody is asked in an `--unattended` loop, or in Auto when another loop has
+the file: the chat waits up to two minutes, then the edit is refused and the agent is told to
+try later, since two loops can each hold what the other wants. A claim of a process that is
+gone counts for nothing.
 
 ## The graphcode MCP server
 
@@ -111,6 +160,7 @@ graph files. `ctx.projectPath` comes from `$NOD_PROJECT_PATH`.
 | `edges` | edges touching this loop, or all of them |
 | `handoff_briefs` | upstream sources: what each was handed, its result, what the edge carries |
 | `mailroom`, `mailroom_read` | the board, read-only; the read cursor never moves |
+| `propose_plan` | shows the human a plan to edit and approve; not mounted with `--unattended` |
 | `ask` | message a loop, optionally `inReplyTo` a message id |
 | `handoff` | send `Handoff: <brief>` downstream, or to a named loop |
 

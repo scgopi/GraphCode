@@ -202,6 +202,33 @@ struct NodSettingsTests {
     #expect(nod.shell == .ask)
   }
 
+  @Test(arguments: [
+    #""engine":"codex""#, #""engine":"claude","engineID":"codex""#,
+  ])
+  func anEngineFromANewerBuildCostsNoOtherSettingAndSurvivesASave(engine: String) throws {
+    let json = """
+      {"defaultBackend":"codex","nod":{\(engine),"shell":"never","network":"sometimes",
+      "editsInWorktree":"planFirst","shellAllowlist":["swift test *"]}}
+      """
+    var settings = try JSONDecoder().decode(GraphcodeSettings.self, from: Data(json.utf8))
+
+    #expect(settings.nod.engine == .claudeAgentSDK)
+    #expect(settings.nod.shell == .never)
+    #expect(settings.nod.network == .ask)
+    #expect(settings.nod.editsInWorktree == .reviewHunks)
+    #expect(settings.nod.shellAllowlist == ["swift test *"])
+
+    settings.nod.shell = .ask
+    let saved = try JSONEncoder().encode(settings)
+    let nod = try #require(
+      (try JSONSerialization.jsonObject(with: saved) as? [String: Any])?["nod"] as? [String: Any])
+    #expect(nod["engine"] as? String == "claude")
+    #expect(nod["engineID"] as? String == "codex")
+
+    settings.nod.engine = .copilotSDK
+    #expect(settings.nod.unrecognizedEngine == nil)
+  }
+
   @Test
   func nodSettingsRoundTrip() throws {
     var settings = GraphcodeSettings()

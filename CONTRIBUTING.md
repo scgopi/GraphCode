@@ -4,12 +4,10 @@ Issues and pull requests are welcome.
 
 ## Licensing of contributions
 
-GraphCode's app and daemon are licensed under FSL-1.1-MIT; `GraphcodeKit/` and
-`graphcode-cli/` are MIT. See [LICENSE](LICENSE) for which applies where.
+GraphCode is licensed under the [MIT License](LICENSE). Code under `ThirdParty/` keeps its
+own license.
 
-**By submitting a contribution, you agree that it is licensed under the same terms as
-the part of the project it changes**, and that it may be distributed under those terms
-and under the MIT future licence each release converts to.
+**By submitting a contribution, you agree that it is licensed under the MIT License.**
 
 ## Sign your work
 

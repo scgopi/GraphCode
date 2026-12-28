@@ -111,6 +111,7 @@ extension AppFeature {
       createdAt: chat.createdAt)
     let layout = TerminalLayout.opening(
       forNode: chat.id, saved: terminalLayoutStore.load(forNode: chat.id))
+    leaveSideChats(state)
     state.openLoop = LoopWorkspaceFeature.State(
       node: node,
       layout: layout,

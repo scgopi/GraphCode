@@ -24,37 +24,32 @@ struct LoopWorkspaceView: View {
   private var mailroomEnabled: Bool { SettingsModel.shared.settings.mailroomEnabled }
   var body: some View {
     HStack(spacing: 0) {
-      workspace
-      // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
-      if store.isRailVisible && railHasContent {
-        LoopWorkspaceRail(
-          node: store.node, graph: store.graph, now: now,
-          width: railWidth,
-          isSummaryFolded: store.isSummaryFolded,
-          seenBeatID: store.seenBeatID,
-          isBoardFolded: store.isBoardFolded,
-          mailroomEnabled: mailroomEnabled,
-          isMailroomFolded: store.isMailroomFolded,
-          seenMailroomPostID: store.seenMailroomPostID,
-          onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
-          onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
-          onBoardFoldToggled: { store.send(.boardFoldToggled) },
-          onBoardExpanded: { store.send(.boardExpandToggled) },
-          onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
-          onMailroomPost: { text, topic in
-            store.send(.mailroomPostSubmitted(text: text, topic: topic))
-          }
-        ) { targetID in
-          store.send(.railTargetTapped(targetID))
+      if !sideCoversChat { workspace }
+      if showsSidePanel {
+        if !sideCoversChat { sideDivider }
+        SidePanelView(store: store, coversChat: sideCoversChat) { ref in
+          terminal(
+            ref: ref, isActive: store.isSideFocused, isVisible: true, isDimmable: false,
+            onFocus: { store.send(.side(.focused)) },
+            onExit: { store.send(.side(.tabClosed(ref.id))) })
+        } loop: {
+          loopTab
         }
-        .overlay(alignment: .leading) { railResizeHandle }
-      } else if LoopSummaryPresentation.hasContent(node: store.node) {
+        .frame(width: sideCoversChat ? nil : sideWidth)
+        .frame(maxWidth: sideCoversChat ? .infinity : nil)
+      }
+      // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
+      if showsRail {
+        rail(width: railWidth)
+          .overlay(alignment: .leading) { railResizeHandle }
+      } else if !store.hasSidePanel, LoopSummaryPresentation.hasContent(node: store.node) {
         // Hidden is not gone: 26 points keeps the loop's state dot and the word, and the
         // ask still gets through. See `SummaryGutter`.
         SummaryGutter(node: store.node, now: now) { store.send(.railToggled) }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onGeometryChange(for: CGFloat.self, of: \.size.width) { totalWidth = $0 }
     .overlay { expandedBoard }
     .onReceive(CanvasClock.tick) { now = $0 }
     .onChange(of: mailroomHasContent, initial: true) { _, hasContent in
@@ -75,6 +70,28 @@ struct LoopWorkspaceView: View {
     // into that band, and it puts the folder name level with the window controls while
     // the tab strip keeps the row below to itself.
     .toolbar { folderToolbar }
+  }
+
+  private func rail(width: CGFloat) -> some View {
+    LoopWorkspaceRail(
+      node: store.node, graph: store.graph, now: now,
+      width: width,
+      isSummaryFolded: store.isSummaryFolded,
+      seenBeatID: store.seenBeatID,
+      isBoardFolded: store.isBoardFolded,
+      mailroomEnabled: mailroomEnabled,
+      isMailroomFolded: store.isMailroomFolded,
+      seenMailroomPostID: store.seenMailroomPostID,
+      onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
+      onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
+      onBoardFoldToggled: { store.send(.boardFoldToggled) },
+      onBoardExpanded: { store.send(.boardExpandToggled) },
+      onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
+      onMailroomPost: { text, topic in
+        store.send(.mailroomPostSubmitted(text: text, topic: topic))
+      },
+      onTargetTapped: { store.send(.railTargetTapped($0)) }
+    )
   }
 
   /// The rail's width mid-drag, before it is committed to the reducer on release.
@@ -152,6 +169,11 @@ struct LoopWorkspaceView: View {
       )
   }
 
+  @State private var totalWidth: CGFloat = 0
+  @State private var sideDragWidth: CGFloat?
+
+  @State private var sideDragStart: CGFloat?
+
   /// Whether this loop gives the rail anything to say — see `LoopWorkspaceRail`.
   var railHasContent: Bool {
     LoopWorkspaceRail.hasContent(node: store.node, graph: store.graph)
@@ -159,6 +181,23 @@ struct LoopWorkspaceView: View {
 
   private var mailroomHasContent: Bool {
     MailroomPresentation.hasContent(graph: store.graph, enabled: mailroomEnabled)
+  }
+
+  /// Beside a Nod chat it is a tab of the panel, so that there are never three columns.
+  private var showsRail: Bool { store.isRailVisible && railHasContent && !store.hasSidePanel }
+
+  @ViewBuilder
+  private var loopTab: some View {
+    if railHasContent {
+      GeometryReader { pane in rail(width: pane.size.width) }
+    } else {
+      Text("This loop is not wired to another one, and has nothing on its board.")
+        .font(.system(size: 13))
+        .foregroundStyle(NodStyle.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 260)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
   }
 
   private var railShortcut: some View {
@@ -172,11 +211,13 @@ struct LoopWorkspaceView: View {
     VStack(spacing: 0) {
       // The loop itself, over its terminals — see `LoopWorkspaceLoopBar` for why a band
       // that was once removed from here is back.
-      LoopWorkspaceLoopBar(
-        node: store.node,
-        now: now,
-        onRestart: { store.send(.restartLoopTapped) },
-        onShowInGraph: { store.send(.showInGraphTapped) })
+      if !isChat {
+        LoopWorkspaceLoopBar(
+          node: store.node,
+          now: now,
+          onRestart: { store.send(.restartLoopTapped) },
+          onShowInGraph: { store.send(.showInGraphTapped) })
+      }
       // No divider under the strip: its own shadow line is that edge now, and stacking a
       // system `Divider` on top of it draws the seam twice.
       tabBar
@@ -231,7 +272,9 @@ struct LoopWorkspaceView: View {
       }
     }
   }
+}
 
+extension LoopWorkspaceView {
   /// The tab strip is the workspace's only chrome. There used to be a header row above
   /// it carrying the loop's title and a state badge, and neither survived: the title is
   /// already the selected row in the sidebar, and the state is already the colored dot
@@ -258,14 +301,35 @@ struct LoopWorkspaceView: View {
       }
       Spacer(minLength: 8)
       HStack(spacing: 2) {
-        tabBarIconButton("rectangle.split.2x1", help: "Split right") {
-          store.send(.splitButtonTapped(direction: .horizontal))
-        }
-        tabBarIconButton("rectangle.split.1x2", help: "Split down") {
-          store.send(.splitButtonTapped(direction: .vertical))
+        if store.hasSidePanel, store.isChatTabSelected {
+          tabBarToggle(
+            "rectangle.split.2x1", isOn: store.splitChat != nil,
+            help: store.splitChat == nil ? "Open a side chat (⌘D)" : "Close the side chat (⌘W)"
+          ) {
+            if let chat = store.splitChat {
+              store.send(.side(.tabClosed(chat.id)))
+            } else {
+              store.send(.side(.latestChatOpened))
+            }
+          }
+        } else {
+          tabBarIconButton("rectangle.split.2x1", help: "Split right") {
+            store.send(.splitButtonTapped(direction: .horizontal))
+          }
+          tabBarIconButton("rectangle.split.1x2", help: "Split down") {
+            store.send(.splitButtonTapped(direction: .vertical))
+          }
         }
         tabBarIconButton("plus", help: "New tab (plain shell)") {
           store.send(.newTabButtonTapped)
+        }
+        if store.hasSidePanel {
+          tabBarToggle(
+            "sidebar.right", isOn: store.layout.side.isVisible,
+            help: "Browser, terminal, diff and side chat (⌥⌘B)"
+          ) {
+            store.send(.side(.toggled))
+          }
         }
       }
     }
@@ -313,6 +377,16 @@ struct LoopWorkspaceView: View {
       .opacity(0)
   }
 
+  private func tabBarToggle(
+    _ systemImage: String, isOn: Bool, help: String, action: @escaping () -> Void
+  ) -> some View {
+    GlossyIconButton(systemImage: systemImage, help: help, action: action)
+      .background(
+        RoundedRectangle(cornerRadius: 6).fill(isOn ? NodTokens.Palette.surfaceMenu : .clear)
+      )
+      .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+
   private func tabBarIconButton(
     _ systemImage: String, help: String, action: @escaping () -> Void
   ) -> some View {
@@ -335,8 +409,15 @@ struct LoopWorkspaceView: View {
   }
 
   /// One tab's panes, however many splits deep they go.
+  @ViewBuilder
   private func paneContent(for tab: TabLayout) -> some View {
-    SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+    if isChat, tab.surfaces.contains(where: \.launchesClaudeCode) {
+      NodSplitView(store: store) {
+        SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+      }
+    } else {
+      SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+    }
   }
 
   @ViewBuilder
@@ -345,12 +426,14 @@ struct LoopWorkspaceView: View {
     VStack(spacing: 0) {
       // 22pt of "which pane is this and does it have the keyboard". The veil below says
       // only the second half, and two identical black rectangles said neither.
-      PaneHeaderView(
-        title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
-        isFocused: isFocused && tab.id == store.layout.selectedTabID,
-        detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
-        canClose: tab.isSplit,
-        onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+      if !(isChat && ref.launchesClaudeCode && !tab.isSplit) {
+        PaneHeaderView(
+          title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
+          isFocused: isFocused && tab.id == store.layout.selectedTabID && !store.isSideFocused,
+          detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
+          canClose: tab.isSplit,
+          onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+      }
       if let host,
         Self.showsHostAwayPane(
           isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))
@@ -412,21 +495,64 @@ struct LoopWorkspaceView: View {
   /// splits around it, so a zsh tab is still one ⌘-number away.
   private var isChat: Bool { store.node.backend.surface == .chat }
 
+  private func isInFront(_ tab: TabLayout, _ ref: SurfaceRef) -> Bool {
+    tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id && !store.isSideFocused
+  }
+
   @ViewBuilder
   private func chat(tab: TabLayout, ref: SurfaceRef) -> some View {
     if let chatStore = store.scope(state: \.nodChat, action: \.nodChat) {
       NodChatPaneView(store: chatStore, projectName: store.projectName)
         .environment(\.nodGraphSlots, .workspace(store, chat: chatStore))
         .nodGoalEditSheet(store)
-        .simultaneousGesture(
-          TapGesture().onEnded { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) })
+        .environment(
+          \.nodPaneFocus,
+          NodPaneFocus(
+            isActive: isInFront(tab, ref), isSplit: store.splitChat != nil,
+            request: store.chatFocusRequests,
+            onFocused: {
+              if !isInFront(tab, ref) {
+                store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id))
+              }
+            }))
     } else {
       NodStyle.paneBackground
         .onAppear { store.send(.chatSurfaceAppeared) }
     }
   }
+}
 
+extension LoopWorkspaceView {
   private func terminal(tab: TabLayout, ref: SurfaceRef) -> some View {
+    terminal(
+      ref: ref,
+      // Only *one* surface in the whole workspace is the live one: the showing tab's
+      // focused pane. Every other surface stays mounted and must not hold the keyboard —
+      // including the other half of this tab's own split, which is what stops both panes
+      // drawing a filled cursor as though each of them had it.
+      isActive: tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id
+        && !store.isSideFocused,
+      // Visible is the weaker claim, and the one libghostty renders on: this tab is
+      // showing, whether or not this pane of it has the keyboard. A hidden tab's surfaces
+      // are told so and stop drawing entirely — without that they render frames nobody
+      // can see, at the same thread priority as the pane you're actually looking at.
+      isVisible: tab.id == store.layout.selectedTabID,
+      isDimmable: tab.isSplit,
+      isFocusedInSplit: ref.id == tab.focusedSurface.id,
+      onFocus: { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) },
+      // A plain shell has no success/failure of its own to report — whatever the
+      // process did, the pane's job is done once it exits (including the "process
+      // exited, press any key" screen: closing on ANY exit means that keypress
+      // reaches here and actually dismisses it, instead of only firing when the
+      // surface was force-closed mid-run).
+      onExit: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+  }
+
+  private func terminal(
+    ref: SurfaceRef, isActive: Bool, isVisible: Bool, isDimmable: Bool,
+    isFocusedInSplit: Bool = false, onFocus: @escaping () -> Void,
+    onExit: @escaping () -> Void
+  ) -> some View {
     GhosttyTerminalView(
       // The pane's own id, which is also the key its live surface is held under while
       // some other loop is on screen — see `TerminalSurfaceStore`.
@@ -451,25 +577,15 @@ struct LoopWorkspaceView: View {
       // should open there, not wherever the app process happened to launch from. A
       // global-graph loop belongs to no folder at all: home, the same answer the
       // daemon's `ZmxSessionLauncher.workingDirectory` gives its unattended launches.
-      workingDirectory: store.node.worktreeBinding?.worktreePath
-        ?? (store.projectPath.hasPrefix("graphcode://")
-          ? NSHomeDirectory() : store.projectPath),
+      workingDirectory: store.state.workingDirectory,
       // The graph's own project, for the session briefing — deliberately not the
       // worktree, whose path names a graph that doesn't exist. Every surface gets it,
       // not just the agent's: a remote project's plain-shell tabs open on the remote
       // host, and which host that is lives in this path.
       projectPath: store.projectPath,
-      // Only *one* surface in the whole workspace is the live one: the showing tab's
-      // focused pane. Every other surface stays mounted and must not hold the keyboard —
-      // including the other half of this tab's own split, which is what stops both panes
-      // drawing a filled cursor as though each of them had it.
-      isActive: tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id,
-      // Visible is the weaker claim, and the one libghostty renders on: this tab is
-      // showing, whether or not this pane of it has the keyboard. A hidden tab's surfaces
-      // are told so and stop drawing entirely — without that they render frames nobody
-      // can see, at the same thread priority as the pane you're actually looking at.
-      isVisible: tab.id == store.layout.selectedTabID,
-      onFocusRequested: { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) },
+      isActive: isActive,
+      isVisible: isVisible,
+      onFocusRequested: onFocus,
       // Only the agent pane lingers after its process exits (it holds the loop's
       // resolution, so `.primarySurfaceExited` leaves it mounted) — which left the
       // "Press any key to close" screen with no key that did anything. The keypress is
@@ -482,12 +598,7 @@ struct LoopWorkspaceView: View {
       if ref.launchesClaudeCode {
         store.send(.primarySurfaceExited(succeeded: succeeded))
       } else {
-        // A plain shell has no success/failure of its own to report — whatever the
-        // process did, the pane's job is done once it exits (including the "process
-        // exited, press any key" screen: closing on ANY exit means that keypress
-        // reaches here and actually dismisses it, instead of only firing when the
-        // surface was force-closed mid-run).
-        store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id))
+        onExit()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -496,18 +607,73 @@ struct LoopWorkspaceView: View {
     // terminal look faded. `allowsHitTesting(false)` so the veil never swallows the very
     // click that would focus the pane underneath it.
     .overlay {
-      if tab.isSplit && ref.id != tab.focusedSurface.id {
+      if isDimmable && !isFocusedInSplit {
         Theme.unfocusedPaneVeil.allowsHitTesting(false)
       }
     }
     // The focused pane of a split carries an inset ring as well as the header's tint —
     // at a glance across a four-way split the ring is what you actually see.
     .overlay {
-      if tab.isSplit && ref.id == tab.focusedSurface.id {
+      if isDimmable && isFocusedInSplit {
         Rectangle()
           .stroke(Theme.paneFocusTint.opacity(0.28), lineWidth: 1)
           .allowsHitTesting(false)
       }
     }
+  }
+
+  private var showsSidePanel: Bool { store.hasSidePanel && store.layout.side.isVisible }
+
+  /// Too narrow for both: the panel has the whole width, with a way back to the chat.
+  private var sideCoversChat: Bool {
+    let rail = showsRail ? railWidth : 0
+    return showsSidePanel && Self.sideCoversChat(available: totalWidth - rail)
+  }
+
+  static func sideCoversChat(available: CGFloat) -> Bool {
+    available > 0 && available < 2 * NodTokens.Width.minimumPane
+  }
+
+  /// The chat keeps enough room to read; the panel gets what is left of a narrow window.
+  private var sideWidth: CGFloat {
+    let rail = showsRail ? railWidth : 0
+    return Self.sideWidth(
+      wanted: sideDragWidth ?? store.layout.side.width.map { CGFloat($0) },
+      available: totalWidth - rail)
+  }
+
+  static func sideWidth(wanted: CGFloat?, available: CGFloat) -> CGFloat {
+    let least = NodTokens.Width.minimumPane
+    let usual = min(NodTokens.Width.rightPanel, available / 2)
+    return min(max(wanted ?? usual, least), max(available - least, 280))
+  }
+
+  private var sideDivider: some View {
+    NodDivider(
+      help: "Drag, or use ⌃⌘← and ⌃⌘→.\nDouble-click for the usual width.",
+      onDrag: { translation, isDone in
+        if sideDragWidth == nil { sideDragStart = sideWidth }
+        sideDragWidth = (sideDragStart ?? sideWidth) - translation
+        guard isDone else { return }
+        store.send(.side(.widthChanged(Double(sideWidth))))
+        sideDragWidth = nil
+        sideDragStart = nil
+      },
+      onReset: { store.send(.side(.widthChanged(nil))) }
+    )
+    .background {
+      Group {
+        Button("") { moveSide(40) }.keyboardShortcut(.leftArrow, modifiers: [.command, .control])
+        Button("") { moveSide(-40) }.keyboardShortcut(.rightArrow, modifiers: [.command, .control])
+      }
+      .frame(width: 0, height: 0)
+      .opacity(0)
+    }
+  }
+
+  private func moveSide(_ points: CGFloat) {
+    let rail = showsRail ? railWidth : 0
+    let width = Self.sideWidth(wanted: sideWidth + points, available: totalWidth - rail)
+    store.send(.side(.widthChanged(Double(width))))
   }
 }

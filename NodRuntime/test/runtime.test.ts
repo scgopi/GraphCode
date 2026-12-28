@@ -13,6 +13,7 @@ import { FakeEngine, tick, until } from "./fakeEngine";
 interface Setup {
   loopType?: LoopType;
   inherit?: NodBrief;
+  sideChat?: NodBrief;
   resume?: string;
   goal?: string;
   settings?: Partial<NodSettings>;
@@ -41,6 +42,7 @@ function setup(engine: FakeEngine, options: Setup = {}) {
     goal: options.goal,
     unattended: options.unattended,
     inherit: options.inherit,
+    sideChat: options.sideChat,
     resume: options.resume,
   });
   const types = () => records.map((r) => r.type);
@@ -76,7 +78,7 @@ describe("NodRuntime", () => {
     await runtime.whenIdle();
     await presence.flush();
     expect(types()).toEqual([
-      "sessionStarted", "userMessage", "turnStarted", "assistantText", "toolCall", "activity",
+      "sessionStarted", "options", "userMessage", "turnStarted", "assistantText", "toolCall", "activity",
       "toolResult", "assistantText", "assistantText", "usage", "turnEnded",
     ]);
     expect(records.find((r) => r.type === "toolCall")).toMatchObject({ turn: 1, callID: "c1", tool: "Grep", title: 'Search "UsageGate"' });
@@ -120,6 +122,38 @@ describe("NodRuntime", () => {
     expect(steered).toBe("The human steered while you worked: use the fixture clock, not Date()");
     expect(engine.turns.length).toBe(1);
     expect(records.find((r) => r.type === "userMessage" && r.delivery === "steer")).toBeDefined();
+  });
+
+  test("a steer keeps its attachments, at a tool boundary and as a turn of its own", async () => {
+    const image = { kind: "image", reference: "shot.png" } as const;
+    let steered: string | undefined;
+    let atBoundary!: () => void;
+    let release!: () => void;
+    const engine = new FakeEngine([
+      async (cb) => {
+        await new Promise<void>((r) => (atBoundary = r));
+        steered = cb.takeSteer();
+        await new Promise<void>((r) => (release = r));
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, cwd } = setup(engine);
+    const attached: unknown[] = [];
+    const runTurn = engine.runTurn.bind(engine);
+    engine.runTurn = (text, attachments, callbacks) => {
+      attached.push(attachments);
+      return runTurn(text, attachments, callbacks);
+    };
+    await runtime.start("work");
+    await until(() => runtime.isBusy);
+    runtime.send("match this", "steer", [image]);
+    atBoundary();
+    await until(() => steered !== undefined);
+    expect(steered).toContain(`match this\nAttached image: ${join(cwd, "shot.png")}`);
+    runtime.send("and this", "steer", [image]);
+    release();
+    await runtime.whenIdle();
+    expect(attached).toEqual([[], [image]]);
   });
 
   test("a steer that never met a tool boundary runs next, as a steer turn", async () => {
@@ -276,6 +310,7 @@ describe("NodRuntime", () => {
     expect(records.find((r) => r.type === "hunkResolved")).toMatchObject({ decision: "reject", note: "the turn was stopped" });
     expect(records.find((r) => r.type === "permissionResolved")).toMatchObject({ decision: "deny" });
     expect(engine.turns).toEqual(["go"]);
+    expect(records.find((r) => r.type === "turnEnded")).toMatchObject({ stopped: true });
     expect(records.some((r) => r.type === "goalCheck")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("x\n");
   });
@@ -299,7 +334,11 @@ describe("NodRuntime", () => {
     expect(engine.turns[0]).toContain("1. Move /export behind UsageGate\n2. Return 402 (edited by the human");
     await runtime.handle({ type: "compact" });
     expect(records.at(-1)).toMatchObject({ type: "compacted", fromTurn: 1, throughTurn: 1 });
-    expect(runtime.handle({ type: "runPlan", planID: "p", mode: "composite", steps: [] })).rejects.toThrow("graph layer");
+    await runtime.handle({ type: "runPlan", planID: "p", mode: "composite", loops: 2, nodeID: "n", steps: [{ id: "1", text: "a", files: [], editedByHuman: false }] });
+    await runtime.whenIdle();
+    expect(records.at(-1)).toMatchObject({ type: "planResolved", planID: "p", mode: "composite", steps: 1, loops: 2, nodeID: "n" });
+    expect(engine.turns.length).toBe(1);
+    expect(runtime.handle({ type: "runPlan", planID: "p", mode: "here", steps: [] })).rejects.toThrow("no steps");
     expect(runtime.handle({ type: "fork", messageID: "m" })).rejects.toThrow("not supported");
   });
 
@@ -417,5 +456,44 @@ describe("goal loops", () => {
     await runtime.whenIdle();
     expect(engine.turns.length).toBe(3);
     expect(records.at(-1)).toMatchObject({ type: "activity", line: "Goal not met after 2 checks · waiting for you" });
+  });
+});
+
+describe("side chat", () => {
+  const brief: NodBrief = {
+    kind: "sideChat",
+    text: "Person: build the thing\n\nNod: built",
+    attachments: [],
+    fork: { conversationID: "main-conv", messageID: "" },
+  };
+
+  test("copies the main conversation and sends nothing by itself", async () => {
+    const engine = new FakeEngine();
+    const { runtime, types } = setup(engine, { sideChat: brief });
+    await runtime.start();
+    await tick();
+    expect(engine.started?.forkFrom).toBe("main-conv");
+    expect(engine.started?.systemAppend).toContain("This is a side chat");
+    expect(engine.started?.systemAppend).not.toContain("built");
+    expect(engine.turns).toEqual([]);
+    expect(types()).toEqual(["sessionStarted", "options"]);
+  });
+
+  test("gives an engine that cannot copy the main chat's words, also when resumed", async () => {
+    for (const resume of [undefined, "side-conv"]) {
+      const engine = new FakeEngine();
+      engine.canFork = false;
+      const { runtime } = setup(engine, { sideChat: brief, resume });
+      await runtime.start();
+      expect(engine.started?.systemAppend).toContain("Nod: built");
+    }
+  });
+
+  test("continues its own conversation when resumed", async () => {
+    const engine = new FakeEngine();
+    const { runtime } = setup(engine, { sideChat: brief, resume: "side-conv" });
+    await runtime.start();
+    expect(engine.started?.resume).toBe("side-conv");
+    expect(engine.started?.forkFrom).toBeUndefined();
   });
 });

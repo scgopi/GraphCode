@@ -122,17 +122,10 @@ struct NodSettingsPane: View {
 
   private var allowlistSection: some View {
     Section {
-      ForEach(settings.shellAllowlist, id: \.self) { pattern in
-        HStack {
-          Text(pattern).font(.system(.body, design: .monospaced))
-          Spacer()
-          Button {
-            settings.removeAllowlistPattern(pattern)
-          } label: {
-            Image(systemName: "minus.circle")
-          }
-          .buttonStyle(.borderless)
-          .help("Remove \(pattern)")
+      ForEach(settings.shellAllowlist, id: \.self) { allowed($0) }
+      ForEach(settings.projectAllowlists.keys.sorted(), id: \.self) { project in
+        ForEach(settings.projectAllowlists[project] ?? [], id: \.self) {
+          allowed($0, project: project)
         }
       }
       HStack {
@@ -153,6 +146,25 @@ struct NodSettingsPane: View {
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
+    }
+  }
+
+  private func allowed(_ pattern: String, project: String? = nil) -> some View {
+    HStack {
+      Text(pattern).font(.system(.body, design: .monospaced))
+      if let project {
+        Text("in \((project as NSString).lastPathComponent)")
+          .foregroundStyle(.secondary)
+          .help(project)
+      }
+      Spacer()
+      Button {
+        settings.removeAllowlistPattern(pattern, project: project)
+      } label: {
+        Image(systemName: "minus.circle")
+      }
+      .buttonStyle(.borderless)
+      .help("Remove \(pattern)")
     }
   }
 
@@ -288,7 +300,8 @@ extension NodSettings.EditPolicy {
       "Edits are staged, not written. A hunk lands in the loop's worktree only when you "
         + "accept it."
     case .auto:
-      "Edits arrive already accepted and stay reviewable until the turn ends."
+      "Edits arrive already accepted and stay reviewable until the turn ends. Nod also decides "
+        + "what is set to Ask or Draft for me, and stops for you only when something is risky or unclear."
     }
   }
 }

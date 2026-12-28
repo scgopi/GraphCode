@@ -97,6 +97,12 @@ struct NodLog {
       ])
   }
 
+  mutating func decided(_ subject: String, decision: String, reason: String) {
+    add(
+      "permissionDecided",
+      ["kind": "shell", "subject": subject, "decision": decision, "reason": reason])
+  }
+
   mutating func goalCheck(turn: Int, met: Bool, clauses: [(String, Bool, String?)]) {
     add(
       "goalCheck",
@@ -112,6 +118,23 @@ struct NodLog {
 
   mutating func endTurn(_ number: Int, files: Int = 0, added: Int = 0, removed: Int = 0) {
     add("turnEnded", ["turn": number, "filesChanged": files, "added": added, "removed": removed])
+  }
+
+  mutating func endTurn(_ number: Int, mark: String, stopped: Bool = false, files: Int = 0) {
+    add(
+      "turnEnded",
+      [
+        "turn": number, "filesChanged": files, "added": files, "removed": 0, "mark": mark,
+        "endMark": mark + "e", "stopped": stopped,
+      ])
+  }
+
+  mutating func offers(_ commands: String...) {
+    add("options", ["mode": "work", "efforts": [], "commands": commands])
+  }
+
+  mutating func rewound(from: Int, through: Int) {
+    add("rewound", ["fromTurn": from, "throughTurn": through])
   }
 
   mutating func usage(cost: Double? = nil, premium: Int? = nil, context: Double) {

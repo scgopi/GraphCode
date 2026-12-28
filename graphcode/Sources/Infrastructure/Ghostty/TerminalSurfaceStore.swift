@@ -114,6 +114,9 @@ final class TerminalSurfaceStore {
     view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
   }
 
+  /// The selected text of a surface, or everything it shows when nothing is selected.
+  func shownText(of id: UUID) -> String? { surfaces[id]?.shownText }
+
   /// Whether a surface for `id` is currently alive. For tests and for callers deciding
   /// whether a rebuild is about to happen.
   func isRetained(_ id: UUID) -> Bool { surfaces[id] != nil }

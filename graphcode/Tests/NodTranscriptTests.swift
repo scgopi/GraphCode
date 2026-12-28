@@ -42,6 +42,25 @@ struct NodTranscriptTests {
   }
 
   @Test
+  func whatAutoModeDecidedIsShownWithoutWaitingOnAnyone() {
+    var log = NodLog()
+    log.turn(1)
+    log.decided("swift test", decision: "allow", reason: "Runs the tests.")
+    log.decided("swift test", decision: "deny", reason: "Already ran.")
+
+    let items = log.transcript.turns[0].items
+    #expect(Set(items.map(\.id)).count == 2)
+    guard case .autoDecision(let first) = items[0], case .autoDecision(let second) = items[1]
+    else {
+      Issue.record("expected two decisions, got \(items)")
+      return
+    }
+    #expect(first.decided.decision == .allow)
+    #expect(second.decided.reason == "Already ran.")
+    #expect(log.transcript.openAsks.isEmpty)
+  }
+
+  @Test
   func aToolResultLandsOnItsCall() {
     var log = NodLog()
     log.turn(1)
@@ -115,66 +134,59 @@ struct NodTranscriptTests {
   }
 
   @Test
-  func theGoalHeaderCountsChecksAndShowsTheLatest() {
-    var log = NodLog()
-    #expect(NodChatPresentation.goalVerdict(for: log.transcript) == .unchecked)
-    log.turn(1)
-    log.goalCheck(turn: 1, met: false, clauses: [("routes", true, nil), ("tests", false, nil)])
-    log.turn(2, origin: "goalCheck")
-    log.goalCheck(turn: 2, met: false, clauses: [("routes", true, nil), ("tests", false, nil)])
-    #expect(NodChatPresentation.goalVerdict(for: log.transcript) == .notYet(checks: 2))
-    #expect(
-      NodChatPresentation.verdictLabel(.notYet(checks: 2)) == "not yet · checked 2×")
-
-    log.goalCheck(turn: 2, met: true, clauses: [("routes", true, nil), ("tests", true, nil)])
-    #expect(
-      NodChatPresentation.goalVerdict(for: log.transcript) == .holds(metClauses: 2, of: 2))
-  }
-
-  @Test
-  func costSumsPerCallAndCopilotShowsPremiumRequests() {
+  func costIsTheNewestTotalOfEachRunAndCopilotShowsPremiumRequests() {
     var claude = NodLog()
     claude.session()
     claude.usage(cost: 0.25, context: 0.1)
     claude.usage(cost: 0.5, context: 0.2)
-    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.75")
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.50")
+
+    claude.session()
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.50")
+    claude.usage(cost: 0.1, context: 0.1)
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.60")
 
     var copilot = NodLog()
     copilot.session(model: "gpt-5", engine: "copilot")
     copilot.usage(premium: 1, context: 0.1)
     copilot.usage(premium: 2, context: 0.1)
-    #expect(NodChatPresentation.costLabel(for: copilot.transcript) == "3 premium")
+    #expect(NodChatPresentation.costLabel(for: copilot.transcript) == "2 premium")
+  }
+
+  private func notice(_ log: NodLog) -> NodNotice? {
+    var state = NodChatFeature.State(
+      nodeID: UUID(), stateDirectory: URL(fileURLWithPath: "/tmp/nod"), loopTitle: "Deps",
+      loopType: .timeBased, goal: nil)
+    state.transcript = log.transcript
+    return NodNotice(state)
   }
 
   @Test
-  func bannersFollowFailuresAndClearWhenTheirCauseDoes() {
+  func cardsFollowFailuresAndGoWhenTheirCauseDoes() {
     var log = NodLog()
     log.session()
     log.turn(1)
     log.usage(cost: 0.1, context: 0.5)
-    #expect(NodChatPresentation.banner(for: log.transcript) == nil)
+    #expect(notice(log) == nil)
 
     log.usage(cost: 0.1, context: 0.82)
-    #expect(NodChatPresentation.banner(for: log.transcript) == .contextNearlyFull(percent: 82))
+    #expect(notice(log) == .nearlyFull(percent: 82))
 
     log.failure("spendCap", "Nightly deps hit its $2.00 cap this run.")
-    #expect(
-      NodChatPresentation.banner(for: log.transcript)
-        == .spendCap("Nightly deps hit its $2.00 cap this run."))
+    #expect(notice(log) == .spendCap("$2.00"))
     log.turn(2)
-    #expect(NodChatPresentation.banner(for: log.transcript) == .contextNearlyFull(percent: 82))
+    #expect(notice(log) == .nearlyFull(percent: 82))
 
     log.failure("contextFull", "full")
     log.add("compacted", ["fromTurn": 1, "throughTurn": 1])
     log.usage(cost: 0.1, context: 0.3)
-    #expect(NodChatPresentation.banner(for: log.transcript) == nil)
+    #expect(notice(log) == nil)
     #expect(log.transcript.turns.map(\.isCompacted) == [true, false])
 
     log.failure("signInExpired", "Copilot sign-in expired.")
-    #expect(
-      NodChatPresentation.banner(for: log.transcript) == .signInExpired("Copilot sign-in expired."))
+    #expect(notice(log) == .signInRejected(.claudeAgentSDK))
     log.session()
-    #expect(NodChatPresentation.banner(for: log.transcript) == nil)
+    #expect(notice(log) == nil)
   }
 
   @Test
@@ -226,27 +238,17 @@ struct NodTranscriptTests {
     log.tool("b1", turn: 1, tool: "Bash", title: "swift test", status: nil)
 
     let blocks = NodChatPresentation.blocks(for: log.transcript.turns[0])
-    #expect(blocks.map(\.id) == ["text:m1", "work:1", "tool:e1", "hunk:h1"])
-    guard case .work(let work) = blocks[1] else {
-      Issue.record("expected the work block second")
+    #expect(blocks.map(\.id) == ["text:m1", "act:tool:r1", "review:A.swift", "act:tool:e2"])
+    guard case .activity(let before) = blocks[1], case .activity(let after) = blocks[3] else {
+      Issue.record("expected steps on both sides of the edit waiting for an answer")
       return
     }
-    #expect(work.tools.map(\.call.callID) == ["r1", "r2", "r3", "s1", "e2", "b1"])
-    #expect(work.line == "read 3 · searched 1 · edited 1 · ran 1")
-    #expect(work.running?.call.callID == "b1")
-    #expect(work.durationMs == 500)
-  }
-
-  @Test
-  func fiveToolCallsStayUnfolded() {
-    var log = NodLog()
-    log.turn(1)
-    for index in 1...5 {
-      log.tool("r\(index)", turn: 1, tool: "Read", title: "Read F\(index).swift")
-    }
-    let blocks = NodChatPresentation.blocks(for: log.transcript.turns[0])
-    #expect(blocks.count == 5)
-    #expect(!blocks.contains { if case .work = $0 { return true } else { return false } })
+    #expect(before.steps.map(\.id) == ["tool:r1", "tool:r2", "tool:r3", "tool:s1", "tool:e1"])
+    #expect(before.line.hasPrefix("Read 3 files, searched once, ran 1 command, 1 failed"))
+    #expect(!before.isLatest)
+    #expect(after.line.hasPrefix("Edited 1 file"))
+    #expect(after.steps.last?.isRunning == true)
+    #expect(after.isLatest)
   }
 
   @Test
@@ -324,19 +326,17 @@ struct NodComposerMenuTests {
 
   @Test
   func slashCommandsFilterByPrefixAndKeepTheirGroups() {
-    #expect(NodSlashCommand.matching("").count == 7)
+    #expect(NodSlashCommand.matching("").count == 8)
     #expect(NodSlashCommand.matching("p").map(\.name) == ["plan", "promote"])
     #expect(NodSlashCommand.matching("ha").map(\.group) == [.graph])
   }
 
   @Test
-  func aRunningLoopIsMessagedAndAFinishedOneAttached() {
+  func mentionsAreFoundByAnyPartOfTheirName() {
     let running = NodMention(
       title: "Billing UI", kind: .loop(id: UUID(), isRunning: true, detail: "Turn · running"))
     let done = NodMention(
       title: "Billing migration", kind: .loop(id: UUID(), isRunning: false, detail: "done 3d"))
-    #expect(running.defaultActionLabel == "message")
-    #expect(done.defaultActionLabel == "attach")
     #expect(NodMention.matching("bi", in: [running, done]).count == 2)
     #expect(NodMention.matching("mig", in: [running, done]) == [done])
   }

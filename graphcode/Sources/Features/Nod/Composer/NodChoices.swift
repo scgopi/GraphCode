@@ -1,0 +1,312 @@
+import ComposableArchitecture
+import GraphcodeKit
+import SwiftUI
+
+/// Under the message: what Nod may do, the model, and how long it thinks.
+struct NodChoices: View {
+  let store: StoreOf<NodChatFeature>
+  /// Model and effort share one button.
+  let isCompact: Bool
+
+  @State private var open: Menu?
+
+  private enum Menu: Hashable { case mode, model, effort }
+
+  var body: some View {
+    let model = NodChatPresentation.modelLabel(store.model, engine: store.engine)
+    let effort = store.transcript.options?.effort
+    let hasEffort = !store.state.efforts.isEmpty
+    HStack(spacing: 2) {
+      if isCompact, hasEffort, let effort {
+        choice(.model, "\(model), \(effort.rawValue)", "Model and effort")
+      } else {
+        choice(.model, model, "Model")
+        if hasEffort {
+          choice(.effort, effort.map { "\($0.title) effort" } ?? "Effort", "How long it thinks")
+        }
+      }
+      choice(.mode, store.state.mode.rawValue, "What Nod may do (⌥⌘P)")
+    }
+  }
+
+  private func choice(_ menu: Menu, _ title: String, _ help: String) -> some View {
+    Button {
+      open = open == menu ? nil : menu
+    } label: {
+      NodChoiceLabel(title)
+    }
+    .buttonStyle(.plain)
+    .fixedSize()
+    .help(help)
+    .accessibilityLabel("\(help): \(title)")
+    .popover(
+      isPresented: Binding(get: { open == menu }, set: { if !$0, open == menu { open = nil } }),
+      arrowEdge: .top
+    ) {
+      switch menu {
+      case .mode: NodModeMenu(store: store, onDone: close)
+      case .model: NodModelMenu(store: store, showsEffort: isCompact, onDone: close)
+      case .effort: NodEffortMenu(store: store, onDone: close)
+      }
+    }
+  }
+
+  private func close() { open = nil }
+}
+
+/// A choice under the message: its value and a small arrow, no box.
+struct NodChoiceLabel: View {
+  let title: String
+
+  init(_ title: String) { self.title = title }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text(title).lineLimit(1)
+      Image(systemName: "chevron.down").font(.nod(size: 8, weight: .medium))
+        .foregroundStyle(NodStyle.muted)
+    }
+    .font(.nod(size: 12.5))
+    .foregroundStyle(NodStyle.secondary)
+    .padding(.horizontal, 7)
+    .frame(minHeight: 26)
+    .contentShape(Rectangle())
+  }
+}
+
+struct NodModeMenu: View {
+  let store: StoreOf<NodChatFeature>
+  let onDone: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(store.state.modes) { mode in
+        NodChoiceRow(title: mode.rawValue, detail: mode.detail, isOn: mode == store.state.mode) {
+          store.send(.card(.modeChosen(mode)))
+          onDone()
+        }
+      }
+      NodMenuLine()
+      NodMenuRow(symbol: "lock", title: Text("Commands that never ask")) {
+        store.send(.settingsTapped)
+        onDone()
+      }
+    }
+    .padding(6)
+    .frame(width: 360)
+    .background(NodTokens.Palette.surfaceMenu)
+  }
+}
+
+struct NodModelMenu: View {
+  let store: StoreOf<NodChatFeature>
+  var showsEffort = false
+  let onDone: () -> Void
+
+  var body: some View {
+    let chosen = NodChatPresentation.modelLabel(store.model, engine: store.engine)
+    let cost = NodChatPresentation.costLabel(for: store.transcript)
+    VStack(alignment: .leading, spacing: 0) {
+      NodMenuHeader(
+        title: store.engine == .claudeAgentSDK ? "Claude, with your API key" : "GitHub Copilot")
+      ForEach(NodModelCatalog.models(for: store.engine)) { model in
+        NodChoiceRow(title: model.displayName, isOn: model.displayName == chosen) {
+          store.send(.modelChosen(model.id))
+          onDone()
+        }
+      }
+      if showsEffort, !store.state.efforts.isEmpty {
+        NodMenuLine()
+        NodMenuHeader(title: "How long it thinks")
+        NodEffortRows(store: store, onDone: onDone)
+      }
+      if store.transcript.hasTurns, !store.transcript.isRunning, store.side == nil {
+        NodMenuLine()
+        NodMenuRow(
+          symbol: "arrow.left.arrow.right",
+          title: Text(
+            store.engine == .claudeAgentSDK ? "Use GitHub Copilot instead" : "Use Claude instead")
+        ) {
+          store.send(.message(.engineChosen(store.engine.other)))
+          onDone()
+        }
+      }
+      if let cost {
+        NodMenuLine()
+        Text("This chat has used \(cost)")
+          .font(.nod(size: 12.5))
+          .foregroundStyle(NodStyle.secondary)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+      }
+    }
+    .padding(6)
+    .frame(width: 300)
+    .background(NodTokens.Palette.surfaceMenu)
+  }
+}
+
+struct NodEffortMenu: View {
+  let store: StoreOf<NodChatFeature>
+  let onDone: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      NodMenuHeader(title: "How long it thinks")
+      NodEffortRows(store: store, onDone: onDone)
+    }
+    .padding(6)
+    .frame(width: 300)
+    .background(NodTokens.Palette.surfaceMenu)
+  }
+}
+
+private struct NodEffortRows: View {
+  let store: StoreOf<NodChatFeature>
+  let onDone: () -> Void
+
+  var body: some View {
+    ForEach(store.state.efforts, id: \.self) { effort in
+      NodChoiceRow(
+        title: effort.title, detail: effort.detail,
+        isOn: effort == store.transcript.options?.effort
+      ) {
+        store.send(.card(.effortChosen(effort)))
+        onDone()
+      }
+    }
+  }
+}
+
+/// One of a few: its name, what it means, and a tick at the one in use.
+struct NodChoiceRow: View {
+  let title: String
+  var detail = ""
+  let isOn: Bool
+  let action: () -> Void
+
+  @State private var isHovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(systemName: "checkmark")
+          .font(.nod(size: 11, weight: .semibold))
+          .foregroundStyle(NodStyle.ink)
+          .opacity(isOn ? 1 : 0)
+          .frame(width: 14)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.nod(size: 13.5, weight: detail.isEmpty ? .regular : .semibold))
+            .foregroundStyle(NodStyle.ink)
+          if !detail.isEmpty {
+            Text(detail).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
+          }
+        }
+        .lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 9)
+      .padding(.vertical, detail.isEmpty ? 6 : 8)
+      .background(
+        RoundedRectangle(cornerRadius: 6)
+          .fill(isHovering ? NodTokens.Palette.surfaceSelected : .clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovering = $0 }
+    .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+}
+
+extension NodEngine {
+  var other: NodEngine { self == .claudeAgentSDK ? .copilotSDK : .claudeAgentSDK }
+}
+
+extension NodEffort {
+  var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+  var detail: String {
+    switch self {
+    case .low: return "Quick answers"
+    case .medium: return "Everyday work"
+    case .high: return "Hard problems"
+    }
+  }
+}
+
+/// What waits for the running turn to end, on top of the message box.
+struct NodQueueStrip: View {
+  let messages: [NodEvent.UserMessage]
+  let store: StoreOf<NodChatFeature>
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+        row(message, index)
+          .overlay(alignment: .bottom) {
+            if index < messages.count - 1 {
+              Rectangle().fill(NodStyle.hairline).frame(height: 1)
+            }
+          }
+          .help(message.text)
+      }
+    }
+    .padding(.bottom, NodTokens.Radius.messageBox)
+    .background(strip.fill(NodTokens.Palette.surfaceSidebar))
+    .overlay(strip.stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
+    .padding(.bottom, -NodTokens.Radius.messageBox)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Queued messages")
+  }
+
+  private func row(_ message: NodEvent.UserMessage, _ index: Int) -> some View {
+    let isEditing = store.editingQueued?.message.id == message.id
+    let words = message.text.split(separator: "\n").first.map(String.init) ?? "Attachments"
+    return HStack(spacing: 2) {
+      Text(isEditing ? "Editing" : index == 0 ? "Next" : "Then")
+        .font(.nod(size: 12.5))
+        .foregroundStyle(isEditing ? NodStyle.actionInk : NodStyle.muted)
+        .frame(width: 54, alignment: .leading)
+      Text(words)
+        .font(.nod(size: 14))
+        .foregroundStyle(isEditing ? NodStyle.secondary : NodStyle.body)
+        .lineLimit(1)
+      Spacer(minLength: 8)
+      if !isEditing {
+        if store.transcript.isRunning, store.state.offers("sendQueuedNow") {
+          NodCardLink(title: "Send now") { store.send(.card(.queuedSendNow(message.id))) }
+            .fixedSize()
+        }
+        if store.state.offers("editQueued") {
+          tool("pencil", "Edit") { store.send(.card(.queuedEdit(message.id))) }
+        }
+      }
+      if store.state.offers("removeQueued") {
+        tool("xmark", "Remove") { store.send(.card(.queuedRemoved(message.id))) }
+      }
+    }
+    .padding(.leading, 16)
+    .padding(.trailing, 6)
+    .frame(minHeight: 36)
+  }
+
+  private func tool(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View
+  {
+    Button(action: action) {
+      Image(systemName: symbol).font(.nod(size: 11)).foregroundStyle(NodStyle.secondary)
+        .frame(width: 26, height: 26)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(label)
+    .accessibilityLabel(label)
+  }
+
+  private var strip: UnevenRoundedRectangle {
+    UnevenRoundedRectangle(
+      topLeadingRadius: NodTokens.Radius.messageBox, topTrailingRadius: NodTokens.Radius.messageBox)
+  }
+}

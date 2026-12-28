@@ -77,6 +77,10 @@ function recordingCallbacks() {
     text() {},
     toolCall() {},
     toolResult() {},
+    thinking() {},
+    helper() {},
+    helperText() {},
+    askQuestions: async () => ({ message: "decide" }),
     usage() {},
     compacted() {},
     authorize: async (request) => (asked.push(request), { allow: true }),
@@ -290,7 +294,7 @@ describe("the gate over MCP tools", () => {
     const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-gate-")), "events.jsonl"));
     const records: NodEventRecord[] = [];
     log.onRecord((r) => records.push(r));
-    return { gate: new PermissionGate({ settings: defaultSettings, worktree: "/work/repo", unattended, log }), records };
+    return { gate: new PermissionGate({ settings: () => defaultSettings, worktree: "/work/repo", unattended, log }), records };
   }
 
   test("graphcode's tools pass, because they apply messagesOtherLoops themselves", async () => {

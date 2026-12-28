@@ -17,7 +17,7 @@ param(
     [switch]$TimeoutProbe
 )
 $ErrorActionPreference = 'Stop'
-# Promoted from Invoke-BCapture.ps1, FSL-1.1-MIT.
+# Promoted from Invoke-BCapture.ps1, MIT.
 # SHA256 9BFEF53FCC5FFF2334DEDABCA5245D81CBC70A6D8C0B2AE1E9E9C1529AC0D9BB.
 $root = [IO.Path]::GetFullPath($OwnedRoot).TrimEnd('\')
 $requestedOutputDirectory = $OutputDirectory

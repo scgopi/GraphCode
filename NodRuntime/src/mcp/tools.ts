@@ -47,11 +47,23 @@ export interface GraphcodeToolContext {
   daemon: GraphDaemon;
   /** Read per call, so a change in Settings › Agents › Nod applies without a restart. */
   messagesOtherLoops(): MessagePolicy;
+  /** Auto mode's say on a message that would otherwise wait as a draft. */
+  allowsMessage?(to: string, text: string): Promise<boolean>;
   emit(event: MailDraftEvent): void;
+  /** Puts a plan before the human. Without it the tool is not there. */
+  propose?(plan: ProposedPlan): void;
   newID?(): string;
 }
 
+export interface ProposedPlan {
+  title: string;
+  steps: { text: string; files: string[]; size?: "small" | "medium" | "large"; doneCheck: boolean }[];
+  /** What differs from the plan before it, in the agent's words. */
+  changes: string[];
+}
+
 export const serverName = "graphcode";
+export const planToolName = "propose_plan";
 
 const policyOff =
   "Messaging other loops is off for Nod (Settings › Agents › Nod › Message other loops). Tell the human instead.";
@@ -63,18 +75,19 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
   async function deliver(to: WireNode[], text: string, inReplyTo?: string): Promise<ToolResult> {
     const policy = ctx.messagesOtherLoops();
     if (policy === "never") return { text: policyOff, isError: true };
-    if (policy === "draftForMe") {
+    const names = to.map((t) => t.title).join(", ");
+    if (policy === "draftForMe" && !(await ctx.allowsMessage?.(names, text))) {
       for (const target of to) {
         ctx.emit({ type: "mailDraft", draftID: newID(), toNodeID: target.id, inReplyTo, text });
       }
-      const names = to.map((t) => t.title).join(", ");
       return { text: `Drafted for the human to approve; nothing is sent until they do. To: ${names}.` };
     }
     for (const target of to) await sendDraft(ctx, { toNodeID: target.id, text });
-    return { text: `Sent to ${to.map((t) => t.title).join(", ")}.` };
+    return { text: `Sent to ${names}.` };
   }
 
   return [
+    ...(ctx.propose ? [planTool(ctx.propose)] : []),
     {
       name: "siblings",
       description:
@@ -260,6 +273,56 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
       },
     },
   ];
+}
+
+function planTool(propose: (plan: ProposedPlan) => void): GraphcodeTool {
+  return {
+    name: planToolName,
+    description:
+      "Put a plan before the human to approve, as steps they can edit, remove and reorder. Use it in plan mode, or when they ask for a plan. Read what you need first. After it, stop: do not start on the plan until they approve it. To change a plan, call it again with the whole new plan and what is different.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "What the plan does, in a few words." },
+        steps: {
+          type: "array",
+          description: "In order. Each one a piece of work somebody could check.",
+          items: {
+            type: "object",
+            properties: {
+              text: { type: "string", description: "One sentence." },
+              files: { type: "array", items: { type: "string" }, description: "Files it changes, relative to the project." },
+              size: { type: "string", enum: ["small", "medium", "large"] },
+              doneCheck: { type: "boolean", description: "True for a step that only checks the others." },
+            },
+            required: ["text"],
+          },
+        },
+        changes: {
+          type: "array",
+          items: { type: "string" },
+          description: "For a changed plan: each difference, such as \"step 3 now uses SQLite\".",
+        },
+      },
+      required: ["title", "steps"],
+    },
+    readOnly: true,
+    async handler(args) {
+      const strings = (value: unknown) =>
+        Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "") : [];
+      const steps = (Array.isArray(args.steps) ? args.steps : []).flatMap((value) => {
+        const step = (value ?? {}) as Record<string, unknown>;
+        const text = typeof step.text === "string" ? step.text.trim() : "";
+        if (!text) return [];
+        const size = (["small", "medium", "large"] as const).find((s) => s === step.size);
+        return [{ text, files: strings(step.files), doneCheck: step.doneCheck === true, ...(size ? { size } : {}) }];
+      });
+      if (steps.length === 0) return { text: "A plan needs at least one step with text.", isError: true };
+      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Plan";
+      propose({ title, steps, changes: strings(args.changes) });
+      return { text: "The plan is in front of the human. Stop here and wait for their answer; one short closing sentence is enough." };
+    },
+  };
 }
 
 /**

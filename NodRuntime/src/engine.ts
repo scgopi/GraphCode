@@ -1,14 +1,19 @@
-import type { NodAttachment, NodEngineKind, NodFailureKind, NodToolStatus } from "./protocol";
+import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodQuestion, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
 import type { ToolIntent } from "./permissions";
 
 export interface EngineStart {
   cwd: string;
   model?: string;
+  effort?: NodEffort;
   /** Continue this conversation instead of starting one. */
   resume?: string;
   /** Start as a copy of this conversation (a fork); engines that can't fork start fresh. */
   forkFrom?: string;
+  /** A turn's `mark`: the copy ends there instead of at the newest message. */
+  forkAt?: string;
+  /** The newest turn's `endMark`, on a resume. */
+  resumeMark?: string;
   /** Appended to the engine's own system prompt: the briefing and Nod's identity. */
   systemAppend?: string;
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
@@ -52,6 +57,12 @@ export interface TurnCallbacks {
   text(messageID: string, delta: string, final: boolean): void;
   toolCall(callID: string, tool: string, input: unknown): void;
   toolResult(callID: string, status: NodToolStatus, summary: string, output?: string, durationMs?: number): void;
+  /** What the model thinks before it answers; `final` closes one stretch of it. */
+  thinking(thinkingID: string, delta: string, final: boolean): void;
+  helper(update: HelperUpdate): void;
+  helperText(helperID: string, text: string): void;
+  /** Waits for the person. Undefined when nobody will choose, so the agent should. */
+  askQuestions(questions: NodQuestion[]): Promise<QuestionReply>;
   usage(report: UsageReport): void;
   compacted(): void;
   /** Called before a gated tool runs; may wait on a human. */
@@ -59,6 +70,17 @@ export interface TurnCallbacks {
   /** Steer text waiting for the next tool boundary, consumed by the call. */
   takeSteer(): string | undefined;
 }
+
+/** Another agent this one started: only what changed needs to be said again. */
+export interface HelperUpdate {
+  id: string;
+  title?: string;
+  line?: string;
+  status: NodHelperStatus;
+  durationMs?: number;
+}
+
+export type QuestionReply = { answers: NodAnswer[] } | { answers?: undefined; message: string };
 
 export interface TurnResult {
   /** The agent's final words this turn. */
@@ -82,11 +104,26 @@ export interface ModelListing {
 
 export interface Engine {
   readonly kind: NodEngineKind;
+  /** Whether a side chat can start as a copy of a chat that is in the middle of a turn. */
+  readonly canFork: boolean;
+  /** Whether helpers come through `helper`; otherwise the call that starts one is a step like any other. */
+  readonly reportsHelpers: boolean;
   start(options: EngineStart): Promise<EngineSession>;
   /** Runs one turn to its end. Only one turn runs at a time. */
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  /** Where the conversation stood before the newest turn, and where it stands now, when known. */
+  readonly mark?: string;
+  readonly endMark?: string;
+  /** Forgets everything after `mark`. Returns the session when the engine had to open another. */
+  rewind(mark: string): Promise<EngineSession | undefined>;
+  /** Leaves the conversation as it is and opens an empty one. */
+  restart(): Promise<EngineSession>;
   interrupt(): Promise<void>;
   setModel(model: string): Promise<void>;
+  /** How hard the current model can be asked to think; empty when it offers no choice. */
+  efforts(): Promise<NodEffort[]>;
+  setEffort(effort: NodEffort): Promise<void>;
+  stopHelpers(): Promise<void>;
   /** Summarises older turns; reports `compacted` through the callbacks. */
   compact(callbacks: TurnCallbacks): Promise<TurnResult>;
   /** A one-shot question with no tools and no conversation — the goal judge and `-p`. */

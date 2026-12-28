@@ -4,7 +4,7 @@
 |---|---|---|
 | `GraphcodeKit/` | MIT | May be reused, modified, and redistributed with notice. |
 | `graphcode-cli/` | MIT | Same. |
-| `graphcoded/`, app, remaining repository | FSL-1.1-MIT | Internal, non-commercial research, education, and permitted professional services are allowed. A competing commercial product/service is restricted until each version's two-year MIT future-license date. Preserve the license on redistribution. |
+| `graphcoded/`, app, remaining repository | MIT | Same. |
 | Ghostty / `libghostty-vt` | MIT | Reuse is permitted with copyright/license notice. |
 | zmx and GraphCode's zmx fork | MIT | Reuse/port is permitted with upstream notice. Record fork SHA and upstream base. |
 | Winghostty | Ghostty-derived MIT code; verify per-file headers | Concepts and code may be adapted with notices, but copied files need provenance and header review. |

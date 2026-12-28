@@ -101,7 +101,7 @@ public enum OrphanedSessionReaper {
         guard let data = try? Data(contentsOf: file),
           let layout = try? JSONDecoder().decode(TerminalLayout.self, from: data)
         else { return nil }
-        workspaceLive.formUnion(layout.tabs.flatMap(\.surfaces).map(\.id))
+        workspaceLive.formUnion(layout.terminals.map(\.id))
       }
       live.formUnion(workspaceLive)
     }

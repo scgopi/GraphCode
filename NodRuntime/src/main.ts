@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
@@ -15,14 +15,14 @@ import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import type { NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
-import { loadSettings, supportDirectory } from "./settings";
+import { loadSettings, supportDirectory, type NodSettings } from "./settings";
 import { Transcript } from "./transcript";
 
 const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot] [--model <id>]
               [--loop-type main|goal|timed|turn|composite] [--goal-file <path>]
-              [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>]
+              [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>] [--side-chat <brief.json>]
               [--prompt <text>] [--unattended]
-graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]
+graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]   # - reads the prompt from the input
 graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
@@ -31,6 +31,15 @@ const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
 function claudeConfigDirectory(): string {
   const state = process.env.NOD_STATE;
   return state ? join(dirname(state), "claude") : join(supportDirectory(), "nod", "claude");
+}
+
+const isEngine = (kind: string): kind is NodEngineKind => kind === "claude" || kind === "copilot";
+
+/** The engine the person chose for this one chat, which the app leaves in its state directory. */
+export function chosenEngine(stateDir: string): NodEngineKind | undefined {
+  const path = join(stateDir, "engine");
+  const kind = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
+  return isEngine(kind) ? kind : undefined;
 }
 
 export function makeEngine(kind: NodEngineKind): Engine {
@@ -57,6 +66,7 @@ async function main(argv: string[]): Promise<number> {
       briefing: { type: "string" },
       resume: { type: "string" },
       inherit: { type: "string" },
+      "side-chat": { type: "string" },
       prompt: { type: "string" },
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
@@ -71,8 +81,9 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const settings = loadSettings();
+  let latestSettings = settings;
   const engineKind = (values.engine ?? settings.engine) as NodEngineKind;
-  if (engineKind !== "claude" && engineKind !== "copilot") throw new Error(`unknown engine ${engineKind}`);
+  if (!isEngine(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
   if (values["list-models"]) {
     const engine = makeEngine(engineKind);
@@ -86,9 +97,11 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (values.print !== undefined) {
+    // Read from the input, so a change to describe is not in the list of processes.
+    const prompt = values.print === "-" ? readFileSync(0, "utf8") : values.print;
     const engine = makeEngine(engineKind);
     try {
-      const answer = await engine.ask(values.print, values.model);
+      const answer = await engine.ask(prompt, values.model);
       process.stdout.write(answer.endsWith("\n") ? answer : answer + "\n");
       return 0;
     } finally {
@@ -109,24 +122,30 @@ async function main(argv: string[]): Promise<number> {
   const transcript = new Transcript((text) => process.stdout.write(text));
   log.onRecord((record) => transcript.render(record));
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
-  const engine = makeEngine(engineKind);
+  const chosen = chosenEngine(stateDir) ?? engineKind;
+  // Models are named for the engine that was asked for, and mean nothing to the other one.
+  const isOther = chosen !== engineKind;
+  const forEngine = (settings: NodSettings): NodSettings => (isOther ? { ...settings, goalEvaluatorModel: undefined } : settings);
+  const engine = makeEngine(chosen);
   const runtime = new NodRuntime({
     nodeID,
     cwd,
     stateDir,
     loopType,
-    settings,
+    settings: forEngine(settings),
     engine,
     log,
     presence,
-    model: values.model ?? settings.modelsByLoopType[loopType],
+    model: isOther ? undefined : (values.model ?? settings.modelsByLoopType[loopType]),
     goal: values["goal-file"] ? readFileSync(values["goal-file"], "utf8") : undefined,
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
     resume: values.resume,
     inherit: values.inherit && !values.resume ? readBrief(values.inherit) : undefined,
+    sideChat: values["side-chat"] ? readBrief(values["side-chat"]) : undefined,
     unattended: values.unattended || undefined,
     projectPath: process.env.NOD_PROJECT_PATH || undefined,
-    messagesOtherLoops: () => loadSettings().messagesOtherLoops,
+    currentSettings: () => forEngine((latestSettings = loadSettings(undefined, latestSettings))),
+    messagesOtherLoops: () => loadSettings(undefined, latestSettings).messagesOtherLoops,
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
@@ -149,7 +168,10 @@ async function main(argv: string[]): Promise<number> {
 
   // A plain line typed into the PTY — a `.message` edge, `graphcode node send` — is a
   // queued send, so every existing way of talking to a loop reaches Nod unchanged.
-  if (!values["exit-when-idle"]) {
+  if (values["side-chat"]) {
+    // The app owns a side chat and holds this pipe open, so its end is the app's end too.
+    process.stdin.on("end", () => void shutdown(0)).on("error", () => void shutdown(0)).resume();
+  } else if (!values["exit-when-idle"]) {
     const lines = createInterface({ input: process.stdin, terminal: false });
     lines.on("line", (line) => {
       const text = line.trim();
