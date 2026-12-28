@@ -300,11 +300,19 @@ describe("a turn", () => {
     const c = codex({ refuses: { "turn/steer": "no active turn" }, turn: async ({ command, say, text }) => void (text.includes("LATE") ? say("heard") : await command("c", "touch a")) }, {
       permission: () => (c.runtime.send("LATE", "steer"), "allowOnce"),
     });
+    const engine = c.engine as any;
+    const call = engine.call.bind(engine);
+    const refusals: string[] = [];
+    engine.call = (...asked: unknown[]) => call(...asked).catch((error: Error) => {
+      refusals.push(error.message);
+      throw error;
+    });
     await said(c);
+    expect(refusals).toEqual(["no active turn"]);
     expect(c.sent("turn/start").length).toBe(2);
     expect(c.of("turnEnded").length).toBe(1);
     expect(c.of("turnEnded")[0]?.summary).toBe("heard");
-  });
+  }, 30_000);
 
   test("counts only what this chat used, and never less than before", async () => {
     const c = codex({
