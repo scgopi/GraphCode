@@ -30,9 +30,11 @@ struct GraphcodeApp: App {
     // its hosting assertions must not depend on that.
     if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
       FeatureRamps.publishNodFlag(enabled: FeatureRamps.isEnabled(.nod))
+      FeatureRamps.publishNodEngineFlags()
       NodRuntimeLocator.installAvailability()
       NodModelDiscovery.loadCache()
       NodModelDiscovery.refresh()
+      NodEngineOffers.loadCache()
     }
     let nodCards = NodLiveCardState()
     NodCardWiring.provider = nodCards

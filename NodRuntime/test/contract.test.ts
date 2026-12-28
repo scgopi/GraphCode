@@ -11,6 +11,8 @@ const swiftc = Bun.which("swiftc");
 
 const everyEvent: NodEvent[] = [
   { type: "sessionStarted", engine: "copilot", model: "gpt-5", conversationID: "c", resumed: true },
+  { type: "sessionStarted", engine: "codex", model: "gpt-5.6-luna", conversationID: "c", resumed: false },
+  { type: "sessionStarted", engine: "opencode", model: "default", conversationID: "c", resumed: false },
   { type: "turnStarted", turn: 1, origin: "goalCheck" },
   { type: "userMessage", id: "u", text: "hi", delivery: "queue", attachments: [{ kind: "file", reference: "A.swift" }], fromNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
   { type: "assistantText", turn: 1, messageID: "m", delta: "Found it.", final: true },
@@ -42,6 +44,7 @@ const everyEvent: NodEvent[] = [
   { type: "rewound", fromTurn: 2, throughTurn: 4 },
   { type: "activity", line: "Running swift test · turn 4" },
   { type: "failure", kind: "spendCap", message: "m" },
+  { type: "failure", kind: "engineUnavailable", message: "m" },
 ];
 
 test.skipIf(!swiftc)(

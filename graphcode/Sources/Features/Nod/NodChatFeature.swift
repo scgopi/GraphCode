@@ -71,6 +71,9 @@ struct NodChatFeature {
     var projectPath: String?
     /// The service this chat is about to go on with.
     var signInEngine: NodEngine?
+    /// The model picked together with it.
+    var signInModel: String?
+    var engineOffers: [NodEngineOffer] = []
     /// How many messages the log holds once every one sent from here has arrived in it.
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.

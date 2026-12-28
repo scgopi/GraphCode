@@ -43,8 +43,21 @@ public enum NodModelCatalog {
       let builtIn = copilotModels
       return builtIn
         + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
+    case .codex, .openCode:
+      return [ownChoice(of: engine)] + (discoveredProgramModels[engine] ?? [])
     }
   }
+
+  /// Leaves the model to the installed program's own settings. The runtime calls this
+  /// "default" too.
+  public static func ownChoice(of engine: NodEngine) -> NodModel {
+    NodModel(
+      id: "default", displayName: "\(engine.displayName)'s own choice", family: .other,
+      tier: .standard)
+  }
+
+  /// What each installed program offered when it was last asked (`graphcode-nod --engines`).
+  nonisolated(unsafe) public static var discoveredProgramModels: [NodEngine: [NodModel]] = [:]
 
   /// Read off `copilot help config` at 1.0.89. The first model of each tier is that tier's
   /// default, so the order of the first five matters; the rest follow the CLI's order.
@@ -96,6 +109,10 @@ public enum NodModelCatalog {
       return models(for: engine).map(\.displayName).joined(separator: " · ")
     case .copilotSDK:
       return "GPT · Claude · Gemini"
+    case .codex:
+      return "GPT"
+    case .openCode:
+      return "Models of many providers"
     }
   }
 
@@ -103,7 +120,8 @@ public enum NodModelCatalog {
     models(for: engine).first { $0.id == id }
   }
 
-  /// The first model of `tier` on `engine`; every engine offers all three tiers.
+  /// The first model of `tier` on `engine`. An installed program may not have one of each,
+  /// and then chooses by itself.
   public static func model(for tier: ModelTier, engine: NodEngine) -> NodModel {
     models(for: engine).first { $0.tier == tier } ?? models(for: engine)[0]
   }
@@ -191,6 +209,10 @@ extension NodSettings {
     }
     projectAllowlists[project]?.removeAll { $0 == pattern }
     if projectAllowlists[project]?.isEmpty == true { projectAllowlists[project] = nil }
+  }
+
+  public mutating func setTokenCap(_ tokens: Int) {
+    tokenCap = max(tokens, 0)
   }
 
   /// A negative or non-finite cap is stored as no cap rather than as a value the runtime

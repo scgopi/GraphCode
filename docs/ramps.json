@@ -12,6 +12,14 @@
       "beta": 100,
       "stable": 0
     },
+    "nodCodex": {
+      "beta": 0,
+      "stable": 0
+    },
+    "nodOpenCode": {
+      "beta": 0,
+      "stable": 0
+    },
     "mailroom": {
       "beta": 100,
       "stable": 100

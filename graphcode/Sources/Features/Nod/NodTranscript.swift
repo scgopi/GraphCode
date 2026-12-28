@@ -135,6 +135,9 @@ struct NodTranscript: Equatable {
   /// total, so the newest one stands for its run and `finished…` holds the runs before it.
   var totalCostUSD: Double { finishedCostUSD + (usage?.costUSD ?? 0) }
   var totalPremiumRequests: Int { finishedPremiumRequests + (usage?.premiumRequests ?? 0) }
+  /// Tokens across every run, for engines that report no dollars.
+  var totalTokens: Int { finishedTokens + (usage.map { $0.inputTokens + $0.outputTokens } ?? 0) }
+  private var finishedTokens = 0
   private var finishedCostUSD: Double = 0
   private var finishedPremiumRequests = 0
   private(set) var activity: String?
@@ -234,6 +237,9 @@ struct NodTranscript: Equatable {
 
   private mutating func startSession(_ started: NodEvent.SessionStarted, at date: Date) {
     closeRunningTurn(at: date)
+    finishedTokens = totalTokens
+    usage?.inputTokens = 0
+    usage?.outputTokens = 0
     finishedCostUSD = totalCostUSD
     finishedPremiumRequests = totalPremiumRequests
     usage?.costUSD = nil
@@ -241,7 +247,7 @@ struct NodTranscript: Equatable {
     if let session, session.engine != started.engine { forgetMarks() }
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID)
-    clearFailure([.signInExpired, .engineError])
+    clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 
   private mutating func startTurn(_ started: NodEvent.TurnStarted, at date: Date) {

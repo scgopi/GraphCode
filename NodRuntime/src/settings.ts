@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { NodEngineKind } from "./protocol";
 
+export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode"];
+export const isEngineKind = (value: unknown): value is NodEngineKind => engineKinds.includes(value as NodEngineKind);
+
 export type Ask = "always" | "ask" | "never";
 
 /** `NodSettings` in GraphcodeKit, read from the same `settings.json` the app writes. */
@@ -20,6 +23,8 @@ export interface NodSettings {
   /** Commands that may run in one project only, by its path. */
   projectAllowlists: Record<string, string[]>;
   spendCapUSD: number;
+  /** Tokens per run for engines that report no dollars; 0 is no limit. */
+  tokenCap: number;
   /** `.mcp.json` servers switched off for Nod; the built-in graphcode server never is. */
   disabledMCPServers: string[];
 }
@@ -35,6 +40,7 @@ export const defaultSettings: NodSettings = {
   shellAllowlist: [],
   projectAllowlists: {},
   spendCapUSD: 0,
+  tokenCap: 0,
   disabledMCPServers: [],
 };
 
@@ -68,7 +74,8 @@ export function loadSettings(
   const projectAllowlists = pick<Record<string, string[]>>("projectAllowlists", (v) => typeof v === "object" && v !== null && Object.values(v).every(isList));
   const forProject = (projectPath && Object.hasOwn(projectAllowlists, projectPath) && projectAllowlists[projectPath]) || [];
   return {
-    engine: pick("engine", oneOf("claude", "copilot")),
+    // Releases up to 0.1.93 reset every setting on an `engine` they do not know, so a newer one has a key of its own.
+    engine: isEngineKind(nod.engineID) ? nod.engineID : pick("engine", isEngineKind),
     modelsByLoopType: pick("modelsByLoopType", (v) => typeof v === "object" && v !== null && !Array.isArray(v)),
     compositeChildModel: isString(nod.compositeChildModel) ? (nod.compositeChildModel as string) : undefined,
     goalEvaluatorModel: isString(nod.goalEvaluatorModel) ? (nod.goalEvaluatorModel as string) : undefined,
@@ -81,6 +88,7 @@ export function loadSettings(
     shellAllowlist: [...pick<string[]>("shellAllowlist", isList), ...forProject],
     projectAllowlists,
     spendCapUSD: pick("spendCapUSD", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
+    tokenCap: pick("tokenCap", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
     disabledMCPServers: pick("disabledMCPServers", isList),
   };
 }

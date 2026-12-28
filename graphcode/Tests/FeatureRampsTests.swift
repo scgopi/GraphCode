@@ -124,6 +124,57 @@ struct NodRampTests {
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
+    #expect(configuration.features["nodCodex"] == ["beta": 0, "stable": 0])
+    #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
+  }
+
+  @Test
+  func anEngineOfTheirsIsOffWithoutTheWebsite() {
+    for feature in [FeatureRamps.Feature.nodCodex, .nodOpenCode] {
+      for channel in ["beta", "stable"] {
+        #expect(
+          !FeatureRamps.isEnabled(
+            feature, configuration: nil, channel: channel, installID: UUID().uuidString))
+      }
+    }
+    #expect(NodEngine.claudeAgentSDK.ramp == nil && NodEngine.copilotSDK.ramp == nil)
+  }
+
+  @Test
+  func eachEngineIsTurnedOnAndOffFromTheWebsite() async throws {
+    let suite = "nod-engines-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let codex = root.appendingPathComponent("nod/codex.on").path
+    let openCode = root.appendingPathComponent("nod/opencode.on").path
+
+    func refresh(_ version: String, codex: Int) async {
+      await FeatureRamps.refresh(
+        defaults: defaults, version: version,
+        codespaceMultiplexFlag: root.appendingPathComponent("multiplex"),
+        nodFlag: root.appendingPathComponent("nod/ramp.on"),
+        sessionNamingFlag: root.appendingPathComponent("naming"),
+        remoteDaemonsFlag: root.appendingPathComponent("remote"),
+        fetch: { request in
+          let json = #"{"features":{"nodCodex":{"beta":\#(codex),"stable":0}}}"#
+          let url = try #require(request.url)
+          return (
+            Data(json.utf8),
+            try #require(
+              HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+          )
+        })
+    }
+    await refresh("0.2.0-beta1", codex: 100)
+    #expect(FileManager.default.fileExists(atPath: codex))
+    #expect(!FileManager.default.fileExists(atPath: openCode))
+    await refresh("0.2.0", codex: 100)
+    #expect(!FileManager.default.fileExists(atPath: codex))
+    await refresh("0.2.0-beta1", codex: 100)
+    await refresh("0.2.0-beta1", codex: 0)
+    #expect(!FileManager.default.fileExists(atPath: codex))
   }
 }
 

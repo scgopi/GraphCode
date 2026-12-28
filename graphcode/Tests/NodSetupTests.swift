@@ -6,7 +6,8 @@ import Testing
 
 @Suite struct NodModelCatalogTests {
   @Test func everyEngineOffersEveryTier() {
-    for engine in NodEngine.allCases {
+    #expect(NodModelCatalog.model(for: .fast, engine: .codex).id == "default")
+    for engine in NodEngine.allCases where !engine.isInstalledProgram {
       for tier in ModelTier.allCases {
         #expect(NodModelCatalog.model(for: tier, engine: engine).tier == tier)
       }

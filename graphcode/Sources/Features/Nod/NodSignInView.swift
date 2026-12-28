@@ -44,8 +44,10 @@ struct NodSignInView: View {
       .padding(.top, 8)
       .padding(.bottom, 20)
       Group {
-        if width >= 520 {
+        if width >= 520, offered.count < 3 {
           HStack(alignment: .top, spacing: 14) { choices }
+        } else if width >= 520 {
+          LazyVGrid(columns: [.init(spacing: 14), .init()], spacing: 14) { choices }
         } else {
           VStack(spacing: 10) { choices }
         }
@@ -55,6 +57,7 @@ struct NodSignInView: View {
         switch engine {
         case .copilotSDK: copilot
         case .claudeAgentSDK: anthropic
+        case .codex, .openCode: program
         }
       }
       .padding(.top, 20)
@@ -78,16 +81,25 @@ struct NodSignInView: View {
     onSignedIn()
   }
 
+  private var offered: [NodEngine] {
+    isEngineFixed ? [engine] : NodEngine.offered
+  }
+
   @ViewBuilder
   private var choices: some View {
-    if !isEngineFixed || engine == .copilotSDK {
+    if offered.contains(.copilotSDK) {
       choice(
         .copilotSDK, "GitHub Copilot",
         "Uses your Copilot plan. You sign in with GitHub in the browser.")
     }
-    if !isEngineFixed || engine == .claudeAgentSDK {
+    if offered.contains(.claudeAgentSDK) {
       choice(
         .claudeAgentSDK, "Anthropic API key", "Claude models, billed to your Anthropic account.")
+    }
+    ForEach(offered.filter(\.isInstalledProgram), id: \.self) { program in
+      choice(
+        program, program.displayName,
+        "Uses the \(program.displayName) on this Mac and the sign-in it keeps.")
     }
   }
 
@@ -176,6 +188,13 @@ struct NodSignInView: View {
     Task {
       if await model.checkAndSaveAPIKey() { finish() }
     }
+  }
+
+  // MARK: Installed programs
+
+  private var program: some View {
+    NodProgramSignIn(model: model, engine: engine, onUse: finish) { later }
+      .id(engine)
   }
 
   // MARK: Copilot

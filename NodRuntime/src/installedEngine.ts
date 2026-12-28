@@ -1,0 +1,270 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
+import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
+import { supportDirectory } from "./settings";
+
+export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode">;
+
+/** A program the person installed and keeps up to date. Nod only starts it. */
+export interface Program {
+  name: string;
+  command: string;
+  /** The oldest version Nod can hold to its approvals. */
+  oldest: string;
+  /** The newest one a full trial was run with. */
+  tested: string;
+  install: string;
+  signIn: string;
+}
+
+export const programs: Record<InstalledKind, Program> = {
+  codex: {
+    name: "Codex",
+    command: "codex",
+    oldest: "0.180.0",
+    tested: "0.180.0",
+    install: "Install it from developers.openai.com/codex, then send your message again.",
+    signIn: "codex login",
+  },
+  opencode: {
+    name: "OpenCode",
+    command: "opencode",
+    oldest: "1.18.33",
+    tested: "1.18.33",
+    install: "Install it from opencode.ai, then send your message again.",
+    signIn: "opencode auth login",
+  },
+};
+
+export const isInstalledKind = (kind: string): kind is InstalledKind => kind in programs;
+
+export type VersionFit = "tested" | "newer" | "tooOld" | "unknown";
+
+export function versionFit(version: string | undefined, { oldest, tested }: Pick<Program, "oldest" | "tested">): VersionFit {
+  if (!version) return "unknown";
+  if (compareVersions(version, oldest) < 0) return "tooOld";
+  return compareVersions(version, tested) > 0 ? "newer" : "tested";
+}
+
+/** A pre-release comes before the version it leads to. */
+export function compareVersions(a: string, b: string): number {
+  const [left, right] = [a, b].map((v) => {
+    const [numbers = "", early] = v.split("+")[0]!.split(/-(.*)/);
+    return { numbers: numbers.split(".").map(Number), early };
+  }) as [{ numbers: number[]; early?: string }, { numbers: number[]; early?: string }];
+  for (let i = 0; i < 3; i++) {
+    const difference = (left.numbers[i] ?? 0) - (right.numbers[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return Number(Boolean(right.early)) - Number(Boolean(left.early));
+}
+
+export function findProgram(
+  command: string,
+  path = process.env.PATH ?? "",
+  home = homedir(),
+): string | undefined {
+  const folders = [...path.split(delimiter).filter(Boolean), "/opt/homebrew/bin", "/usr/local/bin", join(home, ".local", "bin"), join(home, `.${command}`, "bin")];
+  const found = folders.map((folder) => join(folder, command)).find((file) => existsSync(file));
+  return found && realpathSync(found);
+}
+
+export function readVersion(program: string, timeoutMs = 15_000): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let said = "";
+    const child = spawn(program, ["--version"], { stdio: ["ignore", "pipe", "ignore"], env: programEnvironment() });
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    child.stdout.on("data", (data) => (said += data));
+    child.on("error", () => resolve(undefined));
+    child.on("close", () => {
+      clearTimeout(timer);
+      resolve(/\d+\.\d+\.\d+(?:-[\w.]+)?/.exec(said)?.[0]);
+    });
+  });
+}
+
+/** What another agent's CLI must not inherit: Nod's own variables, and keys that would bill someone else. */
+export function programEnvironment(parent: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  return Object.fromEntries(
+    Object.entries(parent).filter(([name]) => !/^(CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|NOD_|GRAPHCODE|ZMX)/.test(name)),
+  );
+}
+
+/** Present while the engine's switch is on for this install; the app mirrors its ramp here. */
+export function isSwitchedOn(kind: InstalledKind, directory = supportDirectory()): boolean {
+  return existsSync(join(directory, "nod", `${kind}.on`));
+}
+
+/** Everything about the machine an installed engine asks before it starts. */
+export interface Surroundings {
+  isSwitchedOn(kind: InstalledKind): boolean;
+  find(command: string): string | undefined;
+  version(program: string): Promise<string | undefined>;
+}
+
+export const surroundings: Surroundings = { isSwitchedOn, find: findProgram, version: readVersion };
+
+export type Readiness = { program: string; version: string; failure?: undefined } | { failure: EngineFailure; version?: string; program?: string };
+
+export async function readiness(kind: InstalledKind, unattended: boolean, at: Surroundings = surroundings): Promise<Readiness> {
+  const { name, command, oldest, install } = programs[kind];
+  const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineUnavailable", message } });
+  if (!at.isSwitchedOn(kind)) return refuse(`${name} is turned off in this version of GraphCode. Choose another model for this chat.`);
+  if (unattended) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
+  const program = at.find(command);
+  if (!program) return refuse(`${name} is not installed on this Mac. ${install}`);
+  const version = await at.version(program);
+  switch (versionFit(version, programs[kind])) {
+    case "unknown":
+      return { ...refuse(`Nod could not read which version of ${name} is installed, so it did not start it.`), program };
+    case "tooOld":
+      return { ...refuse(`${name} ${version} is too old for Nod. Update it to ${oldest} or later, then send your message again.`), program, version };
+    default:
+      return { program, version: version! };
+  }
+}
+
+/** A chat whose engine never opened has no conversation of its own to go back to. */
+const NOTHING_YET = "none-";
+
+export interface InstalledEngineOptions {
+  unattended?: boolean;
+  at?: Surroundings;
+}
+
+/**
+ * An engine that runs a program the person installed. One that is missing, too old, signed
+ * out or switched off does not end the chat: each message tries again, so it goes on as soon
+ * as the person has put that right.
+ */
+export abstract class InstalledEngine implements Engine {
+  abstract readonly kind: InstalledKind;
+  abstract readonly canFork: boolean;
+  readonly reportsHelpers: boolean = false;
+  readonly countsTokens = true;
+  mark?: string;
+  endMark?: string;
+  protected model = "default";
+  protected effort?: NodEffort;
+  protected start_!: EngineStart;
+  protected program = "";
+  private isOpen = false;
+  private failure?: EngineFailure;
+
+  constructor(protected readonly options: InstalledEngineOptions = {}) {}
+
+  /** Starts the program and opens the conversation. Throws an `EngineStop` for what the person has to put right. */
+  protected abstract open(start: EngineStart): Promise<EngineSession>;
+  protected abstract shut(): Promise<void>;
+  protected abstract turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  abstract rewind(mark: string): Promise<EngineSession | undefined>;
+  abstract restart(): Promise<EngineSession>;
+  abstract interrupt(): Promise<void>;
+  abstract setModel(model: string): Promise<void>;
+  abstract efforts(): Promise<NodEffort[]>;
+  abstract setEffort(effort: NodEffort): Promise<void>;
+  abstract compact(callbacks: TurnCallbacks): Promise<TurnResult>;
+  abstract ask(prompt: string, model?: string): Promise<string>;
+  abstract listModels(): Promise<ModelListing[]>;
+
+  get isReady(): boolean {
+    return this.isOpen;
+  }
+
+  async stopHelpers(): Promise<void> {}
+
+  async start(start: EngineStart): Promise<EngineSession> {
+    const resume = start.resume?.startsWith(NOTHING_YET) ? undefined : start.resume;
+    this.start_ = { ...start, resume, model: start.model === "default" ? undefined : start.model };
+    this.model = start.model ?? "default";
+    this.effort = start.effort;
+    const session = await this.wake();
+    return session ?? { conversationID: resume ?? `${NOTHING_YET}${randomUUID()}`, model: this.model };
+  }
+
+  async wake(): Promise<EngineSession | undefined> {
+    if (this.isOpen) return undefined;
+    this.failure = undefined;
+    try {
+      await this.prepare();
+      const session = await this.open(this.start_);
+      this.isOpen = true;
+      this.start_.resume = session.conversationID;
+      return session;
+    } catch (error) {
+      await this.shut().catch(() => {});
+      this.failure = failureOf(error);
+      return undefined;
+    }
+  }
+
+  /** The program ended by itself: the next message starts it again, in the same conversation. */
+  protected lost(): void {
+    this.isOpen = false;
+  }
+
+  protected async prepare(): Promise<void> {
+    const ready = await readiness(this.kind, this.options.unattended ?? false, this.options.at);
+    if (ready.failure) throw new EngineStop(ready.failure);
+    this.program = ready.program;
+  }
+
+  async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
+    if (!this.isOpen) return { lastMessage: "", failure: this.failure ?? { kind: "engineError", message: `${programs[this.kind].name} is not running.` } };
+    return this.turn(text, attachments, callbacks);
+  }
+
+  async close(): Promise<void> {
+    this.isOpen = false;
+    await this.shut();
+  }
+}
+
+/** An error that already carries the words for the person. */
+export class EngineStop extends Error {
+  constructor(readonly failure: EngineFailure) {
+    super(failure.message);
+  }
+}
+
+export function failureOf(error: unknown): EngineFailure {
+  if (error instanceof EngineStop) return error.failure;
+  return { kind: "engineError", message: error instanceof Error ? error.message : String(error) };
+}
+
+export function signedOut(kind: InstalledKind): EngineStop {
+  const { name, signIn } = programs[kind];
+  return new EngineStop({ kind: "signInExpired", message: `${name} is not signed in. Run “${signIn}” in a terminal, then send your message again.` });
+}
+
+/** One line of `graphcode-nod --engines`: what the app shows beside each installed engine. */
+export interface EngineState {
+  engine: InstalledKind;
+  isInstalled: boolean;
+  isSignedIn: boolean;
+  version?: string;
+  fit?: VersionFit;
+  /** Why it cannot be used, in words for the person. */
+  problem?: string;
+  models: ModelListing[];
+}
+
+export async function engineState(kind: InstalledKind, listModels: () => Promise<ModelListing[]>, at: Surroundings = surroundings): Promise<EngineState> {
+  const ready = await readiness(kind, false, at);
+  const seen = {
+    engine: kind,
+    isInstalled: ready.program !== undefined,
+    ...(ready.version ? { version: ready.version, fit: versionFit(ready.version, programs[kind]) } : {}),
+  };
+  if (ready.failure) return { ...seen, isSignedIn: false, problem: ready.failure.message, models: [] };
+  try {
+    return { ...seen, isSignedIn: true, models: await listModels() };
+  } catch (error) {
+    const failure = failureOf(error);
+    return { ...seen, isSignedIn: failure.kind !== "signInExpired", problem: failure.message, models: [] };
+  }
+}
