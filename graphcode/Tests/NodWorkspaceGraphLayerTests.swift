@@ -113,6 +113,7 @@ struct NodWorkspaceDelegateTests {
     let store = TestStore(initialState: state) {
       LoopWorkspaceFeature()
     } withDependencies: {
+      $0.date.now = Date(timeIntervalSince1970: 1_000)
       $0.orchestratorClient.send = { command in recorded.sent.withValue { $0.append(command) } }
       $0.nodGraphActions = NodGraphActionsClient(
         fork: { source, graph, messageID, conversationID, send in
