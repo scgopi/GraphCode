@@ -1,63 +1,103 @@
 import GraphcodeKit
 import SwiftUI
 
-/// "✓ Goal holds · Hand off to Release notes with a summary of what changed?" — under a
-/// met goal check, when something is downstream. The brief is reviewed before it goes.
+/// Shown once, after the goal is met. Nothing is sent until the person chooses, and the
+/// note can be read and changed first.
 struct NodHandoffOfferView: View {
   let offer: NodHandoffOffer
-  /// The reviewed brief; send `offer.commands(brief:)`.
   let onHandOff: (String) -> Void
   let onDismiss: () -> Void
 
-  @State private var reviewing = false
+  @State private var isEditing = false
   @State private var brief = ""
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 6) {
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(LoopType.goalBased.accent)
-        Text("Goal holds").font(.system(size: 12, weight: .semibold))
-        Text(offer.evidence.joined(separator: " · "))
-          .font(.system(size: 11))
-          .foregroundStyle(.white.opacity(0.7))
-          .lineLimit(1)
-      }
-      Text("Hand off to \(targetNames) with a summary of what changed?")
-        .font(.system(size: 12))
-      if reviewing {
-        TextEditor(text: $brief)
-          .font(.system(size: 12))
-          .scrollContentBackground(.hidden)
-          .frame(minHeight: 60, maxHeight: 180)
-          .padding(4)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Theme.draftField))
-        HStack {
-          Button("Hand off") { onHandOff(brief) }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("Cancel") { reviewing = false }
-        }
-        .controlSize(.small)
+    NodCard {
+      NodNeedsYou()
+      Text("Hand this on to \(targetNames)?")
+        .font(NodTokens.Typography.cardQuestion.font)
+        .foregroundStyle(NodStyle.ink)
+        .padding(.top, 8)
+      if isEditing {
+        NodNoteEditor(text: $brief).padding(.top, 8)
       } else {
-        HStack {
-          Button("Review & hand off") {
-            brief = offer.suggestedBrief
-            reviewing = true
-          }
-          .buttonStyle(.borderedProminent)
-          Button("Not now", action: onDismiss)
-        }
-        .controlSize(.small)
+        Text("“\(offer.suggestedBrief)”")
+          .font(.system(size: 15))
+          .lineSpacing(5)
+          .foregroundStyle(NodStyle.body)
+          .lineLimit(8)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, 8)
       }
+      HStack(spacing: 8) {
+        Button("Hand off") { onHandOff(isEditing ? brief : offer.suggestedBrief) }
+          .buttonStyle(NodButtonStyle(weight: .primary))
+          .disabled(isEditing && brief.allSatisfy(\.isWhitespace))
+        if isEditing {
+          Button("Cancel") { isEditing = false }.buttonStyle(NodButtonStyle(weight: .plain))
+        } else {
+          Button("Edit the note") {
+            brief = offer.suggestedBrief
+            isEditing = true
+          }
+          .buttonStyle(NodButtonStyle(weight: .secondary))
+          Button("Not now", action: onDismiss).buttonStyle(NodButtonStyle(weight: .plain))
+        }
+      }
+      .padding(.top, 14)
     }
-    .padding(10)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sheet))
-    .overlay(
-      RoundedRectangle(cornerRadius: 8).stroke(LoopType.goalBased.accent.opacity(0.45)))
   }
 
   private var targetNames: String {
     ListFormatter.localizedString(byJoining: offer.targets.map(\.title))
+  }
+}
+
+struct NodHandedOn: Equatable {
+  var targets: [String]
+  var at: Date
+}
+
+struct NodHandedOnLine: View {
+  let handedOn: NodHandedOn
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "arrow.right").font(.system(size: 10, weight: .semibold))
+      Text(
+        "Handed on to \(ListFormatter.localizedString(byJoining: handedOn.targets)), "
+          + NodMoment.time(handedOn.at))
+    }
+    .font(.system(size: 13))
+    .foregroundStyle(NodStyle.secondary)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// A few lines to write or change, inside a card.
+struct NodNoteEditor: View {
+  @Binding var text: String
+
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    TextEditor(text: $text)
+      .font(.system(size: 15))
+      .foregroundStyle(NodStyle.ink)
+      .scrollContentBackground(.hidden)
+      .frame(minHeight: 64, maxHeight: 200)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceGround))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8)
+          .stroke(
+            isFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
+            lineWidth: isFocused ? 2 : 1)
+      )
+      .focused($isFocused)
+      .onAppear { isFocused = true }
   }
 }

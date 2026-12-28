@@ -2,11 +2,13 @@ export { daemonClient, socketPath, DaemonError, type GraphDaemon } from "./daemo
 export { classifyInbound, type InboundMail, type WireGraph } from "./graph";
 export {
   createGraphcodeTools,
+  planToolName,
   sendDraft,
   serverName,
   type GraphcodeTool,
   type GraphcodeToolContext,
   type MailDraftEvent,
   type MessagePolicy,
+  type ProposedPlan,
   type ToolResult,
 } from "./tools";

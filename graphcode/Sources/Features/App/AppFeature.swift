@@ -913,10 +913,11 @@ extension AppFeature {
 
   func closeOpenWorkspace(_ state: inout State) {
     guard let openLoop = state.openLoop else { return }
-    let surfaces = openLoop.layout.tabs.flatMap { $0.surfaces }
+    let surfaces = openLoop.layout.terminals
     terminalSurfaceClient.retire(surfaces.map(\.id))
     terminalSurfaceClient.killSessions(
       surfaces.filter { !$0.launchesClaudeCode }.map(\.id), openLoop.projectPath)
+    endSidePanel(openLoop.layout.side)
     state.openLoop = nil
   }
 

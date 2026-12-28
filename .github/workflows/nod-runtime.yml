@@ -5,7 +5,7 @@ on:
   pull_request:
     paths:
       - "NodRuntime/**"
-      - "GraphcodeKit/Sources/Domain/NodProtocol.swift"
+      - "GraphcodeKit/Sources/Domain/NodProtocol*.swift"
       - ".github/workflows/nod-runtime.yml"
 
 permissions:

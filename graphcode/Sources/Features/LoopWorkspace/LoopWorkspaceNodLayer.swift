@@ -17,8 +17,12 @@ extension NodGraphSlots {
     let open: (UUID) -> Void = { store.send(.railTargetTapped($0)) }
 
     return NodGraphSlots(
-      contextStrip: {
-        AnyView(NodContextStrip(context: NodGraphContext(nodeID: node.id, in: graph), onOpen: open))
+      goalLine: {
+        AnyView(
+          NodGoalLine(
+            chat: chat, context: NodGraphContext(nodeID: node.id, in: graph), onOpenLoop: open,
+            onRestart: { store.send(.restartLoopTapped) },
+            onShowInGraph: { store.send(.showInGraphTapped) }))
       },
       mailDraft: { draft in
         if let inReplyTo = draft.inReplyTo, inbound[inReplyTo] != nil {
@@ -31,35 +35,28 @@ extension NodGraphSlots {
             chat.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
           })
       },
-      plan: { proposed in
-        AnyView(
-          NodPlanCard(
-            plan: Binding(
-              get: { store.nodPlanEdits[proposed.planID] ?? NodEditablePlan(proposed) },
-              set: { store.send(.nodPlanEdited($0)) }),
-            onRunHere: {
-              let steps = store.nodPlanEdits[proposed.planID]?.steps ?? proposed.steps
-              chat.send(.runPlanTapped(planID: proposed.planID, mode: .here, steps: steps))
-            },
-            onRunAsComposite: {
-              chat.send(.runPlanTapped(planID: proposed.planID, mode: .composite))
-            },
-            onKeepRefining: {
-              if chat.draft.isEmpty { chat.send(.draftChanged("About the plan: ")) }
-            }))
+      loops: { id in
+        let children = graph.nodesAtAnyDepth.first { $0.id == id }?.subGraph?.nodes ?? []
+        return children.map { NodGraphContext.Neighbour($0) }
       },
+      openLoop: open,
       inboundMessage: { message, _ in
         guard let mail = inbound[message.id] else { return nil }
         return AnyView(
           NodInlineMailCard(
             mail: mail, draft: transcript.mailDraft(inReplyTo: mail.messageID),
+            receivedAt: transcript.turns.first { $0.prompt?.id == message.id }?.startedAt,
+            repliedAt: store.nodRepliedMail[mail.messageID],
             onSendReply: { draft, text in
-              chat.send(.sendDraftTapped(draftID: draft.draftID, text: text))
+              store.send(.nodDraftSent(draftID: draft.draftID, text: text, mailID: mail.messageID))
             },
             onAnswerMyself: { store.send(.nodMailAnswered(mail, text: $0)) },
             onOpenTranscript: open))
       },
       afterGoalCheck: { check in
+        if let handedOn = store.nodHandedOn[check.turn] {
+          return AnyView(NodHandedOnLine(handedOn: handedOn))
+        }
         guard
           let offer = NodGraphLayerModel.handoffOffer(
             after: check, in: transcript, node: node, graph: graph,
@@ -70,7 +67,8 @@ extension NodGraphSlots {
             offer: offer,
             onHandOff: { store.send(.nodHandoffTapped(offer, brief: $0, turn: check.turn)) },
             onDismiss: { store.send(.nodHandoffDismissed(turn: check.turn)) }))
-      })
+      },
+      sideMarks: store.sideMarks, gitNotes: store.layout.side.gitNotes)
   }
 }
 

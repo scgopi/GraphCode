@@ -34,6 +34,10 @@ public struct NodSessionFold: Equatable, Sendable {
   /// What the turn boundaries say, before asks and failures are considered.
   public private(set) var turnPresence: Presence?
   public private(set) var openAsks: [NodEvent.PermissionAsked] = []
+  /// Questions and same-file asks nobody has answered, oldest first.
+  private var openQuestions: [OpenQuestion] = []
+  /// Waits for approval until the next turn starts, whatever that turn is about.
+  private var openPlan: String?
   /// Cleared by the next turn: a failure is a banner until Nod runs again.
   public private(set) var failure: NodEvent.Failure?
   public private(set) var activity: String?
@@ -45,6 +49,11 @@ public struct NodSessionFold: Equatable, Sendable {
   /// The tool call the live line came from, so its result can clear it. `nil` when the
   /// line came from an `activity` event, which stands until the turn ends.
   private var activityCallID: String?
+
+  private struct OpenQuestion: Equatable, Sendable {
+    var askID: String
+    var line: String
+  }
 
   public init() {}
 
@@ -62,6 +71,7 @@ public struct NodSessionFold: Equatable, Sendable {
       turnPresence = .idle
     case .turnStarted:
       turnPresence = .busy
+      openPlan = nil
       failure = nil
       setActivity(nil)
     case .toolCall(let call):
@@ -76,6 +86,9 @@ public struct NodSessionFold: Equatable, Sendable {
       openAsks.append(ask)
     case .permissionResolved(let resolved):
       openAsks.removeAll { $0.askID == resolved.askID }
+    case .questionAsked, .questionResolved, .conflictAsked, .conflictResolved, .planProposed,
+      .planResolved:
+      applyQuestion(record.event)
     case .failure(let failure):
       self.failure = failure
     case .turnEnded:
@@ -87,8 +100,32 @@ public struct NodSessionFold: Equatable, Sendable {
     case .goalCheck(let check):
       goalCheck = check
       goalCheckAt = record.at
-    case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .planProposed, .mailDraft,
-      .compacted, .unknown:
+    case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .compacted,
+      .permissionDecided, .thinking, .checklist, .helper, .helperText, .queueChanged, .options,
+      .unknown:
+      break
+    }
+  }
+
+  private mutating func applyQuestion(_ event: NodEvent) {
+    switch event {
+    case .questionAsked(let ask):
+      openQuestions.append(
+        .init(askID: ask.askID, line: "asks: \(ask.questions.first?.text ?? "a question")"))
+    case .conflictAsked(let ask):
+      openQuestions.append(
+        .init(
+          askID: ask.askID,
+          line: "asks to change \(ask.file.split(separator: "/").last ?? "a file") too"))
+    case .questionResolved(let resolved):
+      openQuestions.removeAll { $0.askID == resolved.askID }
+    case .conflictResolved(let resolved):
+      openQuestions.removeAll { $0.askID == resolved.askID }
+    case .planProposed(let plan):
+      openPlan = "has a plan ready: \(plan.title)"
+    case .planResolved:
+      openPlan = nil
+    default:
       break
     }
   }
@@ -101,16 +138,18 @@ public struct NodSessionFold: Equatable, Sendable {
   /// Needs you while an ask is open or a failure stopped the run. A full context is not
   /// one: Nod compacts on its own and carries on.
   public var presence: Presence? {
-    if !openAsks.isEmpty { return .awaitingInput }
+    if !openAsks.isEmpty || !openQuestions.isEmpty { return .awaitingInput }
     if let failure, failure.kind != .contextFull { return .awaitingInput }
+    if openPlan != nil, turnPresence == .idle { return .awaitingInput }
     return turnPresence
   }
 
   /// The card's live line: what Nod is doing, or what it is waiting on.
   public var activityLine: String? {
     if let ask = openAsks.last { return "asks to run \(ask.subject)" }
+    if let question = openQuestions.last { return question.line }
     if let failure, failure.kind != .contextFull { return failure.message }
-    return activity
+    return activity ?? openPlan
   }
 
   public var usageSample: UsageSample? {

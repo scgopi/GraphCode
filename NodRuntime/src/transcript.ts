@@ -42,6 +42,36 @@ export class Transcript {
       case "permissionResolved":
         this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
         return;
+      case "permissionDecided":
+        this.line(`  ${record.decision === "allow" ? "✓ Auto allowed" : "✗ Auto declined"} ${record.subject} — ${record.reason}`);
+        return;
+      case "planProposed":
+        this.line(`  ≡ Plan${record.version ? `, version ${record.version}` : ""}: ${record.title}`);
+        record.steps.forEach((step, index) => this.line(`    ${index + 1}. ${step.text}`));
+        return;
+      case "planResolved":
+        this.line(record.mode === "here" ? `  ✓ Plan approved, ${record.steps} steps` : `  ✓ Running as ${record.loops ?? "several"} loops`);
+        return;
+      case "checklist": {
+        const current = record.items.find((item) => item.status === "current");
+        this.line(`  ☰ ${record.items.filter((item) => item.status === "done").length} of ${record.items.length} done${current ? ` · ${current.text}` : ""}`);
+        return;
+      }
+      case "helper":
+        if (record.status !== "running") this.line(`  ▸ Helper ${record.title} · ${record.status}`);
+        return;
+      case "questionAsked":
+        for (const { text, options } of record.questions) this.line(`  ? ${text} ${options.map((o) => o.label).join(" / ")} — Answer in the chat pane.`);
+        return;
+      case "questionResolved":
+        if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
+        return;
+      case "conflictAsked":
+        this.line(`  ? Another chat is editing ${record.file}. Change it here too? Answer in the chat pane.`);
+        return;
+      case "conflictResolved":
+        this.line(`    ${{ wait: "waiting for the other chat", change: "changing it now", cancel: "cancelled" }[record.decision]}`);
+        return;
       case "goalCheck":
         this.line(`  ◎ Goal check · ${record.met ? "holds" : "not yet"} · ${record.clauses.filter((c) => c.met).length}/${record.clauses.length}`);
         return;

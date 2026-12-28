@@ -158,6 +158,22 @@ enum NodClaudeSignIn {
     return .success(key)
   }
 
+  /// Lists models with the key, which costs nothing. Only a refusal counts: without a
+  /// network nobody can say.
+  @Sendable
+  static func isKeyRejected(_ key: String) async -> Bool {
+    guard let url = URL(string: "https://api.anthropic.com/v1/models?limit=1") else { return false }
+    var request = URLRequest(url: url, timeoutInterval: 15)
+    request.setValue(key, forHTTPHeaderField: "x-api-key")
+    request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.finishTasksAndInvalidate() }
+    guard let (_, response) = try? await session.data(for: request),
+      let status = (response as? HTTPURLResponse)?.statusCode
+    else { return false }
+    return status == 401 || status == 403
+  }
+
   /// Whether Claude Code is signed in on this Mac: its Keychain item exists, or its
   /// credentials file does. Asks for the item's attributes only, never its secret, so it
   /// raises no Keychain prompt.

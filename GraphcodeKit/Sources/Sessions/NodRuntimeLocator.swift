@@ -87,6 +87,13 @@ public enum NodRuntimeLocator {
     return environment
   }
 
+  /// Runs the runtime under the person's login shell, as every session is, so it finds the
+  /// same `git`, `node` and CLIs. `nil` when there is no runtime to run.
+  public static func loginShellInvocation(arguments: [String]) -> [String]? {
+    guard let binary = binaryURL()?.path else { return nil }
+    return ZmxSessionLauncher.loginShellInvocation(of: binary, arguments: arguments)
+  }
+
   /// Writes a goal loop's condition where `--goal-file` points, or `nil` for a node with
   /// no goal. Rewritten every launch, so a goal edited between passes is the one evaluated.
   public static func writeGoal(of node: LoopNode) -> URL? {

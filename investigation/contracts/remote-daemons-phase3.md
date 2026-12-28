@@ -92,6 +92,7 @@ the defaults, which allow more. That makes this the most urgent area.
 | `keepsMacAwakeWhileLoopsRun` | Not relevant | A host's loops do not need the Mac awake, and without a store they no longer hold it |
 | `keepsLinuxHostsUpToDate` | Not relevant | The Mac updates its hosts; a host updates nobody |
 | `nod.engine`, `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Not relevant | Nod does not run on another machine |
+| `nod.engineID` (an engine only a newer build has) | Never sent | Nod runs on the Mac |
 | `nod.shellAllowlist`, `nod.disabledMCPServers` | Never sent | As above, and free text that may hold a secret |
 | Nod's `ramp.on`, `multiplex.on` | Not relevant | Nod; the Mac's own codespace connections |
 | `remote-daemons.on`, `host-daemon.on` | Host's own | Written by host setup |

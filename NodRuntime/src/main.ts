@@ -20,7 +20,7 @@ import { Transcript } from "./transcript";
 
 const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot] [--model <id>]
               [--loop-type main|goal|timed|turn|composite] [--goal-file <path>]
-              [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>]
+              [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>] [--side-chat <brief.json>]
               [--prompt <text>] [--unattended]
 graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]
 graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use`;
@@ -57,6 +57,7 @@ async function main(argv: string[]): Promise<number> {
       briefing: { type: "string" },
       resume: { type: "string" },
       inherit: { type: "string" },
+      "side-chat": { type: "string" },
       prompt: { type: "string" },
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
@@ -71,6 +72,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const settings = loadSettings();
+  let latestSettings = settings;
   const engineKind = (values.engine ?? settings.engine) as NodEngineKind;
   if (engineKind !== "claude" && engineKind !== "copilot") throw new Error(`unknown engine ${engineKind}`);
 
@@ -124,9 +126,11 @@ async function main(argv: string[]): Promise<number> {
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
     resume: values.resume,
     inherit: values.inherit && !values.resume ? readBrief(values.inherit) : undefined,
+    sideChat: values["side-chat"] ? readBrief(values["side-chat"]) : undefined,
     unattended: values.unattended || undefined,
     projectPath: process.env.NOD_PROJECT_PATH || undefined,
-    messagesOtherLoops: () => loadSettings().messagesOtherLoops,
+    currentSettings: () => (latestSettings = loadSettings(undefined, latestSettings)),
+    messagesOtherLoops: () => loadSettings(undefined, latestSettings).messagesOtherLoops,
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
@@ -149,7 +153,10 @@ async function main(argv: string[]): Promise<number> {
 
   // A plain line typed into the PTY — a `.message` edge, `graphcode node send` — is a
   // queued send, so every existing way of talking to a loop reaches Nod unchanged.
-  if (!values["exit-when-idle"]) {
+  if (values["side-chat"]) {
+    // The app owns a side chat and holds this pipe open, so its end is the app's end too.
+    process.stdin.on("end", () => void shutdown(0)).on("error", () => void shutdown(0)).resume();
+  } else if (!values["exit-when-idle"]) {
     const lines = createInterface({ input: process.stdin, terminal: false });
     lines.on("line", (line) => {
       const text = line.trim();

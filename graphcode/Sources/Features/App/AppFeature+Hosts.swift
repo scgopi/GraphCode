@@ -21,7 +21,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       if case .openLoop(.primarySurfaceExited) = action {
         // Its own daemon knows whether the loop is over. Here only the dead terminal goes.
         @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
-        let surfaces = state.openLoop?.layout.tabs.flatMap(\.surfaces) ?? []
+        let surfaces = state.openLoop?.layout.terminals ?? []
         terminalSurfaceClient.retire(surfaces.filter(\.launchesClaudeCode).map(\.id))
       }
       return dismissal(for: action).map { base.reduce(into: &state, action: $0) } ?? .none

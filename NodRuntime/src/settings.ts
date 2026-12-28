@@ -43,14 +43,18 @@ export function supportDirectory(env: Record<string, string | undefined> = proce
 }
 
 /** Falls back field by field, like the Swift decoder, so a partial or missing file still works. */
-export function loadSettings(path = join(supportDirectory(), "settings.json")): NodSettings {
-  if (!existsSync(path)) return { ...defaultSettings };
+export function loadSettings(
+  path = join(supportDirectory(), "settings.json"),
+  /** What an unreadable file means: a running session keeps the policy it had. */
+  unreadable: NodSettings = defaultSettings,
+): NodSettings {
+  if (!existsSync(path)) return { ...unreadable };
   let nod: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { nod?: unknown };
     if (parsed.nod && typeof parsed.nod === "object") nod = parsed.nod as Record<string, unknown>;
   } catch {
-    return { ...defaultSettings };
+    return { ...unreadable };
   }
   const pick = <T>(key: keyof NodSettings, valid: (value: unknown) => boolean): T =>
     (valid(nod[key]) ? nod[key] : defaultSettings[key]) as T;
@@ -63,7 +67,8 @@ export function loadSettings(path = join(supportDirectory(), "settings.json")): 
     goalEvaluatorModel: isString(nod.goalEvaluatorModel) ? (nod.goalEvaluatorModel as string) : undefined,
     shell: pick("shell", oneOf("always", "ask", "never")),
     network: pick("network", oneOf("always", "ask", "never")),
-    editsInWorktree: pick("editsInWorktree", oneOf("reviewHunks", "auto")),
+    // A policy from a newer build may be stricter than any here, so it reads as the strict one.
+    editsInWorktree: nod.editsInWorktree == null || nod.editsInWorktree === "auto" ? "auto" : "reviewHunks",
     editsOutsideWorktree: pick("editsOutsideWorktree", oneOf("always", "ask", "never")),
     messagesOtherLoops: pick("messagesOtherLoops", oneOf("draftForMe", "send", "never")),
     shellAllowlist: pick("shellAllowlist", (v) => Array.isArray(v) && v.every(isString)),

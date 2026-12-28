@@ -252,7 +252,7 @@ extension Workspace {
       guard let data = try? Data(contentsOf: layoutsDirectory.appendingPathComponent(name)),
         let layout = try? JSONDecoder().decode(TerminalLayout.self, from: data)
       else { continue }
-      surfaceIDs.formUnion(layout.tabs.flatMap(\.surfaces).map(\.id))
+      surfaceIDs.formUnion(layout.terminals.map(\.id))
     }
 
     contents.sessionNames = surfaceIDs.map { "\(SurfaceRef.zmxSessionPrefix)\($0.uuidString)" }

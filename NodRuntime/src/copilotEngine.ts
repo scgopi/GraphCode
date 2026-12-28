@@ -23,7 +23,7 @@ import type {
 } from "./engine";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
-import type { NodAttachment } from "./protocol";
+import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { summarizeResult } from "./tools";
 
 interface ActiveTurn {
@@ -53,11 +53,14 @@ export interface CopilotEngineOptions {
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
+  readonly canFork = false;
+  readonly reportsHelpers = false;
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;
   private turn?: ActiveTurn;
   private model = "";
+  private effort?: NodEffort;
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
   private contextUsed = 0;
@@ -69,6 +72,7 @@ export class CopilotEngine implements Engine {
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
+    this.effort = start.effort;
     const client = this.makeClient(start.cwd);
     this.client = client;
     await client.start();
@@ -78,6 +82,15 @@ export class CopilotEngine implements Engine {
       streaming: true,
       systemMessage: start.systemAppend ? { mode: "append", content: start.systemAppend } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
+      onUserInputRequest: async ({ question, choices }) => {
+        const reply = await this.turn?.callbacks.askQuestions([
+          { id: "1", text: question, multiple: false, options: (choices ?? []).map((label) => ({ label })) },
+        ]);
+        const answer = reply?.answers?.[0]?.choices.join(", ");
+        if (answer === undefined) return { answer: reply && !reply.answers ? reply.message : "Decide yourself.", wasFreeform: true };
+        return { answer, wasFreeform: !choices?.includes(answer) };
+      },
+      ...(start.effort ? { reasoningEffort: start.effort } : {}),
       tools: copilotGraphcodeTools(start.mcp?.graphcode ?? []),
       mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
       hooks: {
@@ -136,9 +149,23 @@ export class CopilotEngine implements Engine {
   }
 
   async setModel(model: string): Promise<void> {
-    await this.session?.setModel(model);
     this.model = model;
+    const effort = this.effort && (await this.efforts()).includes(this.effort) ? this.effort : undefined;
+    await this.session?.setModel(model, effort ? { reasoningEffort: effort } : undefined);
   }
+
+  async efforts(): Promise<NodEffort[]> {
+    const models = (await this.client?.listModels().catch(() => [])) ?? [];
+    const offered: readonly string[] = models.find((m) => m.id === this.model)?.supportedReasoningEfforts ?? [];
+    return efforts.filter((effort) => offered.includes(effort));
+  }
+
+  async setEffort(effort: NodEffort): Promise<void> {
+    this.effort = effort;
+    await this.session?.setModel(this.model, { reasoningEffort: effort });
+  }
+
+  async stopHelpers(): Promise<void> {}
 
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
     return this.runTurn("/compact", [], callbacks);
@@ -215,6 +242,18 @@ export class CopilotEngine implements Engine {
         const id = String(data.messageId);
         turn?.streamed.add(id);
         turn?.callbacks.text(id, String(data.deltaContent ?? ""), false);
+        return;
+      }
+      case "assistant.reasoning_delta": {
+        const id = String(data.reasoningId);
+        turn?.streamed.add(id);
+        turn?.callbacks.thinking(id, String(data.deltaContent ?? ""), false);
+        return;
+      }
+      case "assistant.reasoning": {
+        if (!turn) return;
+        const id = String(data.reasoningId);
+        turn.callbacks.thinking(id, turn.streamed.has(id) ? "" : String(data.content ?? ""), true);
         return;
       }
       case "assistant.message": {

@@ -30,6 +30,8 @@ struct NodTranscript: Equatable {
     /// Folded into a "Compacted N turns" divider; the originals stay readable.
     var isCompacted = false
 
+    var wasStopped: Bool { ended?.stopped == true }
+
     var id: Int { number }
     var isRunning: Bool { ended == nil && !wasInterrupted }
   }
@@ -41,9 +43,15 @@ struct NodTranscript: Equatable {
     case tool(ToolCard)
     case hunk(HunkCard)
     case permission(PermissionCard)
+    case autoDecision(AutoDecision)
     case goalCheck(NodEvent.GoalCheck)
-    case plan(NodEvent.PlanProposed)
+    case plan(PlanCard)
     case mailDraft(NodEvent.MailDraft)
+    case thought(Thought)
+    case checklist(NodEvent.Checklist)
+    case helpers(HelperGroup)
+    case question(QuestionCard)
+    case conflict(ConflictCard)
 
     var id: String {
       switch self {
@@ -52,8 +60,14 @@ struct NodTranscript: Equatable {
       case .tool(let card): return "tool:\(card.call.callID)"
       case .hunk(let card): return "hunk:\(card.staged.hunkID)"
       case .permission(let card): return "ask:\(card.ask.askID)"
+      case .autoDecision(let decision): return "auto:\(decision.seq)"
       case .goalCheck(let check): return "goal:\(check.turn)"
-      case .plan(let plan): return "plan:\(plan.planID)"
+      case .plan(let card): return "plan:\(card.plan.planID)"
+      case .thought(let thought): return "thought:\(thought.id)"
+      case .checklist(let list): return "list:\(list.listID)"
+      case .helpers(let group): return "helpers:\(group.id)"
+      case .question(let card): return "question:\(card.asked.askID)"
+      case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
       }
     }
@@ -68,6 +82,8 @@ struct NodTranscript: Equatable {
   struct ToolCard: Equatable {
     var call: NodEvent.ToolCall
     var result: NodEvent.ToolResult?
+    var startedAt: Date?
+    var endedAt: Date?
 
     var status: NodToolStatus { result?.status ?? .running }
   }
@@ -84,34 +100,50 @@ struct NodTranscript: Equatable {
   struct PermissionCard: Equatable {
     var ask: NodEvent.PermissionAsked
     var decision: NodPermissionDecision?
+    var decidedAt: Date?
+    /// The turn ended before anybody answered.
+    var isDropped = false
+  }
+
+  struct AutoDecision: Equatable {
+    /// The record's own number: the same command can be decided twice in one turn.
+    var seq: Int
+    var decided: NodEvent.PermissionDecided
   }
 
   private(set) var session: Session?
-  private(set) var turns: [Turn] = []
+  var turns: [Turn] = []
   /// Accepted with `delivery: queue` while a turn was running; each one starts a turn of
   /// its own once the current one ends.
-  private(set) var queued: [NodEvent.UserMessage] = []
+  var queued: [NodEvent.UserMessage] = []
+  /// The queued message the person is changing: it keeps its place and does not start.
+  var heldMessage: String?
+  /// What the runtime said it can do. `nil` from one that is older than the message.
+  private(set) var options: NodEvent.Options?
+  private(set) var messagesReceived = 0
   private(set) var lastGoalCheck: NodEvent.GoalCheck?
+  private(set) var lastGoalCheckAt: Date?
   /// How many goal checks have run, for the header's "checked 2×".
   private(set) var goalCheckCount = 0
   private(set) var usage: NodEvent.Usage?
-  /// Dollars or premium requests summed across every `usage` record — each one reports
-  /// what a single model call cost, not a running total.
-  private(set) var totalCostUSD: Double = 0
-  private(set) var totalPremiumRequests = 0
+  /// Dollars and premium requests across every run. Each `usage` is its run's running
+  /// total, so the newest one stands for its run and `finished…` holds the runs before it.
+  var totalCostUSD: Double { finishedCostUSD + (usage?.costUSD ?? 0) }
+  var totalPremiumRequests: Int { finishedPremiumRequests + (usage?.premiumRequests ?? 0) }
+  private var finishedCostUSD: Double = 0
+  private var finishedPremiumRequests = 0
   private(set) var activity: String?
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
-  private var lastAt = Date.distantPast
+  private(set) var lastAt = Date.distantPast
 
   var currentTurn: Turn? { turns.last.flatMap { $0.isRunning ? $0 : nil } }
   var isRunning: Bool { currentTurn != nil }
 
-  /// The permission asks still waiting on a human — the loop is in Needs you while this
-  /// is non-empty.
+  /// The permission asks still waiting on a human.
   var openAsks: [NodEvent.PermissionAsked] {
     turns.flatMap(\.items).compactMap {
-      if case .permission(let card) = $0, card.decision == nil { return card.ask }
+      if case .permission(let card) = $0, card.isOpen { return card.ask }
       return nil
     }
   }
@@ -143,9 +175,11 @@ struct NodTranscript: Equatable {
     case .sessionStarted(let started): startSession(started, at: record.at)
     case .turnStarted(let started): startTurn(started, at: record.at)
     case .turnEnded(let ended): endTurn(ended, at: record.at)
-    case .usage(let usage): add(usage)
+    case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
     case .activity(let activity): self.activity = activity.line
+    case .options(let options): self.options = options
+    case .queueChanged(let queue): replaceQueue(queue.items)
     case .failure(let failure): self.failure = failure
     default: return false
     }
@@ -158,6 +192,7 @@ struct NodTranscript: Equatable {
     case .toolResult(let result): resolveTool(result)
     case .hunkResolved(let resolved): resolveHunk(resolved)
     case .permissionResolved(let resolved): resolvePermission(resolved)
+    case .planResolved, .questionResolved, .conflictResolved, .helperText: resolveCard(event)
     default: return false
     }
     return true
@@ -167,13 +202,25 @@ struct NodTranscript: Equatable {
   private mutating func applyContent(_ event: NodEvent) {
     let openTurn = currentTurn?.number ?? turns.last?.number ?? 0
     switch event {
-    case .userMessage(let message): receive(message)
+    case .userMessage(let message):
+      messagesReceived += 1
+      receive(message)
     case .assistantText(let text): appendText(text)
-    case .toolCall(let call): append(.tool(ToolCard(call: call)), toTurn: call.turn)
+    case .toolCall(let call):
+      append(.tool(ToolCard(call: call, startedAt: lastAt)), toTurn: call.turn)
     case .hunkStaged(let staged): append(.hunk(HunkCard(staged: staged)), toTurn: staged.turn)
     case .permissionAsked(let ask): append(.permission(PermissionCard(ask: ask)), toTurn: openTurn)
+    case .permissionDecided(let decided):
+      append(.autoDecision(AutoDecision(seq: lastSeq, decided: decided)), toTurn: openTurn)
     case .goalCheck(let check): recordGoalCheck(check)
-    case .planProposed(let plan): append(.plan(plan), toTurn: openTurn)
+    case .planProposed(let plan): propose(plan, inTurn: openTurn)
+    case .thinking(let thinking): appendThought(thinking)
+    case .checklist(let list): updateChecklist(list)
+    case .helper(let helper): updateHelper(helper)
+    case .questionAsked(let asked):
+      append(.question(QuestionCard(asked: asked)), toTurn: asked.turn)
+    case .conflictAsked(let asked):
+      append(.conflict(ConflictCard(asked: asked)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)
     default: break
     }
@@ -181,6 +228,10 @@ struct NodTranscript: Equatable {
 
   private mutating func startSession(_ started: NodEvent.SessionStarted, at date: Date) {
     closeRunningTurn(at: date)
+    finishedCostUSD = totalCostUSD
+    finishedPremiumRequests = totalPremiumRequests
+    usage?.costUSD = nil
+    usage?.premiumRequests = nil
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID)
     clearFailure([.signInExpired, .engineError])
@@ -191,6 +242,7 @@ struct NodTranscript: Equatable {
     var turn = Turn(number: started.turn, origin: started.origin, startedAt: date)
     if started.origin.carriesPrompt, !queued.isEmpty {
       turn.prompt = queued.removeFirst()
+      if turn.prompt?.id == heldMessage { heldMessage = nil }
     }
     turns.append(turn)
     clearFailure([.spendCap, .permissionUnavailable])
@@ -200,13 +252,8 @@ struct NodTranscript: Equatable {
     guard let index = turns.lastIndex(where: { $0.number == ended.turn }) else { return }
     turns[index].ended = ended
     turns[index].endedAt = date
+    turns[index].dropOpenCards()
     activity = nil
-  }
-
-  private mutating func add(_ usage: NodEvent.Usage) {
-    self.usage = usage
-    totalCostUSD += usage.costUSD ?? 0
-    totalPremiumRequests += usage.premiumRequests ?? 0
   }
 
   private mutating func compact(_ compacted: NodEvent.Compacted) {
@@ -219,6 +266,7 @@ struct NodTranscript: Equatable {
 
   private mutating func recordGoalCheck(_ check: NodEvent.GoalCheck) {
     lastGoalCheck = check
+    lastGoalCheckAt = lastAt
     goalCheckCount += 1
     append(.goalCheck(check), toTurn: check.turn)
   }
@@ -230,9 +278,11 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func resolveTool(_ result: NodEvent.ToolResult) {
+    let endedAt = lastAt
     updateItems { item in
       guard case .tool(var card) = item, card.call.callID == result.callID else { return false }
       card.result = result
+      card.endedAt = endedAt
       item = .tool(card)
       return true
     }
@@ -250,11 +300,13 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func resolvePermission(_ resolved: NodEvent.PermissionResolved) {
+    let decidedAt = lastAt
     updateItems { item in
       guard case .permission(var card) = item, card.ask.askID == resolved.askID else {
         return false
       }
       card.decision = resolved.decision
+      card.decidedAt = decidedAt
       item = .permission(card)
       return true
     }
@@ -292,14 +344,14 @@ struct NodTranscript: Equatable {
     }
   }
 
-  private mutating func append(_ item: Item, toTurn number: Int) {
+  mutating func append(_ item: Item, toTurn number: Int) {
     guard let index = index(ofTurn: number) else { return }
     turns[index].items.append(item)
   }
 
   /// The turn a record names, or — for one that names a turn this log never started, as a
   /// runtime resumed mid-turn would — a stand-in so its cards are not dropped.
-  private mutating func index(ofTurn number: Int) -> Int? {
+  mutating func index(ofTurn number: Int) -> Int? {
     if let index = turns.lastIndex(where: { $0.number == number }) { return index }
     turns.append(Turn(number: number, origin: .user, startedAt: .distantPast))
     return turns.count - 1
@@ -316,10 +368,11 @@ struct NodTranscript: Equatable {
     guard let index = runningTurnIndex else { return }
     turns[index].wasInterrupted = true
     turns[index].endedAt = date
+    turns[index].dropOpenCards()
   }
 
   /// Newest first: a result or resolution is for a card near the end of the log.
-  private mutating func updateItems(_ update: (inout Item) -> Bool) {
+  mutating func updateItems(_ update: (inout Item) -> Bool) {
     for turnIndex in turns.indices.reversed() {
       for itemIndex in turns[turnIndex].items.indices.reversed()
       where update(&turns[turnIndex].items[itemIndex]) {

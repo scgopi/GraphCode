@@ -232,6 +232,7 @@ extension AppFeature {
   ) {
     let layout = TerminalLayout.opening(
       forNode: node.id, saved: terminalLayoutStore.load(forNode: node.id))
+    leaveSideChats(state)
     state.openLoop = LoopWorkspaceFeature.State(
       node: node,
       graph: graph,

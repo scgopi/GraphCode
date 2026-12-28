@@ -25,7 +25,13 @@ public struct NodSettings: Codable, Equatable, Sendable {
     case never
   }
 
-  public var engine: NodEngine
+  public var engine: NodEngine {
+    didSet { unrecognizedEngine = nil }
+  }
+  /// An engine only a newer build has, kept so that saving here doesn't lose the choice.
+  /// Releases up to 0.1.93 reset every setting on an unknown `engine`, so a new engine is
+  /// written under this key, with `engine` left at one they know.
+  public private(set) var unrecognizedEngine: String?
   /// Keyed by `LoopType.rawValue`. A missing type falls back to the engine's default.
   public var modelsByLoopType: [String: String]
   public var compositeChildModel: String?
@@ -43,6 +49,13 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// MCP servers from the project's `.mcp.json` switched off for Nod, by name. The
   /// built-in graphcode server is always on and never listed here.
   public var disabledMCPServers: [String]
+
+  private enum CodingKeys: String, CodingKey {
+    case engine, modelsByLoopType, compositeChildModel, goalEvaluatorModel, shell, network
+    case editsInWorktree, editsOutsideWorktree, messagesOtherLoops, shellAllowlist
+    case spendCapUSD, disabledMCPServers
+    case unrecognizedEngine = "engineID"
+  }
 
   public init(
     engine: NodEngine = .claudeAgentSDK,
@@ -75,21 +88,30 @@ public struct NodSettings: Codable, Equatable, Sendable {
   public init(from decoder: Decoder) throws {
     let defaults = NodSettings()
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
-      try container.decodeIfPresent(T.self, forKey: key) ?? fallback
+    // A value this build can't read costs only itself: thrown, it would take every other
+    // setting in the file with it.
+    func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+      (try? container.decodeIfPresent(T.self, forKey: key)) ?? fallback
     }
-    engine = try value(.engine, defaults.engine)
-    modelsByLoopType = try value(.modelsByLoopType, defaults.modelsByLoopType)
-    compositeChildModel = try container.decodeIfPresent(String.self, forKey: .compositeChildModel)
-    goalEvaluatorModel = try container.decodeIfPresent(String.self, forKey: .goalEvaluatorModel)
-    shell = try value(.shell, defaults.shell)
-    network = try value(.network, defaults.network)
-    editsInWorktree = try value(.editsInWorktree, defaults.editsInWorktree)
-    editsOutsideWorktree = try value(.editsOutsideWorktree, defaults.editsOutsideWorktree)
-    messagesOtherLoops = try value(.messagesOtherLoops, defaults.messagesOtherLoops)
-    shellAllowlist = try value(.shellAllowlist, defaults.shellAllowlist)
-    spendCapUSD = try value(.spendCapUSD, defaults.spendCapUSD)
-    disabledMCPServers = try value(.disabledMCPServers, defaults.disabledMCPServers)
+    let named = [CodingKeys.unrecognizedEngine, .engine].compactMap {
+      try? container.decodeIfPresent(String.self, forKey: $0)
+    }
+    engine = named.lazy.compactMap(NodEngine.init(rawValue:)).first ?? defaults.engine
+    unrecognizedEngine = named.first.flatMap { NodEngine(rawValue: $0) == nil ? $0 : nil }
+    modelsByLoopType = value(.modelsByLoopType, defaults.modelsByLoopType)
+    compositeChildModel = value(.compositeChildModel, nil)
+    goalEvaluatorModel = value(.goalEvaluatorModel, nil)
+    shell = value(.shell, defaults.shell)
+    network = value(.network, defaults.network)
+    // A policy from a newer build may be stricter than any here, so it reads as the strict one.
+    editsInWorktree =
+      container.contains(.editsInWorktree)
+      ? value(.editsInWorktree, .reviewHunks) : defaults.editsInWorktree
+    editsOutsideWorktree = value(.editsOutsideWorktree, defaults.editsOutsideWorktree)
+    messagesOtherLoops = value(.messagesOtherLoops, defaults.messagesOtherLoops)
+    shellAllowlist = value(.shellAllowlist, defaults.shellAllowlist)
+    spendCapUSD = value(.spendCapUSD, defaults.spendCapUSD)
+    disabledMCPServers = value(.disabledMCPServers, defaults.disabledMCPServers)
   }
 
   public func model(for loopType: LoopType) -> String? {

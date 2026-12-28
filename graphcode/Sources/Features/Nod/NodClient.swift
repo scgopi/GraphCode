@@ -25,6 +25,20 @@ struct NodEventTail: Equatable {
     partial = Data()
   }
 
+  /// What was appended to the file since the last read, or `nil` when nothing was.
+  mutating func read(from url: URL) -> [NodEventRecord]? {
+    let size =
+      ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
+      .uint64Value
+    if let size, size < offset { reset() }
+    guard let size, size > offset, let handle = try? FileHandle(forReadingFrom: url) else {
+      return nil
+    }
+    defer { try? handle.close() }
+    try? handle.seek(toOffset: offset)
+    return consume((try? handle.readToEnd()) ?? Data())
+  }
+
   mutating func consume(_ data: Data) -> [NodEventRecord] {
     offset += UInt64(data.count)
     partial.append(data)
@@ -115,19 +129,8 @@ extension NodClient: DependencyKey {
           var tail = NodEventTail()
           var isFirst = true
           while !Task.isCancelled {
-            let size =
-              ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
-              .uint64Value
-            if let size, size < tail.offset { tail.reset() }
-            if let size, size > tail.offset, let handle = try? FileHandle(forReadingFrom: url) {
-              try? handle.seek(toOffset: tail.offset)
-              let data = (try? handle.readToEnd()) ?? Data()
-              try? handle.close()
-              let records = tail.consume(data)
-              if !records.isEmpty || isFirst { continuation.yield(records) }
-            } else if isFirst {
-              continuation.yield([])
-            }
+            let records = tail.read(from: url) ?? []
+            if !records.isEmpty || isFirst { continuation.yield(records) }
             isFirst = false
             try? await Task.sleep(for: pollInterval)
           }
@@ -174,6 +177,8 @@ struct NodSettingsClient: Sendable {
   var addAllowlistPattern: @Sendable (String) async -> Void
   /// The composer's edit-policy chip, kept for every Nod loop after this one.
   var setEditPolicy: @Sendable (NodSettings.EditPolicy) async -> Void
+  /// Whether this engine has a key or a login to use.
+  var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.
   var openNodSettings: @Sendable () async -> Void
 }
@@ -188,6 +193,12 @@ extension NodSettingsClient: DependencyKey {
     },
     setEditPolicy: { policy in
       await MainActor.run { SettingsModel.shared.settings.nod.editsInWorktree = policy }
+    },
+    isSignedIn: { engine in
+      await Task.detached {
+        NodCredentialStore.live.isSignedIn(engine)
+          || (engine == .copilotSDK && NodCredentialStore.copilotCLISignInFound())
+      }.value
     },
     openNodSettings: {
       await MainActor.run { SettingsModel.shared.requestedPane = .agent(.nod) }
