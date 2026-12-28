@@ -108,6 +108,10 @@ public actor RemoteSocketForwarder {
     #endif
   }
 
+  func isForwarding(to location: RemoteProjectLocation) -> Bool {
+    forwarders[location.authority]?.isRunning == true
+  }
+
   /// Stops this host's forwarder and keeps it stopped until `admit`, so another workspace's
   /// forwarder can take the remote socket over. The script's TERM trap ends the `ssh` it is
   /// running; a socket left on the host is refused by then, and the next claim clears it.
