@@ -32,34 +32,17 @@ struct LoopWorkspaceView: View {
             ref: ref, isActive: store.isSideFocused, isVisible: true, isDimmable: false,
             onFocus: { store.send(.side(.focused)) },
             onExit: { store.send(.side(.tabClosed(ref.id))) })
+        } loop: {
+          loopTab
         }
         .frame(width: sideCoversChat ? nil : sideWidth)
         .frame(maxWidth: sideCoversChat ? .infinity : nil)
       }
       // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
-      if store.isRailVisible && railHasContent {
-        LoopWorkspaceRail(
-          node: store.node, graph: store.graph, now: now,
-          width: railWidth,
-          isSummaryFolded: store.isSummaryFolded,
-          seenBeatID: store.seenBeatID,
-          isBoardFolded: store.isBoardFolded,
-          mailroomEnabled: mailroomEnabled,
-          isMailroomFolded: store.isMailroomFolded,
-          seenMailroomPostID: store.seenMailroomPostID,
-          onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
-          onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
-          onBoardFoldToggled: { store.send(.boardFoldToggled) },
-          onBoardExpanded: { store.send(.boardExpandToggled) },
-          onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
-          onMailroomPost: { text, topic in
-            store.send(.mailroomPostSubmitted(text: text, topic: topic))
-          }
-        ) { targetID in
-          store.send(.railTargetTapped(targetID))
-        }
-        .overlay(alignment: .leading) { railResizeHandle }
-      } else if LoopSummaryPresentation.hasContent(node: store.node) {
+      if showsRail {
+        rail(width: railWidth)
+          .overlay(alignment: .leading) { railResizeHandle }
+      } else if !store.hasSidePanel, LoopSummaryPresentation.hasContent(node: store.node) {
         // Hidden is not gone: 26 points keeps the loop's state dot and the word, and the
         // ask still gets through. See `SummaryGutter`.
         SummaryGutter(node: store.node, now: now) { store.send(.railToggled) }
@@ -87,6 +70,28 @@ struct LoopWorkspaceView: View {
     // into that band, and it puts the folder name level with the window controls while
     // the tab strip keeps the row below to itself.
     .toolbar { folderToolbar }
+  }
+
+  private func rail(width: CGFloat) -> some View {
+    LoopWorkspaceRail(
+      node: store.node, graph: store.graph, now: now,
+      width: width,
+      isSummaryFolded: store.isSummaryFolded,
+      seenBeatID: store.seenBeatID,
+      isBoardFolded: store.isBoardFolded,
+      mailroomEnabled: mailroomEnabled,
+      isMailroomFolded: store.isMailroomFolded,
+      seenMailroomPostID: store.seenMailroomPostID,
+      onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
+      onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
+      onBoardFoldToggled: { store.send(.boardFoldToggled) },
+      onBoardExpanded: { store.send(.boardExpandToggled) },
+      onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
+      onMailroomPost: { text, topic in
+        store.send(.mailroomPostSubmitted(text: text, topic: topic))
+      },
+      onTargetTapped: { store.send(.railTargetTapped($0)) }
+    )
   }
 
   /// The rail's width mid-drag, before it is committed to the reducer on release.
@@ -176,6 +181,23 @@ struct LoopWorkspaceView: View {
 
   private var mailroomHasContent: Bool {
     MailroomPresentation.hasContent(graph: store.graph, enabled: mailroomEnabled)
+  }
+
+  /// Beside a Nod chat it is a tab of the panel, so that there are never three columns.
+  private var showsRail: Bool { store.isRailVisible && railHasContent && !store.hasSidePanel }
+
+  @ViewBuilder
+  private var loopTab: some View {
+    if railHasContent {
+      GeometryReader { pane in rail(width: pane.size.width) }
+    } else {
+      Text("This loop is not wired to another one, and has nothing on its board.")
+        .font(.system(size: 13))
+        .foregroundStyle(NodStyle.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 260)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
   }
 
   private var railShortcut: some View {
@@ -604,7 +626,7 @@ extension LoopWorkspaceView {
 
   /// Too narrow for both: the panel has the whole width, with a way back to the chat.
   private var sideCoversChat: Bool {
-    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    let rail = showsRail ? railWidth : 0
     return showsSidePanel && Self.sideCoversChat(available: totalWidth - rail)
   }
 
@@ -614,7 +636,7 @@ extension LoopWorkspaceView {
 
   /// The chat keeps enough room to read; the panel gets what is left of a narrow window.
   private var sideWidth: CGFloat {
-    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    let rail = showsRail ? railWidth : 0
     return Self.sideWidth(
       wanted: sideDragWidth ?? store.layout.side.width.map { CGFloat($0) },
       available: totalWidth - rail)
@@ -650,7 +672,7 @@ extension LoopWorkspaceView {
   }
 
   private func moveSide(_ points: CGFloat) {
-    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    let rail = showsRail ? railWidth : 0
     let width = Self.sideWidth(wanted: sideWidth + points, available: totalWidth - rail)
     store.send(.side(.widthChanged(Double(width))))
   }

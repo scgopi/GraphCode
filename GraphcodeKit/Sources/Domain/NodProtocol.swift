@@ -146,10 +146,13 @@ public struct NodBrief: Codable, Equatable, Sendable {
   public struct ForkPoint: Codable, Equatable, Sendable {
     public var conversationID: String?
     public var messageID: String
+    /// The `mark` of the first turn the copy leaves out. `nil` copies the whole conversation.
+    public var mark: String?
 
-    public init(conversationID: String? = nil, messageID: String) {
+    public init(conversationID: String? = nil, messageID: String, mark: String? = nil) {
       self.conversationID = conversationID
       self.messageID = messageID
+      self.mark = mark
     }
   }
 
@@ -434,6 +437,10 @@ public enum NodEvent: Equatable, Sendable {
     public var summary: String?
     /// The person stopped it. Absent from runtimes that do not say.
     public var stopped: Bool?
+    /// Where the conversation stood before this turn, in the engine's own words. With one, the
+    /// chat can go back to there.
+    public var mark: String?
+    public var endMark: String?
   }
 
   public struct Usage: Codable, Equatable, Sendable {
@@ -554,6 +561,12 @@ public enum NodEvent: Equatable, Sendable {
     public var throughTurn: Int
   }
 
+  /// The conversation went back to before `fromTurn`. What takes its place is a new turn.
+  public struct Rewound: Codable, Equatable, Sendable {
+    public var fromTurn: Int
+    public var throughTurn: Int
+  }
+
   /// The live line on the canvas card, e.g. `Running swift test · turn 4`.
   public struct Activity: Codable, Equatable, Sendable {
     public var line: String
@@ -592,6 +605,7 @@ public enum NodEvent: Equatable, Sendable {
   case options(Options)
   case mailDraft(MailDraft)
   case compacted(Compacted)
+  case rewound(Rewound)
   case activity(Activity)
   case failure(Failure)
   /// A type this build does not know. Kept rather than thrown, so a newer runtime never
@@ -756,6 +770,35 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct EditMessage: Codable, Equatable, Sendable {
+    /// The turn the message began.
+    public var turn: Int
+    public var text: String
+    public var attachments: [NodAttachment]
+
+    public init(turn: Int, text: String, attachments: [NodAttachment] = []) {
+      self.turn = turn
+      self.text = text
+      self.attachments = attachments
+    }
+  }
+
+  public struct UndoEdits: Codable, Equatable, Sendable {
+    public var turn: Int
+
+    public init(turn: Int) {
+      self.turn = turn
+    }
+  }
+
+  public struct StopCommand: Codable, Equatable, Sendable {
+    public var callID: String
+
+    public init(callID: String) {
+      self.callID = callID
+    }
+  }
+
   case send(Send)
   case stop
   case resolveHunk(ResolveHunk)
@@ -776,6 +819,11 @@ public enum NodCommand: Equatable, Sendable {
   case holdQueued(Queued)
   case removeQueued(Queued)
   case sendQueuedNow(Queued)
+  case editMessage(EditMessage)
+  case undoEdits(UndoEdits)
+  case stopCommand(StopCommand)
+  /// The chat goes on in an empty conversation that is told a summary of this one.
+  case startFresh
 }
 
 // MARK: - Coding

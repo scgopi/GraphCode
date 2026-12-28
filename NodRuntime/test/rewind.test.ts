@@ -1,0 +1,369 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Options, Query } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeEngine } from "../src/claudeEngine";
+import type { TurnCallbacks } from "../src/engine";
+import { EventLog } from "../src/eventLog";
+import { PresenceReporter } from "../src/presence";
+import { elapsedSeconds, stopProcessesSince } from "../src/processes";
+import type { NodEvent, NodEventRecord } from "../src/protocol";
+import { NodRuntime, type RuntimeOptions } from "../src/runtime";
+import { defaultSettings } from "../src/settings";
+import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
+
+type Of<T extends NodEvent["type"]> = Extract<NodEventRecord, { type: T }>;
+
+function chat(engine: FakeEngine, options: Partial<RuntimeOptions> & { root?: string } = {}) {
+  const root = options.root ?? mkdtempSync(join(tmpdir(), "nod-rewind-"));
+  const cwd = join(root, "project");
+  const stateDir = join(root, "nod", "main");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const log = new EventLog(join(stateDir, "events.jsonl"));
+  const records: NodEventRecord[] = [];
+  log.onRecord((r) => records.push(r));
+  const presence = new PresenceReporter("graphcode-node-1", async () => {}, join(root, "support"));
+  const runtime = new NodRuntime({
+    nodeID: "node-1",
+    cwd,
+    stateDir,
+    loopType: "main",
+    settings: { ...defaultSettings },
+    engine,
+    log,
+    presence,
+    ...options,
+  });
+  const all = <T extends NodEvent["type"]>(type: T) => records.filter((r): r is Of<T> => r.type === type);
+  const say = async (text: string) => {
+    await runtime.handle({ type: "send", text, delivery: "queue", attachments: [] });
+    await runtime.whenIdle();
+  };
+  const kept = () => JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+  return { runtime, records, all, say, cwd, root, kept };
+}
+
+const writes =
+  (file: string, after: string, stops = true): TurnScript =>
+  async (cb) => {
+    const reply = await cb.authorize({ intent: { kind: "edit", path: file }, edit: { path: file, after } });
+    if (reply.allow) writeFileSync(file, after);
+    if (stops) await new Promise(() => {});
+    return { lastMessage: "ok" };
+  };
+
+describe("sending a message again", () => {
+  test("goes back to before it, and the new one takes its place", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, say } = chat(engine);
+    await runtime.start();
+    for (const text of ["one", "two", "three"]) await say(text);
+    await runtime.handle({ type: "editMessage", turn: 2, text: "two, better", attachments: [] });
+    await runtime.whenIdle();
+    expect(engine.rewinds).toEqual(["before-2"]);
+    expect(all("rewound")).toMatchObject([{ fromTurn: 2, throughTurn: 3 }]);
+    expect(engine.turns.at(-1)).toBe("two, better");
+    expect(all("turnStarted").map((e) => e.turn)).toEqual([1, 2, 3, 4]);
+    expect(all("sessionStarted").length).toBe(1);
+    await expect(runtime.handle({ type: "editMessage", turn: 3, text: "gone", attachments: [] })).rejects.toThrow("can no longer go back");
+    await runtime.handle({ type: "editMessage", turn: 1, text: "one, better", attachments: [] });
+    expect(engine.rewinds.at(-1)).toBe("before-1");
+  });
+
+  test("a session the engine had to open again is said, and counts its costs from nothing", async () => {
+    const engine = new FakeEngine();
+    engine.reopened = { conversationID: "conv-9", model: "fake-model" };
+    const { runtime, all, say, kept } = chat(engine);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "editMessage", turn: 1, text: "again", attachments: [] });
+    await runtime.whenIdle();
+    expect(all("sessionStarted").at(-1)).toMatchObject({ conversationID: "conv-9", resumed: true });
+    expect(kept().conversationID).toBe("conv-9");
+  });
+
+  test("is refused while Nod works, and after the chat was shortened", async () => {
+    const engine = new FakeEngine([() => ({ lastMessage: "ok" }), () => new Promise(() => {})]);
+    const { runtime, say, all } = chat(engine);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "send", text: "two", delivery: "queue", attachments: [] });
+    await until(() => all("turnStarted").length === 2);
+    await expect(runtime.handle({ type: "editMessage", turn: 1, text: "x", attachments: [] })).rejects.toThrow("still working");
+    await runtime.handle({ type: "stop" });
+    await runtime.whenIdle();
+    await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
+    await expect(runtime.handle({ type: "editMessage", turn: 1, text: "x", attachments: [] })).rejects.toThrow("can no longer go back");
+    expect(engine.rewinds).toEqual([]);
+  });
+
+  test("still works after a restart, and turns go on being counted", async () => {
+    const first = chat(new FakeEngine());
+    await first.runtime.start();
+    await first.say("one");
+    await first.say("two");
+    const engine = new FakeEngine();
+    const second = chat(engine, { root: first.root, resume: "conv-1" });
+    await second.runtime.start();
+    expect(engine.started?.resumeMark).toBe("after-2");
+    await second.say("three");
+    expect(second.all("turnStarted")[0]?.turn).toBe(3);
+    await second.runtime.handle({ type: "editMessage", turn: 2, text: "two, better", attachments: [] });
+    expect(engine.rewinds).toEqual(["before-2"]);
+  });
+});
+
+describe("starting fresh", () => {
+  test("opens an empty conversation that is told the summary once", async () => {
+    const engine = new FakeEngine([() => ({ lastMessage: "ok" }), () => ({ lastMessage: "We renamed Foo." })]);
+    const { runtime, all, say, kept } = chat(engine);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    expect(engine.restarts).toBe(1);
+    expect(all("compacted").at(-1)).toMatchObject({ fromTurn: 1, throughTurn: 1 });
+    expect(all("turnStarted").length).toBe(1);
+    expect(kept().note).toContain("We renamed Foo.");
+    await say("two");
+    expect(engine.turns.at(-1)).toContain("We renamed Foo.");
+    expect(kept().note).toBeUndefined();
+    await say("three");
+    expect(engine.turns.at(-1)).toBe("three");
+  });
+
+  test("leaves the chat as it was when there is no summary", async () => {
+    const engine = new FakeEngine([() => ({ lastMessage: "ok" }), () => ({ lastMessage: " " })]);
+    const { runtime, all, say } = chat(engine);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("failure").length === 1);
+    expect(all("failure")[0]?.message).toContain("goes on as it was");
+    expect(engine.restarts).toBe(0);
+    expect(all("compacted")).toEqual([]);
+    await say("two");
+    expect(engine.turns.at(-1)).toBe("two");
+  });
+});
+
+describe("a stopped fresh start", () => {
+  test("ends the summary and keeps what was sent meanwhile", async () => {
+    const engine = new FakeEngine([() => ({ lastMessage: "ok" }), () => new Promise(() => {})]);
+    const { runtime, all, say } = chat(engine);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "startFresh" });
+    await runtime.handle({ type: "stop" });
+    await until(() => all("failure").length === 1);
+    await say("two");
+    expect(engine.turns.at(-1)).toBe("two");
+    expect(engine.restarts).toBe(0);
+  });
+});
+
+describe("another model provider", () => {
+  test("is told what was said, and does not get the other one's conversation or model", async () => {
+    const first = chat(new FakeEngine([(cb) => (cb.text("m1", "It is 42.", true), { lastMessage: "It is 42." })]));
+    await first.runtime.start();
+    await first.runtime.handle({ type: "setModel", model: "opus" });
+    await first.say("What is it?");
+    const engine = new FakeEngine([], [], "copilot");
+    const second = chat(engine, { root: first.root, resume: "conv-1" });
+    await second.runtime.start();
+    expect(engine.started?.resume).toBeUndefined();
+    expect(engine.started?.model).toBeUndefined();
+    await second.say("And now?");
+    expect(engine.turns[0]).toContain("Human: What is it?\n\nNod: It is 42.");
+    await expect(second.runtime.handle({ type: "editMessage", turn: 1, text: "x", attachments: [] })).rejects.toThrow("can no longer go back");
+  });
+});
+
+describe("forks and side chats", () => {
+  const fork = { conversationID: "main", messageID: "m", mark: "before-3" };
+
+  test("a fork copies the chat up to its mark, or starts from the brief when there is nothing to copy", async () => {
+    const inherit = { kind: "fork" as const, text: "go on", attachments: [], fork };
+    const engine = new FakeEngine();
+    await chat(engine, { inherit }).runtime.start();
+    expect(engine.started).toMatchObject({ forkFrom: "main", forkAt: "before-3" });
+    const without = new FakeEngine();
+    without.failsToFork = true;
+    await chat(without, { inherit }).runtime.start();
+    expect(without.started?.forkFrom).toBeUndefined();
+  });
+
+  test("a side chat that could not be copied is given the words, also later", async () => {
+    const sideChat = { kind: "sideChat" as const, text: "Nod: built", attachments: [], fork: { conversationID: "main", messageID: "" } };
+    const engine = new FakeEngine();
+    engine.failsToFork = true;
+    const first = chat(engine, { sideChat });
+    await first.runtime.start();
+    expect(engine.started?.systemAppend).toContain("Nod: built");
+    const later = new FakeEngine();
+    await chat(later, { sideChat, root: first.root, resume: "conv-1" }).runtime.start();
+    expect(later.started?.systemAppend).toContain("Nod: built");
+  });
+});
+
+describe("undoing a stopped turn", () => {
+  async function stopped(setup: (cwd: string) => { file: string; after: string }) {
+    const engine = new FakeEngine();
+    const it = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" } });
+    const { file, after } = setup(it.cwd);
+    engine.queueTurn(writes(file, after));
+    await it.runtime.start();
+    await it.runtime.handle({ type: "send", text: "go", delivery: "queue", attachments: [] });
+    await until(() => existsSync(file) && readFileSync(file, "utf8") === after);
+    await it.runtime.handle({ type: "stop" });
+    await it.runtime.whenIdle();
+    return { ...it, engine, file };
+  }
+
+  test("puts the file back and tells the agent", async () => {
+    const it = await stopped((cwd) => {
+      writeFileSync(join(cwd, "A.swift"), "old\n");
+      return { file: join(cwd, "A.swift"), after: "new\n" };
+    });
+    await it.runtime.handle({ type: "undoEdits", turn: 1 });
+    expect(readFileSync(it.file, "utf8")).toBe("old\n");
+    expect(it.all("hunkResolved").at(-1)?.decision).toBe("reject");
+    await it.say("next");
+    expect(it.engine.turns.at(-1)).toContain("undid the edits of the stopped turn");
+    await expect(it.runtime.handle({ type: "undoEdits", turn: 1 })).rejects.toThrow("can no longer be undone");
+  });
+
+  test("removes a file the turn made", async () => {
+    const it = await stopped((cwd) => ({ file: join(cwd, "New.swift"), after: "new\n" }));
+    await it.runtime.handle({ type: "undoEdits", turn: 1 });
+    expect(existsSync(it.file)).toBe(false);
+  });
+
+  test("touches nothing when a file has changed since", async () => {
+    const it = await stopped((cwd) => {
+      writeFileSync(join(cwd, "A.swift"), "old\n");
+      return { file: join(cwd, "A.swift"), after: "new\n" };
+    });
+    writeFileSync(it.file, "mine\n");
+    await expect(it.runtime.handle({ type: "undoEdits", turn: 1 })).rejects.toThrow("has changed since");
+    expect(readFileSync(it.file, "utf8")).toBe("mine\n");
+  });
+});
+
+describe("stopping one command", () => {
+  const started: ChildProcess[] = [];
+  afterEach(() => started.splice(0).forEach((child) => child.kill("SIGKILL")));
+
+  test("ends what began since, with its children, and nothing older", async () => {
+    const older = spawn("sleep", ["30"]);
+    started.push(older);
+    await tick(2600);
+    const since = Date.now();
+    const command = spawn("sh", ["-c", "sleep 30; true"]);
+    started.push(command);
+    await tick(200);
+    expect(await stopProcessesSince(since)).toBe(true);
+    await until(() => command.exitCode !== null || command.signalCode !== null);
+    expect(older.exitCode ?? older.signalCode).toBeNull();
+  }, 10_000);
+
+  test("says so when nothing runs, such as before the command was allowed", async () => {
+    await tick(2600);
+    expect(await stopProcessesSince(Date.now())).toBe(false);
+  }, 10_000);
+
+  test("reads every form of elapsed time", () => {
+    expect(["00:07", "01:02:03", "2-00:00:01"].map(elapsedSeconds)).toEqual([7, 3723, 172_801]);
+  });
+
+  test("is refused while its permission is not settled", async () => {
+    const engine = new FakeEngine();
+    engine.queueTurn(async (cb) => {
+      cb.toolCall("c1", "Bash", { command: "rm -rf build" });
+      await cb.authorize({ intent: { kind: "shell", command: "rm -rf build" } });
+      return { lastMessage: "ok" };
+    });
+    const { runtime, all } = chat(engine);
+    await runtime.start();
+    await runtime.handle({ type: "send", text: "go", delivery: "queue", attachments: [] });
+    await until(() => all("permissionAsked").length > 0);
+    await expect(runtime.handle({ type: "stopCommand", callID: "c1" })).rejects.toThrow("not started yet");
+    await runtime.handle({ type: "resolvePermission", askID: all("permissionAsked")[0]!.askID, decision: "deny" });
+    await runtime.whenIdle();
+  });
+
+  test("is refused for a command that is over", async () => {
+    const { runtime } = chat(new FakeEngine());
+    await runtime.start();
+    await expect(runtime.handle({ type: "stopCommand", callID: "none" })).rejects.toThrow("already over");
+  });
+});
+
+describe("the Claude engine", () => {
+  const callbacks = new Proxy({}, { get: () => () => undefined }) as unknown as TurnCallbacks;
+
+  function claude() {
+    const opened: Options[] = [];
+    const replies: { uuid: string }[] = [];
+    const query = ((args: { prompt: AsyncIterable<unknown>; options: Options }) => {
+      opened.push(args.options);
+      let isOpen = true;
+      return {
+        async *[Symbol.asyncIterator]() {
+          for await (const _ of args.prompt) {
+            if (!isOpen) return;
+            const { uuid } = replies.shift()!;
+            yield { type: "assistant", uuid, parent_tool_use_id: null, message: { id: uuid, content: [{ type: "text", text: "ok" }], usage: {} } };
+            yield { type: "result", subtype: "success", result: "ok", total_cost_usd: 0.1, usage: {}, modelUsage: {} };
+          }
+        },
+        interrupt: async () => {},
+        setModel: async () => {},
+        close: () => void (isOpen = false),
+      } as unknown as Query;
+    }) as unknown as typeof import("@anthropic-ai/claude-agent-sdk").query;
+    const engine = new ClaudeEngine({ apiKey: "sk-test", configDir: mkdtempSync(join(tmpdir(), "nod-cfg-")), query });
+    const say = async (uuid: string) => {
+      replies.push({ uuid });
+      await engine.runTurn("hi", [], callbacks);
+      return engine.mark!;
+    };
+    return { engine, opened, say };
+  }
+
+  test("goes back to the entry before a turn, and to an empty conversation before the first", async () => {
+    const { engine, opened, say } = claude();
+    const { conversationID } = await engine.start({ cwd: "/tmp" });
+    expect(opened[0]).toMatchObject({ sessionId: conversationID });
+    const first = await say("a1");
+    const second = await say("a2");
+    expect(engine.endMark).toBe("a2");
+    expect((await engine.rewind(second)).conversationID).toBe(conversationID);
+    expect(opened[1]).toMatchObject({ resume: conversationID, resumeSessionAt: "a1" });
+    const fresh = await engine.rewind(first);
+    expect(fresh.conversationID).not.toBe(conversationID);
+    expect(opened[2]).toMatchObject({ sessionId: fresh.conversationID });
+    expect(opened[2]?.resume).toBeUndefined();
+  });
+
+  test("a copy ends at its mark, and can go back to where it began", async () => {
+    const { engine, opened, say } = claude();
+    const { conversationID } = await engine.start({ cwd: "/tmp", forkFrom: "main", forkAt: "a7" });
+    expect(opened[0]).toMatchObject({ resume: "main", forkSession: true, sessionId: conversationID, resumeSessionAt: "a7" });
+    const session = await engine.rewind(await say("b1"));
+    expect(opened[1]).toMatchObject({ resume: "main", forkSession: true, sessionId: session.conversationID, resumeSessionAt: "a7" });
+  });
+
+  test("a copy that ends before the first message is empty", async () => {
+    const { engine, opened } = claude();
+    await engine.start({ cwd: "/tmp", forkFrom: "main", forkAt: "empty" });
+    expect(opened[0]?.resume).toBeUndefined();
+    const again = claude();
+    await again.engine.start({ cwd: "/tmp", forkFrom: "middle", forkAt: "copy:main@a7" });
+    expect(again.opened[0]).toMatchObject({ resume: "main", resumeSessionAt: "a7" });
+  });
+});

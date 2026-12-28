@@ -16,6 +16,8 @@ extension NodChatFeature {
       let name = parts.first.map(String.init) ?? ""
       let argument = parts.count > 1 ? String(parts[1]) : ""
       switch name {
+      case "plan":
+        return planCommand(&state, argument)
       case "compact":
         state.draft = ""
         return command(.compact, state)
@@ -43,6 +45,7 @@ extension NodChatFeature {
     let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
     state.draft = ""
     state.attachments = []
+    state.shownVersions = [:]
     state.expectMessage()
     return command(.send(send), state)
   }
@@ -56,8 +59,8 @@ extension NodChatFeature {
     let agreed = state.rulesToKeep.removeValue(forKey: resolved.askID)
     let patterns =
       agreed ?? (ask.kind == .shell ? NodAlwaysRule.rules(for: ask).first?.patterns ?? [] : [])
-    return .run { _ in
-      for pattern in patterns { await nodSettings.addAllowlistPattern(pattern) }
+    return .run { [project = state.projectPath] _ in
+      for pattern in patterns { await nodSettings.addAllowlistPattern(pattern, project) }
     }
   }
 

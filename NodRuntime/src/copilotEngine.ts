@@ -53,7 +53,7 @@ export interface CopilotEngineOptions {
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
-  readonly canFork = false;
+  readonly canFork = true;
   readonly reportsHelpers = false;
   private client?: CopilotClient;
   private session?: CopilotSession;
@@ -67,15 +67,17 @@ export class CopilotEngine implements Engine {
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
   private injectedSteer?: string;
+  private config: SessionConfig = {};
+  mark?: string;
 
   constructor(private readonly options: CopilotEngineOptions) {}
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
     this.effort = start.effort;
-    const client = this.makeClient(start.cwd);
+    const client = this.client ?? this.makeClient(start.cwd);
+    if (!this.client) await client.start();
     this.client = client;
-    await client.start();
     const config: SessionConfig = {
       model: start.model,
       workingDirectory: start.cwd,
@@ -102,12 +104,42 @@ export class CopilotEngine implements Engine {
         },
       },
     };
-    const session = start.resume
-      ? await client.resumeSession(start.resume, config)
-      : await client.createSession({ ...config, sessionId: randomUUID() });
-    this.session = session;
-    session.on((event) => this.onEvent(event));
+    this.config = config;
+    const resume = start.resume ?? (start.forkFrom ? await this.copy(client, start.forkFrom, start.forkAt) : undefined);
+    this.use(resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() }));
     this.model = start.model ?? (await this.currentModel()) ?? "default";
+    return { conversationID: this.session!.sessionId, model: this.model };
+  }
+
+  private use(session: CopilotSession): void {
+    this.session = session;
+    session.on((event) => {
+      if (this.session === session) this.onEvent(event);
+    });
+  }
+
+  private async copy(client: CopilotClient, sessionId: string, toEventId?: string): Promise<string> {
+    return (await client.rpc.sessions.fork({ sessionId, ...(toEventId ? { toEventId } : {}) })).sessionId;
+  }
+
+  async rewind(mark: string): Promise<undefined> {
+    if (!this.session) throw new Error("Copilot session is not running.");
+    await this.session.rpc.history.truncate({ eventId: mark });
+    this.mark = undefined;
+  }
+
+  async restart(): Promise<EngineSession> {
+    const old = this.session;
+    const session = await this.client!.createSession({
+      ...this.config,
+      model: this.model === "default" ? undefined : this.model,
+      ...(this.effort ? { reasoningEffort: this.effort } : {}),
+      sessionId: randomUUID(),
+    });
+    this.use(session);
+    this.mark = undefined;
+    this.contextUsed = 0;
+    await old?.disconnect().catch(() => {});
     return { conversationID: session.sessionId, model: this.model };
   }
 
@@ -134,6 +166,7 @@ export class CopilotEngine implements Engine {
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     const session = this.session;
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
+    this.mark = undefined;
     return new Promise<TurnResult>((resolve) => {
       this.turn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
       session
@@ -238,6 +271,9 @@ export class CopilotEngine implements Engine {
     // Sub-agent traffic stays inside its parent's card.
     if (typeof data?.parentToolCallId === "string") return;
     switch (event.type) {
+      case "user.message":
+        if (turn) this.mark ??= event.id;
+        return;
       case "assistant.message_delta": {
         const id = String(data.messageId);
         turn?.streamed.add(id);

@@ -19,6 +19,7 @@ struct SideGitForms: Equatable {
     var files: [SideDiffFile]
     var takesFiles = true
     var hasCommits: Bool
+    var subjects: [String] = []
 
     var canCreate: Bool {
       !request.title.allSatisfy(\.isWhitespace) && (hasCommits || (takesFiles && !files.isEmpty))
@@ -31,12 +32,28 @@ struct SideGitForms: Equatable {
   var failure: SideGitFailure?
   /// What is being done, while it is.
   var work: String?
+  /// Nod is writing a first version.
+  var isWriting = false
   /// The newest line, for the foot of the tab.
   var note: NodGitNote?
 
   var isOpen: Bool { commit != nil || pullRequest != nil || failure != nil }
 
   /// What only changes the cards.
+  /// Nod's version comes later. What the person typed meanwhile stays.
+  mutating func write(_ message: String, over plain: String) {
+    isWriting = false
+    if commit?.message == plain { commit?.message = message }
+  }
+
+  mutating func write(_ request: SidePullRequest, over plain: SidePullRequest) {
+    isWriting = false
+    guard pullRequest?.request.title == plain.title, pullRequest?.request.body == plain.body
+    else { return }
+    pullRequest?.request.title = request.title
+    pullRequest?.request.body = request.body
+  }
+
   // swiftlint:disable:next cyclomatic_complexity
   mutating func edit(_ action: SideGitAction) {
     switch action {
@@ -75,6 +92,15 @@ struct SideGitForms: Equatable {
     case .filesToggled:
       pullRequest?.takesFiles.toggle()
 
+    case .messageWritten(let message, let plain):
+      write(message, over: plain)
+
+    case .pullRequestWritten(let request, let plain):
+      write(request, over: plain)
+
+    case .wordsFailed:
+      isWriting = false
+
     case .working(let work):
       self.work = work
 
@@ -84,6 +110,7 @@ struct SideGitForms: Equatable {
       } else if work == nil {
         commit = nil
         pullRequest = nil
+        isWriting = false
       }
 
     case .branchRead(let branch):
@@ -102,11 +129,14 @@ enum SideGitAction: Equatable {
   case branchRead(SideBranch)
   case commitTapped
   case commitReady(SideGitForms.Commit)
+  case messageWritten(String, over: String)
   case messageChanged(String)
   case fileTicked(String)
   case commitConfirmed(pushes: Bool)
   case pullRequestTapped
   case pullRequestReady(SideGitForms.PullRequest)
+  case pullRequestWritten(SidePullRequest, over: SidePullRequest)
+  case wordsFailed
   case titleChanged(String)
   case bodyChanged(String)
   case draftToggled
@@ -136,6 +166,35 @@ extension SideDiffFeature {
         await send(.git(.failed(.commit(error.localizedDescription))))
       }
 
+    case .commitReady(let form):
+      state.git.edit(action)
+      guard state.git.commit?.message == form.message, !form.files.isEmpty else { return .none }
+      state.git.isWriting = true
+      return .run { send in
+        guard let message = await words.commitMessage(form.files) else {
+          await send(.git(.wordsFailed))
+          return
+        }
+        await send(.git(.messageWritten(message, over: form.message)))
+      }
+      .cancellable(id: CancelID.words, cancelInFlight: true)
+
+    case .pullRequestReady(let form):
+      state.git.edit(action)
+      state.git.isWriting = true
+      let (directory, plain) = (state.directory, form.request)
+      return .run { send in
+        let files = (try? await client.load(directory, .branch)) ?? form.files
+        guard !files.isEmpty,
+          let request = await words.pullRequest(form.subjects, files)
+        else {
+          await send(.git(.wordsFailed))
+          return
+        }
+        await send(.git(.pullRequestWritten(request, over: plain)))
+      }
+      .cancellable(id: CancelID.words, cancelInFlight: true)
+
     case .commitConfirmed(let pushes):
       guard state.git.work == nil, let form = state.git.commit, form.canCommit else {
         return .none
@@ -153,7 +212,7 @@ extension SideDiffFeature {
             .pullRequestReady(
               .init(
                 request: SideGitWords.pullRequest(subjects: subjects, branch: branch, files: files),
-                files: files, hasCommits: !subjects.isEmpty))))
+                files: files, hasCommits: !subjects.isEmpty, subjects: subjects))))
       }
 
     case .createConfirmed:

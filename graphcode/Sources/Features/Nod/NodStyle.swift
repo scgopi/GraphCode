@@ -23,7 +23,7 @@ enum NodStyle {
   static let removed = NodTokens.Palette.textRemoved
 
   static let columnWidth = NodTokens.Width.block
-  static let mono = Font.system(size: 12, design: .monospaced)
+  @MainActor static var mono: Font { .nod(size: 12, design: .monospaced) }
 }
 
 /// The design's three button weights: filled blue for the one thing to do, a quiet
@@ -34,10 +34,10 @@ struct NodButtonStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 13, weight: weight == .primary ? .semibold : .regular))
+      .font(.nod(size: 13, weight: weight == .primary ? .semibold : .regular))
       .foregroundStyle(foreground)
       .padding(.horizontal, 12)
-      .frame(height: 28)
+      .frame(minHeight: 28)
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
           .fill(background.opacity(configuration.isPressed ? 0.7 : 1))
@@ -66,7 +66,7 @@ struct NodButtonStyle: ButtonStyle {
 struct NodLinkButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 13))
+      .font(.nod(size: 13))
       .foregroundStyle(NodStyle.actionInk.opacity(configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
   }
@@ -78,7 +78,7 @@ struct NodChip<Label: View>: View {
 
   var body: some View {
     label
-      .font(.system(size: 12))
+      .font(.nod(size: 12))
       .foregroundStyle(NodStyle.secondary)
       .padding(.horizontal, 7)
       .padding(.vertical, 2)
@@ -90,10 +90,10 @@ struct NodChip<Label: View>: View {
 struct NodTintedButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 13, weight: .semibold))
+      .font(.nod(size: 13, weight: .semibold))
       .foregroundStyle(NodStyle.actionInk)
       .padding(.horizontal, 12)
-      .frame(height: 30)
+      .frame(minHeight: 30)
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(NodTokens.Palette.surfaceTinted.opacity(configuration.isPressed ? 0.7 : 1))

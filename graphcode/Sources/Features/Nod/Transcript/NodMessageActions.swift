@@ -7,19 +7,58 @@ struct NodPromptTools: View {
   let sentAt: Date
   let markdown: NodMarkdown
   let source: String
+  let link: String
+  @Binding var isForking: Bool
+  /// `nil` where the engine cannot go back to this message.
+  var onEdit: (() -> Void)?
+  var onFork: (() -> Void)?
 
   var body: some View {
-    HStack {
+    HStack(spacing: 12) {
       Text("Sent \(NodMoment.dayAndTime(sentAt))")
-        .font(.system(size: 12))
+        .font(.nod(size: 12))
         .foregroundStyle(NodStyle.muted)
-      Spacer()
-      NodCopyAnswerButton(markdown: { markdown }, source: source)
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceMenu))
-        .overlay(
-          RoundedRectangle(cornerRadius: 8).stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
+      HStack(spacing: 2) {
+        NodCopyAnswerButton(markdown: { markdown }, source: source, link: link)
+        if let onEdit { NodToolButton(title: "Edit", symbol: "pencil", action: onEdit) }
+        if let onFork {
+          NodForkButton(title: "Fork from here", isForking: $isForking, onFork: onFork)
+        }
+      }
+      .padding(3)
+      .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceMenu))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8).stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
     }
+    .lineLimit(1)
+  }
+}
+
+struct NodForkButton: View {
+  let title: String
+  @Binding var isForking: Bool
+  let onFork: () -> Void
+  /// Only where the side chat knows what the fork would: at the end of the chat.
+  var onAskOnSide: (() -> Void)?
+
+  var body: some View {
+    NodToolButton(title: title, symbol: "arrow.triangle.branch") { isForking = true }
+      .popover(isPresented: $isForking, arrowEdge: .bottom) {
+        VStack(spacing: 0) {
+          NodMenuRow(
+            symbol: "arrow.triangle.branch",
+            title: Text("Fork into a new loop beside this one"), action: onFork)
+          if let onAskOnSide {
+            NodMenuRow(symbol: "bubble.left", title: Text("Fork into a side chat"), hint: "⌘D") {
+              isForking = false
+              onAskOnSide()
+            }
+          }
+        }
+        .padding(6)
+        .frame(width: 334 * max(NodTextSize.shared.scale, 1))
+        .background(NodTokens.Palette.surfaceMenu)
+      }
   }
 }
 
@@ -27,6 +66,7 @@ struct NodPromptTools: View {
 struct NodCopyAnswerButton: View {
   let markdown: () -> NodMarkdown
   let source: String
+  let link: String
 
   @State private var isCopied = false
 
@@ -44,7 +84,9 @@ struct NodCopyAnswerButton: View {
     .contextMenu {
       Button("Copy") { NodClipboard.copy(source, rich: markdown().plainRichText) }
       Button("Copy as Markdown") { NodClipboard.copy(source) }
+        .keyboardShortcut("c", modifiers: [.command, .shift])
       Button("Copy as plain text") { NodClipboard.copy(markdown().plainRichText.string) }
+      Button("Copy link to this message") { NodClipboard.copy(link) }
     }
     .accessibilityLabel("Copy")
   }
@@ -96,6 +138,7 @@ struct NodAnswerActions: View {
   let answer: NodAnswer
   let isShown: Bool
   let isSideChat: Bool
+  let link: String
   @Binding var isForking: Bool
   let markdown: () -> NodMarkdown
   let onAddToMain: () -> Void
@@ -116,7 +159,7 @@ struct NodAnswerActions: View {
       if isSideChat {
         Button(action: onAddToMain) {
           HStack(spacing: 7) {
-            Image(systemName: "arrow.right").font(.system(size: 11))
+            Image(systemName: "arrow.right").font(.nod(size: 11))
             Text("Add to main chat")
           }
         }
@@ -124,20 +167,18 @@ struct NodAnswerActions: View {
         .help("Put this answer into the main message box as a quote. It does not send.")
         .padding(.leading, 6)
       }
-      NodCopyAnswerButton(markdown: markdown, source: answer.message.text)
+      NodCopyAnswerButton(markdown: markdown, source: answer.message.text, link: link)
       if !isSideChat {
-        if answer.isNewest {
-          NodToolButton(title: isShort ? "Fork" : "Fork from here", symbol: "arrow.triangle.branch")
-          {
-            isForking = true
-          }
-          .popover(isPresented: $isForking, arrowEdge: .bottom) { forkMenu }
+        if answer.canFork {
+          NodForkButton(
+            title: isShort ? "Fork" : "Fork from here", isForking: $isForking, onFork: onFork,
+            onAskOnSide: answer.isNewest ? onAskOnSide : nil)
         }
         NodToolButton(
           title: isShort ? "Side chat" : "Ask on the side", symbol: "bubble.left",
           action: onAskOnSide)
       }
-      Text(when).font(.system(size: 12)).foregroundStyle(NodStyle.muted).padding(.leading, 6)
+      Text(when).font(.nod(size: 12)).foregroundStyle(NodStyle.muted).padding(.leading, 6)
       Spacer(minLength: 0)
     }
     .lineLimit(1)
@@ -148,21 +189,6 @@ struct NodAnswerActions: View {
     guard let endedAt = answer.endedAt else { return "" }
     let took = NodChatPresentation.elapsed(seconds: Int(answer.seconds))
     return NodMoment.time(endedAt) + (answer.seconds >= 1 ? ", took \(took)" : "")
-  }
-
-  private var forkMenu: some View {
-    VStack(spacing: 0) {
-      NodMenuRow(
-        symbol: "arrow.triangle.branch", title: Text("Fork into a new loop beside this one"),
-        action: onFork)
-      NodMenuRow(symbol: "bubble.left", title: Text("Fork into a side chat"), hint: "⌘D") {
-        isForking = false
-        onAskOnSide()
-      }
-    }
-    .padding(6)
-    .frame(width: 334)
-    .background(NodTokens.Palette.surfaceMenu)
   }
 }
 
@@ -184,8 +210,8 @@ struct NodWordsDivider: View {
       }
       line
     }
-    .font(.system(size: 13))
-    .frame(height: 22)
+    .font(.nod(size: 13))
+    .frame(minHeight: 22)
   }
 
   private var line: some View {

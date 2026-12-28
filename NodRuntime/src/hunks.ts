@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, relative } from "node:path";
 import { applyHunk, hunkHeader, hunks, hunkStats, type Hunk } from "./diff";
 import type { EventLog } from "./eventLog";
 import { realPath } from "./permissions";
@@ -11,6 +11,8 @@ export interface StagedHunk {
   hunk: Hunk;
   turn: number;
   autoAccepted: boolean;
+  /** The edit made the file. */
+  isNew: boolean;
   state: "pending" | "accepted" | "rejected" | "commented";
   note?: string;
 }
@@ -60,7 +62,7 @@ export class HunkStager {
    */
   async stageEdit(file: string, after: string, turn: number, auto: boolean): Promise<EditOutcome> {
     const before = readOr(file);
-    const staged = hunks(before, after).map((hunk) => this.stage(file, hunk, turn, auto));
+    const staged = hunks(before, after).map((hunk) => this.stage(file, hunk, turn, auto, !existsSync(file)));
     if (auto) return { allAccepted: true, hunks: staged, feedback: "" };
     await Promise.all(staged.map((h) => this.decided(h.id)));
     const result = outcome(staged, this.worktree);
@@ -127,13 +129,37 @@ export class HunkStager {
     if (late) this.onLateDecision?.(h);
   }
 
-  private stage(file: string, hunk: Hunk, turn: number, auto: boolean): StagedHunk {
+  /** Takes back everything a turn wrote, or nothing when one of the files has changed since. */
+  undoTurn(turn: number): string[] {
+    const landed = [...this.staged.values()].filter((h) => h.turn === turn && h.state === "accepted");
+    const texts = new Map<string, string>();
+    for (const h of [...landed].reverse()) {
+      try {
+        texts.set(h.file, applyHunk(texts.get(h.file) ?? readFileSync(h.file, "utf8"), h.hunk, true));
+      } catch {
+        throw new Error(`${basename(h.file)} has changed since, so nothing was undone.`);
+      }
+    }
+    for (const [file, text] of texts) {
+      if (text === "" && landed.some((h) => h.file === file && h.isNew)) rmSync(file);
+      else writeFile(file, text);
+    }
+    for (const h of landed) {
+      h.state = "rejected";
+      this.log.append({ type: "hunkResolved", hunkID: h.id, decision: "reject" });
+    }
+    this.closeTurn(turn);
+    return [...texts.keys()].map((file) => relative(this.worktree, realPath(file)));
+  }
+
+  private stage(file: string, hunk: Hunk, turn: number, auto: boolean, isNew: boolean): StagedHunk {
     const staged: StagedHunk = {
       id: `h${this.nextID++}`,
       file,
       hunk,
       turn,
       autoAccepted: auto,
+      isNew,
       state: auto ? "accepted" : "pending",
     };
     this.staged.set(staged.id, staged);

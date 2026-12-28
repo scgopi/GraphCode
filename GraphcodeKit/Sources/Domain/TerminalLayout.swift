@@ -277,6 +277,10 @@ public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
     case terminal
     case diff
     case chat
+    /// The loop itself: what it is wired to, its summary and its board.
+    case loop
+    /// What a helper of the chat wrote. `url` is the helper's id.
+    case helper
   }
 
   /// A terminal's zmx session, a side chat's state directory, a browser's live page.

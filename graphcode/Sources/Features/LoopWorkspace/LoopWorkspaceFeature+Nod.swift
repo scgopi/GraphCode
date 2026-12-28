@@ -15,9 +15,12 @@ extension LoopWorkspaceFeature {
       return openInShellTab(&state, command: command)
 
     case .forkAsSibling(let messageID):
-      let conversationID = state.nodChat?.transcript.session?.conversationID
+      guard let transcript = state.nodChat?.transcript,
+        let place = transcript.forkPlace(messageID)
+      else { return .none }
+      let conversationID = transcript.session?.conversationID
       return nodGraphEffect(state) { send in
-        _ = try await nodGraphActions.fork(node, graph, messageID, conversationID, send)
+        _ = try await nodGraphActions.fork(node, graph, place, conversationID, send)
       }
 
     case .runPlanAsComposite(let planID):
@@ -47,6 +50,9 @@ extension LoopWorkspaceFeature {
 
     case .show(let target):
       return .send(.side(.linkOpened(target)))
+
+    case .helperOpened(let id, let title):
+      return .send(.side(.helperOpened(id, title: title)))
 
     case .sideChat, .sideChatReopened, .addToMainChat, .mentionsNeeded, .restartNeeded,
       .runtimeNeeded:

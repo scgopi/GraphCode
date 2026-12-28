@@ -39,6 +39,10 @@ final class NodListModel {
   @ObservationIgnored var scrollToRow: (String, CGFloat) -> Void = { _, _ in }
   /// Goes to a heading of the newest reply that has it.
   @ObservationIgnored var scrollToHeading: (String) -> Void = { _ in }
+  /// Goes to a message, and marks it for two seconds.
+  @ObservationIgnored var goToMessage: (String) -> Void = { _ in }
+  /// The next file, link or picture of the message the keyboard is on, or of the newest one.
+  @ObservationIgnored var quickLook: () -> Bool = { false }
   @ObservationIgnored var moveKey: (Int) -> Void = { _ in }
   @ObservationIgnored var moveQuestion: (Int) -> Void = { _ in }
   @ObservationIgnored var keyedRow: () -> NodRow? = { nil }
@@ -63,7 +67,7 @@ struct NodMessageList<RowView: View>: NSViewRepresentable {
     if model.slots.revision != slots.revision { model.slots = slots }
     controller.links = links
     controller.makeRow = { AnyView(row($0)) }
-    controller.setWidth(width)
+    controller.setSize(width: width, scale: input.style.scale)
     controller.submit(input)
   }
 }
@@ -82,6 +86,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
 
   private(set) var rows: [NodRow] = []
   private var paneWidth: CGFloat = 0
+  private var scale: CGFloat = 1
   private var heights: [String: (row: NodRow, height: CGFloat)] = [:]
   private let ruler = NodTextLayout()
   private let hostRuler = NSHostingView(rootView: AnyView(EmptyView()))
@@ -93,6 +98,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   private var isBuilding = false
   private var followsEnd = true
   private var isAdjusting = false
+  private var looked: Look?
 
   init(model: NodListModel) {
     self.model = model
@@ -136,6 +142,8 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     model.scrollToBottom = { [weak self] in self?.goToEnd() }
     model.scrollToRow = { [weak self] in self?.go(toRow: $0, below: $1) }
     model.scrollToHeading = { [weak self] in self?.go(toHeading: $0) }
+    model.goToMessage = { [weak self] in self?.go(toMessage: $0) }
+    model.quickLook = { [weak self] in self?.quickLook() ?? false }
     model.moveKey = { [weak self] in self?.moveKey(by: $0) }
     model.moveQuestion = { [weak self] in self?.moveQuestion(by: $0) }
     model.keyedRow = { [weak self] in
@@ -313,6 +321,14 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       go(toRow: row.id, below: NodTokens.Space.xl - layout.top(of: place))
       return
     }
+  }
+
+  private func go(toMessage row: String) {
+    go(toRow: row, below: 70)
+    guard let index = rows.firstIndex(where: { $0.id == row }),
+      let cell = table.view(atColumn: 0, row: index, makeIfNecessary: true) as? NodRowCell
+    else { return }
+    cell.mark()
   }
 
   /// The height the last scroll was made for. AppKit measures rows late and moves the page
@@ -503,10 +519,48 @@ extension NodMessageListController {
     }
   }
 
+  /// Where the last look was, so that the next one goes on from there.
+  private struct Look: Equatable {
+    var row: String
+    var place: Int
+  }
+
+  private func quickLook() -> Bool {
+    let turn =
+      model.keyRow.flatMap { id in rows.first { $0.id == id }?.turn }
+      ?? rows.last { $0.turn != .max }?.turn
+    var places: [Look] = []
+    for row in rows where row.turn == turn {
+      switch row.content {
+      case .prose(let text):
+        places += text.nodAddresses.map { Look(row: row.id, place: $0) }
+      case .images(let pictures):
+        places += pictures.indices.map { Look(row: row.id, place: $0) }
+      default: break
+      }
+    }
+    guard !places.isEmpty else { return false }
+    let next = looked.flatMap(places.firstIndex(of:)).map { ($0 + 1) % places.count } ?? 0
+    let look = places[next]
+    looked = look
+    guard let index = rows.firstIndex(where: { $0.id == look.row }) else { return false }
+    let frame = table.rect(ofRow: index)
+    if !scroll.contentView.bounds.intersects(frame) || frame.height > 200 {
+      go(toRow: look.row, below: 120)
+    }
+    if case .images(let pictures) = rows[index].content {
+      links.showPicture(pictures[look.place])
+    } else if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: true) as? NodRowCell {
+      cell.look(at: look.place)
+    }
+    return true
+  }
+
   // MARK: Sizes
 
-  func setWidth(_ width: CGFloat) {
-    guard width > 0, abs(width - paneWidth) > 0.5 else { return }
+  func setSize(width: CGFloat, scale: CGFloat) {
+    guard width > 0, abs(width - paneWidth) > 0.5 || scale != self.scale else { return }
+    self.scale = scale
     let isFirst = paneWidth == 0
     let anchor = anchor()
     paneWidth = width
@@ -559,10 +613,10 @@ extension NodMessageListController {
     case .code(let code): return CGFloat(code.source.utf8.count { $0 == 10 } + 1) * 21 + 52
     case .table(let table):
       return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
-    case .prompt(let message, _, _, _):
+    case .prompt(let message, _, _, _, _):
       return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.toolsHeight
     case .rule: return 1
-    case .activity, .note, .stopped, .status, .divider: return 22
+    case .activity, .note, .stopped, .status, .divider, .sources: return 22
     case .changedFiles(let changes):
       return NodChangedFilesView.headerHeight
         + CGFloat(changes.files.count) * NodChangedFilesView.rowHeight
@@ -661,6 +715,21 @@ final class NodRowCell: NSView {
 
   func showMarks(_ marks: NodMarks) { text?.marks = marks }
 
+  func look(at character: Int) { text?.look(at: character) }
+
+  /// Two seconds, for somebody who followed a link here.
+  func mark() {
+    let view = NodMarkView(frame: marked)
+    addSubview(view)
+    NSAccessibility.post(element: self, notification: .layoutChanged)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { view.removeFromSuperview() }
+  }
+
+  private var marked: NSRect {
+    NSRect(
+      x: leading - 8, y: gap - 4, width: contentWidth + 16, height: max(bounds.height - gap, 0) + 8)
+  }
+
   func showText(_ string: NSAttributedString, links: NodLinkHandler) {
     let view =
       text
@@ -692,4 +761,17 @@ final class NodRowCell: NSView {
     text?.frame = frame
     host?.frame = frame
   }
+}
+
+private final class NodMarkView: NSView {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.backgroundColor = NodInk.selected.withAlphaComponent(0.45).cgColor
+    layer?.cornerRadius = NodTokens.Radius.panel
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

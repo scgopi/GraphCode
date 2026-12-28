@@ -6,7 +6,8 @@ enum NodLinkText {
   static let longest = 56
 
   static func make(
-    _ text: String, address: String, attributes: [NSAttributedString.Key: Any]
+    _ text: String, address: String, attributes: [NSAttributedString.Key: Any],
+    facts: NodFileFacts = NodFileFacts()
   ) -> NSAttributedString {
     guard let link = NodLink(address) else { return refused(text, address, attributes) }
     var linked = attributes
@@ -31,14 +32,41 @@ enum NodLinkText {
       } else {
         result.append(NSAttributedString(string: short(url), attributes: linked))
       }
-    case .app:
+    case .app(let url):
+      if let place = NodMessageLink(url), place.message != nil {
+        linked[.nodCopyAs] = isBare ? address : nil
+        let words = isBare ? "an earlier message" : text
+        return NSAttributedString(string: words, attributes: linked)
+      }
       result.append(icon(.loop, attributes))
     default: break
     }
     if result.length == 0 || link.isApp {
       result.append(NSAttributedString(string: text, attributes: linked))
     }
+    if case .web(let url) = link {
+      if let state = NodPullRequests.address(url).flatMap({ facts.pullRequests[$0] }) {
+        let word = NSMutableAttributedString(attributedString: note(" \(state)", attributes))
+        word.addAttribute(.nodCopyAs, value: "", range: NSRange(location: 0, length: word.length))
+        result.append(word)
+      }
+      if let number = facts.sources[url.absoluteString] {
+        result.append(raised(number, linked))
+      }
+    }
     return result
+  }
+
+  private static func raised(_ number: Int, _ linked: [NSAttributedString.Key: Any])
+    -> NSAttributedString
+  {
+    let size = (linked[.font] as? NSFont)?.pointSize ?? 16
+    var attributes = linked
+    attributes[.font] = NSFont.monospacedDigitSystemFont(ofSize: size * 0.7, weight: .regular)
+    attributes[.baselineOffset] = size * 0.35
+    attributes[.underlineStyle] = nil
+    attributes[.nodCopyAs] = ""
+    return NSAttributedString(string: "\u{2009}\(number)", attributes: attributes)
   }
 
   private static func icon(
@@ -64,7 +92,8 @@ enum NodLinkText {
     -> NSAttributedString
   {
     var attributes = attributes
-    attributes[.font] = NSFont.systemFont(ofSize: 13)
+    let size = (attributes[.font] as? NSFont)?.pointSize ?? 16
+    attributes[.font] = NSFont.systemFont(ofSize: (size * 13 / 16).rounded())
     attributes[.foregroundColor] = NodInk.secondary
     attributes[.underlineStyle] = nil
     return NSAttributedString(string: text, attributes: attributes)

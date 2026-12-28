@@ -15,6 +15,13 @@ export class FakeEngine implements Engine {
   offeredEfforts: NodEffort[] = [];
   effort?: NodEffort;
   helpersStopped = 0;
+  mark?: string;
+  endMark?: string;
+  rewinds: string[] = [];
+  /** What `rewind` returns, as an engine that has to open another session does. */
+  reopened?: EngineSession;
+  restarts = 0;
+  failsToFork = false;
   private abort?: () => void;
 
   constructor(
@@ -32,6 +39,7 @@ export class FakeEngine implements Engine {
   }
 
   async start(options: EngineStart): Promise<EngineSession> {
+    if (options.forkFrom && this.failsToFork) throw new Error("no such session");
     this.started = options;
     if (options.model) this.model = options.model;
     return { conversationID: options.resume ?? "conv-1", model: this.model };
@@ -39,6 +47,8 @@ export class FakeEngine implements Engine {
 
   async runTurn(text: string, _attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     this.turns.push(text);
+    this.mark = `before-${this.turns.length}`;
+    this.endMark = `after-${this.turns.length}`;
     const script = this.scripts.shift() ?? (() => ({ lastMessage: "ok" }));
     const interrupted = new Promise<TurnResult>((resolve) => {
       this.abort = () => resolve({ lastMessage: "", interrupted: true });
@@ -46,6 +56,16 @@ export class FakeEngine implements Engine {
     const result = await Promise.race([Promise.resolve(script(callbacks, text, this)), interrupted]);
     this.abort = undefined;
     return result;
+  }
+
+  async rewind(mark: string): Promise<EngineSession | undefined> {
+    this.rewinds.push(mark);
+    return this.reopened;
+  }
+
+  async restart(): Promise<EngineSession> {
+    this.restarts += 1;
+    return { conversationID: `conv-${this.restarts + 1}`, model: this.model };
   }
 
   async interrupt(): Promise<void> {

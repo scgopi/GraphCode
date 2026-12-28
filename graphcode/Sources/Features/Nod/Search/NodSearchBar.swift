@@ -12,7 +12,7 @@ struct NodSearchBar: View {
     HStack(spacing: 12) {
       if !isNarrow {
         Text("Finds text in folded steps too, and opens them")
-          .font(.system(size: 12.5))
+          .font(.nod(size: 12.5))
           .foregroundStyle(NodStyle.secondary)
       }
       Spacer(minLength: 0)
@@ -20,7 +20,7 @@ struct NodSearchBar: View {
     }
     .padding(.leading, isNarrow ? 16 : 24)
     .padding(.trailing, 14)
-    .frame(height: 46)
+    .frame(minHeight: 46)
     .background(NodTokens.Palette.surfaceSidebar)
     .overlay(alignment: .bottom) { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
     .accessibilityElement(children: .contain)
@@ -29,7 +29,7 @@ struct NodSearchBar: View {
 
   private var field: some View {
     HStack(spacing: 8) {
-      Image(systemName: "magnifyingglass").font(.system(size: 12))
+      Image(systemName: "magnifyingglass").font(.nod(size: 12))
         .foregroundStyle(NodStyle.secondary)
       NodSearchField(
         text: $search.query, focusRequest: search.focusRequests, onEditing: { isEditing = $0 },
@@ -37,7 +37,7 @@ struct NodSearchBar: View {
       )
       .frame(width: 150, height: 18)
       Text(search.count)
-        .font(.system(size: 12.5))
+        .font(.nod(size: 12.5))
         .monospacedDigit()
         .foregroundStyle(NodStyle.muted)
         .fixedSize()
@@ -50,7 +50,7 @@ struct NodSearchBar: View {
     }
     .padding(.leading, 10)
     .padding(.trailing, 4)
-    .frame(height: 32)
+    .frame(minHeight: 32)
     .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceMenu))
     .overlay(
       RoundedRectangle(cornerRadius: 8)
@@ -60,7 +60,7 @@ struct NodSearchBar: View {
 
   private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+      Image(systemName: symbol).font(.nod(size: 11, weight: .medium))
         .foregroundStyle(NodStyle.secondary)
         .frame(width: 26, height: 26)
         .contentShape(Rectangle())

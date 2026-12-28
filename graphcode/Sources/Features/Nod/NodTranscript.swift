@@ -29,6 +29,8 @@ struct NodTranscript: Equatable {
     var wasInterrupted = false
     /// Folded into a "Compacted N turns" divider; the originals stay readable.
     var isCompacted = false
+    /// The turn whose message was sent again as this one's.
+    var replaces: Int?
 
     var wasStopped: Bool { ended?.stopped == true }
 
@@ -113,6 +115,9 @@ struct NodTranscript: Equatable {
 
   private(set) var session: Session?
   var turns: [Turn] = []
+  /// What the chat went back over, by the number of its first turn.
+  private(set) var replaced: [Int: [Turn]] = [:]
+  private var nextReplaces: Int?
   /// Accepted with `delivery: queue` while a turn was running; each one starts a turn of
   /// its own once the current one ends.
   var queued: [NodEvent.UserMessage] = []
@@ -177,6 +182,7 @@ struct NodTranscript: Equatable {
     case .turnEnded(let ended): endTurn(ended, at: record.at)
     case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
+    case .rewound(let rewound): rewind(rewound)
     case .activity(let activity): self.activity = activity.line
     case .options(let options): self.options = options
     case .queueChanged(let queue): replaceQueue(queue.items)
@@ -232,6 +238,7 @@ struct NodTranscript: Equatable {
     finishedPremiumRequests = totalPremiumRequests
     usage?.costUSD = nil
     usage?.premiumRequests = nil
+    if let session, session.engine != started.engine { forgetMarks() }
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID)
     clearFailure([.signInExpired, .engineError])
@@ -243,6 +250,8 @@ struct NodTranscript: Equatable {
     if started.origin.carriesPrompt, !queued.isEmpty {
       turn.prompt = queued.removeFirst()
       if turn.prompt?.id == heldMessage { heldMessage = nil }
+      turn.replaces = nextReplaces
+      nextReplaces = nil
     }
     turns.append(turn)
     clearFailure([.spendCap, .permissionUnavailable])
@@ -262,6 +271,18 @@ struct NodTranscript: Equatable {
       turns[index].isCompacted = true
     }
     clearFailure([.contextFull])
+  }
+
+  private mutating func rewind(_ rewound: NodEvent.Rewound) {
+    guard let start = turns.firstIndex(where: { $0.number >= rewound.fromTurn }) else { return }
+    replaced[turns[start].number] = Array(turns[start...])
+    nextReplaces = turns[start].number
+    turns.removeSubrange(start...)
+  }
+
+  /// The places belong to a conversation this engine does not have.
+  private mutating func forgetMarks() {
+    for index in turns.indices { turns[index].ended?.mark = nil }
   }
 
   private mutating func recordGoalCheck(_ check: NodEvent.GoalCheck) {

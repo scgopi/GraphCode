@@ -195,7 +195,7 @@ struct GraphcodeCommands: Commands {
   }
 
   private var railTitle: String {
-    (store.openLoop?.isRailVisible ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
+    (store.openLoop?.showsLoopPanel ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
   }
 
   private var isChatInFront: Bool { store.openLoop?.isChatInFront == true }

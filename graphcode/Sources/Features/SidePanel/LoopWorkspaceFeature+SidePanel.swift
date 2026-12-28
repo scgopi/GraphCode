@@ -34,6 +34,9 @@ enum SidePanelAction: Equatable {
   /// A file, page or change named in a chat.
   case linkOpened(NodLinkTarget)
   case fileQuoted(NodQuote)
+  /// ⌥G: the loop itself, its wires and its board. Again puts it away.
+  case loopToggled
+  case helperOpened(String, title: String)
   /// The edge between the two chats was moved. `nil` puts it back in the middle.
   case splitMoved(Double?)
 }
@@ -43,6 +46,16 @@ extension LoopWorkspaceFeature.State {
   var workingDirectory: String {
     node.worktreeBinding?.worktreePath
       ?? (projectPath.hasPrefix("graphcode://") ? NSHomeDirectory() : projectPath)
+  }
+
+  /// "Always allow" is kept by project. A loop with no folder shares the Mac's own list.
+  var allowlistProject: String? { projectPath.hasPrefix("graphcode://") ? nil : projectPath }
+
+  var showsLoopPanel: Bool { hasSidePanel ? isLoopTabShown : isRailVisible }
+
+  /// ⌥G's tab is the one in the panel.
+  var isLoopTabShown: Bool {
+    layout.side.isVisible && layout.side.selectedTab?.kind == .loop
   }
 
   var hasSidePanel: Bool { node.backend.surface == .chat }
@@ -126,12 +139,15 @@ extension LoopWorkspaceFeature {
 
     case .opened(let kind):
       let shown = state.layout.side.tabs.first {
-        $0.kind == kind && [.diff, .files].contains(kind)
+        $0.kind == kind && [.diff, .files, .loop].contains(kind)
       }
       let tab = kind == .chat ? newSideChat(state) : SidePanelTab(kind: kind)
       show(shown ?? tab, in: &state)
       persist(state)
       return kind == .files ? refreshFiles(state) : .none
+
+    case .loopToggled, .helperOpened:
+      return loopTab(&state, action)
 
     case .linkOpened(let target):
       let effect = open(target, &state)
@@ -195,6 +211,25 @@ extension LoopWorkspaceFeature {
     }
     persist(state)
     return .none
+  }
+
+  private func loopTab(_ state: inout State, _ action: SidePanelAction) -> Effect<Action> {
+    switch action {
+    case .loopToggled:
+      guard state.isLoopTabShown, let tab = state.layout.side.selectedTab else {
+        return .send(.side(.opened(.loop)))
+      }
+      return .send(.side(.tabClosed(tab.id)))
+
+    case .helperOpened(let id, let title):
+      let open = state.layout.side.tabs.first { $0.kind == .helper && $0.url == id }
+      show(open ?? SidePanelTab(kind: .helper, url: id, title: title), in: &state)
+      persist(state)
+      return .none
+
+    default:
+      return .none
+    }
   }
 
   private func sideChat(_ state: inout State, _ action: SidePanelAction) -> Effect<Action> {
@@ -325,7 +360,7 @@ extension LoopWorkspaceFeature {
       state.sideChats[id: id]?.editPolicy = policy
       return nodChatDelegate(&state, delegate)
     case .editGoal, .forkAsSibling, .runPlanAsComposite, .graphCommand, .messageLoop, .sideChat,
-      .sideChatReopened:
+      .sideChatReopened, .helperOpened:
       state.sideChats[id: id]?.sendError = "That works in the main chat only."
       return .none
     }
@@ -376,6 +411,7 @@ extension LoopWorkspaceFeature {
       show(shown(.diff), in: &state)
       return path.map { .send(.sideDiff(.fileWanted($0))) } ?? .none
     case .loop(let url):
+      if let place = NodMessageLink(url) { return .send(.railTargetTapped(place.loop)) }
       return .run { _ in await openURL(url) }
     }
   }
@@ -526,7 +562,7 @@ extension LoopWorkspaceFeature {
     case .terminal:
       terminalSurfaceClient.retire([id])
       terminalSurfaceClient.killSessions([id], state.projectPath)
-    case .diff, .files:
+    case .diff, .files, .loop, .helper:
       break
     case .chat:
       effect = keepChat(tab, in: &state)
@@ -561,6 +597,7 @@ extension LoopWorkspaceFeature {
     chat.defaultModel = main?.model
     chat.directory = state.workingDirectory
     chat.files = main?.files
+    chat.projectPath = state.allowlistProject
     chat.editPolicy = main?.editPolicy ?? nodSettings.current().editsInWorktree
     return chat
   }

@@ -43,7 +43,7 @@ struct NodThinkingView: View {
               Text(paragraph)
             }
           }
-          .font(.system(size: 14))
+          .font(.nod(size: 14))
           .lineSpacing(4)
           .foregroundStyle(NodStyle.secondary)
           .textSelection(.enabled)
@@ -100,10 +100,10 @@ struct NodFoldLine: View {
 
   private var words: some View {
     Text(text)
-      .font(NodTokens.Typography.activity.font)
+      .font(NodTokens.Typography.activity.scaledFont)
       .foregroundStyle(isHovering ? NodStyle.ink : NodStyle.secondary)
       .lineLimit(1)
-      .frame(height: 22)
+      .frame(minHeight: 22)
   }
 }
 
@@ -125,7 +125,7 @@ struct NodChecklistView: View {
           isOpen: isOpen, onToggle: onToggle)
       } else {
         Text("\(done) of \(list.items.count) done")
-          .font(.system(size: 13))
+          .font(.nod(size: 13))
           .foregroundStyle(NodStyle.secondary)
           .padding(.bottom, 6)
       }
@@ -143,13 +143,13 @@ struct NodChecklistView: View {
     return HStack(alignment: .firstTextBaseline, spacing: 10) {
       mark(item.status)
       Text(item.text)
-        .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
+        .font(.nod(size: 15, weight: isCurrent ? .semibold : .regular))
         .foregroundStyle(
-          isCurrent ? NodStyle.ink : item.status == .done ? NodStyle.secondary : NodStyle.body
+          isCurrent ? NodStyle.ink : item.status == .done ? NodStyle.muted : NodStyle.body
         )
         .fixedSize(horizontal: false, vertical: true)
       if isCurrent {
-        Text("in progress").font(.system(size: 13)).foregroundStyle(NodStyle.muted)
+        Text("in progress").font(.nod(size: 13)).foregroundStyle(NodStyle.muted)
       }
       Spacer(minLength: 0)
     }
@@ -162,7 +162,7 @@ struct NodChecklistView: View {
     Group {
       switch status {
       case .done:
-        Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+        Image(systemName: "checkmark").font(.nod(size: 11, weight: .semibold))
           .foregroundStyle(NodStyle.secondary)
           .accessibilityLabel("Done")
       case .current where !isFinished:
@@ -185,13 +185,15 @@ struct NodHelpersView: View {
   let opened: Set<String>
   let onToggle: (String) -> Void
   let onStop: (() -> Void)?
+  /// Shows what a helper wrote in the panel beside the chat.
+  var onOpenBeside: ((NodTranscript.Helper) -> Void)?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(title)
-        .font(.system(size: 14))
+        .font(.nod(size: 14))
         .foregroundStyle(NodStyle.body)
-        .frame(height: 22)
+        .frame(minHeight: 22)
         .padding(.bottom, 2)
       ForEach(group.helpers) { helper in
         row(helper)
@@ -231,25 +233,29 @@ struct NodHelpersView: View {
       HStack(spacing: 10) {
         mark(helper.status)
         Text(helper.title)
-          .font(.system(size: 14, weight: .semibold))
+          .font(.nod(size: 14, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .layoutPriority(1)
         Text(line(helper))
-          .font(.system(size: 13))
+          .font(.nod(size: 13))
           .foregroundStyle(helper.status == .failed ? NodStyle.failed : NodStyle.secondary)
         Spacer(minLength: 0)
         time(helper)
         if !helper.texts.isEmpty {
-          NodCardLink(title: isOpen ? "Close" : "Open") { onToggle(helper.id) }
-            .accessibilityLabel("\(isOpen ? "Close" : "Open") \(helper.title)")
+          NodCardLink(title: isOpen ? "Close" : "Open") {
+            if let onOpenBeside, !isOpen { onOpenBeside(helper) } else { onToggle(helper.id) }
+          }
+          .accessibilityLabel("\(isOpen ? "Close" : "Open") \(helper.title)")
         }
       }
       .lineLimit(1)
-      .frame(height: 24)
+      .frame(minHeight: 24)
       if isOpen {
         VStack(alignment: .leading, spacing: 10) {
           ForEach(Array(helper.texts.enumerated()), id: \.offset) { _, text in
-            NodMarkdownView(markdown: NodMarkdown(text, style: NodMarkdownStyle(isNarrow: true)))
+            NodMarkdownView(
+              markdown: NodMarkdown(
+                text, style: NodMarkdownStyle(isNarrow: true, scale: NodTextSize.shared.scale)))
           }
         }
         .padding(.leading, 26)
@@ -278,7 +284,7 @@ struct NodHelpersView: View {
       case .stopped: RoundedRectangle(cornerRadius: 2).frame(width: 8, height: 8)
       }
     }
-    .font(.system(size: 11, weight: .semibold))
+    .font(.nod(size: 11, weight: .semibold))
     .foregroundStyle(NodStyle.secondary)
     .frame(width: 16)
     .accessibilityHidden(true)
@@ -291,7 +297,7 @@ struct NodHelpersView: View {
         Text(NodChatPresentation.elapsed(seconds: Int(seconds)))
       }
     }
-    .font(.system(size: 13).monospacedDigit())
+    .font(.nod(size: 13).monospacedDigit())
     .foregroundStyle(NodStyle.muted)
   }
 }

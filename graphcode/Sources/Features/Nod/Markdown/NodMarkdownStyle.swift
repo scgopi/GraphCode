@@ -125,6 +125,18 @@ extension NSAttributedString {
     return found
   }
 
+  /// Where each file and link begins.
+  var nodAddresses: [Int] {
+    var found: [Int] = []
+    var last: String?
+    enumerateAttributes(in: NSRange(location: 0, length: length)) { _, range, _ in
+      let address = nodAddress(at: range.location)
+      if let address, address != last { found.append(range.location) }
+      last = address
+    }
+    return found
+  }
+
   func nodAddress(at index: Int) -> String? {
     guard index >= 0, index < length else { return nil }
     let attributes = attributes(at: index, effectiveRange: nil)

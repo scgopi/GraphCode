@@ -39,6 +39,7 @@ const everyEvent: NodEvent[] = [
   { type: "options", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
   { type: "mailDraft", draftID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", text: "402" },
   { type: "compacted", fromTurn: 1, throughTurn: 9 },
+  { type: "rewound", fromTurn: 2, throughTurn: 4 },
   { type: "activity", line: "Running swift test · turn 4" },
   { type: "failure", kind: "spendCap", message: "m" },
 ];
@@ -62,11 +63,15 @@ test.skipIf(!swiftc)(
     expect(commands.map((c) => c.type)).toEqual([
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
       "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
-      "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "runPlan",
+      "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
+      "stopCommand", "startFresh", "runPlan",
     ]);
+    expect(commands[20]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
+    expect(commands[21]).toEqual({ type: "undoEdits", turn: 3 });
+    expect(commands[22]).toEqual({ type: "stopCommand", callID: "c1" });
     expect(commands[11]).toEqual({ type: "answerQuestion", askID: "q1", answers: [{ questionID: "1", choices: ["A", "B"] }] });
     expect(commands[17]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
-    expect(commands[20]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
+    expect(commands[24]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
     expect(commands[0]).toMatchObject({ delivery: "steer", attachments: [{ kind: "loopTranscript", reference: "A1", label: "Pricing" }] });
     expect(commands[4]).toMatchObject({ steps: [{ files: ["A.swift"], size: "small", editedByHuman: true }] });
   },

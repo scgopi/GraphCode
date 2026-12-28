@@ -47,10 +47,8 @@ struct NodMessageBoxTests {
   func theArrowKeysAndReturnPickFromTheMenu() async {
     let store = makeStore(state(doneLog))
     await store.send(.draftChanged("/"))
-    await store.send(.menuMoved(1))
-    await store.send(.menuMoved(1))
-    await store.send(.menuMoved(1))
-    #expect(store.state.menu?.selected == .command(NodSlashCommand.all[3]))
+    for _ in 0..<4 { await store.send(.menuMoved(1)) }
+    #expect(store.state.menu?.selected == .command(NodSlashCommand.all[4]))
     await store.send(.returnPressed)
     await store.receive(\.menuItemChosen)
     await store.receive(\.slashCommandChosen)
@@ -120,7 +118,7 @@ struct NodMessageBoxTests {
     #expect(NodChatPhase(state(doneLog)) == .ready)
 
     let notes = rows(log).compactMap { row -> String? in
-      if case .stopped(let text, _) = row.content { return text } else { return nil }
+      if case .stopped(let text, _, _) = row.content { return text } else { return nil }
     }
     #expect(notes.count == 1)
     #expect(notes.first?.hasPrefix("You stopped Nod, ") == true)

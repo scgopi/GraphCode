@@ -7,6 +7,8 @@ struct NodSignInView: View {
   @State var engine: NodEngine
   /// A chat that has begun belongs to the engine it began with.
   let isEngineFixed: Bool
+  /// Whether new chats begin with what is chosen here.
+  let setsDefault: Bool
   let onSignedIn: () -> Void
   let onLater: () -> Void
 
@@ -15,26 +17,28 @@ struct NodSignInView: View {
 
   init(
     model: @autoclosure @escaping () -> NodSetupModel, engine: NodEngine,
-    isEngineFixed: Bool = false, onSignedIn: @escaping () -> Void, onLater: @escaping () -> Void
+    isEngineFixed: Bool = false, setsDefault: Bool = true, onSignedIn: @escaping () -> Void,
+    onLater: @escaping () -> Void
   ) {
     _model = State(wrappedValue: model())
     _engine = State(wrappedValue: engine)
     self.isEngineFixed = isEngineFixed
+    self.setsDefault = setsDefault
     self.onSignedIn = onSignedIn
     self.onLater = onLater
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(isEngineFixed ? "Sign in again" : "Choose how Nod signs in")
-        .font(.system(size: 24, weight: .semibold))
+      Text(!setsDefault ? "Sign in" : isEngineFixed ? "Sign in again" : "Choose how Nod signs in")
+        .font(.nod(size: 24, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
       Text(
         isEngineFixed
           ? "Nod carries on with this chat once it is signed in."
           : "Nod uses models from one of these. You can change it later in Settings."
       )
-      .font(.system(size: 15))
+      .font(.nod(size: 15))
       .foregroundStyle(NodStyle.body)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.top, 8)
@@ -70,7 +74,7 @@ struct NodSignInView: View {
   }
 
   private func finish() {
-    model.selectEngine(engine)
+    if setsDefault { model.selectEngine(engine) }
     onSignedIn()
   }
 
@@ -93,12 +97,12 @@ struct NodSignInView: View {
     } label: {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Image(systemName: engine == value ? "largecircle.fill.circle" : "circle")
-          .font(.system(size: 13))
+          .font(.nod(size: 13))
           .foregroundStyle(engine == value ? NodStyle.action : NodStyle.secondary)
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          Text(title).font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
           Text(detail)
-            .font(.system(size: 13))
+            .font(.nod(size: 13))
             .lineSpacing(4)
             .foregroundStyle(NodStyle.secondary)
             .multilineTextAlignment(.leading)
@@ -132,16 +136,16 @@ struct NodSignInView: View {
 
   private var anthropic: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("API key").font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+      Text("API key").font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
       HStack(spacing: 8) {
         SecureField("sk-ant-…", text: $model.apiKeyDraft)
           .textFieldStyle(.plain)
-          .font(.system(size: 14, design: .monospaced))
+          .font(.nod(size: 14, design: .monospaced))
           .foregroundStyle(NodStyle.ink)
           .focused($isKeyFocused)
           .onSubmit(check)
           .padding(.horizontal, 12)
-          .frame(height: 36)
+          .frame(minHeight: 36)
           .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceRaised))
           .overlay(
             RoundedRectangle(cornerRadius: 8)
@@ -154,14 +158,14 @@ struct NodSignInView: View {
       }
       HStack(spacing: 7) {
         Image(systemName: model.apiKeyError == nil ? "lock" : "exclamationmark.triangle")
-          .font(.system(size: 12))
+          .font(.nod(size: 12))
         Text(
           model.apiKeyError
             ?? "Kept in the Keychain on this Mac. GraphCode never sends it anywhere but Anthropic."
         )
         .fixedSize(horizontal: false, vertical: true)
       }
-      .font(.system(size: 13))
+      .font(.nod(size: 13))
       .foregroundStyle(model.apiKeyError == nil ? NodStyle.secondary : NodStyle.failed)
       later.padding(.leading, -12).padding(.top, 4)
     }
@@ -193,13 +197,13 @@ struct NodSignInView: View {
       switch model.copilotPhase {
       case .waiting(let code): device(code)
       case .failed(let message):
-        Text(message).font(.system(size: 13)).foregroundStyle(NodStyle.failed)
+        Text(message).font(.nod(size: 13)).foregroundStyle(NodStyle.failed)
           .fixedSize(horizontal: false, vertical: true)
       case .idle where !model.canStartDeviceFlow && !model.isSignedIn(.copilotSDK):
         Text(
           "This build cannot sign in to GitHub. Run “copilot login” in a terminal, then come back."
         )
-        .font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+        .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
         .fixedSize(horizontal: false, vertical: true)
       default: EmptyView()
       }
@@ -209,16 +213,16 @@ struct NodSignInView: View {
   private func device(_ code: CopilotDeviceFlow.DeviceCode) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Rectangle().fill(NodStyle.hairline).frame(height: 1)
-      Text("GitHub asks for this code").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+      Text("GitHub asks for this code").font(.nod(size: 12)).foregroundStyle(NodStyle.secondary)
       HStack(spacing: 14) {
         Text(code.userCode)
-          .font(.system(size: 24, design: .monospaced))
+          .font(.nod(size: 24, design: .monospaced))
           .foregroundStyle(NodStyle.ink)
           .textSelection(.enabled)
         Button("Copy code") { model.copyToPasteboard(code.userCode) }
           .buttonStyle(NodButtonStyle(weight: .secondary))
         Text("Enter it at github.com/login/device. This screen closes when GitHub answers.")
-          .font(.system(size: 13))
+          .font(.nod(size: 13))
           .foregroundStyle(NodStyle.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }

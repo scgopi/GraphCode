@@ -64,20 +64,20 @@ struct NodInlineMailCard: View {
       Text(headline).foregroundStyle(NodStyle.secondary)
       Spacer(minLength: 8)
       if let receivedAt {
-        Text(NodMoment.time(receivedAt)).font(.system(size: 12)).foregroundStyle(NodStyle.muted)
+        Text(NodMoment.time(receivedAt)).font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
       }
     }
-    .font(.system(size: 13))
+    .font(.nod(size: 13))
     .lineLimit(1)
   }
 
   @ViewBuilder private var reply: some View {
     if let repliedAt {
       HStack(spacing: 8) {
-        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+        Image(systemName: "checkmark").font(.nod(size: 10, weight: .semibold))
         Text("Reply sent, \(NodMoment.time(repliedAt))")
       }
-      .font(.system(size: 13))
+      .font(.nod(size: 13))
       .foregroundStyle(NodStyle.secondary)
       .padding(.top, 10)
     } else {

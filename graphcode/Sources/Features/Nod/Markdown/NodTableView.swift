@@ -54,7 +54,7 @@ struct NodTableView: View {
       if hiddenColumns > 0 {
         HStack(spacing: 12) {
           Text("\(hiddenColumns) more column\(hiddenColumns == 1 ? "" : "s") to the right")
-            .font(NodTokens.Typography.hint.font)
+            .font(NodTokens.Typography.hint.scaledFont)
             .foregroundStyle(NodStyle.muted)
           Spacer()
           NodToolButton(title: "Open wide", symbol: "arrow.left.and.right") {
@@ -122,13 +122,13 @@ struct NodToolLabel: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      Image(systemName: symbol).font(.system(size: 11))
+      Image(systemName: symbol).font(.nod(size: 11))
       Text(title)
     }
-    .font(NodTokens.Typography.hint.font)
+    .font(NodTokens.Typography.hint.scaledFont)
     .foregroundStyle(NodStyle.secondary)
     .padding(.horizontal, 6)
-    .frame(height: 24)
+    .frame(minHeight: 24)
     .contentShape(Rectangle())
   }
 }
@@ -159,24 +159,24 @@ struct NodWideTableView: View {
       HStack(spacing: 16) {
         Button(action: onClose) {
           HStack(spacing: 8) {
-            Image(systemName: "chevron.left").font(.system(size: 11, weight: .medium))
+            Image(systemName: "chevron.left").font(.nod(size: 11, weight: .medium))
             Text("Back to chat")
           }
-          .font(.system(size: 13))
+          .font(.nod(size: 13))
           .foregroundStyle(NodStyle.body)
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         Text(title)
-          .font(.system(size: 13, weight: .semibold))
+          .font(.nod(size: 13, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .lineLimit(1)
         Spacer(minLength: 8)
         HStack(spacing: 8) {
-          Image(systemName: "magnifyingglass").font(.system(size: 11))
+          Image(systemName: "magnifyingglass").font(.nod(size: 11))
           TextField("Find in table", text: $query).textFieldStyle(.plain)
         }
-        .font(.system(size: 13))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.secondary)
         .padding(.horizontal, 10)
         .frame(width: 194, height: 28)
@@ -184,7 +184,8 @@ struct NodWideTableView: View {
           RoundedRectangle(cornerRadius: NodTokens.Radius.button)
             .fill(NodTokens.Palette.surfaceRaised))
         NodCopyButton { shown.markdown() }
-        Text("Esc closes").font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.muted)
+        Text("Esc closes").font(NodTokens.Typography.hint.scaledFont).foregroundStyle(
+          NodStyle.muted)
       }
       .padding(.horizontal, 24)
       .frame(height: 48)
@@ -195,7 +196,7 @@ struct NodWideTableView: View {
           NodTableGridView(table: shown)
           if shown.rows.isEmpty {
             Text("No rows contain “\(query)”.")
-              .font(.system(size: 13)).foregroundStyle(NodStyle.muted).padding(.top, 14)
+              .font(.nod(size: 13)).foregroundStyle(NodStyle.muted).padding(.top, 14)
           }
         }
         .padding(.horizontal, 24)
@@ -225,7 +226,7 @@ struct NodWideTableView: View {
       .nodPlainMenu()
       Spacer()
       Text("\(shown.rows.count) rows")
-        .font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.muted)
+        .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
     }
     .padding(.leading, -6)
   }

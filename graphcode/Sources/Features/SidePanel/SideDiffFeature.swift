@@ -67,11 +67,12 @@ struct SideDiffFeature {
     }
   }
 
-  private enum CancelID { case load, wait }
+  enum CancelID { case load, wait, words }
 
   @Dependency(\.sideDiffClient) var client
   @Dependency(\.continuousClock) var clock
   @Dependency(\.sideGitClient) var gitClient
+  @Dependency(\.sideWordsClient) var words
   @Dependency(\.date.now) var now
 
   static func key(_ path: String, _ line: SideDiffFile.Line) -> String {

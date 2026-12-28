@@ -245,8 +245,11 @@ private struct SideCommitForm: View {
         .buttonStyle(NodButtonStyle(weight: .plain))
         .disabled(store.git.work != nil)
       Spacer(minLength: 4)
-      Text(store.git.work ?? branch?.name.map { "To \($0)" } ?? "")
-        .font(.system(size: 13)).foregroundStyle(NodStyle.muted).lineLimit(1)
+      Text(
+        store.git.work ?? (store.git.isWriting ? "Nod is writing a message" : nil)
+          ?? branch?.name.map { "To \($0)" } ?? ""
+      )
+      .font(.system(size: 13)).foregroundStyle(NodStyle.muted).lineLimit(1)
     }
     .disabled(store.git.work != nil)
   }
@@ -291,7 +294,7 @@ private struct SidePullRequestForm: View {
       Button("Cancel") { store.send(.git(.closed)) }
         .buttonStyle(NodButtonStyle(weight: .plain))
       Spacer(minLength: 4)
-      if let work = store.git.work {
+      if let work = store.git.work ?? (store.git.isWriting ? "Nod is writing" : nil) {
         Text(work).font(.system(size: 13)).foregroundStyle(NodStyle.muted)
       }
     }

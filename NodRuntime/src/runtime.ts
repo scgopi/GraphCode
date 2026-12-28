@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import type { Authorization, Engine, EngineFailure, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import type { Authorization, Engine, EngineFailure, EngineSession, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -18,7 +18,9 @@ import {
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
+import { readPast } from "./past";
 import type { PresenceReporter } from "./presence";
+import { stopProcessesSince } from "./processes";
 import {
   ADDED_COMMANDS,
   efforts,
@@ -98,7 +100,11 @@ interface Kept {
   model?: string;
   effort?: NodEffort;
   mode?: NodMode;
+  note?: string;
+  isCopy?: boolean;
 }
+
+const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
@@ -115,6 +121,16 @@ export class NodRuntime {
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
   private turn = 0;
+  /** Where the conversation stood before each turn it can still go back to. */
+  private marks = new Map<number, string>();
+  private goalMetAt = 0;
+  private isStartingFresh = false;
+  /** A side chat that began as a copy of the main one, and so knows what was said there. */
+  private isCopy = false;
+  /** A stopped turn whose edits can still be taken back. */
+  private undoable?: number;
+  /** What the agent has to know, sent ahead of the next message. */
+  private note?: string;
   private running?: Promise<void>;
   private busy = false;
   private stopRequested = false;
@@ -124,6 +140,8 @@ export class NodRuntime {
   /** Set once the goal holds: later turns are follow-up chat, never sent back to the goal. */
   private goalMet = false;
   private toolStarts = new Map<string, { tool: string; at: number }>();
+  /** Steps whose permission is not settled yet. */
+  private deciding = 0;
   private recentTools: string[] = [];
   private lastUsage?: UsageReport;
   private runCostBaseline = 0;
@@ -212,24 +230,39 @@ export class NodRuntime {
   async start(firstPrompt?: string): Promise<void> {
     const { engine, log, presence, nodeID, cwd } = this.options;
     const { sideChat } = this.options;
-    const notes = [
-      this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
-      sideChat ? sideChatNote(sideChat, engine.canFork) : undefined,
-    ].filter(Boolean);
+    const past = readPast(log.path);
+    this.turn = past.lastTurn;
+    // A conversation belongs to the engine it was had with. Another one is told what was said.
+    const isForeign = Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind;
+    const resume = isForeign ? undefined : this.options.resume;
     const inherit = this.options.resume ? undefined : this.options.inherit;
-    const kept = this.options.resume ? this.kept() : {};
+    const kept: Kept = this.options.resume ? this.kept() : {};
+    if (isForeign) kept.model = undefined;
+    if (resume) this.marks = past.marks;
+    this.note = isForeign && past.words ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${past.words}\n</earlier>` : kept.note;
     this.chosenModel = kept.model;
     this.effort = kept.effort;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
-    const session = await engine.start({
-      cwd,
-      model: kept.model ?? this.options.model,
-      effort: this.effort,
-      resume: this.options.resume,
-      forkFrom: this.options.resume ? undefined : (inherit ?? sideChat)?.fork?.conversationID,
-      systemAppend: notes.length ? notes.join("\n\n") : undefined,
-      mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
-    });
+    const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
+    const open = (copies: boolean) => {
+      this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
+      const notes = [
+        this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
+        sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
+      ].filter(Boolean);
+      return engine.start({
+        cwd,
+        model: kept.model ?? this.options.model,
+        effort: this.effort,
+        resume,
+        ...(resume ? { resumeMark: past.endMark } : {}),
+        forkFrom: copies ? fork?.conversationID : undefined,
+        ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
+        systemAppend: notes.length ? notes.join("\n\n") : undefined,
+        mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
+      });
+    };
+    const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.conversationID = session.conversationID;
     this.model = session.model;
     log.append({
@@ -237,7 +270,7 @@ export class NodRuntime {
       engine: engine.kind,
       model: session.model,
       conversationID: session.conversationID,
-      resumed: Boolean(this.options.resume),
+      resumed: Boolean(resume),
     });
     this.writeConversation();
     this.sayOptions();
@@ -312,6 +345,22 @@ export class NodRuntime {
       case "stopHelpers":
         await this.options.engine.stopHelpers();
         return;
+      case "stopCommand":
+        await this.stopCommand(command.callID);
+        return;
+      case "undoEdits": {
+        if (this.busy || this.undoable !== command.turn) throw new Error("These edits can no longer be undone here. The Diff tab still shows them.");
+        const files = this.stager.undoTurn(command.turn);
+        this.undoable = undefined;
+        this.addNote(`[graphcode] The human undid the edits of the stopped turn. These files are as they were before it: ${files.join(", ")}.`);
+        return;
+      }
+      case "editMessage":
+        await this.sendAgain(command.turn, command.text, command.attachments);
+        return;
+      case "startFresh":
+        this.startFresh();
+        return;
       case "holdQueued":
         this.queued(command.id).held = true;
         this.sayQueue();
@@ -345,9 +394,123 @@ export class NodRuntime {
       case "markGoalDone":
         if (!this.goal) throw new Error("this loop has no goal");
         this.goal.markDone();
-        if (!this.busy && (await this.goal.check(this.turn, { lastMessage: "", toolResults: [] })).met) this.goalMet = true;
+        if (!this.busy && (await this.goal.check(this.turn, { lastMessage: "", toolResults: [] })).met) this.holdGoal();
         return;
     }
+  }
+
+  private refuseWhileWorking(): void {
+    if (this.busy || this.running || this.queue.length > 0) throw new Error("Nod is still working. Stop it first.");
+  }
+
+  /** Holds back the queue while the conversation itself is being changed. */
+  private async alone<T>(work: () => Promise<T>): Promise<T> {
+    this.refuseWhileWorking();
+    let done = () => {};
+    this.running = new Promise((resolve) => (done = resolve));
+    try {
+      return await work();
+    } finally {
+      this.running = undefined;
+      done();
+    }
+  }
+
+  private async sendAgain(turn: number, text: string, attachments: NodAttachment[]): Promise<void> {
+    const { engine, log } = this.options;
+    const mark = this.marks.get(turn);
+    if (mark === undefined) throw new Error("Nod can no longer go back to this message. Send it as a new one.");
+    try {
+      const session = await this.alone(() => engine.rewind(mark));
+      log.append({ type: "rewound", fromTurn: turn, throughTurn: this.turn });
+      for (const later of [...this.marks.keys()]) if (later >= turn) this.marks.delete(later);
+      if (session) this.adopt(session, true);
+      if (this.goalMetAt >= turn) this.goalMet = false;
+      this.undoable = undefined;
+    } catch (error) {
+      this.pump();
+      throw error;
+    }
+    const waiting = this.queue.splice(0);
+    this.send(text, "queue", attachments, "user");
+    this.queue.push(...waiting);
+  }
+
+  /** Answers at once: writing the summary takes longer than anybody waits for a command. */
+  private startFresh(): void {
+    this.refuseWhileWorking();
+    void this.writeSummary().catch((error) =>
+      this.fail({ kind: "engineError", message: `Nod could not write a summary, so this chat goes on as it was. ${errorMessage(error)}` }),
+    );
+  }
+
+  private async writeSummary(): Promise<void> {
+    const { engine, log, presence } = this.options;
+    this.isStartingFresh = true;
+    try {
+      await this.alone(async () => {
+        void presence.presence("busy", "writing a summary");
+        log.append({ type: "activity", line: "Writing a summary of this chat" });
+        const nothing = () => {};
+        const result = await engine.runTurn(SUMMARY_REQUEST, [], {
+          ...this.callbacks(this.turn),
+          text: nothing,
+          toolCall: nothing,
+          toolResult: nothing,
+          thinking: nothing,
+          helper: nothing,
+          helperText: nothing,
+          compacted: nothing,
+          takeSteer: () => undefined,
+          authorize: async () => ({ allow: false, message: "Use no tools. Write only the summary." }),
+          askQuestions: async () => ({ message: "Ask nothing. Write only the summary." }),
+        });
+        const summary = result.lastMessage.trim();
+        if (result.interrupted) throw new Error("You stopped it.");
+        if (result.failure || !summary) throw new Error(result.failure?.message ?? "It came back empty.");
+        const session = await engine.restart();
+        this.note = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
+        this.adopt(session, false);
+        this.marks.clear();
+        this.undoable = undefined;
+        if (this.turn > 0) log.append({ type: "compacted", fromTurn: 1, throughTurn: this.turn });
+        if (this.lastUsage) this.recordUsage({ ...this.lastUsage, ...(this.lastUsage.costUSD === undefined ? {} : { costUSD: 0 }), contextUsed: 0 });
+      });
+    } finally {
+      this.isStartingFresh = false;
+      void presence.presence("idle");
+      this.pump();
+    }
+  }
+
+  /** The engine opened another session, which counts its costs from nothing. */
+  private adopt(session: EngineSession, resumed: boolean): void {
+    const { engine, log, presence, nodeID, cwd } = this.options;
+    this.conversationID = session.conversationID;
+    this.costSoFar = 0;
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed });
+    this.sayOptions();
+    this.writeConversation();
+    presence.sessionID(nodeID, session.conversationID, cwd);
+  }
+
+  private addNote(note: string): void {
+    this.note = [this.note, note].filter(Boolean).join("\n\n");
+    this.writeConversation();
+  }
+
+  private async stopCommand(callID: string): Promise<void> {
+    const call = this.toolStarts.get(callID);
+    if (!call) throw new Error("This command is already over.");
+    if (this.toolStarts.size > 1) throw new Error("Several steps are running at once. Stop Nod to end them all.");
+    if (this.deciding > 0) throw new Error("This command has not started yet.");
+    if (!(await stopProcessesSince(call.at))) throw new Error("This command could not be stopped by itself. Stop Nod to end it.");
+    this.steerBuffer.push({ text: "The human stopped that command. Do not run it again unless they ask.", attachments: [] });
+  }
+
+  private holdGoal(): void {
+    this.goalMet = true;
+    this.goalMetAt = this.turn;
   }
 
   /** A user message: queued for the next turn, or steered into this one at a tool boundary. */
@@ -378,6 +541,7 @@ export class NodRuntime {
     this.queue = [];
     if (hadQueue) this.sayQueue();
     this.steerBuffer = [];
+    if (this.isStartingFresh) await this.options.engine.interrupt();
     if (!this.busy) return;
     this.stopRequested = true;
     this.stager.rejectPending("the turn was stopped");
@@ -396,7 +560,7 @@ export class NodRuntime {
   }
 
   private pump(): void {
-    if (this.running || this.closed) return;
+    if (this.running || this.closed || this.queue.length === 0 || this.queue[0]!.held) return;
     this.running = (async () => {
       // A message being changed keeps its place, so what is behind it waits too.
       while (this.queue.length > 0 && !this.queue[0]!.held && !this.closed) {
@@ -421,12 +585,18 @@ export class NodRuntime {
     this.stopRequested = false;
     this.recentTools = [];
     this.openPlan = undefined;
+    if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
+    this.undoable = undefined;
     log.append({ type: "turnStarted", turn, origin: pending.origin });
     void presence.presence("busy");
 
     let result: TurnResult;
     try {
-      const text = this.mode === "plan" ? `${PLAN_NOTE}\n\n${pending.text}` : pending.text;
+      const text = [this.note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
+      if (this.note) {
+        this.note = undefined;
+        this.writeConversation();
+      }
       result = await engine.runTurn(text, pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
@@ -434,14 +604,19 @@ export class NodRuntime {
     if (result.failure) this.fail(result.failure);
 
     const tally = this.stager.tally(turn);
+    const { mark, endMark } = engine;
+    if (mark !== undefined) this.marks.set(turn, mark);
     log.append({
       type: "turnEnded",
       turn,
       ...tally,
       summary: summaryLine(result.lastMessage),
       ...(this.stopRequested ? { stopped: true } : {}),
+      ...(mark === undefined ? {} : { mark }),
+      ...(endMark === undefined ? {} : { endMark }),
     });
-    this.stager.closeTurn(turn);
+    if (this.stopRequested && tally.filesChanged > 0) this.undoable = turn;
+    else this.stager.closeTurn(turn);
     this.claims.release();
     this.shared.clear();
     this.busy = false;
@@ -469,7 +644,7 @@ export class NodRuntime {
     void this.options.presence.presence("busy", "checking the goal");
     const verdict = await goal.check(turn, { lastMessage, toolResults: this.recentTools.slice(-20) });
     if (verdict.met) {
-      this.goalMet = true;
+      this.holdGoal();
       return;
     }
     const limit = this.options.maxGoalContinuations ?? 20;
@@ -491,7 +666,10 @@ export class NodRuntime {
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
     if (result.failure) this.fail(result.failure);
-    if (compacted && throughTurn > 0) log.append({ type: "compacted", fromTurn: 1, throughTurn });
+    if (compacted && throughTurn > 0) {
+      this.marks.clear();
+      log.append({ type: "compacted", fromTurn: 1, throughTurn });
+    }
   }
 
   private callbacks(turn: number): TurnCallbacks {
@@ -552,7 +730,10 @@ export class NodRuntime {
       helperText: (helperID, text) => log.append({ type: "helperText", helperID, text: truncate(text)! }),
       askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
-      compacted: () => log.append({ type: "compacted", fromTurn: 1, throughTurn: turn }),
+      compacted: () => {
+        this.marks.clear();
+        log.append({ type: "compacted", fromTurn: 1, throughTurn: turn });
+      },
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {
         const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
@@ -562,7 +743,8 @@ export class NodRuntime {
   }
 
   private async authorize(request: ToolRequest, turn: number): Promise<Authorization> {
-    const verdict = await this.gate.check(request.intent);
+    this.deciding += 1;
+    const verdict = await this.gate.check(request.intent).finally(() => (this.deciding -= 1));
     switch (verdict.verdict) {
       case "allow":
         return { allow: true };
@@ -832,9 +1014,19 @@ export class NodRuntime {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
         ...(efforts.includes(saved.effort as NodEffort) ? { effort: saved.effort as NodEffort } : {}),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
+        ...(typeof saved.note === "string" ? { note: saved.note } : {}),
+        ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
       };
     } catch {
       return {};
+    }
+  }
+
+  private keptEngine(): unknown {
+    try {
+      return (JSON.parse(readFileSync(join(this.options.stateDir, "conversation.json"), "utf8")) as Record<string, unknown>).engine;
+    } catch {
+      return undefined;
     }
   }
 
@@ -846,6 +1038,8 @@ export class NodRuntime {
       ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
+      ...(this.note ? { note: this.note } : {}),
+      ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
     };
     writeFileSync(join(this.options.stateDir, "conversation.json"), JSON.stringify(conversation, null, 2) + "\n");
   }

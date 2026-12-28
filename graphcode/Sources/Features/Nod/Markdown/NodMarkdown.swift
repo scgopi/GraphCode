@@ -379,7 +379,7 @@ extension NodMarkdownBuilder {
       attributes[.font] = font
     }
     if let address = run.link?.relativeString ?? run.imageURL?.relativeString {
-      return NodLinkText.make(text, address: address, attributes: attributes)
+      return NodLinkText.make(text, address: address, attributes: attributes, facts: files)
     }
     return NSAttributedString(string: text, attributes: attributes)
   }

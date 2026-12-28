@@ -91,7 +91,7 @@ struct NodAttachmentCard: View {
       )
       .overlay(alignment: .topTrailing) {
         Button(action: onRemove) {
-          Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+          Image(systemName: "xmark").font(.nod(size: 8, weight: .bold))
             .foregroundStyle(NodStyle.ink)
             .frame(width: 20, height: 20)
             .background(Circle().fill(NodTokens.Palette.surfaceControl))
@@ -116,12 +116,12 @@ struct NodAttachmentCard: View {
         .accessibilityLabel(attachment.name)
     } else {
       HStack(spacing: 10) {
-        Image(systemName: attachment.symbol).font(.system(size: 14))
+        Image(systemName: attachment.symbol).font(.nod(size: 14))
           .foregroundStyle(NodStyle.secondary)
         VStack(alignment: .leading, spacing: 0) {
-          Text(attachment.name).font(.system(size: 13)).foregroundStyle(NodStyle.ink).lineLimit(1)
+          Text(attachment.name).font(.nod(size: 13)).foregroundStyle(NodStyle.ink).lineLimit(1)
           if let detail = attachment.kind == .loopTranscript ? "Transcript" : size {
-            Text(detail).font(.system(size: 12)).foregroundStyle(NodStyle.muted)
+            Text(detail).font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
           }
         }
       }
@@ -191,10 +191,10 @@ struct NodDropTarget: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: "plus").font(.system(size: 13))
+      Image(systemName: "plus").font(.nod(size: 13))
       Text("Drop to attach \(count) file\(count == 1 ? "" : "s")")
     }
-    .font(.system(size: 15))
+    .font(.nod(size: 15))
     .foregroundStyle(NodStyle.ink)
     .frame(maxWidth: .infinity)
     .frame(height: 86)

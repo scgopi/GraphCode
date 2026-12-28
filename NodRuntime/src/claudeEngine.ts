@@ -76,6 +76,10 @@ export interface ClaudeEngineOptions {
   query?: typeof query;
 }
 
+const EMPTY = "empty";
+const COPY = "copy:";
+const isEntry = (mark: string) => mark !== EMPTY && !mark.startsWith(COPY);
+
 const NO_KEY = "Nod needs an Anthropic API key. Add one in Settings › Agents › Nod.";
 
 /**
@@ -109,6 +113,9 @@ export class ClaudeEngine implements Engine {
   private thinkingBlocks = 0;
   /** Stream deltas carry no message id; the message_start before them does. */
   private streamMessageID = "";
+  mark?: string;
+  /** The newest entry this conversation could be resumed at; see `opening`. */
+  endMark?: string;
 
   constructor(private readonly options: ClaudeEngineOptions) {}
 
@@ -117,21 +124,52 @@ export class ClaudeEngine implements Engine {
     this.conversationID = start.resume ?? randomUUID();
     this.model = start.model ?? "sonnet";
     this.effort = start.effort;
-    if (this.options.apiKey) this.open(Boolean(start.resume));
+    if (start.resume) {
+      this.endMark = start.resumeMark;
+      if (this.options.apiKey) this.open({ resume: this.conversationID });
+    } else {
+      this.endMark = start.forkFrom ? `${COPY}${start.forkFrom}${start.forkAt ? `@${start.forkAt}` : ""}` : EMPTY;
+      if (this.options.apiKey) this.open(this.opening(this.endMark));
+    }
     return { conversationID: this.conversationID, model: this.model };
   }
 
-  private open(resuming: boolean): void {
+  /**
+   * A mark is the id of an entry of this conversation, `empty`, or `copy:` with the
+   * conversation it began as a copy of.
+   */
+  private opening(mark: string): Partial<Options> {
+    if (mark === EMPTY || mark === `@${EMPTY}`) return { sessionId: this.conversationID };
+    if (!mark.startsWith(COPY)) return { resume: this.conversationID, resumeSessionAt: mark };
+    const [, from, at] = /^copy:([^@]+)(?:@(.+))?$/.exec(mark)!;
+    if (at === EMPTY) return { sessionId: this.conversationID };
+    // The copied chat may have begun as a copy itself, and this is the point before its first turn.
+    if (at?.startsWith(COPY)) return this.opening(at);
+    return { resume: from, forkSession: true, sessionId: this.conversationID, ...(at ? { resumeSessionAt: at } : {}) };
+  }
+
+  async rewind(mark: string): Promise<EngineSession> {
+    await this.close();
+    if (mark === EMPTY || mark.startsWith(COPY)) this.conversationID = randomUUID();
+    this.endMark = mark;
+    this.costAtLastResult = 0;
+    this.tokensAtLastResult = { ...this.tokens };
+    if (this.options.apiKey) this.open(this.opening(mark));
+    return { conversationID: this.conversationID, model: this.model };
+  }
+
+  async restart(): Promise<EngineSession> {
+    this.contextTokens = 0;
+    return this.rewind(EMPTY);
+  }
+
+  private open(conversation: Partial<Options>): void {
     const start = this.start_!;
     this.inbox = new Inbox();
     const options: Options = {
       cwd: start.cwd,
       model: this.model,
-      ...(resuming
-        ? { resume: this.conversationID }
-        : start.forkFrom
-          ? { resume: start.forkFrom, forkSession: true, sessionId: this.conversationID }
-          : { sessionId: this.conversationID }),
+      ...conversation,
       permissionMode: "default",
       // Nod has a plan mode of its own, which its gate holds to: this one leaves it to the host.
       disallowedTools: ["EnterPlanMode", "ExitPlanMode"],
@@ -160,7 +198,9 @@ export class ClaudeEngine implements Engine {
 
   async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     if (!this.options.apiKey) return { lastMessage: "", failure: { kind: "signInExpired", message: NO_KEY } };
-    if (!this.q) this.open(true);
+    // A conversation nobody has written in yet does not exist, and cannot be resumed.
+    if (!this.q) this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
+    this.mark = this.endMark;
     return new Promise<TurnResult>((resolve) => {
       this.turn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
       this.inbox!.push(userMessage(text, attachments, this.start_!.cwd));
@@ -306,7 +346,10 @@ export class ClaudeEngine implements Engine {
     switch (message.type) {
       case "system":
         if (message.subtype === "init") this.model = message.model;
-        else if (message.subtype === "compact_boundary") turn?.callbacks.compacted();
+        else if (message.subtype === "compact_boundary") {
+          this.endMark = undefined;
+          turn?.callbacks.compacted();
+        }
         else if (message.subtype === "task_started" && message.task_type === "local_agent" && !message.skip_transcript) {
           this.helpers.set(message.task_id, message.tool_use_id ?? "");
           turn?.callbacks.helper({ id: message.task_id, title: message.description, status: "running" });
@@ -367,6 +410,7 @@ export class ClaudeEngine implements Engine {
         }
         const failure = assistantFailure(message.error);
         if (failure) turn.failure = failure;
+        else this.endMark = message.uuid;
         const id = message.message.id;
         for (const block of message.message.content) {
           if (block.type === "text") {
@@ -386,6 +430,7 @@ export class ClaudeEngine implements Engine {
         if (!turn || message.parent_tool_use_id) return;
         const content = message.message.content;
         if (!Array.isArray(content)) return;
+        if (message.uuid && content.some((block) => typeof block === "object" && block?.type === "tool_result")) this.endMark = message.uuid;
         for (const block of content) {
           if (typeof block !== "object" || block === null || block.type !== "tool_result") continue;
           const output = toolResultText(block.content);

@@ -116,10 +116,11 @@ struct NodWorkspaceDelegateTests {
       $0.date.now = Date(timeIntervalSince1970: 1_000)
       $0.orchestratorClient.send = { command in recorded.sent.withValue { $0.append(command) } }
       $0.nodGraphActions = NodGraphActionsClient(
-        fork: { source, graph, messageID, conversationID, send in
+        fork: { source, graph, place, conversationID, send in
           #expect(graph == Fixture.graph)
           recorded.forks.withValue {
-            $0.append(Fork(source: source.id, messageID: messageID, conversationID: conversationID))
+            $0.append(
+              Fork(source: source.id, messageID: place.messageID, conversationID: conversationID))
           }
           if forkFails { throw NodGraphActions.Failure.worktree("branch exists") }
           let id = UUID()

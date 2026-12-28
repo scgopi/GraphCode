@@ -17,13 +17,15 @@ struct NodChoices: View {
     let effort = store.transcript.options?.effort
     let hasEffort = !store.state.efforts.isEmpty
     HStack(spacing: 2) {
-      choice(.mode, store.state.mode.rawValue, "What Nod may do (⌥⌘P)")
       if isCompact, hasEffort, let effort {
         choice(.model, "\(model), \(effort.rawValue)", "Model and effort")
       } else {
         choice(.model, model, "Model")
-        if hasEffort { choice(.effort, effort?.title ?? "Effort", "How long it thinks") }
+        if hasEffort {
+          choice(.effort, effort.map { "\($0.title) effort" } ?? "Effort", "How long it thinks")
+        }
       }
+      choice(.mode, store.state.mode.rawValue, "What Nod may do (⌥⌘P)")
     }
   }
 
@@ -61,13 +63,13 @@ struct NodChoiceLabel: View {
   var body: some View {
     HStack(spacing: 6) {
       Text(title).lineLimit(1)
-      Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
+      Image(systemName: "chevron.down").font(.nod(size: 8, weight: .medium))
         .foregroundStyle(NodStyle.muted)
     }
-    .font(.system(size: 12.5))
+    .font(.nod(size: 12.5))
     .foregroundStyle(NodStyle.secondary)
     .padding(.horizontal, 7)
-    .frame(height: 26)
+    .frame(minHeight: 26)
     .contentShape(Rectangle())
   }
 }
@@ -85,7 +87,7 @@ struct NodModeMenu: View {
         }
       }
       NodMenuLine()
-      NodMenuRow(symbol: "gearshape", title: Text("Commands that never ask")) {
+      NodMenuRow(symbol: "lock", title: Text("Commands that never ask")) {
         store.send(.settingsTapped)
         onDone()
       }
@@ -105,6 +107,8 @@ struct NodModelMenu: View {
     let chosen = NodChatPresentation.modelLabel(store.model, engine: store.engine)
     let cost = NodChatPresentation.costLabel(for: store.transcript)
     VStack(alignment: .leading, spacing: 0) {
+      NodMenuHeader(
+        title: store.engine == .claudeAgentSDK ? "Claude, with your API key" : "GitHub Copilot")
       ForEach(NodModelCatalog.models(for: store.engine)) { model in
         NodChoiceRow(title: model.displayName, isOn: model.displayName == chosen) {
           store.send(.modelChosen(model.id))
@@ -116,10 +120,21 @@ struct NodModelMenu: View {
         NodMenuHeader(title: "How long it thinks")
         NodEffortRows(store: store, onDone: onDone)
       }
+      if store.transcript.hasTurns, !store.transcript.isRunning, store.side == nil {
+        NodMenuLine()
+        NodMenuRow(
+          symbol: "arrow.left.arrow.right",
+          title: Text(
+            store.engine == .claudeAgentSDK ? "Use GitHub Copilot instead" : "Use Claude instead")
+        ) {
+          store.send(.message(.engineChosen(store.engine.other)))
+          onDone()
+        }
+      }
       if let cost {
         NodMenuLine()
         Text("This chat has used \(cost)")
-          .font(.system(size: 12.5))
+          .font(.nod(size: 12.5))
           .foregroundStyle(NodStyle.secondary)
           .padding(.horizontal, 9)
           .padding(.vertical, 6)
@@ -176,17 +191,17 @@ struct NodChoiceRow: View {
     Button(action: action) {
       HStack(spacing: 10) {
         Image(systemName: "checkmark")
-          .font(.system(size: 11, weight: .semibold))
+          .font(.nod(size: 11, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .opacity(isOn ? 1 : 0)
           .frame(width: 14)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
-            .font(.system(size: 13.5, weight: detail.isEmpty ? .regular : .semibold))
+            .font(.nod(size: 13.5, weight: detail.isEmpty ? .regular : .semibold))
             .foregroundStyle(NodStyle.ink)
           if !detail.isEmpty {
-            Text(detail).font(.system(size: 12.5)).foregroundStyle(NodStyle.secondary)
+            Text(detail).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
           }
         }
         .lineLimit(1)
@@ -206,14 +221,18 @@ struct NodChoiceRow: View {
   }
 }
 
+extension NodEngine {
+  var other: NodEngine { self == .claudeAgentSDK ? .copilotSDK : .claudeAgentSDK }
+}
+
 extension NodEffort {
   var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
 
   var detail: String {
     switch self {
     case .low: return "Quick answers"
-    case .medium: return "For most work"
-    case .high: return "Thinks longer, costs more"
+    case .medium: return "Everyday work"
+    case .high: return "Hard problems"
     }
   }
 }
@@ -248,11 +267,11 @@ struct NodQueueStrip: View {
     let words = message.text.split(separator: "\n").first.map(String.init) ?? "Attachments"
     return HStack(spacing: 2) {
       Text(isEditing ? "Editing" : index == 0 ? "Next" : "Then")
-        .font(.system(size: 12.5))
+        .font(.nod(size: 12.5))
         .foregroundStyle(isEditing ? NodStyle.actionInk : NodStyle.muted)
         .frame(width: 54, alignment: .leading)
       Text(words)
-        .font(.system(size: 14))
+        .font(.nod(size: 14))
         .foregroundStyle(isEditing ? NodStyle.secondary : NodStyle.body)
         .lineLimit(1)
       Spacer(minLength: 8)
@@ -271,13 +290,13 @@ struct NodQueueStrip: View {
     }
     .padding(.leading, 16)
     .padding(.trailing, 6)
-    .frame(height: 36)
+    .frame(minHeight: 36)
   }
 
   private func tool(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View
   {
     Button(action: action) {
-      Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(NodStyle.secondary)
+      Image(systemName: symbol).font(.nod(size: 11)).foregroundStyle(NodStyle.secondary)
         .frame(width: 26, height: 26)
         .contentShape(Rectangle())
     }

@@ -28,10 +28,12 @@ public struct NodFork: Equatable, Sendable {
   public var worktree: WorktreeRequest
 
   /// `conversationID` is the source's engine conversation (`conversation.json`), when
-  /// the app has it; the runtime forks that conversation after `messageID`.
+  /// the app has it; the runtime copies that conversation up to `mark`. `asked` is a question
+  /// the copy ends just before, which the fork is to answer its own way.
   public init(
     of source: LoopNode, in graph: LoopGraph, atMessage messageID: String,
-    conversationID: String? = nil, approach: String? = nil, briefPath: String
+    conversationID: String? = nil, mark: String? = nil, asked: String? = nil,
+    approach: String? = nil, briefPath: String
   ) {
     let siblings = graph.nodes.filter {
       $0.lineage?.kind == .fork && $0.lineage?.sourceNodeID == source.id
@@ -60,10 +62,13 @@ public struct NodFork: Equatable, Sendable {
     } else {
       text += " Try the approach it did not take."
     }
+    if let asked, !asked.isEmpty {
+      text += "\n\nYour turn begins with this request:\n\n\(asked)\n\n"
+    }
     text += " You work in your own worktree on \(branch); \(source.title) carries on in its own."
     brief = NodBrief(
       kind: .fork, fromNodeID: source.id, text: text,
-      fork: NodBrief.ForkPoint(conversationID: conversationID, messageID: messageID))
+      fork: NodBrief.ForkPoint(conversationID: conversationID, messageID: messageID, mark: mark))
 
     draft = NodeDraft(
       title: title,

@@ -75,23 +75,23 @@ struct NodPictureViewer: View {
     HStack(spacing: 8) {
       Button(action: onClose) {
         HStack(spacing: 8) {
-          Image(systemName: "chevron.left").font(.system(size: 11, weight: .medium))
+          Image(systemName: "chevron.left").font(.nod(size: 11, weight: .medium))
           Text("Back to chat")
         }
-        .font(.system(size: 13))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.body)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       Text(picture.alt.isEmpty ? picture.name : picture.alt)
-        .font(.system(size: 13, weight: .semibold))
+        .font(.nod(size: 13, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
         .lineLimit(1)
         .padding(.leading, 8)
       Spacer(minLength: 8)
       if pictures.count > 1 {
         Text("\(index + 1) of \(pictures.count)")
-          .font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.secondary)
+          .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.secondary)
         step(-1, "chevron.left", "Previous image")
         step(1, "chevron.right", "Next image")
       }
@@ -105,9 +105,9 @@ struct NodPictureViewer: View {
       }
       if let size, size.width > 0 {
         Text("\(Int((frame.width / size.width * 100).rounded()))%")
-          .font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.secondary)
+          .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.secondary)
       }
-      Text("Esc closes").font(NodTokens.Typography.hint.font).foregroundStyle(NodStyle.muted)
+      Text("Esc closes").font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
         .padding(.leading, 4)
     }
     .lineLimit(1)
@@ -119,7 +119,7 @@ struct NodPictureViewer: View {
     Button {
       move(offset)
     } label: {
-      Image(systemName: symbol).font(.system(size: 11)).frame(width: 28, height: 26)
+      Image(systemName: symbol).font(.nod(size: 11)).frame(width: 28, height: 26)
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -191,7 +191,7 @@ struct NodPictureViewer: View {
     HStack(spacing: 8) {
       TextField("Ask about this area", text: $question)
         .textFieldStyle(.plain)
-        .font(.system(size: 14))
+        .font(.nod(size: 14))
         .foregroundStyle(NodStyle.ink)
         .focused($isAsking)
         .onSubmit(ask)

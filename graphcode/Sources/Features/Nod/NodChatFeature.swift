@@ -62,6 +62,15 @@ struct NodChatFeature {
     /// What "Always allow" was agreed to cover, by ask, until the runtime has taken it.
     var rulesToKeep: [String: [String]] = [:]
     var editingQueued: NodQueuedEdit?
+    var editingMessage: NodMessageEdit?
+    /// Older versions that are shown, by the number of the first turn that had the message.
+    var shownVersions: [Int: Int] = [:]
+    /// What the pull requests in answers have come to, by address.
+    var pullRequests: [String: String] = [:]
+    /// The project "Always allow" is kept for. `nil` for a loop that has none.
+    var projectPath: String?
+    /// The service this chat is about to go on with.
+    var signInEngine: NodEngine?
     /// How many messages the log holds once every one sent from here has arrived in it.
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
@@ -190,43 +199,9 @@ struct NodChatFeature {
     case errorDismissed
 
     case card(NodCardAction)
+    case message(NodMessageAction)
     case commandFinished(NodCommandOutcome)
     case delegate(Delegate)
-
-    @CasePathable
-    enum Delegate: Equatable {
-      /// "Open in zsh tab": type the command into a plain shell tab beside the chat.
-      case openInShellTab(command: String)
-      case editGoal
-      case signIn
-      case raiseSpendCap
-      case forkAsSibling(messageID: String)
-      case runPlanAsComposite(planID: String)
-      /// `/handoff`, `/ask`, `/promote` — verbs that act on other loops.
-      case graphCommand(name: String, argument: String)
-      case messageLoop(UUID)
-      /// A file, page or change that belongs in the panel beside the chat.
-      case show(NodLinkTarget)
-      /// `/side`, with the question if one was typed.
-      case sideChat(question: String)
-      /// The line a closed side chat left in the main chat.
-      case sideChatReopened(UUID)
-      case addToMainChat(String)
-      case editPolicyChosen(NodSettings.EditPolicy)
-      /// `@` needs the loops of this graph and the folder to look for files in.
-      case mentionsNeeded
-      /// Signed in: a runtime that started without a key has to start again to read it.
-      case restartNeeded
-      /// Nothing is running behind the pane: ask graphcoded to start or resume the session.
-      case runtimeNeeded
-    }
-  }
-
-  enum NodCommandOutcome: Equatable {
-    case sent(NodCommand)
-    case failed(NodCommand, NodControlError)
-    /// The runtime was unreachable; it has been asked for and the command is being retried.
-    case waitingForRuntime
   }
 
   /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
@@ -238,6 +213,8 @@ struct NodChatFeature {
   @Dependency(\.nodClient) var nodClient
   @Dependency(\.nodSettings) var nodSettings
   @Dependency(\.nodFiles) var nodFiles
+  @Dependency(\.nodAnnouncer) var nodAnnouncer
+  @Dependency(\.nodPullRequests) var nodPullRequests
   @Dependency(\.continuousClock) var clock
   @Dependency(\.date.now) var now
 
@@ -270,16 +247,25 @@ struct NodChatFeature {
         // Applied to a copy: each change to the state in place copies the whole transcript.
         var transcript = state.isReplaying ? NodTranscript() : state.transcript
         for record in records { transcript.apply(record) }
+        let news =
+          state.isReplaying
+          ? []
+          : NodAnnouncer.announcements(
+            before: state.transcript, after: transcript, records: records)
         if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
           state.isContextNoticeDismissed = false
         }
         state.transcript = transcript
         state.followQueue()
+        state.followEdit()
         if transcript.hasTurns { state.isSigningIn = false }
         let wasReplaying = state.isReplaying
         state.isReplaying = false
         let hasEnded = records.contains { if case .turnEnded = $0.event { true } else { false } }
-        return hasEnded && !wasReplaying ? readFiles(&state) : .none
+        return .merge(
+          hasEnded && !wasReplaying ? readFiles(&state) : .none,
+          hasEnded || wasReplaying ? readPullRequests(state) : .none,
+          news.isEmpty ? .none : .run { _ in for each in news { await nodAnnouncer.say(each) } })
 
       case .draftChanged(let text):
         let wasMentioning = state.isMentioning
@@ -308,6 +294,7 @@ struct NodChatFeature {
         if state.commentingHunkID != nil {
           return .send(.hunkCommentCancelled)
         }
+        if state.editingMessage != nil { return .send(.message(.editCancelled)) }
         if state.editingQueued != nil { return releaseQueued(&state) }
         if state.trigger != nil {
           state.isMenuDismissed = true
@@ -320,6 +307,7 @@ struct NodChatFeature {
         return command(.stop, state)
 
       case .messageSent(let text):
+        state.shownVersions = [:]
         state.expectMessage()
         return command(.send(.init(text: text, delivery: .queue)), state)
 
@@ -431,6 +419,9 @@ struct NodChatFeature {
       case .card(let action):
         return cardAction(&state, action)
 
+      case .message(let action):
+        return messageAction(&state, action)
+
       case .commandFinished(.waitingForRuntime):
         state.isStartingRuntime = true
         state.sendError = nil
@@ -452,6 +443,10 @@ struct NodChatFeature {
           state.messagesExpected -= 1
           restore(unsent, in: &state)
         }
+        if case .editMessage = command {
+          state.messagesExpected -= 1
+          state.editingMessage?.isSending = false
+        }
         if case .holdQueued = command { state.endQueuedEdit() }
         state.card.answered = nil
         state.sendError = error.localizedDescription
@@ -461,6 +456,47 @@ struct NodChatFeature {
         return .none
       }
     }
+  }
+}
+
+extension NodChatFeature {
+  enum NodCommandOutcome: Equatable {
+    case sent(NodCommand)
+    case failed(NodCommand, NodControlError)
+    /// The runtime was unreachable; it has been asked for and the command is being retried.
+    case waitingForRuntime
+  }
+}
+
+extension NodChatFeature.Action {
+  @CasePathable
+  enum Delegate: Equatable {
+    /// "Open in zsh tab": type the command into a plain shell tab beside the chat.
+    case openInShellTab(command: String)
+    case editGoal
+    case signIn
+    case raiseSpendCap
+    case forkAsSibling(messageID: String)
+    case runPlanAsComposite(planID: String)
+    /// `/handoff`, `/ask`, `/promote` — verbs that act on other loops.
+    case graphCommand(name: String, argument: String)
+    case messageLoop(UUID)
+    /// A file, page or change that belongs in the panel beside the chat.
+    case show(NodLinkTarget)
+    /// What a helper wrote, in the panel beside the chat.
+    case helperOpened(String, title: String)
+    /// `/side`, with the question if one was typed.
+    case sideChat(question: String)
+    /// The line a closed side chat left in the main chat.
+    case sideChatReopened(UUID)
+    case addToMainChat(String)
+    case editPolicyChosen(NodSettings.EditPolicy)
+    /// `@` needs the loops of this graph and the folder to look for files in.
+    case mentionsNeeded
+    /// Signed in: a runtime that started without a key has to start again to read it.
+    case restartNeeded
+    /// Nothing is running behind the pane: ask graphcoded to start or resume the session.
+    case runtimeNeeded
   }
 }
 
@@ -485,6 +521,7 @@ extension NodChatFeature {
   private func noticeAction(_ state: inout State, _ action: Action) -> Effect<Action> {
     switch action {
     case .continueTapped:
+      state.shownVersions = [:]
       state.dismissedFailure = state.transcript.failure
       state.expectMessage()
       return command(.send(.init(text: Self.continueText, delivery: .queue)), state)
@@ -504,13 +541,11 @@ extension NodChatFeature {
 
     case .signInDeferred:
       state.isSigningIn = false
+      state.signInEngine = nil
       return .none
 
     case .signedIn:
-      state.isSignedIn = true
-      state.isSigningIn = false
-      state.dismissedFailure = state.transcript.failure
-      return .send(.delegate(.restartNeeded))
+      return signedIn(&state)
 
     case .signInTapped:
       state.isSigningIn = true

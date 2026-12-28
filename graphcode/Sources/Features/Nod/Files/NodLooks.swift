@@ -47,10 +47,10 @@ struct NodFileLook: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 7) {
-        Image(systemName: NodInlineIcon(file).rawValue).font(.system(size: 12))
+        Image(systemName: NodInlineIcon(file).rawValue).font(.nod(size: 12))
           .foregroundStyle(NodStyle.secondary)
-        Text(file.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(NodStyle.ink)
-        Text(folder).font(.system(size: 12)).foregroundStyle(NodStyle.muted)
+        Text(file.name).font(.nod(size: 13, weight: .semibold)).foregroundStyle(NodStyle.ink)
+        Text(folder).font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
       }
       .lineLimit(1)
       VStack(alignment: .leading, spacing: 0) {
@@ -63,7 +63,7 @@ struct NodFileLook: View {
             Spacer(minLength: 0)
           }
           .lineLimit(1)
-          .frame(height: 20)
+          .frame(minHeight: 20)
           .padding(.horizontal, 8)
           .background(
             RoundedRectangle(cornerRadius: 4)
@@ -72,7 +72,7 @@ struct NodFileLook: View {
           .padding(.horizontal, -8)
         }
       }
-      .font(.system(size: 12.5, design: .monospaced))
+      .font(.nod(size: 12.5, design: .monospaced))
       HStack(spacing: 16) {
         Button("Open", action: onOpen)
         Button("Open in editor", action: onEditor)
@@ -100,14 +100,14 @@ struct NodLinkLook: View {
     text.foregroundColor = NodStyle.secondary
     if let host = url.host(), let range = text.range(of: host) {
       text[range].foregroundColor = NodStyle.ink
-      text[range].font = .system(size: 13, weight: .semibold)
+      text[range].font = .nod(size: 13, weight: .semibold)
     }
     return text
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(address).font(.system(size: 13)).lineLimit(4)
+      Text(address).font(.nod(size: 13)).lineLimit(4)
         .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 16) {
         Button(isMisleading ? "Open…" : "Open here", action: onOpen)
@@ -145,9 +145,9 @@ struct NodLinkQuestionCard: View {
 
   var body: some View {
     NodCard {
-      Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+      Text(title).font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
       Text(message)
-        .font(.system(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
+        .font(.nod(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 3)
       HStack(spacing: 8) {
