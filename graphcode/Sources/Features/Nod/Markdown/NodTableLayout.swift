@@ -50,7 +50,9 @@ struct NodTableLayout {
     headerHeight = Self.rowHeight(header, minimum: 21)
     cells = table.rows.enumerated().map { row, cells in
       cells.enumerated().map { column, text in
-        place(text, column, opened.contains(row) ? 0 : Self.cutAfter)
+        let cell = place(text, column, opened.contains(row) ? 0 : Self.cutAfter)
+        cell.cut()
+        return cell
       }
     }
     heights = cells.map { Self.rowHeight($0, minimum: 21) }
@@ -145,6 +147,13 @@ struct NodTableLayout {
   }
 
   // MARK: Finding
+
+  /// Columns whose text goes past `end`, a partly shown one included.
+  func hiddenColumns(after end: CGFloat) -> Int {
+    columns.indices.count {
+      x(of: $0) + columns[$0] - Self.insets($0, of: columns.count).right > end + 0.5
+    }
+  }
 
   func row(at y: CGFloat) -> Int? {
     var top = headerHeight

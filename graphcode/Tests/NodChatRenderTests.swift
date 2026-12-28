@@ -84,6 +84,17 @@ struct NodChatRenderTests {
   }
 
   @Test
+  func aTableOpenedWide() async throws {
+    let markdown = NodMarkdown(NodDesignFixtures.tables, style: NodMarkdownStyle())
+    let tables = markdown.blocks.compactMap { block -> NodTable? in
+      if case .table(let table) = block.content { return table } else { return nil }
+    }
+    try await render(
+      "table-opened", width: 1240, height: 620,
+      NodWideTableView(table: try #require(tables.first), title: "A normal table") {})
+  }
+
+  @Test
   func anAnswerStillArriving() async throws {
     let table = answer(NodDesignFixtures.arrivingTable, final: false)
     let code = answer(NodDesignFixtures.arrivingCode, final: false)

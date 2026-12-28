@@ -442,6 +442,11 @@ extension NodMarkdownBuilder {
         value.columns[column].alignment = .right
       }
       dropLoneChips(&value, column)
+      if NodStatusWord.isStatus(value.columns[column].title) {
+        for row in value.rows.indices {
+          value.rows[row][column] = NodStatusWord.marking(value.rows[row][column])
+        }
+      }
     }
     blocks.append(NodMarkdown.Block(content: .table(value), first: .table, last: .table))
   }

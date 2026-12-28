@@ -2,6 +2,10 @@ import Foundation
 
 /// The design's own sample answers, so a rendered picture can be held against its image.
 enum NodDesignFixtures {
+  private static let longCell = (1...8)
+    .map { "Sentence number \($0) says one more thing about the reading column." }
+    .joined(separator: " ")
+
   static let everything = """
     # Chat pane audit
     I compared the pane with your brief. **Reading comes first**, so the answer gets the widest column and \
@@ -96,6 +100,7 @@ enum NodDesignFixtures {
     | Line break | Browser<br>Terminal | A break in the Markdown is kept. |
     | Bar | `a|b` | A bar in code stays in its cell. |
     | Nothing | | Left blank. |
+    | Long cell | Wraps to four lines | \(longCell) |
 
     ### A long table
     | Event | Drawn in the chat as |

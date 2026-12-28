@@ -52,21 +52,8 @@ final class NodTableCanvas: NSView {
         let insets = NodTableLayout.insets(column, of: count)
         let cell = plan.cells[row][column]
         cell.draw(at: NSPoint(x: x + insets.left, y: y + NodTableLayout.padY))
-        if cell.isCut { drawMore(x: x + plan.columns[column] - insets.right, y: y + height) }
       }
     }
-  }
-
-  private func drawMore(x: CGFloat, y: CGFloat) {
-    let more = NSAttributedString(
-      string: "more",
-      attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NodInk.link])
-    let size = more.size()
-    let box = NSRect(
-      x: x - size.width - 10, y: y - NodTableLayout.padY - 20, width: size.width + 10, height: 20)
-    NodInk.ground.setFill()
-    box.fill()
-    more.draw(at: NSPoint(x: box.minX + 10, y: box.minY + 2))
   }
 
   private func hit(_ event: NSEvent) -> (row: Int, column: Int, point: NSPoint)? {
@@ -147,7 +134,8 @@ final class NodTableCanvas: NSView {
     var children: [NSAccessibilityElement] = []
     for row in plan.cells.indices {
       for column in columns {
-        let text = plan.cells[row][column].storage.nodPlainText
+        let cell = plan.cells[row][column]
+        let text = (cell.whole ?? cell.storage).nodPlainText
         let title = plan.header[column].storage.string
         let frame = NSRect(
           x: plan.x(of: column) - offset, y: plan.y(of: row), width: plan.columns[column],
@@ -212,7 +200,7 @@ final class NodTableGrid: NSView {
       var before = 0
       for cell in plan.header + plan.cells.flatMap(\.self) {
         marks.after(before).paint(cell.manager)
-        before += NodMarks.ranges(of: marks.query, in: cell.storage.string).count
+        before += NodMarks.ranges(of: marks.query, in: (cell.whole ?? cell.storage).string).count
       }
       self.marks = marks
     }
@@ -295,7 +283,7 @@ final class NodTableGrid: NSView {
     }
     if layoutPlan.isWide {
       let end = first.frame.width + scroll.contentView.bounds.maxX
-      onHiddenColumns(layoutPlan.columns.indices.count { layoutPlan.x(of: $0) + 24 > end })
+      onHiddenColumns(layoutPlan.hiddenColumns(after: end))
     } else {
       onHiddenColumns(0)
     }

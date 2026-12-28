@@ -57,6 +57,8 @@ extension NSAttributedString.Key {
   static let nodChip = NSAttributedString.Key("nodChip")
   /// How deep in quotes a paragraph is, for the bars at its left.
   static let nodQuote = NSAttributedString.Key("nodQuote")
+  /// Room for the icon of a `NodStatusWord`.
+  static let nodStatus = NSAttributedString.Key("nodStatus")
   /// A to-do item's box: whether it is ticked.
   static let nodCheckbox = NSAttributedString.Key("nodCheckbox")
   /// The block that marks where text is still arriving.

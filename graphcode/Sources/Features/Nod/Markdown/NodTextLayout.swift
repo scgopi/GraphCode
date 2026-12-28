@@ -90,6 +90,9 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     storage.enumerateAttribute(.nodCheckbox, in: characters) { value, range, _ in
       if let isTicked = value as? Bool { drawCheckbox(range, isTicked: isTicked, origin: origin) }
     }
+    storage.enumerateAttribute(.nodStatus, in: characters) { value, range, _ in
+      if let status = value as? NodStatusWord { drawStatus(range, status, origin: origin) }
+    }
     storage.enumerateAttribute(.nodCaret, in: characters) { value, range, _ in
       if value != nil { drawCaret(range, origin: origin) }
     }
@@ -177,6 +180,24 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     }
   }
 
+  private func drawStatus(_ range: NSRange, _ status: NodStatusWord, origin: NSPoint) {
+    let colour =
+      textStorage?.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
+    (colour ?? NodInk.body).setStroke()
+    eachLine(range) { rect, glyphs in
+      guard glyphs.length > 0 else { return }
+      let scale = NodStatusWord.side / 16
+      let left = origin.x + rect.minX + location(forGlyphAt: glyphs.location).x
+      let top = (origin.y + rect.midY - NodStatusWord.side / 2).rounded()
+      let path = status.path(scale: scale)
+      path.transform(using: AffineTransform(translationByX: left, byY: top))
+      path.lineWidth = 1.7 * scale
+      path.lineCapStyle = .round
+      path.lineJoinStyle = .round
+      path.stroke()
+    }
+  }
+
   private func drawCaret(_ range: NSRange, origin: NSPoint) {
     guard
       let font = textStorage?.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
@@ -221,11 +242,55 @@ final class NodTextLayout {
     return NSSize(width: ceil(used.width), height: ceil(used.maxY))
   }
 
-  var isCut: Bool {
+  private var shownLength: Int {
     manager.ensureLayout(for: container)
-    let shown = manager.characterRange(
-      forGlyphRange: manager.glyphRange(for: container), actualGlyphRange: nil)
-    return NSMaxRange(shown) < storage.length
+    return NSMaxRange(
+      manager.characterRange(
+        forGlyphRange: manager.glyphRange(for: container), actualGlyphRange: nil))
+  }
+
+  /// The text as it was given, once `cut` has shortened what is drawn.
+  private(set) var whole: NSAttributedString?
+  var isCut: Bool { whole != nil }
+
+  /// Text that does not fit its lines ends after a whole word, with "… more".
+  func cut() {
+    let text = NSAttributedString(attributedString: storage)
+    var end = shownLength
+    guard end < text.length, whole == nil else { return }
+    let string = text.string as NSString
+    let spaces = CharacterSet.whitespacesAndNewlines
+    while end > 0 {
+      let space = string.rangeOfCharacter(
+        from: spaces, options: .backwards, range: NSRange(location: 0, length: end))
+      // One word longer than the cell has no better place to end.
+      end = space.location == NSNotFound ? end - 1 : space.location
+      var chip = NSRange()
+      if end > 0, text.attribute(.nodChip, at: end, effectiveRange: &chip) != nil,
+        chip.length <= NodLayoutManager.shortChip
+      {
+        end = min(end, chip.location)
+      }
+      while end > 1, let last = Unicode.Scalar(string.character(at: end - 1)),
+        last == "." || last == "," || last == ";" || last == ":"
+      {
+        end -= 1
+      }
+      guard end > 0 else { break }
+      let shown = NSMutableAttributedString(
+        attributedString: text.attributedSubstring(from: NSRange(location: 0, length: end)))
+      var attributes = text.attributes(at: 0, effectiveRange: nil)
+      attributes[.nodChip] = nil
+      attributes[.link] = nil
+      attributes[.nodCopyAs] = nil
+      attributes[.kern] = nil
+      shown.append(NSAttributedString(string: "…\u{00A0}", attributes: attributes))
+      attributes[.foregroundColor] = NodInk.link
+      shown.append(NSAttributedString(string: "more", attributes: attributes))
+      storage.setAttributedString(shown)
+      if shownLength == shown.length { break }
+    }
+    whole = text
   }
 
   func draw(at point: NSPoint) {

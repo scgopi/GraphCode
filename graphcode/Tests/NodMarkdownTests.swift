@@ -106,6 +106,60 @@ struct NodMarkdownTests {
   }
 
   @Test
+  func aPartlyShownColumnCountsAsHidden() throws {
+    let table = try table(
+      parse(
+        "| File | Lines | State | Note |\n|---|---|---|---|\n| NodWorkCards.swift | 565 | Needs work | Tool calls, edits, plans and approvals all live here. |"
+      ))
+    let layout = NodTableLayout(table, width: 388)
+    #expect(layout.isWide)
+    let note = layout.x(of: 3)
+    #expect(layout.hiddenColumns(after: note + 40) == 1, "cut through its text")
+    #expect(layout.hiddenColumns(after: note - 1) == 1)
+    #expect(layout.hiddenColumns(after: layout.x(of: 2) + 20) == 2)
+    #expect(layout.hiddenColumns(after: layout.width) == 0)
+  }
+
+  @Test
+  func aLongCellEndsAfterAWholeWord() throws {
+    let words = (1...60).map { "word\($0)" }.joined(separator: " ")
+    let table = try table(
+      parse("| a | b |\n|---|---|\n| x | \(words) |\n| y | \(words) `git status --short` |"))
+    let layout = NodTableLayout(table, width: 360)
+    for row in 0..<2 {
+      let cell = layout.cells[row][1]
+      #expect(cell.isCut)
+      let shown = cell.storage.string
+      #expect(shown.hasSuffix("…\u{00A0}more"))
+      let kept = shown.dropLast(6).split(separator: " ")
+      #expect(!kept.isEmpty)
+      let start = kept.joined(separator: " ")
+      #expect(words.hasPrefix(start + " ") || words == start)
+      #expect(cell.whole?.string.contains("word60") == true)
+    }
+    #expect(!NodTableLayout(table, width: 360, opened: [0]).cells[0][1].isCut)
+    #expect(table.markdown().contains("word60"))
+  }
+
+  @Test
+  func aStatusColumnGetsIconsThatACopyLeavesOut() throws {
+    let table = try table(
+      parse(
+        "| Check | State | Note |\n|---|---|---|\n| a | Works | Works |\n| b | Needs work | |\n| c | Not tried | |"
+      ))
+    func icon(_ row: Int, _ column: Int) -> NodStatusWord? {
+      let cell = table.rows[row][column]
+      guard cell.length > 0 else { return nil }
+      return cell.attribute(.nodStatus, at: 0, effectiveRange: nil) as? NodStatusWord
+    }
+    #expect(icon(0, 1) == .good)
+    #expect(icon(1, 1) == .attention)
+    #expect(icon(2, 1) == nil, "not a word it knows")
+    #expect(icon(0, 2) == nil, "not a status column")
+    #expect(cells(table).map { $0[1] } == ["Works", "Needs work", "Not tried"])
+  }
+
+  @Test
   func tablesCopyAsMarkdownCSVAndTabs() throws {
     let table = try table(parse("| a | n |\n|---|---|\n| x, y | 2 |\n| `p\\|q` | 10 |"))
     #expect(table.markdown() == "| a | n |\n| --- | ---: |\n| x, y | 2 |\n| p\\|q | 10 |")
