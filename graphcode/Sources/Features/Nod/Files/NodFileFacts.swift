@@ -70,7 +70,7 @@ struct NodFileFacts: Equatable, Sendable {
     else { return nil }
     let bare = text.hasSuffix("/") ? String(text.dropLast()) : text
     guard let path = inProject(bare), !path.isEmpty, index?.folders.contains(path) == true,
-      let directory
+      let directory, leadsOutside(path) == nil
     else { return nil }
     return NodFoundFile(
       path: directory + "/" + path, shown: path, kind: .folder, place: .project)
@@ -83,6 +83,9 @@ struct NodFileFacts: Equatable, Sendable {
       // whether it is there.
       let full = (reference.path as NSString).expandingTildeInPath
       return found(reference, path: full, shown: reference.path, place: .outside)
+    }
+    if let real = leadsOutside(path) {
+      return found(reference, path: real, shown: reference.path, place: .outside)
     }
     var isFolder: ObjCBool = false
     let full = directory + "/" + path
@@ -97,12 +100,45 @@ struct NodFileFacts: Equatable, Sendable {
     let name = (path as NSString).lastPathComponent
     let matches = (index?.names[name] ?? []).filter { $0 == path || $0.hasSuffix("/" + path) }
     if let match = matches.min(by: { ($0.count, $0) < ($1.count, $1) }) {
+      if let real = leadsOutside(match) {
+        return found(reference, path: real, shown: reference.path, place: .outside)
+      }
       return found(
         reference, path: directory + "/" + match, shown: shown(match), place: .project)
     }
     // A name alone may be a file that is still to be made. One with a line was read.
     guard reference.lines != nil else { return nil }
     return found(reference, path: full, shown: name, place: .missing)
+  }
+
+  /// Where a path in the project really is, when a symbolic link on the way takes it out of
+  /// the project.
+  private func leadsOutside(_ path: String) -> String? {
+    guard let directory, let root = Self.real(directory) else { return nil }
+    var place = directory + "/" + path
+    var rest: [String] = []
+    // A file that is not there has no real place: the nearest folder that is there decides,
+    // and a link to nothing counts as where it points. Links can also point at each other.
+    for _ in 0..<64 {
+      if let base = Self.real(place) {
+        let real = ([base] + rest).joined(separator: "/")
+        return real == root || real.hasPrefix(root + "/") ? nil : real
+      }
+      let folder = (place as NSString).deletingLastPathComponent
+      if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: place) {
+        place = target.hasPrefix("/") ? target : folder + "/" + target
+      } else {
+        rest.insert((place as NSString).lastPathComponent, at: 0)
+        place = folder
+      }
+    }
+    return place
+  }
+
+  private static func real(_ path: String) -> String? {
+    guard let resolved = realpath(path, nil) else { return nil }
+    defer { free(resolved) }
+    return String(cString: resolved)
   }
 
   /// `path` from the project's folder, or `nil` when it lies outside.

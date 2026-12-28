@@ -389,6 +389,173 @@ struct NodFilesTests {
   }
 }
 
+/// A click on a file shows it. It never runs it, whatever the file is.
+@MainActor
+@Suite
+struct NodEditorTests {
+  private final class Watched {
+    var opened: [(url: URL, app: String)] = []
+    var links: [URL] = []
+    var revealed: [String] = []
+  }
+
+  private static let terminal = "com.apple.Terminal"
+
+  /// `apps` are the programs macOS offers for text, its default first.
+  private func watching(
+    _ apps: [String] = [terminal, "com.apple.ScriptEditor2", "com.apple.TextEdit"],
+    _ body: (Watched) throws -> Void
+  ) rethrows {
+    let watched = Watched()
+    let desk = NodEditor.desk
+    defer { NodEditor.desk = desk }
+    let place = { (name: String) in URL(fileURLWithPath: "/Applications/\(name).app") }
+    NodEditor.desk = NodEditor.Desk(
+      open: { watched.opened.append(($0, $1.deletingPathExtension().lastPathComponent)) },
+      openLink: { watched.links.append($0) }, reveal: { watched.revealed.append($0.path) },
+      app: { _ in apps.first.map(place) }, apps: { _ in apps.map(place) },
+      appWithIdentifier: { apps.contains($0) ? place($0) : nil },
+      identifier: { $0.deletingPathExtension().lastPathComponent })
+    try body(watched)
+  }
+
+  private func handler(_ project: NodSampleProject) -> (NodLinkHandler, () -> [NodLinkQuestion]) {
+    let handler = NodLinkHandler()
+    handler.facts = project.facts
+    var asked: [NodLinkQuestion] = []
+    handler.ask = { asked.append($0) }
+    return (handler, { asked })
+  }
+
+  @Test(arguments: ["run.command", "run.tool", "run.sh", "run.jar"])
+  func aScriptIsShownInAnEditorAndNotRun(_ name: String) throws {
+    let project = try NodSampleProject()
+    defer { project.remove() }
+    let file = project.root.appendingPathComponent(name)
+    try Data("#!/bin/sh\n".utf8).write(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    let (links, _) = handler(project)
+    let chip = try #require(project.facts.find(NodFileReference(path: name)))
+    watching { watched in
+      links.open(chip.address, elsewhere: true)
+      links.open(chip, elsewhere: true)
+      links.open(file.absoluteString, elsewhere: true)
+      #expect(watched.opened.map(\.app) == Array(repeating: "com.apple.TextEdit", count: 3))
+      #expect(watched.opened.allSatisfy { $0.url.lastPathComponent == name })
+      #expect(watched.links.isEmpty && watched.revealed.isEmpty)
+    }
+    watching([Self.terminal, "com.apple.ScriptEditor2"]) { watched in
+      links.open(chip.address, elsewhere: true)
+      #expect(watched.opened.isEmpty)
+      #expect(watched.revealed.count == 1, "no editor: only shown in Finder")
+    }
+    watching(["com.microsoft.VSCode"]) { watched in
+      links.open(file.absoluteString + "#L3", elsewhere: true)
+      #expect(watched.opened.map(\.app) == ["com.microsoft.VSCode"])
+      #expect(watched.opened.first?.url.scheme == "vscode")
+      #expect(watched.links.isEmpty)
+    }
+  }
+
+  @Test
+  func anAppIsOnlyRevealed() throws {
+    let project = try NodSampleProject()
+    defer { project.remove() }
+    let app = project.root.appendingPathComponent("Tool.app")
+    try FileManager.default.createDirectory(
+      at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    let link = project.root.appendingPathComponent("notes.txt")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app)
+    let (links, _) = handler(project)
+    let chip = try #require(project.facts.find(NodFileReference(path: "Tool.app")))
+    watching { watched in
+      links.open(chip.address, elsewhere: true)
+      links.open(app.absoluteString, elsewhere: true)
+      links.open(link.absoluteString, elsewhere: true)
+      NodEditor.open(app, line: nil)
+      NodEditor.open(link, line: 2)
+      NodEditor.preview(app)
+      #expect(watched.opened.isEmpty && watched.links.isEmpty)
+      #expect(watched.revealed.count == 6)
+    }
+  }
+
+  @Test
+  func aPictureOpensInPreviewOrIsRevealed() throws {
+    let project = try NodSampleProject()
+    defer { project.remove() }
+    let picture = project.root.appendingPathComponent("docs/small.png")
+    watching(["com.apple.Preview"]) { watched in
+      NodEditor.preview(picture)
+      #expect(watched.opened.map(\.app) == ["com.apple.Preview"])
+    }
+    watching([Self.terminal]) { watched in
+      NodEditor.preview(picture)
+      #expect(watched.opened.isEmpty && watched.links.isEmpty)
+      #expect(watched.revealed.count == 1)
+    }
+  }
+
+  @Test
+  func onlyWebAndMailAddressesGoToTheirOwnApps() throws {
+    try watching { watched in
+      for address in ["file:///tmp/run.command", "ssh://host", "x-apple.systempreferences:"] {
+        NodEditor.openOutside(try #require(URL(string: address)))
+      }
+      #expect(watched.links.isEmpty)
+      NodEditor.openOutside(try #require(URL(string: "https://example.com")))
+      #expect(watched.links.count == 1)
+    }
+  }
+
+  @Test
+  func aLinkThatLeadsOutOfTheProjectIsAskedAbout() throws {
+    let project = try NodSampleProject()
+    defer { project.remove() }
+    let files = FileManager.default
+    let outside = project.root.deletingLastPathComponent().appendingPathComponent("outside")
+    try files.createDirectory(at: outside, withIntermediateDirectories: true)
+    try Data("#!/bin/sh\n".utf8).write(to: outside.appendingPathComponent("run.sh"))
+    let inside = { project.root.appendingPathComponent($0) }
+    try files.createSymbolicLink(
+      at: inside("safe.sh"), withDestinationURL: outside.appendingPathComponent("run.sh"))
+    try files.createSymbolicLink(at: inside("folder"), withDestinationURL: outside)
+    try files.createSymbolicLink(
+      at: inside("gone.sh"), withDestinationURL: outside.appendingPathComponent("gone.sh"))
+    try files.createSymbolicLink(
+      at: inside("near.swift"), withDestinationURL: inside("Sources/Nod/Style.swift"))
+    try files.createSymbolicLink(at: inside("a.sh"), withDestinationURL: inside("b.sh"))
+    try files.createSymbolicLink(at: inside("b.sh"), withDestinationURL: inside("a.sh"))
+
+    let facts = project.facts
+    for path in ["safe.sh", "folder/run.sh", "folder/new.sh", "gone.sh", "a.sh"] {
+      #expect(facts.find(NodFileReference(path: path))?.place == .outside, "\(path)")
+      #expect(facts.find(code: path)?.place == .outside, "\(path) in inline code")
+    }
+    #expect(facts.find(NodFileReference(path: "near.swift"))?.place == .project)
+    #expect(facts.find(NodFileReference(path: "Sources/Nod/Style.swift"))?.place == .project)
+
+    let (links, asked) = handler(project)
+    var shown: [NodLinkTarget] = []
+    links.show = { shown.append($0) }
+    let chip = try #require(facts.find(NodFileReference(path: "safe.sh")))
+    watching { watched in
+      links.open(chip.address, elsewhere: true)
+      links.open(chip, elsewhere: false)
+      links.open(inside("safe.sh").absoluteString, elsewhere: true)
+      links.open(inside("folder/run.sh").absoluteString, elsewhere: false)
+      #expect(watched.opened.isEmpty && watched.links.isEmpty && watched.revealed.isEmpty)
+    }
+    #expect(shown.isEmpty)
+    #expect(asked().count == 4)
+    guard case .outside(let file, inEditor: true)? = asked().first else {
+      Issue.record("expected the question")
+      return
+    }
+    #expect(file.path.hasSuffix("/outside/run.sh"), "the question names the real file")
+  }
+}
+
 /// Pictures for review, written as in `NodChatRenderTests`.
 @MainActor
 @Suite
