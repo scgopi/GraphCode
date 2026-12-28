@@ -58,7 +58,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
-| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
+| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1) | running totals for the run, so the newest one is the answer |
 | `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
 | `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
@@ -70,7 +70,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?` | no answers: left to Nod, unless `stopped` |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
-| `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command or a stop; `id` is the `userMessage`'s |
+| `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
 | `options` | `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
 | `compacted` | `fromTurn`, `throughTurn` | |
@@ -108,6 +108,27 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
 
 `setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
+
+## After a restart
+
+`conversation.json` also keeps, under `waiting`, the queue, the steers nobody took yet and the turn
+at work. It is saved before a command is answered and before a record says so, and a message leaves
+the queue in the same write that names it as the turn at work. On `--resume`:
+
+- What waited is in the queue as it was, held messages too. `queueChanged` says so.
+- A turn that was named but never got its `turnStarted` never reached the engine. Its message is sent.
+- A turn that was cut is carried on: one turn of origin `steer`, ahead of the queue, repeats what was
+  asked and tells the agent to look at what is done first. Permissions, the mode and the spending cap
+  hold as always, and the cap counts what the run had spent before the restart.
+- That happens once. When the turn that carries on is cut too, the chat waits for the person, and the
+  queue waits with it. What the person sends then goes first. Mail joins the queue.
+- With `--unattended` nobody would come, so there the queue goes on after the second cut.
+- A turn that was stopped, failed or ended is left alone. So is one of a conversation that another
+  engine cannot resume, and one of a side chat: the app ends side chats whenever it quits, and the
+  person opens them again to ask something. Both wait for the person.
+- A goal is checked when the turn that carries on ends, as after every turn. Only a goal that was
+  being judged at the restart is judged again at once, and then no turn is carried on.
+- Open questions and permission requests are gone. The agent asks again if it still needs an answer.
 
 The runtime answers each command line with `{"ok":true}` or `{"ok":false,"error":"…"}`.
 

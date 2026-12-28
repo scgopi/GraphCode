@@ -155,6 +155,9 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const shutdown = async (code: number) => {
     if (closing) return;
     closing = true;
+    // An engine that was ended together with this process never answers. What has to outlive it
+    // is saved, and a late write would go over that of the next process.
+    setTimeout(() => process.exit(code), 3000);
     await runtime.close().catch(() => {});
     await control.close().catch(() => {});
     process.exit(code);

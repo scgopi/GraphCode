@@ -33,6 +33,8 @@ struct NodTranscript: Equatable {
     var replaces: Int?
 
     var wasStopped: Bool { ended?.stopped == true }
+    /// Its runtime ended in the middle of it, with or without the time to say so.
+    var wasCut: Bool { wasInterrupted || ended?.cut == true }
 
     var id: Int { number }
     var isRunning: Bool { ended == nil && !wasInterrupted }

@@ -23,6 +23,7 @@ const everyEvent: NodEvent[] = [
   { type: "permissionDecided", kind: "shell", subject: "swift test", decision: "allow", reason: "Runs the tests." },
   { type: "goalCheck", turn: 1, evaluatorModel: "haiku", clauses: [{ text: "a", met: true, evidence: "e" }, { text: "b", met: false }], met: false },
   { type: "turnEnded", turn: 1, filesChanged: 1, added: 2, removed: 1, summary: "s" },
+  { type: "turnEnded", turn: 2, filesChanged: 0, added: 0, removed: 0, stopped: true, cut: true },
   { type: "usage", inputTokens: 10, outputTokens: 5, costUSD: 0.01, premiumRequests: 1, contextUsed: 0.42 },
   { type: "planProposed", planID: "p", title: "t", steps: [{ id: "1", text: "x", files: [], editedByHuman: false }] },
   { type: "planProposed", planID: "p2", title: "t", steps: [], version: 2, changes: ["step 1 uses SQLite"] },

@@ -101,6 +101,7 @@ const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
 const CONTEXT_COMPACT_AT = 0.95;
+const ENGINE_END_MS = 300;
 
 /**
  * One Nod session: turns run one at a time off a queue, every engine report becomes an
@@ -679,7 +680,9 @@ export class NodRuntime {
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     }
-    const isCut = this.closed && !this.stopRequested && !this.runFailed && Boolean(result.interrupted || result.failure);
+    // What ends this process often ends its engine a moment earlier, and that is no failure.
+    if (result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
+    const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
     if (result.failure && !isCut) this.fail(result.failure);
 
     const tally = this.stager.tally(turn);

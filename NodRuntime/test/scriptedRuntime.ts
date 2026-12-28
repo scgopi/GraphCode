@@ -1,5 +1,5 @@
 // The real `graphcode-nod` process with an engine that is a script, so a test can end it anywhere.
-// NOD_TEST_DIE is "<signal> before|after <n>": what the process does to itself at its nth log record.
+// NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { EventLog } from "../src/eventLog";
@@ -17,7 +17,7 @@ if (signal) {
   const append = EventLog.prototype.append;
   EventLog.prototype.append = function (event) {
     count += 1;
-    const isTime = count === Number(nth);
+    const isTime = count === Number(nth) || event.type === nth;
     if (isTime && when === "before") process.kill(process.pid, signal);
     const record = append.call(this, event);
     if (isTime && when === "after") process.kill(process.pid, signal);
@@ -26,10 +26,16 @@ if (signal) {
 }
 
 class ScriptedEngine extends FakeEngine {
+  override async start(...args: Parameters<FakeEngine["start"]>) {
+    await Bun.sleep(Number(process.env.NOD_TEST_SLOW ?? 0));
+    return super.start(...args);
+  }
+
   override async runTurn(...[text, attachments, callbacks]: Parameters<FakeEngine["runTurn"]>) {
     appendFileSync(received, JSON.stringify({ text, attachments }) + "\n");
     this.queueTurn(async (cb) => {
-      cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: 0.1 });
+      cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: text.includes("FULL") ? 0.96 : 0.1 });
+      if (text.includes("BOUNDARY")) cb.takeSteer();
       if (text.includes("ASK")) await cb.askQuestions([{ id: "1", text: "Which?", multiple: false, options: [{ label: "A" }] }]);
       if (text.includes("PERMIT")) await cb.authorize({ intent: { kind: "shell", command: "git push" } });
       if (stuck && text.includes("COMMAND")) {
