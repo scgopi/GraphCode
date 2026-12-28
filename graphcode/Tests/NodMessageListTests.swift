@@ -116,6 +116,105 @@ struct NodMessageListTests {
     #expect(abs(distanceToEnd) < 1)
   }
 
+  // MARK: The one set of buttons
+
+  private func frame(_ id: String) -> NSRect {
+    controller.table.rect(ofRow: controller.rows.firstIndex { $0.id == id } ?? 0)
+  }
+
+  private var bar: NSRect {
+    controller.table.convert(controller.bar.host.frame, from: controller.scroll)
+  }
+
+  private func point(_ y: CGFloat) {
+    controller.hover(controller.part(at: NSPoint(x: 400, y: y)))
+    controller.placeBar()
+  }
+
+  private func openWithBar(turns: Int) async {
+    controller.bar.make = { _ in AnyView(Color.red.frame(width: 120, height: 28)) }
+    controller.submit(input(chat(turns: turns)))
+    #expect(await eventually { shows(turns: turns) && abs(distanceToEnd) < 1 })
+  }
+
+  @Test
+  func onlyTheMessageUnderThePointerHasButtonsAndBothHaveThemInOnePlace() async throws {
+    await openWithBar(turns: 30)
+    #expect(controller.bar.host.isHidden, "nothing is shown until the pointer comes")
+    let question = frame("29.prompt")
+    point(question.minY + 5)
+    #expect(controller.bar.row?.id == "29.prompt")
+    #expect(!controller.bar.host.isHidden)
+    let place = bar
+    #expect(abs(place.maxY - question.maxY) < 1)
+    #expect(abs(place.maxX - controller.trailingEdge) < 1)
+
+    point(question.maxY + 20)
+    #expect(controller.bar.row?.id == "29.actions")
+    #expect(bar == place)
+    point(place.midY)
+    #expect(controller.bar.row?.id == "29.actions", "the way to a button keeps the buttons")
+    point(question.minY + 5)
+    #expect(controller.bar.row?.id == "29.prompt")
+    point(place.midY)
+    #expect(controller.bar.row?.id == "29.prompt")
+
+    controller.hover(nil)
+    controller.placeBar()
+    #expect(controller.bar.host.isHidden)
+  }
+
+  @Test
+  func theButtonsOfALongAnswerStayInView() async throws {
+    var log = chat(turns: 3, last: "Reading.")
+    log.say(String(repeating: "A long line of words.\n\n", count: 120), turn: 3, id: "long")
+    log.endTurn(3)
+    controller.bar.make = { _ in AnyView(Color.red.frame(width: 120, height: 28)) }
+    controller.submit(input(log))
+    #expect(
+      await eventually { controller.rows.last?.id == "3.actions" && abs(distanceToEnd) < 1 })
+    let top = place
+    #expect(top > frame("3.prompt").maxY)
+    point(top + 100)
+    #expect(controller.bar.row?.id == "3.actions")
+    #expect(abs(bar.minY - top - 6) < 1)
+    model.pinnedHeight = 60
+    controller.placeBar()
+    #expect(abs(bar.minY - top - 66) < 1)
+  }
+
+  @Test
+  func anArrowKeyTakesTheButtonsFromThePointerAndForkGoesFirst() async throws {
+    await openWithBar(turns: 30)
+    point(frame("29.actions").midY)
+    model.moveKey(0)
+    controller.placeBar()
+    #expect(controller.bar.row?.id == "30.prompt")
+    controller.bar.forking = "m29"
+    controller.placeBar()
+    #expect(controller.bar.row?.id == "29.actions")
+  }
+
+  @Test
+  func anAnswerKnowsItsTablesByTheirRows() throws {
+    var log = NodLog()
+    log.session()
+    log.user("Two tables", id: "u1")
+    log.turn(1)
+    log.say("| A | B |\n|---|---|\n| 1 | 2 |\n\nand\n\n| C |\n|---|\n| 3 |", turn: 1, id: "m1")
+    log.endTurn(1)
+    let rows = NodRowBuilder().update(input(log)).rows
+    let answer = try #require(
+      rows.compactMap { row -> NodAnswer? in
+        if case .answerActions(let answer) = row.content { return answer } else { return nil }
+      }.first)
+    #expect(answer.tables.map(\.table.name) == ["A, B", "C"])
+    for placed in answer.tables {
+      let row = try #require(rows.first { $0.id == placed.id })
+      #expect(row.content == .table(placed.table))
+    }
+  }
+
   @Test
   func aRowAskedForBeforeItIsBuiltIsShownWhenItComes() async throws {
     var asked = input(chat(turns: 60))

@@ -20,15 +20,20 @@ final class NodListModel {
   var isAtBottom = true
   /// The turn at the top of the view, once its question has scrolled out of it.
   var pinnedTurn: Int?
+  var pinnedHeight: CGFloat = 0
 
-  /// The turn under the pointer, whose buttons are shown.
-  var hoveredTurn: Int?
+  /// The message under the pointer.
+  var hovered: NodMessagePart?
   /// The message the arrow keys are on. The message box keeps the keyboard itself.
   var keyRow: String?
   /// The message box has the keyboard, so an open card can be answered with a key.
   var hasKeys = false
   var query = ""
   var match: (row: String, occurrence: Int)?
+
+  func tableState(_ id: String) -> Binding<NodTableState> {
+    Binding(get: { self.tables[id] ?? NodTableState() }, set: { self.tables[id] = $0 })
+  }
 
   func marks(for row: String) -> NodMarks {
     NodMarks(query: query, current: match?.row == row ? match?.occurrence : nil)
@@ -50,13 +55,16 @@ final class NodListModel {
 
 /// The chat's messages: a table with one row for each block or card. Only rows on screen
 /// have views, the others keep their measured height, and rows are built off the main thread.
-struct NodMessageList<RowView: View>: NSViewRepresentable {
+struct NodMessageList<RowView: View, Bar: View>: NSViewRepresentable {
   let input: NodRowInput
   let slots: NodGraphSlots
   let model: NodListModel
   let width: CGFloat
   let links: NodLinkHandler
+  /// The message `/fork` asks about.
+  var forking: String?
   @ViewBuilder let row: (NodRow) -> RowView
+  @ViewBuilder let bar: (NodRow) -> Bar
 
   func makeCoordinator() -> NodMessageListController { NodMessageListController(model: model) }
 
@@ -67,8 +75,11 @@ struct NodMessageList<RowView: View>: NSViewRepresentable {
     if model.slots.revision != slots.revision { model.slots = slots }
     controller.links = links
     controller.makeRow = { AnyView(row($0)) }
+    controller.bar.make = { AnyView(bar($0)) }
+    controller.bar.forking = forking
     controller.setSize(width: width, scale: input.style.scale)
     controller.submit(input)
+    controller.placeBar()
   }
 }
 
@@ -79,7 +90,8 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
 
   let scroll = NSScrollView()
   let table = NodListTableView()
-  private let model: NodListModel
+  let bar = NodFloatingBar()
+  let model: NodListModel
 
   var links = NodLinkHandler()
   var makeRow: (NodRow) -> AnyView = { _ in AnyView(EmptyView()) }
@@ -151,6 +163,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       return self.rows.first { $0.id == id }
     }
     followMarks()
+    addBar()
   }
 
   // MARK: Building rows
@@ -337,11 +350,13 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   private var knownRoom: CGFloat = 0
 
   @objc private func resized() {
+    defer { placeBar() }
     guard !isAdjusting, followsEnd else { return }
     scroll(to: .greatestFiniteMagnitude)
   }
 
   @objc private func scrolled() {
+    defer { barFollowsPage() }
     guard !isAdjusting else { return }
     if followsEnd,
       table.frame.height != knownHeight
@@ -433,14 +448,6 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     cell.contentWidth = contentWidth(row)
     cell.leading = max((paneWidth - columnWidth) / 2, 0) + row.indent
     cell.alphaValue = row.isDimmed ? 0.6 : 1
-    let turn = row.turn
-    cell.onHover = { [model] isInside in
-      if isInside {
-        if model.hoveredTurn != turn { model.hoveredTurn = turn }
-      } else if model.hoveredTurn == turn {
-        model.hoveredTurn = nil
-      }
-    }
     if case .prose(let text) = row.content {
       cell.showText(text, links: links)
       cell.showMarks(model.marks(for: row.id))
@@ -496,6 +503,7 @@ extension NodMessageListController {
     let next = here.map { min(max($0 + step, 0), stops.count - 1) } ?? stops.count - 1
     let index = stops[next]
     model.keyRow = rows[index].id
+    model.hovered = nil
     let frame = table.rect(ofRow: index)
     let shown = scroll.contentView.bounds
     if frame.minY < shown.minY + 70 {
@@ -578,6 +586,9 @@ extension NodMessageListController {
     settle(anchor)
   }
 
+  /// Where the messages end at the right.
+  var trailingEdge: CGFloat { max((paneWidth - columnWidth) / 2, 0) + columnWidth }
+
   private var columnWidth: CGFloat { NodTokens.Width.column(forPane: paneWidth) }
 
   private func contentWidth(_ row: NodRow) -> CGFloat {
@@ -614,7 +625,7 @@ extension NodMessageListController {
     case .table(let table):
       return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
     case .prompt(let message, _, _, _, _):
-      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.toolsHeight
+      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.barHeight
     case .rule: return 1
     case .activity, .note, .stopped, .status, .divider, .sources: return 22
     case .changedFiles(let changes):
@@ -622,7 +633,7 @@ extension NodMessageListController {
         + CGFloat(changes.files.count) * NodChangedFilesView.rowHeight
     case .document: return 72
     case .images: return 300
-    case .answerActions: return 26
+    case .answerActions: return 22
     case .step: return 26
     case .thinking: return 22
     case .checklist(let list, let isFinished, _):
@@ -688,7 +699,6 @@ final class NodRowCell: NSView {
   var gap: CGFloat = 0
   var leading: CGFloat = 0
   var contentWidth: CGFloat = 0
-  var onHover: (Bool) -> Void = { _ in }
   private var text: NodTextView?
   private var host: NSHostingView<AnyView>?
 
@@ -700,18 +710,6 @@ final class NodRowCell: NSView {
   }
 
   required init?(coder: NSCoder) { nil }
-
-  override func updateTrackingAreas() {
-    super.updateTrackingAreas()
-    trackingAreas.forEach(removeTrackingArea)
-    addTrackingArea(
-      NSTrackingArea(
-        rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-        owner: self))
-  }
-
-  override func mouseEntered(with event: NSEvent) { onHover(true) }
-  override func mouseExited(with event: NSEvent) { onHover(false) }
 
   func showMarks(_ marks: NodMarks) { text?.marks = marks }
 

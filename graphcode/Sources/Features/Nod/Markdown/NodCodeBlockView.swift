@@ -61,6 +61,60 @@ struct NodToolButton: View {
   }
 }
 
+struct NodIconLabel: View {
+  let symbol: String
+  var isLit = false
+
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.nod(size: 12))
+      .foregroundStyle(isLit ? NodStyle.ink : NodStyle.secondary)
+      .frame(width: 28, height: 24)
+      .background(
+        RoundedRectangle(cornerRadius: 6).fill(isLit ? NodTokens.Palette.surfaceSelected : .clear)
+      )
+      .contentShape(Rectangle())
+  }
+}
+
+/// An icon alone. Its name shows when the pointer rests on it.
+struct NodIconButton: View {
+  let name: String
+  let symbol: String
+  var help: String?
+  let action: () -> Void
+
+  @State private var isHovering = false
+
+  var body: some View {
+    Button(action: action) { NodIconLabel(symbol: symbol, isLit: isHovering) }
+      .buttonStyle(.plain)
+      .onHover { isHovering = $0 }
+      .help(help ?? name)
+      .accessibilityLabel(name)
+  }
+}
+
+/// The copy icon, which turns into a check mark for a moment.
+struct NodCopyIcon: View {
+  let copy: () -> Void
+
+  @State private var isCopied = false
+
+  var body: some View {
+    NodIconButton(
+      name: isCopied ? "Copied" : "Copy", symbol: isCopied ? "checkmark" : "square.on.square"
+    ) {
+      copy()
+      isCopied = true
+      Task {
+        try? await Task.sleep(for: .seconds(1.5))
+        isCopied = false
+      }
+    }
+  }
+}
+
 /// Copy, which says so for a moment once it has.
 struct NodCopyButton: View {
   var title = "Copy"
@@ -108,12 +162,11 @@ struct NodCodeBlockView: View {
             .frame(minHeight: 24)
         } else {
           if isTooWide || isWrapped {
-            NodToolButton(
-              title: isWrapped ? "Do not wrap" : "Wrap lines",
-              symbol: "arrow.turn.down.left"
+            NodIconButton(
+              name: isWrapped ? "Do not wrap" : "Wrap lines", symbol: "arrow.turn.down.left"
             ) { isWrapped.toggle() }
           }
-          NodCopyButton { code.source }
+          NodCopyIcon { NodClipboard.copy(code.source) }
         }
       }
       .padding(.leading, 16)

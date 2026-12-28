@@ -40,8 +40,7 @@ struct NodRowView: View {
     case .table(let table):
       NodTableView(
         table: table,
-        state: Binding(
-          get: { list.tables[row.id] ?? NodTableState() }, set: { list.tables[row.id] = $0 }),
+        state: list.tableState(row.id),
         fixed: fixedWidths(table))
     case .images(let images):
       NodPicturesView(pictures: images)
@@ -82,7 +81,10 @@ struct NodRowView: View {
         NodReviewCard(hunks: hunks, store: store, isActive: hasKeys(first.staged.hunkID))
       }
     case .answerActions(let answer):
-      answerActions(answer)
+      Text(list.keyRow == row.id ? answer.when : "")
+        .font(.nod(size: 12))
+        .foregroundStyle(NodStyle.muted)
+        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
     case .changedFiles(let changes):
       NodChangedFilesView(changes: changes)
     case .document(let document):
@@ -147,54 +149,22 @@ struct NodRowView: View {
     let turn = row.turn
     if let edit = store.editingMessage, edit.turn == turn {
       VStack(spacing: 0) {
-        Color.clear.frame(height: NodPromptBand.toolsHeight)
         NodPromptEditor(
           edit: edit, replaces: store.transcript.answers(from: turn),
           onChange: { store.send(.message(.editChanged($0))) },
           onSend: { store.send(.message(.editSent)) },
           onCancel: { store.send(.message(.editCancelled)) })
+        Color.clear.frame(height: NodPromptBand.barHeight)
       }
     } else {
       VStack(spacing: 0) {
-        ZStack(alignment: .trailing) {
-          Color.clear
-          if list.keyRow == row.id || list.hoveredTurn == turn || isForking(message.id).wrappedValue
-          {
-            NodPromptTools(
-              sentAt: sentAt, markdown: text, source: message.text, link: link(message.id),
-              isForking: isForking(message.id),
-              onEdit: store.state.canEdit(turn)
-                ? { store.send(.message(.editTapped(turn: turn))) } : nil,
-              onFork: canFork(message.id)
-                ? { store.send(.forkChosen(messageID: message.id, asSibling: true)) } : nil
-            )
-          }
-        }
-        .frame(height: NodPromptBand.toolsHeight)
         NodPromptBand(
           message: message, origin: origin, text: text, isOpen: opened(row.id),
           isActive: list.keyRow == row.id, version: version,
           onVersion: { store.send(.message(.versionStepped(turn: turn, by: $0))) })
+        Color.clear.frame(height: NodPromptBand.barHeight)
       }
     }
-  }
-
-  private func canFork(_ messageID: String) -> Bool {
-    store.side == nil && store.transcript.forkPlace(messageID) != nil
-  }
-
-  private func link(_ messageID: String) -> String {
-    NodMessageLink(loop: store.nodeID, message: messageID).address
-  }
-
-  private func isForking(_ messageID: String) -> Binding<Bool> {
-    Binding(
-      get: { store.forkMenuMessageID == messageID },
-      set: { isOpen in
-        if isOpen != (store.forkMenuMessageID == messageID) {
-          store.send(.forkMenuToggled(messageID: messageID))
-        }
-      })
   }
 
   private func opened(_ id: String) -> Binding<Bool> {
@@ -319,21 +289,6 @@ struct NodRowView: View {
       draftView(draft)
     }
   }
-
-  // MARK: Lines
-
-  private func answerActions(_ answer: NodAnswer) -> some View {
-    NodAnswerActions(
-      answer: answer,
-      isShown: answer.isNewest || list.hoveredTurn == row.turn || list.keyRow == row.id,
-      isSideChat: store.side != nil, link: link(answer.message.id),
-      isForking: isForking(answer.message.id),
-      markdown: { NodMarkdown(answer.message.text, style: style) },
-      onAddToMain: { store.send(.delegate(.addToMainChat(answer.message.text))) },
-      onAskOnSide: { store.send(.delegate(.sideChat(question: ""))) },
-      onFork: { store.send(.forkChosen(messageID: answer.message.id, asSibling: true)) })
-  }
-
 }
 
 extension NodRowView {
@@ -501,6 +456,12 @@ struct NodPinnedQuestion: View {
       .padding(.bottom, 10)
       .frame(maxWidth: .infinity)
       .background(NodStyle.paneBackground)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        list.pinnedHeight = $0
+      }
+      .onDisappear { list.pinnedHeight = 0 }
     }
   }
 }
