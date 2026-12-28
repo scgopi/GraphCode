@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readlinkSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isReading, shellWords, shownCommand, unwrap } from "../src/codexApprovals";
 import { CodexEngine, turnFailure } from "../src/codexEngine";
 import { prepareCodexHome } from "../src/codexHome";
+import { serveGraphcodeTools } from "../src/mcpHttp";
 import { applyUnified, editsOf } from "../src/patch";
 import { folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -101,6 +102,10 @@ describe("the folder Codex runs in", () => {
     symlinkSync(join(person, "config.toml"), join(home, "config.toml"));
     prepareCodexHome(home, person);
     expect(readFileSync(join(person, "config.toml"), "utf8")).toBe("theirs");
+    renameSync(join(home, "config.toml"), join(person, "same.toml"));
+    symlinkSync(join(person, "same.toml"), join(home, "config.toml"));
+    prepareCodexHome(home, person);
+    expect(lstatSync(join(home, "config.toml")).isSymbolicLink()).toBe(false);
   });
 
   test("links the sign-in and its locks, and follows a person who moved them", () => {
@@ -136,11 +141,11 @@ describe("a command", () => {
         const one = (command: string, approvalId?: string) => ask("item/commandExecution/requestApproval", { itemId: "c1", kind: "command", command, cwd, approvalId });
         await one("touch a");
         await one("touch a", "sandbox-retry:1");
-        await one("touch b", "sandbox-retry:2");
         await one("touch a", "another");
+        await one("touch b", "sandbox-retry:2");
       },
     }, allow));
-    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch a", "touch b", "touch a"]);
+    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch a", "touch a", "touch b"]);
   });
 
   test("a host is asked about as the network, typing into a terminal as a command", async () => {
@@ -238,7 +243,7 @@ describe("an edit", () => {
     expect(applyUnified(before, "@@ -2,1 +2,2 @@\n-b\n+B\n+B2\n@@ -4 +5 @@\n-d\n+D\n\\ No newline at end of file\n")).toBe("a\nB\nB2\nc\nD");
     expect(applyUnified(before, "@@ -2,0 +3,1 @@\n+new\n")).toBe("a\nb\nnew\nc\nd\n");
     expect(applyUnified("", "@@ -0,0 +1 @@\n+x\n")).toBe("x\n");
-    for (const wrong of ["@@ -3 +3 @@\n-b\n+B\n", "@@ -2,2 +2 @@\n-b\n", "garbage", "@@ -9 +9 @@\n-b\n+B\n", "@@ -2 +2 @@\n?b\n"]) expect(applyUnified(before, wrong)).toBeUndefined();
+    for (const wrong of ["@@ -3 +3 @@\n-b\n+B\n", "@@ -2,2 +2 @@\n-b\n", "garbage", "@@ -9 +9 @@\n-b\n+B\n", "@@ -2 +2 @@\n?b\n", "@@ -2,1 +2,0 @@\n b\n"]) expect(applyUnified(before, wrong)).toBeUndefined();
     expect(applyUnified(undefined, "")).toBeUndefined();
   });
 
@@ -288,6 +293,76 @@ describe("a turn", () => {
     await said(c);
     await c.say("more");
     expect(c.of("usage").map((u) => u.inputTokens)).toEqual([100, 100, 300, 300]);
+  });
+
+  test("does not count what the conversation had used before", async () => {
+    const c = codex({
+      turn: async ({ notify, sleep }, index) => {
+        const report = (total: number, last: number) => notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: total, outputTokens: 0, totalTokens: total }, last: { inputTokens: last, outputTokens: 0, totalTokens: last }, modelContextWindow: 1000 } });
+        if (index === 1) return report(9050, 50);
+        notify("turn/completed", { turn: { id: "turn-0", status: "completed" } });
+        await sleep(50);
+        report(9000, 100);
+      },
+    });
+    await said(c);
+    await Bun.sleep(300);
+    await c.say("more");
+    expect(c.of("usage").map((u) => u.inputTokens)).toEqual([50]);
+  });
+
+  test("sent while the chat still opens waits for that one start", async () => {
+    const c = codex();
+    const started = c.runtime.start();
+    c.runtime.send("early", "queue");
+    await started;
+    await c.runtime.whenIdle();
+    expect(c.of("failure")).toEqual([]);
+    expect(c.sent("initialize").length).toBe(1);
+    expect(c.of("sessionStarted").length).toBe(1);
+    expect(c.of("turnEnded").length).toBe(1);
+  });
+
+  test("edited after the program ended starts it again first", async () => {
+    const c = await said(codex());
+    process.kill((c.engine as any).rpc.child.pid, "SIGKILL");
+    await until(() => !c.engine.isReady);
+    await c.runtime.handle({ type: "editMessage", turn: 1, text: "again", attachments: [] });
+    await c.runtime.whenIdle();
+    expect(c.of("failure")).toEqual([]);
+    expect(c.of("turnEnded").length).toBe(2);
+  });
+
+  test("that is stopped takes its running command with it", async () => {
+    const c = codex({
+      turn: async ({ ask, cwd, sleep }) => {
+        await ask("item/commandExecution/requestApproval", { itemId: "c", command: "sleep 30", cwd });
+        const { spawn } = await import("node:child_process");
+        const { writeFileSync } = await import("node:fs");
+        writeFileSync(`${cwd}/pid`, String(spawn("sleep", ["30"], { stdio: "ignore" }).pid));
+        await sleep(1500);
+      },
+    }, allow);
+    await c.runtime.start("go");
+    await until(() => c.has("pid") && c.read("pid") !== "");
+    await c.runtime.stop();
+    await until(() => Bun.spawnSync(["ps", "-o", "stat=", "-p", c.read("pid")]).stdout.toString().replace(/^Z.*/, "").trim() === "", 1000);
+  });
+
+  test("ends when the program does, and the next message starts it again", async () => {
+    const c = await said(codex({ turn: ({ text }) => void (text === "go" && process.kill(process.pid, "SIGKILL")) }));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineError", message: expect.stringContaining("ended by itself") });
+    await c.say("again");
+    expect(c.of("failure").length).toBe(1);
+    expect(c.sent("thread/resume")[0]).toMatchObject({ threadId: "thread-1", approvalPolicy: "untrusted" });
+  });
+
+  test("refused for its sign-in makes the next message start Codex anew", async () => {
+    const c = await said(codex({ turn: ({ notify, text }) => void (text === "go" && notify("turn/completed", { turn: { id: "turn-0", status: "failed", error: { message: "x", codexErrorInfo: "unauthorized" } } })) }));
+    expect(c.of("failure")[0]?.kind).toBe("signInExpired");
+    await c.say("again");
+    expect(c.sent("initialize").length).toBe(2);
+    expect(c.of("failure").length).toBe(1);
   });
 
   test("goes back to a message by copying what came before it", async () => {
@@ -343,4 +418,18 @@ test("the engine is never used by a loop nobody watches", async () => {
   const engine = new CodexEngine({ unattended: true, at: { isSwitchedOn: () => true, find: () => "/nowhere", version: async () => "0.180.0" } });
   await engine.start({ cwd: "/" });
   expect((await engine.runTurn("x", [], {} as never)).failure?.kind).toBe("engineUnavailable");
+});
+
+test("a copy that Codex cannot make is for the caller to know", async () => {
+  const c = codex({ refuses: { "thread/fork": "no rollout found" } });
+  await expect(c.engine.start({ cwd: c.cwd, forkFrom: "gone" })).rejects.toThrow("no rollout found");
+  await c.engine.close();
+});
+
+test("Nod's tools answer only the program that was told the key", async () => {
+  const { url, authorization, stop } = serveGraphcodeTools([]);
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const ask = (headers: Record<string, string>) => fetch(url, { method: "POST", body, headers }).then(({ status }) => status);
+  expect([await ask({}), await ask({ authorization: authorization.replace(/.$/, "!") }), await ask({ authorization })]).toEqual([401, 401, 200]);
+  stop();
 });

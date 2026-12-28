@@ -255,7 +255,10 @@ export class CodexEngine extends InstalledEngine {
   }
 
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.run(callbacks, async () => void (await this.call("thread/compact/start", { threadId: this.threadID })));
+    return this.run(callbacks, async () => {
+      await this.ready();
+      await this.call("thread/compact/start", { threadId: this.threadID });
+    });
   }
 
   private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
@@ -495,7 +498,7 @@ export class CodexEngine extends InstalledEngine {
     if (String(approvalId ?? "").startsWith("sandbox-retry:") && this.approved.get(itemId) === shown) return "accept";
     const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown) });
     if (verdict.allow) {
-      if (params.kind !== "writeStdin") this.approved.set(itemId, shown);
+      this.approved.set(itemId, shown);
       turn.commandsSince ??= Date.now();
     }
     return this.answer(turn, verdict);
@@ -549,10 +552,12 @@ export class CodexEngine extends InstalledEngine {
   // MARK: The rest
 
   async rewind(mark: string): Promise<EngineSession> {
+    await this.ready();
     return mark === BEGINNING ? this.begin() : this.fork(this.threadID, mark);
   }
 
-  restart(): Promise<EngineSession> {
+  async restart(): Promise<EngineSession> {
+    await this.ready();
     return this.begin();
   }
 
