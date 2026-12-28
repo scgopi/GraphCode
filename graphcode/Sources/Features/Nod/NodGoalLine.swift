@@ -60,7 +60,7 @@ struct NodGoalLine: View {
         Text(links).foregroundStyle(NodStyle.muted)
       }
       Spacer(minLength: 0)
-      if phase.needsPerson || !chat.transcript.openAsks.isEmpty { NodNeedsYou() }
+      if phase.needsPerson || chat.transcript.openCard != nil { NodNeedsYou() }
       Button {
         chat.send(.goalHeaderToggled)
       } label: {
@@ -130,6 +130,11 @@ struct NodGoalLine: View {
       NodFlowRow(spacing: 4) {
         NodToolButton(title: chat.goal == nil ? "Set a goal" : "Edit goal", symbol: "pencil") {
           chat.send(.editGoalTapped)
+        }
+        if chat.goal != nil, chat.state.offers("checkGoal"), !chat.transcript.isRunning {
+          NodToolButton(title: "Check again", symbol: "arrow.triangle.2.circlepath") {
+            chat.send(.card(.checkGoalTapped))
+          }
         }
         if chat.goal != nil, !isMet {
           NodToolButton(title: "Mark done anyway", symbol: "checkmark") {

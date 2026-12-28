@@ -24,6 +24,7 @@ struct NodChatPaneView: View {
   @State private var droppedCount = 0
   @State private var leftAt: Date?
   @State private var focusReturns = 0
+  @State private var isBoxFocused = false
 
   private var isNarrow: Bool { size.width < NodTokens.Width.narrowPaneBelow }
   private var style: NodMarkdownStyle { NodMarkdownStyle(isNarrow: isNarrow) }
@@ -60,9 +61,24 @@ struct NodChatPaneView: View {
       if query.isEmpty { list.match = nil }
     }
     .onChange(of: store.draft) { list.keyRow = nil }
+    .onChange(of: isBoxFocused && focus.isActive, initial: true) { _, hasKeys in
+      list.hasKeys = hasKeys
+    }
+    .onChange(of: cardField) { before, _ in
+      // Its text field went away, and the keyboard with it.
+      if before != nil, focus.isActive, !search.isOpen { focusReturns += 1 }
+    }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
     { _ in leftAt = Date() }
     .task { await store.send(.task).finish() }
+  }
+
+  /// Names the card whose field the person may be typing in.
+  private var cardField: String? {
+    if let hunk = store.commentingHunkID { return hunk }
+    if store.card.changes != nil { return store.card.id }
+    guard case .question(let asked) = store.transcript.openCard else { return nil }
+    return "\(asked.askID).\(store.state.cardDraft(asked.askID).question)"
   }
 
   private var input: NodRowInput {
@@ -187,6 +203,8 @@ struct NodChatPaneView: View {
       Button("Find Next") { search.move(by: 1) }.keyboardShortcut("g")
       Button("Find Previous") { search.move(by: -1) }.keyboardShortcut(
         "g", modifiers: [.command, .shift])
+      Button("Change Mode") { store.send(.card(.modeStepped)) }
+        .keyboardShortcut("p", modifiers: [.command, .option])
     }
     .frame(width: 0, height: 0)
     .opacity(0)
@@ -221,6 +239,11 @@ struct NodChatPaneView: View {
 
   private var bottom: some View {
     VStack(spacing: 12) {
+      if !list.isAtBottom, let turn = store.transcript.currentTurn,
+        let step = store.transcript.currentStep
+      {
+        NodStatusLine(text: step, since: turn.startedAt)
+      }
       slots.aboveComposer?()
       if let question {
         NodLinkQuestionCard(question: question, project: facts.project) { answer(question, $0) }
@@ -235,7 +258,9 @@ struct NodChatPaneView: View {
       }
       NodComposerView(
         store: store, projectName: projectName, pane: size, droppedCount: droppedCount,
-        onMove: move, onLeave: leave
+        onMove: move, onLeave: leave,
+        isCardKey: { list.keyRow == nil && store.state.takes($0) },
+        onEditing: { isBoxFocused = $0 }
       )
       .environment(\.nodPaneFocus, composerFocus)
     }

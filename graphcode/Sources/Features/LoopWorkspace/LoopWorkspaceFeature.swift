@@ -92,7 +92,6 @@ struct LoopWorkspaceFeature {
     var chatFocusRequests = 0
     /// Plan cards as the human has edited them, by plan id, so Run as Composite runs
     /// what is on screen rather than what Nod proposed.
-    var nodPlanEdits: [String: NodEditablePlan] = [:]
     /// Goal checks (by turn) whose handoff offer was taken or put away.
     var nodSettledHandoffs: Set<Int> = []
     var nodHandedOn: [Int: NodHandedOn] = [:]
@@ -165,7 +164,6 @@ struct LoopWorkspaceFeature {
     case railTargetTapped(UUID)
     case chatSurfaceAppeared
     case nodChat(NodChatFeature.Action)
-    case nodPlanEdited(NodEditablePlan)
     case nodHandoffTapped(NodHandoffOffer, brief: String, turn: Int)
     case nodHandoffDismissed(turn: Int)
     /// Answer myself: the human's reply to a sibling's mail, sent as this loop.
@@ -430,7 +428,7 @@ struct LoopWorkspaceFeature {
       case .nodChat, .sideChats, .sideDiff, .sideFiles:
         return .none
 
-      case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
+      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
         .nodGoalDraftChanged, .nodGoalSaved, .nodGraphActionFailed:
         return nodGraphLayer(&state, action)
 

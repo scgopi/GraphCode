@@ -46,6 +46,8 @@ struct NodStepRow: View {
   @Binding var showsAll: Bool
   let onToggle: () -> Void
   let onOpenInTerminal: (String) -> Void
+  /// Set while the edits of this step can be taken back.
+  var onUndo: (() -> Void)?
 
   @State private var isHovering = false
 
@@ -54,10 +56,17 @@ struct NodStepRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if canOpen {
-        Button(action: onToggle) { line }
-          .buttonStyle(.plain)
-          .onHover { isHovering = $0 }
-          .accessibilityValue(isOpen ? "Opened" : "Folded")
+        HStack(spacing: 4) {
+          Button(action: onToggle) { line }
+            .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
+            .accessibilityValue(isOpen ? "Opened" : "Folded")
+          if let onUndo {
+            NodCardLink(title: "Undo", action: onUndo)
+              .fixedSize()
+              .accessibilityLabel("Undo \(step.title)")
+          }
+        }
       } else {
         line
       }

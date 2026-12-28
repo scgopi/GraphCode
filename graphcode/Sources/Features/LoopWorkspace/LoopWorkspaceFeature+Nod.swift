@@ -21,10 +21,8 @@ extension LoopWorkspaceFeature {
       }
 
     case .runPlanAsComposite(let planID):
-      guard let plan = editablePlan(planID, in: state) else { return .none }
-      return nodGraphEffect(state) { send in
-        _ = try await nodGraphActions.runAsComposite(plan, node, send)
-      }
+      guard let plan = state.nodChat?.editablePlan(planID) else { return .none }
+      return runAsLoops(plan, state)
 
     case .graphCommand(let name, let argument):
       return runGraphVerb("/\(name) \(argument)", state)
@@ -84,6 +82,25 @@ extension LoopWorkspaceFeature {
     }
   }
 
+  /// Nod is told which loops its plan became, so the chat can link to them.
+  private func runAsLoops(_ plan: NodEditablePlan, _ state: State) -> Effect<Action> {
+    let (node, projectPath) = (state.node, state.projectPath)
+    return .run { [nodGraphActions, orchestratorClient] send in
+      do {
+        let id = try await nodGraphActions.runAsComposite(plan, node) { command in
+          try await orchestratorClient.send(
+            .graphCommand(projectPath: projectPath, command: command))
+        }
+        await send(
+          .nodChat(
+            .card(.planRan(planID: plan.planID, nodeID: id, loops: plan.compositeLoopCount))))
+      } catch {
+        await send(.nodChat(.card(.planFailed(planID: plan.planID))))
+        await send(.nodGraphActionFailed(error.localizedDescription))
+      }
+    }
+  }
+
   private func runGraphVerb(_ command: String, _ state: State) -> Effect<Action> {
     switch NodGraphVerb.parse(command) {
     case .failure(.usage(let usage)):
@@ -111,10 +128,6 @@ extension LoopWorkspaceFeature {
 
   func nodGraphLayer(_ state: inout State, _ action: Action) -> Effect<Action> {
     switch action {
-    case .nodPlanEdited(let plan):
-      state.nodPlanEdits[plan.planID] = plan
-      return .none
-
     case .nodHandoffTapped(let offer, let brief, let turn):
       state.nodSettledHandoffs.insert(turn)
       state.nodHandedOn[turn] = NodHandedOn(targets: offer.targets.map(\.title), at: now)
@@ -156,12 +169,6 @@ extension LoopWorkspaceFeature {
     default:
       return .none
     }
-  }
-
-  /// The plan card's edited copy when there is one, else the plan as Nod proposed it.
-  func editablePlan(_ planID: String, in state: State) -> NodEditablePlan? {
-    state.nodPlanEdits[planID]
-      ?? state.nodChat?.transcript.plan(id: planID).map(NodEditablePlan.init)
   }
 
   /// Runs `body` with the app's daemon connection as its `GraphCommand` sender; a throw

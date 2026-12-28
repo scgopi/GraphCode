@@ -25,6 +25,8 @@ final class NodListModel {
   var hoveredTurn: Int?
   /// The message the arrow keys are on. The message box keeps the keyboard itself.
   var keyRow: String?
+  /// The message box has the keyboard, so an open card can be answered with a key.
+  var hasKeys = false
   var query = ""
   var match: (row: String, occurrence: Int)?
 
@@ -568,6 +570,29 @@ extension NodMessageListController {
     case .images: return 300
     case .answerActions: return 26
     case .step: return 26
+    case .thinking: return 22
+    case .checklist(let list, let isFinished, _):
+      return isFinished ? 22 : 24 + CGFloat(list.items.count) * 26
+    case .review(let hunks):
+      let diff = hunks.first?.staged.diff ?? ""
+      return CGFloat(diff.split(separator: "\n").count) * 21 + 130
+    case .item(let item): return Self.estimate(item)
+    default: return 60
+    }
+  }
+
+  private static func estimate(_ item: NodTranscript.Item) -> CGFloat {
+    switch item {
+    case .permission(let card): return card.isOpen ? 190 : 22
+    case .conflict(let card): return card.isOpen ? 170 : 22
+    case .question(let card):
+      guard card.isOpen, let first = card.asked.questions.first else {
+        return CGFloat(card.asked.questions.count) * 22
+      }
+      return 150 + CGFloat(first.options.count) * 58
+    case .plan(let card): return card.isOpen ? 180 + CGFloat(card.plan.steps.count) * 60 : 22
+    case .helpers(let group): return 60 + CGFloat(group.helpers.count) * 37
+    case .hunk, .goalCheck: return 22
     default: return 60
     }
   }

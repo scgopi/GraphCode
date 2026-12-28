@@ -35,23 +35,11 @@ extension NodGraphSlots {
             chat.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
           })
       },
-      plan: { proposed in
-        AnyView(
-          NodPlanCard(
-            plan: Binding(
-              get: { store.nodPlanEdits[proposed.planID] ?? NodEditablePlan(proposed) },
-              set: { store.send(.nodPlanEdited($0)) }),
-            onRunHere: {
-              let steps = store.nodPlanEdits[proposed.planID]?.steps ?? proposed.steps
-              chat.send(.runPlanTapped(planID: proposed.planID, mode: .here, steps: steps))
-            },
-            onRunAsComposite: {
-              chat.send(.runPlanTapped(planID: proposed.planID, mode: .composite))
-            },
-            onKeepRefining: {
-              if chat.draft.isEmpty { chat.send(.draftChanged("About the plan: ")) }
-            }))
+      loops: { id in
+        let children = graph.nodesAtAnyDepth.first { $0.id == id }?.subGraph?.nodes ?? []
+        return children.map { NodGraphContext.Neighbour($0) }
       },
+      openLoop: open,
       inboundMessage: { message, _ in
         guard let mail = inbound[message.id] else { return nil }
         return AnyView(

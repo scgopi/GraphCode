@@ -1,0 +1,461 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Checklist } from "../src/checklist";
+import { changedLines, EditClaims } from "../src/editClaims";
+import type { Authorization, QuestionReply } from "../src/engine";
+import { EventLog } from "../src/eventLog";
+import { createGraphcodeTools, type ProposedPlan } from "../src/mcp";
+import { claudeGraphcodeTools } from "../src/mcpServers";
+import { PermissionGate } from "../src/permissions";
+import { PresenceReporter } from "../src/presence";
+import type { NodEvent, NodEventRecord } from "../src/protocol";
+import { NodRuntime, type RuntimeOptions } from "../src/runtime";
+import { defaultSettings } from "../src/settings";
+import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
+
+type Of<T extends NodEvent["type"]> = Extract<NodEventRecord, { type: T }>;
+
+function chat(engine: FakeEngine, options: Partial<RuntimeOptions> & { root?: string; name?: string } = {}) {
+  const root = options.root ?? mkdtempSync(join(tmpdir(), "nod-work-"));
+  const cwd = join(root, "project");
+  const stateDir = join(root, "nod", options.name ?? "main");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const log = new EventLog(join(stateDir, "events.jsonl"));
+  const records: NodEventRecord[] = [];
+  log.onRecord((r) => records.push(r));
+  const labels: string[] = [];
+  const presence = new PresenceReporter("graphcode-node-1", async (args) => void labels.push(...args), join(root, "support"));
+  const runtime = new NodRuntime({
+    nodeID: "node-1",
+    cwd,
+    stateDir,
+    loopType: "main",
+    settings: { ...defaultSettings },
+    engine,
+    log,
+    presence,
+    claimPollMs: 5,
+    ...options,
+  });
+  const all = <T extends NodEvent["type"]>(type: T) => records.filter((r): r is Of<T> => r.type === type);
+  return { runtime, records, all, labels, presence, cwd, root, stateDir };
+}
+
+const propose = async (engine: FakeEngine, plan: Record<string, unknown>) => {
+  const tool = engine.started!.mcp!.graphcode.find((t) => t.name === "propose_plan")!;
+  return tool.handler(plan);
+};
+
+describe("questions", () => {
+  const questions = [
+    { id: "1", text: "Which key?", multiple: false, options: [{ label: "A" }, { label: "B" }] },
+    { id: "2", text: "Where?", multiple: true, options: [{ label: "Web" }, { label: "Mac" }] },
+  ];
+
+  test("wait for the person, and their answers reach the agent", async () => {
+    let reply: QuestionReply | undefined;
+    const engine = new FakeEngine([async (cb) => ((reply = await cb.askQuestions(questions)), { lastMessage: "" })]);
+    const { runtime, all, labels, presence } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    await presence.flush();
+    expect(labels).toContain("presence=awaitingInput");
+    const { askID } = all("questionAsked")[0]!;
+    const answers = [{ questionID: "1", choices: ["B"] }, { questionID: "2", choices: ["Web", "Mac"] }];
+    await runtime.handle({ type: "answerQuestion", askID, answers });
+    await runtime.whenIdle();
+    expect(reply).toEqual({ answers });
+    expect(all("questionResolved")[0]).toMatchObject({ askID, answers });
+    expect(runtime.handle({ type: "answerQuestion", askID, answers })).rejects.toThrow("nothing is asked");
+  });
+
+  test("left to Nod, stopped, or asked with nobody there", async () => {
+    const replies: QuestionReply[] = [];
+    const ask: TurnScript = async (cb) => {
+      replies.push(await cb.askQuestions(questions));
+      return { lastMessage: "" };
+    };
+    const { runtime, all } = chat(new FakeEngine([ask, ask]));
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    await runtime.handle({ type: "answerQuestion", askID: all("questionAsked")[0]!.askID, answers: [] });
+    await runtime.whenIdle();
+    expect(replies[0]).toMatchObject({ message: expect.stringContaining("left this to you") });
+    runtime.send("again", "queue");
+    await until(() => all("questionAsked").length === 2);
+    await runtime.stop();
+    await until(() => replies.length === 2);
+    expect(all("questionResolved")[1]).toMatchObject({ answers: [], stopped: true });
+
+    const alone = chat(new FakeEngine([ask]), { unattended: true });
+    await alone.runtime.start("go");
+    await alone.runtime.whenIdle();
+    expect(replies[2]).toMatchObject({ message: expect.stringContaining("Nobody is here") });
+    expect(alone.all("questionAsked")).toEqual([]);
+  });
+});
+
+describe("plan mode", () => {
+  const edit = (path: string) => ({ intent: { kind: "edit" as const, path }, edit: { path, after: "x\n" } });
+
+  test("changes nothing, proposes, and works once the plan is approved", async () => {
+    const verdicts: Authorization[] = [];
+    const engine = new FakeEngine();
+    const { runtime, all, cwd, labels, presence } = chat(engine);
+    engine.queueTurn(async (cb) => {
+      verdicts.push(await cb.authorize(edit(join(cwd, "A.swift"))));
+      verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "swift build" } }));
+      verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "git log -3" } }));
+      verdicts.push(await cb.authorize({ intent: { kind: "mcp", server: "graphcode", tool: "ask" } }));
+      cb.toolCall("c1", "mcp__graphcode__propose_plan", {});
+      await propose(engine, { title: "Move prices", steps: [{ text: "Add a type", files: ["A.swift"], size: "small" }, { text: "" }, { text: "Run the tests", doneCheck: true }] });
+      cb.toolResult("c1", "ok", "done");
+      return { lastMessage: "Here is the plan." };
+    });
+    await runtime.start();
+    await runtime.handle({ type: "setMode", mode: "plan" });
+    runtime.send("Move the prices", "queue");
+    await runtime.whenIdle();
+    await presence.flush();
+    expect(verdicts.map((v) => v.allow)).toEqual([false, false, true, false]);
+    expect(engine.turns[0]).toContain("plan mode");
+    expect(engine.turns[0]).toEndWith("Move the prices");
+    expect(all("userMessage")[0]!.text).toBe("Move the prices");
+    expect(all("toolCall")).toEqual([]);
+    const plan = all("planProposed")[0]!;
+    expect(plan.steps).toMatchObject([{ id: "1", text: "Add a type", files: ["A.swift"], size: "small" }, { id: "2", doneCheck: true }]);
+    expect(plan.version).toBeUndefined();
+    expect(labels.at(-2)).toBe("presence=awaitingInput");
+
+    engine.queueTurn(async (cb) => {
+      verdicts.push(await cb.authorize(edit(join(cwd, "A.swift"))));
+      return { lastMessage: "" };
+    });
+    await runtime.handle({ type: "runPlan", planID: plan.planID, steps: plan.steps.slice(0, 1), mode: "here" });
+    await runtime.whenIdle();
+    expect(verdicts.at(-1)).toEqual({ allow: true });
+    expect(engine.turns[1]).toContain("1. Add a type [A.swift]");
+    expect(engine.turns[1]).not.toContain("plan mode");
+    expect(all("planResolved")[0]).toMatchObject({ planID: plan.planID, mode: "here", steps: 1 });
+    expect(all("userMessage").length).toBe(1);
+    expect(all("options").at(-1)!.mode).toBe("work");
+  });
+
+  test("a changed plan is the next version and says what is different", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all } = chat(engine);
+    const steps = [{ text: "One" }];
+    engine.queueTurn(async () => (await propose(engine, { title: "T", steps }), { lastMessage: "" }));
+    engine.queueTurn(async () => (await propose(engine, { title: "T", steps, changes: ["step 1 is smaller"] }), { lastMessage: "" }));
+    engine.queueTurn(async () => (await propose(engine, { title: "Next", steps }), { lastMessage: "" }));
+    await runtime.start("a");
+    runtime.send("smaller", "queue");
+    await runtime.whenIdle();
+    expect(all("planProposed")[1]).toMatchObject({ version: 2, changes: ["step 1 is smaller"] });
+    await runtime.handle({ type: "runPlan", planID: all("planProposed")[1]!.planID, steps: [{ id: "1", text: "One", files: [], editedByHuman: false }], mode: "composite", loops: 1 });
+    runtime.send("another", "queue");
+    await runtime.whenIdle();
+    expect(all("planProposed")[2]!.version).toBeUndefined();
+  });
+
+  test("does not run on towards a goal, and is not for a loop nobody watches", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all } = chat(engine, { loopType: "goal", goal: "It builds" });
+    await runtime.handle({ type: "setMode", mode: "plan" });
+    await runtime.start();
+    await runtime.whenIdle();
+    expect(all("goalCheck")).toEqual([]);
+    const alone = chat(new FakeEngine(), { unattended: true });
+    await alone.runtime.start();
+    expect(alone.runtime.handle({ type: "setMode", mode: "plan" })).rejects.toThrow("nobody");
+    expect(alone.all("options")[0]!.commands).not.toContain("setMode");
+  });
+
+  test("the plan tool reaches the Claude engine with its steps as a list", async () => {
+    let got: ProposedPlan | undefined;
+    const tools = createGraphcodeTools({
+      nodeID: "n", projectPath: "", daemon: {} as never, messagesOtherLoops: () => "never", emit: () => {},
+      propose: (plan) => (got = plan),
+    });
+    const tool = claudeGraphcodeTools(tools).find((t) => t.name === "propose_plan")!;
+    const { z } = await import("zod");
+    const args = z.object(tool.inputSchema as never).parse({ title: "T", steps: [{ text: "One", files: ["a"], size: "large" }] });
+    await tool.handler(args as never, {});
+    expect(got).toEqual({ title: "T", changes: [], steps: [{ text: "One", files: ["a"], size: "large", doneCheck: false }] });
+    expect(() => z.object(tool.inputSchema as never).parse({ title: "T", steps: "One" })).toThrow();
+    const empty = await tool.handler({ title: "T", steps: [] } as never, {});
+    expect(empty.isError).toBe(true);
+  });
+
+  test("the gate refuses what changes something and asks nobody", async () => {
+    const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-gate-")), "events.jsonl"));
+    const gate = new PermissionGate({ settings: () => ({ ...defaultSettings, shell: "always" }), worktree: "/tmp/w", unattended: false, log, planning: () => true });
+    for (const command of ["rm -rf x", "git commit -m x", "ls > a", "cat a; touch b", "find . -delete"]) {
+      expect((await gate.check({ kind: "shell", command })).verdict).toBe("deny");
+    }
+    expect((await gate.check({ kind: "shell", command: "rg foo | head" })).verdict).toBe("allow");
+    expect((await gate.check({ kind: "messageLoop", subject: "x" })).verdict).toBe("deny");
+    expect((await gate.check({ kind: "mcp", server: "graphcode", tool: "siblings" })).verdict).toBe("allow");
+    expect(gate.openAsks).toBe(0);
+  });
+});
+
+describe("two chats, one file", () => {
+  const change = (path: string, after: string) => ({ intent: { kind: "edit" as const, path }, edit: { path, after } });
+
+  /** The main chat has `a.txt` in a turn that ends when `finish` is called. */
+  async function mainAtWork() {
+    const engine = new FakeEngine();
+    const main = chat(engine);
+    const file = join(main.cwd, "a.txt");
+    writeFileSync(file, "1\n2\n3\n4\n5\n");
+    let finish = () => {};
+    engine.queueTurn(async (cb) => {
+      await cb.authorize(change(file, "1\nTWO\n3\n4\n5\n"));
+      await new Promise<void>((resolve) => (finish = resolve));
+      return { lastMessage: "" };
+    });
+    await main.runtime.start("go");
+    await until(() => main.all("hunkStaged").length === 1);
+    const sideEngine = new FakeEngine();
+    const side = chat(sideEngine, { root: main.root, name: "side", sideChat: { kind: "sideChat", fromNodeID: "node-1", text: "", attachments: [] } });
+    const verdicts: Authorization[] = [];
+    sideEngine.queueTurn(async (cb) => {
+      verdicts.push(await cb.authorize(change(file, "1\n2\n3\n4\nFIVE\n")));
+      if (verdicts[0]!.allow) verdicts.push(await cb.authorize(change(file, "1\n2\n3\nFOUR\n5\n")));
+      return { lastMessage: "" };
+    });
+    await side.runtime.start("change it");
+    await until(() => side.all("conflictAsked").length === 1);
+    return { main, side, verdicts, file, finish: () => finish() };
+  }
+
+  test("the second one asks, and says which lines each of them has", async () => {
+    const { side, verdicts, main, finish } = await mainAtWork();
+    const ask = side.all("conflictAsked")[0]!;
+    expect(ask).toMatchObject({ file: "a.txt", other: "main", otherLines: { first: 2, last: 2 }, ownLines: { first: 5, last: 5 } });
+    expect(side.all("hunkStaged")).toEqual([]);
+    await side.runtime.handle({ type: "resolveConflict", askID: ask.askID, decision: "cancel" });
+    await side.runtime.whenIdle();
+    expect(verdicts).toEqual([{ allow: false, message: "The human said not to change a.txt here." }]);
+    finish();
+    await main.runtime.whenIdle();
+  });
+
+  test("waiting ends when the other turn does, and a changed file has to be read again", async () => {
+    const { side, verdicts, file, main, finish } = await mainAtWork();
+    await side.runtime.handle({ type: "resolveConflict", askID: side.all("conflictAsked")[0]!.askID, decision: "wait" });
+    await tick(30);
+    expect(verdicts).toEqual([]);
+    writeFileSync(file, "1\nTWO\n3\n4\n5\n");
+    finish();
+    await main.runtime.whenIdle();
+    await side.runtime.whenIdle();
+    expect(verdicts[0]).toMatchObject({ allow: false, message: expect.stringContaining("Read it again") });
+  });
+
+  test("allowed once, it is not asked again this turn", async () => {
+    const { side, verdicts, main, finish } = await mainAtWork();
+    await side.runtime.handle({ type: "resolveConflict", askID: side.all("conflictAsked")[0]!.askID, decision: "change" });
+    await side.runtime.whenIdle();
+    expect(verdicts).toEqual([{ allow: true }, { allow: true }]);
+    expect(side.all("conflictAsked").length).toBe(1);
+    finish();
+    await main.runtime.whenIdle();
+  });
+
+  test("a stop ends the question and the wait", async () => {
+    const { side, verdicts, main, finish } = await mainAtWork();
+    await side.runtime.handle({ type: "resolveConflict", askID: side.all("conflictAsked")[0]!.askID, decision: "wait" });
+    await side.runtime.stop();
+    await until(() => verdicts.length === 1);
+    expect(verdicts[0]!.allow).toBe(false);
+    finish();
+    await main.runtime.whenIdle();
+  });
+
+  test("a claim of a process that is gone, or of this chat, holds nobody up", () => {
+    const root = mkdtempSync(join(tmpdir(), "nod-claims-"));
+    const one = new EditClaims(join(root, "one"), root, "n", false);
+    const two = new EditClaims(join(root, "two"), root, "n", true);
+    const file = join(root, "a.txt");
+    expect(one.take(file, { first: 1, last: 2 })).toBeUndefined();
+    expect(one.take(file, { first: 7, last: 7 })).toBeUndefined();
+    expect(two.take(file)).toMatchObject({ chat: "one", isSide: false, lines: { first: 1, last: 7 } });
+    expect(two.take(join(root, "b.txt"))).toBeUndefined();
+    const path = (one as unknown as { path(file: string): string }).path(file);
+    writeFileSync(path, readFileSync(path, "utf8").replace(`"pid":${process.pid}`, '"pid":99999999'));
+    expect(two.take(file)).toBeUndefined();
+    expect(one.holder(file)?.chat).toBe("two");
+    two.release();
+    expect(one.holder(file)).toBeUndefined();
+  });
+
+  test("the lines an edit touches", () => {
+    expect(changedLines("a\nb\nc\n", "a\nB\nc\n")).toEqual({ first: 2, last: 2 });
+    expect(changedLines("a\nb\n", "a\nx\nb\n")).toEqual({ first: 2, last: 2 });
+    expect(changedLines("", "a\n")).toEqual({ first: 1, last: 1 });
+    expect(changedLines("a\n", "a\n")).toBeUndefined();
+  });
+});
+
+describe("the queue", () => {
+  test("a message being changed keeps its place and does not start", async () => {
+    let finish = () => {};
+    const engine = new FakeEngine([async () => (await new Promise<void>((r) => (finish = r)), { lastMessage: "" })]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("first");
+    for (const text of ["two", "three", "four"]) runtime.send(text, "queue");
+    const ids = all("userMessage").map((m) => m.id);
+    await runtime.handle({ type: "holdQueued", id: ids[1]! });
+    expect(all("queueChanged").at(-1)!.items.map((i) => [i.text, i.held])).toEqual([["two", true], ["three", false], ["four", false]]);
+    await runtime.handle({ type: "removeQueued", id: ids[2]! });
+    finish();
+    await until(() => all("turnEnded").length === 1);
+    await tick(20);
+    expect(engine.turns).toEqual(["first"]);
+    await runtime.handle({ type: "editQueued", id: ids[1]!, text: "two, better", attachments: [] });
+    await runtime.whenIdle();
+    expect(engine.turns).toEqual(["first", "two, better", "four"]);
+    expect(runtime.handle({ type: "holdQueued", id: ids[3]! })).rejects.toThrow("already gone");
+  });
+
+  test("one sent now joins the running turn, and a stop empties the queue in the log too", async () => {
+    let finish = () => {};
+    let steer: string | undefined;
+    const engine = new FakeEngine([
+      async (cb) => (await new Promise<void>((r) => (finish = r)), (steer = cb.takeSteer()), { lastMessage: "" }),
+      async () => (await new Promise<void>(() => {}), { lastMessage: "" }),
+    ]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("first");
+    runtime.send("two", "queue");
+    runtime.send("three", "queue");
+    await runtime.handle({ type: "sendQueuedNow", id: all("userMessage")[1]!.id });
+    expect(all("userMessage").at(-1)).toMatchObject({ text: "two", delivery: "steer" });
+    finish();
+    await until(() => all("turnStarted").length === 2);
+    expect(steer).toContain("two");
+    runtime.send("four", "queue");
+    await runtime.stop();
+    expect(all("queueChanged").at(-1)!.items).toEqual([]);
+  });
+});
+
+describe("what the chat shows of the work", () => {
+  test("a checklist from Claude's task tools, updated in place, and never as steps", async () => {
+    const engine = new FakeEngine([
+      async (cb) => {
+        cb.toolCall("a", "TaskCreate", { subject: "Add a type", description: "d" });
+        cb.toolResult("a", "ok", "s", "Task #1 created successfully: Add a type");
+        cb.toolCall("b", "TaskCreate", { subject: "Use it", description: "d" });
+        cb.toolResult("b", "ok", "s", "Task #2 created successfully: Use it");
+        cb.toolCall("c", "TaskUpdate", { taskId: "1", status: "in_progress" });
+        cb.toolResult("c", "ok", "s", "Updated task #1 status");
+        cb.toolCall("d", "TaskUpdate", { taskId: "1", status: "completed" });
+        cb.toolResult("d", "error", "no");
+        cb.toolCall("e", "TaskList", {});
+        cb.toolResult("e", "ok", "s");
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await runtime.whenIdle();
+    expect(all("toolCall")).toEqual([]);
+    expect(all("checklist").length).toBe(3);
+    expect(all("checklist").at(-1)).toMatchObject({ listID: "l1", items: [{ id: "1", text: "Add a type", status: "current" }, { id: "2", text: "Use it", status: "open" }] });
+  });
+
+  test("a finished list is left alone by the next turn's tasks", () => {
+    const list = new Checklist();
+    const add = (id: string, turn: number) => (list.call(id, "TaskCreate", { subject: id }), list.result(id, true, `Task #${id} created`, turn));
+    const done = (id: string, turn: number) => (list.call(id, "TaskUpdate", { taskId: id, status: "completed" }), list.result(id, true, "", turn));
+    add("1", 1);
+    done("1", 1);
+    expect(add("2", 1)?.length).toBe(2);
+    expect(list.listID).toBe("l1");
+    done("2", 1);
+    expect(add("3", 2)).toEqual([{ id: "3", text: "3", status: "open" }]);
+    expect(list.listID).toBe("l2");
+  });
+
+  test("Copilot's check boxes", () => {
+    const list = new Checklist();
+    list.call("a", "update_todo", { todos: "- [x] One\n- [ ] Two\n- [ ] Three" });
+    expect(list.result("a", true, "", 1)?.map((i) => i.status)).toEqual(["done", "current", "open"]);
+  });
+
+  test("thinking says how long it took, and helpers only what changed", async () => {
+    const engine = new FakeEngine([
+      async (cb) => {
+        cb.thinking("t1", "", false);
+        await tick(15);
+        cb.thinking("t1", "Hm.", false);
+        cb.thinking("t1", "", true);
+        cb.toolCall("c", "Agent", { description: "Look" });
+        cb.helper({ id: "a", title: "Look", status: "running" });
+        cb.helper({ id: "a", line: "Reading A.swift", status: "running" });
+        cb.helper({ id: "a", line: "Reading A.swift", status: "running", durationMs: 9 });
+        cb.helperText("a", "Found three.");
+        cb.helper({ id: "a", status: "done", durationMs: 70 });
+        cb.toolResult("c", "ok", "s");
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await runtime.whenIdle();
+    expect(all("thinking").at(-1)!.durationMs).toBeGreaterThanOrEqual(14);
+    expect(all("thinking").map((t) => t.delta).join("")).toBe("Hm.");
+    expect(all("toolCall")).toEqual([]);
+    expect(all("helper")).toMatchObject([
+      { title: "Look", status: "running" },
+      { title: "Look", line: "Reading A.swift", status: "running" },
+      { title: "Look", line: "Reading A.swift", status: "done", durationMs: 70 },
+    ]);
+    await runtime.handle({ type: "stopHelpers" });
+    expect(engine.helpersStopped).toBe(1);
+  });
+});
+
+describe("choices of a chat", () => {
+  test("model, effort and mode are kept when its process starts again", async () => {
+    const engine = new FakeEngine();
+    engine.offeredEfforts = ["low", "medium", "high"];
+    const first = chat(engine);
+    await first.runtime.start();
+    await until(() => first.all("options").length === 2);
+    expect(first.all("options").at(-1)!.efforts).toEqual(["low", "medium", "high"]);
+    await first.runtime.handle({ type: "setEffort", effort: "low" });
+    await first.runtime.handle({ type: "setModel", model: "opus" });
+    await first.runtime.handle({ type: "setMode", mode: "plan" });
+    expect(engine.effort).toBe("low");
+    const again = new FakeEngine();
+    const second = chat(again, { root: first.root, resume: "conv-1", model: "sonnet" });
+    await second.runtime.start();
+    expect(again.started).toMatchObject({ model: "opus", effort: "low" });
+    expect(second.all("options")[0]).toMatchObject({ mode: "plan", effort: "low" });
+    const fresh = new FakeEngine();
+    await chat(fresh, { root: first.root, model: "sonnet" }).runtime.start();
+    expect(fresh.started).toMatchObject({ model: "sonnet" });
+    expect(fresh.started!.effort).toBeUndefined();
+  });
+
+  test("the goal is judged again when asked, and work goes on if it does not hold", async () => {
+    const met = '{"clauses":[{"index":0,"met":true,"evidence":"built"}]}';
+    const engine = new FakeEngine([], [() => met, () => met.replace("true", "false"), () => met]);
+    const { runtime, all } = chat(engine, { loopType: "goal", goal: "It builds" });
+    await runtime.start();
+    await runtime.whenIdle();
+    expect(all("goalCheck").length).toBe(1);
+    await runtime.handle({ type: "checkGoal" });
+    await runtime.whenIdle();
+    expect(all("goalCheck").map((c) => c.met)).toEqual([true, false, true]);
+    expect(engine.turns.length).toBe(2);
+    expect(chat(new FakeEngine()).runtime.handle({ type: "checkGoal" })).rejects.toThrow("no goal");
+  });
+});

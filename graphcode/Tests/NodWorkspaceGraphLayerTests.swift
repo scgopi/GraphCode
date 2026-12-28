@@ -176,7 +176,7 @@ struct NodWorkspaceDelegateTests {
 
     var edited = NodEditablePlan(planID: "p1", title: "Enforce the usage cap", steps: [])
     edited.add("Only the server half")
-    await store.send(.nodPlanEdited(edited))
+    await store.send(.nodChat(.card(.planEdited(edited))))
     await store.send(.nodChat(.runPlanTapped(planID: "p1", mode: .composite)))
     await store.finish()
     #expect(recorded.composites.value.last == edited)
@@ -387,7 +387,7 @@ struct NodWorkspaceSlotsTests {
     #expect(slots.inboundMessage?(mailPrompt, .mail) != nil)
     #expect(slots.inboundMessage?(humanPrompt, .user) == nil)
     #expect(slots.afterGoalCheck?(check) != nil)
-    #expect(slots.plan != nil)
+    #expect(slots.loops != nil)
     #expect(slots.mailDraft != nil)
 
     store.send(.nodHandoffDismissed(turn: 2))

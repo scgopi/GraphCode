@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import type { Authorization, Engine, EngineFailure, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import { basename, join, relative, resolve } from "node:path";
+import type { Authorization, Engine, EngineFailure, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -9,15 +9,32 @@ import {
   createGraphcodeTools,
   daemonClient,
   DaemonError,
+  planToolName,
   sendDraft,
   type GraphDaemon,
   type GraphcodeToolContext,
   type MessagePolicy,
+  type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { PermissionGate } from "./permissions";
+import { PermissionGate, realPath } from "./permissions";
 import type { PresenceReporter } from "./presence";
-import type { NodAttachment, NodCommand, NodDelivery, NodTurnOrigin } from "./protocol";
+import {
+  ADDED_COMMANDS,
+  efforts,
+  type NodAnswer,
+  type NodAttachment,
+  type NodCommand,
+  type NodConflictDecision,
+  type NodDelivery,
+  type NodEffort,
+  type NodMode,
+  type NodPlanStep,
+  type NodQuestion,
+  type NodTurnOrigin,
+} from "./protocol";
+import { Checklist, isChecklistTool } from "./checklist";
+import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
 import { describeTool } from "./tools";
@@ -53,15 +70,35 @@ export interface RuntimeOptions {
   currentSettings?: () => NodSettings;
   /** Read per call, so Settings › Agents › Nod applies without a restart. */
   messagesOtherLoops?: () => MessagePolicy;
+  /** How often a chat waiting for a file looks whether it is free. */
+  claimPollMs?: number;
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
   mcpServers?: Record<string, ProjectMcpServer>;
 }
 
 interface Pending {
+  /** The `userMessage` it came from; absent for what the runtime queues itself. */
+  id?: string;
   text: string;
   origin: NodTurnOrigin;
   attachments: NodAttachment[];
+  /** Being changed by the person: it keeps its place and does not start. */
+  held?: boolean;
 }
+
+interface Plan {
+  id: string;
+  version: number;
+}
+
+/** What one chat keeps when its process starts again, in `conversation.json`. */
+interface Kept {
+  model?: string;
+  effort?: NodEffort;
+  mode?: NodMode;
+}
+
+const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
 const CONTEXT_COMPACT_AT = 0.95;
 
@@ -99,6 +136,23 @@ export class NodRuntime {
   private readonly graph: GraphcodeToolContext;
   /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
   private drafts = new Map<string, string>();
+  private mode: NodMode = "work";
+  private effort?: NodEffort;
+  private efforts: NodEffort[] = [];
+  private chosenModel?: string;
+  private plans = 0;
+  private openPlan?: Plan;
+  private lastPlanVersion?: number;
+  private readonly checklist = new Checklist();
+  private quietCalls = new Set<string>();
+  private thinkingSince = new Map<string, number>();
+  private helpers = new Map<string, { title: string; line?: string; at: number }>();
+  /** Questions and same-file asks the person has not answered; a stop ends them all. */
+  private waiting = new Map<string, { end: () => void; answer: (reply: unknown) => void }>();
+  private asked = 0;
+  private readonly claims: EditClaims;
+  /** Files the person let this chat change although another one is changing them. */
+  private shared = new Set<string>();
 
   constructor(private readonly options: RuntimeOptions) {
     const { log, settings, cwd } = options;
@@ -111,6 +165,7 @@ export class NodRuntime {
         task: () => [this.goal?.goal, this.lastRequest].filter(Boolean).join("\n\n"),
       },
       worktree: cwd,
+      planning: () => this.mode === "plan",
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -126,7 +181,9 @@ export class NodRuntime {
         this.drafts.set(draft.draftID, draft.toNodeID);
         log.append(draft);
       },
+      ...(this.unattended ? {} : { propose: (plan: ProposedPlan) => this.propose(plan) }),
     };
+    this.claims = new EditClaims(options.stateDir, cwd, options.nodeID, Boolean(options.sideChat));
     this.stager = new HunkStager(log, cwd);
     this.stager.onLateDecision = (hunk) => this.steer(lateDecisionNote(hunk));
     if (options.goal?.trim()) {
@@ -157,9 +214,14 @@ export class NodRuntime {
       sideChat ? sideChatNote(sideChat, engine.canFork) : undefined,
     ].filter(Boolean);
     const inherit = this.options.resume ? undefined : this.options.inherit;
+    const kept = this.options.resume ? this.kept() : {};
+    this.chosenModel = kept.model;
+    this.effort = kept.effort;
+    if (!this.unattended) this.mode = kept.mode ?? this.mode;
     const session = await engine.start({
       cwd,
-      model: this.options.model,
+      model: kept.model ?? this.options.model,
+      effort: this.effort,
       resume: this.options.resume,
       forkFrom: this.options.resume ? undefined : (inherit ?? sideChat)?.fork?.conversationID,
       systemAppend: notes.length ? notes.join("\n\n") : undefined,
@@ -175,6 +237,8 @@ export class NodRuntime {
       resumed: Boolean(this.options.resume),
     });
     this.writeConversation();
+    this.sayOptions();
+    void this.readEfforts();
     presence.sessionID(nodeID, session.conversationID, cwd);
     void presence.presence("idle");
     if (inherit) this.send(inherit.text, "queue", inherit.attachments, "handoff", inherit.fromNodeID);
@@ -203,12 +267,7 @@ export class NodRuntime {
         this.gate.resolve(command.askID, command.decision);
         return;
       case "runPlan":
-        if (command.mode === "composite") throw new Error("composite plans are run by the graph layer, not the runtime");
-        this.send(
-          ["Run this plan, step by step:", ...command.steps.map((s, i) => `${i + 1}. ${s.text}${s.editedByHuman ? " (edited by the human — keep it as written)" : ""}`)].join("\n"),
-          "queue",
-          [],
-        );
+        this.runPlan(command);
         return;
       case "fork":
         throw new Error("fork is not supported by this runtime yet");
@@ -226,7 +285,59 @@ export class NodRuntime {
       case "setModel":
         await this.options.engine.setModel(command.model);
         this.model = command.model;
+        this.chosenModel = command.model;
         this.writeConversation();
+        await this.readEfforts();
+        return;
+      case "setEffort":
+        await this.options.engine.setEffort(command.effort);
+        this.effort = command.effort;
+        this.writeConversation();
+        this.sayOptions();
+        return;
+      case "setMode":
+        if (this.unattended && command.mode === "plan") throw new Error("nobody is here to approve a plan");
+        this.setMode(command.mode);
+        return;
+      case "answerQuestion":
+      case "resolveConflict": {
+        const waiting = this.waiting.get(command.askID);
+        if (!waiting) throw new Error(`nothing is asked as ${command.askID}`);
+        waiting.answer(command.type === "answerQuestion" ? command.answers : command.decision);
+        return;
+      }
+      case "stopHelpers":
+        await this.options.engine.stopHelpers();
+        return;
+      case "holdQueued":
+        this.queued(command.id).held = true;
+        this.sayQueue();
+        return;
+      case "editQueued": {
+        const queued = this.queued(command.id);
+        queued.text = command.text;
+        queued.attachments = command.attachments;
+        queued.held = false;
+        this.sayQueue();
+        this.pump();
+        return;
+      }
+      case "removeQueued":
+        this.queue.splice(this.queue.indexOf(this.queued(command.id)), 1);
+        this.sayQueue();
+        this.pump();
+        return;
+      case "sendQueuedNow": {
+        const queued = this.queued(command.id);
+        this.queue.splice(this.queue.indexOf(queued), 1);
+        this.sayQueue();
+        this.send(queued.text, "steer", queued.attachments);
+        return;
+      }
+      case "checkGoal":
+        if (!this.goal) throw new Error("this loop has no goal");
+        if (this.busy) throw new Error("Nod is still working; the goal is checked when it stops");
+        await this.checkAgain();
         return;
       case "markGoalDone":
         if (!this.goal) throw new Error("this loop has no goal");
@@ -238,14 +349,15 @@ export class NodRuntime {
 
   /** A user message: queued for the next turn, or steered into this one at a tool boundary. */
   send(text: string, delivery: NodDelivery, attachments: NodAttachment[] = [], origin?: NodTurnOrigin, fromNodeID?: string): void {
-    this.options.log.append({ type: "userMessage", id: randomUUID(), text, delivery, attachments, fromNodeID });
+    const id = randomUUID();
+    this.options.log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
     if (!fromNodeID) this.lastRequest = text;
     this.goalContinuations = 0;
     if (delivery === "steer" && this.busy) {
       this.steerBuffer.push({ text, attachments });
       return;
     }
-    this.queue.push({ text, attachments, origin: origin ?? (this.busy ? "queue" : "user") });
+    this.queue.push({ id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user") });
     this.pump();
   }
 
@@ -259,12 +371,15 @@ export class NodRuntime {
   }
 
   async stop(): Promise<void> {
+    const hadQueue = this.queue.some((q) => q.id);
     this.queue = [];
+    if (hadQueue) this.sayQueue();
     this.steerBuffer = [];
     if (!this.busy) return;
     this.stopRequested = true;
     this.stager.rejectPending("the turn was stopped");
     this.gate.denyAll();
+    for (const { end } of [...this.waiting.values()]) end();
     await this.options.engine.interrupt();
   }
 
@@ -280,12 +395,13 @@ export class NodRuntime {
   private pump(): void {
     if (this.running || this.closed) return;
     this.running = (async () => {
-      while (this.queue.length > 0 && !this.closed) {
+      // A message being changed keeps its place, so what is behind it waits too.
+      while (this.queue.length > 0 && !this.queue[0]!.held && !this.closed) {
         const next = this.queue.shift()!;
         await this.runTurn(next);
       }
       this.running = undefined;
-      if (!this.closed) void this.options.presence.presence("idle");
+      if (!this.closed) void this.options.presence.presence(this.openPlan ? "awaitingInput" : "idle");
       for (const resolve of this.idleWaiters.splice(0)) resolve();
     })();
   }
@@ -301,12 +417,14 @@ export class NodRuntime {
     this.busy = true;
     this.stopRequested = false;
     this.recentTools = [];
+    this.openPlan = undefined;
     log.append({ type: "turnStarted", turn, origin: pending.origin });
     void presence.presence("busy");
 
     let result: TurnResult;
     try {
-      result = await engine.runTurn(pending.text, pending.attachments, this.callbacks(turn));
+      const text = this.mode === "plan" ? `${PLAN_NOTE}\n\n${pending.text}` : pending.text;
+      result = await engine.runTurn(text, pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     }
@@ -321,6 +439,8 @@ export class NodRuntime {
       ...(this.stopRequested ? { stopped: true } : {}),
     });
     this.stager.closeTurn(turn);
+    this.claims.release();
+    this.shared.clear();
     this.busy = false;
 
     const leftover = this.steerBuffer.splice(0);
@@ -338,7 +458,7 @@ export class NodRuntime {
     }
 
     const stoppedEarly = this.stopRequested || result.interrupted || this.runFailed;
-    if (this.goal && !this.goalMet && !stoppedEarly && this.queue.length === 0) await this.checkGoal(turn, result.lastMessage);
+    if (this.goal && !this.goalMet && !stoppedEarly && this.mode === "work" && this.queue.length === 0) await this.checkGoal(turn, result.lastMessage);
   }
 
   private async checkGoal(turn: number, lastMessage: string): Promise<void> {
@@ -376,6 +496,11 @@ export class NodRuntime {
     return {
       text: (messageID, delta, final) => log.append({ type: "assistantText", turn, messageID, delta, final }),
       toolCall: (callID, tool, input) => {
+        if (this.isQuiet(tool)) {
+          this.quietCalls.add(callID);
+          this.checklist.call(callID, tool, input);
+          return;
+        }
         const { title, activity } = describeTool(tool, input);
         this.toolStarts.set(callID, { tool, at: Date.now() });
         log.append({ type: "toolCall", turn, callID, tool, title });
@@ -383,6 +508,13 @@ export class NodRuntime {
         void presence.presence("busy", activity);
       },
       toolResult: (callID, status, summary, output, durationMs) => {
+        if (this.quietCalls.has(callID)) {
+          if (status === "running") return;
+          this.quietCalls.delete(callID);
+          const items = this.checklist.result(callID, status === "ok", output ?? summary, turn);
+          if (items) log.append({ type: "checklist", turn, listID: this.checklist.listID, items });
+          return;
+        }
         const start = this.toolStarts.get(callID);
         if (status !== "running") this.toolStarts.delete(callID);
         const duration = durationMs ?? (start ? Date.now() - start.at : undefined);
@@ -391,6 +523,31 @@ export class NodRuntime {
           this.recentTools.push(`${start.tool}: ${status} — ${summary}${output ? `\n${truncate(output, 1500)}` : ""}`);
         }
       },
+      thinking: (thinkingID, delta, final) => {
+        const since = this.thinkingSince.get(thinkingID) ?? Date.now();
+        this.thinkingSince.set(thinkingID, since);
+        if (final) this.thinkingSince.delete(thinkingID);
+        log.append({ type: "thinking", turn, thinkingID, delta, final, ...(final ? { durationMs: Date.now() - since } : {}) });
+      },
+      helper: ({ id, title, line, status, durationMs }) => {
+        const known = this.helpers.get(id);
+        const helper = { title: title ?? known?.title ?? "Helper", line: line ?? known?.line, at: known?.at ?? Date.now() };
+        // Progress comes with every step a helper takes; the log only needs what reads differently.
+        if (known && status === "running" && known.line === helper.line) return;
+        if (status === "running") this.helpers.set(id, helper);
+        else this.helpers.delete(id);
+        log.append({
+          type: "helper",
+          turn,
+          helperID: id,
+          title: helper.title,
+          ...(helper.line ? { line: helper.line } : {}),
+          status,
+          ...(status === "running" ? {} : { durationMs: durationMs ?? Date.now() - helper.at }),
+        });
+      },
+      helperText: (helperID, text) => log.append({ type: "helperText", helperID, text: truncate(text)! }),
+      askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
       compacted: () => log.append({ type: "compacted", fromTurn: 1, throughTurn: turn }),
       authorize: (request) => this.authorize(request, turn),
@@ -420,6 +577,8 @@ export class NodRuntime {
             ? { allow: true }
             : { allow: false, message: "This edit can't be staged for review. Re-read the file and make it as an exact text edit." };
         }
+        const refused = await this.withOtherChats(request.edit, turn);
+        if (refused) return refused;
         if (!auto) void this.options.presence.presence("awaitingInput", "waiting for review");
         try {
           const outcome = await this.stager.stageEdit(request.edit.path, request.edit.after, turn, auto);
@@ -430,6 +589,189 @@ export class NodRuntime {
         }
       }
     }
+  }
+
+  // MARK: Plans, questions and other chats
+
+  /** Tools whose work has a place of its own in the chat, so they are not steps as well. */
+  private isQuiet(tool: string): boolean {
+    return (
+      isChecklistTool(tool) ||
+      /^(AskUserQuestion|ask_user)$/.test(tool) ||
+      tool.endsWith(`_${planToolName}`) ||
+      (this.options.engine.reportsHelpers && /^(Agent|Task)$/.test(tool))
+    );
+  }
+
+  private propose({ title, steps, changes }: ProposedPlan): void {
+    this.plans += 1;
+    const version = (this.lastPlanVersion ?? 0) + 1;
+    this.lastPlanVersion = version;
+    const plan = { id: `plan-${this.turn}-${this.plans}`, version };
+    this.openPlan = plan;
+    this.options.log.append({
+      type: "planProposed",
+      planID: plan.id,
+      title,
+      steps: steps.map((step, index): NodPlanStep & { doneCheck: boolean } => ({
+        id: String(index + 1),
+        text: step.text,
+        files: step.files,
+        ...(step.size ? { size: step.size } : {}),
+        editedByHuman: false,
+        doneCheck: step.doneCheck,
+      })),
+      ...(version > 1 ? { version, changes } : {}),
+    });
+  }
+
+  private runPlan(command: Extract<NodCommand, { type: "runPlan" }>): void {
+    const { planID, steps, mode, loops, nodeID } = command;
+    if (steps.length === 0) throw new Error("the plan has no steps");
+    this.openPlan = undefined;
+    this.lastPlanVersion = undefined;
+    this.options.log.append({
+      type: "planResolved",
+      planID,
+      mode,
+      steps: steps.length,
+      ...(loops !== undefined ? { loops } : {}),
+      ...(nodeID ? { nodeID } : {}),
+    });
+    if (this.mode === "plan") this.setMode("work");
+    if (mode === "composite") {
+      if (!this.busy) void this.options.presence.presence("idle");
+      return;
+    }
+    const lines = steps.map((step, index) => {
+      const files = step.files.length > 0 ? ` [${step.files.join(", ")}]` : "";
+      return `${index + 1}. ${step.text}${files}${step.editedByHuman ? " (edited by the human — keep it as written)" : ""}`;
+    });
+    const text = ["The human approved this plan. Keep these steps as your task list, and carry them out in order:", ...lines].join("\n");
+    this.lastRequest = text;
+    this.goalContinuations = 0;
+    this.queue.push({ text, attachments: [], origin: "steer" });
+    this.pump();
+  }
+
+  private setMode(mode: NodMode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.writeConversation();
+    this.sayOptions();
+  }
+
+  private async readEfforts(): Promise<void> {
+    const efforts = await this.options.engine.efforts().catch(() => []);
+    if (this.closed || efforts.join() === this.efforts.join()) return;
+    this.efforts = efforts;
+    this.sayOptions();
+  }
+
+  private sayOptions(): void {
+    this.options.log.append({
+      type: "options",
+      mode: this.mode,
+      ...(this.effort ? { effort: this.effort } : {}),
+      efforts: this.efforts,
+      commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
+        (c) => c !== "setMode" || !this.unattended,
+      ),
+    });
+  }
+
+  private queued(id: string): Pending {
+    const queued = this.queue.find((q) => q.id === id);
+    if (!queued) throw new Error("this message has already gone to Nod");
+    return queued;
+  }
+
+  private sayQueue(): void {
+    this.options.log.append({
+      type: "queueChanged",
+      items: this.queue.flatMap((q) => (q.id ? [{ id: q.id, text: q.text, attachments: q.attachments, held: q.held === true }] : [])),
+    });
+  }
+
+  /** Waits for one answer. `stopped` is what a stopped turn counts as. */
+  private async waitForPerson<T>(askID: string, stopped: T): Promise<T> {
+    void this.options.presence.presence("awaitingInput");
+    const answer = await new Promise<T>((resolve) => {
+      this.waiting.set(askID, { answer: (reply) => resolve(reply as T), end: () => resolve(stopped) });
+    });
+    this.waiting.delete(askID);
+    if (this.waiting.size === 0 && this.gate.openAsks === 0) void this.options.presence.presence("busy");
+    return answer;
+  }
+
+  private async askQuestions(questions: NodQuestion[], turn: number): Promise<QuestionReply> {
+    const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
+    if (this.unattended) return { message: `Nobody is here to answer. ${decide}` };
+    if (questions.length === 0) return { message: decide };
+    this.asked += 1;
+    const askID = `q${turn}-${this.asked}`;
+    this.options.log.append({ type: "questionAsked", turn, askID, questions });
+    const answers = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined);
+    const given = (answers ?? []).filter((a) => a.choices.length > 0);
+    this.options.log.append({ type: "questionResolved", askID, answers: given, ...(answers ? {} : { stopped: true }) });
+    if (!answers) return { message: "The turn was stopped." };
+    return given.length > 0 ? { answers: given } : { message: decide };
+  }
+
+  /**
+   * Two chats in one folder can both change any file. The second one to want a file the first
+   * is still working on stops and asks. Nothing is returned when the edit may go on.
+   */
+  private async withOtherChats(edit: { path: string; after: string }, turn: number): Promise<Authorization | undefined> {
+    const before = readOr(edit.path);
+    const lines = changedLines(before, edit.after);
+    const holder = this.shared.has(edit.path) ? undefined : this.claims.take(edit.path, lines);
+    if (!holder) return undefined;
+    const name = basename(edit.path);
+    const other = otherChat(holder, this.options.nodeID);
+    const again = `${name} may have changed since you read it. Read it again, then make your edit again.`;
+    let decision: NodConflictDecision = "wait";
+    if (!this.unattended) {
+      this.asked += 1;
+      const askID = `c${turn}-${this.asked}`;
+      this.options.log.append({
+        type: "conflictAsked",
+        turn,
+        askID,
+        file: relative(realPath(this.options.cwd), realPath(edit.path)),
+        other,
+        ...(holder.lines ? { otherLines: holder.lines } : {}),
+        ...(lines ? { ownLines: lines } : {}),
+      });
+      decision = await this.waitForPerson<NodConflictDecision>(askID, "cancel");
+      this.options.log.append({ type: "conflictResolved", askID, decision });
+    }
+    if (decision === "cancel") return { allow: false, message: `The human said not to change ${name} here.` };
+    if (decision === "change") {
+      this.shared.add(edit.path);
+      return readOr(edit.path) === before ? undefined : { allow: false, message: again };
+    }
+    this.options.log.append({ type: "activity", line: `Waiting for ${otherName(other)} to finish with ${name} · turn ${turn}` });
+    while (this.claims.holder(edit.path)) {
+      if (this.stopRequested || this.closed) return { allow: false, message: "The turn was stopped." };
+      await new Promise((resolve) => setTimeout(resolve, this.options.claimPollMs ?? 1000));
+    }
+    if (this.claims.take(edit.path, lines)) return { allow: false, message: again };
+    return readOr(edit.path) === before ? undefined : { allow: false, message: again };
+  }
+
+  /** "Check again": the goal is judged now, and Nod goes on if it does not hold yet. */
+  private async checkAgain(): Promise<void> {
+    this.goalMet = false;
+    this.goalContinuations = 0;
+    this.busy = true;
+    try {
+      await this.checkGoal(this.turn, "");
+    } finally {
+      this.busy = false;
+    }
+    if (this.queue.length > 0) this.pump();
+    else if (!this.closed) void this.options.presence.presence("idle");
   }
 
   private recordUsage(report: UsageReport): void {
@@ -472,10 +814,45 @@ export class NodRuntime {
     return undefined;
   }
 
+  /** What was chosen in this chat before its process ended. */
+  private kept(): Kept {
+    try {
+      const saved = JSON.parse(readFileSync(join(this.options.stateDir, "conversation.json"), "utf8")) as Record<string, unknown>;
+      if (saved.engine !== this.options.engine.kind) return {};
+      return {
+        ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
+        ...(efforts.includes(saved.effort as NodEffort) ? { effort: saved.effort as NodEffort } : {}),
+        ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
   private writeConversation(): void {
-    const conversation = { engine: this.options.engine.kind, model: this.model, conversationID: this.conversationID };
+    const conversation = {
+      engine: this.options.engine.kind,
+      model: this.model,
+      conversationID: this.conversationID,
+      ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
+      ...(this.effort ? { effort: this.effort } : {}),
+      ...(this.mode === "plan" ? { mode: this.mode } : {}),
+    };
     writeFileSync(join(this.options.stateDir, "conversation.json"), JSON.stringify(conversation, null, 2) + "\n");
   }
+}
+
+function otherChat(holder: Claim, nodeID: string): "main" | "side" | "loop" {
+  if (holder.nodeID !== nodeID) return "loop";
+  return holder.isSide ? "side" : "main";
+}
+
+function otherName(other: "main" | "side" | "loop"): string {
+  return other === "loop" ? "another loop" : `the ${other} chat`;
+}
+
+function readOr(path: string): string {
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
 }
 
 const noProject: GraphDaemon = {

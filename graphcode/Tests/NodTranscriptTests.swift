@@ -238,7 +238,7 @@ struct NodTranscriptTests {
     log.tool("b1", turn: 1, tool: "Bash", title: "swift test", status: nil)
 
     let blocks = NodChatPresentation.blocks(for: log.transcript.turns[0])
-    #expect(blocks.map(\.id) == ["text:m1", "act:tool:r1", "hunk:h1", "act:tool:e2"])
+    #expect(blocks.map(\.id) == ["text:m1", "act:tool:r1", "review:A.swift", "act:tool:e2"])
     guard case .activity(let before) = blocks[1], case .activity(let after) = blocks[3] else {
       Issue.record("expected steps on both sides of the edit waiting for an answer")
       return

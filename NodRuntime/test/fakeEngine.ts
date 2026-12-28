@@ -1,5 +1,5 @@
 import type { Engine, EngineSession, EngineStart, TurnCallbacks, TurnResult } from "../src/engine";
-import type { NodAttachment, NodEngineKind } from "../src/protocol";
+import type { NodAttachment, NodEffort, NodEngineKind } from "../src/protocol";
 
 export type TurnScript = (callbacks: TurnCallbacks, text: string, engine: FakeEngine) => Promise<TurnResult> | TurnResult;
 
@@ -11,6 +11,10 @@ export class FakeEngine implements Engine {
   interrupted = 0;
   model = "fake-model";
   canFork = true;
+  reportsHelpers = true;
+  offeredEfforts: NodEffort[] = [];
+  effort?: NodEffort;
+  helpersStopped = 0;
   private abort?: () => void;
 
   constructor(
@@ -56,6 +60,18 @@ export class FakeEngine implements Engine {
   async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
     callbacks.compacted();
     return { lastMessage: "" };
+  }
+
+  async efforts(): Promise<NodEffort[]> {
+    return this.offeredEfforts;
+  }
+
+  async setEffort(effort: NodEffort): Promise<void> {
+    this.effort = effort;
+  }
+
+  async stopHelpers(): Promise<void> {
+    this.helpersStopped += 1;
   }
 
   async ask(prompt: string, model?: string): Promise<string> {

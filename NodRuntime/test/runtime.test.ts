@@ -78,7 +78,7 @@ describe("NodRuntime", () => {
     await runtime.whenIdle();
     await presence.flush();
     expect(types()).toEqual([
-      "sessionStarted", "userMessage", "turnStarted", "assistantText", "toolCall", "activity",
+      "sessionStarted", "options", "userMessage", "turnStarted", "assistantText", "toolCall", "activity",
       "toolResult", "assistantText", "assistantText", "usage", "turnEnded",
     ]);
     expect(records.find((r) => r.type === "toolCall")).toMatchObject({ turn: 1, callID: "c1", tool: "Grep", title: 'Search "UsageGate"' });
@@ -334,7 +334,11 @@ describe("NodRuntime", () => {
     expect(engine.turns[0]).toContain("1. Move /export behind UsageGate\n2. Return 402 (edited by the human");
     await runtime.handle({ type: "compact" });
     expect(records.at(-1)).toMatchObject({ type: "compacted", fromTurn: 1, throughTurn: 1 });
-    expect(runtime.handle({ type: "runPlan", planID: "p", mode: "composite", steps: [] })).rejects.toThrow("graph layer");
+    await runtime.handle({ type: "runPlan", planID: "p", mode: "composite", loops: 2, nodeID: "n", steps: [{ id: "1", text: "a", files: [], editedByHuman: false }] });
+    await runtime.whenIdle();
+    expect(records.at(-1)).toMatchObject({ type: "planResolved", planID: "p", mode: "composite", steps: 1, loops: 2, nodeID: "n" });
+    expect(engine.turns.length).toBe(1);
+    expect(runtime.handle({ type: "runPlan", planID: "p", mode: "here", steps: [] })).rejects.toThrow("no steps");
     expect(runtime.handle({ type: "fork", messageID: "m" })).rejects.toThrow("not supported");
   });
 
@@ -472,7 +476,7 @@ describe("side chat", () => {
     expect(engine.started?.systemAppend).toContain("This is a side chat");
     expect(engine.started?.systemAppend).not.toContain("built");
     expect(engine.turns).toEqual([]);
-    expect(types()).toEqual(["sessionStarted"]);
+    expect(types()).toEqual(["sessionStarted", "options"]);
   });
 
   test("gives an engine that cannot copy the main chat's words, also when resumed", async () => {

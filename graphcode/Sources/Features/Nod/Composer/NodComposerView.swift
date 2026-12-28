@@ -15,6 +15,9 @@ struct NodComposerView: View {
   var onMove: (NodComposerTextView.Move) -> Bool = { _ in false }
   /// Escape in an empty box with nothing to stop. Returns whether it meant something.
   var onLeave: () -> Bool = { false }
+  var isCardKey: (NodCardKey) -> Bool = { _ in false }
+  /// The keyboard went into the box or out of it.
+  var onEditing: (Bool) -> Void = { _ in }
 
   @Environment(\.nodPaneFocus) private var focus
   @Environment(\.nodMarkdownStyle) private var style
@@ -29,7 +32,7 @@ struct NodComposerView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if !isDocked, !queue.isEmpty { queueStrip }
+      if !isDocked, !queue.isEmpty { NodQueueStrip(messages: queue, store: store) }
       if droppedCount > 0 {
         NodDropTarget(count: droppedCount)
       } else {
@@ -94,12 +97,21 @@ struct NodComposerView: View {
       text: $store.draft.sending(\.draftChanged),
       placeholder: placeholder,
       focus: focus,
-      onEditing: { isEditing = $0 },
+      onEditing: {
+        isEditing = $0
+        onEditing($0)
+      },
       onReturn: { store.send(.returnPressed) },
       onSteer: { store.send(.commandReturnPressed) },
       onEscape: escape,
       onTab: chooseOtherAction,
       onMove: move,
+      isCardKey: isCardKey,
+      onCardKey: { key in
+        guard isCardKey(key) else { return false }
+        store.send(.card(.key(key)))
+        return true
+      },
       onAttach: { urls in urls.forEach(attach) },
       onDeleteAttachment: deleteAttachment,
       imageDirectory: store.stateDirectory,
@@ -113,6 +125,7 @@ struct NodComposerView: View {
 
   private var placeholder: String {
     if isDocked { return store.side == nil ? "Message the main chat" : "Message the side chat" }
+    if store.editingQueued != nil { return "An empty message leaves the queue" }
     let phase = NodChatPhase(store.state)
     if case .waiting(.signInRejected) = phase { return "Your message is kept until you sign in" }
     switch phase {
@@ -199,8 +212,7 @@ struct NodComposerView: View {
           choose(choice)
         }
       }
-      modelMenu
-      policyMenu
+      NodChoices(store: store, isCompact: pane.width < NodTokens.Width.compactPaneBelow)
       Spacer(minLength: 8)
       if let hint, !isNarrow {
         Text(hint)
@@ -215,38 +227,10 @@ struct NodComposerView: View {
   }
 
   private var hint: String? {
+    if store.editingQueued != nil { return "Return puts it back, Escape leaves it as it was" }
     if store.transcript.isRunning { return "Return queues, ⌘Return sends now" }
     if store.draft.isEmpty { return "@ files and loops, / commands" }
     return "Shift-Return for a new line"
-  }
-
-  private var modelMenu: some View {
-    Menu {
-      ForEach(NodModelCatalog.models(for: store.engine)) { model in
-        Button(model.displayName) { store.send(.modelChosen(model.id)) }
-      }
-      if let cost = NodChatPresentation.costLabel(for: store.transcript) {
-        Divider()
-        Text("This chat has used \(cost)")
-      }
-    } label: {
-      NodChoiceLabel(NodChatPresentation.modelLabel(store.model, engine: store.engine))
-    }
-    .nodChoice()
-    .help("Model")
-  }
-
-  private var policyMenu: some View {
-    Menu {
-      Button("Ask before edits") { store.send(.delegate(.editPolicyChosen(.reviewHunks))) }
-      Button("Auto: Nod decides, asks if risky") {
-        store.send(.delegate(.editPolicyChosen(.auto)))
-      }
-    } label: {
-      NodChoiceLabel(store.editPolicy == .auto ? "Auto" : "Ask")
-    }
-    .nodChoice()
-    .help("What Nod may do without asking")
   }
 
   private var stopButton: some View {
@@ -283,43 +267,8 @@ struct NodComposerView: View {
 
   /// A message that is about to start a turn is drawn in the chat, not here.
   private var queue: [NodEvent.UserMessage] {
-    store.transcript.isRunning ? store.transcript.queued : []
-  }
-
-  private var queueStrip: some View {
-    VStack(spacing: 0) {
-      ForEach(Array(queue.enumerated()), id: \.element.id) { index, message in
-        HStack(spacing: 8) {
-          Text(index == 0 ? "Next" : "Then")
-            .font(.system(size: 12.5))
-            .foregroundStyle(NodStyle.muted)
-            .frame(width: 46, alignment: .leading)
-          Text(message.text.split(separator: "\n").first.map(String.init) ?? "Attachments")
-            .font(.system(size: 14))
-            .foregroundStyle(NodStyle.body)
-            .lineLimit(1)
-          Spacer(minLength: 0)
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 6)
-        .frame(height: 36)
-        .overlay(alignment: .bottom) {
-          if index < queue.count - 1 { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
-        }
-        .help(message.text)
-      }
-    }
-    .padding(.bottom, NodTokens.Radius.messageBox)
-    .background(strip.fill(NodTokens.Palette.surfaceSidebar))
-    .overlay(strip.stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
-    .padding(.bottom, -NodTokens.Radius.messageBox)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Queued messages")
-  }
-
-  private var strip: UnevenRoundedRectangle {
-    UnevenRoundedRectangle(
-      topLeadingRadius: NodTokens.Radius.messageBox, topTrailingRadius: NodTokens.Radius.messageBox)
+    let isWaiting = store.transcript.isRunning || store.transcript.heldMessage != nil
+    return isWaiting ? store.transcript.queued : []
   }
 
   // MARK: Keys
@@ -390,32 +339,6 @@ struct NodComposerView: View {
 
   private func attach(_ url: URL) {
     store.send(.attachmentAdded(NodAttachment(file: url)))
-  }
-}
-
-/// A choice under the message: its value and a small arrow, no box.
-struct NodChoiceLabel: View {
-  let title: String
-
-  init(_ title: String) { self.title = title }
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Text(title).lineLimit(1)
-      Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
-        .foregroundStyle(NodStyle.muted)
-    }
-    .font(.system(size: 12.5))
-    .foregroundStyle(NodStyle.secondary)
-    .padding(.horizontal, 7)
-    .frame(height: 26)
-    .contentShape(Rectangle())
-  }
-}
-
-extension View {
-  fileprivate func nodChoice() -> some View {
-    menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
   }
 }
 

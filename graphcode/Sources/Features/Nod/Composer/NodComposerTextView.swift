@@ -16,6 +16,9 @@ struct NodComposerTextView: NSViewRepresentable {
   var onTab: () -> Bool
   /// Returns whether the arrow meant something other than moving the caret.
   var onMove: (Move) -> Bool = { _ in false }
+  /// Whether the card that waits has a use for this key, and gives it to it.
+  var isCardKey: (NodCardKey) -> Bool = { _ in false }
+  var onCardKey: (NodCardKey) -> Bool = { _ in false }
   /// Files and images pasted into the box.
   var onAttach: ([URL]) -> Void = { _ in }
   /// Delete, with nothing before the caret to delete.
@@ -170,6 +173,7 @@ struct NodComposerTextView: NSViewRepresentable {
       switch selector {
       case #selector(NSResponder.insertNewline(_:)):
         if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
+        if textView.string.isEmpty, parent.onCardKey(.enter) { return true }
         if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
           parent.onSteer()
         } else if !textView.string.isEmpty || !parent.onMove(.open) {
@@ -222,6 +226,7 @@ struct NodComposerTextView: NSViewRepresentable {
       if window?.firstResponder === self, event.keyCode == 36,
         event.modifierFlags.contains(.command)
       {
+        if string.isEmpty, coordinator?.parent.onCardKey(.commandEnter) == true { return true }
         coordinator?.parent.onSteer()
         return true
       }
@@ -254,10 +259,31 @@ struct NodComposerTextView: NSViewRepresentable {
     }
 
     override func keyDown(with event: NSEvent) {
+      if string.isEmpty, !hasMarkedText(), let key = cardKey(event),
+        coordinator?.parent.isCardKey(key) == true
+      {
+        // A key held down must not answer the card after this one too.
+        if !event.isARepeat { _ = coordinator?.parent.onCardKey(key) }
+        return
+      }
       if !hasMarkedText(), let move = move(event), coordinator?.parent.onMove(move) == true {
         return
       }
       super.keyDown(with: event)
+    }
+
+    private func cardKey(_ event: NSEvent) -> NodCardKey? {
+      let flags = event.modifierFlags.intersection([.command, .option, .control])
+      guard flags.isEmpty else { return nil }
+      switch event.keyCode {
+      case 126: return .up
+      case 125: return .down
+      case 53: return .escape
+      default:
+        guard let typed = event.characters?.lowercased(), typed.count == 1, let key = typed.first
+        else { return nil }
+        return key.isLetter || key.isNumber ? .character(key) : nil
+      }
     }
 
     private func move(_ event: NSEvent) -> Move? {

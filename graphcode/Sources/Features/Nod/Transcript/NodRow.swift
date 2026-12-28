@@ -45,6 +45,9 @@ struct NodRow: Equatable, Identifiable {
     case activity(NodActivity, isOpen: Bool)
     case step(NodStep, isOpen: Bool)
     case item(NodTranscript.Item)
+    case thinking(NodThinking, isOpen: Bool)
+    case review([NodTranscript.HunkCard])
+    case checklist(NodEvent.Checklist, isFinished: Bool, isOpen: Bool)
     case answerActions(NodAnswer)
     case changedFiles(NodTurnChanges)
     case document(NodDocument)
@@ -232,7 +235,8 @@ final class NodRowBuilder {
     }
     let tail = keep ?? rows.count
     // While a turn runs, what waits is shown on top of the message box.
-    for (index, message) in (transcript.isRunning ? [] : transcript.queued).enumerated() {
+    let isInStrip = transcript.isRunning || transcript.heldMessage != nil
+    for (index, message) in (isInStrip ? [] : transcript.queued).enumerated() {
       rows.append(
         NodRow(
           id: "queued.\(message.id)", turn: .max,
@@ -271,6 +275,8 @@ final class NodRowBuilder {
   }
 
   // MARK: One turn
+
+  private func isOpened(_ id: String) -> Bool { opensEverything || folds[id] ?? false }
 
   private func rows(
     for turn: NodTranscript.Turn, isNewest: Bool, activity: String?, _ style: NodMarkdownStyle
@@ -316,14 +322,34 @@ final class NodRowBuilder {
           add("\(message.id).\(index)", gap: gap, indent: part.indent, content(part.content))
           last = part.last
         }
+      case .thinking(let thinking):
+        let isOpen = isOpened(prefix + thinking.id)
+        add(
+          thinking.id, gap: last == nil ? 10 : NodTokens.Space.m,
+          .thinking(thinking, isOpen: isOpen))
+        last = nil
+      case .review(let hunks):
+        add(block.id, gap: NodTokens.Space.m, .review(hunks))
+        last = nil
+      case .item(.checklist(let list)):
+        guard !list.items.isEmpty else { continue }
+        let id = "list:\(list.listID)"
+        add(
+          id, gap: NodTokens.Space.m,
+          .checklist(list, isFinished: !turn.isRunning, isOpen: isOpened(prefix + id)))
+        last = nil
       case .item(let item):
         add(item.id, gap: last == nil ? 10 : NodTokens.Space.m, .item(item))
         last = nil
       }
     }
 
-    if let activity, !turn.items.contains(where: Self.isRunningTool) {
-      add("status", gap: NodTokens.Space.m, .status(activity, since: turn.startedAt))
+    if let activity, !turn.items.contains(where: Self.isRunningTool), !turn.isWaiting {
+      let thought = turn.runningThought
+      add(
+        "status", gap: NodTokens.Space.m,
+        .status(
+          thought == nil ? activity : "Thinking", since: thought?.startedAt ?? turn.startedAt))
     }
     let isStopped = turn.wasStopped || turn.wasInterrupted
     if !turn.isRunning, !isStopped, let answer = Self.answer(of: turn) {
@@ -413,7 +439,7 @@ final class NodRowBuilder {
     Set(
       rows.compactMap { row in
         switch row.content {
-        case .activity, .step: return row.id
+        case .activity, .step, .thinking, .checklist: return row.id
         default: return nil
         }
       })

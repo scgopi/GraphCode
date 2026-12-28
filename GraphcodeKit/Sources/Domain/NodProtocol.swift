@@ -173,6 +173,105 @@ public struct NodBrief: Codable, Equatable, Sendable {
   }
 }
 
+public enum NodEffort: String, Codable, CaseIterable, Sendable {
+  case low, medium, high
+}
+
+/// `plan` reads and proposes; nothing is changed until a plan is approved.
+public enum NodMode: String, Codable, Sendable {
+  case work
+  case plan
+}
+
+/// What a chat does with a file another one is changing.
+public enum NodConflictDecision: String, Codable, Sendable {
+  case wait
+  case change
+  case cancel
+}
+
+public enum NodHelperStatus: String, Codable, Sendable {
+  case running, done, failed, stopped
+}
+
+public struct NodChecklistItem: Codable, Equatable, Sendable {
+  public enum Status: String, Codable, Sendable {
+    case open, current, done
+  }
+
+  public var id: String
+  public var text: String
+  public var status: Status
+
+  public init(id: String, text: String, status: Status) {
+    self.id = id
+    self.text = text
+    self.status = status
+  }
+}
+
+public struct NodQuestion: Codable, Equatable, Sendable {
+  public struct Option: Codable, Equatable, Sendable {
+    public var label: String
+    public var detail: String?
+
+    public init(label: String, detail: String? = nil) {
+      self.label = label
+      self.detail = detail
+    }
+  }
+
+  public var id: String
+  public var text: String
+  public var multiple: Bool
+  public var options: [Option]
+
+  public init(id: String, text: String, multiple: Bool = false, options: [Option]) {
+    self.id = id
+    self.text = text
+    self.multiple = multiple
+    self.options = options
+  }
+}
+
+public struct NodQuestionAnswer: Codable, Equatable, Sendable {
+  public var questionID: String
+  /// Labels of the chosen options, or the person's own words.
+  public var choices: [String]
+
+  public init(questionID: String, choices: [String]) {
+    self.questionID = questionID
+    self.choices = choices
+  }
+}
+
+public struct NodLines: Codable, Equatable, Sendable {
+  public var first: Int
+  public var last: Int
+
+  public init(first: Int, last: Int) {
+    self.first = first
+    self.last = last
+  }
+}
+
+/// One message that waits for the running turn to end.
+public struct NodQueued: Codable, Equatable, Sendable, Identifiable {
+  /// The id of its `userMessage`.
+  public var id: String
+  public var text: String
+  public var attachments: [NodAttachment]
+  /// The person is changing it: it keeps its place and does not start.
+  public var held: Bool
+
+  public init(id: String, text: String, attachments: [NodAttachment] = [], held: Bool = false) {
+    self.id = id
+    self.text = text
+    self.attachments = attachments
+    self.held = held
+  }
+}
+
 public enum NodPermissionKind: String, Codable, Sendable {
   case shell
   case network
@@ -232,6 +331,17 @@ public enum NodEvent: Equatable, Sendable {
     public var attachments: [NodAttachment]
     /// The loop it came from, for mail and handoffs.
     public var fromNodeID: UUID?
+
+    public init(
+      id: String, text: String, delivery: NodDelivery, attachments: [NodAttachment] = [],
+      fromNodeID: UUID? = nil
+    ) {
+      self.id = id
+      self.text = text
+      self.delivery = delivery
+      self.attachments = attachments
+      self.fromNodeID = fromNodeID
+    }
   }
 
   /// Streamed: `delta` texts with one `messageID` concatenate; `final` closes it.
@@ -340,6 +450,94 @@ public enum NodEvent: Equatable, Sendable {
     public var planID: String
     public var title: String
     public var steps: [NodPlanStep]
+    /// Set from the second version on.
+    public var version: Int?
+    /// What differs from the version before, one line each.
+    public var changes: [String]?
+  }
+
+  public struct PlanResolved: Codable, Equatable, Sendable {
+    public var planID: String
+    public var mode: NodCommand.RunPlan.Mode
+    public var steps: Int
+    public var loops: Int?
+    /// The composite that runs it.
+    public var nodeID: UUID?
+  }
+
+  /// Streamed like `AssistantText`; `durationMs` comes with `final`.
+  public struct Thinking: Codable, Equatable, Sendable {
+    public var turn: Int
+    public var thinkingID: String
+    public var delta: String
+    public var final: Bool
+    public var durationMs: Int?
+  }
+
+  /// The whole list each time; the same `listID` updates it in place.
+  public struct Checklist: Codable, Equatable, Sendable {
+    public var turn: Int
+    public var listID: String
+    public var items: [NodChecklistItem]
+  }
+
+  public struct Helper: Codable, Equatable, Sendable {
+    public var turn: Int
+    public var helperID: String
+    public var title: String
+    public var line: String?
+    public var status: NodHelperStatus
+    public var durationMs: Int?
+  }
+
+  public struct HelperText: Codable, Equatable, Sendable {
+    public var helperID: String
+    public var text: String
+  }
+
+  public struct QuestionAsked: Codable, Equatable, Sendable {
+    public var turn: Int
+    public var askID: String
+    public var questions: [NodQuestion]
+  }
+
+  /// No answers means it was left to Nod, unless `stopped`.
+  public struct QuestionResolved: Codable, Equatable, Sendable {
+    public var askID: String
+    public var answers: [NodQuestionAnswer]
+    public var stopped: Bool?
+  }
+
+  /// Another chat is still working on a file this one wants to change.
+  public struct ConflictAsked: Codable, Equatable, Sendable {
+    public enum Other: String, Codable, Sendable {
+      case main, side, loop
+    }
+
+    public var turn: Int
+    public var askID: String
+    public var file: String
+    public var other: Other
+    public var otherLines: NodLines?
+    public var ownLines: NodLines?
+  }
+
+  public struct ConflictResolved: Codable, Equatable, Sendable {
+    public var askID: String
+    public var decision: NodConflictDecision
+  }
+
+  public struct QueueChanged: Codable, Equatable, Sendable {
+    public var items: [NodQueued]
+  }
+
+  /// How this chat works now, and which of the newer commands its runtime takes.
+  public struct Options: Codable, Equatable, Sendable {
+    public var mode: NodMode
+    public var effort: NodEffort?
+    /// Empty when the model has no such setting.
+    public var efforts: [NodEffort]
+    public var commands: [String]
   }
 
   /// A reply Nod drafted to another loop's question; sent only when a human approves it
@@ -381,6 +579,17 @@ public enum NodEvent: Equatable, Sendable {
   case turnEnded(TurnEnded)
   case usage(Usage)
   case planProposed(PlanProposed)
+  case planResolved(PlanResolved)
+  case thinking(Thinking)
+  case checklist(Checklist)
+  case helper(Helper)
+  case helperText(HelperText)
+  case questionAsked(QuestionAsked)
+  case questionResolved(QuestionResolved)
+  case conflictAsked(ConflictAsked)
+  case conflictResolved(ConflictResolved)
+  case queueChanged(QueueChanged)
+  case options(Options)
   case mailDraft(MailDraft)
   case compacted(Compacted)
   case activity(Activity)
@@ -449,11 +658,18 @@ public enum NodCommand: Equatable, Sendable {
     public var planID: String
     public var steps: [NodPlanStep]
     public var mode: Mode
+    /// For `composite`: how many loops it became, and the node that holds them.
+    public var loops: Int?
+    public var nodeID: UUID?
 
-    public init(planID: String, steps: [NodPlanStep], mode: Mode) {
+    public init(
+      planID: String, steps: [NodPlanStep], mode: Mode, loops: Int? = nil, nodeID: UUID? = nil
+    ) {
       self.planID = planID
       self.steps = steps
       self.mode = mode
+      self.loops = loops
+      self.nodeID = nodeID
     }
   }
 
@@ -484,6 +700,62 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct AnswerQuestion: Codable, Equatable, Sendable {
+    public var askID: String
+    public var answers: [NodQuestionAnswer]
+
+    public init(askID: String, answers: [NodQuestionAnswer]) {
+      self.askID = askID
+      self.answers = answers
+    }
+  }
+
+  public struct ResolveConflict: Codable, Equatable, Sendable {
+    public var askID: String
+    public var decision: NodConflictDecision
+
+    public init(askID: String, decision: NodConflictDecision) {
+      self.askID = askID
+      self.decision = decision
+    }
+  }
+
+  public struct SetMode: Codable, Equatable, Sendable {
+    public var mode: NodMode
+
+    public init(mode: NodMode) {
+      self.mode = mode
+    }
+  }
+
+  public struct SetEffort: Codable, Equatable, Sendable {
+    public var effort: NodEffort
+
+    public init(effort: NodEffort) {
+      self.effort = effort
+    }
+  }
+
+  public struct EditQueued: Codable, Equatable, Sendable {
+    public var id: String
+    public var text: String
+    public var attachments: [NodAttachment]
+
+    public init(id: String, text: String, attachments: [NodAttachment]) {
+      self.id = id
+      self.text = text
+      self.attachments = attachments
+    }
+  }
+
+  public struct Queued: Codable, Equatable, Sendable {
+    public var id: String
+
+    public init(id: String) {
+      self.id = id
+    }
+  }
+
   case send(Send)
   case stop
   case resolveHunk(ResolveHunk)
@@ -494,11 +766,21 @@ public enum NodCommand: Equatable, Sendable {
   case compact
   case setModel(SetModel)
   case markGoalDone
+  case checkGoal
+  case stopHelpers
+  case answerQuestion(AnswerQuestion)
+  case resolveConflict(ResolveConflict)
+  case setMode(SetMode)
+  case setEffort(SetEffort)
+  case editQueued(EditQueued)
+  case holdQueued(Queued)
+  case removeQueued(Queued)
+  case sendQueuedNow(Queued)
 }
 
 // MARK: - Coding
 
-private struct NodTypeKey: CodingKey {
+struct NodTypeKey: CodingKey {
   var stringValue: String
   var intValue: Int? { nil }
   init(stringValue: String) { self.stringValue = stringValue }
@@ -508,155 +790,6 @@ private struct NodTypeKey: CodingKey {
   static let seq = NodTypeKey(stringValue: "seq")
   static let at = NodTypeKey(stringValue: "at")
   static let v = NodTypeKey(stringValue: "v")
-}
-
-extension NodEvent: Codable {
-  public var type: String {
-    switch self {
-    case .sessionStarted: return "sessionStarted"
-    case .turnStarted: return "turnStarted"
-    case .userMessage: return "userMessage"
-    case .assistantText: return "assistantText"
-    case .toolCall: return "toolCall"
-    case .toolResult: return "toolResult"
-    case .hunkStaged: return "hunkStaged"
-    case .hunkResolved: return "hunkResolved"
-    case .permissionAsked: return "permissionAsked"
-    case .permissionResolved: return "permissionResolved"
-    case .permissionDecided: return "permissionDecided"
-    case .goalCheck: return "goalCheck"
-    case .turnEnded: return "turnEnded"
-    case .usage: return "usage"
-    case .planProposed: return "planProposed"
-    case .mailDraft: return "mailDraft"
-    case .compacted: return "compacted"
-    case .activity: return "activity"
-    case .failure: return "failure"
-    case .unknown(let type): return type
-    }
-  }
-
-  public init(from decoder: Decoder) throws {
-    let type = try decoder.container(keyedBy: NodTypeKey.self).decode(String.self, forKey: .type)
-    switch type {
-    case "sessionStarted": self = .sessionStarted(try .init(from: decoder))
-    case "turnStarted": self = .turnStarted(try .init(from: decoder))
-    case "userMessage": self = .userMessage(try .init(from: decoder))
-    case "assistantText": self = .assistantText(try .init(from: decoder))
-    case "toolCall": self = .toolCall(try .init(from: decoder))
-    case "toolResult": self = .toolResult(try .init(from: decoder))
-    case "hunkStaged": self = .hunkStaged(try .init(from: decoder))
-    case "hunkResolved": self = .hunkResolved(try .init(from: decoder))
-    case "permissionAsked": self = .permissionAsked(try .init(from: decoder))
-    case "permissionResolved": self = .permissionResolved(try .init(from: decoder))
-    case "permissionDecided": self = .permissionDecided(try .init(from: decoder))
-    case "goalCheck": self = .goalCheck(try .init(from: decoder))
-    case "turnEnded": self = .turnEnded(try .init(from: decoder))
-    case "usage": self = .usage(try .init(from: decoder))
-    case "planProposed": self = .planProposed(try .init(from: decoder))
-    case "mailDraft": self = .mailDraft(try .init(from: decoder))
-    case "compacted": self = .compacted(try .init(from: decoder))
-    case "activity": self = .activity(try .init(from: decoder))
-    case "failure": self = .failure(try .init(from: decoder))
-    default: self = .unknown(type)
-    }
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: NodTypeKey.self)
-    try container.encode(type, forKey: .type)
-    switch self {
-    case .sessionStarted(let payload): try payload.encode(to: encoder)
-    case .turnStarted(let payload): try payload.encode(to: encoder)
-    case .userMessage(let payload): try payload.encode(to: encoder)
-    case .assistantText(let payload): try payload.encode(to: encoder)
-    case .toolCall(let payload): try payload.encode(to: encoder)
-    case .toolResult(let payload): try payload.encode(to: encoder)
-    case .hunkStaged(let payload): try payload.encode(to: encoder)
-    case .hunkResolved(let payload): try payload.encode(to: encoder)
-    case .permissionAsked(let payload): try payload.encode(to: encoder)
-    case .permissionResolved(let payload): try payload.encode(to: encoder)
-    case .permissionDecided(let payload): try payload.encode(to: encoder)
-    case .goalCheck(let payload): try payload.encode(to: encoder)
-    case .turnEnded(let payload): try payload.encode(to: encoder)
-    case .usage(let payload): try payload.encode(to: encoder)
-    case .planProposed(let payload): try payload.encode(to: encoder)
-    case .mailDraft(let payload): try payload.encode(to: encoder)
-    case .compacted(let payload): try payload.encode(to: encoder)
-    case .activity(let payload): try payload.encode(to: encoder)
-    case .failure(let payload): try payload.encode(to: encoder)
-    case .unknown: break
-    }
-  }
-}
-
-extension NodEventRecord: Codable {
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: NodTypeKey.self)
-    seq = try container.decode(Int.self, forKey: .seq)
-    at = try container.decode(Date.self, forKey: .at)
-    event = try NodEvent(from: decoder)
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: NodTypeKey.self)
-    try container.encode(NodProtocol.version, forKey: .v)
-    try container.encode(seq, forKey: .seq)
-    try container.encode(at, forKey: .at)
-    try event.encode(to: encoder)
-  }
-}
-
-extension NodCommand: Codable {
-  public var type: String {
-    switch self {
-    case .send: return "send"
-    case .stop: return "stop"
-    case .resolveHunk: return "resolveHunk"
-    case .resolvePermission: return "resolvePermission"
-    case .runPlan: return "runPlan"
-    case .fork: return "fork"
-    case .sendDraft: return "sendDraft"
-    case .compact: return "compact"
-    case .setModel: return "setModel"
-    case .markGoalDone: return "markGoalDone"
-    }
-  }
-
-  public init(from decoder: Decoder) throws {
-    let type = try decoder.container(keyedBy: NodTypeKey.self).decode(String.self, forKey: .type)
-    switch type {
-    case "send": self = .send(try .init(from: decoder))
-    case "stop": self = .stop
-    case "resolveHunk": self = .resolveHunk(try .init(from: decoder))
-    case "resolvePermission": self = .resolvePermission(try .init(from: decoder))
-    case "runPlan": self = .runPlan(try .init(from: decoder))
-    case "fork": self = .fork(try .init(from: decoder))
-    case "sendDraft": self = .sendDraft(try .init(from: decoder))
-    case "compact": self = .compact
-    case "setModel": self = .setModel(try .init(from: decoder))
-    case "markGoalDone": self = .markGoalDone
-    default:
-      throw DecodingError.dataCorruptedError(
-        forKey: NodTypeKey.type, in: try decoder.container(keyedBy: NodTypeKey.self),
-        debugDescription: "unknown Nod command \(type)")
-    }
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: NodTypeKey.self)
-    try container.encode(type, forKey: .type)
-    switch self {
-    case .send(let payload): try payload.encode(to: encoder)
-    case .resolveHunk(let payload): try payload.encode(to: encoder)
-    case .resolvePermission(let payload): try payload.encode(to: encoder)
-    case .runPlan(let payload): try payload.encode(to: encoder)
-    case .fork(let payload): try payload.encode(to: encoder)
-    case .sendDraft(let payload): try payload.encode(to: encoder)
-    case .setModel(let payload): try payload.encode(to: encoder)
-    case .stop, .compact, .markGoalDone: break
-    }
-  }
 }
 
 extension NodProtocol {

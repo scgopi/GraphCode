@@ -54,6 +54,14 @@ struct NodChatFeature {
     var commentingHunkID: String?
     var hunkComment = ""
     var sendError: String?
+    var card = NodCardDraft()
+    /// Plans as the person left them.
+    var planEdits: [String: NodEditablePlan] = [:]
+    /// Plans whose loops are being made.
+    var startingPlans: Set<String> = []
+    /// What "Always allow" was agreed to cover, by ask, until the runtime has taken it.
+    var rulesToKeep: [String: [String]] = [:]
+    var editingQueued: NodQueuedEdit?
     /// How many messages the log holds once every one sent from here has arrived in it.
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
@@ -181,6 +189,7 @@ struct NodChatFeature {
     case signedIn
     case errorDismissed
 
+    case card(NodCardAction)
     case commandFinished(NodCommandOutcome)
     case delegate(Delegate)
 
@@ -265,6 +274,7 @@ struct NodChatFeature {
           state.isContextNoticeDismissed = false
         }
         state.transcript = transcript
+        state.followQueue()
         if transcript.hasTurns { state.isSigningIn = false }
         let wasReplaying = state.isReplaying
         state.isReplaying = false
@@ -298,6 +308,7 @@ struct NodChatFeature {
         if state.commentingHunkID != nil {
           return .send(.hunkCommentCancelled)
         }
+        if state.editingQueued != nil { return releaseQueued(&state) }
         if state.trigger != nil {
           state.isMenuDismissed = true
           return .none
@@ -369,26 +380,8 @@ struct NodChatFeature {
         if decision == .comment { return .send(.hunkCommentStarted(hunkID: hunkID)) }
         return command(.resolveHunk(.init(hunkID: hunkID, decision: decision)), state)
 
-      case .hunkCommentStarted(let hunkID):
-        state.commentingHunkID = hunkID
-        state.hunkComment = ""
-        return .none
-
-      case .hunkCommentChanged(let text):
-        state.hunkComment = text
-        return .none
-
-      case .hunkCommentSubmitted:
-        let note = state.hunkComment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let hunkID = state.commentingHunkID, !note.isEmpty else { return .none }
-        state.commentingHunkID = nil
-        state.hunkComment = ""
-        return command(.resolveHunk(.init(hunkID: hunkID, decision: .comment, note: note)), state)
-
-      case .hunkCommentCancelled:
-        state.commentingHunkID = nil
-        state.hunkComment = ""
-        return .none
+      case .hunkCommentStarted, .hunkCommentChanged, .hunkCommentSubmitted, .hunkCommentCancelled:
+        return commentAction(&state, action)
 
       case .permissionDecided(let askID, let decision):
         return command(.resolvePermission(.init(askID: askID, decision: decision)), state)
@@ -409,8 +402,13 @@ struct NodChatFeature {
         return command(.fork(.init(messageID: messageID)), state)
 
       case .runPlanTapped(let planID, let mode, let edited):
-        if mode == .composite { return .send(.delegate(.runPlanAsComposite(planID: planID))) }
-        guard let steps = edited ?? state.transcript.plan(id: planID)?.steps else { return .none }
+        if mode == .composite {
+          guard state.startingPlans.insert(planID).inserted else { return .none }
+          return .send(.delegate(.runPlanAsComposite(planID: planID)))
+        }
+        guard let steps = edited ?? state.editablePlan(planID)?.steps, !steps.isEmpty else {
+          return .none
+        }
         return command(.runPlan(.init(planID: planID, steps: steps, mode: .here)), state)
 
       case .sendDraftTapped(let draftID, let text):
@@ -430,6 +428,9 @@ struct NodChatFeature {
         state.sendError = nil
         return .none
 
+      case .card(let action):
+        return cardAction(&state, action)
+
       case .commandFinished(.waitingForRuntime):
         state.isStartingRuntime = true
         state.sendError = nil
@@ -439,7 +440,7 @@ struct NodChatFeature {
         state.isStartingRuntime = false
         state.sendError = nil
         if case .setModel(let payload) = command { state.chosenModel = payload.model }
-        return persistAlwaysAllow(command, state)
+        return persistAlwaysAllow(command, &state)
 
       case .commandFinished(.failed(let command, let error)):
         state.isStartingRuntime = false
@@ -451,6 +452,8 @@ struct NodChatFeature {
           state.messagesExpected -= 1
           restore(unsent, in: &state)
         }
+        if case .holdQueued = command { state.endQueuedEdit() }
+        state.card.answered = nil
         state.sendError = error.localizedDescription
         return .none
 
@@ -568,66 +571,7 @@ extension NodChatFeature {
     }
   }
 
-  /// A message that never arrived goes back ahead of whatever was typed since.
-  private func restore(_ unsent: NodCommand.Send, in state: inout State) {
-    state.draft = [unsent.text, state.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-    state.attachments =
-      unsent.attachments + state.attachments.filter { !unsent.attachments.contains($0) }
-  }
-
-  private func readFiles(_ state: inout State) -> Effect<Action> {
-    guard let directory = state.directory else { return .none }
-    state.filesReadAt = now
-    return .run { send in
-      await send(
-        .filesRead(NodFileIndex(directory: directory, paths: await nodFiles.list(directory))))
-    }
-  }
-
-  private func submit(_ state: inout State, delivery: NodDelivery) -> Effect<Action> {
-    state.isMenuDismissed = false
-    let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !state.attachments.isEmpty || !state.quotes.isEmpty else {
-      return .none
-    }
-
-    if text.hasPrefix("/") {
-      let parts = text.dropFirst().split(separator: " ", maxSplits: 1)
-      let name = parts.first.map(String.init) ?? ""
-      let argument = parts.count > 1 ? String(parts[1]) : ""
-      switch name {
-      case "compact":
-        state.draft = ""
-        return command(.compact, state)
-      case "goal":
-        state.draft = ""
-        return .send(.delegate(.editGoal))
-      case "fork":
-        guard let messageID = state.transcript.lastAssistantMessageID else { return .none }
-        state.draft = ""
-        return .send(.forkMenuToggled(messageID: messageID))
-      case "side":
-        state.draft = ""
-        return .send(.delegate(.sideChat(question: argument)))
-      case "handoff", "ask", "promote":
-        state.draft = ""
-        return .send(.delegate(.graphCommand(name: name, argument: argument)))
-      default:
-        break
-      }
-    }
-
-    let whole = (state.quotes.map(\.markdown) + [text]).filter { !$0.isEmpty }
-      .joined(separator: "\n\n")
-    state.quotes = []
-    let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
-    state.draft = ""
-    state.attachments = []
-    state.expectMessage()
-    return command(.send(send), state)
-  }
-
-  private func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
+  func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
     let directory = state.stateDirectory
     return .run { [clock] send in
       var lastError = NodControlError.unreachable("no reply")
@@ -654,17 +598,7 @@ extension NodChatFeature {
     }
   }
 
-  /// The runtime keeps "Always" for the session only; the project's shell allowlist is
-  /// what makes it outlive the run. Other kinds have no allowlist to land in.
-  private func persistAlwaysAllow(_ command: NodCommand, _ state: State) -> Effect<Action> {
-    guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
-      let ask = state.transcript.ask(id: resolved.askID), ask.kind == .shell
-    else { return .none }
-    let subject = ask.subject
-    return .run { _ in await nodSettings.addAllowlistPattern(subject) }
-  }
-
-  private func replaceMentionQuery(_ state: inout State, with title: String?) {
+  func replaceMentionQuery(_ state: inout State, with title: String?) {
     guard case .mention = state.trigger, let at = state.draft.lastIndex(of: "@") else { return }
     state.draft = String(state.draft[..<at]) + (title.map { "@\($0) " } ?? "")
   }
@@ -677,15 +611,6 @@ extension NodTranscript {
     for turn in turns.reversed() {
       for item in turn.items.reversed() {
         if case .permission(let card) = item, card.ask.askID == id { return card.ask }
-      }
-    }
-    return nil
-  }
-
-  func plan(id: String) -> NodEvent.PlanProposed? {
-    for turn in turns.reversed() {
-      for item in turn.items.reversed() {
-        if case .plan(let plan) = item, plan.planID == id { return plan }
       }
     }
     return nil

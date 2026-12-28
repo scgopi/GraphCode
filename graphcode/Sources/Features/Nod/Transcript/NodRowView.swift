@@ -68,9 +68,22 @@ struct NodRowView: View {
       NodStepRow(
         step: step, isOpen: isOpen, showsAll: opened(row.id),
         onToggle: { store.send(.foldChanged(id: row.id, isOpen: !isOpen)) },
-        onOpenInTerminal: { store.send(.openInShellTabTapped(command: $0)) })
+        onOpenInTerminal: { store.send(.openInShellTabTapped(command: $0)) },
+        onUndo: undo(step))
     case .item(let item):
       itemView(item)
+    case .thinking(let thinking, let isOpen):
+      NodThinkingView(thinking: thinking, isOpen: isOpen) {
+        store.send(.foldChanged(id: row.id, isOpen: !isOpen))
+      }
+    case .checklist(let checklist, let isFinished, let isOpen):
+      NodChecklistView(list: checklist, isFinished: isFinished, isOpen: isOpen) {
+        store.send(.foldChanged(id: row.id, isOpen: !isOpen))
+      }
+    case .review(let hunks):
+      if let first = hunks.first {
+        NodReviewCard(hunks: hunks, store: store, isActive: hasKeys(first.staged.hunkID))
+      }
     case .answerActions(let answer):
       answerActions(answer)
     case .changedFiles(let changes):
@@ -128,6 +141,20 @@ struct NodRowView: View {
     return chosen.columns
   }
 
+  /// Single keys answer this card now.
+  private func hasKeys(_ id: String) -> Bool {
+    list.hasKeys && store.state.isBoxEmpty && store.transcript.openCard?.id == id
+  }
+
+  private func stopHelpers() { store.send(.card(.stopHelpersTapped)) }
+
+  /// The runtime can take an edit back until the turn that made it is over.
+  private func undo(_ step: NodStep) -> (() -> Void)? {
+    guard !step.edits.isEmpty, store.transcript.currentTurn?.number == row.turn else { return nil }
+    let ids = step.edits.map(\.staged.hunkID)
+    return { store.send(.card(.undoTapped(ids))) }
+  }
+
   private func quiet(_ text: String) -> some View {
     Text(text)
       .font(NodTokens.Typography.activity.font)
@@ -138,6 +165,47 @@ struct NodRowView: View {
   // MARK: Cards
 
   @ViewBuilder
+  private func askView(_ item: NodTranscript.Item) -> some View {
+    switch item {
+    case .permission(let card) where card.isOpen:
+      NodPermissionCard(ask: card.ask, store: store, isActive: hasKeys(card.ask.askID))
+    case .question(let card) where card.isOpen && !card.asked.questions.isEmpty:
+      NodQuestionCardView(asked: card.asked, store: store, isActive: hasKeys(card.asked.askID))
+    case .conflict(let card) where card.isOpen:
+      NodConflictCardView(ask: card.asked, store: store, isActive: hasKeys(card.asked.askID))
+    default:
+      NodAnsweredLines(item: item)
+    }
+  }
+
+  @ViewBuilder
+  private func planView(_ card: NodTranscript.PlanCard) -> some View {
+    if card.isOpen {
+      NodPlanCard(
+        proposed: card.plan, store: store, isActive: hasKeys(card.plan.planID),
+        canRunAsLoops: list.slots.loops != nil && store.side == nil)
+    } else {
+      NodPlanLine(
+        card: card, loops: card.resolved?.nodeID.flatMap { list.slots.loops?($0) } ?? [],
+        onOpen: list.slots.openLoop)
+    }
+  }
+
+  @ViewBuilder
+  private func draftView(_ draft: NodEvent.MailDraft) -> some View {
+    if let slot = list.slots.mailDraft {
+      slot(draft)
+    } else {
+      NodMailDraftCardView(
+        draft: draft, canSend: !store.unavailableCommands.contains("sendDraft")
+      ) {
+        store.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
+      }
+    }
+  }
+
+  @ViewBuilder
+  // swiftlint:disable:next cyclomatic_complexity
   private func itemView(_ item: NodTranscript.Item) -> some View {
     switch item {
     case .text:
@@ -147,17 +215,17 @@ struct NodRowView: View {
     case .tool:
       EmptyView()
     case .hunk(let card):
-      NodHunkCardView(
-        card: card,
-        isCommenting: store.commentingHunkID == card.staged.hunkID,
-        comment: $store.hunkComment.sending(\.hunkCommentChanged),
-        onDecide: { store.send(.hunkDecided(hunkID: card.staged.hunkID, $0)) },
-        onSubmitComment: { store.send(.hunkCommentSubmitted) },
-        onCancelComment: { store.send(.hunkCommentCancelled) })
-    case .permission(let card):
-      NodPermissionCardView(card: card, projectName: projectName) {
-        store.send(.permissionDecided(askID: card.ask.askID, $0))
-      }
+      NodReviewedLine(card: card)
+    case .permission, .question, .conflict:
+      askView(item)
+    case .helpers(let group):
+      NodHelpersView(
+        group: group, opened: list.opened,
+        onToggle: { id in
+          if list.opened.remove(id) == nil { list.opened.insert(id) }
+        }, onStop: store.state.offers("stopHelpers") ? stopHelpers : nil)
+    case .thought, .checklist:
+      EmptyView()
     case .autoDecision(let decision):
       NodAutoDecisionRow(decided: decision.decided)
     case .goalCheck(let check):
@@ -167,24 +235,10 @@ struct NodRowView: View {
         }
         if let offer = list.slots.afterGoalCheck?(check) { offer }
       }
-    case .plan(let plan):
-      if let slot = list.slots.plan {
-        slot(plan)
-      } else {
-        NodPlanCardView(plan: plan, canRun: !store.unavailableCommands.contains("runPlan")) {
-          store.send(.runPlanTapped(planID: plan.planID, mode: $0))
-        }
-      }
+    case .plan(let card):
+      planView(card)
     case .mailDraft(let draft):
-      if let slot = list.slots.mailDraft {
-        slot(draft)
-      } else {
-        NodMailDraftCardView(
-          draft: draft, canSend: !store.unavailableCommands.contains("sendDraft")
-        ) {
-          store.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
-        }
-      }
+      draftView(draft)
     }
   }
 

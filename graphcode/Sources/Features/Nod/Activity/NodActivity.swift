@@ -6,11 +6,16 @@ import GraphcodeKit
 enum NodTurnBlock: Equatable, Identifiable {
   case item(NodTranscript.Item)
   case activity(NodActivity)
+  case thinking(NodThinking)
+  /// Edits to one file that wait for a yes.
+  case review([NodTranscript.HunkCard])
 
   var id: String {
     switch self {
     case .item(let item): return item.id
     case .activity(let activity): return activity.id
+    case .thinking(let thinking): return thinking.id
+    case .review(let hunks): return "review:\(hunks.first?.staged.file ?? "")"
     }
   }
 }
@@ -217,8 +222,12 @@ extension NodChatPresentation {
   static func blocks(for turn: NodTranscript.Turn) -> [NodTurnBlock] {
     var blocks: [NodTurnBlock] = []
     var steps: [NodStep] = []
+    var thoughts: [NodTranscript.Thought] = []
+    var reviewed: Set<String> = []
 
     func close(isLatest: Bool = false) {
+      if let thinking = NodThinking(thoughts) { blocks.append(.thinking(thinking)) }
+      thoughts = []
       guard let first = steps.first else { return }
       blocks.append(.activity(NodActivity(id: "act:\(first.id)", steps: steps, isLatest: isLatest)))
       steps = []
@@ -229,7 +238,17 @@ extension NodChatPresentation {
         add(step, to: &steps)
         continue
       }
+      if case .thought(let thought) = item {
+        thoughts.append(thought)
+        continue
+      }
       if case .text(let message) = item, message.text.allSatisfy(\.isWhitespace) { continue }
+      if case .hunk(let card) = item, card.decision == nil, turn.isRunning {
+        guard reviewed.insert(card.staged.file).inserted else { continue }
+        close()
+        blocks.append(.review(turn.openHunks(from: card)))
+        continue
+      }
       close()
       blocks.append(.item(item))
     }

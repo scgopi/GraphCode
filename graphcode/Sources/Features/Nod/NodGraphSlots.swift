@@ -17,8 +17,9 @@ struct NodGraphSlots {
   var aboveComposer: (() -> AnyView)?
   /// Replaces the pane's plain draft card for a reply Nod drafted to a sibling.
   var mailDraft: ((NodEvent.MailDraft) -> AnyView)?
-  /// Replaces the pane's plain plan card (design section 4).
-  var plan: ((NodEvent.PlanProposed) -> AnyView)?
+  /// The loops a plan became. Without it a plan runs in this chat only.
+  var loops: ((_ composite: UUID) -> [NodGraphContext.Neighbour])?
+  var openLoop: (UUID) -> Void = { _ in }
   /// A turn's opening message from another loop — mail, a handoff — drawn in place of the
   /// prompt bubble when this returns a view.
   var inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)?
@@ -33,7 +34,8 @@ struct NodGraphSlots {
     afterTurn: ((Int) -> AnyView?)? = nil,
     aboveComposer: (() -> AnyView)? = nil,
     mailDraft: ((NodEvent.MailDraft) -> AnyView)? = nil,
-    plan: ((NodEvent.PlanProposed) -> AnyView)? = nil,
+    loops: ((UUID) -> [NodGraphContext.Neighbour])? = nil,
+    openLoop: @escaping (UUID) -> Void = { _ in },
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
     sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = []
@@ -42,7 +44,8 @@ struct NodGraphSlots {
     self.afterTurn = afterTurn
     self.aboveComposer = aboveComposer
     self.mailDraft = mailDraft
-    self.plan = plan
+    self.loops = loops
+    self.openLoop = openLoop
     self.inboundMessage = inboundMessage
     self.afterGoalCheck = afterGoalCheck
     self.sideMarks = sideMarks

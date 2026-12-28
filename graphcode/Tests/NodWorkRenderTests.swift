@@ -1,0 +1,264 @@
+import AppKit
+import ComposableArchitecture
+import Foundation
+import GraphcodeKit
+import SwiftUI
+import Testing
+
+@testable import graphcode
+
+/// Pictures of what Nod asks and what it shows of its work, as `NodChatRenderTests` draws them.
+@MainActor
+@Suite
+struct NodWorkRenderTests {
+  private func render<V: View>(_ name: String, width: CGFloat, height: CGFloat, _ view: V)
+    async throws
+  {
+    let host = NSHostingView(
+      rootView: view.frame(width: width, height: height).environment(\.colorScheme, .dark))
+    host.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    let window = NSWindow(
+      contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(250))
+    host.layoutSubtreeIfNeeded()
+    let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    #expect(rep.pixelsWide >= Int(width))
+    window.contentView = nil
+    let directory = URL(fileURLWithPath: "/tmp/nod-chat-renders")
+    guard FileManager.default.fileExists(atPath: directory.path) else { return }
+    let png = try #require(rep.representation(using: .png, properties: [:]))
+    try png.write(to: directory.appendingPathComponent("w-\(name).png"))
+  }
+
+  private func pane(
+    _ log: NodLog, isActive: Bool = true,
+    configure: (inout NodChatFeature.State) -> Void = { _ in }
+  ) -> some View {
+    var state = NodChatFeature.State(
+      nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased, goal: "Done when it saves first")
+    state.transcript = log.transcript
+    configure(&state)
+    let store = Store(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.nodClient = .replaying(log.records)
+    }
+    let slots = NodGraphSlots(loops: { _ in [] })
+    return NodChatPaneView(store: store, projectName: "graphcode")
+      .environment(\.nodPaneFocus, NodPaneFocus(isActive: isActive, request: 1))
+      .environment(\.nodGraphSlots, slots)
+  }
+
+  @Test
+  func askingForAPermission() async throws {
+    var log = NodLog.working
+    log.say("The tests pass. I will push the branch so the checks can run.", turn: 1, id: "m1")
+    log.ask(
+      "a1", kind: "network", subject: "git push origin fix/relay-saves-first",
+      reason: "this sends your commits to GitHub.")
+    try await render("permission", width: 940, height: 620, pane(log))
+    try await render("permission-narrow", width: 420, height: 620, pane(log))
+    var build = NodLog.working
+    build.ask("a1", subject: "swift test --filter RelayTests", reason: "")
+    try await render(
+      "permission-always", width: 940, height: 520,
+      pane(build) { $0.card = NodCardDraft(id: "a1", rule: 1) })
+    try await render(
+      "permission-why", width: 940, height: 520,
+      pane(build) {
+        $0.card = NodCardDraft(id: "a1", showsReason: true)
+        $0.editPolicy = .reviewHunks
+      })
+  }
+
+  @Test
+  func reviewingEdits() async throws {
+    var log = NodLog.working
+    log.say("This makes the relay save before it answers.", turn: 1, id: "m1")
+    log.hunk(
+      "h0", turn: 1, file: "Sources/RelayLog.swift", header: "@@ -3 +3 @@", diff: "-a\n+b",
+      added: 1, removed: 1)
+    log.add("hunkResolved", ["hunkID": "h0", "decision": "accept"])
+    log.hunk(
+      "h5", turn: 1, file: "Sources/Other.swift", header: "@@ -3 +3 @@", diff: "-a\n+b", added: 1,
+      removed: 1)
+    log.add("hunkResolved", ["hunkID": "h5", "decision": "reject"])
+    for id in ["h1", "h2"] {
+      log.hunk(
+        id, turn: 1, file: "Sources/RelayConnection.swift",
+        header: "@@ -118,5 +118,6 @@ func handle",
+        diff: [
+          "@@ -118,5 +118,6 @@", "   let message = try decode(frame)",
+          "-  await reply(.accepted(message.id))", "-  try store.append(message)",
+          "+  try store.append(message)", "+  try store.sync()",
+          "+  await reply(.accepted(message.id))", "   log(message)",
+        ].joined(separator: "\n"),
+        added: 3, removed: 2)
+    }
+    try await render("review", width: 940, height: 720, pane(log))
+    try await render("review-narrow", width: 420, height: 720, pane(log))
+    try await render(
+      "review-comment", width: 940, height: 640,
+      pane(log) {
+        let line = NodDiffLine.lines(
+          header: "@@ -118,5 +118,6 @@",
+          diff: "   let message = try decode(frame)\n-  await reply(.accepted(message.id))")[1]
+        $0.card = NodCardDraft(id: "h1", line: line)
+        $0.commentingHunkID = "h1"
+        $0.hunkComment = "Keep the reply first when the message was seen before."
+      })
+  }
+
+  @Test
+  func askingAQuestion() async throws {
+    var log = NodLog.working
+    log.say("Two ways would work.", turn: 1, id: "m1")
+    log.question(
+      "q1", turn: 1,
+      [
+        (
+          "Where should the relay keep messages until they are delivered?", false,
+          ["In a file for each loop", "In one SQLite file", "Only in memory"]
+        )
+      ],
+      details: [
+        "In a file for each loop": "Simple, and a damaged file loses one loop's mail only.",
+        "In one SQLite file": "Faster with many loops, one more thing to back up.",
+        "Only in memory": "Nothing to clean up, but a restart loses what waits.",
+      ])
+    try await render(
+      "question", width: 940, height: 760,
+      pane(log) { $0.card = NodCardDraft(id: "q1", picks: [0]) })
+    try await render("question-narrow", width: 420, height: 860, pane(log))
+
+    var several = NodLog.working
+    several.question(
+      "q1", turn: 1,
+      [
+        ("First?", false, ["A"]),
+        ("Which hosts should get the update?", true, ["studio", "mini", "linux-box"]),
+      ])
+    try await render(
+      "question-several", width: 940, height: 560,
+      pane(several) {
+        $0.card = NodCardDraft(id: "q1", question: 1, picks: [0, 2])
+      })
+  }
+
+  @Test
+  func thePlan() async throws {
+    var log = NodLog.working
+    log.say("Here is what I would do.", turn: 1, id: "m1")
+    log.plan("p1", "Save before answering", steps: ["Old"])
+    log.plan(
+      "p2", "Save before answering",
+      steps: [
+        "Write each message to disk in `RelayStore.append`",
+        "Answer only after `sync()` came back",
+        "Read what waits again when the relay starts",
+        "Run `swift test --filter RelayTests`",
+      ], version: 2, changes: ["Step 2 answers later than before", "The cache is gone"])
+    log.endTurn(1)
+    try await render("plan", width: 940, height: 920, pane(log))
+    try await render("plan-narrow", width: 420, height: 1000, pane(log))
+    try await render(
+      "plan-changes", width: 940, height: 900,
+      pane(log) { $0.card = NodCardDraft(id: "p2", changes: "Leave the cache") })
+    log.add("planResolved", ["planID": "p2", "mode": "here", "steps": 4])
+    try await render("plan-approved", width: 940, height: 420, pane(log))
+  }
+
+  private var busy: NodLog {
+    var log = NodLog.working
+    log.think(
+      "t1", turn: 1,
+      "The relay answers before it saves. If it stops between the two, "
+        + "the sender thinks the message arrived.\n\nSo `append` has to come first, and then a `sync`.",
+      ms: 12_000)
+    log.tool("a", turn: 1, tool: "Read", title: "Read Relay.swift", ms: 300)
+    log.say("The relay answers too early. I will change the order.", turn: 1, id: "m1")
+    log.checklist(
+      "l1", turn: 1,
+      [
+        ("Read the relay and its tests", "done"), ("Save before answering", "done"),
+        ("Read what waits at the start", "current"), ("Test a stop in the middle", "open"),
+        ("Update the notes", "open"),
+      ])
+    log.hunk(
+      "e1", turn: 1, file: "Sources/Relay.swift", header: "@@ -1 +1 @@", diff: "-a\n+b", added: 4,
+      removed: 2, auto: true)
+    log.helper("h1", turn: 1, "Read the Swift tests", line: "Reading RelayTests.swift")
+    log.helper("h2", turn: 1, "Look for other callers", line: "Searching for reply(")
+    log.helper(
+      "h3", turn: 1, "Check the notes", line: "Nothing to change", status: "done", ms: 14_000)
+    log.add("helperText", ["helperID": "h3", "text": "The notes say **save first** already."])
+    return log
+  }
+
+  @Test
+  func theWorkInFlight() async throws {
+    var log = busy
+    log.user("Then update the notes", id: "u2")
+    log.user("And tell Docs about it", id: "u3")
+    try await render("work", width: 940, height: 900, pane(log))
+    try await render("work-narrow", width: 420, height: 1000, pane(log))
+    try await render(
+      "work-open", width: 940, height: 1000,
+      pane(log) { $0.folds = ["1.thought:t1": true] })
+    try await render(
+      "queue-edit", width: 940, height: 500,
+      pane(log) {
+        $0.editingQueued = NodQueuedEdit(
+          message: log.transcript.queued[0], draft: "", attachments: [])
+        $0.draft = "Then update the notes and the diagram"
+      })
+    log.think("t9", turn: 1, "hm", final: false)
+    try await render("work-thinking", width: 940, height: 900, pane(log))
+    log.endTurn(1)
+    try await render("work-done", width: 940, height: 640, pane(log))
+  }
+
+  @Test
+  func theFileAnotherChatIsChanging() async throws {
+    var log = NodLog.working
+    log.say("I will change the same file.", turn: 1, id: "m1")
+    log.conflict("c1", turn: 1)
+    try await render("conflict", width: 940, height: 480, pane(log))
+    var answered = NodLog.working
+    answered.ask("a1", subject: "swift build", reason: "")
+    answered.add("permissionResolved", ["askID": "a1", "decision": "allowOnce"])
+    answered.ask("a2", subject: "rm -rf build", reason: "")
+    answered.add("permissionResolved", ["askID": "a2", "decision": "deny"])
+    answered.question("q1", turn: 1, [("Where?", false, ["In a file"])])
+    answered.add(
+      "questionResolved",
+      ["askID": "q1", "answers": [["questionID": "q0", "choices": ["In a file"]]]])
+    answered.conflict("c1", turn: 1)
+    answered.add("conflictResolved", ["askID": "c1", "decision": "wait"])
+    answered.question("q2", turn: 1, [("And?", false, ["x"])])
+    answered.endTurn(1)
+    try await render("answered", width: 940, height: 560, pane(answered))
+  }
+
+  @Test
+  func theMenus() async throws {
+    var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased)
+    var log = NodLog.working
+    log.usage(cost: 1.42, context: 0.2)
+    state.transcript = log.transcript
+    let store = Store(initialState: state) { NodChatFeature() }
+    let menus = HStack(alignment: .top, spacing: 20) {
+      NodModeMenu(store: store, onDone: {})
+      NodModelMenu(store: store, showsEffort: true, onDone: {})
+      NodEffortMenu(store: store, onDone: {})
+    }
+    .padding(20)
+    .frame(maxHeight: .infinity, alignment: .top)
+    .background(NodStyle.paneBackground)
+    try await render("menus", width: 1080, height: 420, menus)
+  }
+}

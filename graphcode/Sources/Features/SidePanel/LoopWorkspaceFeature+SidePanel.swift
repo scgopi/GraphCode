@@ -76,7 +76,7 @@ extension LoopWorkspaceFeature.State {
         var mark = NodSideMark(
           id: chat.id, turn: turn, messages: live?.transcript.messageCount ?? chat.messages ?? 0)
         if let live, live.isBusy {
-          mark.state = live.transcript.openAsks.isEmpty ? .working : .needsYou
+          mark.state = live.transcript.openCard == nil ? .working : .needsYou
         } else if chat.work == .cutShort {
           mark.state = .stopped
         }

@@ -1,8 +1,8 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { decideAutomatically, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
+import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
-import { serverName } from "./mcp";
+import { planToolName, serverName } from "./mcp";
 import type { NodPermissionDecision, NodPermissionKind } from "./protocol";
 import type { Ask, NodSettings } from "./settings";
 
@@ -32,6 +32,8 @@ export interface GateOptions {
   log: EventLog;
   /** Called when an ask opens and when the last one closes, for presence. */
   onAwaiting?: (awaiting: boolean) => void;
+  /** Plan mode: whatever would change something is refused, and nobody is asked. */
+  planning?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -62,6 +64,12 @@ export class PermissionGate {
 
   async check(intent: ToolIntent): Promise<GateVerdict> {
     const settings = this.options.settings();
+    if (this.options.planning?.() && changesSomething(intent)) {
+      return {
+        verdict: "deny",
+        message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
+      };
+    }
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -188,6 +196,22 @@ export class PermissionGate {
     return decision === "deny"
       ? { verdict: "deny", message: `The human denied this: ${describe(kind)} \`${subject}\`.` }
       : { verdict: "allow" };
+  }
+}
+
+/** Messages go to other loops, and what a project's own server does cannot be known. */
+function changesSomething(intent: ToolIntent): boolean {
+  switch (intent.kind) {
+    case "read":
+    case "fetch":
+      return false;
+    case "shell":
+      return !isPlainRead(intent.command);
+    case "mcp":
+      return intent.server === serverName && (intent.tool === "ask" || intent.tool === "handoff");
+    case "edit":
+    case "messageLoop":
+      return true;
   }
 }
 
