@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { claudeExecutable, copilotRuntime } from "./agentRuntimes";
 import { ClaudeEngine } from "./claudeEngine";
 import { ControlSocket } from "./controlSocket";
+import { CodexEngine } from "./codexEngine";
 import { CopilotEngine } from "./copilotEngine";
 import { anthropicAPIKey, githubToken } from "./credentials";
 import type { Engine } from "./engine";
@@ -36,7 +37,9 @@ function claudeConfigDirectory(): string {
 }
 
 /** The installed programs this build can run. */
-const installed: Partial<Record<InstalledKind, (options: InstalledEngineOptions) => InstalledEngine>> = {};
+const installed: Partial<Record<InstalledKind, (options: InstalledEngineOptions) => InstalledEngine>> = {
+  codex: (options) => new CodexEngine(options),
+};
 
 /** The engine the person chose for this one chat, which the app leaves in its state directory. */
 export function chosenEngine(stateDir: string): NodEngineKind | undefined {

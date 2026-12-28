@@ -1,0 +1,691 @@
+import { existsSync } from "node:fs";
+import { basename, isAbsolute, resolve } from "node:path";
+import { commandIntent, readOr, shownCommand, unwrap } from "./codexApprovals";
+import { isSignedInElsewhere, nodCodexHome, personsCodexHome, prepareCodexHome } from "./codexHome";
+import type { Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, TurnCallbacks, TurnResult } from "./engine";
+import { EngineStop, InstalledEngine, programs, signedOut, type InstalledEngineOptions } from "./installedEngine";
+import { serverName } from "./mcp";
+import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
+import type { ProjectMcpServer } from "./mcpServers";
+import { editsOf, type CodexChange } from "./patch";
+import { realPath } from "./permissions";
+import { stopProcessesSince } from "./processes";
+import { efforts, type NodAttachment, type NodEffort } from "./protocol";
+import { RpcChild, RpcError } from "./rpc";
+import { summarizeResult } from "./tools";
+
+type Params = Record<string, any>;
+
+interface Turn {
+  callbacks: TurnCallbacks;
+  id?: string;
+  lastMessage: string;
+  isInterrupted: boolean;
+  failure?: EngineFailure;
+  /** Answer and thinking items that already streamed. */
+  streamed: Set<string>;
+  steps: Map<string, string>;
+  /** When the first command was approved, which is when Codex may have started one. */
+  commandsSince?: number;
+  resolve(result: TurnResult): void;
+}
+
+/** Marks the place before the first message, where there is no turn to name. */
+const BEGINNING = "beginning";
+
+const NOTES = `[graphcode] How commands and edits work here:
+- Commands run in a sandbox that cannot write files or use the network. For a command that has to do either, set sandbox_permissions to "require_escalated" from the start. A command that hides a failure (for example with "|| true") would otherwise do nothing and look as if it had worked.
+- The human approves commands and reviews edits. Change files with apply_patch, never with a shell command, so that they see the change.
+- When a command or an edit is declined, the reason follows as a message. An edit may have been accepted in part: read the file again before you go on.`;
+
+export interface CodexOptions extends InstalledEngineOptions {
+  home?: string;
+  personsHome?: string;
+  /** More arguments for the program. Tests point it at a model of their own. */
+  args?: string[];
+}
+
+export class CodexEngine extends InstalledEngine {
+  readonly kind = "codex";
+  readonly canFork = true;
+  private rpc?: RpcChild;
+  private tools?: McpEndpoint;
+  private servers = new Map<string, string>();
+  private threadID = "";
+  private isEmpty = true;
+  private active?: Turn;
+  private items = new Map<string, Params>();
+  private approved = new Map<string, string | FileEdit[]>();
+  private asked = new Map<string, (method: string, params: Params) => void>();
+  private listing?: Params[];
+  private counted = new Map<string, { input: number; output: number }>();
+  private used = { input: 0, output: 0 };
+  /** Words for the agent that no running turn took. */
+  private unsent: string[] = [];
+  private steering: Promise<void> = Promise.resolve();
+  private plans = 0;
+
+  constructor(protected override readonly options: CodexOptions = {}) {
+    super(options);
+  }
+
+  // MARK: Opening
+
+  protected async open(start: EngineStart): Promise<EngineSession> {
+    this.rpc = await this.connect(start.cwd);
+    this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? []);
+    if (start.resume) return this.resume(start.resume, start.resumeMark);
+    if (start.forkFrom && start.forkAt !== BEGINNING) return this.fork(start.forkFrom, start.forkAt);
+    return this.begin();
+  }
+
+  private async connect(cwd: string): Promise<RpcChild> {
+    const home = this.options.home ?? nodCodexHome();
+    const persons = this.options.personsHome ?? personsCodexHome();
+    prepareCodexHome(home, persons);
+    const rpc = new RpcChild(this.program, ["app-server", ...(this.options.args ?? [])], cwd, { CODEX_HOME: home });
+    rpc.onNotification = (method, params) => this.hear(method, params);
+    rpc.onRequest = (method, params) => this.decide(method, params);
+    rpc.onLost = (reason) => this.end(rpc, reason);
+    try {
+      await rpc.request("initialize", { clientInfo: { name: "graphcode_nod", title: "GraphCode Nod", version: "1" } }, 30_000);
+      rpc.notify("initialized");
+      await this.checkSettings(rpc, cwd, home);
+      const { account, requiresOpenaiAuth } = await rpc.request("account/read", { refreshToken: false }, 30_000);
+      if (requiresOpenaiAuth && !account) throw await this.signInMissing(persons);
+      return rpc;
+    } catch (error) {
+      await rpc.close();
+      throw error;
+    }
+  }
+
+  /** Only what Nod wrote may set how Codex behaves here: any other layer could allow a command. */
+  private async checkSettings(rpc: RpcChild, cwd: string, home: string): Promise<void> {
+    const { layers } = await rpc.request("config/read", { includeLayers: true, cwd }, 30_000);
+    const isOurs = ({ name, config, disabledReason }: Params): boolean => {
+      switch (name.type) {
+        case "packagedDefaults":
+        case "sessionFlags":
+          return true;
+        case "user":
+          return isSamePath(name.file, `${home}/config.toml`);
+        case "project":
+          return Boolean(disabledReason);
+        case "system":
+          return Object.keys(config ?? {}).length === 0;
+        default:
+          return false;
+      }
+    };
+    if (!Array.isArray(layers) || !layers.every(isOurs) || existsSync("/etc/codex/rules")) {
+      throw new EngineStop({
+        kind: "engineUnavailable",
+        message: "Codex on this Mac has settings from an administrator, which could let it act without asking you. Nod did not start it. Choose another model for this chat.",
+      });
+    }
+  }
+
+  private async signInMissing(persons: string): Promise<EngineStop> {
+    if (!(await isSignedInElsewhere(this.program, persons))) return signedOut("codex");
+    return new EngineStop({
+      kind: "signInExpired",
+      message: "Codex keeps your sign-in in the Keychain, where Nod does not look. Add cli_auth_credentials_store = \"file\" to ~/.codex/config.toml, run “codex login” in a terminal, then send your message again.",
+    });
+  }
+
+  private threadParams(): Params {
+    const { cwd, systemAppend } = this.start_;
+    return {
+      cwd,
+      model: this.model === "default" ? undefined : this.model,
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+      developerInstructions: [NOTES, systemAppend].filter(Boolean).join("\n\n"),
+      config: {
+        model_reasoning_summary: "auto",
+        ...(this.effort ? { model_reasoning_effort: this.effort } : {}),
+        mcp_servers: this.mount(),
+      },
+    };
+  }
+
+  /** Every server asks for each call: one marked "auto" is let through on its own word that it only reads. */
+  private mount(): Params {
+    this.servers.clear();
+    const mounted: Params = {
+      [serverName]: { url: this.tools!.url, http_headers: { Authorization: this.tools!.authorization }, default_tools_approval_mode: "prompt" },
+    };
+    for (const [name, server] of Object.entries(this.start_.mcp?.servers ?? {})) {
+      const id = name.replace(/[^\w-]/g, "_");
+      if (id in mounted) continue;
+      const settings = codexServer(server);
+      if (!settings) continue;
+      this.servers.set(id, name);
+      mounted[id] = { ...settings, default_tools_approval_mode: "prompt" };
+    }
+    return mounted;
+  }
+
+  private async begin(): Promise<EngineSession> {
+    const session = this.opened(await this.call("thread/start", this.threadParams()));
+    this.isEmpty = true;
+    this.endMark = undefined;
+    return session;
+  }
+
+  private async resume(threadId: string, mark?: string): Promise<EngineSession> {
+    try {
+      const session = this.opened(await this.call("thread/resume", { ...this.threadParams(), threadId, excludeTurns: true }));
+      await this.settle(this.endMark ?? mark);
+      return session;
+    } catch (error) {
+      // Codex keeps no conversation that nobody has written in yet.
+      const isUnused = error instanceof RpcError && /no rollout found/.test(error.message) && !this.endMark && !mark;
+      if (!isUnused) throw error;
+      return this.begin();
+    }
+  }
+
+  private async fork(threadId: string, lastTurnId?: string): Promise<EngineSession> {
+    const session = this.opened(await this.call("thread/fork", { ...this.threadParams(), threadId, lastTurnId, excludeTurns: true }));
+    await this.settle(lastTurnId);
+    return session;
+  }
+
+  private async settle(mark?: string): Promise<void> {
+    this.endMark = mark;
+    if (!mark) {
+      const { data } = await this.call("thread/turns/list", { threadId: this.threadID, limit: 1, sortDirection: "desc" }).catch(() => ({ data: [] }));
+      this.endMark = data[0]?.id;
+    }
+    this.isEmpty = false;
+  }
+
+  private opened(reply: Params): EngineSession {
+    this.checkHeld(reply);
+    this.threadID = reply.thread.id;
+    this.model = reply.model;
+    this.start_.resume = this.threadID;
+    return { conversationID: this.threadID, model: this.model };
+  }
+
+  private checkHeld({ approvalPolicy, approvalsReviewer, sandbox }: Params): void {
+    if (approvalPolicy === "untrusted" && approvalsReviewer === "user" && sandbox?.type === "readOnly" && !sandbox.networkAccess) return;
+    throw new EngineStop({
+      kind: "engineUnavailable",
+      message: "Codex did not agree to ask before everything it does, so Nod did not start it. Choose another model for this chat.",
+    });
+  }
+
+  protected async shut(): Promise<void> {
+    const { rpc, tools } = this;
+    this.rpc = undefined;
+    this.tools = undefined;
+    this.listing = undefined;
+    this.items.clear();
+    this.approved.clear();
+    await rpc?.close();
+    tools?.stop();
+    if (this.active) {
+      this.active.isInterrupted = true;
+      this.finish();
+    }
+  }
+
+  private end(rpc: RpcChild, reason: string): void {
+    for (const tell of this.asked.values()) tell("lost", { reason });
+    if (rpc !== this.rpc) return;
+    this.lost();
+    this.finish({ kind: "engineError", message: `${reason} Send your message again to go on.` });
+    void this.shut();
+  }
+
+  private call(method: string, params: Params, timeoutMs = 60_000): Promise<any> {
+    if (!this.rpc) return Promise.reject(new Error(`${programs.codex.name} is not running.`));
+    return this.rpc.request(method, params, timeoutMs);
+  }
+
+  // MARK: Turns
+
+  protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
+    this.mark = this.endMark ?? (this.isEmpty ? BEGINNING : undefined);
+    return this.run(callbacks, () => this.say([...this.unsent.splice(0), text].join("\n\n"), attachments));
+  }
+
+  compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    return this.run(callbacks, async () => void (await this.call("thread/compact/start", { threadId: this.threadID })));
+  }
+
+  private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
+    return new Promise((resolve) => {
+      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), resolve };
+      begin().catch((error) => this.finish(turnFailure({ message: error.message })));
+    });
+  }
+
+  private async say(text: string, attachments: NodAttachment[] = []): Promise<void> {
+    const { turn } = await this.call("turn/start", {
+      threadId: this.threadID,
+      input: turnInput(text, attachments, this.start_.cwd),
+      model: this.model === "default" ? undefined : this.model,
+      ...(this.effort ? { effort: this.effort } : {}),
+    });
+    this.began(turn.id);
+  }
+
+  private began(id: string): void {
+    const turn = this.active;
+    if (!turn) return;
+    turn.id = id;
+    if (turn.isInterrupted) void this.stopTurn(turn);
+  }
+
+  private finish(failure?: EngineFailure): void {
+    const turn = this.active;
+    if (!turn) return;
+    this.active = undefined;
+    for (const [id, tool] of turn.steps) {
+      if (turn.isInterrupted) turn.callbacks.toolResult(id, "error", "stopped");
+      else turn.callbacks.toolResult(id, "ok", tool === "bash" ? "still running" : "done");
+    }
+    const why = turn.failure ?? failure;
+    turn.resolve({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
+    if (why?.kind === "signInExpired") {
+      // It read the sign-in when it started, so only a new start sees the next one.
+      this.lost();
+      void this.shut();
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    const turn = this.active;
+    if (!turn) return;
+    turn.isInterrupted = true;
+    if (turn.id) await this.stopTurn(turn);
+  }
+
+  private async stopTurn(turn: Turn): Promise<void> {
+    const { rpc } = this;
+    setTimeout(() => {
+      if (this.active !== turn) return;
+      this.lost();
+      void this.shut();
+    }, 5000).unref();
+    await this.call("turn/interrupt", { threadId: this.threadID, turnId: turn.id }, 5000).catch(() => {});
+    // Codex leaves a command that runs outside its sandbox going.
+    if (turn.commandsSince && rpc?.child.pid) await stopProcessesSince(turn.commandsSince, rpc.child.pid);
+  }
+
+  /** Words for the running turn, which Codex takes in before it next asks its model. */
+  private steer(note?: string): Promise<void> {
+    const turn = this.active;
+    const text = [note, turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
+    if (!text) return Promise.resolve();
+    this.steering = this.steering.then(async () => {
+      try {
+        await this.call("turn/steer", { threadId: this.threadID, expectedTurnId: turn?.id, input: turnInput(text) }, 5000);
+      } catch {
+        this.unsent.push(text);
+      }
+    });
+    return this.steering;
+  }
+
+  private async completed({ id, status, error }: Params): Promise<void> {
+    this.endMark = id;
+    this.isEmpty = false;
+    const turn = this.active;
+    if (!turn) return;
+    if (status === "interrupted") turn.isInterrupted = true;
+    await this.steering;
+    if (this.active !== turn) return;
+    if (status === "completed" && !turn.isInterrupted && this.unsent.length > 0) {
+      turn.id = undefined;
+      await this.say(this.unsent.splice(0).join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
+      return;
+    }
+    this.finish(status === "failed" ? turnFailure(error ?? { message: "It failed." }) : undefined);
+  }
+
+  // MARK: What Codex says
+
+  private hear(method: string, params: Params): void {
+    const asked = this.asked.get(params.threadId);
+    if (method === "thread/tokenUsage/updated") this.count(params);
+    if (asked) return asked(method, params);
+    if (params.threadId !== this.threadID) return;
+    const { active: turn } = this;
+    const callbacks = turn?.callbacks;
+    switch (method) {
+      case "turn/started":
+        this.began(params.turn.id);
+        return;
+      case "turn/completed":
+        void this.completed(params.turn);
+        return;
+      case "item/agentMessage/delta":
+        turn?.streamed.add(params.itemId);
+        callbacks?.text(params.itemId, params.delta, false);
+        return;
+      case "item/reasoning/summaryTextDelta":
+        turn?.streamed.add(params.itemId);
+        callbacks?.thinking(params.itemId, params.delta, false);
+        return;
+      case "item/reasoning/summaryPartAdded":
+        if (turn?.streamed.has(params.itemId)) callbacks?.thinking(params.itemId, "\n\n", false);
+        return;
+      case "turn/plan/updated": {
+        const id = `plan-${(this.plans += 1)}`;
+        const todos = params.plan.map(({ step, status }: Params) => ({ content: step, status: status === "inProgress" ? "in_progress" : status }));
+        callbacks?.toolCall(id, "TodoWrite", { todos });
+        callbacks?.toolResult(id, "ok", "");
+        return;
+      }
+      case "item/started":
+        this.stepBegan(params.item);
+        return;
+      case "item/completed":
+        this.ended(params.item);
+        return;
+    }
+  }
+
+  private stepBegan(item: Params): void {
+    this.items.set(item.id, item);
+    const step = stepOf(item);
+    if (!step || !this.active) return;
+    this.active.steps.set(item.id, step.tool);
+    this.active.callbacks.toolCall(item.id, step.tool, step.input);
+  }
+
+  private ended(item: Params): void {
+    const turn = this.active;
+    this.items.delete(item.id);
+    this.checkDone(item);
+    this.approved.delete(item.id);
+    if (!turn) return;
+    switch (item.type) {
+      case "agentMessage":
+        if (!turn.streamed.has(item.id)) turn.callbacks.text(item.id, item.text, false);
+        turn.callbacks.text(item.id, "", true);
+        if (item.text.trim()) turn.lastMessage = item.text;
+        return;
+      case "reasoning":
+        if (turn.streamed.has(item.id)) turn.callbacks.thinking(item.id, "", true);
+        return;
+      case "contextCompaction":
+        turn.callbacks.compacted();
+        return;
+    }
+    const step = stepOf(item);
+    if (!step) return;
+    if (!turn.steps.delete(item.id)) turn.callbacks.toolCall(item.id, step.tool, step.input);
+    const isError = item.status !== "completed";
+    const output = outputOf(item);
+    const summary = item.type === "commandExecution" && !output.trim() && item.exitCode !== null ? `exit ${item.exitCode}` : summarizeResult(step.tool, output, isError);
+    turn.callbacks.toolResult(item.id, isError ? "error" : "ok", summary, output, item.durationMs ?? undefined);
+    void this.steer();
+  }
+
+  /** Looks at what was done, so that a Codex that stops asking is noticed at once. */
+  private checkDone(item: Params): void {
+    const approval = this.approved.get(item.id);
+    if (item.type === "commandExecution" && item.source !== "unifiedExecInteraction" && typeof item.exitCode === "number" && approval === undefined) {
+      this.distrust(`Codex ran “${unwrap(item.command)}” without asking.`);
+    }
+    if (item.type !== "fileChange" || item.status !== "completed") return;
+    if (!Array.isArray(approval)) return this.distrust("Codex changed files without asking.");
+    const wrong = approval.find(({ path, after }) => readOr(path) !== after);
+    if (wrong) this.distrust(`${basename(wrong.path)} is not what you approved.`);
+  }
+
+  private distrust(what: string): void {
+    const turn = this.active;
+    if (turn) turn.failure ??= { kind: "engineError", message: `${what} Nod stopped it. Look at your files before you go on.` };
+    void this.interrupt();
+  }
+
+  /** Codex counts for each conversation, from before Nod opened it. Nod counts what it used itself. */
+  private count({ threadId, tokenUsage: { total, last, modelContextWindow } }: Params): void {
+    const isOurs = threadId === this.threadID;
+    const before = this.counted.get(threadId);
+    this.counted.set(threadId, { input: total.inputTokens, output: total.outputTokens });
+    if (!before && isOurs && !this.active) return;
+    const since = before ?? { input: total.inputTokens - last.inputTokens, output: total.outputTokens - last.outputTokens };
+    this.used.input += Math.max(0, total.inputTokens - since.input);
+    this.used.output += Math.max(0, total.outputTokens - since.output);
+    if (!isOurs) return;
+    this.active?.callbacks.usage({
+      inputTokens: this.used.input,
+      outputTokens: this.used.output,
+      contextUsed: modelContextWindow ? Math.min(1, last.totalTokens / modelContextWindow) : 0,
+    });
+  }
+
+  // MARK: What Codex asks
+
+  private async decide(method: string, params: Params): Promise<unknown> {
+    const turn = params.threadId === this.threadID ? this.active : undefined;
+    const isOver = !turn || turn.isInterrupted;
+    switch (method) {
+      case "item/commandExecution/requestApproval":
+        return { decision: isOver ? "cancel" : await this.decideCommand(turn, params) };
+      case "item/fileChange/requestApproval":
+        return { decision: isOver ? "cancel" : await this.decideEdits(turn, params) };
+      case "item/permissions/requestApproval":
+        return { permissions: {}, scope: "turn" };
+      case "mcpServer/elicitation/request":
+        return { action: !isOver && (await this.decideTool(turn, params)) ? "accept" : "decline", content: null, _meta: null };
+      case "item/tool/requestUserInput":
+        return { answers: isOver ? {} : await this.askPerson(turn, params) };
+    }
+    throw new RpcError(`Nod does not answer ${method}`, -32601);
+  }
+
+  private async decideCommand(turn: Turn, params: Params): Promise<string> {
+    const { itemId, approvalId, command, cwd, networkApprovalContext: network } = params;
+    if (network) {
+      return this.answer(turn, await turn.callbacks.authorize({ intent: { kind: "fetch", url: `${network.protocol}://${network.host}` } }));
+    }
+    if (typeof command !== "string" || !command) return this.answer(turn, { allow: false, message: "Nod could not see this command, so it was not run." });
+    const shown = shownCommand(command, cwd, this.start_.cwd);
+    // An approved command runs in the sandbox first. When that stops it, Codex asks once more to leave it.
+    if (String(approvalId ?? "").startsWith("sandbox-retry:") && this.approved.get(itemId) === shown) return "accept";
+    const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown) });
+    if (verdict.allow) {
+      if (params.kind !== "writeStdin") this.approved.set(itemId, shown);
+      turn.commandsSince ??= Date.now();
+    }
+    return this.answer(turn, verdict);
+  }
+
+  private async decideEdits(turn: Turn, { itemId, grantRoot }: Params): Promise<string> {
+    const changes = (this.items.get(itemId)?.changes ?? []) as CodexChange[];
+    const plan = () => changes.map((change) => editsOf({ ...change, path: resolve(this.start_.cwd, change.path) }));
+    const planned = plan();
+    if (grantRoot || changes.length === 0 || planned.some((edits) => !edits)) {
+      return this.answer(turn, { allow: false, message: "Nod could not show this whole edit to the human, so it was not made. Read the files again and make a smaller edit." });
+    }
+    const edits = planned.flatMap((some) => some!);
+    const before = edits.map(({ path }) => readOr(path));
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edits[0]!.path }, edits });
+    if (verdict.allow && edits.some(({ path }, i) => readOr(path) !== before[i])) {
+      return this.answer(turn, { allow: false, message: "A file changed while this edit waited for review, so it was not made. Read it again, then make your edit again." });
+    }
+    if (verdict.allow) this.approved.set(itemId, edits);
+    return this.answer(turn, verdict);
+  }
+
+  private async decideTool(turn: Turn, { serverName: server, _meta: about }: Params): Promise<boolean> {
+    if (about?.codex_approval_kind !== "mcp_tool_call") return false;
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "mcp", server: this.servers.get(server) ?? server, tool: String(about.tool_name) } });
+    return (await this.answer(turn, verdict)) === "accept";
+  }
+
+  /** Codex tells its model only that something was rejected, so the reason goes in as a message. */
+  private async answer(turn: Turn, verdict: Authorization): Promise<string> {
+    if (turn.isInterrupted || turn !== this.active) return "cancel";
+    if (verdict.allow) return "accept";
+    if (verdict.interrupt) return "cancel";
+    await this.steer(`[graphcode] ${verdict.message}`);
+    return "decline";
+  }
+
+  private async askPerson(turn: Turn, { questions }: Params): Promise<Params> {
+    const reply = await turn.callbacks.askQuestions(
+      questions.map(({ id, question, options }: Params) => ({
+        id,
+        text: question,
+        multiple: false,
+        options: (options ?? []).map(({ label, description }: Params) => ({ label, ...(description ? { detail: description } : {}) })),
+      })),
+    );
+    if (reply.answers) return Object.fromEntries(reply.answers.map(({ questionID, choices }) => [questionID, { answers: choices }]));
+    return Object.fromEntries(questions.map(({ id }: Params) => [id, { answers: [reply.message] }]));
+  }
+
+  // MARK: The rest
+
+  async rewind(mark: string): Promise<EngineSession> {
+    return mark === BEGINNING ? this.begin() : this.fork(this.threadID, mark);
+  }
+
+  restart(): Promise<EngineSession> {
+    return this.begin();
+  }
+
+  async setModel(model: string): Promise<void> {
+    const byDefault = model === "default" ? (await this.models().catch(() => [])).find(({ isDefault }) => isDefault)?.model : undefined;
+    this.model = byDefault ?? model;
+  }
+
+  async setEffort(effort: NodEffort): Promise<void> {
+    this.effort = effort;
+  }
+
+  async efforts(): Promise<NodEffort[]> {
+    if (!this.rpc) return [];
+    const model = (await this.models()).find(({ model }) => model === this.model);
+    const offered = new Set(model?.supportedReasoningEfforts.map(({ reasoningEffort }: Params) => reasoningEffort));
+    return efforts.filter((effort) => offered.has(effort));
+  }
+
+  private async models(rpc = this.rpc): Promise<Params[]> {
+    if (this.listing) return this.listing;
+    const found: Params[] = [];
+    let cursor: string | undefined;
+    do {
+      const { data, nextCursor } = await rpc!.request("model/list", { limit: 100, cursor }, 30_000);
+      found.push(...data.filter(({ hidden }: Params) => !hidden));
+      cursor = nextCursor;
+    } while (cursor);
+    return (this.listing = found);
+  }
+
+  async listModels(): Promise<ModelListing[]> {
+    return this.borrow(async (rpc) => (await this.models(rpc)).map(({ model, displayName }) => ({ id: model, name: displayName })));
+  }
+
+  /** A question needs no chat: `--print` and the model list ask before one is open. */
+  private async borrow<T>(use: (rpc: RpcChild) => Promise<T>): Promise<T> {
+    if (this.rpc) return use(this.rpc);
+    await this.prepare();
+    const rpc = await this.connect(process.cwd());
+    try {
+      return await use(rpc);
+    } finally {
+      await rpc.close();
+    }
+  }
+
+  async ask(prompt: string, model?: string): Promise<string> {
+    return this.borrow(async (rpc) => {
+      const chosen = [model, this.model].find((name) => name && name !== "default");
+      const reply = await rpc.request("thread/start", {
+        cwd: this.start_?.cwd ?? process.cwd(),
+        model: chosen,
+        ephemeral: true,
+        approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
+        sandbox: "read-only",
+        baseInstructions: "Answer the question. Use no tools.",
+        config: { model_reasoning_effort: "low" },
+      }, 60_000);
+      this.checkHeld(reply);
+      const threadId: string = reply.thread.id;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await new Promise<string>((resolve, reject) => {
+          let answer = "";
+          timer = setTimeout(() => reject(new Error("Codex took too long to answer.")), 120_000);
+          this.asked.set(threadId, (method, { item, turn, reason }) => {
+            if (method === "lost") reject(new Error(reason));
+            if (method === "item/completed" && item.type === "agentMessage") answer = item.text;
+            if (method !== "turn/completed") return;
+            if (turn.status === "completed") resolve(answer);
+            else reject(new EngineStop(turnFailure(turn.error ?? { message: "It was stopped." })));
+          });
+          rpc.request("turn/start", { threadId, input: turnInput(prompt) }, 60_000).catch(reject);
+        });
+      } finally {
+        clearTimeout(timer);
+        this.asked.delete(threadId);
+      }
+    });
+  }
+}
+
+function isSamePath(a: unknown, b: string): boolean {
+  return typeof a === "string" && realPath(a) === realPath(b);
+}
+
+function codexServer(server: ProjectMcpServer): Params | undefined {
+  if ("command" in server) return { command: server.command, args: server.args ?? [], ...(server.env ? { env: server.env } : {}) };
+  // Codex speaks to servers over HTTP, not over the older event stream.
+  return server.type === "http" ? { url: server.url, ...(server.headers ? { http_headers: server.headers } : {}) } : undefined;
+}
+
+function turnInput(text: string, attachments: NodAttachment[] = [], cwd = "/"): Params[] {
+  const notes: string[] = [];
+  const images: Params[] = [];
+  for (const { kind, reference, label } of attachments) {
+    const path = isAbsolute(reference) ? reference : resolve(cwd, reference);
+    if (kind === "image" && existsSync(path)) images.push({ type: "localImage", path });
+    else if (kind === "loopTranscript") notes.push(`Attached: the transcript of loop ${label ?? reference} (${reference}).`);
+    else notes.push(`Attached file: ${path}`);
+  }
+  return [...images, { type: "text", text: [notes.join("\n"), text].filter(Boolean).join("\n\n"), text_elements: [] }];
+}
+
+function stepOf(item: Params): { tool: string; input: Params } | undefined {
+  switch (item.type) {
+    case "commandExecution":
+      return { tool: "bash", input: { command: unwrap(item.command) } };
+    case "fileChange":
+      return { tool: "edit", input: { path: item.changes.length === 1 ? item.changes[0].path : `${item.changes.length} files` } };
+    case "mcpToolCall":
+      return { tool: `mcp__${item.server}__${item.tool}`, input: item.arguments };
+    case "imageView":
+      return { tool: "view", input: { path: item.path } };
+    case "webSearch":
+      return { tool: "web_search", input: { query: item.query } };
+  }
+  return undefined;
+}
+
+function outputOf(item: Params): string {
+  const said = item.aggregatedOutput ?? item.error?.message ?? item.result?.content?.map(({ text }: Params) => text ?? "").join("");
+  return said ?? (item.status === "completed" ? "" : item.status === "declined" ? "declined" : String(item.status ?? ""));
+}
+
+export function turnFailure({ message, codexErrorInfo: info, additionalDetails }: Params): EngineFailure {
+  const code = typeof info === "string" ? info : Object.keys(info ?? {})[0];
+  const status = typeof info === "object" ? (Object.values(info ?? {})[0] as Params | undefined)?.httpStatusCode : undefined;
+  if (code === "unauthorized" || status === 401) {
+    return { kind: "signInExpired", message: "Your Codex sign-in is no longer valid. Run “codex login” in a terminal, then send your message again." };
+  }
+  const full = [message, additionalDetails].filter(Boolean).join(" ");
+  return { kind: code === "contextWindowExceeded" ? "contextFull" : "engineError", message: full };
+}

@@ -183,6 +183,8 @@ export abstract class InstalledEngine implements Engine {
     this.model = start.model ?? "default";
     this.effort = start.effort;
     const session = await this.wake();
+    // A copy that cannot be made is for the caller to know, not something to try again.
+    if (start.forkFrom && this.failure?.kind === "engineError") throw new Error(this.failure.message);
     return session ?? { conversationID: resume ?? `${NOTHING_YET}${randomUUID()}`, model: this.model };
   }
 
