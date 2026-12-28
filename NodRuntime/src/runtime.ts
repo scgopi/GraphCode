@@ -164,6 +164,7 @@ export class NodRuntime {
         judge: (prompt) => options.engine.ask(prompt, options.engine.kind === "claude" ? "haiku" : undefined),
         task: () => [this.goal?.goal, this.lastRequest].filter(Boolean).join("\n\n"),
       },
+      projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
       unattended: this.unattended,

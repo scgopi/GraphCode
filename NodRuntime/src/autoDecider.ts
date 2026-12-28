@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { NodPermissionKind } from "./protocol";
 
 export interface AutoRequest {
@@ -5,6 +7,8 @@ export interface AutoRequest {
   /** The command, URL, path or tool that would run. */
   subject: string;
   worktree: string;
+  /** The project this loop belongs to, whose mail it may read. */
+  projectPath?: string;
   /** What the human asked for, so the judge can tell on-task work from drift. */
   task: string;
   /** For a message: what it says. `subject` then names who gets it. */
@@ -34,6 +38,9 @@ export async function decideAutomatically(
   if (risk) return { decision: "ask", reason: risk };
   if (request.kind === "shell" && isPlainRead(request.subject)) {
     return { decision: "allow", reason: "Only reads." };
+  }
+  if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
+    return { decision: "allow", reason: "Reads this project's GraphCode mail." };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -97,6 +104,27 @@ const writingOptions = /\s(-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|--(ou
 export function isPlainRead(command: string): boolean {
   if (/[\n\r&;<>`$(){}\\]/.test(command) || writingOptions.test(command)) return false;
   return command.split("|").every((part) => plainReadHeads.test(part.trim()));
+}
+
+const mailOptions = new Set(["--headlines", "--full", "--mark", "--json", "--search"]);
+
+/** `graphcode mail inbox|read|list` for this project and nothing else, perhaps shortened by a plain read. */
+export function isOwnMailRead(command: string, projectPath: string): boolean {
+  const line = command.trim().replace(/\s+2>&1(?=\s*(\||$))/g, "");
+  if (/[\n\r&;<>`$(){}\\]/.test(line) || writingOptions.test(line)) return false;
+  const [mail = "", ...filters] = line.split("|");
+  if (!filters.every((part) => plainReadHeads.test(part.trim()))) return false;
+  const words = (mail.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
+  const [program = "", noun, verb = "", path = "", ...rest] = words;
+  const installed = join(homedir(), ".graphcode", "bin", "graphcode");
+  return (
+    ["graphcode", "~/.graphcode/bin/graphcode", installed].includes(program) &&
+    noun === "mail" &&
+    ["inbox", "read", "list"].includes(verb) &&
+    path.startsWith("/") &&
+    resolve(path) === resolve(projectPath) &&
+    rest.every((word) => !word.startsWith("-") || mailOptions.has(word))
+  );
 }
 
 export function judgePrompt(request: AutoRequest): string {

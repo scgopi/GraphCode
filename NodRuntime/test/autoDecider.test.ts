@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decideAutomatically, isPlainRead, judgePrompt, needsHuman, parseAutoVerdict } from "../src/autoDecider";
 import { EventLog } from "../src/eventLog";
+import { serverName } from "../src/mcp";
 import { PermissionGate } from "../src/permissions";
 import type { NodEventRecord } from "../src/protocol";
 import { defaultSettings, loadSettings, type NodSettings } from "../src/settings";
@@ -20,6 +21,7 @@ function setup(answer: string | (() => Promise<string>), overrides: Partial<NodS
   const gate = new PermissionGate({
     settings: () => settings,
     worktree: "/work/loop",
+    projectPath: "/work/My Project",
     unattended,
     log,
     auto: {
@@ -187,4 +189,61 @@ test("an unreadable settings file keeps the running session's policy", () => {
   writeFileSync(path, "{");
   const current: NodSettings = { ...defaultSettings, editsInWorktree: "reviewHunks" };
   expect(loadSettings(path, current).editsInWorktree).toBe("reviewHunks");
+});
+
+describe("a loop's own mail", () => {
+  const mine = "'/work/My Project'";
+  const unsure = '{"decision":"ask","reason":"Not sure."}';
+
+  test.each([
+    `graphcode mail inbox ${mine}`,
+    `graphcode mail inbox ${mine} --headlines --mark 2>&1 | head -40`,
+    `~/.graphcode/bin/graphcode mail read "/work/My Project" 12`,
+    `graphcode mail list ${mine} --search 'tier limits' --json`,
+  ])("is read without asking anyone: %s", async (command) => {
+    const s = setup(unsure);
+    expect(await s.gate.check({ kind: "shell", command })).toEqual({ verdict: "allow" });
+    expect(s.prompts).toEqual([]);
+    expect(s.types()).toEqual(["permissionDecided"]);
+  });
+
+  test("its Mailroom tools never ask", async () => {
+    const s = setup(unsure);
+    for (const tool of ["mailroom", "mailroom_read"]) {
+      expect(await s.gate.check({ kind: "mcp", server: serverName, tool })).toEqual({ verdict: "allow" });
+    }
+    expect(s.records).toEqual([]);
+  });
+
+  test.each([
+    `graphcode mail post ${mine} --topic claims issue 12 is mine`,
+    `graphcode mail watch ${mine}`,
+    `graphcode node send ${mine} 12 hello`,
+    "graphcode mail inbox /work/another",
+    "graphcode mail inbox /work/loop",
+    `/tmp/graphcode mail inbox ${mine}`,
+    `graphcode mail inbox ${mine} && graphcode mail post ${mine} hi`,
+    `graphcode mail inbox ${mine}; swift build`,
+    `graphcode mail inbox ${mine} | sh`,
+    `graphcode mail inbox ${mine} > notes.txt`,
+    `graphcode mail list ${mine} --search "$(whoami)"`,
+    `graphcode mail inbox ${mine} --unheard-of`,
+  ])("does not cover anything else: %s", async (command) => {
+    const s = setup(unsure);
+    const pending = s.gate.check({ kind: "shell", command });
+    await tick();
+    expect(s.prompts).toHaveLength(1);
+    expect(s.types()).toEqual(["permissionAsked"]);
+    s.gate.resolve("p1", "deny");
+    await pending;
+  });
+
+  test("outside Auto the settings decide as before", async () => {
+    const s = setup(allow, { editsInWorktree: "reviewHunks" });
+    const pending = s.gate.check({ kind: "shell", command: `graphcode mail inbox ${mine}` });
+    await tick();
+    expect(s.types()).toEqual(["permissionAsked"]);
+    s.gate.resolve("p1", "deny");
+    await pending;
+  });
 });

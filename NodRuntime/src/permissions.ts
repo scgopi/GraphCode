@@ -27,6 +27,7 @@ export interface GateOptions {
   /** Read on every check, so a policy changed mid-chat applies to the next tool call. */
   settings: () => NodSettings;
   worktree: string;
+  projectPath?: string;
   /** Timed loops and composite children: nobody is there to answer. */
   unattended: boolean;
   log: EventLog;
@@ -117,9 +118,9 @@ export class PermissionGate {
 
   /** Undefined when auto mode is off, so the human answers as they always have. */
   private async decide(kind: NodPermissionKind, subject: string, message?: string): Promise<AutoVerdict | undefined> {
-    const { auto, worktree } = this.options;
+    const { auto, worktree, projectPath } = this.options;
     if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
-    const verdict = await decideAutomatically({ kind, subject, worktree, task: auto.task(), message }, auto.judge);
+    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message }, auto.judge);
     // Claude Code's own limits: past them the agent is arguing with the judge, not working.
     if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
       return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };
