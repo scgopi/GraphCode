@@ -147,7 +147,8 @@ struct NodeDraftForm: View {
         ) {
           RunsAsAgentMenu(
             backend: $store.draftBackend, modelTier: $store.draftModelTier,
-            loopType: store.draftLoopType, nodSignedIn: nodSignedIn)
+            loopType: store.draftLoopType, projectPath: store.graph.project.path,
+            nodSignedIn: nodSignedIn)
         }
         // Nod's model is chosen in the agent menu, where its per-type default is named.
         if store.draftBackend != .nod {
@@ -194,7 +195,9 @@ struct NodeDraftForm: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       // The capability logic stays exactly where it was — this only shows what it says.
-      if !store.draftBackend.canHost(store.draftLoopType) {
+      if let refusal = store.nodRefusal {
+        DraftWarningNote(text: refusal.sentence + ". Choose another agent.")
+      } else if !store.draftBackend.canHost(store.draftLoopType) {
         DraftWarningNote(
           text: BackendPicker.unsupportedReason(
             backend: store.draftBackend, loopType: store.draftLoopType))
@@ -246,7 +249,8 @@ struct NodeDraftForm: View {
   }
 
   private var isCreateEnabled: Bool {
-    store.draft.isValid && !store.draftBlocksOnTokens && !store.draftAttachments.isUploading
+    store.draft.isValid && store.nodRefusal == nil && !store.draftBlocksOnTokens
+      && !store.draftAttachments.isUploading
       && !store.isHostAway
   }
 
@@ -266,6 +270,7 @@ struct NodeDraftForm: View {
   /// Which field is missing, in the words of the thing that is missing.
   var disabledReason: String? {
     if let away = store.hostAwayReason { return away }
+    if let refusal = store.nodRefusal { return refusal.sentence }
     guard !store.draft.isValid || store.draftBlocksOnTokens else { return nil }
     if let first = store.unfilledTokens.first {
       return "Fill in {\(first)} to continue"

@@ -82,18 +82,24 @@ public enum ProviderPath {
     #endif
   }
 
-  /// The failure launching `node` would hit, or `nil`. Always `nil` for a remote project:
-  /// its PATH belongs to another machine, which this shell cannot see.
+  /// The failure launching `node` would hit, or `nil`. For a remote project only Nod's own
+  /// answer is known: PATH belongs to another machine, which this shell cannot see.
   public static func missingProvider(for node: LoopNode, projectPath: String?) async
     -> LaunchFailure?
   {
+    if let refusal = NodAvailability.placeRefusal(of: node.backend, forProjectAt: projectPath) {
+      return LaunchFailure(
+        executable: "graphcode-nod", backend: node.backend, reason: refusal.sentence)
+    }
     if let projectPath, RemoteProjectLocation.parse(projectPath: projectPath) != nil {
       return nil
     }
     guard let executable = node.backend.executableName else { return nil }
     if node.backend == .nod {
       guard NodRuntimeLocator.binaryURL() == nil else { return nil }
-      return LaunchFailure(executable: executable, backend: node.backend)
+      return LaunchFailure(
+        executable: executable, backend: node.backend,
+        reason: NodAvailability.refusal(forProjectAt: projectPath)?.sentence)
     }
     if RemoteDaemons.isServing, ZshLocator.binaryPath() == nil {
       return LaunchFailure(executable: "zsh", backend: node.backend)

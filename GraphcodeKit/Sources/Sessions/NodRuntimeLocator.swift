@@ -13,6 +13,10 @@ public enum NodRuntimeLocator {
   /// Wins over `rampFlag`, for tests only.
   static var rampOverride: Bool?
 
+  /// Wins over both overrides, for the task of one test: suites run side by side.
+  @TaskLocal static var rampHere: Bool?
+  @TaskLocal static var binaryHere: URL?
+
   /// Present while `FeatureRamps.nod` is on for this install. The app mirrors the ramp
   /// here because `graphcoded` and the CLI have no ramps of their own; deleting
   /// docs/ramps.json's entry is the kill switch for both, from the app's next launch.
@@ -27,7 +31,8 @@ public enum NodRuntimeLocator {
 
   /// Whether Nod may be created or launched at all on this install.
   public static var isRampedOn: Bool {
-    rampOverride ?? (!isTestHost && FileManager.default.fileExists(atPath: rampFlag.path))
+    rampHere ?? rampOverride
+      ?? (!isTestHost && FileManager.default.fileExists(atPath: rampFlag.path))
   }
 
   /// The runtime's directory inside the app bundle — `graphcode-nod` with what it loads
@@ -41,7 +46,7 @@ public enum NodRuntimeLocator {
   /// `graphcoded` can see, since it runs from there with no bundle of its own.
   public static func binaryURL(bundle: Bundle = .main) -> URL? {
     guard isRampedOn else { return nil }
-    if let binaryOverride { return binaryOverride }
+    if let binary = binaryHere ?? binaryOverride { return binary }
     if let path = NodRuntimeLocation.developmentOverride {
       return URL(fileURLWithPath: path)
     }

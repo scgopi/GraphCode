@@ -411,7 +411,7 @@ extension LoopWorkspaceView {
   /// One tab's panes, however many splits deep they go.
   @ViewBuilder
   private func paneContent(for tab: TabLayout) -> some View {
-    if isChat, tab.surfaces.contains(where: \.launchesClaudeCode) {
+    if isChat, store.nodRefusal == nil, tab.surfaces.contains(where: \.launchesClaudeCode) {
       NodSplitView(store: store) {
         SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
       }
@@ -434,7 +434,9 @@ extension LoopWorkspaceView {
           canClose: tab.isSplit,
           onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
       }
-      if let host,
+      if ref.launchesClaudeCode, let refusal = store.nodRefusal {
+        NodUnavailablePane(refusal: refusal)
+      } else if let host,
         Self.showsHostAwayPane(
           isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))
       {

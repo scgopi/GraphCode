@@ -423,14 +423,14 @@ struct NodLaunchArgumentTests {
     }
     #expect(await store.graph.nodes.isEmpty)
     #expect(
-      throws: GraphcodeCommand.ParseError.nodNotEnabled,
+      throws: GraphcodeCommand.ParseError.nodUnavailable(.notEnabled),
       performing: {
         try GraphcodeCommand.parse([
           "node", "create", "/p", "--title", "Chat", "--type", "main", "--backend", "nod",
         ])
       })
     #expect(
-      GraphcodeCommand.describe(.nodNotEnabled)
+      GraphcodeCommand.describe(.nodUnavailable(.notEnabled))
         == "refused: GraphCode Nod is not enabled on this install yet")
   }
 
