@@ -120,6 +120,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.quiet();
     expect(nod.received().map((r) => request(r.text))).toEqual(["COMMAND", "again:COMMAND"]);
     expect(nod.received()[1]!.text).toContain("Do not repeat a command with an effect outside this folder");
+    expect(nod.received()[1]!.text).toContain("may still be at work");
   });
 
   test.each([

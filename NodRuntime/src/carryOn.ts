@@ -83,5 +83,5 @@ export function carryOnText(request: string): string {
 ${request}
 </request>
 
-Look first at what is already done: the files, git, and what your commands left behind. Then carry on from there, without starting over. Do not repeat a command with an effect outside this folder, such as a push, a message, a release or a payment, before you have checked whether it went through. A question or permission request that was open is closed now: ask again if you still need the answer.`;
+Look first at what is already done: the files, git, and what your commands left behind. A command that was running then may still be at work: look for its process, and if it is there wait for it instead of starting it a second time. Then carry on from there, without starting over. Do not repeat a command with an effect outside this folder, such as a push, a message, a release or a payment, before you have checked whether it went through. A question or permission request that was open is closed now: ask again if you still need the answer.`;
 }
