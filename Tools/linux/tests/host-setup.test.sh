@@ -81,7 +81,7 @@ make_nod good
 make_nod other
 make_nod link 'ln -sf /etc/hostname runtime.node'
 make_nod extra 'echo more >graphcoded'
-make_nod changed 'echo changed >copilot-runtime'
+make_nod changed 'echo something else >copilot-runtime'
 make_nod broken 'printf "#!/bin/sh\necho no such library >&2\nexit 3\n" >graphcode-nod
   sha256sum graphcode-nod copilot-runtime runtime.node >SHA256SUMS'
 nod_sum() { cut -d' ' -f1 "$work/nod-$1/SHA256SUMS-nod"; }
