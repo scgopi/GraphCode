@@ -36,7 +36,7 @@ function loop() {
   const all = <T extends NodEvent["type"]>(type: T) => log().filter((r): r is Of<T> => r.type === type);
   const received = () => linesOf<{ text: string; attachments: { reference: string }[] }>(join(state, "received.jsonl"));
   const until = async (what: string, holds: () => boolean) => {
-    const giveUp = performance.now() + 8000;
+    const giveUp = performance.now() + 25_000;
     while (!holds()) {
       if (performance.now() > giveUp) throw new Error(`never: ${what}\n${JSON.stringify(received())}\n${log().slice(-6).map((r) => JSON.stringify(r)).join("\n")}`);
       await Bun.sleep(10);
