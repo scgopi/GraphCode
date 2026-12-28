@@ -103,10 +103,12 @@ struct NodTranscript: Equatable {
   /// How many goal checks have run, for the header's "checked 2×".
   private(set) var goalCheckCount = 0
   private(set) var usage: NodEvent.Usage?
-  /// Dollars or premium requests summed across every `usage` record — each one reports
-  /// what a single model call cost, not a running total.
-  private(set) var totalCostUSD: Double = 0
-  private(set) var totalPremiumRequests = 0
+  /// Dollars and premium requests across every run. Each `usage` is its run's running
+  /// total, so the newest one stands for its run and `finished…` holds the runs before it.
+  var totalCostUSD: Double { finishedCostUSD + (usage?.costUSD ?? 0) }
+  var totalPremiumRequests: Int { finishedPremiumRequests + (usage?.premiumRequests ?? 0) }
+  private var finishedCostUSD: Double = 0
+  private var finishedPremiumRequests = 0
   private(set) var activity: String?
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
@@ -151,7 +153,7 @@ struct NodTranscript: Equatable {
     case .sessionStarted(let started): startSession(started, at: record.at)
     case .turnStarted(let started): startTurn(started, at: record.at)
     case .turnEnded(let ended): endTurn(ended, at: record.at)
-    case .usage(let usage): add(usage)
+    case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
     case .activity(let activity): self.activity = activity.line
     case .failure(let failure): self.failure = failure
@@ -191,6 +193,10 @@ struct NodTranscript: Equatable {
 
   private mutating func startSession(_ started: NodEvent.SessionStarted, at date: Date) {
     closeRunningTurn(at: date)
+    finishedCostUSD = totalCostUSD
+    finishedPremiumRequests = totalPremiumRequests
+    usage?.costUSD = nil
+    usage?.premiumRequests = nil
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID)
     clearFailure([.signInExpired, .engineError])
@@ -211,12 +217,6 @@ struct NodTranscript: Equatable {
     turns[index].ended = ended
     turns[index].endedAt = date
     activity = nil
-  }
-
-  private mutating func add(_ usage: NodEvent.Usage) {
-    self.usage = usage
-    totalCostUSD += usage.costUSD ?? 0
-    totalPremiumRequests += usage.premiumRequests ?? 0
   }
 
   private mutating func compact(_ compacted: NodEvent.Compacted) {

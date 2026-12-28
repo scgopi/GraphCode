@@ -151,18 +151,23 @@ struct NodTranscriptTests {
   }
 
   @Test
-  func costSumsPerCallAndCopilotShowsPremiumRequests() {
+  func costIsTheNewestTotalOfEachRunAndCopilotShowsPremiumRequests() {
     var claude = NodLog()
     claude.session()
     claude.usage(cost: 0.25, context: 0.1)
     claude.usage(cost: 0.5, context: 0.2)
-    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.75")
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.50")
+
+    claude.session()
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.50")
+    claude.usage(cost: 0.1, context: 0.1)
+    #expect(NodChatPresentation.costLabel(for: claude.transcript) == "$0.60")
 
     var copilot = NodLog()
     copilot.session(model: "gpt-5", engine: "copilot")
     copilot.usage(premium: 1, context: 0.1)
     copilot.usage(premium: 2, context: 0.1)
-    #expect(NodChatPresentation.costLabel(for: copilot.transcript) == "3 premium")
+    #expect(NodChatPresentation.costLabel(for: copilot.transcript) == "2 premium")
   }
 
   @Test
@@ -343,8 +348,8 @@ struct NodComposerMenuTests {
 
   @Test
   func slashCommandsFilterByPrefixAndKeepTheirGroups() {
-    #expect(NodSlashCommand.matching("").count == 7)
-    #expect(NodSlashCommand.matching("p").map(\.name) == ["plan", "promote"])
+    #expect(NodSlashCommand.matching("").count == 6)
+    #expect(NodSlashCommand.matching("p").map(\.name) == ["promote"])
     #expect(NodSlashCommand.matching("ha").map(\.group) == [.graph])
   }
 

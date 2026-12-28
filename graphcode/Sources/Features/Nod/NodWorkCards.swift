@@ -478,15 +478,12 @@ struct NodForkMenuView: View {
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 2)
-      option(
-        "Branch in this loop",
-        canBranch
-          ? "Try the other approach. Switch with ‹ 1 / 2 › on the message."
-          : "Not available in this version of Nod yet.",
-        action: onBranch
-      )
-      .disabled(!canBranch)
-      .opacity(canBranch ? 1 : 0.5)
+      if canBranch {
+        option(
+          "Branch in this loop",
+          "Try the other approach. Switch with ‹ 1 / 2 › on the message.",
+          action: onBranch)
+      }
       option(
         "New sibling loop", "Its own worktree and its own card on the canvas, so both run at once.",
         action: onSibling)

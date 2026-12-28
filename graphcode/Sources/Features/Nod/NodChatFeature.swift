@@ -44,7 +44,10 @@ struct NodChatFeature {
     /// A command is waiting for the runtime the daemon was asked to start or resume.
     var isStartingRuntime = false
     /// `NodCommand.type`s this runtime has refused — their actions show disabled.
-    var unavailableCommands: Set<String> = []
+    /// No runtime can branch inside a loop yet, so that one is never offered.
+    var unavailableCommands: Set<String> = ["fork"]
+    /// esc closed the `/` or `@` menu; it stays closed until that word is finished.
+    var isMenuDismissed = false
 
     init(
       nodeID: UUID, stateDirectory: URL? = nil, loopTitle: String, loopType: LoopType,
@@ -61,7 +64,9 @@ struct NodChatFeature {
     var model: String? { chosenModel ?? transcript.session?.model ?? defaultModel }
     var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
 
-    var trigger: NodComposerTrigger? { NodComposerTrigger.detect(in: draft) }
+    var trigger: NodComposerTrigger? {
+      isMenuDismissed ? nil : NodComposerTrigger.detect(in: draft)
+    }
 
     /// Failures and permission asks open on their own; everything else waits for a click.
     func isToolExpanded(_ card: NodTranscript.ToolCard) -> Bool {
@@ -170,6 +175,7 @@ struct NodChatFeature {
 
       case .draftChanged(let text):
         state.draft = text
+        if NodComposerTrigger.detect(in: text) == nil { state.isMenuDismissed = false }
         return .none
 
       case .returnPressed:
@@ -187,7 +193,7 @@ struct NodChatFeature {
           return .send(.hunkCommentCancelled)
         }
         if state.trigger != nil {
-          state.draft = ""
+          state.isMenuDismissed = true
           return .none
         }
         guard state.transcript.isRunning else { return .none }
@@ -325,6 +331,7 @@ struct NodChatFeature {
           state.unavailableCommands.insert(command.type)
           return .none
         }
+        if case .send(let unsent) = command { restore(unsent, in: &state) }
         state.sendError = error.localizedDescription
         return .none
 
@@ -334,7 +341,15 @@ struct NodChatFeature {
     }
   }
 
+  /// A message that never arrived goes back ahead of whatever was typed since.
+  private func restore(_ unsent: NodCommand.Send, in state: inout State) {
+    state.draft = [unsent.text, state.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    state.attachments =
+      unsent.attachments + state.attachments.filter { !unsent.attachments.contains($0) }
+  }
+
   private func submit(_ state: inout State, delivery: NodDelivery) -> Effect<Action> {
+    state.isMenuDismissed = false
     let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty || !state.attachments.isEmpty else { return .none }
 

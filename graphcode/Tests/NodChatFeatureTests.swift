@@ -138,12 +138,39 @@ struct NodChatFeatureTests {
 
     await store.send(.draftChanged("/com"))
     await store.send(.escapePressed)
-    #expect(store.state.draft == "")
+    #expect(store.state.draft == "/com")
+    #expect(store.state.trigger == nil)
+    await store.send(.draftChanged("/comp"))
+    #expect(store.state.trigger == nil)
+    await store.send(.draftChanged(""))
+    await store.send(.draftChanged("/"))
+    #expect(store.state.trigger == .slash(""))
+    await store.send(.draftChanged(""))
     #expect(await sink.commands.isEmpty)
 
     await store.send(.escapePressed)
     await store.receive(\.commandFinished)
     #expect(await sink.commands == [.stop])
+  }
+
+  @Test
+  func aMessageThatCouldNotBeSentComesBackAheadOfWhatWasTypedSince() async {
+    let release = AsyncStream.makeStream(of: Void.self)
+    let store = makeStore { _ in
+      for await _ in release.stream { break }
+      throw NodControlError.rejected("the log is full")
+    }
+    let file = NodAttachment(kind: .file, reference: "A.swift", label: nil)
+    await store.send(.draftChanged("fix the cap"))
+    await store.send(.attachmentAdded(file))
+    await store.send(.returnPressed)
+    #expect(store.state.draft == "")
+    await store.send(.draftChanged("and the tests"))
+    release.continuation.yield()
+    await store.receive(\.commandFinished)
+    #expect(store.state.draft == "fix the cap\n\nand the tests")
+    #expect(store.state.attachments == [file])
+    #expect(store.state.sendError != nil)
   }
 
   @Test
@@ -308,11 +335,11 @@ struct NodChatFeatureTests {
   @Test
   func aGatedCommandTheRuntimeRefusesIsDisabledNotAnError() async {
     let store = makeStore(log: .monetization) { command in
-      if command.type == "fork" { throw NodControlError.rejected("fork is not available yet") }
+      if command.type == "sendDraft" { throw NodControlError.rejected("not available yet") }
     }
-    await store.send(.forkChosen(messageID: "m1", asSibling: false))
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
     await store.receive(\.commandFinished)
-    #expect(store.state.unavailableCommands == ["fork"])
+    #expect(store.state.unavailableCommands.contains("sendDraft"))
     #expect(store.state.sendError == nil)
   }
 

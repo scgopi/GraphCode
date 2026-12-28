@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Authorization, Engine, EngineFailure, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
@@ -72,7 +72,7 @@ export class NodRuntime {
   readonly stager: HunkStager;
   readonly goal?: GoalEvaluator;
   private queue: Pending[] = [];
-  private steerBuffer: string[] = [];
+  private steerBuffer: Steer[] = [];
   private turn = 0;
   private running?: Promise<void>;
   private busy = false;
@@ -235,7 +235,7 @@ export class NodRuntime {
     if (!fromNodeID) this.lastRequest = text;
     this.goalContinuations = 0;
     if (delivery === "steer" && this.busy) {
-      this.steerBuffer.push(text);
+      this.steerBuffer.push({ text, attachments });
       return;
     }
     this.queue.push({ text, attachments, origin: origin ?? (this.busy ? "queue" : "user") });
@@ -244,7 +244,7 @@ export class NodRuntime {
 
   /** A note for the agent at its next tool boundary, without a user-message echo. */
   private steer(text: string): void {
-    if (this.busy) this.steerBuffer.push(text);
+    if (this.busy) this.steerBuffer.push({ text, attachments: [] });
     else {
       this.queue.push({ text, attachments: [], origin: "steer" });
       this.pump();
@@ -311,7 +311,13 @@ export class NodRuntime {
     this.busy = false;
 
     const leftover = this.steerBuffer.splice(0);
-    if (leftover.length > 0) this.queue.unshift({ text: leftover.join("\n\n"), attachments: [], origin: "steer" });
+    if (leftover.length > 0) {
+      this.queue.unshift({
+        text: leftover.map((s) => s.text).filter(Boolean).join("\n\n"),
+        attachments: leftover.flatMap((s) => s.attachments),
+        origin: "steer",
+      });
+    }
 
     if (this.compactRequested || (this.lastUsage?.contextUsed ?? 0) >= CONTEXT_COMPACT_AT) {
       this.compactRequested = false;
@@ -376,7 +382,7 @@ export class NodRuntime {
       compacted: () => log.append({ type: "compacted", fromTurn: 1, throughTurn: turn }),
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {
-        const text = this.steerBuffer.splice(0).join("\n\n");
+        const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
         return text ? `The human steered while you worked: ${text}` : undefined;
       },
     };
@@ -493,3 +499,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface Steer {
+  text: string;
+  attachments: NodAttachment[];
+}
+
+/** A tool boundary only takes text, so attachments go as paths the agent can open. */
+function steerText({ text, attachments }: Steer, cwd: string): string {
+  const notes = attachments.map((a) =>
+    a.kind === "loopTranscript"
+      ? `Attached: the transcript of loop ${a.label ?? a.reference} (${a.reference}).`
+      : `Attached ${a.kind}: ${resolve(cwd, a.reference)}`,
+  );
+  return [text, ...notes].filter(Boolean).join("\n");
+}

@@ -204,7 +204,6 @@ struct NodSlashCommand: Equatable, Identifiable {
   /// Design 2b: the CLIs' verbs where they overlap, graph verbs grouped apart because they
   /// act on other loops.
   static let all: [NodSlashCommand] = [
-    .init(name: "plan", detail: "Draft steps before touching anything", group: .thisLoop),
     .init(name: "goal", detail: "Set or edit the done condition", group: .thisLoop),
     .init(name: "fork", detail: "Branch the conversation from here", group: .thisLoop),
     .init(name: "compact", detail: "Summarise older turns, keep the goal", group: .thisLoop),

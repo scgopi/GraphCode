@@ -122,6 +122,38 @@ describe("NodRuntime", () => {
     expect(records.find((r) => r.type === "userMessage" && r.delivery === "steer")).toBeDefined();
   });
 
+  test("a steer keeps its attachments, at a tool boundary and as a turn of its own", async () => {
+    const image = { kind: "image", reference: "shot.png" } as const;
+    let steered: string | undefined;
+    let atBoundary!: () => void;
+    let release!: () => void;
+    const engine = new FakeEngine([
+      async (cb) => {
+        await new Promise<void>((r) => (atBoundary = r));
+        steered = cb.takeSteer();
+        await new Promise<void>((r) => (release = r));
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, cwd } = setup(engine);
+    const attached: unknown[] = [];
+    const runTurn = engine.runTurn.bind(engine);
+    engine.runTurn = (text, attachments, callbacks) => {
+      attached.push(attachments);
+      return runTurn(text, attachments, callbacks);
+    };
+    await runtime.start("work");
+    await until(() => runtime.isBusy);
+    runtime.send("match this", "steer", [image]);
+    atBoundary();
+    await until(() => steered !== undefined);
+    expect(steered).toContain(`match this\nAttached image: ${join(cwd, "shot.png")}`);
+    runtime.send("and this", "steer", [image]);
+    release();
+    await runtime.whenIdle();
+    expect(attached).toEqual([[], [image]]);
+  });
+
   test("a steer that never met a tool boundary runs next, as a steer turn", async () => {
     let release!: () => void;
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "" })]);
