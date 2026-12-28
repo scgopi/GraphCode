@@ -245,6 +245,20 @@ describe("an edit", () => {
     await until(() => c.sent("turn/interrupt").length === 1);
   });
 
+  test("a turn that is said to begin twice is stopped once", async () => {
+    const c = await said(
+      codex({
+        turn: async ({ command, notify, sleep }) => {
+          await command("c", "touch a", { isUnasked: true });
+          await sleep(200);
+          notify("turn/started", { turn: { id: "turn-0" } });
+          await sleep(200);
+        },
+      }, allow),
+    );
+    expect(c.sent("turn/interrupt")).toHaveLength(1);
+  });
+
   test("is worked out exactly or not at all", () => {
     const before = "a\nb\nc\nd\n";
     expect(applyUnified(before, "@@ -2,1 +2,2 @@\n-b\n+B\n+B2\n@@ -4 +5 @@\n-d\n+D\n\\ No newline at end of file\n")).toBe("a\nB\nB2\nc\nD");
