@@ -32,9 +32,8 @@ struct GraphcodeApp: App {
       FeatureRamps.publishNodFlag(enabled: FeatureRamps.isEnabled(.nod))
       FeatureRamps.publishNodEngineFlags()
       NodRuntimeLocator.installAvailability()
-      NodModelDiscovery.loadCache()
+      NodRuntimeLocator.loadModelLists()
       NodModelDiscovery.refresh()
-      NodEngineOffers.loadCache()
     }
     let nodCards = NodLiveCardState()
     NodCardWiring.provider = nodCards

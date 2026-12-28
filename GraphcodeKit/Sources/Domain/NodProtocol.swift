@@ -155,11 +155,19 @@ public struct NodBrief: Codable, Equatable, Sendable {
     public var messageID: String
     /// The `mark` of the first turn the copy leaves out. `nil` copies the whole conversation.
     public var mark: String?
+    public var effort: NodEffort?
+    /// What was said, when the fork runs on another engine than its parent.
+    public var history: String?
 
-    public init(conversationID: String? = nil, messageID: String, mark: String? = nil) {
+    public init(
+      conversationID: String? = nil, messageID: String, mark: String? = nil,
+      effort: NodEffort? = nil, history: String? = nil
+    ) {
       self.conversationID = conversationID
       self.messageID = messageID
       self.mark = mark
+      self.effort = effort
+      self.history = history
     }
   }
 
@@ -551,6 +559,8 @@ public enum NodEvent: Equatable, Sendable {
 
   /// How this chat works now, and which of the newer commands its runtime takes.
   public struct Options: Codable, Equatable, Sendable {
+    /// What the chat runs on now. Not said by a runtime up to 0.1.94-beta3.
+    public var model: String?
     public var mode: NodMode
     public var effort: NodEffort?
     /// Empty when the model has no such setting.

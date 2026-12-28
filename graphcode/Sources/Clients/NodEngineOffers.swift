@@ -19,13 +19,7 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
 
   var id: NodEngine { engine }
 
-  var title: String {
-    switch engine {
-    case .claudeAgentSDK: return "Claude"
-    case .copilotSDK: return "GitHub Copilot"
-    case .codex, .openCode: return engine.displayName
-    }
-  }
+  var title: String { engine.title }
 
   var statusWords: String {
     switch status {
@@ -63,9 +57,7 @@ struct NodProgramState: Codable, Equatable, Sendable {
 enum NodEngineOffers {
   private struct Listing: Codable { var engines: [NodProgramState] }
 
-  static var cacheFile: URL {
-    SupportDirectory.url.appendingPathComponent("nod/engines.json")
-  }
+  static var cacheFile: URL { NodRuntimeLocator.programsFile }
 
   static func states(from data: Data) -> [NodEngine: NodProgramState] {
     guard let listing = try? JSONDecoder().decode(Listing.self, from: data) else { return [:] }
@@ -152,10 +144,6 @@ enum NodEngineOffers {
       || (engine == .copilotSDK && NodCredentialStore.copilotCLISignInFound())
   }
 
-  static func loadCache() {
-    remember(cachedStates())
-  }
-
   private static func remember(_ states: [NodEngine: NodProgramState]) {
     NodModelCatalog.discoveredProgramModels = states.mapValues(models(of:))
   }
@@ -181,6 +169,15 @@ enum NodEngineOffers {
 }
 
 extension NodEngine {
+  /// The provider's name as a person knows it.
+  var title: String {
+    switch self {
+    case .claudeAgentSDK: return "Claude"
+    case .copilotSDK: return "GitHub Copilot"
+    case .codex, .openCode: return displayName
+    }
+  }
+
   /// What the person runs in a terminal to sign in to a program of theirs.
   var signInCommand: String {
     switch self {

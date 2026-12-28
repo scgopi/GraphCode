@@ -39,7 +39,7 @@ const everyEvent: NodEvent[] = [
   { type: "conflictAsked", turn: 1, askID: "c1-1", file: "A.swift", other: "main", otherLines: { first: 28, last: 29 }, ownLines: { first: 34, last: 34 } },
   { type: "conflictResolved", askID: "c1-1", decision: "wait" },
   { type: "queueChanged", items: [{ id: "u", text: "hi", attachments: [], held: true }] },
-  { type: "options", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
+  { type: "options", model: "opus", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
   { type: "mailDraft", draftID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", text: "402" },
   { type: "compacted", fromTurn: 1, throughTurn: 9 },
   { type: "rewound", fromTurn: 2, throughTurn: 4 },

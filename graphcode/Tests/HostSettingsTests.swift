@@ -13,12 +13,14 @@ struct HostSettingsTests {
   ]
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
-    "disabledMCPServers", "unrecognizedEngine",
+    "disabledMCPServers", "unrecognizedEngine", "lastPicked",
   ]
-  private static let nodSent: Set<String> = [
-    "modelsByLoopType", "compositeChildModel", "goalEvaluatorModel", "shell", "network",
-    "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops", "spendCapUSD",
-  ]
+  private static let nodSent: Set<String> = Set(nodModels).union([
+    "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",
+    "spendCapUSD",
+  ])
+  /// Those of GitHub Copilot, out of `choicesByEngine`.
+  private static let nodModels = ["modelsByLoopType", "compositeChildModel", "goalEvaluatorModel"]
   private static let sent = Set(HostSettings.CodingKeys.allCases.map(\.rawValue))
 
   private var chosen: GraphcodeSettings {
@@ -72,7 +74,9 @@ struct HostSettingsTests {
     #expect(Self.sent.intersection(Self.staysOnTheMac) == [])
     #expect(Self.staysOnTheMac.subtracting(all) == [])
     #expect(Self.sent.subtracting(all) == ["namesSessions"])
-    #expect(fields(of: NodSettings()) == Self.nodStaysOnTheMac.union(Self.nodSent))
+    #expect(
+      fields(of: NodSettings()).subtracting(["choicesByEngine"])
+        == Self.nodStaysOnTheMac.union(Self.nodSent).subtracting(Self.nodModels))
     #expect(fields(of: HostNodSettings(NodSettings())) == Self.nodSent)
     #expect(fields(of: HostSettings()) == Self.sent.union(["misread"]))
   }
@@ -121,10 +125,21 @@ struct HostSettingsTests {
     #expect(applied.settings.nod.messagesOtherLoops == .send)
     #expect(applied.settings.nod.shellAllowlist == ["make *"])
 
-    mac.nod.engine = .copilotSDK
-    #expect(
-      HostSettings(mac, namesSessions: true, hasNod: true).nod?.modelsByLoopType
-        == ["goalBased": "hunter2-model"])
+    mac.nod.setDefault("gpt-6-sol", on: .copilotSDK, for: .goalBased)
+    for engine in [NodEngine.copilotSDK, .claudeAgentSDK] {
+      mac.nod.engine = engine
+      #expect(
+        HostSettings(mac, namesSessions: true, hasNod: true).nod?.modelsByLoopType
+          == ["goalBased": "gpt-6-sol"])
+    }
+  }
+
+  @Test
+  func whatWasPickedLastOnAHostDoesNotWinOverItsMac() throws {
+    var own = GraphcodeSettings()
+    own.nod.rememberPick("opus", on: .claudeAgentSDK)
+    let nod = try decode(#"{"nod":{}}"#).applied(to: own).settings.nod
+    #expect(nod.start(for: .goalBased).engine == .copilotSDK)
   }
 
   @Test

@@ -29,6 +29,8 @@ enum NodMessageAction: Equatable {
   /// The model menu opened.
   case enginesWanted
   case enginesRead([NodEngineOffer])
+  case useForNewChatsTapped
+  case defaultsRead(NodSettings)
   case pullRequestsRead([String: String])
 }
 
@@ -85,7 +87,8 @@ extension NodChatFeature {
       state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
-    case .engineChosen, .engineChecked, .enginesWanted, .enginesRead:
+    case .engineChosen, .engineChecked, .enginesWanted, .enginesRead, .useForNewChatsTapped,
+      .defaultsRead:
       return engineAction(&state, action)
 
     case .pullRequestsRead(let states):
@@ -97,6 +100,7 @@ extension NodChatFeature {
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
     case .enginesWanted:
+      state.defaults = nodSettings.current()
       return .run { send in
         for await offers in nodSettings.engineOffers() {
           await send(.message(.enginesRead(offers)))
@@ -105,6 +109,15 @@ extension NodChatFeature {
       .cancellable(id: EngineOffersID.offers, cancelInFlight: true)
     case .enginesRead(let offers):
       state.engineOffers = offers
+      return .none
+    case .useForNewChatsTapped:
+      guard let choice = state.newChatChoice else { return .none }
+      return .run { [loopType = state.loopType] send in
+        await nodSettings.setDefault(choice.engine, choice.model.id, loopType)
+        await send(.message(.defaultsRead(nodSettings.current())))
+      }
+    case .defaultsRead(let settings):
+      state.defaults = settings
       return .none
     case .engineChosen(let engine, let model):
       state.signInModel = model
@@ -142,9 +155,19 @@ extension NodChatFeature {
     let directory = state.stateDirectory
     return .run { send in
       try await nodSettings.chooseEngine(engine, model, directory)
+      await nodSettings.rememberPick(engine, model)
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))
+    }
+  }
+
+  func modelPicked(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
+    guard case .setModel(let picked) = command else { return .none }
+    state.chosenModel = picked.model
+    guard state.side == nil else { return .none }
+    return .run { [engine = state.engine] _ in
+      await nodSettings.rememberPick(engine, picked.model)
     }
   }
 
@@ -182,6 +205,28 @@ extension NodChatFeature {
 extension NodChatFeature.State {
   /// Another engine takes over between turns, and only in the chat that is the loop's own.
   var canChangeEngine: Bool { transcript.session != nil && !transcript.isRunning && side == nil }
+
+  /// What "Use for new chats" would make the default. Not in a side chat, and only for a
+  /// provider that is on and signed in.
+  var newChatChoice: NodStart? {
+    guard side == nil, let defaults,
+      engineOffers.contains(where: { $0.engine == engine && $0.status == .signedIn }),
+      let shown = NodModelCatalog.models(for: engine).first(where: {
+        $0.displayName == NodChatPresentation.modelLabel(model, engine: engine)
+      }),
+      !defaults.isDefault(shown.id, on: engine, for: loopType)
+    else { return nil }
+    return NodStart(engine: engine, model: shown, reason: .chosen)
+  }
+
+  /// The model shown is the one a person made the default for this type.
+  var isOnDefaultModel: Bool {
+    guard side == nil, let defaults, defaults.engine == engine,
+      let stored = defaults.model(for: loopType)
+    else { return false }
+    return NodModelCatalog.model(id: stored, engine: engine)?.displayName
+      == NodChatPresentation.modelLabel(model, engine: engine)
+  }
 
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {

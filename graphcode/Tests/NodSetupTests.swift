@@ -50,53 +50,6 @@ import Testing
       NodModelDiscovery.models(from: Data(#"{"engine":"claude","models":null}"#.utf8)).isEmpty)
   }
 
-  @Test func defaultsFollowTheDesignPerLoopType() {
-    let settings = NodSettings()
-    #expect(settings.resolvedModel(for: .sketch).displayName == "Sonnet")
-    #expect(settings.resolvedModel(for: .goalBased).displayName == "Opus")
-    #expect(settings.resolvedModel(for: .timeBased).displayName == "Haiku")
-    #expect(settings.resolvedModel(for: .turnBased).displayName == "Sonnet")
-    #expect(settings.resolvedModel(for: .composite).displayName == "Opus")
-    #expect(settings.resolvedCompositeChildModel.displayName == "Sonnet")
-    #expect(settings.resolvedGoalEvaluatorModel.displayName == "Haiku")
-  }
-
-  @Test func anExplicitTierBeatsTheStoredChoice() {
-    var settings = NodSettings()
-    settings.modelsByLoopType[LoopType.goalBased.rawValue] = "haiku"
-    #expect(settings.resolvedModel(for: .goalBased).id == "haiku")
-    #expect(settings.resolvedModel(for: .goalBased, tier: .standard).id == "sonnet")
-  }
-
-  @Test func aStaleStoredModelFallsBackToTheDefault() {
-    var settings = NodSettings()
-    settings.modelsByLoopType[LoopType.sketch.rawValue] = "claude-2"
-    settings.goalEvaluatorModel = "gone"
-    #expect(settings.resolvedModel(for: .sketch).id == "sonnet")
-    #expect(settings.resolvedGoalEvaluatorModel.id == "haiku")
-  }
-
-  @Test func choosingTheDefaultClearsTheEntry() {
-    var settings = NodSettings()
-    settings.setModel(NodModelCatalog.model(for: .fast, engine: .claudeAgentSDK), for: .sketch)
-    #expect(settings.modelsByLoopType == ["sketch": "haiku"])
-    settings.setModel(NodModelCatalog.model(for: .standard, engine: .claudeAgentSDK), for: .sketch)
-    #expect(settings.modelsByLoopType.isEmpty)
-  }
-
-  @Test func switchingEngineDropsModelsTheNewEngineCannotRun() {
-    var settings = NodSettings(
-      modelsByLoopType: ["sketch": "haiku"], compositeChildModel: "opus",
-      goalEvaluatorModel: "haiku")
-    settings.switchEngine(to: .copilotSDK)
-    #expect(settings.engine == .copilotSDK)
-    #expect(settings.modelsByLoopType.isEmpty)
-    #expect(settings.compositeChildModel == nil)
-    #expect(settings.goalEvaluatorModel == nil)
-    #expect(settings.resolvedModel(for: .goalBased).family == .claude)
-    #expect(settings.resolvedModel(for: .timeBased).id == "gpt-5.6-luna")
-  }
-
   @Test func allowlistTrimsAndIgnoresDuplicates() {
     var settings = NodSettings()
     let added = settings.addAllowlistPattern("  swift test *  ")
@@ -390,7 +343,11 @@ import Testing
   }
 
   @Test func labelNamesNodsModel() {
-    let nod = NodSettings()
+    var nod = NodSettings()
+    #expect(
+      AgentMenuSection.label(backend: .nod, tier: nil, loopType: .goalBased, nod: nod)
+        == "Nod · Sonnet")
+    nod.modelsByLoopType["goalBased"] = "opus"
     #expect(
       AgentMenuSection.label(backend: .nod, tier: nil, loopType: .goalBased, nod: nod)
         == "Nod · Opus")

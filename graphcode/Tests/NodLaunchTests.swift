@@ -251,19 +251,22 @@ struct NodLaunchArgumentTests {
   func nodArgumentsNameTheNodeEngineLoopTypeAndModel() {
     var settings = GraphcodeSettings()
     settings.nod.engine = .copilotSDK
-    settings.nod.modelsByLoopType = [LoopType.goalBased.rawValue: "opus"]
+    settings.nod.modelsByLoopType = [LoopType.goalBased.rawValue: "gpt-5.5"]
     #expect(
       CLISessionBackendKind.nod.nodArguments(
         nodeID: nodeID, loopType: .goalBased, settings: settings, workingDirectory: "/w",
         goalFile: "/s/goal.md")
         == [
           "--node", nodeID.uuidString, "--cwd", "/w", "--engine", "copilot", "--loop-type", "goal",
-          "--model", "opus", "--goal-file", "/s/goal.md",
+          "--model", "gpt-5.5", "--goal-file", "/s/goal.md",
         ])
     #expect(
       CLISessionBackendKind.nod.nodArguments(
         nodeID: nodeID, loopType: .sketch, settings: GraphcodeSettings())
-        == ["--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main"])
+        == [
+          "--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main", "--model",
+          "sonnet",
+        ])
     for kind in CLISessionBackendKind.allCases where kind != .nod {
       #expect(kind.nodArguments(nodeID: nodeID, loopType: .goalBased, settings: settings).isEmpty)
     }
@@ -362,7 +365,10 @@ struct NodLaunchArgumentTests {
       ZmxSessionLauncher.arguments(forNode: node, settings: GraphcodeSettings()))
     #expect(
       Array(arguments.dropFirst(9))
-        == ["--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main"])
+        == [
+          "--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main", "--model",
+          "sonnet",
+        ])
     // A CLI with nothing to say still gets no argv — that path is unchanged.
     #expect(
       ZmxSessionLauncher.arguments(forNode: LoopNode(title: "Chat", loopType: .sketch)) == nil)

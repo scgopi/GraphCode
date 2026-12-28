@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { NodAttachment } from "./protocol";
+import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 
 /** `--inherit <path>`: the brief a composite child, fork or side chat starts from (PROTOCOL.md, Inherited briefs). */
 export interface NodBrief {
@@ -7,7 +7,7 @@ export interface NodBrief {
   fromNodeID?: string;
   text: string;
   attachments: NodAttachment[];
-  fork?: { conversationID?: string; messageID: string; mark?: string };
+  fork?: { conversationID?: string; messageID: string; mark?: string; effort?: NodEffort; history?: string };
 }
 
 export function readBrief(path: string): NodBrief {
@@ -23,7 +23,13 @@ export function readBrief(path: string): NodBrief {
       : [],
     fork:
       fork && typeof fork.messageID === "string"
-        ? { messageID: fork.messageID, conversationID: typeof fork.conversationID === "string" ? fork.conversationID : undefined, mark: typeof fork.mark === "string" ? fork.mark : undefined }
+        ? {
+            messageID: fork.messageID,
+            conversationID: typeof fork.conversationID === "string" ? fork.conversationID : undefined,
+            mark: typeof fork.mark === "string" ? fork.mark : undefined,
+            effort: efforts.find((effort) => effort === fork.effort),
+            history: typeof fork.history === "string" ? fork.history : undefined,
+          }
         : undefined,
   };
 }

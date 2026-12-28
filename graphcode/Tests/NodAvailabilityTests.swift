@@ -13,7 +13,7 @@ struct NodAvailabilityTests {
   private static let codespace = "codespace://fluffy-space/workspaces/project"
 
   /// Changes nothing for a task that has no ramp of its own.
-  private static let letTasksDecide: Void = {
+  static let letTasksDecide: Void = {
     let before = NodRuntimeLocation.isAvailable
     NodRuntimeLocation.isAvailable = { NodRuntimeLocator.rampHere ?? before() }
   }()

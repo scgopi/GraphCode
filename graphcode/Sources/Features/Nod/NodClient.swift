@@ -194,6 +194,13 @@ struct NodSettingsClient: Sendable {
           try? FileManager.default.removeItem(at: chosen)
         }
       }
+  /// A pick starts later loops only while nobody chose a default (`NodSettings.start`).
+  var rememberPick: @Sendable (_ engine: NodEngine, _ model: String?) async -> Void = { _, _ in }
+  /// "Use for new chats".
+  var setDefault:
+    @Sendable (_ engine: NodEngine, _ model: String, _ loopType: LoopType) async -> Void = {
+      _, _, _ in
+    }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.
@@ -212,6 +219,14 @@ extension NodSettingsClient: DependencyKey {
       await MainActor.run { SettingsModel.shared.settings.nod.editsInWorktree = policy }
     },
     isSignedIn: { engine in await NodEngineOffers.isSignedIn(engine) },
+    rememberPick: { engine, model in
+      await MainActor.run { SettingsModel.shared.settings.nod.rememberPick(model, on: engine) }
+    },
+    setDefault: { engine, model, loopType in
+      await MainActor.run {
+        SettingsModel.shared.settings.nod.setDefault(model, on: engine, for: loopType)
+      }
+    },
     engineOffers: { NodEngineOffers.all() },
     openNodSettings: {
       await MainActor.run { SettingsModel.shared.requestedPane = .agent(.nod) }

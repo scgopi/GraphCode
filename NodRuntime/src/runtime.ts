@@ -93,6 +93,8 @@ interface Plan {
 /** What one chat keeps when its process starts again, in `conversation.json`. */
 interface Kept {
   model?: string;
+  /** What the chat ran on without anyone choosing it there. */
+  startedOn?: string;
   effort?: NodEffort;
   mode?: NodMode;
   note?: string;
@@ -149,6 +151,8 @@ export class NodRuntime {
   private tokensSoFar = 0;
   private conversationID = "";
   private model = "";
+  /** Nobody named a model: what runs is the provider's pick, and is never sent back as a choice. */
+  private isModelOpen = false;
   private closed = false;
   /** Until then nothing runs, and what is in `conversation.json` stays as it was. */
   private started = false;
@@ -222,7 +226,12 @@ export class NodRuntime {
       const evaluatorModel = settings.goalEvaluatorModel ?? (options.engine.kind === "claude" ? "haiku" : "default");
       this.goal = new GoalEvaluator(
         options.goal,
-        (prompt, model) => options.engine.ask(prompt, model === "default" ? undefined : model),
+        (prompt, model) =>
+          options.engine.ask(prompt, model === "default" ? undefined : model).catch((error) => {
+            // The chosen model may not be offered right now, and a judge that fails reads as "not met".
+            if (!settings.goalEvaluatorModel || model === "default") throw error;
+            return options.engine.ask(prompt);
+          }),
         evaluatorModel,
         log,
       );
@@ -249,12 +258,14 @@ export class NodRuntime {
     const kept: Kept = this.options.resume ? this.kept() : {};
     if (isForeign) kept.model = undefined;
     if (resume) this.marks = past.marks;
-    const words = isForeign ? readWords(log.path) : "";
-    this.note = words ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${words}\n</earlier>` : kept.note;
+    const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
+    this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     this.chosenModel = kept.model;
-    this.effort = kept.effort;
+    this.effort = kept.effort ?? inherit?.fork?.effort;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
+    const model = kept.model ?? kept.startedOn ?? this.options.model;
+    this.isModelOpen = model === undefined || model === "default";
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
@@ -264,7 +275,8 @@ export class NodRuntime {
       ].filter(Boolean);
       return engine.start({
         cwd,
-        model: kept.model ?? this.options.model,
+        // "default" is what an engine calls a model it was never given.
+        model: this.isModelOpen ? undefined : model,
         effort: this.effort,
         resume,
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
@@ -385,7 +397,9 @@ export class NodRuntime {
         await this.options.engine.setModel(command.model);
         this.model = command.model;
         this.chosenModel = command.model;
+        this.isModelOpen = false;
         this.writeConversation();
+        this.sayOptions();
         await this.readEfforts();
         return;
       case "setEffort":
@@ -1042,6 +1056,7 @@ export class NodRuntime {
   private sayOptions(): void {
     this.options.log.append({
       type: "options",
+      model: this.model,
       mode: this.mode,
       ...(this.effort ? { effort: this.effort } : {}),
       efforts: this.efforts,
@@ -1208,8 +1223,11 @@ export class NodRuntime {
     try {
       const saved = JSON.parse(readFileSync(join(this.options.stateDir, "conversation.json"), "utf8")) as Record<string, unknown>;
       if (saved.engine !== this.options.engine.kind) return {};
+      // A chat saved by 0.1.94-beta3 or before does not say. Copilot keeps a conversation's model itself.
+      const isOpen = saved.isModelOpen ?? saved.engine === "copilot";
       return {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
+        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
         ...(efforts.includes(saved.effort as NodEffort) ? { effort: saved.effort as NodEffort } : {}),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
@@ -1243,6 +1261,7 @@ export class NodRuntime {
     const conversation = {
       engine: this.options.engine.kind,
       model: this.model,
+      isModelOpen: this.isModelOpen,
       conversationID: this.conversationID,
       ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
       ...(this.effort ? { effort: this.effort } : {}),

@@ -3,7 +3,12 @@ import GraphcodeKit
 
 extension NodCardDetail {
   init?(_ state: NodCardState) {
-    guard state.goalProgress != nil || state.pendingAsk != nil else { return nil }
+    // "default" is what an engine calls a model it was never given.
+    model = state.running.flatMap { running in
+      running.model == "default"
+        ? nil : NodChatPresentation.modelLabel(running.model, engine: running.engine)
+    }
+    guard state.goalProgress != nil || state.pendingAsk != nil || model != nil else { return nil }
     goalMet = state.goalProgress?.met
     goalTotal = state.goalProgress?.total
     ask = state.pendingAsk.map {

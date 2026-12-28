@@ -512,8 +512,9 @@ extension LoopWorkspaceFeature {
       var chat = NodChatFeature.State(
         nodeID: node.id, loopTitle: node.title, loopType: node.loopType,
         branch: node.worktreeBinding?.branch, goal: node.goal?.summary)
-      chat.defaultEngine = settings.engine
-      chat.defaultModel = settings.resolvedModel(for: node.loopType, tier: node.modelTier).id
+      let start = settings.start(for: node)
+      chat.defaultEngine = start.engine
+      chat.defaultModel = start.model.id
       chat.editPolicy = settings.editsInWorktree
       chat.directory = state.workingDirectory
       chat.projectPath = state.allowlistProject

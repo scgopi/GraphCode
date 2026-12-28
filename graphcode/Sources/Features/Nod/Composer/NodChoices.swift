@@ -141,6 +141,7 @@ struct NodModelMenu: View {
       }
       .frame(height: min(listHeight, 420))
       .scrollBounceBehavior(.basedOnSize)
+      newChats
       if showsEffort, !store.state.efforts.isEmpty {
         NodMenuLine()
         NodMenuHeader(title: "How long it thinks")
@@ -159,6 +160,36 @@ struct NodModelMenu: View {
     .frame(width: 320)
     .background(NodTokens.Palette.surfaceMenu)
     .onAppear { store.send(.message(.enginesWanted)) }
+  }
+
+  @ViewBuilder private var newChats: some View {
+    let kind = store.loopType.displayName.lowercased()
+    if let choice = store.state.newChatChoice {
+      NodMenuLine()
+      NodChoiceRow(
+        title: String(localized: "Use for new chats"), detail: newChatsDetail(choice, kind),
+        detailLines: 4,
+        isOn: false
+      ) { store.send(.message(.useForNewChatsTapped)) }
+    } else if store.state.isOnDefaultModel {
+      NodMenuLine()
+      Text("New \(kind) loops start with this model")
+        .font(.nod(size: 12.5))
+        .foregroundStyle(NodStyle.secondary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+    }
+  }
+
+  private func newChatsDetail(_ choice: NodStart, _ kind: String) -> String {
+    let model = choice.model.displayName
+    guard choice.engine != store.defaults?.engine else {
+      return String(localized: "New \(kind) loops will start with \(model).")
+    }
+    let provider = choice.engine.title
+    return String(
+      localized:
+        "New \(kind) loops will start with \(model). Other new loops will use \(provider) too.")
   }
 
   private func title(of engine: NodEngine) -> String {
@@ -251,6 +282,7 @@ private struct NodEffortRows: View {
 struct NodChoiceRow: View {
   let title: String
   var detail = ""
+  var detailLines = 1
   let isOn: Bool
   let action: () -> Void
 
@@ -269,11 +301,13 @@ struct NodChoiceRow: View {
           Text(title)
             .font(.nod(size: 13.5, weight: detail.isEmpty ? .regular : .semibold))
             .foregroundStyle(NodStyle.ink)
+            .lineLimit(1)
           if !detail.isEmpty {
             Text(detail).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
+              .lineLimit(detailLines)
+              .fixedSize(horizontal: false, vertical: detailLines > 1)
           }
         }
-        .lineLimit(1)
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 9)

@@ -27,7 +27,11 @@ import SwiftUI
 struct NodeDraftForm: View {
   @Bindable var store: StoreOf<ProjectFeature>
   @State private var nodSignedIn = false
-  private var nodSettings: NodSettings { SettingsModel.shared.settings.nod }
+  var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
+  private var nodSettings: NodSettings { readNodSettings() }
+  private var nodStart: NodStart {
+    nodSettings.start(for: store.draftLoopType, tier: store.draftModelTier)
+  }
 
   /// Whether this graph's repository lives on another machine — see
   /// `RemoteProjectLocation`. Drives which bindings the form can honestly offer.
@@ -148,7 +152,7 @@ struct NodeDraftForm: View {
           RunsAsAgentMenu(
             backend: $store.draftBackend, modelTier: $store.draftModelTier,
             loopType: store.draftLoopType, projectPath: store.graph.project.path,
-            nodSignedIn: nodSignedIn)
+            nodSettings: nodSettings, nodSignedIn: nodSignedIn)
         }
         // Nod's model is chosen in the agent menu, where its per-type default is named.
         if store.draftBackend != .nod {
@@ -201,9 +205,20 @@ struct NodeDraftForm: View {
         DraftWarningNote(
           text: BackendPicker.unsupportedReason(
             backend: store.draftBackend, loopType: store.draftLoopType))
+      } else if store.draftBackend == .nod {
+        Text(nodStart.sentence(for: store.draftLoopType))
+          .font(.system(size: 11))
+          .foregroundStyle(.white.opacity(0.6))
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
-    .task { nodSignedIn = NodCredentialStore.live.isSignedIn(nodSettings.engine) }
+    .task(id: nodStart.engine) {
+      if let picked = nodSettings.lastPicked?.engine {
+        let isSignedIn = await NodEngineOffers.isSignedIn(picked)
+        SettingsModel.shared.settings.nod.notePick(on: picked, isSignedIn: isSignedIn)
+      }
+      nodSignedIn = await NodEngineOffers.isSignedIn(nodStart.engine)
+    }
     .onChange(of: store.draftLoopType) { _, newValue in
       // Changing the type can invalidate a backend that was fine a moment ago. Falling
       // back beats leaving an impossible pairing selected and refusing to submit with no

@@ -54,7 +54,9 @@ enum NodGraphActions {
   @discardableResult
   static func fork(
     _ source: LoopNode, in graph: LoopGraph, at place: NodForkPlace,
-    conversationID: String? = nil, approach: String? = nil,
+    conversationID: String? = nil, approach: String? = nil, origin: NodFork.Origin? = nil,
+    settings: NodSettings = NodSettings(),
+    isSignedIn: @Sendable (NodEngine) async -> Bool = NodEngineOffers.isSignedIn,
     briefDirectory: URL = briefDirectory,
     enabled: Bool = FeatureRamps.isEnabled(.nod),
     createWorktree: @Sendable (NodFork.WorktreeRequest) async throws -> WorktreeRef =
@@ -64,14 +66,42 @@ enum NodGraphActions {
     guard enabled else { throw Failure.nodUnavailable }
     let briefID = UUID()
     let path = briefPath(for: briefID, in: briefDirectory)
+    var why: String?
+    if let origin {
+      var pick = NodPick(engine: origin.engine, model: nil)
+      if await !isSignedIn(origin.engine) { pick.isSignedOut = true }
+      why = whyNot(on: pick, source, settings)
+    }
     let fork = NodFork(
       of: source, in: graph, atMessage: place.messageID, conversationID: conversationID,
-      mark: place.mark, asked: place.asked, approach: approach, briefPath: path)
+      mark: place.mark, asked: place.asked, approach: approach, origin: origin,
+      whyNotOnItsEngine: why, briefPath: path)
     var draft = fork.draft
     draft.worktree = try await createWorktree(fork.worktree)
     try write(fork.brief, to: path)
     try await send(.createNode(draft))
     return draft.id
+  }
+
+  /// `nil` when the fork can run where its chat does, or has nowhere else to go.
+  private static func whyNot(on pick: NodPick, _ source: LoopNode, _ settings: NodSettings)
+    -> String?
+  {
+    let type = source.loopType == .composite ? .sketch : source.loopType
+    guard let obstacle = settings.obstacle(to: pick, unattended: type == .timeBased) else {
+      return nil
+    }
+    let start = settings.start(for: type, tier: source.modelTier)
+    guard start.engine != pick.engine else { return nil }
+    let reason =
+      switch obstacle {
+      case .off: "is switched off"
+      case .signedOut: "is not signed in"
+      case .needsAPerson: "works only while you are present"
+      case .modelGone: "does not offer its model at the moment"
+      }
+    return "\(source.title) runs on \(pick.engine.title), which \(reason). "
+      + "This chat starts with \(start.engine.title), \(start.model.displayName), instead."
   }
 
   /// `git worktree add -b <branch> -- <path> [<start>]`.

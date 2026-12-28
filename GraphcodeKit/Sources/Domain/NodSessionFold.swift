@@ -18,10 +18,16 @@ public struct NodCardState: Codable, Equatable, Sendable {
   /// The newest permission ask nobody has answered; `answerableFromCard` says whether the
   /// card may offer Allow once or must open the chat.
   public var pendingAsk: NodEvent.PermissionAsked?
+  /// What it runs on.
+  public var running: NodPick?
 
-  public init(goalProgress: NodGoalProgress? = nil, pendingAsk: NodEvent.PermissionAsked? = nil) {
+  public init(
+    goalProgress: NodGoalProgress? = nil, pendingAsk: NodEvent.PermissionAsked? = nil,
+    running: NodPick? = nil
+  ) {
     self.goalProgress = goalProgress
     self.pendingAsk = pendingAsk
+    self.running = running
   }
 }
 
@@ -97,12 +103,13 @@ public struct NodSessionFold: Equatable, Sendable {
     case .usage(let usage):
       self.usage = usage
       usageAt = record.at
+    case .options(let options):
+      if let model = options.model { session?.model = model }
     case .goalCheck(let check):
       goalCheck = check
       goalCheckAt = record.at
     case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .compacted, .rewound,
-      .permissionDecided, .thinking, .checklist, .helper, .helperText, .queueChanged, .options,
-      .unknown:
+      .permissionDecided, .thinking, .checklist, .helper, .helperText, .queueChanged, .unknown:
       break
     }
   }
@@ -173,6 +180,8 @@ public struct NodSessionFold: Equatable, Sendable {
   }
 
   public var cardState: NodCardState {
-    NodCardState(goalProgress: goalProgress, pendingAsk: openAsks.last)
+    NodCardState(
+      goalProgress: goalProgress, pendingAsk: openAsks.last,
+      running: session.map { NodPick(engine: $0.engine, model: $0.model) })
   }
 }

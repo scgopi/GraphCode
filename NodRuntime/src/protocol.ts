@@ -166,7 +166,7 @@ export type NodEvent =
     }
   | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
   | { type: "queueChanged"; items: NodQueued[] }
-  | { type: "options"; mode: NodMode; effort?: NodEffort; efforts: NodEffort[]; commands: string[] }
+  | { type: "options"; model?: string; mode: NodMode; effort?: NodEffort; efforts: NodEffort[]; commands: string[] }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
   | { type: "compacted"; fromTurn: number; throughTurn: number }
   | { type: "activity"; line: string }

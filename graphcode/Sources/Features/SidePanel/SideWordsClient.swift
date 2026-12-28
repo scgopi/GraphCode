@@ -87,7 +87,9 @@ struct SideWordsClient: Sendable {
     guard let nod = NodRuntimeLocator.binaryURL() else { return nil }
     let settings = GraphcodeSettingsStore.load().nod
     var arguments = ["--print=-", "--engine", settings.engine.rawValue]
-    if let model = settings.goalEvaluatorModel { arguments += ["--model", model] }
+    if settings.goalEvaluatorModel != nil, let model = settings.resolvedGoalEvaluatorModel {
+      arguments += ["--model", model.id]
+    }
     return try? await LocalGit.nod(nod.path, arguments, input: prompt)
   }
 }

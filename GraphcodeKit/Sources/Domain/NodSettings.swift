@@ -1,3 +1,28 @@
+/// The models one provider starts new loops on. What is missing was not chosen.
+public struct NodModelChoices: Equatable, Sendable {
+  /// Keyed by `LoopType.rawValue`.
+  public var byLoopType: [String: String] = [:]
+  public var compositeChild: String?
+  public var goalEvaluator: String?
+
+  public init() {}
+
+  var isEmpty: Bool { byLoopType.isEmpty && compositeChild == nil && goalEvaluator == nil }
+}
+
+/// What a person picked last in a chat. Without a model, the provider's own default counts.
+public struct NodPick: Codable, Equatable, Sendable {
+  public var engine: NodEngine
+  public var model: String?
+  /// Written by the app, which alone can look for a sign-in.
+  public var isSignedOut: Bool?
+
+  public init(engine: NodEngine, model: String?) {
+    self.engine = engine
+    self.model = model
+  }
+}
+
 /// Settings › Agents › Nod. The runtime reads the same values from the settings file, so
 /// the app and `graphcode-nod` never disagree about what Nod may do.
 ///
@@ -37,10 +62,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// Releases up to 0.1.93 reset every setting on an unknown `engine`, so a new engine is
   /// written under this key, with `engine` left at one they know.
   public private(set) var unrecognizedEngine: String?
-  /// Keyed by `LoopType.rawValue`. A missing type falls back to the engine's default.
-  public var modelsByLoopType: [String: String]
-  public var compositeChildModel: String?
-  public var goalEvaluatorModel: String?
+  /// Keyed by `NodEngine.rawValue`, so what a newer build stored for an engine unknown here
+  /// survives a save.
+  private var choicesByEngine: [String: NodModelChoices] = [:]
+  /// Starts the loops nobody chose a model for (`start(for:)`).
+  public private(set) var lastPicked: NodPick?
   public var shell: Ask
   public var network: Ask
   public var editsInWorktree: EditPolicy
@@ -64,8 +90,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
     case editsInWorktree, editsOutsideWorktree, messagesOtherLoops, shellAllowlist
     case projectAllowlists
     case spendCapUSD, tokenCap, disabledMCPServers
-    case engineID
+    case engineID, lastPicked
   }
+
+  private static let compositeChildKey = "compositeChild"
+  private static let goalEvaluatorKey = "goalEvaluator"
 
   public init(
     engine: NodEngine = .claudeAgentSDK,
@@ -85,9 +114,6 @@ public struct NodSettings: Codable, Equatable, Sendable {
   ) {
     self.engine = engine
     self.olderEngine = engine.isInstalledProgram ? .claudeAgentSDK : engine
-    self.modelsByLoopType = modelsByLoopType
-    self.compositeChildModel = compositeChildModel
-    self.goalEvaluatorModel = goalEvaluatorModel
     self.shell = shell
     self.network = network
     self.editsInWorktree = editsInWorktree
@@ -98,6 +124,9 @@ public struct NodSettings: Codable, Equatable, Sendable {
     self.spendCapUSD = spendCapUSD
     self.tokenCap = tokenCap
     self.disabledMCPServers = disabledMCPServers
+    self.modelsByLoopType = modelsByLoopType
+    self.compositeChildModel = compositeChildModel
+    self.goalEvaluatorModel = goalEvaluatorModel
   }
 
   public init(from decoder: Decoder) throws {
@@ -116,9 +145,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
       named.lazy.compactMap(NodEngine.init(rawValue:)).first { !$0.isInstalledProgram }
       ?? defaults.engine
     unrecognizedEngine = named.first.flatMap { NodEngine(rawValue: $0) == nil ? $0 : nil }
-    modelsByLoopType = value(.modelsByLoopType, defaults.modelsByLoopType)
-    compositeChildModel = value(.compositeChildModel, nil)
-    goalEvaluatorModel = value(.goalEvaluatorModel, nil)
+    lastPicked = value(.lastPicked, nil)
     shell = value(.shell, defaults.shell)
     network = value(.network, defaults.network)
     // A policy from a newer build may be stricter than any here, so it reads as the strict one.
@@ -132,6 +159,42 @@ public struct NodSettings: Codable, Equatable, Sendable {
     spendCapUSD = value(.spendCapUSD, defaults.spendCapUSD)
     tokenCap = value(.tokenCap, defaults.tokenCap)
     disabledMCPServers = value(.disabledMCPServers, defaults.disabledMCPServers)
+    readChoices(
+      value(.modelsByLoopType, [:]), compositeChild: value(.compositeChildModel, nil),
+      goalEvaluator: value(.goalEvaluatorModel, nil))
+  }
+
+  /// `modelsByLoopType` also holds the other engines' choices, as `copilot/goalBased`. Releases
+  /// up to 0.1.94-beta2 skip such keys and write them back, where they would drop a field of its
+  /// own. Those releases change only the plain ones, so these win.
+  private mutating func readChoices(
+    _ stored: [String: String], compositeChild: String?, goalEvaluator: String?
+  ) {
+    for (key, model) in stored {
+      guard let slash = key.firstIndex(of: "/") else { continue }
+      var choices = choicesByEngine[String(key[..<slash])] ?? NodModelChoices()
+      switch String(key[key.index(after: slash)...]) {
+      case Self.compositeChildKey: choices.compositeChild = model
+      case Self.goalEvaluatorKey: choices.goalEvaluator = model
+      case let loopType: choices.byLoopType[loopType] = model
+      }
+      choicesByEngine[String(key[..<slash])] = choices
+    }
+    var older = choices(for: olderEngine)
+    older.byLoopType.merge(stored.filter { !$0.key.contains("/") }) { $1 }
+    older.compositeChild = compositeChild ?? older.compositeChild
+    older.goalEvaluator = goalEvaluator ?? older.goalEvaluator
+    setChoices(older, for: olderEngine)
+  }
+
+  private var storedModels: [String: String] {
+    var stored = choices(for: olderEngine).byLoopType
+    for (engine, choices) in choicesByEngine where engine != olderEngine.rawValue {
+      for (loopType, model) in choices.byLoopType { stored["\(engine)/\(loopType)"] = model }
+      stored["\(engine)/\(Self.compositeChildKey)"] = choices.compositeChild
+      stored["\(engine)/\(Self.goalEvaluatorKey)"] = choices.goalEvaluator
+    }
+    return stored
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -139,9 +202,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(olderEngine, forKey: .engine)
     try container.encodeIfPresent(
       engine.isInstalledProgram ? engine.rawValue : unrecognizedEngine, forKey: .engineID)
-    try container.encode(modelsByLoopType, forKey: .modelsByLoopType)
-    try container.encodeIfPresent(compositeChildModel, forKey: .compositeChildModel)
-    try container.encodeIfPresent(goalEvaluatorModel, forKey: .goalEvaluatorModel)
+    let older = choices(for: olderEngine)
+    try container.encode(storedModels, forKey: .modelsByLoopType)
+    try container.encodeIfPresent(older.compositeChild, forKey: .compositeChildModel)
+    try container.encodeIfPresent(older.goalEvaluator, forKey: .goalEvaluatorModel)
+    try container.encodeIfPresent(lastPicked, forKey: .lastPicked)
     try container.encode(shell, forKey: .shell)
     try container.encode(network, forKey: .network)
     try container.encode(editsInWorktree, forKey: .editsInWorktree)
@@ -154,7 +219,51 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(disabledMCPServers, forKey: .disabledMCPServers)
   }
 
+  public func choices(for engine: NodEngine) -> NodModelChoices {
+    choicesByEngine[engine.rawValue] ?? NodModelChoices()
+  }
+
+  private mutating func setChoices(_ choices: NodModelChoices, for engine: NodEngine) {
+    choicesByEngine[engine.rawValue] = choices.isEmpty ? nil : choices
+  }
+
+  /// This and the next two are the default engine's.
+  public var modelsByLoopType: [String: String] {
+    get { choices(for: engine).byLoopType }
+    set { change { $0.byLoopType = newValue } }
+  }
+  public var compositeChildModel: String? {
+    get { choices(for: engine).compositeChild }
+    set { change { $0.compositeChild = newValue } }
+  }
+  public var goalEvaluatorModel: String? {
+    get { choices(for: engine).goalEvaluator }
+    set { change { $0.goalEvaluator = newValue } }
+  }
+
+  private mutating func change(_ edit: (inout NodModelChoices) -> Void) {
+    var choices = choices(for: engine)
+    edit(&choices)
+    setChoices(choices, for: engine)
+  }
+
   public func model(for loopType: LoopType) -> String? {
     modelsByLoopType[loopType.rawValue]
+  }
+
+  /// Makes `engine` the default. A pick on another engine is older than this choice.
+  public mutating func switchEngine(to newEngine: NodEngine) {
+    if newEngine != engine || unrecognizedEngine != nil { engine = newEngine }
+    if lastPicked?.engine != newEngine { lastPicked = nil }
+  }
+
+  public mutating func rememberPick(_ model: String?, on engine: NodEngine) {
+    lastPicked = NodPick(engine: engine, model: model)
+  }
+
+  mutating func forgetPick() { lastPicked = nil }
+
+  public mutating func notePick(on engine: NodEngine, isSignedIn: Bool) {
+    if lastPicked?.engine == engine { lastPicked?.isSignedOut = isSignedIn ? nil : true }
   }
 }
