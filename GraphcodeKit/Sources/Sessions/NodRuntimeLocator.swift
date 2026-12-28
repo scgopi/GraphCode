@@ -58,12 +58,24 @@ public enum NodRuntimeLocator {
       return URL(fileURLWithPath: path)
     }
     let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"
+    // By the link and not by the version, so a loop that starts again after an update runs the
+    // new one.
+    if RemoteDaemons.isHost(directory: SupportDirectory.url) {
+      return binaryOnHost(in: SupportDirectory.url)
+    }
     let candidates = [
       bundle.bundleURL.appendingPathComponent("\(bundledDirectory)/\(name)"),
       SupportDirectory.binDirectory.appendingPathComponent("\(installedDirectory)/\(name)"),
     ]
     guard !isTestHost else { return nil }
     return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+  }
+
+  /// `HostSetupScript` puts Nod beside the daemon it belongs to.
+  static func binaryOnHost(in directory: URL) -> URL? {
+    let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"
+    let binary = directory.appendingPathComponent("current/nod/\(name)")
+    return FileManager.default.isExecutableFile(atPath: binary.path) ? binary : nil
   }
 
   /// Makes `CLISessionBackendKind.nod.isSpiked` mean "this process could launch it": the
