@@ -24,10 +24,15 @@ enum NodMessageAction: Equatable {
   case stopCommandTapped(callID: String)
   case startFreshTapped
   /// This chat goes on with the other service. The others keep theirs.
-  case engineChosen(NodEngine)
+  case engineChosen(NodEngine, model: String? = nil)
   case engineChecked(NodEngine, isSignedIn: Bool)
+  /// The model menu opened.
+  case enginesWanted
+  case enginesRead([NodEngineOffer])
   case pullRequestsRead([String: String])
 }
+
+private enum EngineOffersID { case offers }
 
 extension NodChatFeature {
   func messageAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
@@ -80,7 +85,7 @@ extension NodChatFeature {
       state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
-    case .engineChosen, .engineChecked:
+    case .engineChosen, .engineChecked, .enginesWanted, .enginesRead:
       return engineAction(&state, action)
 
     case .pullRequestsRead(let states):
@@ -91,7 +96,18 @@ extension NodChatFeature {
 
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
-    case .engineChosen(let engine):
+    case .enginesWanted:
+      return .run { send in
+        for await offers in nodSettings.engineOffers() {
+          await send(.message(.enginesRead(offers)))
+        }
+      }
+      .cancellable(id: EngineOffersID.offers, cancelInFlight: true)
+    case .enginesRead(let offers):
+      state.engineOffers = offers
+      return .none
+    case .engineChosen(let engine, let model):
+      state.signInModel = model
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
         await send(.message(.engineChecked(engine, isSignedIn: isSignedIn)))
@@ -119,11 +135,13 @@ extension NodChatFeature {
     }
     state.signInEngine = nil
     state.defaultEngine = engine
-    state.defaultModel = nil
+    let model = state.signInModel
+    state.signInModel = nil
+    state.defaultModel = model
     state.chosenModel = nil
     let directory = state.stateDirectory
     return .run { send in
-      try await nodSettings.chooseEngine(engine, directory)
+      try await nodSettings.chooseEngine(engine, model, directory)
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))
@@ -162,6 +180,9 @@ extension NodChatFeature {
 }
 
 extension NodChatFeature.State {
+  /// Another engine takes over between turns, and only in the chat that is the loop's own.
+  var canChangeEngine: Bool { transcript.session != nil && !transcript.isRunning && side == nil }
+
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {
     guard offers("editMessage"), !transcript.isRunning, transcript.queued.isEmpty, !isSending,

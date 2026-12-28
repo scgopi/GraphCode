@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import type { Authorization, Engine, EngineFailure, EngineSession, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import type { Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -139,6 +139,8 @@ export class NodRuntime {
   private lastUsage?: UsageReport;
   private runCostBaseline = 0;
   private costSoFar = 0;
+  private runTokenBaseline = 0;
+  private tokensSoFar = 0;
   private conversationID = "";
   private model = "";
   private closed = false;
@@ -657,6 +659,7 @@ export class NodRuntime {
     const { log, presence, engine } = this.options;
     if (pending.origin !== "goalCheck" && pending.origin !== "steer") {
       this.runCostBaseline = this.costSoFar;
+      this.runTokenBaseline = this.tokensSoFar;
       this.runFailed = false;
     }
     this.turn += 1;
@@ -667,23 +670,33 @@ export class NodRuntime {
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
-    const text = [this.note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
-    this.current = { turn, message: { ...pending }, note: this.note, costBaseline: this.runCostBaseline };
+    const { note } = this;
+    this.current = { turn, message: { ...pending }, note, costBaseline: this.runCostBaseline };
     this.note = undefined;
+    // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
+    if (engine.wake) await this.wakeEngine();
+    if (this.closed) return;
+    const isReached = engine.isReady !== false;
+    const isSent = isReached && !this.stopRequested;
+    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
     this.writeConversation();
     log.append({ type: "turnStarted", turn, origin: pending.origin });
     void presence.presence("busy");
 
     let result: TurnResult;
     try {
-      result = await engine.runTurn(text, pending.attachments, this.callbacks(turn));
+      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     }
     // What ends this process often ends its engine a moment earlier, and that is no failure.
-    if (result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
+    if (isReached && result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
     if (result.failure && !isCut) this.fail(result.failure);
+    if (!isSent && !isCut) {
+      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`;
+      this.note = [note, unseen].filter(Boolean).join("\n\n") || undefined;
+    }
 
     const tally = this.stager.tally(turn);
     const { mark, endMark } = engine;
@@ -722,6 +735,19 @@ export class NodRuntime {
       this.checking = false;
       this.writeConversation();
     }
+  }
+
+  private async wakeEngine(): Promise<void> {
+    const { engine } = this.options;
+    this.writeConversation();
+    void this.options.presence.presence("busy");
+    // One that cannot open says why when it gets the message.
+    const opened = await engine.wake?.().catch(() => undefined);
+    if (!opened) return;
+    // What the new session spends is counted from nothing.
+    this.runCostBaseline -= this.costSoFar;
+    if (this.current) this.current.costBaseline = this.runCostBaseline;
+    this.adopt(opened, opened.conversationID === this.conversationID);
   }
 
   private async checkGoal(turn: number, lastMessage: string): Promise<void> {
@@ -838,6 +864,7 @@ export class NodRuntime {
   }
 
   private async authorize(request: ToolRequest, turn: number): Promise<Authorization> {
+    if (request.edits) return this.authorizeEdits(request.edits, turn);
     this.deciding += 1;
     const verdict = await this.gate.check(request.intent).finally(() => (this.deciding -= 1));
     switch (verdict.verdict) {
@@ -857,18 +884,50 @@ export class NodRuntime {
             ? { allow: true }
             : { allow: false, message: "This edit can't be staged for review. Re-read the file and make it as an exact text edit." };
         }
-        const refused = await this.withOtherChats(request.edit, turn);
-        if (refused) return refused;
-        if (!auto) void this.options.presence.presence("awaitingInput", "waiting for review");
-        try {
-          const outcome = await this.stager.stageEdit(request.edit.path, request.edit.after, turn, auto);
-          if (!auto) void this.options.presence.presence("busy");
-          return outcome.allAccepted ? { allow: true } : { allow: false, message: outcome.feedback };
-        } catch (error) {
-          return { allow: false, message: `This edit could not be staged: ${errorMessage(error)}` };
-        }
+        return this.stage([request.edit], turn, auto);
       }
     }
+  }
+
+  private async stage(edits: FileEdit[], turn: number, auto: boolean): Promise<Authorization> {
+    for (const edit of edits) {
+      const refused = await this.withOtherChats(edit, turn);
+      if (refused) return refused;
+    }
+    if (!auto) void this.options.presence.presence("awaitingInput", "waiting for review");
+    try {
+      const outcome = await this.stager.stageEdits(edits, turn, auto);
+      if (!auto) void this.options.presence.presence("busy");
+      return outcome.allAccepted ? { allow: true } : { allow: false, message: outcome.feedback };
+    } catch (error) {
+      return { allow: false, message: `This edit could not be staged: ${errorMessage(error)}` };
+    }
+  }
+
+  /** The engine writes all of these files or none, so one that may not be changed refuses them all. */
+  private async authorizeEdits(edits: FileEdit[], turn: number): Promise<Authorization> {
+    if (edits.length === 0) return { allow: false, message: "This edit names no file, so it cannot be reviewed." };
+    if (new Set(edits.map((edit) => realPath(edit.path))).size < edits.length) {
+      return { allow: false, message: "This edit names one file twice, so it cannot be reviewed. Make one edit for each file." };
+    }
+    const auto = this.settings().editsInWorktree === "auto";
+    const unseen = edits.find((edit) => (edit.after ?? "") === readOr(edit.path));
+    if (!auto && unseen) {
+      return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
+    }
+    for (const { path } of edits) {
+      const verdict = await this.authorizeOne({ intent: { kind: "edit", path } });
+      if (verdict) return verdict;
+    }
+    return this.stage(edits, turn, auto);
+  }
+
+  private async authorizeOne(request: ToolRequest): Promise<Authorization | undefined> {
+    this.deciding += 1;
+    const verdict = await this.gate.check(request.intent).finally(() => (this.deciding -= 1));
+    if (verdict.verdict === "allow" || verdict.verdict === "stage") return undefined;
+    if (verdict.verdict === "fail") this.fail({ kind: "permissionUnavailable", message: verdict.message });
+    return { allow: false, message: verdict.message, ...(verdict.verdict === "fail" ? { interrupt: true } : {}) };
   }
 
   // MARK: Plans, questions and other chats
@@ -1006,9 +1065,9 @@ export class NodRuntime {
    * Two chats in one folder can both change any file. The second one to want a file the first
    * is still working on stops and asks. Nothing is returned when the edit may go on.
    */
-  private async withOtherChats(edit: { path: string; after: string }, turn: number): Promise<Authorization | undefined> {
+  private async withOtherChats(edit: FileEdit, turn: number): Promise<Authorization | undefined> {
     const before = readOr(edit.path);
-    const lines = changedLines(before, edit.after);
+    const lines = changedLines(before, edit.after ?? "");
     const holder = this.shared.has(edit.path) ? undefined : this.claims.take(edit.path, lines);
     if (!holder) return undefined;
     const name = basename(edit.path);
@@ -1070,7 +1129,17 @@ export class NodRuntime {
     if (report.costUSD !== undefined) this.costSoFar = report.costUSD;
     this.options.log.append({ type: "usage", ...report });
     void this.options.presence.usage(report.inputTokens, report.outputTokens);
+    this.tokensSoFar = report.inputTokens + report.outputTokens;
     this.enforceSpendCap();
+    this.enforceTokenCap();
+  }
+
+  private enforceTokenCap(): void {
+    const { tokenCap } = this.options.settings;
+    if (!this.options.engine.countsTokens || tokenCap <= 0 || !this.busy || this.runFailed) return;
+    if (this.tokensSoFar - this.runTokenBaseline < tokenCap) return;
+    this.fail({ kind: "spendCap", message: `This run reached your limit of ${tokenCap.toLocaleString("en-US")} tokens. Nod stopped in turn ${this.turn}.` });
+    void this.stop();
   }
 
   /**

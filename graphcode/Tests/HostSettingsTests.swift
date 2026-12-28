@@ -14,6 +14,7 @@ struct HostSettingsTests {
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "modelsByLoopType", "compositeChildModel", "goalEvaluatorModel", "shell",
     "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops", "spendCapUSD",
+    "tokenCap", "olderEngine",
     "shellAllowlist", "projectAllowlists", "disabledMCPServers", "unrecognizedEngine",
   ]
   private static let sent = Set(HostSettings.CodingKeys.allCases.map(\.rawValue))

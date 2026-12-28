@@ -320,6 +320,71 @@ describe.each(signals)("ended by %s", (signal) => {
   });
 });
 
+describe.each(signals)("an engine that opens with a message, ended by %s", (signal) => {
+  const wake = (how: string) => ({ NOD_TEST_WAKE: how });
+
+  test("while it opens: the message was not sent, and is sent as it was", async () => {
+    const nod = loop();
+    await nod.start({ env: wake("slow") });
+    await nod.send("one");
+    await nod.until("it opens", () => existsSync(join(nod.state, "waking")));
+    await nod.end(signal);
+    expect(nod.all("turnStarted")).toEqual([]);
+    await nod.start({ resume: true, env: wake("opens") });
+    await nod.quiet();
+    expect(nod.received().map((r) => r.text)).toEqual(["one"]);
+  });
+
+  test("during a turn: it is carried on, and not told that it was out of reach", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true, env: wake("opens") });
+    await nod.send("WORK one");
+    await nod.until("turn 1", () => nod.received().length === 1);
+    // A new session closes the open turn in the app.
+    expect(nod.log().map((r) => r.type).filter((t) => t === "sessionStarted" || t === "turnStarted")).toEqual(["sessionStarted", "sessionStarted", "turnStarted"]);
+    await nod.end(signal);
+    await nod.start({ resume: true, env: wake("opens") });
+    await nod.quiet();
+    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one"]);
+    expect(nod.received()[1]!.text).not.toContain("could not be reached");
+  });
+
+  test("and it cannot open afterwards: what it was asked goes out with the next message", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true, env: wake("opens") });
+    await nod.send("WORK one");
+    await nod.until("turn 1", () => nod.received().length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true, env: wake("fails") });
+    await nod.quiet();
+    await nod.end(signal);
+    expect(nod.received().length).toBe(1);
+    await nod.start({ resume: true, env: wake("opens") });
+    await nod.send("next");
+    await nod.quiet();
+    expect(nod.received().length).toBe(2);
+    expect(request(nod.received()[1]!.text)).toBe("again:WORK one");
+    expect(nod.received()[1]!.text).toEndWith("\n\nnext");
+    expect(nod.received()[1]!.text).not.toContain("could not be reached");
+  });
+});
+
+test("a stop while the engine opens sends nothing and keeps the note for the next message", async () => {
+  const nod = loop();
+  await nod.start({ env: { NOD_TEST_WAKE: "fails" } });
+  await nod.send("one");
+  await nod.quiet();
+  await nod.end("SIGTERM");
+  await nod.start({ resume: true, env: { NOD_TEST_WAKE: "slow" } });
+  await nod.send("two");
+  await nod.until("it opens", () => existsSync(join(nod.state, "waking")));
+  await nod.command({ type: "stop" });
+  await nod.until("the stop", () => nod.all("turnEnded").length === 2);
+  await nod.send("three");
+  await nod.until("the message", () => nod.received().length === 1);
+  expect(nod.received()[0]!.text).toMatch(/could not be reached .*\none\n\nthree$/);
+});
+
 test("an engine that ends a moment before the runtime does not make the turn a failed one", async () => {
   const nod = loop();
   await nod.start();

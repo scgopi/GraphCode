@@ -33,13 +33,20 @@ public enum NodProtocol {
 public enum NodEngine: String, Codable, CaseIterable, Sendable {
   case claudeAgentSDK = "claude"
   case copilotSDK = "copilot"
+  case codex
+  case openCode = "opencode"
 
   public var displayName: String {
     switch self {
     case .claudeAgentSDK: return "Claude Agent SDK"
     case .copilotSDK: return "GitHub Copilot SDK"
+    case .codex: return "Codex"
+    case .openCode: return "OpenCode"
     }
   }
+
+  /// Runs a program the person installed and signed in to, rather than one Nod ships.
+  public var isInstalledProgram: Bool { self == .codex || self == .openCode }
 }
 
 /// Return queues (waits for the turn to end); ⌘Return steers (lands at the next tool
@@ -309,6 +316,8 @@ public enum NodFailureKind: String, Codable, Sendable {
   /// An unattended loop hit a permission it could not ask about.
   case permissionUnavailable
   case engineError
+  /// The engine is missing, too old, or switched off: nothing was sent to it.
+  case engineUnavailable
 }
 
 // MARK: - Events (runtime → graphcode)

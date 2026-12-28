@@ -6,11 +6,16 @@ enum NodChatPresentation {
   static let contextWarningThreshold = 0.8
 
   /// What sits beside the model chip: dollars on the Claude engine, premium requests on
-  /// Copilot, which bills those instead.
+  /// Copilot, which bills those instead, and tokens where an engine reports neither.
   static func costLabel(for transcript: NodTranscript) -> String? {
     if transcript.session?.engine == .copilotSDK || transcript.totalPremiumRequests > 0 {
       let count = transcript.totalPremiumRequests
       return count == 0 ? nil : "\(count) premium"
+    }
+    if transcript.session?.engine.isInstalledProgram == true {
+      let count = transcript.totalTokens
+      return count == 0
+        ? nil : "\(count.formatted(.number.locale(Locale(identifier: "en_US")))) tokens"
     }
     guard transcript.totalCostUSD > 0 else { return nil }
     return String(format: "$%.2f", transcript.totalCostUSD)

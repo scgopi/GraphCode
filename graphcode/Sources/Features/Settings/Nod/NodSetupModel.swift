@@ -32,6 +32,8 @@ final class NodSetupModel {
   var copilotPhase: CopilotPhase = .idle
   private(set) var signedIn: [NodEngine: Bool] = [:]
   private(set) var claudeCodeSignInFound = false
+  private(set) var programs: [NodEngine: NodEngineOffer.Status] = [:]
+  private(set) var isCheckingPrograms = false
   /// Signed in only through the Copilot CLI's login, which Nod uses but cannot sign out of.
   private(set) var usesCopilotCLISignIn = false
 
@@ -43,6 +45,7 @@ final class NodSetupModel {
   @ObservationIgnored private var copilotTask: Task<Void, Never>?
   @ObservationIgnored private let copilotCLISignInFound: () -> Bool
   @ObservationIgnored private let isKeyRejected: @Sendable (String) async -> Bool
+  @ObservationIgnored private let readPrograms: @Sendable (_ again: Bool) async -> [NodEngineOffer]
 
   init(
     credentials: NodCredentialStore = .live,
@@ -52,8 +55,11 @@ final class NodSetupModel {
     openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
     claudeCodeSignInFound: () -> Bool = { NodClaudeSignIn.claudeCodeSignInFound() },
     copilotCLISignInFound: @escaping () -> Bool = { NodCredentialStore.copilotCLISignInFound() },
-    isKeyRejected: @escaping @Sendable (String) async -> Bool = NodClaudeSignIn.isKeyRejected
+    isKeyRejected: @escaping @Sendable (String) async -> Bool = NodClaudeSignIn.isKeyRejected,
+    readPrograms: @escaping @Sendable (_ again: Bool) async -> [NodEngineOffer] =
+      NodEngineOffers.programs
   ) {
+    self.readPrograms = readPrograms
     self.isKeyRejected = isKeyRejected
     self.copilotCLISignInFound = copilotCLISignInFound
     self.credentials = credentials
@@ -76,13 +82,24 @@ final class NodSetupModel {
   }
 
   func refreshSignIn() {
-    for engine in NodEngine.allCases {
+    for engine in NodEngine.allCases where !engine.isInstalledProgram {
       signedIn[engine] = credentials.isSignedIn(engine)
     }
     usesCopilotCLISignIn = !isSignedIn(.copilotSDK) && copilotCLISignInFound()
     if usesCopilotCLISignIn { signedIn[.copilotSDK] = true }
     if isSignedIn(.copilotSDK), copilotPhase == .idle {
       copilotPhase = .signedIn(nil)
+    }
+  }
+
+  /// What is known of the person's own programs, and then, asked `again`, what is so now.
+  func checkPrograms(again: Bool = true) async {
+    guard NodEngine.offered.contains(where: \.isInstalledProgram) else { return }
+    isCheckingPrograms = again
+    defer { isCheckingPrograms = false }
+    for offer in await readPrograms(again) {
+      programs[offer.engine] = offer.status
+      signedIn[offer.engine] = offer.status == .signedIn
     }
   }
 

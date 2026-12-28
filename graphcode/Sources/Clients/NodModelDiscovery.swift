@@ -36,30 +36,37 @@ enum NodModelDiscovery {
   static func refresh() {
     guard let binary = NodRuntimeLocator.binaryURL() else { return }
     Task.detached(priority: .utility) {
-      let process = Process()
-      process.executableURL = binary
-      process.arguments = ["--list-models", "--engine", "copilot"]
-      let output = Pipe()
-      process.standardOutput = output
-      process.standardError = FileHandle.nullDevice
-      let data: Data? = await withCheckedContinuation { continuation in
-        process.terminationHandler = { process in
-          let data = output.fileHandleForReading.readDataToEndOfFile()
-          continuation.resume(returning: process.terminationStatus == 0 ? data : nil)
-        }
-        do {
-          try process.run()
-        } catch {
-          process.terminationHandler = nil
-          continuation.resume(returning: nil)
-        }
-      }
-      guard let data, !models(from: data).isEmpty else { return }
+      guard let data = await output(of: binary, ["--list-models", "--engine", "copilot"]),
+        !models(from: data).isEmpty
+      else { return }
       try? FileManager.default.createDirectory(
         at: cacheFile.deletingLastPathComponent(), withIntermediateDirectories: true)
       try? data.write(to: cacheFile, options: .atomic)
       let found = models(from: data)
       await MainActor.run { NodModelCatalog.discoveredCopilotModels = found }
     }
+  }
+
+  static func output(of executable: URL, _ arguments: [String]) async -> Data? {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    // Read while it runs: a long list fills the pipe, and the process would never end.
+    let read = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
+    let status: Int32? = await withCheckedContinuation { continuation in
+      process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+      do {
+        try process.run()
+      } catch {
+        process.terminationHandler = nil
+        try? output.fileHandleForWriting.close()
+        continuation.resume(returning: nil)
+      }
+    }
+    let data = await read.value
+    return status == 0 ? data : nil
   }
 }

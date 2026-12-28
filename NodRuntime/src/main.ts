@@ -11,19 +11,21 @@ import { anthropicAPIKey, githubToken } from "./credentials";
 import type { Engine } from "./engine";
 import { readBrief } from "./brief";
 import { EventLog } from "./eventLog";
+import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import type { NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
-import { loadSettings, supportDirectory, type NodSettings } from "./settings";
+import { isEngineKind, loadSettings, supportDirectory, type NodSettings } from "./settings";
 import { Transcript } from "./transcript";
 
-const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot] [--model <id>]
+const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode] [--model <id>]
               [--loop-type main|goal|timed|turn|composite] [--goal-file <path>]
               [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>] [--side-chat <brief.json>]
               [--prompt <text>] [--unattended]
-graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]   # - reads the prompt from the input
-graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use`;
+graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode] [--model <id>]   # - reads the prompt from the input
+graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use
+graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
 
@@ -33,16 +35,28 @@ function claudeConfigDirectory(): string {
   return state ? join(dirname(state), "claude") : join(supportDirectory(), "nod", "claude");
 }
 
-const isEngine = (kind: string): kind is NodEngineKind => kind === "claude" || kind === "copilot";
+/** The installed programs this build can run. */
+const installed: Partial<Record<InstalledKind, (options: InstalledEngineOptions) => InstalledEngine>> = {};
 
 /** The engine the person chose for this one chat, which the app leaves in its state directory. */
 export function chosenEngine(stateDir: string): NodEngineKind | undefined {
   const path = join(stateDir, "engine");
   const kind = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
-  return isEngine(kind) ? kind : undefined;
+  return isEngineKind(kind) ? kind : undefined;
 }
 
-export function engineFor(kind: NodEngineKind): Engine {
+/** The model chosen together with that engine. */
+export function chosenModel(stateDir: string): string | undefined {
+  const path = join(stateDir, "engine-model");
+  return (existsSync(path) && readFileSync(path, "utf8").trim()) || undefined;
+}
+
+export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
+  if (isInstalledKind(kind)) {
+    const make = installed[kind];
+    if (!make) throw new Error(`this version of Nod cannot run ${programs[kind].name}`);
+    return make(options);
+  }
   if (kind === "copilot") {
     return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime() });
   }
@@ -70,6 +84,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       prompt: { type: "string" },
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
+      engines: { type: "boolean" },
       unattended: { type: "boolean" },
       "exit-when-idle": { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -83,7 +98,16 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const settings = loadSettings();
   let latestSettings = settings;
   const engineKind = (values.engine ?? settings.engine) as NodEngineKind;
-  if (!isEngine(engineKind)) throw new Error(`unknown engine ${engineKind}`);
+  if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
+
+  if (values.engines) {
+    const states = Object.entries(installed).map(async ([kind, make]) => {
+      const engine = make({});
+      return engineState(kind as InstalledKind, () => engine.listModels()).finally(() => engine.close());
+    });
+    process.stdout.write(JSON.stringify({ engines: await Promise.all(states) }) + "\n");
+    return 0;
+  }
 
   if (values["list-models"]) {
     const engine = makeEngine(engineKind);
@@ -126,7 +150,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // Models are named for the engine that was asked for, and mean nothing to the other one.
   const isOther = chosen !== engineKind;
   const forEngine = (settings: NodSettings): NodSettings => (isOther ? { ...settings, goalEvaluatorModel: undefined } : settings);
-  const engine = makeEngine(chosen);
+  const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
   const runtime = new NodRuntime({
     nodeID,
     cwd,
@@ -136,7 +160,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     engine,
     log,
     presence,
-    model: isOther ? undefined : (values.model ?? settings.modelsByLoopType[loopType]),
+    model: (chosenEngine(stateDir) && chosenModel(stateDir)) ?? (isOther ? undefined : (values.model ?? settings.modelsByLoopType[loopType])),
     goal: values["goal-file"] ? readFileSync(values["goal-file"], "utf8") : undefined,
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
     resume: values.resume,

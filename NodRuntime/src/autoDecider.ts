@@ -66,7 +66,7 @@ const secretValue =
 
 /** Files that configure what runs or what is allowed, so changing one outlives the edit. */
 const protectedPath =
-  /(^|\/)(\.git|\.claude|\.vscode|\.idea|\.husky|\.github\/workflows)(\/|$)|(^|\/)(\.mcp\.json|\.gitmodules|\.gitconfig|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile))$/i;
+  /(^|\/)(\.git|\.claude|\.codex|\.opencode|\.agents|\.vscode|\.idea|\.husky|\.github\/workflows)(\/|$)|(^|\/)(\.mcp\.json|opencode\.jsonc?|\.gitmodules|\.gitconfig|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile))$/i;
 
 export function isProtected(path: string): boolean {
   return protectedPath.test(path);

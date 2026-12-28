@@ -30,7 +30,7 @@ struct NodStatesRenderTests {
     try png.write(to: folder.appendingPathComponent("\(name).png"))
   }
 
-  private func store(_ log: NodLog, configure: (inout NodChatFeature.State) -> Void = { _ in })
+  func store(_ log: NodLog, configure: (inout NodChatFeature.State) -> Void = { _ in })
     -> StoreOf<NodChatFeature>
   {
     var state = NodChatFeature.State(
@@ -300,16 +300,15 @@ struct NodStatesRenderTests {
       NodPromptBand(
         message: prompt, origin: .user, text: markdown, isOpen: .constant(true), isActive: true,
         version: NodVersion(index: 1, count: 2))
-      NodPromptTools(
+      NodPromptActions(
         sentAt: Date(), markdown: markdown, source: prompt.text, link: "graphcode://loop/x",
-        isForking: .constant(false), onEdit: {}, onFork: {}
-      )
-      .frame(maxWidth: .infinity, alignment: .trailing)
+        isForking: .constant(false), onEdit: {}, onFork: {})
       ForEach([false, true], id: \.self) { isSide in
         NodAnswerActions(
-          answer: answer, isShown: true, isSideChat: isSide, link: "graphcode://loop/x",
-          isForking: .constant(false),
-          markdown: { markdown }, onAddToMain: {}, onAskOnSide: {}, onFork: {})
+          answer: answer, isSideChat: isSide, link: "graphcode://loop/x",
+          isForking: .constant(false), markdown: { markdown },
+          tableState: { _ in .constant(NodTableState()) }, onAddToMain: {}, onAskOnSide: {},
+          onFork: {})
       }
       NodWordsDivider(
         text: "Turns 1 to 38 shortened, 09:20 to 10:31", action: ("Show originals", {}))
@@ -357,9 +356,50 @@ struct NodStatesRenderTests {
           transcript: chat.transcript, showsCompacted: false, folds: store.folds,
           hasAfterTurn: false, style: NodMarkdownStyle()),
         slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
-      ) { NodRowView(row: $0, store: store, list: list, projectName: "graphcode") }
+      ) {
+        NodRowView(row: $0, store: store, list: list, projectName: "graphcode")
+      } bar: { _ in
+        EmptyView()
+      }
     }
     .background(NodStyle.paneBackground)
     try await render("search", width: 940, height: 640, view)
+  }
+}
+
+extension NodStatesRenderTests {
+  @Test(arguments: [
+    ("bar-question", NodMessagePart(turn: 2, isPrompt: true)),
+    ("bar-answer", NodMessagePart(turn: 2, isPrompt: false)),
+  ])
+  func oneSetOfButtonsForTheQuestionOrItsAnswer(name: String, part: NodMessagePart) async throws {
+    var chat = NodLog(startingAt: Date().addingTimeInterval(-60))
+    chat.session()
+    chat.user("say hi", id: "u1")
+    chat.turn(1)
+    chat.say("Hi!", turn: 1, id: "m1")
+    chat.endTurn(1)
+    chat.user("Create a table of 3 by 3 column with some content", id: "u2")
+    chat.turn(2)
+    chat.say(
+      "| Column 1 | Column 2 | Column 3 |\n|---|---|---|\n| **Apple** | Banana | Cherry |\n"
+        + "| **Red** | Green | Blue |\n| **1** | 2 | 3 |\n\n```swift\nlet a = 1\n```",
+      turn: 2, id: "m2")
+    chat.endTurn(2)
+    let store = store(chat)
+    let list = NodListModel()
+    list.hovered = part
+    let view = NodMessageList(
+      input: NodRowInput(
+        transcript: chat.transcript, showsCompacted: false, hasAfterTurn: false,
+        style: NodMarkdownStyle()),
+      slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
+    ) {
+      NodRowView(row: $0, store: store, list: list, projectName: "graphcode")
+    } bar: {
+      NodRowBar(row: $0, store: store, list: list, style: NodMarkdownStyle())
+    }
+    .background(NodStyle.paneBackground)
+    try await render(name, width: 940, height: 640, view)
   }
 }

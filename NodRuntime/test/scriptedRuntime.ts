@@ -2,6 +2,7 @@
 // NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import type { EngineSession } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { main } from "../src/main";
 import { FakeEngine } from "./fakeEngine";
@@ -26,12 +27,36 @@ if (signal) {
 }
 
 class ScriptedEngine extends FakeEngine {
+  isReady?: boolean;
+  wake?: () => Promise<EngineSession | undefined>;
+
+  /** NOD_TEST_WAKE: an engine that opens with a message. It "opens", is "slow" to, or "fails" to. */
+  constructor(private how = process.env.NOD_TEST_WAKE) {
+    super();
+    if (!how) return;
+    this.isReady = false;
+    this.wake = async () => {
+      if (this.isReady || how === "fails") return undefined;
+      appendFileSync(join(state, "waking"), "1\n");
+      if (how === "slow") await Bun.sleep(500);
+      this.isReady = true;
+      return { conversationID: "conv-1", model: "m" };
+    };
+  }
+
+  override async interrupt() {
+    // Its program was ended together with this process.
+    if (this.how) this.isReady = false;
+    return super.interrupt();
+  }
+
   override async start(...args: Parameters<FakeEngine["start"]>) {
     await Bun.sleep(Number(process.env.NOD_TEST_SLOW ?? 0));
     return super.start(...args);
   }
 
   override async runTurn(...[text, attachments, callbacks]: Parameters<FakeEngine["runTurn"]>) {
+    if (this.isReady === false) return { lastMessage: "", failure: { kind: "engineUnavailable" as const, message: "not installed" } };
     appendFileSync(received, JSON.stringify({ text, attachments }) + "\n");
     this.queueTurn(async (cb) => {
       cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: text.includes("FULL") ? 0.96 : 0.1 });
