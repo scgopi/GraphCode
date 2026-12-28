@@ -25,6 +25,20 @@ struct NodEventTail: Equatable {
     partial = Data()
   }
 
+  /// What was appended to the file since the last read, or `nil` when nothing was.
+  mutating func read(from url: URL) -> [NodEventRecord]? {
+    let size =
+      ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
+      .uint64Value
+    if let size, size < offset { reset() }
+    guard let size, size > offset, let handle = try? FileHandle(forReadingFrom: url) else {
+      return nil
+    }
+    defer { try? handle.close() }
+    try? handle.seek(toOffset: offset)
+    return consume((try? handle.readToEnd()) ?? Data())
+  }
+
   mutating func consume(_ data: Data) -> [NodEventRecord] {
     offset += UInt64(data.count)
     partial.append(data)
@@ -115,19 +129,8 @@ extension NodClient: DependencyKey {
           var tail = NodEventTail()
           var isFirst = true
           while !Task.isCancelled {
-            let size =
-              ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
-              .uint64Value
-            if let size, size < tail.offset { tail.reset() }
-            if let size, size > tail.offset, let handle = try? FileHandle(forReadingFrom: url) {
-              try? handle.seek(toOffset: tail.offset)
-              let data = (try? handle.readToEnd()) ?? Data()
-              try? handle.close()
-              let records = tail.consume(data)
-              if !records.isEmpty || isFirst { continuation.yield(records) }
-            } else if isFirst {
-              continuation.yield([])
-            }
+            let records = tail.read(from: url) ?? []
+            if !records.isEmpty || isFirst { continuation.yield(records) }
             isFirst = false
             try? await Task.sleep(for: pollInterval)
           }

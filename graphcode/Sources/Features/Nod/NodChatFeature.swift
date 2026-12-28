@@ -52,6 +52,8 @@ struct NodChatFeature {
     var commentingHunkID: String?
     var hunkComment = ""
     var sendError: String?
+    /// How many messages the log holds once every one sent from here has arrived in it.
+    var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
     var isStartingRuntime = false
     /// `NodCommand.type`s this runtime has refused — their actions show disabled.
@@ -103,6 +105,15 @@ struct NodChatFeature {
         }
       }
       return found
+    }
+
+    /// Stopping the runtime now would lose something.
+    var isBusy: Bool { isSending || transcript.hasWork }
+    /// A message is on its way to the runtime, or taken and not in the log yet.
+    var isSending: Bool { transcript.messagesReceived < messagesExpected }
+
+    mutating func expectMessage() {
+      messagesExpected = max(messagesExpected, transcript.messagesReceived) + 1
     }
 
     var trigger: NodComposerTrigger? {
@@ -291,6 +302,7 @@ struct NodChatFeature {
         return command(.stop, state)
 
       case .messageSent(let text):
+        state.expectMessage()
         return command(.send(.init(text: text, delivery: .queue)), state)
 
       case .startFailed(let message):
@@ -428,7 +440,10 @@ struct NodChatFeature {
           state.unavailableCommands.insert(command.type)
           return .none
         }
-        if case .send(let unsent) = command { restore(unsent, in: &state) }
+        if case .send(let unsent) = command {
+          state.messagesExpected -= 1
+          restore(unsent, in: &state)
+        }
         state.sendError = error.localizedDescription
         return .none
 
@@ -461,6 +476,7 @@ extension NodChatFeature {
     switch action {
     case .continueTapped:
       state.dismissedFailure = state.transcript.failure
+      state.expectMessage()
       return command(.send(.init(text: Self.continueText, delivery: .queue)), state)
 
     case .noticeDismissed:
@@ -587,6 +603,7 @@ extension NodChatFeature {
     let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
     state.draft = ""
     state.attachments = []
+    state.expectMessage()
     return command(.send(send), state)
   }
 

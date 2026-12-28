@@ -69,10 +69,13 @@ final class SideChatProcesses: @unchecked Sendable {
 
   private let lock = NSLock()
   private var running: [UUID: Running] = [:]
+  /// Side chats that stop once their work is done. Starting one again takes it off.
+  private var finishing: [UUID: UUID] = [:]
 
   func start(_ launch: SideChatLaunch) throws {
     lock.lock()
     defer { lock.unlock() }
+    finishing[launch.id] = nil
     if running[launch.id]?.process.isRunning == true { return }
 
     let directory = NodRuntimeLocator.stateDirectory(forNodeID: launch.id)
@@ -118,8 +121,57 @@ final class SideChatProcesses: @unchecked Sendable {
 
   func stop(_ ids: [UUID]) {
     lock.lock()
-    let ended = ids.compactMap { running.removeValue(forKey: $0) }
+    let ended = ids.compactMap { id in
+      finishing[id] = nil
+      return running.removeValue(forKey: id)
+    }
     lock.unlock()
+    end(ended)
+  }
+
+  /// Stops each one after the turn it is in and the messages waiting behind it.
+  func finish(_ ids: [UUID], checkingEvery interval: Duration = .milliseconds(500)) {
+    lock.lock()
+    defer { lock.unlock() }
+    for id in ids where running[id] != nil && finishing[id] == nil {
+      let token = UUID()
+      finishing[id] = token
+      Task.detached(priority: .utility) { [self] in
+        let log = NodRuntimeLocator.stateDirectory(forNodeID: id)
+          .appendingPathComponent(NodProtocol.eventsFileName)
+        var tail = NodEventTail()
+        var transcript = NodTranscript()
+        // One quiet look can fall between the end of a turn and the start of the next.
+        var quietLooks = 0
+        while quietLooks < 2, isFinishing(id, token) {
+          for record in tail.read(from: log) ?? [] { transcript.apply(record) }
+          quietLooks = transcript.hasWork ? 0 : quietLooks + 1
+          try? await Task.sleep(for: interval)
+        }
+        stop(id, token)
+      }
+    }
+  }
+
+  private func isFinishing(_ id: UUID, _ token: UUID) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return finishing[id] == token && running[id]?.process.isRunning == true
+  }
+
+  private func stop(_ id: UUID, _ token: UUID) {
+    lock.lock()
+    guard finishing[id] == token else {
+      lock.unlock()
+      return
+    }
+    finishing[id] = nil
+    let ended = running.removeValue(forKey: id)
+    lock.unlock()
+    end([ended].compactMap(\.self))
+  }
+
+  private func end(_ ended: [Running]) {
     for item in ended {
       try? item.lifeline.close()
       DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
@@ -168,6 +220,9 @@ struct SideChatClient: Sendable {
   /// Does nothing while that side chat already runs.
   var start: @Sendable (SideChatLaunch) async throws -> Void
   var stop: @Sendable ([UUID]) -> Void
+  /// Lets each one end its turn and its queue, and then stops it.
+  var finish: @Sendable ([UUID]) -> Void
+  var isRunning: @Sendable (UUID) -> Bool
   /// Forgets a side chat nothing was ever said in.
   var discard: @Sendable (UUID) -> Void
 }
@@ -179,6 +234,8 @@ extension SideChatClient: DependencyKey {
       try await SideChatProcesses.shared.waitUntilListening($0.id)
     },
     stop: { SideChatProcesses.shared.stop($0) },
+    finish: { SideChatProcesses.shared.finish($0) },
+    isRunning: { SideChatProcesses.shared.isRunning($0) },
     discard: { id in
       SideChatProcesses.shared.stop([id])
       let directory = NodRuntimeLocator.stateDirectory(forNodeID: id)
@@ -186,7 +243,9 @@ extension SideChatClient: DependencyKey {
       try? FileManager.default.removeItem(at: directory)
     })
 
-  static let testValue = SideChatClient(start: { _ in }, stop: { _ in }, discard: { _ in })
+  static let testValue = SideChatClient(
+    start: { _ in }, stop: { _ in }, finish: { _ in }, isRunning: { _ in false },
+    discard: { _ in })
 }
 
 extension DependencyValues {
@@ -233,6 +292,7 @@ extension NodTranscript {
   }
 
   var hasTurns: Bool { !turns.isEmpty || !queued.isEmpty }
+  var hasWork: Bool { isRunning || !queued.isEmpty }
 }
 
 extension NodChatFeature.State: Identifiable {

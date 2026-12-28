@@ -9,10 +9,16 @@ import Testing
 @MainActor
 @Suite
 struct NodSideChatSplitTests {
+  private final class Calls: Sendable {
+    let stopped = LockIsolated<[UUID]>([])
+    let finishing = LockIsolated<Set<UUID>>([])
+    let running = LockIsolated<Set<UUID>>([])
+  }
+
   private static let now = Date(timeIntervalSince1970: 1_780_000_000)
 
   private func store(
-    backend: CLISessionBackendKind = .nod,
+    backend: CLISessionBackendKind = .nod, calls: Calls = Calls(),
     configure: (inout LoopWorkspaceFeature.State) -> Void = { _ in }
   ) -> TestStoreOf<LoopWorkspaceFeature> {
     let node = LoopNode(
@@ -34,11 +40,15 @@ struct NodSideChatSplitTests {
       $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: directory)
       $0.terminalSurfaceClient = TerminalSurfaceClient(
         retire: { _ in }, retireAll: {}, killSessions: { _, _ in })
-      $0.sideChatClient = SideChatClient(start: { _ in }, stop: { _ in }, discard: { _ in })
+      $0.sideChatClient = SideChatClient(
+        start: { _ in }, stop: { ids in calls.stopped.withValue { $0 += ids } },
+        finish: { ids in calls.finishing.withValue { $0.formUnion(ids) } },
+        isRunning: { calls.running.value.contains($0) }, discard: { _ in })
       $0.nodClient = NodClient(
         events: { _ in AsyncStream { $0.finish() } }, send: { _, _ in })
       $0.continuousClock = ImmediateClock()
       $0.date.now = Self.now
+      $0.orchestratorClient.send = { _ in }
     }
     store.exhaustivity = .off
     return store
@@ -109,6 +119,112 @@ struct NodSideChatSplitTests {
     let second = try #require(store.state.splitChat?.id)
     #expect(second != first)
     #expect(store.state.layout.side.closedChats.map(\.id) == [first])
+  }
+
+  /// Opens a side chat and leaves it in the middle of an answer.
+  private func openBusyChat(_ store: TestStoreOf<LoopWorkspaceFeature>) async throws
+    -> (id: UUID, log: NodLog)
+  {
+    await store.send(.splitButtonTapped(direction: .horizontal))
+    await store.receive(\.side)
+    let id = try #require(store.state.splitChat?.id)
+    await store.send(.side(.chatAppeared(id)))
+    var log = NodLog(startingAt: Self.now)
+    log.session()
+    log.user("Why cents?", id: "s1")
+    log.turn(1)
+    log.say("Because", turn: 1, id: "a1", final: false)
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(store.state.sideChats[id: id]?.isBusy == true)
+    return (id, log)
+  }
+
+  @Test
+  func commandWLetsABusySideChatFinish() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    var (id, log) = try await openBusyChat(store)
+    await store.send(.side(.tabClosed(id)))
+    await store.receive(\.sideChats)
+    #expect(calls.stopped.value.isEmpty)
+    #expect(calls.finishing.value == [id])
+    #expect(store.state.sideMarks.first?.state == .working)
+
+    log.ask("ask1", subject: "git push", reason: "It leaves this Mac")
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(store.state.sideMarks.first?.state == .needsYou)
+
+    log.say("Because of rounding.", turn: 1, id: "a1", final: true)
+    log.endTurn(1)
+    await store.send(.sideChats(.element(id: id, action: .task)))
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(store.state.sideChats[id: id] == nil)
+    let mark = try #require(store.state.sideMarks.first)
+    #expect(mark.state == nil)
+    #expect(mark.messages == 2)
+    #expect(calls.stopped.value.isEmpty, "the runtime ends itself once its log is quiet")
+  }
+
+  @Test
+  func shiftCommandDLetsTheFirstSideChatFinish() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    let (first, _) = try await openBusyChat(store)
+    await store.send(.splitButtonTapped(direction: .vertical))
+    await store.receive(\.side)
+    #expect(store.state.splitChat?.id != first)
+    #expect(calls.stopped.value.isEmpty)
+    #expect(calls.finishing.value == [first])
+    #expect(store.state.sideMarks.first?.state == .working)
+  }
+
+  @Test
+  func reopeningABusySideChatShowsItsLiveTurn() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    let (id, _) = try await openBusyChat(store)
+    await store.send(.side(.tabClosed(id)))
+    await store.receive(\.sideChats)
+    await store.send(.side(.closedChatOpened(id)))
+    #expect(store.state.splitChat?.id == id)
+    #expect(store.state.sideChats[id: id]?.transcript.isRunning == true)
+    #expect(store.state.sideMarks.isEmpty)
+    #expect(calls.stopped.value.isEmpty)
+  }
+
+  @Test
+  func aQuestionOnItsWayIsNotLostByClosing() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    await store.send(.splitButtonTapped(direction: .horizontal))
+    await store.receive(\.side)
+    let id = try #require(store.state.splitChat?.id)
+    await store.send(.side(.chatAppeared(id)))
+    await store.send(.sideChats(.element(id: id, action: .draftChanged("Why cents?"))))
+    await store.send(.sideChats(.element(id: id, action: .returnPressed)))
+    await store.send(.side(.tabClosed(id)))
+    #expect(store.state.layout.side.closedChats.map(\.id) == [id])
+    #expect(store.state.sideMarks.first?.state == .working)
+    #expect(calls.stopped.value.isEmpty)
+    #expect(calls.finishing.value.isEmpty, "its log does not show the question yet")
+
+    var log = NodLog(startingAt: Self.now)
+    log.session()
+    log.user("Why cents?", id: "s1")
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(calls.finishing.value == [id])
+    #expect(store.state.sideMarks.first?.state == .working)
+  }
+
+  @Test
+  func comingBackToTheLoopFollowsAClosedSideChatThatStillRuns() async throws {
+    let calls = Calls()
+    let chat = SidePanelTab(kind: .chat, title: "Why?", startedAt: Self.now, fromTurn: 1)
+    let idle = SidePanelTab(kind: .chat, title: "Old", startedAt: Self.now, fromTurn: 1)
+    calls.running.setValue([chat.id])
+    let store = store(calls: calls) { $0.layout.side.closedChats = [chat, idle] }
+    await store.send(.chatSurfaceAppeared)
+    #expect(store.state.sideChats.ids == [chat.id])
   }
 
   @Test

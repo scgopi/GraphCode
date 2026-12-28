@@ -140,7 +140,9 @@ struct SidePanelRenderTests {
     main.user(
       "Read `README.md` and `PROTOCOL.md`, then tell me which tools you really have.", id: "u1")
     main.turn(1)
-    main.say(NodDesignFixtures.arrivingTable + "s", turn: 1, id: "m1", final: true)
+    main.say(
+      NodDesignFixtures.arrivingTable + "ks | Ran `git status` once |", turn: 1, id: "m1",
+      final: true)
     main.endTurn(1)
     var chat = NodChatFeature.State(
       nodeID: node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"), loopTitle: node.title,
@@ -174,7 +176,9 @@ struct SidePanelRenderTests {
           .environment(
             \.nodGraphSlots,
             NodGraphSlots(sideMarks: [
-              NodSideMark(id: UUID(), turn: 1, messages: 2)
+              NodSideMark(id: UUID(), turn: 1, messages: 2),
+              NodSideMark(id: UUID(), turn: 1, messages: 1, state: .working),
+              NodSideMark(id: UUID(), turn: 1, messages: 1, state: .needsYou),
             ]))
       }
       .frame(width: width, height: 800)

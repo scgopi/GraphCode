@@ -401,9 +401,16 @@ struct LoopWorkspaceFeature {
       case .nodChat(.delegate(let delegate)):
         return nodChatDelegate(&state, delegate)
 
-      case .nodChat(.eventsReceived(let records)),
-        .sideChats(.element(_, .eventsReceived(let records))):
+      case .nodChat(.eventsReceived(let records)):
         return refreshDiff(after: records, state)
+
+      case .sideChats(.element(let id, .eventsReceived(let records))):
+        followClosedChat(id, &state)
+        return refreshDiff(after: records, state)
+
+      case .sideChats(.element(let id, .commandFinished)):
+        followClosedChat(id, &state)
+        return .none
 
       case .side(let action):
         return sidePanel(&state, action)
@@ -480,7 +487,8 @@ extension LoopWorkspaceFeature {
       state.nodChat?.loopTitle = node.title
       state.nodChat?.goal = node.goal?.summary
     }
-    return requestNodSession(state)
+    let resumed = resumeClosedChats(&state)
+    return .merge(requestNodSession(state), resumed)
   }
 
   /// "Open in zsh tab": typed, not run — the human sees the command at the prompt and

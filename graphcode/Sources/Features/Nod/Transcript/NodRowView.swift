@@ -212,6 +212,11 @@ struct NodRowView: View {
       Text(
         "Side chat from here"
           + (mark.messages > 0 ? ", \(mark.messages) message\(mark.messages == 1 ? "" : "s")" : ""))
+      switch mark.state {
+      case .working: Text("Still working").foregroundStyle(NodStyle.muted)
+      case .needsYou: NodNeedsYou(text: "Needs your approval")
+      case nil: EmptyView()
+      }
       Button("Open") { store.send(.delegate(.sideChatReopened(mark.id))) }
         .buttonStyle(NodLinkButtonStyle())
         .padding(.leading, 6)

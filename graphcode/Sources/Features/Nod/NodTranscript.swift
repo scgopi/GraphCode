@@ -103,6 +103,7 @@ struct NodTranscript: Equatable {
   /// Accepted with `delivery: queue` while a turn was running; each one starts a turn of
   /// its own once the current one ends.
   private(set) var queued: [NodEvent.UserMessage] = []
+  private(set) var messagesReceived = 0
   private(set) var lastGoalCheck: NodEvent.GoalCheck?
   private(set) var lastGoalCheckAt: Date?
   /// How many goal checks have run, for the header's "checked 2×".
@@ -182,7 +183,9 @@ struct NodTranscript: Equatable {
   private mutating func applyContent(_ event: NodEvent) {
     let openTurn = currentTurn?.number ?? turns.last?.number ?? 0
     switch event {
-    case .userMessage(let message): receive(message)
+    case .userMessage(let message):
+      messagesReceived += 1
+      receive(message)
     case .assistantText(let text): appendText(text)
     case .toolCall(let call):
       append(.tool(ToolCard(call: call, startedAt: lastAt)), toTurn: call.turn)

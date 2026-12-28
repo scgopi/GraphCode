@@ -70,6 +70,7 @@ struct SidePanelFeatureTests {
     let lock = NSLock()
     var started: [SideChatLaunch] = []
     var stopped: [UUID] = []
+    var finishing: [UUID] = []
     var discarded: [UUID] = []
     var killed: [UUID] = []
     var retiredPages: [UUID] = []
@@ -110,6 +111,7 @@ struct SidePanelFeatureTests {
       $0.sideChatClient = SideChatClient(
         start: { launch in calls.note { $0.started.append(launch) } },
         stop: { ids in calls.note { $0.stopped += ids } },
+        finish: { ids in calls.note { $0.finishing += ids } }, isRunning: { _ in false },
         discard: { id in calls.note { $0.discarded.append(id) } })
       $0.nodClient = NodClient(
         events: { _ in AsyncStream { $0.finish() } },
@@ -197,8 +199,12 @@ struct SidePanelFeatureTests {
     await store.send(.side(.opened(.chat)))
     let used = try #require(store.state.layout.side.tabs.first?.id)
     await store.send(.side(.chatAppeared(used)))
-    await store.send(
-      .sideChats(.element(id: used, action: .eventsReceived(NodLog.monetization.records))))
+    var log = NodLog()
+    log.session()
+    log.user("Why cents?", id: "s1")
+    log.turn(1)
+    log.endTurn(1)
+    await store.send(.sideChats(.element(id: used, action: .eventsReceived(log.records))))
     await store.send(.side(.tabClosed(used)))
     #expect(calls.stopped == [used])
     #expect(store.state.layout.side.closedChats.map(\.id) == [used])

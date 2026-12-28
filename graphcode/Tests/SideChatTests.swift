@@ -85,6 +85,54 @@ struct SideChatTests {
   }
 
   @Test
+  func aBusyRuntimeEndsAfterItsQueueUnlessItIsOpenedAgain() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("side-chat-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let script = folder.appendingPathComponent("graphcode-nod")
+    try "#!/bin/sh\ncat > /dev/null\n".write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    NodRuntimeLocator.binaryOverride = script
+    NodRuntimeLocator.rampOverride = true
+    let launch = launch()
+    let state = NodRuntimeLocator.stateDirectory(forNodeID: launch.id)
+    let processes = SideChatProcesses()
+    defer {
+      processes.stop([launch.id])
+      NodRuntimeLocator.binaryOverride = nil
+      NodRuntimeLocator.rampOverride = nil
+      try? FileManager.default.removeItem(at: folder)
+      try? FileManager.default.removeItem(at: state)
+    }
+    try processes.start(launch)
+    let events = state.appendingPathComponent(NodProtocol.eventsFileName)
+    var log = NodLog()
+    log.session()
+    log.user("First", id: "u1")
+    log.turn(1)
+    log.user("Second", id: "u2")
+    try log.jsonLines.write(to: events)
+    processes.finish([launch.id], checkingEvery: .milliseconds(50))
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(processes.isRunning(launch.id), "in the middle of a turn")
+
+    log.endTurn(1)
+    try log.jsonLines.write(to: events)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(processes.isRunning(launch.id), "a message still waits")
+
+    try processes.start(launch)
+    log.turn(2)
+    log.endTurn(2)
+    try log.jsonLines.write(to: events)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(processes.isRunning(launch.id), "it was opened again")
+
+    processes.finish([launch.id], checkingEvery: .milliseconds(50))
+    #expect(await until { !processes.isRunning(launch.id) })
+  }
+
+  @Test
   func aRuntimeThatCannotStartSaysWhy() async throws {
     let folder = FileManager.default.temporaryDirectory
       .appendingPathComponent("side-chat-\(UUID())", isDirectory: true)
