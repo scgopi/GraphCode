@@ -85,7 +85,7 @@ struct SideWordsClient: Sendable {
 
   private static func ask(_ prompt: String) async -> String? {
     guard let nod = NodRuntimeLocator.binaryURL() else { return nil }
-    let settings = GraphcodeSettingsStore.load().nod
+    let settings = GraphcodeSettingsStore.load().nod.withoutAPerson
     var arguments = ["--print=-", "--engine", settings.engine.rawValue]
     if settings.goalEvaluatorModel != nil, let model = settings.resolvedGoalEvaluatorModel {
       arguments += ["--model", model.id]

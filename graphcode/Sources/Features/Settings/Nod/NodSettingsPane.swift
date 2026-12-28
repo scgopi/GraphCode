@@ -68,40 +68,50 @@ struct NodSettingsPane: View {
       Text("Engine & models")
     } footer: {
       Text(
-        "New loops use the selected engine. Existing loops keep the engine they started on."
+        isOnlyForChats
+          ? "New Main chats use \(settings.engine.displayName). Every other loop goes on without "
+            + "you, so it uses \(settings.start(for: .goalBased).engine.displayName). "
+            + "Existing loops keep the engine they started on."
+          : "New loops use the selected engine. Existing loops keep the engine they started on."
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
     }
   }
 
+  private var isOnlyForChats: Bool { settings.engine.isOnlyForChats }
+
   private var modelsSection: some View {
     Section {
-      ForEach(LoopType.allCases, id: \.self) { loopType in
+      ForEach(isOnlyForChats ? [.sketch] : LoopType.allCases, id: \.self) { loopType in
         Picker(loopType.displayName, selection: modelBinding(for: loopType)) {
           modelOptions(
             stored: settings.model(for: loopType), otherwise: otherwise(for: loopType))
         }
       }
-      Picker("Composite children", selection: $settings.compositeChildModel) {
-        modelOptions(
-          stored: settings.compositeChildModel,
-          otherwise: otherwise(for: .goalBased, isCompositeChild: true))
-      }
-      Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
-        modelOptions(
-          stored: settings.goalEvaluatorModel,
-          otherwise: settings.recommendedGoalEvaluatorModel.map {
-            String(localized: "Not chosen: \($0.displayName)")
-          } ?? String(localized: "Not chosen: same as the chat"))
+      if !isOnlyForChats {
+        Picker("Composite children", selection: $settings.compositeChildModel) {
+          modelOptions(
+            stored: settings.compositeChildModel,
+            otherwise: otherwise(for: .goalBased, isCompositeChild: true))
+        }
+        Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
+          modelOptions(
+            stored: settings.goalEvaluatorModel,
+            otherwise: settings.recommendedGoalEvaluatorModel.map {
+              String(localized: "Not chosen: \($0.displayName)")
+            } ?? String(localized: "Not chosen: same as the chat"))
+        }
       }
     } header: {
       Text("Default model per loop type")
     } footer: {
       Text(
-        "Each provider keeps its own models. A model picked in the new-loop menu wins. The goal "
-          + "evaluator checks each clause of a goal every time Nod tries to stop, so a fast "
-          + "model is usually enough."
+        "Each provider keeps its own models. A model picked in the new-loop menu wins."
+          + (isOnlyForChats
+            ? ""
+            : " The goal evaluator checks each clause of a goal every time Nod tries to stop, so "
+              + "a fast model is usually enough.")
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
@@ -249,7 +259,7 @@ struct NodSettingsPane: View {
           + "stops and says so on its card. Copilot reports premium requests instead of "
           + "dollars and is capped by its plan."
           + (NodEngine.offered.contains(where: \.isInstalledProgram)
-            ? " Codex and OpenCode report tokens only: their limit counts in every chat." : "")
+            ? " Your own programs report tokens only: their limit counts in every chat." : "")
       )
       .font(.caption2)
       .foregroundStyle(.secondary)

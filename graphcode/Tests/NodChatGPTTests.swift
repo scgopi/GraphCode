@@ -138,6 +138,7 @@ struct NodChatGPTTests {
             engine: .codex, status: chatGPT.account?.canUsePlan == true ? .signedIn : status,
             models: []),
           NodEngineOffer(engine: .openCode, status: .notInstalled, models: []),
+          NodEngineOffer(engine: .antigravity, status: status, models: []),
         ]
       },
       chatGPT: chatGPT.client, wasPlanNoteShown: { seen.value },

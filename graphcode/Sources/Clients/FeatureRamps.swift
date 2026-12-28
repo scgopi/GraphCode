@@ -32,12 +32,13 @@ enum FeatureRamps {
     /// GraphCode Nod, the chat-native backend. Beta-only: every surface that offers Nod
     /// (setup, Settings › Agents, the agent menu) checks this as well as `isSpiked`.
     case nod
-    /// Codex and OpenCode as Nod engines. The runtime reads them through
+    /// Codex, OpenCode and Antigravity as Nod engines. The runtime reads them through
     /// `publishNodEngineFlags`.
     /// Not `nodCodex`, which has to stay at 0: 0.1.94-beta3 reads it, and would use the
     /// sign-in of the person's own Codex.
     case nodCodexPlan
     case nodOpenCode
+    case nodAntigravity
     /// Sessions named after their loop's title. Beta-only; `graphcoded` reads it through
     /// `publishSessionNamingFlag`.
     case sessionNaming
@@ -51,8 +52,8 @@ enum FeatureRamps {
     /// the kill switch the moment it shipped ahead of the deployed file.
     var legacyRawValue: String? {
       switch self {
-      case .codespaces, .codespaceMultiplex, .nod, .nodCodexPlan, .nodOpenCode, .sessionNaming,
-        .remoteDaemons:
+      case .codespaces, .codespaceMultiplex, .nod, .nodCodexPlan, .nodOpenCode, .nodAntigravity,
+        .sessionNaming, .remoteDaemons:
         return nil
       case .mailroom: return "artifactory"
       }
@@ -68,7 +69,7 @@ enum FeatureRamps {
       case .mailroom: return ["beta": 100, "stable": 100]
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
-      case .nodCodexPlan, .nodOpenCode: return ["beta": 0, "stable": 0]
+      case .nodCodexPlan, .nodOpenCode, .nodAntigravity: return ["beta": 0, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
       case .remoteDaemons: return ["beta": 100, "stable": 100]
       }
@@ -229,6 +230,7 @@ extension NodEngine {
     case .claudeAgentSDK, .copilotSDK: return nil
     case .codex: return .nodCodexPlan
     case .openCode: return .nodOpenCode
+    case .antigravity: return .nodAntigravity
     }
   }
 

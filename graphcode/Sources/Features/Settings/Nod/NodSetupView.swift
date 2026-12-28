@@ -42,7 +42,7 @@ struct NodSetupView: View {
         switch model.settings.engine {
         case .claudeAgentSDK: NodClaudeSignInSection(model: model)
         case .copilotSDK: NodCopilotSignInCard(model: model)
-        case .codex, .openCode:
+        case .codex, .openCode, .antigravity:
           NodProgramSignIn(model: model, engine: model.settings.engine) { EmptyView() }
             .id(model.settings.engine)
         }
@@ -127,7 +127,7 @@ struct NodEngineCard: View {
       return "Your Copilot plan's models, billed to that seat. Sign in with GitHub."
     case .codex:
       return "Your ChatGPT plan, through the Codex on this Mac. Only for chats you are present in."
-    case .openCode:
+    case .openCode, .antigravity:
       return "Uses the \(engine.displayName) on this Mac and the sign-in it keeps. "
         + "Only for chats you are present in."
     }

@@ -125,6 +125,7 @@ struct NodModelMenu: View {
 
   var body: some View {
     let cost = NodChatPresentation.costLabel(for: store.transcript)
+    let planLeft = NodChatPresentation.planLeft(for: store.transcript)
     VStack(alignment: .leading, spacing: 0) {
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
@@ -132,7 +133,7 @@ struct NodModelMenu: View {
           ownModels
           leftOut(store.engine)
           if store.state.canChangeEngine {
-            ForEach(store.engineOffers.filter { $0.engine != store.engine }) { offer in
+            ForEach(store.state.otherEngines) { offer in
               NodMenuLine()
               group(offer)
             }
@@ -156,13 +157,16 @@ struct NodModelMenu: View {
         NodMenuLine()
         NodPlanRows(store: store, onDone: onDone)
       }
-      if let cost {
+      if cost != nil || !planLeft.isEmpty {
         NodMenuLine()
-        Text("This chat has used \(cost)")
-          .font(.nod(size: 12.5))
-          .foregroundStyle(NodStyle.secondary)
-          .padding(.horizontal, 9)
-          .padding(.vertical, 6)
+        VStack(alignment: .leading, spacing: 4) {
+          if let cost { Text("This chat has used \(cost)") }
+          ForEach(planLeft, id: \.self) { Text($0) }
+        }
+        .font(.nod(size: 12.5))
+        .foregroundStyle(NodStyle.secondary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
       }
     }
     .padding(6)
@@ -176,7 +180,8 @@ struct NodModelMenu: View {
     if let choice = store.state.newChatChoice {
       NodMenuLine()
       NodChoiceRow(
-        title: String(localized: "Use for new chats"), detail: newChatsDetail(choice, kind),
+        title: String(localized: "Use for new chats"),
+        detail: Self.newChatsDetail(choice, kind, now: store.defaults?.engine),
         detailLines: 4,
         isOn: false
       ) { store.send(.message(.useForNewChatsTapped)) }
@@ -190,9 +195,9 @@ struct NodModelMenu: View {
     }
   }
 
-  private func newChatsDetail(_ choice: NodStart, _ kind: String) -> String {
+  static func newChatsDetail(_ choice: NodStart, _ kind: String, now: NodEngine?) -> String {
     let model = choice.model.displayName
-    guard choice.engine != store.defaults?.engine else {
+    guard choice.engine != now, !choice.engine.isOnlyForChats else {
       return String(localized: "New \(kind) loops will start with \(model).")
     }
     let provider = choice.engine.title
@@ -207,6 +212,7 @@ struct NodModelMenu: View {
     case .copilotSDK: return "GitHub Copilot"
     case .codex: return "Codex, using ChatGPT plan"
     case .openCode: return "OpenCode, with your own sign-in"
+    case .antigravity: return "Antigravity, with your own sign-in"
     }
   }
 

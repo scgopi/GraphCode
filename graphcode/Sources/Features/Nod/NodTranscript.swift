@@ -246,7 +246,10 @@ struct NodTranscript: Equatable {
     finishedPremiumRequests = totalPremiumRequests
     usage?.costUSD = nil
     usage?.premiumRequests = nil
-    if let session, session.engine != started.engine { forgetMarks() }
+    if let session, session.engine != started.engine {
+      forgetMarks()
+      usage?.planLeft = nil
+    }
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID)
     clearFailure([.signInExpired, .engineError, .engineUnavailable])

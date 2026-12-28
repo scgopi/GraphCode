@@ -101,7 +101,7 @@ struct NodChatPaneView: View {
     NodSignInView(
       model: NodSetupModel(), engine: store.signInEngine ?? store.engine,
       isEngineFixed: store.transcript.hasTurns || store.side != nil,
-      setsDefault: store.signInEngine == nil,
+      setsDefault: store.signInEngine == nil, isMainChat: store.loopType == .sketch,
       onSignedIn: { store.send(.signedIn) }, onLater: { store.send(.signInDeferred) }
     )
     .id(store.signInEngine)

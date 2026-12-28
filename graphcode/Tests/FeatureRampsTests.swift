@@ -133,11 +133,19 @@ struct NodRampTests {
           installID: UUID().uuidString))
     }
     #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
+    for channel in ["beta", "stable"] {
+      for _ in 0..<20 {
+        #expect(
+          !FeatureRamps.isEnabled(
+            .nodAntigravity, configuration: configuration, channel: channel,
+            installID: UUID().uuidString))
+      }
+    }
   }
 
   @Test
   func anEngineOfTheirsIsOffWithoutTheWebsite() {
-    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodOpenCode] {
+    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodOpenCode, .nodAntigravity] {
       for channel in ["beta", "stable"] {
         #expect(
           !FeatureRamps.isEnabled(
@@ -145,6 +153,9 @@ struct NodRampTests {
       }
     }
     #expect(NodEngine.claudeAgentSDK.ramp == nil && NodEngine.copilotSDK.ramp == nil)
+    #expect(NodEngine.antigravity.ramp == .nodAntigravity)
+    #expect(NodRuntimeLocator.engineFlag(.antigravity).lastPathComponent == "antigravity.on")
+    #expect(NodEngine.allCases.allSatisfy { !$0.isInstalledProgram || $0.ramp != nil })
   }
 
   @Test
@@ -156,6 +167,7 @@ struct NodRampTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let codex = root.appendingPathComponent("nod/codex-plan.on").path
     let openCode = root.appendingPathComponent("nod/opencode.on").path
+    let antigravity = root.appendingPathComponent("nod/antigravity.on").path
 
     func refresh(_ version: String, codex: Int) async {
       await FeatureRamps.refresh(
@@ -180,6 +192,7 @@ struct NodRampTests {
     // The name 0.1.94-beta3 looks for.
     #expect(
       !FileManager.default.fileExists(atPath: root.appendingPathComponent("nod/codex.on").path))
+    #expect(!FileManager.default.fileExists(atPath: antigravity))
     await refresh("0.2.0", codex: 100)
     #expect(!FileManager.default.fileExists(atPath: codex))
     await refresh("0.2.0-beta1", codex: 100)

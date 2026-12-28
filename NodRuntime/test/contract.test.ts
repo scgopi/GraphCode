@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { planLeft } from "../src/antigravityEngine";
 import { EventLog } from "../src/eventLog";
 import { parseCommand, type NodEvent } from "../src/protocol";
 
@@ -13,6 +14,7 @@ const everyEvent: NodEvent[] = [
   { type: "sessionStarted", engine: "copilot", model: "gpt-5", conversationID: "c", resumed: true },
   { type: "sessionStarted", engine: "codex", model: "gpt-5.6-luna", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "opencode", model: "default", conversationID: "c", resumed: false },
+  { type: "sessionStarted", engine: "antigravity", model: "gemini-4-carbon", conversationID: "c", resumed: false },
   { type: "turnStarted", turn: 1, origin: "goalCheck" },
   { type: "userMessage", id: "u", text: "hi", delivery: "queue", attachments: [{ kind: "file", reference: "A.swift" }], fromNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
   { type: "assistantText", turn: 1, messageID: "m", delta: "Found it.", final: true },
@@ -27,6 +29,7 @@ const everyEvent: NodEvent[] = [
   { type: "turnEnded", turn: 1, filesChanged: 1, added: 2, removed: 1, summary: "s" },
   { type: "turnEnded", turn: 2, filesChanged: 0, added: 0, removed: 0, stopped: true, cut: true },
   { type: "usage", inputTokens: 10, outputTokens: 5, costUSD: 0.01, premiumRequests: 1, contextUsed: 0.42 },
+  { type: "usage", inputTokens: 10, outputTokens: 5, contextUsed: 0.42, planLeft: planLeft("- **Gemini Models**\n  - Weekly Limit Remaining: 99% (resets 2027-01-04 13:18 PST)\n")! },
   { type: "planProposed", planID: "p", title: "t", steps: [{ id: "1", text: "x", files: [], editedByHuman: false }] },
   { type: "planProposed", planID: "p2", title: "t", steps: [], version: 2, changes: ["step 1 uses SQLite"] },
   { type: "planResolved", planID: "p", mode: "composite", steps: 4, loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
