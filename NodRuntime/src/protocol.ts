@@ -3,7 +3,7 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type NodEngineKind = "claude" | "copilot";
+export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode";
 export type NodDelivery = "queue" | "steer";
 export type NodTurnOrigin = "user" | "queue" | "steer" | "handoff" | "mail" | "timer" | "goalCheck";
 export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "messageLoop" | "mcpTool";
@@ -15,7 +15,8 @@ export type NodFailureKind =
   | "contextFull"
   | "spendCap"
   | "permissionUnavailable"
-  | "engineError";
+  | "engineError"
+  | "engineUnavailable";
 
 export interface NodAttachment {
   kind: "file" | "image" | "loopTranscript";

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decideAutomatically, isOwnMailRead, isPlainRead, judgePrompt, needsHuman, parseAutoVerdict } from "../src/autoDecider";
+import { decideAutomatically, isOwnMailRead, isPlainRead, judgePrompt, needsHuman, parseAutoVerdict, isProtected } from "../src/autoDecider";
 import { EventLog } from "../src/eventLog";
 import { serverName } from "../src/mcp";
 import { PermissionGate } from "../src/permissions";
@@ -34,6 +34,13 @@ function setup(answer: string | (() => Promise<string>), overrides: Partial<NodS
   });
   return { gate, records, prompts, settings, types: () => records.map((r) => r.type) };
 }
+
+test("files that change what an agent may do are protected", () => {
+  for (const path of [".codex/config.toml", ".codex/rules/default.rules", ".opencode/plugins/a.ts", "opencode.json", "app/opencode.jsonc", ".agents/hooks.json"]) {
+    expect([path, isProtected(path)]).toEqual([path, true]);
+  }
+  expect(isProtected("docs/opencode.json.md")).toBe(false);
+});
 
 describe("auto mode at the gate", () => {
   test("a plain read runs without a human or a model", async () => {

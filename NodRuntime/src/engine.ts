@@ -39,7 +39,15 @@ export interface UsageReport {
 export interface ToolRequest {
   intent: ToolIntent;
   /** For an edit the runtime can stage: the file and its full content afterwards. */
-  edit?: { path: string; after: string };
+  edit?: FileEdit;
+  /** One approval that covers several files. Every file is shown, or the runtime refuses them all. */
+  edits?: FileEdit[];
+}
+
+export interface FileEdit {
+  path: string;
+  /** The whole file afterwards; `undefined` when the edit deletes it. */
+  after: string | undefined;
 }
 
 export type Authorization =
@@ -108,7 +116,13 @@ export interface Engine {
   readonly canFork: boolean;
   /** Whether helpers come through `helper`; otherwise the call that starts one is a step like any other. */
   readonly reportsHelpers: boolean;
+  /** Reports no dollars, so a token limit counts instead of the dollar cap. */
+  readonly countsTokens?: boolean;
   start(options: EngineStart): Promise<EngineSession>;
+  /** Called before each turn. Returns the session when this opened one that `start` could not. */
+  wake?(): Promise<EngineSession | undefined>;
+  /** False while the engine could not open, and so was sent nothing. */
+  readonly isReady?: boolean;
   /** Runs one turn to its end. Only one turn runs at a time. */
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
   /** Where the conversation stood before the newest turn, and where it stands now, when known. */

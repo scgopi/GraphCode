@@ -13,7 +13,7 @@ misread.
 graphcode starts `graphcode-nod` inside the node's zmx session:
 
 ```
-graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot --loop-type main|goal|timed|turn|composite
+graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode --loop-type main|goal|timed|turn|composite
               [--model <id>] [--goal-file <path>] [--inherit <path>] [--unattended]
               [--briefing <path>] [--prompt <text>] [--resume <conversation-id>]
 ```
@@ -28,7 +28,15 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot --loop-type ma
 - `--inherit <path>` hands a fresh composite child or fork the brief it starts from. It is
   never passed on `--resume`.
 - `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
-  only. It wins over `--engine`, and `--model` is then left out.
+  only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
+  is the model chosen with it.
+- `codex` and `opencode` run a program the person installed and signed in to. Each needs its
+  own switch, `<support-dir>/nod/<engine>.on`, a version that is not older than the tested
+  range, and a person present. Without one of these the chat starts, sends nothing, and
+  every message answers with `engineUnavailable` (or `signInExpired`) until it is put right.
+  The words of a message that was not sent go out with the next one.
+- `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
+  fit?, problem?, models[]}]}` for these programs.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
@@ -46,7 +54,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude`/`copilot`), `model`, `conversationID`, `resumed` | first line of every run |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode`), `model`, `conversationID`, `resumed` | first line of every run |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`) | |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
@@ -76,7 +84,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
-| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
+| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
 ## Commands — `control.sock`
 

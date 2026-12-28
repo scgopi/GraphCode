@@ -720,6 +720,7 @@ extension AppFeature {
       // until this lands, and a failure keeps the last good configuration.
       .run { _ in
         await FeatureRamps.refresh()
+        await NodEngineOffers.refresh()
         // The connection was announced before the ramps were known.
         guard RemoteDaemons.isServing else { return }
         try? await orchestratorClient.send(

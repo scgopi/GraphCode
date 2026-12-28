@@ -98,38 +98,51 @@ struct NodModeMenu: View {
   }
 }
 
+/// Every model Nod can use, in one group per engine. The chat's own group is open.
 struct NodModelMenu: View {
   let store: StoreOf<NodChatFeature>
   var showsEffort = false
   let onDone: () -> Void
 
+  @State private var opened: NodEngine?
+  @State private var listHeight: CGFloat = 0
+
+  init(
+    store: StoreOf<NodChatFeature>, showsEffort: Bool = false, opened: NodEngine? = nil,
+    onDone: @escaping () -> Void
+  ) {
+    self.store = store
+    self.showsEffort = showsEffort
+    self.onDone = onDone
+    _opened = State(initialValue: opened)
+  }
+
   var body: some View {
-    let chosen = NodChatPresentation.modelLabel(store.model, engine: store.engine)
     let cost = NodChatPresentation.costLabel(for: store.transcript)
     VStack(alignment: .leading, spacing: 0) {
-      NodMenuHeader(
-        title: store.engine == .claudeAgentSDK ? "Claude, with your API key" : "GitHub Copilot")
-      ForEach(NodModelCatalog.models(for: store.engine)) { model in
-        NodChoiceRow(title: model.displayName, isOn: model.displayName == chosen) {
-          store.send(.modelChosen(model.id))
-          onDone()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          NodMenuHeader(title: title(of: store.engine))
+          ownModels
+          if store.state.canChangeEngine {
+            ForEach(store.engineOffers.filter { $0.engine != store.engine }) { offer in
+              NodMenuLine()
+              group(offer)
+            }
+          }
+        }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.size.height
+        } action: {
+          listHeight = $0
         }
       }
+      .frame(height: min(listHeight, 420))
+      .scrollBounceBehavior(.basedOnSize)
       if showsEffort, !store.state.efforts.isEmpty {
         NodMenuLine()
         NodMenuHeader(title: "How long it thinks")
         NodEffortRows(store: store, onDone: onDone)
-      }
-      if store.transcript.hasTurns, !store.transcript.isRunning, store.side == nil {
-        NodMenuLine()
-        NodMenuRow(
-          symbol: "arrow.left.arrow.right",
-          title: Text(
-            store.engine == .claudeAgentSDK ? "Use GitHub Copilot instead" : "Use Claude instead")
-        ) {
-          store.send(.message(.engineChosen(store.engine.other)))
-          onDone()
-        }
       }
       if let cost {
         NodMenuLine()
@@ -141,8 +154,61 @@ struct NodModelMenu: View {
       }
     }
     .padding(6)
-    .frame(width: 300)
+    .frame(width: 320)
     .background(NodTokens.Palette.surfaceMenu)
+    .onAppear { store.send(.message(.enginesWanted)) }
+  }
+
+  private func title(of engine: NodEngine) -> String {
+    switch engine {
+    case .claudeAgentSDK: return "Claude, with your API key"
+    case .copilotSDK: return "GitHub Copilot"
+    case .codex: return "Codex, with your own sign-in"
+    case .openCode: return "OpenCode, with your own sign-in"
+    }
+  }
+
+  private var ownModels: some View {
+    let chosen = NodChatPresentation.modelLabel(store.model, engine: store.engine)
+    return ForEach(NodModelCatalog.models(for: store.engine)) { model in
+      NodChoiceRow(title: model.displayName, isOn: model.displayName == chosen) {
+        store.send(.modelChosen(model.id))
+        onDone()
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func group(_ offer: NodEngineOffer) -> some View {
+    let isOpen = opened == offer.engine
+    NodMenuRow(
+      symbol: isOpen ? "chevron.down" : "chevron.right", title: Text(offer.title),
+      hint: offer.statusWords
+    ) { opened = isOpen ? nil : offer.engine }
+    .accessibilityValue(isOpen ? "Open" : "Closed")
+    if isOpen {
+      if let help = offer.help {
+        Text(help)
+          .font(.nod(size: 12.5))
+          .foregroundStyle(NodStyle.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(EdgeInsets(top: 4, leading: 33, bottom: 6, trailing: 9))
+      }
+      switch offer.status {
+      case .signedIn:
+        ForEach(offer.models) { model in
+          NodChoiceRow(title: model.displayName, isOn: false) { choose(offer.engine, model.id) }
+        }
+      case .notSignedIn, .notInstalled:
+        NodChoiceRow(title: "Set up \(offer.title)", isOn: false) { choose(offer.engine, nil) }
+      case .unusable, .unknown: EmptyView()
+      }
+    }
+  }
+
+  private func choose(_ engine: NodEngine, _ model: String?) {
+    store.send(.message(.engineChosen(engine, model: model)))
+    onDone()
   }
 }
 
@@ -222,6 +288,7 @@ struct NodChoiceRow: View {
 }
 
 extension NodEngine {
+  /// What a rejected Claude key or Copilot sign-in can be swapped for.
   var other: NodEngine { self == .claudeAgentSDK ? .copilotSDK : .claudeAgentSDK }
 }
 

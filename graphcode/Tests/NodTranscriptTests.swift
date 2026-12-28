@@ -174,6 +174,9 @@ struct NodTranscriptTests {
 
     log.failure("spendCap", "Nightly deps hit its $2.00 cap this run.")
     #expect(notice(log) == .spendCap("$2.00"))
+    log.failure("spendCap", "This run reached your limit of 20,000 tokens. Nod stopped in turn 1.")
+    #expect(notice(log) == .spendCap("20,000 tokens"))
+    #expect(notice(log)?.title == "This run reached your limit of 20,000 tokens")
     log.turn(2)
     #expect(notice(log) == .nearlyFull(percent: 82))
 

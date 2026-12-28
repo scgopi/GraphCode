@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, relative } from "node:path";
 import { applyHunk, hunkHeader, hunks, hunkStats, type Hunk } from "./diff";
+import type { FileEdit } from "./engine";
 import type { EventLog } from "./eventLog";
 import { realPath } from "./permissions";
 import type { NodHunkDecision } from "./protocol";
@@ -61,18 +62,21 @@ export class HunkStager {
    * hunk has a decision — at once in auto mode.
    */
   async stageEdit(file: string, after: string, turn: number, auto: boolean): Promise<EditOutcome> {
-    const before = readOr(file);
-    const staged = hunks(before, after).map((hunk) => this.stage(file, hunk, turn, auto, !existsSync(file)));
+    return this.stageEdits([{ path: file, after }], turn, auto);
+  }
+
+  /** One edit in several files: the agent's tool writes all of them or, when any part was refused, none. */
+  async stageEdits(edits: FileEdit[], turn: number, auto: boolean): Promise<EditOutcome> {
+    const perFile = edits.map(({ path, after }) => ({
+      path,
+      isDeleted: after === undefined,
+      staged: hunks(readOr(path), after ?? "").map((hunk) => this.stage(path, hunk, turn, auto, !existsSync(path))),
+    }));
+    const staged = perFile.flatMap((file) => file.staged);
     if (auto) return { allAccepted: true, hunks: staged, feedback: "" };
     await Promise.all(staged.map((h) => this.decided(h.id)));
     const result = outcome(staged, this.worktree);
-    if (!result.allAccepted) {
-      // Applied to the file as it is now, so a human's edit made meanwhile survives.
-      const current = readOr(file);
-      let text = current;
-      for (const h of staged.filter((h) => h.state === "accepted")) text = applyHunk(text, h.hunk);
-      if (text !== current) writeFile(file, text);
-    }
+    if (!result.allAccepted) for (const file of perFile) writeAccepted(file);
     return result;
   }
 
@@ -182,6 +186,16 @@ export class HunkStager {
     if (this.staged.get(id)?.state !== "pending") return Promise.resolve();
     return new Promise((resolve) => this.waiters.set(id, resolve));
   }
+}
+
+function writeAccepted({ path, isDeleted, staged }: { path: string; isDeleted: boolean; staged: StagedHunk[] }): void {
+  // Applied to the file as it is now, so a human's edit made meanwhile survives.
+  const current = readOr(path);
+  let text = current;
+  for (const h of staged.filter((h) => h.state === "accepted")) text = applyHunk(text, h.hunk);
+  if (text === current) return;
+  if (text === "" && isDeleted) rmSync(path);
+  else writeFile(path, text);
 }
 
 function outcome(staged: StagedHunk[], worktree: string): EditOutcome {
