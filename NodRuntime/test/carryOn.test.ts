@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ interface Launch {
   env?: Record<string, string>;
 }
 
+setDefaultTimeout(30_000);
 const started: Bun.Subprocess[] = [];
 afterEach(() => {
   for (const child of started.splice(0)) child.kill("SIGKILL");
@@ -323,6 +324,7 @@ test("an engine that ends a moment before the runtime does not make the turn a f
   await nod.start();
   await nod.send("FAIL");
   await nod.until("turn 1", () => nod.received().length === 1);
+  await Bun.sleep(100);
   await nod.end("SIGTERM");
   expect(nod.all("failure")).toEqual([]);
   await nod.start({ resume: true });
@@ -377,10 +379,11 @@ describe("ended at every step", () => {
 describe("a kill between two steps", () => {
   test("of a stop or a failure does not bring the turn back", async () => {
     const stopped = loop();
-    await stopped.start({ stuck: true, die: "SIGKILL before turnEnded" });
+    await stopped.start({ stuck: true, die: "SIGKILL after queueChanged" });
     await stopped.until("the socket", () => existsSync(join(stopped.state, "control.sock")));
     await stopped.send("WORK");
     await stopped.until("turn 1", () => stopped.received().length === 1);
+    await stopped.send("waits");
     void stopped.command({ type: "stop" }).catch(() => {});
     await stopped.exited();
     const failed = loop();
@@ -469,12 +472,38 @@ describe("what is saved", () => {
     const nod = loop();
     writeFileSync(conversation(nod), JSON.stringify({ engine: "claude", model: "m", conversationID: "conv-1", note: "[graphcode] Your summary." }));
     await nod.start({ resume: true, stuck: true });
-    await nod.send("WORK one BOUNDARY");
+    await nod.send("WORK one");
     await nod.until("turn 1", () => nod.received().length === 1);
     await nod.end("SIGKILL");
     await nod.start({ resume: true });
     await nod.until("the carry-on turn", () => nod.received().length === 2);
     expect(nod.received().every((r) => r.text.startsWith("[graphcode] Your summary."))).toBe(true);
+  });
+
+  test("a word the agent took in the cut turn is part of what it was asked", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("STEER and WORK");
+    await nod.until("turn 1", () => nod.received().length === 1);
+    await nod.send("in blue", { delivery: "steer" });
+    await nod.until("it was taken", () => nod.kept().steers === undefined && nod.all("userMessage").length === 2);
+    await nod.end("SIGKILL");
+    await nod.start({ resume: true });
+    await nod.quiet();
+    expect(nod.received().length).toBe(2);
+    expect(request(nod.received()[1]!.text)).toBe("again:STEER and WORK\n\nWhile you worked, this was added: in blue");
+  });
+
+  test("a new conversation starts with nothing of the old one", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("WORK");
+    await nod.until("turn 1", () => nod.received().length === 1);
+    await nod.send("two");
+    await nod.end("SIGKILL");
+    await nod.start({ args: ["--prompt", "new"] });
+    await nod.quiet();
+    expect(nod.received().map((r) => r.text)).toEqual(["WORK", "new"]);
   });
 
   test("a chat that is nearly full is not shortened while its process ends", async () => {

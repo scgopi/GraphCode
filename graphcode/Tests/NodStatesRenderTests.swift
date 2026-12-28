@@ -181,6 +181,16 @@ struct NodStatesRenderTests {
     stopped.add(
       "turnEnded", ["turn": 1, "filesChanged": 2, "added": 9, "removed": 1, "stopped": true])
     try await render("state-stopped", width: 900, height: 600, pane(store(stopped)))
+    var cut = log(ending: false)
+    cut.user("Then write the release note.", id: "waits")
+    cut.add(
+      "turnEnded",
+      ["turn": 1, "filesChanged": 2, "added": 9, "removed": 1, "stopped": true, "cut": true])
+    cut.session()
+    try await render("state-cut", width: 900, height: 600, pane(store(cut)))
+    cut.turn(2, origin: "steer")
+    cut.say("The type and its test are there. What is left is the shortcut.", turn: 2, id: "on")
+    try await render("state-carried-on", width: 900, height: 600, pane(store(cut)))
   }
 
   @Test

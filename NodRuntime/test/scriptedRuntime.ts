@@ -35,7 +35,7 @@ class ScriptedEngine extends FakeEngine {
     appendFileSync(received, JSON.stringify({ text, attachments }) + "\n");
     this.queueTurn(async (cb) => {
       cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: text.includes("FULL") ? 0.96 : 0.1 });
-      if (text.includes("BOUNDARY")) cb.takeSteer();
+      while (stuck && text.includes("STEER") && !cb.takeSteer()) await Bun.sleep(10);
       if (text.includes("ASK")) await cb.askQuestions([{ id: "1", text: "Which?", multiple: false, options: [{ label: "A" }] }]);
       if (text.includes("PERMIT")) await cb.authorize({ intent: { kind: "shell", command: "git push" } });
       if (stuck && text.includes("COMMAND")) {
