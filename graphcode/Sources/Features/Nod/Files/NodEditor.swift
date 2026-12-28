@@ -75,16 +75,26 @@ enum NodEditor {
   ]
 
   static func open(_ url: URL, line: Int?) {
-    guard isPlainFile(url), let editor = editor() else { return reveal(url) }
-    let link = line.flatMap { link(url, line: $0, editor: desk.identifier(editor)) }
-    desk.open(link ?? url, editor)
+    guard isPlainFile(url), let app = Self.editor() else { return reveal(url) }
+    var target: URL = url
+    if let line, let atLine = Self.link(url, line: line, editor: desk.identifier(app)) {
+      target = atLine
+    }
+    desk.open(target, app)
   }
 
   /// The person's editor for source code, then for text, then any other editor there is.
   static func editor() -> URL? {
     let kinds: [UTType] = [.swiftSource, .sourceCode, .plainText]
-    let candidates = kinds.compactMap(desk.app) + kinds.flatMap(desk.apps)
-    return candidates.first { desk.identifier($0).map(editors.contains) == true }
+    var candidates: [URL] = []
+    for kind in kinds {
+      if let app = desk.app(kind) { candidates.append(app) }
+    }
+    for kind in kinds { candidates.append(contentsOf: desk.apps(kind)) }
+    for app in candidates {
+      if let identifier = desk.identifier(app), editors.contains(identifier) { return app }
+    }
+    return nil
   }
 
   /// Folders, app bundles and other packages are not, also behind a symbolic link.
@@ -95,7 +105,7 @@ enum NodEditor {
   }
 
   static func link(_ url: URL, line: Int, editor: String?) -> URL? {
-    guard let scheme = editor.flatMap({ schemes[$0] }) else { return nil }
+    guard let editor, let scheme = schemes[editor] else { return nil }
     return URL(string: "\(scheme)://file\(url.path(percentEncoded: true)):\(line)")
   }
 
