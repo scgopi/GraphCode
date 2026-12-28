@@ -100,6 +100,32 @@ struct HostUpdateWholeTests: ProjectHubTesting {
     }
   }
 
+  @Test func nodTurnedOnLaterReachesAHostThatIsConnected() async throws {
+    try await withWorld(version: "0.1.92") { world in
+      world.host.put("healthy", "0.1.92-0badc0de")
+      await world.begin()
+      #expect(await settles { await world.state == .connected })
+      await world.mac.registry.followHosts()
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(!world.host.steps.contains("check"))
+      let host = DelegatedProjects.host(of: world.mac.rig.location)
+      #expect(HostNodNotes.read(in: world.mac.rig.directory).hosts[host] == nil)
+      let directory = world.mac.rig.directory
+      let problem = { HostNodNotes.read(in: directory).hosts[host]?.problem }
+      let isTold = await settles {
+        await NodRuntimeLocator.$rampHere.withValue(true) {
+          await world.mac.registry.followHosts()
+        }
+        return problem() != nil
+      }
+      let state = await world.state
+      #expect(isTold, "\(String(describing: state)), steps \(world.host.steps)")
+      #expect(
+        problem()?.contains("SHA256SUMS-nod does not list") == true, "steps \(world.host.steps)")
+      #expect(!world.host.steps.contains("start"))
+    }
+  }
+
   @Test func aVersionThatGoesBackIsShownAndNotTriedAgainExceptByHand() async throws {
     try await withWorld { world in
       world.host.refuse("start", "went-back")

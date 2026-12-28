@@ -55,3 +55,16 @@ export function claudeEnvironment(
     CLAUDE_AGENT_SDK_CLIENT_APP: "graphcode-nod",
   };
 }
+
+/** Variables the Copilot runtime would sign in with before its own login. */
+const COPILOT_TOKENS = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+/**
+ * The Copilot runtime's environment on a host. A token somebody put there for another program is
+ * not taken without asking: only the sign-in made with `copilot login` counts.
+ */
+export function hostCopilotEnvironment(parent: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  const env = { ...parent };
+  for (const name of COPILOT_TOKENS) delete env[name];
+  return env;
+}

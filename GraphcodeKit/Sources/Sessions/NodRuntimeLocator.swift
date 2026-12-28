@@ -36,10 +36,12 @@ public enum NodRuntimeLocator {
   /// answers must come from the overrides above, never from that install.
   static let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
-  /// Whether Nod may be created or launched at all on this install.
+  /// Whether Nod may be created or launched at all on this install. A host does as its Mac said
+  /// last.
   public static var isRampedOn: Bool {
-    rampHere ?? rampOverride
-      ?? (!isTestHost && FileManager.default.fileExists(atPath: rampFlag.path))
+    if let isOn = rampHere ?? rampOverride { return isOn }
+    guard !isTestHost else { return false }
+    return HostSettingsFile().hasNod ?? FileManager.default.fileExists(atPath: rampFlag.path)
   }
 
   /// The runtime's directory inside the app bundle — `graphcode-nod` with what it loads

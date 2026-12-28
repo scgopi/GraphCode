@@ -111,6 +111,8 @@ public enum ClientCapability: String, Sendable {
   case settingsV1 = "settings.v1"
   /// Takes `DaemonCommand.followedTemplates`.
   case templatesV1 = "templates.v1"
+  /// Takes `HostSettings.nod`, and can run GraphCode Nod. Listed by a host's daemon only.
+  case nodV1 = "nod.v1"
   /// Never announced: `DaemonEvent.reply` goes to whoever sent a `replyID`, frame by frame.
   case replyV1 = "reply.v1"
 }

@@ -79,7 +79,7 @@ the defaults, which allow more. That makes this the most urgent area.
 | --- | --- | --- |
 | `claudePermissionMode`, `copilotPermissions`, `codexApprovals`, `openCodePermissions`, `piProjectTrust`, `antigravityPermissions` | Sent | Decide each launch |
 | `copilotPreferredVersion` | Sent | Launch argument. The host checks it with `normalizedCopilotPreferredVersion` |
-| `defaultBackend` | Sent, except `nod` | Loops made by the CLI. For `nod` the host keeps its own |
+| `defaultBackend` | Sent; `nod` only with `nod` below | Loops made by the CLI. Without Nod the host keeps its own |
 | `autoSelectsModel` | Sent | Model of each launch |
 | `briefsSessionsAboutTheGraph` | Sent | Launch text |
 | `endsResolvedSessionsAfterMinutes` | Sent, 0 to 10080 | The host's daemon ends the sessions |
@@ -91,10 +91,11 @@ the defaults, which allow more. That makes this the most urgent area.
 | `showsActivityStrip`, `betaUpdates` | Not relevant | App only |
 | `keepsMacAwakeWhileLoopsRun` | Not relevant | A host's loops do not need the Mac awake, and without a store they no longer hold it |
 | `keepsLinuxHostsUpToDate` | Not relevant | The Mac updates its hosts; a host updates nobody |
-| `nod.engine`, `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Not relevant | Nod does not run on another machine |
-| `nod.engineID` (an engine only a newer build has) | Never sent | Nod runs on the Mac |
-| `nod.shellAllowlist`, `nod.disabledMCPServers` | Never sent | As above, and free text that may hold a secret |
-| Nod's `ramp.on`, `multiplex.on` | Not relevant | Nod; the Mac's own codespace connections |
+| `nod`: `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Sent while Nod is on, to a host that lists `nod.v1` | What Nod may do. That it is there is Nod's switch on the host. A missing or unknown rule is the strict one. Models go only when the Mac's engine is GitHub Copilot |
+| `nod.tokenCap` | Never sent | Only for services that report tokens instead of dollars, which no host offers |
+| `nod.engine`, `nod.engineID` | Never sent | A host offers GitHub Copilot only, with its own sign-in |
+| `nod.shellAllowlist`, `nod.projectAllowlists`, `nod.disabledMCPServers` | Never sent | The host's own, and free text that may hold a secret |
+| Nod's `ramp.on`, `multiplex.on` | Not sent as files | `nod` above; the Mac's own codespace connections |
 | `remote-daemons.on`, `host-daemon.on` | Host's own | Written by host setup |
 | Backend logins, API keys, `PATH`, anything in the keychain | Host's own | Never read, never sent |
 
@@ -121,8 +122,8 @@ when `GraphcodeSettings` or `NodSettings` has a field that is in no list.
   daemon writes, since a new event would break older apps.
 - Four refusals name `~/.graphcode/settings.json` (`GraphStore.swift` 1289, 3151, 3294, 3333).
   On a marked host they say "in Settings on the Mac" instead.
-- `nod` on a host's project is refused in words at creation. Today's guard asks for a remote
-  path (`ZmxSessionLauncher.swift:1770`), which the host does not have.
+- `nod` on a host's project is refused in words at creation while the Mac has Nod off or its
+  files have not arrived (`NodAvailability`).
 
 ## 2. Followed templates
 

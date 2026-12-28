@@ -666,6 +666,7 @@ import GraphcodeKit
     let sequence = ManagedAtomic(0)
     let requests = ManagedAtomic(0)
     var policy = DaemonConnectionSession.Policy.unix
+    if RemoteDaemons.isHost(directory: SupportDirectory.url) { policy = policy.forHost }
     policy.software = DaemonIdentity.announcedVersion
     let session = DaemonConnectionSession(
       connection: connection,

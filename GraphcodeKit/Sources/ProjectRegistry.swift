@@ -2199,6 +2199,7 @@ public actor ProjectRegistry {
         for id in clients(of: path) { await join(id, to: project) }
       }
     }
+    await handoverDesk.bringNod()
     for path in now.returned {
       // Loading a remote project dials its host.
       Task { await self.takeBack(path) }

@@ -312,6 +312,8 @@ public actor HandoverDirector: HandoverService {
     await nod.wentAway(host)
   }
 
+  public func bringNod() async { await nod.look() }
+
   /// No wait between the look and the mark, as in `begin`.
   private func supplyNod(_ location: RemoteProjectLocation) async -> HostNodSupplier.Attempt {
     let host = DelegatedProjects.host(of: location)

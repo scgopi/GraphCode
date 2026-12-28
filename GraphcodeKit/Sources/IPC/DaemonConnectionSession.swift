@@ -47,6 +47,13 @@ public struct DaemonConnectionSession: Sendable {
         ClientCapability.templatesV1.rawValue,
       ],
       reportsOversizedFrames: true, reportsTransportFailures: false)
+
+    /// For a daemon that owns projects for a Mac.
+    public var forHost: Policy {
+      var copy = self
+      copy.capabilities = (copy.capabilities ?? []) + [ClientCapability.nodV1.rawValue]
+      return copy
+    }
   }
 
   /// How frames are read. Writes go through the connection itself.
