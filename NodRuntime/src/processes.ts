@@ -80,3 +80,64 @@ export async function stopProcessesSince(since: number, root = process.pid): Pro
   }, 3000).unref();
   return true;
 }
+
+interface Started {
+  pid: number;
+  at: number;
+}
+
+/**
+ * The commands of a program, kept while it runs: once it is gone, they are nobody's children
+ * and could not be told from anything else on this machine.
+ */
+export class Commands {
+  private known: Started[] = [];
+  private timer?: ReturnType<typeof setInterval>;
+
+  constructor(private readonly root: number, private readonly everyMs = 1000) {}
+
+  watch(): void {
+    if (this.timer) return;
+    void this.look();
+    this.timer = setInterval(() => void this.look(), this.everyMs);
+    this.timer.unref();
+  }
+
+  /** What was started stays known; what it starts from now on does not. */
+  pause(): void {
+    if (!this.timer) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
+    void this.look();
+  }
+
+  private async look(): Promise<void> {
+    const all = await rows();
+    const now = Date.now();
+    const visit = (parent: number) => {
+      for (const { pid, parent: of, seconds } of all) {
+        if (of !== parent) continue;
+        if (!this.known.some((one) => one.pid === pid)) this.known.push({ pid, at: now - seconds * 1000 });
+        visit(pid);
+      }
+    };
+    visit(this.root);
+  }
+
+  /** Ends what is still running of them. */
+  async end(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    const left = async () => {
+      const now = Date.now();
+      const running = new Map((await rows()).map(({ pid, seconds }) => [pid, now - seconds * 1000]));
+      // A pid is given out again: the time it began at tells the two apart.
+      return this.known.filter(({ pid, at }) => running.has(pid) && Math.abs(running.get(pid)! - at) < 3000).map(({ pid }) => pid);
+    };
+    const pids = this.known.length > 0 ? await left() : [];
+    if (pids.length === 0) return;
+    signal(pids, "SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    signal(await left(), "SIGKILL");
+  }
+}

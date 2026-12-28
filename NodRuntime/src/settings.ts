@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { NodEngineKind } from "./protocol";
 
-export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode"];
+export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode", "antigravity"];
 export const isEngineKind = (value: unknown): value is NodEngineKind => engineKinds.includes(value as NodEngineKind);
 
 export type Ask = "always" | "ask" | "never";

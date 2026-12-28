@@ -7,7 +7,7 @@ import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, T
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
 import { supportDirectory } from "./settings";
 
-export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode">;
+export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode" | "antigravity">;
 
 /** A program the person installed and keeps up to date. Nod only starts it. */
 export interface Program {
@@ -19,6 +19,8 @@ export interface Program {
   tested: string;
   install: string;
   signIn: string;
+  /** Not for loops of any kind, also not one a person watches. */
+  onlyChats?: boolean;
 }
 
 export const programs: Record<InstalledKind, Program> = {
@@ -37,6 +39,15 @@ export const programs: Record<InstalledKind, Program> = {
     tested: "1.18.33",
     install: "Install it from opencode.ai, then send your message again.",
     signIn: "opencode auth login",
+  },
+  antigravity: {
+    name: "Antigravity",
+    command: "agy",
+    oldest: "1.6.4",
+    tested: "1.6.4",
+    install: "Install its command line, agy, from antigravity.google, then send your message again.",
+    signIn: "agy acp --login",
+    onlyChats: true,
   },
 };
 

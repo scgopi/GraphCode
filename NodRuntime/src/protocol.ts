@@ -3,7 +3,7 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode";
+export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode" | "antigravity";
 export type NodDelivery = "queue" | "steer";
 export type NodTurnOrigin = "user" | "queue" | "steer" | "handoff" | "mail" | "timer" | "goalCheck";
 export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "messageLoop" | "mcpTool";
@@ -62,6 +62,14 @@ export interface NodAnswer {
   questionID: string;
   /** Labels of the options picked, or the person's own words. */
   choices: string[];
+}
+
+/** What is left of the plan the person signed in with, over one stretch of time. */
+export interface NodPlanLeft {
+  window: "fiveHours" | "week";
+  /** 0…1. */
+  left: number;
+  resetsAt?: string;
 }
 
 export interface NodLines {
@@ -137,6 +145,7 @@ export type NodEvent =
       costUSD?: number;
       premiumRequests?: number;
       contextUsed: number;
+      planLeft?: NodPlanLeft[];
     }
   | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[]; version?: number; changes?: string[] }
   | { type: "planResolved"; planID: string; mode: "here" | "composite"; steps: number; loops?: number; nodeID?: string }
