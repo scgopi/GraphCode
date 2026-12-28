@@ -172,25 +172,74 @@ extension SideGitClient: DependencyKey {
   }
 
   static func getChanges(in directory: String, branch: String) async throws {
-    func stash() async -> String? {
-      try? await LocalGit.run(["rev-parse", "--verify", "--quiet", "refs/stash"], in: directory)
+    guard try await openRebase(in: directory) == nil else {
+      throw SideGitFailure(
+        title: "A rebase is already under way here",
+        message: "Finish or abort it first. Nothing was changed.", words: "")
     }
-    let before = await stash()
+    let head = try await answer(["rev-parse", "HEAD"], in: directory)
+    var autostash: String?
     do {
-      _ = try await LocalGit.change(
-        ["pull", "--rebase", "--autostash", "origin", branch], in: directory)
+      let printed = try await LocalGit.change(
+        ["pull", "--rebase", "--autostash", "origin", branch], in: directory, inEnglish: true)
+      autostash = printed.firstMatch(of: /Created autostash: ([0-9a-f]+)/)
+        .map { String($0.output.1) }
     } catch {
+      let fetched = try? await answer(["rev-parse", "FETCH_HEAD"], in: directory)
+      guard let mine = try await openRebase(in: directory), mine.head == head,
+        mine.onto == fetched
+      else { throw error }
       _ = try? await LocalGit.change(["rebase", "--abort"], in: directory)
+      if let autostash = mine.autostash, try await isStashed(autostash, in: directory) {
+        throw editsAside(
+          "Their changes do not fit yours either, so your branch is as it was.", autostash)
+      }
       throw error
     }
     // Git calls this a success, and the edits are gone from the folder.
-    if let after = await stash(), after != before {
-      throw SideGitFailure(
-        title: "Your open edits did not fit on top",
-        message: "Their changes are in and your commit is safe. The edits you had not committed "
-          + "are kept in Git's stash. Nothing was pushed.",
-        words: "git stash list\nstash@{0}: autostash")
+    if let autostash, try await isStashed(autostash, in: directory) {
+      throw editsAside("Their changes are in and your commit is safe.", autostash)
     }
+  }
+
+  private static func editsAside(_ words: String, _ autostash: String) -> SideGitFailure {
+    SideGitFailure(
+      title: "Your open edits did not fit on top",
+      message: "\(words) The edits you had not committed are kept in Git's stash. "
+        + "Nothing was pushed.",
+      words: "git stash apply \(autostash)")
+  }
+
+  private struct Rebase {
+    var head: String?
+    var onto: String?
+    var autostash: String?
+  }
+
+  private static func openRebase(in directory: String) async throws -> Rebase? {
+    for name in ["rebase-merge", "rebase-apply"] {
+      let path = try await answer(
+        ["rev-parse", "--path-format=absolute", "--git-path", name], in: directory)
+      guard FileManager.default.fileExists(atPath: path) else { continue }
+      func read(_ file: String) -> String? {
+        (try? String(contentsOfFile: path + "/" + file, encoding: .utf8))?
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      return Rebase(head: read("orig-head"), onto: read("onto"), autostash: read("autostash"))
+    }
+    return nil
+  }
+
+  /// The stash is shared by every worktree of a repository, so only the entry that git named
+  /// for this pull counts.
+  private static func isStashed(_ entry: String, in directory: String) async throws -> Bool {
+    try await answer(["stash", "list", "--format=%H"], in: directory)
+      .split(separator: "\n").contains { $0.hasPrefix(entry) }
+  }
+
+  private static func answer(_ arguments: [String], in directory: String) async throws -> String {
+    try await LocalGit.run(arguments, in: directory)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   static func readBranch(in directory: String) async -> SideBranch {

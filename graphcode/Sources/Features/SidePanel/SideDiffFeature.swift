@@ -30,6 +30,8 @@ struct SideDiffFeature {
     /// Files somebody has read. One that changes again is no longer among them.
     var viewed: [String: SideDiffFile] = [:]
     var git = SideGitForms()
+    /// Who is working in this folder right now, if anybody is.
+    var atWork: String?
     /// The line being commented on, and what has been typed so far.
     var editing: Comment?
   }

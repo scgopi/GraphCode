@@ -90,6 +90,16 @@ extension LoopWorkspaceFeature.State {
     sideChats.filter { !$0.isBusy }.map(\.id)
   }
 
+  /// Whose edits would be pulled from under them: this loop's chats, then other loops here.
+  var atWork: String? {
+    if nodChat?.isBusy == true { return "Nod" }
+    if sideChats.contains(where: \.isBusy) { return "A side chat" }
+    return graph.nodes.first { other in
+      other.id != node.id && other.presence?.presence == .busy
+        && (other.worktreeBinding?.worktreePath ?? projectPath) == workingDirectory
+    }?.title
+  }
+
   var localServers: [String] {
     SideBrowserAddress.localServers(
       in: (nodChat?.transcript.turns ?? []).flatMap { turn in

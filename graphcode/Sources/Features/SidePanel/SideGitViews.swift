@@ -357,8 +357,16 @@ private struct SideGitFailureForm: View {
         .frame(maxHeight: 140)
       }
     }
+    if failure.way == .getChanges, let atWork = store.atWork {
+      Text(
+        "\(atWork) is working in this folder. Getting their changes moves your open edits aside "
+          + "for a moment, so it has to wait until that is done."
+      )
+      .font(.system(size: 13)).lineSpacing(4).foregroundStyle(NodStyle.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
     HStack(spacing: 8) {
-      if failure.way == .getChanges {
+      if failure.way == .getChanges, store.atWork == nil {
         Button("Get their changes") { store.send(.git(.getChangesTapped)) }
           .buttonStyle(NodButtonStyle(weight: .primary))
       }

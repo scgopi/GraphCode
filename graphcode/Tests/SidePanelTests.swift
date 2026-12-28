@@ -294,6 +294,59 @@ struct SidePanelFeatureTests {
   }
 
   @Test
+  func theDiffKnowsWhoWorksInItsFolder() async throws {
+    let other = LoopNode(
+      title: "Marketing", loopType: .turnBased, checkDescription: "", backend: .claudeCode)
+    let store = store {
+      $0.graph.nodes.append(other)
+      $0.nodChat?.transcript = NodTranscript()
+    }
+    await store.send(.side(.opened(.diff)))
+    #expect(store.state.sideDiff?.atWork == nil)
+
+    var main = NodLog(startingAt: Date(timeIntervalSince1970: 1_790_000_000))
+    main.session()
+    main.user("Price it", id: "m1")
+    main.turn(1)
+    await store.send(.nodChat(.eventsReceived(main.records)))
+    #expect(store.state.sideDiff?.atWork == "Nod")
+    main.endTurn(1)
+    await store.send(.nodChat(.eventsReceived(main.records)))
+    #expect(store.state.sideDiff?.atWork == nil)
+
+    await store.send(.side(.opened(.chat)))
+    let id = try #require(store.state.layout.side.tabs.last?.id)
+    await store.send(.side(.chatAppeared(id)))
+    var log = NodLog(startingAt: Date(timeIntervalSince1970: 1_790_000_000))
+    log.session()
+    log.user("Why?", id: "s1")
+    log.turn(1)
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(store.state.sideDiff?.atWork == "A side chat")
+    log.endTurn(1)
+    await store.send(.sideChats(.element(id: id, action: .eventsReceived(log.records))))
+    #expect(store.state.sideDiff?.atWork == nil)
+  }
+
+  @Test
+  func anotherLoopAtWorkInTheFolderCountsAndOneElsewhereDoesNot() {
+    let node = LoopNode(
+      title: "Billing", loopType: .turnBased, checkDescription: "", backend: .nod)
+    var other = LoopNode(
+      title: "Marketing", loopType: .turnBased, checkDescription: "", backend: .claudeCode)
+    other.presence = PresenceReading(presence: .busy, confidence: .reported)
+    var state = LoopWorkspaceFeature.State(
+      node: node, layout: .defaultLayout(forNode: node.id), projectPath: "/tmp/billing",
+      projectName: "billing")
+    state.graph.nodes = [node, other]
+    #expect(state.atWork == "Marketing")
+    other.worktreeBinding = WorktreeRef(
+      id: "w1", repositoryPath: "/tmp/billing", worktreePath: "/tmp/elsewhere", branch: "x")
+    state.graph.nodes = [node, other]
+    #expect(state.atWork == nil)
+  }
+
+  @Test
   func aPaneShownAgainDoesNotRepeatItsLog() async {
     let records = NodLog.monetization.records
     let once = NodLog.monetization.transcript

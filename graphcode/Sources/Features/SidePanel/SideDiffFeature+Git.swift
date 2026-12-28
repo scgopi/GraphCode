@@ -188,7 +188,9 @@ extension SideDiffFeature {
   }
 
   private func getChanges(_ state: inout State) -> Effect<Action> {
-    guard state.git.work == nil, let branch = state.git.branch?.name else { return .none }
+    guard state.git.work == nil, state.atWork == nil, let branch = state.git.branch?.name else {
+      return .none
+    }
     state.git.failure = nil
     state.git.work = "Getting their changes"
     let directory = state.directory

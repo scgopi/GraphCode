@@ -21,11 +21,12 @@ enum LocalGit {
 
   /// For what a person asked for. Nobody is there to answer a prompt for a password, so git
   /// fails instead of waiting for one.
-  static func change(_ arguments: [String], in directory: String, input: String? = nil)
-    async throws -> String
-  {
+  static func change(
+    _ arguments: [String], in directory: String, input: String? = nil, inEnglish: Bool = false
+  ) async throws -> String {
     try await start(
-      "/usr/bin/git", ["-C", directory] + arguments, environment: quietly, input: input)
+      "/usr/bin/git", ["-C", directory] + arguments,
+      environment: inEnglish ? quietly.merging(["LC_ALL": "C"]) { $1 } : quietly, input: input)
   }
 
   static func gitHub(_ arguments: [String], in directory: String, input: String? = nil)
@@ -54,6 +55,10 @@ enum LocalGit {
     added["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + path
     if ProcessInfo.processInfo.environment["GIT_SSH_COMMAND"] == nil {
       added["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+    }
+    // Never in the test host: this Mac's own Git settings name its keychain and its hooks.
+    if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+      added["GIT_CONFIG_GLOBAL"] = "/dev/null"
     }
     return added
   }

@@ -444,6 +444,13 @@ struct LoopWorkspaceFeature {
     .forEach(\.sideChats, action: \.sideChats) { NodChatFeature() }
     .ifLet(\.sideDiff, action: \.sideDiff) { SideDiffFeature() }
     .ifLet(\.sideFiles, action: \.sideFiles) { SideFilesFeature() }
+    Reduce { state, _ in
+      let atWork = state.atWork
+      if state.sideDiff != nil, state.sideDiff?.atWork != atWork {
+        state.sideDiff?.atWork = atWork
+      }
+      return .none
+    }
   }
 
   private func stepPaneFocus(_ state: inout State, by offset: Int) {

@@ -33,7 +33,7 @@ private struct SampleRepository {
   func identify(_ path: String) async throws {
     for (key, value) in [
       ("user.name", "Test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false"),
-      ("core.hooksPath", "/dev/null"),
+      ("core.hooksPath", "/dev/null"), ("credential.helper", ""),
     ] {
       try await git(["config", key, value], in: path)
     }
@@ -55,7 +55,7 @@ private struct SampleRepository {
 
 @MainActor
 @Suite
-struct SideGitTests {
+struct SideGitRepositoryTests {
   private let client = SideGitClient.liveValue
 
   @Test
@@ -202,6 +202,89 @@ struct SideGitTests {
     #expect(try await repository.git(["status", "--short"]) == "M b.txt")
   }
 
+  /// Two people on one branch: the other one has pushed `file` with a line of their own.
+  private func pushedByOthers(_ repository: SampleRepository, _ file: String) async throws {
+    try await client.push(repository.path, "work-on-it")
+    let other = repository.folder.appendingPathComponent("other").path
+    try await repository.git(
+      ["clone", "-q", "-b", "work-on-it", repository.remote, other], in: repository.folder.path)
+    try await repository.identify(other)
+    try repository.write(file, "theirs\n", in: other)
+    try await repository.git(["commit", "-q", "-am", "Theirs"], in: other)
+    try await repository.git(["push", "-q"], in: other)
+  }
+
+  @Test
+  func aRebaseSomebodyElseStartedIsLeftAlone() async throws {
+    let repository = try await SampleRepository()
+    defer { repository.remove() }
+    try await pushedByOthers(repository, "a.txt")
+    try repository.write("a.txt", "mine\n")
+    try await repository.git(["commit", "-q", "-am", "Mine"])
+    try await repository.git(["fetch", "-q"])
+    await #expect(throws: LocalGit.Refusal.self) {
+      try await repository.git(["rebase", "origin/work-on-it"])
+    }
+    let folder = repository.path + "/.git/rebase-merge"
+    let before = try FileManager.default.contentsOfDirectory(atPath: folder).sorted()
+    let status = try await repository.git(["status", "--short"])
+    do {
+      try await client.getChanges(repository.path, "work-on-it")
+      Issue.record("expected a refusal")
+    } catch {
+      #expect((error as? SideGitFailure)?.title == "A rebase is already under way here")
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder).sorted() == before)
+    #expect(try await repository.git(["status", "--short"]) == status)
+  }
+
+  @Test
+  func aPullThatNeverStartedAbortsNothing() async throws {
+    let repository = try await SampleRepository()
+    defer { repository.remove() }
+    try repository.write("b.txt", "open\n")
+    await #expect(throws: LocalGit.Refusal.self) {
+      try await client.getChanges(repository.path, "no-such-branch")
+    }
+    #expect(try await repository.git(["status", "--short"]) == "M b.txt")
+  }
+
+  @Test
+  func anotherWorktreesStashIsNotTakenForOurs() async throws {
+    let repository = try await SampleRepository()
+    defer { repository.remove() }
+    try await pushedByOthers(repository, "a.txt")
+    let second = repository.folder.appendingPathComponent("second").path
+    try await repository.git(["worktree", "add", "-q", "-b", "elsewhere", second, "main"])
+    // It runs in the middle of the pull, as another loop's stash would.
+    let hooks = repository.folder.appendingPathComponent("hooks")
+    try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+    let hook = hooks.appendingPathComponent("post-rewrite")
+    try Data(
+      """
+      #!/bin/sh
+      unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+      echo changed > '\(second)/a.txt'
+      /usr/bin/git -C '\(second)' stash push -q -m autostash
+
+      """.utf8
+    ).write(to: hook)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+    try await repository.git(["config", "core.hooksPath", hooks.path])
+    try repository.write("b.txt", "mine\n")
+    try await client.commit(repository.path, SideCommit(message: "Mine", paths: ["b.txt"]))
+    try repository.write("b.txt", "mine, open\n")
+    try await client.getChanges(repository.path, "work-on-it")
+    #expect(try await repository.git(["stash", "list"]).contains("autostash"), "the hook ran")
+    #expect(try await repository.git(["status", "--short"]) == "M b.txt")
+  }
+
+}
+
+/// The Diff tab's cards, with a stand-in for git, and the panel's smaller parts.
+@MainActor
+@Suite
+struct SideGitCardTests {
   @Test
   func repositoriesOnGitHubAreRecognised() {
     for address in [
@@ -227,9 +310,11 @@ struct SideGitTests {
   }
 
   private func diffStore(
-    _ client: SideGitClient, files: [SideDiffFile] = [SideDiffFile(path: "A.swift")]
+    _ client: SideGitClient, files: [SideDiffFile] = [SideDiffFile(path: "A.swift")],
+    atWork: String? = nil
   ) -> TestStoreOf<SideDiffFeature> {
     var state = SideDiffFeature.State(directory: "/tmp/x")
+    state.atWork = atWork
     state.git.branch = SideBranch(
       name: "topic", repository: "a/b", hasRemote: true, unpushed: 1)
     let store = TestStore(initialState: state) {
@@ -242,6 +327,24 @@ struct SideGitTests {
     }
     store.exhaustivity = .off
     return store
+  }
+
+  @Test
+  func theirChangesWaitWhileAChatWorksHere() async {
+    let pulled = LockIsolated(0)
+    var client = SideGitClient.testValue
+    client.branch = { _ in SideBranch(name: "topic") }
+    client.getChanges = { _, _ in pulled.withValue { $0 += 1 } }
+    let store = diffStore(client)
+    await store.send(.git(.failed(.push("[rejected] (fetch first)"))))
+    let busy = diffStore(client, atWork: "Nod")
+    await busy.send(.git(.failed(.push("[rejected] (fetch first)"))))
+    await busy.send(.git(.getChangesTapped))
+    #expect(busy.state.git.work == nil)
+    #expect(busy.state.git.failure != nil, "the card stays and says why")
+    #expect(pulled.value == 0)
+    await store.send(.git(.getChangesTapped))
+    #expect(await eventually { pulled.value == 1 })
   }
 
   @Test
