@@ -33,4 +33,4 @@ jobs:
       - run: bun ./node_modules/.bin/tsc --noEmit -p .
       - run: bun test
       - name: Compile
-        run: bun build src/main.ts --compile --outfile dist/graphcode-nod && ./dist/graphcode-nod --help
+        run: bun run build --outfile dist/graphcode-nod && ./dist/graphcode-nod --help && sh scripts/check-program.sh dist/graphcode-nod

@@ -238,6 +238,7 @@ jobs:
         run: |
           docker run --rm --workdir /verify \
             --volume "$PWD/Tools/linux:/verify/Tools/linux:ro" \
+            --volume "$PWD/NodRuntime/scripts:/verify/NodRuntime/scripts:ro" \
             --volume "$PWD/.build/linux-nod:/verify/artifact:ro" \
             ubuntu:22.04 bash Tools/linux/verify-nod.sh --arch "${{ matrix.arch }}" --artifact-dir artifact
 
