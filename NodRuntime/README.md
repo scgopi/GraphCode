@@ -157,11 +157,18 @@ of sitting in Claude Code's retry backoff.
 |---|---|---|
 | `graphcode-nod` | ~64 MB | `bun build --compile` (no Node or Bun needed) |
 | `claude` | ~228 MB | the Claude Code the Agent SDK bundles (keeps Anthropic's signature) |
-| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime |
+| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime (keeps GitHub's signature) |
 
-With `SIGN_IDENTITY` set it signs `graphcode-nod` and the Copilot runtime with the hardened
-runtime and `packaging/entitlements.plist` (a compiled Bun binary needs the JIT
-entitlements). The app's panes run `<App>/Contents/Helpers/nod/graphcode-nod`; the app
+With `SIGN_IDENTITY` set it signs `graphcode-nod` with the hardened runtime and
+`packaging/entitlements.plist` (a compiled Bun binary needs the JIT entitlements).
+
+The engines' runtimes are never signed again. macOS decides by the signing team who may read
+a Keychain item: Copilot CLI keeps the sign-ins of MCP servers there, its runtime reads them
+when such a server asks for one, and under our signature macOS asks the person each time.
+`scripts/check-vendors.sh` fails the packaging, here and in `make release-dmg`, when one of
+these files is missing, unsigned or signed by anyone but its vendor.
+
+The app's panes run `<App>/Contents/Helpers/nod/graphcode-nod`; the app
 copies the whole folder to `<support-dir>/bin/nod/` for graphcoded (PROTOCOL.md, Launch).
 The runtime resolves its own real path before looking beside itself, so a symlinked copy
 works too. It keeps its state in `$NOD_STATE` (set on every launch), falling back to

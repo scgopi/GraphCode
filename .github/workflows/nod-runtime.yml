@@ -34,3 +34,5 @@ jobs:
       - run: bun test
       - name: Compile
         run: bun run build --outfile dist/graphcode-nod && ./dist/graphcode-nod --help && sh scripts/check-program.sh dist/graphcode-nod
+      - name: Package with a signature of our own, and keep the vendors' ones
+        run: SIGN_IDENTITY=- sh scripts/package.sh "$RUNNER_TEMP/nod"

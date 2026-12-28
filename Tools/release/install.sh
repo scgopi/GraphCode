@@ -70,7 +70,8 @@ echo "installing graphcode.app -> $APP_DIR"
 rm -rf "$APP_DIR/graphcode.app"
 # ditto rather than cp: it preserves the bundle's signature and extended attributes.
 ditto "$HERE/graphcode.app" "$APP_DIR/graphcode.app"
-codesign --force --deep --sign - "$APP_DIR/graphcode.app" 2>/dev/null || true
+# Not --deep: that would replace the signatures of GitHub's and Anthropic's programs inside.
+codesign --force --sign - "$APP_DIR/graphcode.app" 2>/dev/null || true
 
 echo "loading the daemon"
 sed -e "s#__GRAPHCODED_BIN__#$BIN_DIR/graphcoded#g" \
