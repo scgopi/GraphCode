@@ -176,6 +176,12 @@ test("only plain reads skip the judge", () => {
   }
 });
 
+test("an edit policy this runtime does not know reads as the strict one", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "nod-settings-")), "settings.json");
+  writeFileSync(path, '{"nod":{"editsInWorktree":"planFirst","shell":"never"}}');
+  expect(loadSettings(path)).toMatchObject({ editsInWorktree: "reviewHunks", shell: "never" });
+});
+
 test("an unreadable settings file keeps the running session's policy", () => {
   const path = join(mkdtempSync(join(tmpdir(), "nod-settings-")), "settings.json");
   writeFileSync(path, "{");

@@ -67,7 +67,8 @@ export function loadSettings(
     goalEvaluatorModel: isString(nod.goalEvaluatorModel) ? (nod.goalEvaluatorModel as string) : undefined,
     shell: pick("shell", oneOf("always", "ask", "never")),
     network: pick("network", oneOf("always", "ask", "never")),
-    editsInWorktree: pick("editsInWorktree", oneOf("reviewHunks", "auto")),
+    // A policy from a newer build may be stricter than any here, so it reads as the strict one.
+    editsInWorktree: nod.editsInWorktree == null || nod.editsInWorktree === "auto" ? "auto" : "reviewHunks",
     editsOutsideWorktree: pick("editsOutsideWorktree", oneOf("always", "ask", "never")),
     messagesOtherLoops: pick("messagesOtherLoops", oneOf("draftForMe", "send", "never")),
     shellAllowlist: pick("shellAllowlist", (v) => Array.isArray(v) && v.every(isString)),
