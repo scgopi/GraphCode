@@ -34,8 +34,11 @@ while IFS= read -r suites; do groups+=("$suites"); done <<<"$split"
 rm -rf "$logs"
 mkdir -p "$logs"
 
-# Neither the index nor the string catalogs are used by a test run.
-settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_EMIT_LOC_STRINGS=NO)
+# A test run uses neither the index, nor the string catalogs, nor SwiftUI's previews.
+settings=(
+  COMPILER_INDEX_STORE_ENABLE=NO SWIFT_EMIT_LOC_STRINGS=NO
+  ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO
+)
 if [[ -n "${GRAPHCODE_COMPILATION_CACHE:-}" ]]; then
   settings+=(
     COMPILATION_CACHE_ENABLE_CACHING=YES
