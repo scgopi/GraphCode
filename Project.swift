@@ -40,8 +40,8 @@ let appDisplayName = Environment.appDisplayName.getString(default: "GraphCode")
 // `graphcoded` carries the same two: it takes a host's Linux files from the release of its
 // own version. `make tap-bump` reads the first version line of this file.
 let appVersion: [String: Plist.Value] = [
-  "CFBundleShortVersionString": "0.1.93",
-  "CFBundleVersion": "350",
+  "CFBundleShortVersionString": "0.1.94-beta1",
+  "CFBundleVersion": "351",
 ]
 
 let project = Project(
