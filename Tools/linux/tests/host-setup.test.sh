@@ -3,19 +3,20 @@
 # session ever loses its process. Needs a disposable Linux machine with sudo and systemd: it
 # creates accounts. Never run it on a machine somebody uses.
 #
-# usage: host-setup.test.sh --driver PATH --artifacts FOLDER --source PATH
+# usage: host-setup.test.sh --driver PATH --artifacts FOLDER --nod FOLDER --source PATH
 set -uo pipefail
 
-driver="" artifacts="" source_file=""
+driver="" artifacts="" nod="" source_file=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --driver) driver="$(realpath "$2")"; shift 2 ;;
     --artifacts) artifacts="$(realpath "$2")"; shift 2 ;;
+    --nod) nod="$(realpath "$2")"; shift 2 ;;
     --source) source_file="$(realpath "$2")"; shift 2 ;;
     *) echo "host-setup: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ -x "$driver" && -d "$artifacts" && -f "$source_file" ]] || { echo "host-setup: missing argument" >&2; exit 2; }
+[[ -x "$driver" && -d "$artifacts" && -d "$nod" && -f "$source_file" ]] || { echo "host-setup: missing argument" >&2; exit 2; }
 if [[ "$(uname -s)" != Linux || "${CI:-}" != true ]]; then
   echo "host-setup: runs only on a disposable Linux CI machine" >&2
   exit 2
@@ -65,6 +66,25 @@ make_version 1.0.4 'mv graphcoded graphcoded.real; cp "$(command -v sleep)" grap
 for pid in "${making[@]}"; do
   wait "$pid" || { echo "host-setup: a version could not be made" >&2; exit 1; }
 done
+
+# A small Nod whose program keeps running, in good and bad archives.
+nod_folder="graphcode-nod-${folder#graphcode-}"
+make_nod() { # NAME [COMMANDS run inside the unpacked folder]
+  local at="$work/nod-$1"
+  mkdir -p "$at/u/$nod_folder"
+  (cd "$at/u/$nod_folder" && cp "$(command -v sleep)" graphcode-nod && echo "$1" >copilot-runtime \
+    && echo runtime >runtime.node && sha256sum graphcode-nod copilot-runtime runtime.node >SHA256SUMS && eval "${2:-}")
+  tar -czf "$at/$nod_folder.tar.gz" -C "$at/u" "$nod_folder"
+  (cd "$at" && sha256sum "$nod_folder.tar.gz" >SHA256SUMS-nod)
+}
+make_nod good
+make_nod other
+make_nod link 'ln -sf /etc/hostname runtime.node'
+make_nod extra 'echo more >graphcoded'
+make_nod changed 'echo changed >copilot-runtime'
+make_nod broken 'printf "#!/bin/sh\necho no such library >&2\nexit 3\n" >graphcode-nod
+  sha256sum graphcode-nod copilot-runtime runtime.node >SHA256SUMS'
+nod_sum() { cut -d' ' -f1 "$work/nod-$1/SHA256SUMS-nod"; }
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
 chmod 644 "$work/host.sh"
@@ -147,6 +167,44 @@ left_messages() { # What a removed daemon had saved for the Mac. Leaves two file
   sudo rm -f "$file"
 }
 
+with_nod_on() { # COMMAND…: as a Mac on which Nod is on
+  mkdir -p "$GRAPHCODE_SUPPORT_DIR/nod" && : >"$GRAPHCODE_SUPPORT_DIR/nod/ramp.on"
+  "$@"
+  rm -f "$GRAPHCODE_SUPPORT_DIR/nod/ramp.on"
+}
+nod_there() { sudo ls -A "/home/$user/.graphcode/versions/$1/nod" 2>/dev/null | xargs; }
+
+nod_beside() { # ID of the running version. Leaves a Nod running from its folder.
+  local id="$1" name out before
+  before="$(daemon_pid)"
+  drive delegate
+  drive nod "$work/nod-good" "$id" >/dev/null
+  expect "with Nod off nothing of it is sent" "$(nod_there "$id")" ""
+  has "a host without Nod says so" "$(drive status)" '^done=yes$'
+  expect "by leaving it out" "$(value nod "$(drive status)")" ""
+  for name in link extra changed; do
+    has "an archive with something else in it is refused ($name)" \
+      "$(with_nod_on drive nod "$work/nod-$name" "$id")" '^code=bad-archive$'
+  done
+  out="$(with_nod_on drive nod "$work/nod-broken" "$id")"
+  has "so is a Nod that does not run" "$out" '^code=nod-does-not-run$'
+  has "with its reason" "$out" 'no such library'
+  has "and a cut one" "$(as_script receive-nod "$id" 999999 "$(nod_sum good)" update <<<short)" '^gc:error=transfer-cut$'
+  has "and one with too little space" "$(as_script receive-nod "$id" 999999999 "$(nod_sum good)" update </dev/null)" \
+    "$([[ "$(df -Pk /home | awk 'NR==2 { print $4 }')" -gt 4882810 ]] && echo '^gc:error=transfer-cut$' || echo '^gc:error=nod-disk-full$')"
+  has "and one for a version that is not there" "$(as_script receive-nod 9.9.9-aaaaaaaa 5 "$(nod_sum good)" update <<<nope)" '^gc:error=not-installed$'
+  expect "all of which leaves nothing" "$(nod_there "$id")$(sudo ls -A "/home/$user/.graphcode/versions" | grep incoming)" ""
+  has "a good one is taken" "$(with_nod_on drive nod "$work/nod-good" "$id")" '^added=yes$'
+  expect "and named" "$(value nod "$(drive status)")" "$(nod_sum good)"
+  has "again it is there already" "$(as_script receive-nod "$id" "$(stat -c %s "$work/nod-good/$nod_folder.tar.gz")" \
+    "$(nod_sum good)" update <"$work/nod-good/$nod_folder.tar.gz")" '^gc:received=already$'
+  with_nod_on drive nod "$work/nod-other" "$id" >/dev/null
+  expect "another takes its place" "$(value nod "$(drive status)")" "$(nod_sum other)"
+  has "the installed version is still whole" "$(drive install "$work/files-1.0.0" 1.0.0)" "^id=$id\$"
+  expect "and the daemon never noticed" "$(daemon_pid)" "$before"
+  on_host "setsid .graphcode/current/nod/graphcode-nod 100000 >/dev/null 2>&1 </dev/null &"
+}
+
 whole_life() { # systemd|detached
   local service="$1" first second out before after clean
   sudo install -m 755 "$work/files-1.0.0/u/$folder/zmx" /usr/local/bin/zmx
@@ -190,6 +248,8 @@ whole_life() { # systemd|detached
   has "the client is replaced by the real one" "$(on_host 'cat .graphcode/bin/graphcode; .graphcode/bin/graphcode projects >/dev/null && echo works')" '^works$'
   out="$(on_host 'python3 -c "open(\".graphcode/bin/graphcode\", \"wb\")" 2>&1; head -c 9 .graphcode/bin/graphcode')"
   has "a released Mac cannot overwrite it" "$out" 'PermissionError'
+
+  nod_beside "$first"
 
   # A handover brings the project first: a host opens no folder that it does not know.
   sudo -u "$user" sh -c "echo '[\"/home/$user/proj\"]' >/home/$user/.graphcode/open-projects.json"
@@ -235,6 +295,13 @@ whole_life() { # systemd|detached
   expect "which reports no lost session" "$(value sessions_lost "$out")" ""
   kept_through "an update without the flag" "$before"
   has "the version before it is kept" "$(drive status)" "^previous=$second\$"
+  has "and so is an older one from which Nod still runs" "$(nod_there "$first")" 'graphcode-nod'
+  sudo pkill -u "$user" graphcode-nod
+  cp "$work/nod-good/$nod_folder.tar.gz" "$work/nod-good/SHA256SUMS-nod" "$work/files-1.0.1/"
+  second="$(value running "$(with_nod_on drive update "$work/files-1.0.1" 1.0.1)")"
+  has "an update with Nod on brings both" "$(nod_there "$second")" 'graphcode-nod'
+  expect "and the older one goes once its Nod has ended" "$(sudo ls -d "/home/$user/.graphcode/versions/$first" 2>/dev/null)" ""
+  has "an update without Nod's files goes on" "$(with_nod_on drive update "$work/files-1.1.0" 1.1.0)" '^running=1\.1\.0-'
 
   after="$(daemon_pid)"
   for socket in "$GRAPHCODE_SUPPORT_DIR"/ssh/*; do [[ ! -S "$socket" ]] || ssh -O exit -o ControlPath="$socket" x 2>/dev/null; done
@@ -361,6 +428,16 @@ has "start brings its own zmx" "$out" '^running='
 on_host "test -x .graphcode/bin/zmx" && ok "in GraphCode's own folder" || bad "in GraphCode's own folder"
 has "removal succeeds" "$(drive remove)" '^removed=yes$'
 on_host "test ! -e .graphcode/bin/zmx" && ok "and takes it away again" || bad "and takes it away again"
+
+case_name="real Nod"
+new_user gcnod
+first="$(install_version 1.0.0)"
+drive start "$first" >/dev/null
+drive delegate
+has "the archive of this build is taken" "$(with_nod_on drive nod "$nod" "$first")" '^added=yes$'
+has "and runs for this account" "$(on_host '.graphcode/current/nod/graphcode-nod --help')" '^graphcode-nod --node'
+has "removal takes it away" "$(drive remove)" '^removed=yes$'
+expect "wholly" "$(sudo ls -d /home/gcnod/.graphcode/versions 2>/dev/null)" ""
 
 case_name="first start fails"
 sudo mv "$work/zmx-aside" /usr/local/bin/zmx
