@@ -499,6 +499,11 @@ import GraphcodeKit
 
   let stalenessTimer = makeStalenessTimer()
 
+  #if os(macOS)
+    let planService = isHostWithOwnDaemon ? nil : PlanService(isChat: registry.isAttendedNodChat)
+    planService?.start()
+  #endif
+
   /// Bridges a blocking socket read onto a background queue so the `Task` awaiting it
   /// never blocks Swift concurrency's cooperative thread pool — the whole connection
   /// handler below is otherwise just async/await hops (this, plus actor calls).

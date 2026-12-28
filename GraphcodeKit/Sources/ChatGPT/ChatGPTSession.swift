@@ -343,7 +343,7 @@
     }
 
     /// A code is shown and logged, so nothing else that came along may be in it.
-    private static func code(_ text: String) -> String {
+    static func code(_ text: String) -> String {
       let isCode =
         !text.isEmpty && text.count <= 64
         && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }

@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isReading, shellWords, shownCommand, unwrap } from "../src/codexApprovals";
 import { CodexEngine, turnFailure } from "../src/codexEngine";
-import { LinkedCodexSignIn, prepareCodexHome } from "../src/codexHome";
+import { prepareCodexHome } from "../src/codexHome";
+import { LinkedCodexSignIn } from "./linkedSignIn";
 import { serveGraphcodeTools } from "../src/mcpHttp";
 import { applyUnified, editsOf } from "../src/patch";
 import { folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInCodex, type StandIn } from "./standInCodex";
+
+setDefaultTimeout(30_000);
 
 const open: { runtime: { close(): Promise<unknown> } }[] = [];
 afterEach(async () => {

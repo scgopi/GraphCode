@@ -30,8 +30,15 @@ public enum NodRuntimeLocator {
   /// Present while an installed engine's own switch is on. The runtime looks for it before
   /// it starts the program.
   public static func engineFlag(_ engine: NodEngine) -> URL {
-    SupportDirectory.url.appendingPathComponent("nod", isDirectory: true)
+    if engine == .codex { return planFlag }
+    return SupportDirectory.url.appendingPathComponent("nod", isDirectory: true)
       .appendingPathComponent("\(engine.rawValue).on")
+  }
+
+  /// Present while Codex may use the person's ChatGPT plan. Not `codex.on`: 0.1.94-beta3 would
+  /// take that as leave to use the sign-in of the person's own Codex.
+  public static var planFlag: URL {
+    SupportDirectory.url.appendingPathComponent("nod/codex-plan.on")
   }
 
   /// The test host shares ~/.graphcode with whatever Nod this Mac has installed; its

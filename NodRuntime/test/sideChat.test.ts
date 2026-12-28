@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { CodexEngine } from "../src/codexEngine";
-import { LinkedCodexSignIn } from "../src/codexHome";
+import { LinkedCodexSignIn } from "./linkedSignIn";
 import type { Engine } from "../src/engine";
 import { findProgram, programs, readVersion, versionFit } from "../src/installedEngine";
 import { chat, folder } from "./engineChat";

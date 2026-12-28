@@ -124,13 +124,15 @@ struct NodRampTests {
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
+    // 0.1.94-beta3 would use the sign-in of the person's own Codex.
     #expect(configuration.features["nodCodex"] == ["beta": 0, "stable": 0])
+    #expect(configuration.features["nodCodexPlan"] == ["beta": 0, "stable": 0])
     #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
   }
 
   @Test
   func anEngineOfTheirsIsOffWithoutTheWebsite() {
-    for feature in [FeatureRamps.Feature.nodCodex, .nodOpenCode] {
+    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodOpenCode] {
       for channel in ["beta", "stable"] {
         #expect(
           !FeatureRamps.isEnabled(
@@ -147,7 +149,7 @@ struct NodRampTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
     defer { try? FileManager.default.removeItem(at: root) }
-    let codex = root.appendingPathComponent("nod/codex.on").path
+    let codex = root.appendingPathComponent("nod/codex-plan.on").path
     let openCode = root.appendingPathComponent("nod/opencode.on").path
 
     func refresh(_ version: String, codex: Int) async {
@@ -158,7 +160,7 @@ struct NodRampTests {
         sessionNamingFlag: root.appendingPathComponent("naming"),
         remoteDaemonsFlag: root.appendingPathComponent("remote"),
         fetch: { request in
-          let json = #"{"features":{"nodCodex":{"beta":\#(codex),"stable":0}}}"#
+          let json = #"{"features":{"nodCodexPlan":{"beta":\#(codex),"stable":0}}}"#
           let url = try #require(request.url)
           return (
             Data(json.utf8),
@@ -170,6 +172,9 @@ struct NodRampTests {
     await refresh("0.2.0-beta1", codex: 100)
     #expect(FileManager.default.fileExists(atPath: codex))
     #expect(!FileManager.default.fileExists(atPath: openCode))
+    // The name 0.1.94-beta3 looks for.
+    #expect(
+      !FileManager.default.fileExists(atPath: root.appendingPathComponent("nod/codex.on").path))
     await refresh("0.2.0", codex: 100)
     #expect(!FileManager.default.fileExists(atPath: codex))
     await refresh("0.2.0-beta1", codex: 100)

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodexEngine } from "../src/codexEngine";
-import { LinkedCodexSignIn } from "../src/codexHome";
+import { LinkedCodexSignIn } from "./linkedSignIn";
 import { programs } from "../src/installedEngine";
 import { chat, folder, type Person } from "./engineChat";
 

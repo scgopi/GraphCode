@@ -34,7 +34,9 @@ enum FeatureRamps {
     case nod
     /// Codex and OpenCode as Nod engines. The runtime reads them through
     /// `publishNodEngineFlags`.
-    case nodCodex
+    /// Not `nodCodex`, which has to stay at 0: 0.1.94-beta3 reads it, and would use the
+    /// sign-in of the person's own Codex.
+    case nodCodexPlan
     case nodOpenCode
     /// Sessions named after their loop's title. Beta-only; `graphcoded` reads it through
     /// `publishSessionNamingFlag`.
@@ -49,7 +51,7 @@ enum FeatureRamps {
     /// the kill switch the moment it shipped ahead of the deployed file.
     var legacyRawValue: String? {
       switch self {
-      case .codespaces, .codespaceMultiplex, .nod, .nodCodex, .nodOpenCode, .sessionNaming,
+      case .codespaces, .codespaceMultiplex, .nod, .nodCodexPlan, .nodOpenCode, .sessionNaming,
         .remoteDaemons:
         return nil
       case .mailroom: return "artifactory"
@@ -66,7 +68,7 @@ enum FeatureRamps {
       case .mailroom: return ["beta": 100, "stable": 100]
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
-      case .nodCodex, .nodOpenCode: return ["beta": 0, "stable": 0]
+      case .nodCodexPlan, .nodOpenCode: return ["beta": 0, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
       case .remoteDaemons: return ["beta": 100, "stable": 100]
       }
@@ -135,7 +137,10 @@ enum FeatureRamps {
         enabled: isEnabled(.nod, defaults: defaults, version: version), flag: nodFlag)
       publishNodEngineFlags(
         flag: nodEngineFlag
-          ?? { nodFlag.deletingLastPathComponent().appendingPathComponent("\($0.rawValue).on") }
+          ?? {
+            nodFlag.deletingLastPathComponent().appendingPathComponent(
+              NodRuntimeLocator.engineFlag($0).lastPathComponent)
+          }
       ) { isEnabled($0, defaults: defaults, version: version) }
       publishSessionNamingFlag(
         enabled: isEnabled(.sessionNaming, defaults: defaults, version: version),
@@ -222,7 +227,7 @@ extension NodEngine {
   var ramp: FeatureRamps.Feature? {
     switch self {
     case .claudeAgentSDK, .copilotSDK: return nil
-    case .codex: return .nodCodex
+    case .codex: return .nodCodexPlan
     case .openCode: return .nodOpenCode
     }
   }

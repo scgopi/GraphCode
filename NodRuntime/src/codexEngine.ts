@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { commandIntent, readOr, shownCommand, unwrap } from "./codexApprovals";
-import { LinkedCodexSignIn, nodCodexHome, prepareCodexHome, type CodexSignIn } from "./codexHome";
+import { nodCodexHome, prepareCodexHome, type CodexSignIn } from "./codexHome";
+import { PlanSignIn } from "./codexPlan";
 import type { Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, InstalledEngine, programs, type InstalledEngineOptions } from "./installedEngine";
 import { serverName } from "./mcp";
@@ -69,7 +70,8 @@ export class CodexEngine extends InstalledEngine {
 
   constructor(protected override readonly options: CodexOptions = {}) {
     super(options);
-    this.signIn = options.signIn ?? new LinkedCodexSignIn();
+    this.signIn = options.signIn ?? new PlanSignIn();
+    this.signIn.onLost = (failure) => this.accessLost(failure);
   }
 
   // MARK: Opening
@@ -98,6 +100,7 @@ export class CodexEngine extends InstalledEngine {
       if (requiresOpenaiAuth && !account) throw await this.signIn.missing(this.program);
       return rpc;
     } catch (error) {
+      this.signIn.close?.();
       await rpc.close();
       throw error;
     }
@@ -221,6 +224,7 @@ export class CodexEngine extends InstalledEngine {
     this.listing = undefined;
     this.items.clear();
     this.approved.clear();
+    this.signIn.close?.();
     await rpc?.close();
     tools?.stop();
     if (this.active) {
@@ -237,6 +241,14 @@ export class CodexEngine extends InstalledEngine {
     void this.shut();
   }
 
+  private accessLost(failure: EngineFailure): void {
+    for (const tell of this.asked.values()) tell("lost", { reason: failure.message });
+    if (!this.rpc) return;
+    this.lost();
+    this.finish(failure);
+    void this.shut();
+  }
+
   private call(method: string, params: Params, timeoutMs = 60_000): Promise<any> {
     if (!this.rpc) return Promise.reject(new Error(`${programs.codex.name} is not running.`));
     return this.rpc.request(method, params, timeoutMs);
@@ -246,6 +258,7 @@ export class CodexEngine extends InstalledEngine {
 
   protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     this.mark = this.endMark ?? (this.isEmpty ? BEGINNING : undefined);
+    this.signIn.beginRun?.();
     return this.run(callbacks, () => this.say([...this.unsent.splice(0), text].join("\n\n"), attachments));
   }
 
@@ -289,7 +302,7 @@ export class CodexEngine extends InstalledEngine {
       if (turn.isInterrupted) turn.callbacks.toolResult(id, "error", "stopped");
       else turn.callbacks.toolResult(id, "ok", tool === "bash" ? "still running" : "done");
     }
-    const why = turn.failure ?? failure;
+    const why = turn.failure ?? (failure && (this.signIn.problem?.() ?? failure));
     turn.resolve({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
     if (why?.kind === "signInExpired") {
       // It read the sign-in when it started, so only a new start sees the next one.
@@ -597,6 +610,7 @@ export class CodexEngine extends InstalledEngine {
     try {
       return await use(rpc);
     } finally {
+      this.signIn.close?.();
       await rpc.close();
     }
   }
@@ -626,7 +640,7 @@ export class CodexEngine extends InstalledEngine {
             if (method === "item/completed" && item.type === "agentMessage") answer = item.text;
             if (method !== "turn/completed") return;
             if (turn.status === "completed") resolve(answer);
-            else reject(new EngineStop(turnFailure(turn.error ?? { message: "It was stopped." })));
+            else reject(new EngineStop(this.signIn.problem?.() ?? turnFailure(turn.error ?? { message: "It was stopped." })));
           });
           rpc.request("turn/start", { threadId, input: turnInput(prompt) }, 60_000).catch(reject);
         });

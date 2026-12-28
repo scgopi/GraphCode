@@ -105,9 +105,12 @@ export function programEnvironment(parent: Record<string, string | undefined> = 
   );
 }
 
-/** Present while the engine's switch is on for this install; the app mirrors its ramp here. */
+/**
+ * Present while the engine's switch is on for this install; the app mirrors its ramp here.
+ * Codex has a new name: 0.1.94-beta3 takes `codex.on` as leave to use the person's own sign-in.
+ */
 export function isSwitchedOn(kind: InstalledKind, directory = supportDirectory()): boolean {
-  return existsSync(join(directory, "nod", `${kind}.on`));
+  return existsSync(join(directory, "nod", kind === "codex" ? "codex-plan.on" : `${kind}.on`));
 }
 
 /** Everything about the machine an installed engine asks before it starts. */

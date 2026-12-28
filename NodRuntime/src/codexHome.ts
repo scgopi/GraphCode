@@ -1,14 +1,8 @@
-import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EngineStop, programEnvironment, signedOut } from "./installedEngine";
+import type { EngineFailure } from "./engine";
+import type { EngineStop } from "./installedEngine";
 import { supportDirectory } from "./settings";
-
-/** Where the person's own Codex keeps its sign-in. */
-export function personsCodexHome(env: Record<string, string | undefined> = process.env): string {
-  return env.CODEX_HOME || join(homedir(), ".codex");
-}
 
 export const nodCodexHome = (): string => join(supportDirectory(), "nod", "codex");
 
@@ -64,7 +58,7 @@ ${switchedOff.map((name) => `${name} = false`).join("\n")}
 const neverHere = ["rules", "hooks.json", "hooks", "plugins", "AGENTS.md", "AGENTS.override.md"];
 
 /** The sign-in, which Nod never opens, and its locks, so that two Codex processes never renew it at the same time. */
-const signIn = ["auth.json", "auth.lock", "auth.json.lock"];
+export const signInFiles = ["auth.json", "auth.lock", "auth.json.lock"];
 
 /**
  * A folder of Nod's own for Codex. The person's rules can let a command run without asking,
@@ -88,52 +82,13 @@ export interface CodexSignIn {
   /** What the program is started with to use it. */
   readonly args?: string[];
   readonly environment?: Record<string, string>;
+  /** Someone sent a message, which starts a new count. */
+  beginRun?(): void;
+  /** Why the last request failed, when the sign-in knows better than Codex. */
+  problem?(): EngineFailure | undefined;
+  /** Called when the access ends by itself. Codex would wait for minutes. */
+  onLost?: (failure: EngineFailure) => void;
+  close?(): void;
   /** Why Codex says that nobody is signed in. */
   missing(program: string): Promise<EngineStop>;
-}
-
-/** The sign-in of the person's own Codex. Only for development, until Nod has a sign-in of its own. */
-export class LinkedCodexSignIn implements CodexSignIn {
-  constructor(private readonly persons = personsCodexHome()) {}
-
-  prepare(home: string): void {
-    for (const name of signIn) link(join(this.persons, name), join(home, name));
-  }
-
-  async missing(program: string): Promise<EngineStop> {
-    if (!(await isSignedInElsewhere(program, this.persons))) return signedOut("codex");
-    return new EngineStop({
-      kind: "signInExpired",
-      message: 'Codex keeps your sign-in in the Keychain, where Nod does not look. Add cli_auth_credentials_store = "file" to ~/.codex/config.toml, run “codex login” in a terminal, then send your message again.',
-    });
-  }
-}
-
-function link(target: string, path: string): void {
-  try {
-    if (readlinkSync(path) === target) return;
-  } catch {
-    // Not there, or not a link.
-  }
-  rmSync(path, { force: true });
-  try {
-    symlinkSync(target, path);
-  } catch (error) {
-    // Another chat made it in the meantime.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-}
-
-/** The person is signed in, but in the Keychain, where only their own Codex folder finds it. */
-export function isSignedInElsewhere(program: string, persons = personsCodexHome()): Promise<boolean> {
-  if (existsSync(join(persons, "auth.json"))) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const child = spawn(program, ["login", "status"], { stdio: "ignore", env: { ...programEnvironment(), CODEX_HOME: persons } as NodeJS.ProcessEnv });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-    child.on("error", () => resolve(false));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve(code === 0);
-    });
-  });
 }

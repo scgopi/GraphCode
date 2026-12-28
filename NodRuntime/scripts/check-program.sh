@@ -8,6 +8,13 @@ program=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
 mkdir "$folder/support" "$folder/project"
+
+# The sign-in of the person's own Codex is for tests. The first search shows that searching works.
+grep -aq "nod-plan.sock" "$program" || { echo "check-program: cannot look into $program" >&2; exit 1; }
+if grep -aq "where Nod does not look" "$program"; then
+  echo "check-program: $program can use the sign-in of the person's own Codex" >&2
+  exit 1
+fi
 cd "$folder/project"
 
 # Without a node this ends before anything starts, and says which part was missing.
