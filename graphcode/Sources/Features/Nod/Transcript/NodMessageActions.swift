@@ -79,7 +79,7 @@ extension NodMarkdown {
       case .images(let images):
         all.append(
           NSAttributedString(
-            string: images.map { $0.alt.isEmpty ? $0.address : $0.alt }.joined(separator: "\n")))
+            string: images.map { $0.alt.isEmpty ? $0.name : $0.alt }.joined(separator: "\n")))
       case .rule: all.append(NSAttributedString(string: "———"))
       }
     }

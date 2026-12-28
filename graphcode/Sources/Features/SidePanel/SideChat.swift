@@ -209,6 +209,15 @@ final class SideChatProcesses: @unchecked Sendable {
     return item.process.isRunning ? .running : .ended
   }
 
+  /// Two looks apart, because a side chat closed at once may still be starting.
+  func waitForEnd(_ id: UUID, checkingEvery interval: Duration = .seconds(2)) async {
+    var missing = 0
+    while missing < 2, !Task.isCancelled {
+      missing = isRunning(id) ? 0 : missing + 1
+      try? await Task.sleep(for: interval)
+    }
+  }
+
   func isRunning(_ id: UUID) -> Bool {
     lock.lock()
     defer { lock.unlock() }
@@ -223,6 +232,10 @@ struct SideChatClient: Sendable {
   /// Lets each one end its turn and its queue, and then stops it.
   var finish: @Sendable ([UUID]) -> Void
   var isRunning: @Sendable (UUID) -> Bool
+  /// Returns once that side chat's runtime is gone and its last words are in the log.
+  var waitForEnd: @Sendable (UUID) async -> Void = { _ in
+    try? await Task.sleep(for: .seconds(86_400))
+  }
   /// Forgets a side chat nothing was ever said in.
   var discard: @Sendable (UUID) -> Void
 }
@@ -236,6 +249,7 @@ extension SideChatClient: DependencyKey {
     stop: { SideChatProcesses.shared.stop($0) },
     finish: { SideChatProcesses.shared.finish($0) },
     isRunning: { SideChatProcesses.shared.isRunning($0) },
+    waitForEnd: { await SideChatProcesses.shared.waitForEnd($0) },
     discard: { id in
       SideChatProcesses.shared.stop([id])
       let directory = NodRuntimeLocator.stateDirectory(forNodeID: id)

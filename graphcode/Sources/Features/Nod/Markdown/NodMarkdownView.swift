@@ -3,14 +3,14 @@ import SwiftUI
 /// Selectable prose at the height its text needs.
 struct NodProseView: NSViewRepresentable {
   let text: NSAttributedString
-  var onLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
 
   func makeNSView(context: Context) -> NodTextView { NodTextView.make() }
 
   func updateNSView(_ view: NodTextView, context: Context) {
     view.set(text)
     view.marks = context.environment.nodMarks
-    view.onLink = onLink
+    view.links = links
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: NodTextView, context: Context) -> CGSize?
@@ -23,7 +23,16 @@ struct NodProseView: NSViewRepresentable {
 /// Blocks one under another, for Markdown outside the message list: a person's message, a
 /// document, a note from another loop.
 struct NodMarkdownView: View {
+  static let targetID = "nodMarkdownTarget"
+
+  /// A place inside a block that a scroll can go to.
+  struct Target: Equatable {
+    var block: Int
+    var character: Int
+  }
+
   let markdown: NodMarkdown
+  var target: Target?
 
   @State private var tables: [Int: NodTableState] = [:]
   @State private var wrapped: Set<Int> = []
@@ -57,7 +66,16 @@ struct NodMarkdownView: View {
   private func content(_ block: NodMarkdown.Block, _ index: Int) -> some View {
     switch block.content {
     case .prose(let text):
-      NodProseView(text: text, onLink: actions.openLink)
+      NodProseView(text: text, links: actions.links)
+        .overlay(alignment: .topLeading) {
+          if let target, target.block == index {
+            GeometryReader { area in
+              Color.clear.frame(width: 1, height: 1).id(Self.targetID)
+                .padding(
+                  .top, NodTextLayout(text, width: area.size.width).top(of: target.character))
+            }
+          }
+        }
         .frame(maxWidth: NodTokens.Width.paragraph)
     case .code(let code):
       NodCodeBlockView(
@@ -71,32 +89,9 @@ struct NodMarkdownView: View {
         state: Binding(
           get: { tables[index] ?? NodTableState() }, set: { tables[index] = $0 }))
     case .images(let images):
-      NodImagePlaceholder(images: images)
+      NodPicturesView(pictures: images)
     case .rule:
       Rectangle().fill(NodTokens.Palette.lineStrong).frame(height: 1)
-    }
-  }
-}
-
-/// A picture's words, which open it.
-struct NodImagePlaceholder: View {
-  let images: [NodMarkdown.Image]
-
-  @Environment(\.nodContentActions) private var actions
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      ForEach(Array(images.enumerated()), id: \.offset) { _, image in
-        Button {
-          actions.openLink(image.address)
-        } label: {
-          HStack(spacing: 8) {
-            Image(systemName: "photo")
-            Text(image.alt.isEmpty ? image.address : image.alt)
-          }
-        }
-        .buttonStyle(NodLinkButtonStyle())
-      }
     }
   }
 }

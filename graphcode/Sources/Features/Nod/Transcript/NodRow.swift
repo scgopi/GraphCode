@@ -37,7 +37,7 @@ struct NodRow: Equatable, Identifiable {
     case prose(NSAttributedString)
     case code(NodCodeBlock)
     case table(NodTable)
-    case images([NodMarkdown.Image])
+    case images([NodPicture])
     case rule
     case prompt(NodEvent.UserMessage, origin: NodTurnOrigin, text: NodMarkdown, at: Date)
     case divider(String, isStrong: Bool)
@@ -46,7 +46,8 @@ struct NodRow: Equatable, Identifiable {
     case step(NodStep, isOpen: Bool)
     case item(NodTranscript.Item)
     case answerActions(NodAnswer)
-    case turnSummary(NodEvent.TurnEnded)
+    case changedFiles(NodTurnChanges)
+    case document(NodDocument)
     case stopped(String, canContinue: Bool)
     case status(String, since: Date)
     case compacted(NodShortened)
@@ -82,6 +83,8 @@ struct NodRowInput: Equatable {
   var opensEverything = false
   var hasAfterTurn: Bool
   var style: NodMarkdownStyle
+  /// The folder the files in an answer are looked up in.
+  var files = NodFileFacts()
   var sideMarks: [NodSideMark] = []
   /// When the person went to another app. Turns that began after it are marked as new.
   var leftAt: Date?
@@ -109,10 +112,18 @@ final class NodRowBuilder {
   private var today = Date.distantPast
   private var built: [Int: Built] = [:]
   private var style: NodMarkdownStyle?
+  private var files = NodFileFacts()
   private var hasAfterTurn = false
   private var sideMarks: [NodSideMark] = []
   private var header: [NodRow] = []
-  private var parsed: [String: (text: String, isLive: Bool, markdown: NodMarkdown)] = [:]
+  private struct Parsed {
+    var text: String
+    var isLive: Bool
+    var changes: [NodFileChange]
+    var markdown: NodMarkdown
+  }
+
+  private var parsed: [String: Parsed] = [:]
 
   /// Everything before `keep` is the same as last time.
   struct Update {
@@ -132,12 +143,13 @@ final class NodRowBuilder {
 
   func update(_ input: NodRowInput, lastTurns: Int? = nil) -> Update {
     opensEverything = input.opensEverything
-    if style != input.style || hasAfterTurn != input.hasAfterTurn {
+    if style != input.style || hasAfterTurn != input.hasAfterTurn || files != input.files {
       built = [:]
       parsed = [:]
       starts = []
       shownTurns = []
       style = input.style
+      files = input.files
       hasAfterTurn = input.hasAfterTurn
     }
     if folds != input.folds {
@@ -254,6 +266,7 @@ final class NodRowBuilder {
     var rows: [NodRow] = []
     var last: NodMarkdown.Element?
     let prefix = "\(turn.number)."
+    let changes = files.changes(in: turn)
 
     func add(_ id: String, gap: CGFloat, indent: CGFloat = 0, _ content: NodRow.Content) {
       rows.append(
@@ -283,7 +296,7 @@ final class NodRowBuilder {
       case .item(.text(let message)):
         guard !message.text.allSatisfy(\.isWhitespace) else { continue }
         let isLive = !message.isFinal && turn.isRunning
-        let text = markdown(message.id, message.text, style, isLive: isLive)
+        let text = markdown(message.id, message.text, style, isLive: isLive, changes: changes)
         for (index, part) in text.blocks.enumerated() {
           let gap =
             last.map { NodMarkdown.gap(from: $0, to: part.first) }
@@ -310,10 +323,29 @@ final class NodRowBuilder {
             seconds: turn.endedAt.map { $0.timeIntervalSince(turn.startedAt) } ?? 0,
             isNewest: isNewest)))
     }
+    if !turn.isRunning {
+      for change in changes where change.isNew && NodFileReference(path: change.path).isMarkdown {
+        guard let directory = files.directory, !change.path.hasPrefix("/"),
+          let document = NodDocument(path: directory + "/" + change.path)
+        else { continue }
+        rows.insert(
+          NodRow(
+            id: prefix + "doc." + change.path, turn: turn.number, gap: NodTokens.Space.l,
+            isDimmed: turn.isCompacted, content: .document(document)),
+          at: rows.last.map {
+            if case .answerActions = $0.content { return rows.count - 1 } else { return rows.count }
+          } ?? 0)
+      }
+    }
     if isStopped {
       add("stopped", gap: NodTokens.Space.m, .stopped(Self.stopped(turn), canContinue: isNewest))
-    } else if let ended = turn.ended, ended.filesChanged > 0 {
-      add("summary", gap: 6, .turnSummary(ended))
+    } else if let ended = turn.ended, ended.filesChanged > 0 || !changes.isEmpty {
+      add(
+        "summary", gap: NodTokens.Space.m,
+        .changedFiles(
+          NodTurnChanges(
+            files: changes, others: max(ended.filesChanged - changes.count, 0),
+            added: ended.added, removed: ended.removed)))
     }
     return rows
   }
@@ -401,12 +433,16 @@ final class NodRowBuilder {
 
   private func markdown(
     _ id: String, _ text: String, _ style: NodMarkdownStyle, isLive: Bool,
-    keepsLineBreaks: Bool = false, ink: NSColor = NodInk.body
+    keepsLineBreaks: Bool = false, ink: NSColor = NodInk.body, changes: [NodFileChange] = []
   ) -> NodMarkdown {
-    if let hit = parsed[id], hit.isLive == isLive, hit.text == text { return hit.markdown }
+    if let hit = parsed[id], hit.isLive == isLive, hit.text == text, hit.changes == changes {
+      return hit.markdown
+    }
+    var files = files
+    files.changes = changes
     let markdown = NodMarkdown(
-      text, style: style, isLive: isLive, keepsLineBreaks: keepsLineBreaks, ink: ink)
-    parsed[id] = (text, isLive, markdown)
+      text, style: style, isLive: isLive, keepsLineBreaks: keepsLineBreaks, ink: ink, files: files)
+    parsed[id] = Parsed(text: text, isLive: isLive, changes: changes, markdown: markdown)
     return markdown
   }
 }

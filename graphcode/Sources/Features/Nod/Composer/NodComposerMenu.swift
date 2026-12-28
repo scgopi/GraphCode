@@ -88,11 +88,34 @@ struct NodFileIndex: Equatable, Sendable {
   private let id = UUID()
   private let entries: [Entry]
   let directory: String
+  /// Every path that ends in a name.
+  let names: [String: [String]]
+  let folders: Set<String>
+  /// What each folder holds. The project's own folder is `""`.
+  let children: [String: (folders: [String], files: [String])]
 
   var paths: [String] { entries.map(\.path) }
 
   init(directory: String, paths: [String]) {
     self.directory = directory
+    names = Dictionary(grouping: paths) { ($0 as NSString).lastPathComponent }
+    var folders: Set<String> = []
+    for path in paths {
+      var folder = (path as NSString).deletingLastPathComponent
+      while !folder.isEmpty, folders.insert(folder).inserted {
+        folder = (folder as NSString).deletingLastPathComponent
+      }
+    }
+    self.folders = folders
+    var children: [String: (folders: [String], files: [String])] = [:]
+    for path in paths {
+      children[(path as NSString).deletingLastPathComponent, default: ([], [])].files.append(path)
+    }
+    for folder in folders {
+      children[(folder as NSString).deletingLastPathComponent, default: ([], [])]
+        .folders.append(folder)
+    }
+    self.children = children
     entries = paths.map { path in
       let whole = Array(path.lowercased().utf8)
       let name = whole.lastIndex(of: UInt8(ascii: "/")).map { Array(whole[($0 + 1)...]) } ?? whole

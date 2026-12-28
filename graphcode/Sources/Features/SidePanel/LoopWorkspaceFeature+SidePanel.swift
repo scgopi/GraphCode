@@ -20,12 +20,17 @@ enum SidePanelAction: Equatable {
   /// `/side <question>`.
   case chatAsked(String)
   case closedChatOpened(UUID)
+  /// The runtime of a side chat that was closed while it worked is gone.
+  case closedChatEnded(UUID)
   /// "Add to main chat": a side chat's answer waits in the main message box as a quote.
   case answerAdded(UUID, String)
   /// ⌘D: the side chat used last, or the first one.
   case latestChatOpened
   /// ⇧⌘D.
   case newChatOpened
+  /// A file, page or change named in a chat.
+  case linkOpened(NodLinkTarget)
+  case fileQuoted(NodQuote)
   /// The edge between the two chats was moved. `nil` puts it back in the middle.
   case splitMoved(Double?)
 }
@@ -69,6 +74,8 @@ extension LoopWorkspaceFeature.State {
           id: chat.id, turn: turn, messages: live?.transcript.messageCount ?? chat.messages ?? 0)
         if let live, live.isBusy {
           mark.state = live.transcript.openAsks.isEmpty ? .working : .needsYou
+        } else if chat.work == .cutShort {
+          mark.state = .stopped
         }
         return mark
       }
@@ -105,9 +112,24 @@ extension LoopWorkspaceFeature {
       state.chatFocusRequests += 1
 
     case .opened(let kind):
-      let shown = state.layout.side.tabs.first { $0.kind == kind && kind == .diff }
+      let shown = state.layout.side.tabs.first {
+        $0.kind == kind && [.diff, .files].contains(kind)
+      }
       let tab = kind == .chat ? newSideChat(state) : SidePanelTab(kind: kind)
       show(shown ?? tab, in: &state)
+      persist(state)
+      return kind == .files ? refreshFiles(state) : .none
+
+    case .linkOpened(let target):
+      let effect = open(target, &state)
+      persist(state)
+      return effect
+
+    case .fileQuoted(let quote):
+      if state.nodChat?.quotes.contains(quote) == false { state.nodChat?.quotes.append(quote) }
+      state.isSideFocused = false
+      state.chatFocusRequests += 1
+      return .none
 
     case .tabSelected(let id):
       guard state.layout.side.tabs.contains(where: { $0.id == id }) else { return .none }
@@ -142,7 +164,8 @@ extension LoopWorkspaceFeature {
       addToDraft(pick.draft, &state)
       return .none
 
-    case .chatAppeared, .chatAsked, .closedChatOpened, .answerAdded, .latestChatOpened,
+    case .chatAppeared, .chatAsked, .closedChatOpened, .closedChatEnded, .answerAdded,
+      .latestChatOpened,
       .newChatOpened, .splitMoved:
       return sideChat(&state, action)
     }
@@ -170,6 +193,16 @@ extension LoopWorkspaceFeature {
         return .none
       }
       return opened(tab, &state)
+
+    case .closedChatEnded(let id):
+      guard let chat = state.sideChats[id: id], chat.isBusy,
+        let index = state.layout.side.closedChats.firstIndex(where: { $0.id == id })
+      else { return .none }
+      sideChatClient.stop([id])
+      state.sideChats.remove(id: id)
+      var tab = closed(state.layout.side.closedChats[index], chat)
+      tab.work = .cutShort
+      state.layout.side.closedChats[index] = tab
 
     case .answerAdded(let id, let text):
       let quote = NodQuote(
@@ -226,11 +259,25 @@ extension LoopWorkspaceFeature {
   func resumeClosedChats(_ state: inout State) -> Effect<Action> {
     .merge(
       state.layout.side.closedChats.map(\.id)
-        .filter { state.sideChats[id: $0] == nil && sideChatClient.isRunning($0) }
+        .filter { id in
+          state.sideChats[id: id] == nil
+            && (sideChatClient.isRunning(id)
+              || state.layout.side.closedChats.contains { $0.id == id && $0.work == .underWay })
+        }
         .map { id in
           state.sideChats.append(sideChatState(id, state))
-          return .send(.sideChats(.element(id: id, action: .task)))
+          return follow(id)
         })
+  }
+
+  private func follow(_ id: UUID) -> Effect<Action> {
+    .merge(
+      .send(.sideChats(.element(id: id, action: .task))),
+      .run { send in
+        await sideChatClient.waitForEnd(id)
+        await send(.side(.closedChatEnded(id)))
+      }
+      .cancellable(id: ClosedChatID(id: id), cancelInFlight: true))
   }
 
   func sideChatDelegate(
@@ -248,7 +295,7 @@ extension LoopWorkspaceFeature {
             action: .mentionsSupplied(loops, directory: state.workingDirectory))))
     case .addToMainChat(let text):
       return .send(.side(.answerAdded(id, text)))
-    case .openInShellTab, .signIn, .raiseSpendCap:
+    case .openInShellTab, .signIn, .raiseSpendCap, .show:
       return nodChatDelegate(&state, delegate)
     case .editPolicyChosen(let policy):
       state.sideChats[id: id]?.editPolicy = policy
@@ -260,16 +307,69 @@ extension LoopWorkspaceFeature {
     }
   }
 
+  private func open(_ target: NodLinkTarget, _ state: inout State) -> Effect<Action> {
+    func shown(_ kind: SidePanelTab.Kind) -> SidePanelTab {
+      state.layout.side.tabs.first { $0.kind == kind } ?? SidePanelTab(kind: kind)
+    }
+    func files(_ action: SideFilesFeature.Action) -> Effect<Action> {
+      show(shown(.files), in: &state)
+      return .concatenate(refreshFiles(state), .send(.sideFiles(action)))
+    }
+    switch target {
+    case .page(let url):
+      let address = SideBrowserAddress.storable(url)
+      let open = state.layout.side.tabs.first { $0.kind == .browser && $0.url == address }
+      let tab = open ?? SidePanelTab(kind: .browser, url: url.absoluteString)
+      show(tab, in: &state)
+      return .none
+    case .file(let path, let lines, let section):
+      return files(.opened(path: path, lines: lines, section: section))
+    case .folder(let path):
+      return files(
+        .folderShown(NodFileFacts(directory: state.workingDirectory).inProject(path) ?? ""))
+    case .search(let name): return files(.searched(name))
+    case .diff(let path):
+      show(shown(.diff), in: &state)
+      return path.map { .send(.sideDiff(.fileWanted($0))) } ?? .none
+    case .loop(let url):
+      return .run { _ in await openURL(url) }
+    }
+  }
+
+  /// The Files tab lists what the main chat touched, so it follows that chat.
+  func refreshFiles(_ state: State) -> Effect<Action> {
+    guard state.sideFiles != nil, state.layout.side.isVisible,
+      state.layout.side.selectedTab?.kind == .files, let chat = state.nodChat
+    else { return .none }
+    var facts = NodFileFacts(directory: state.workingDirectory, index: chat.files)
+    var changes: [NodFileChange] = []
+    for change in chat.transcript.turns.flatMap(facts.changes(in:)) {
+      if let index = changes.firstIndex(where: { $0.path == change.path }) {
+        changes[index].added += change.added
+        changes[index].removed += change.removed
+        changes[index].isNew = changes[index].isNew || change.isNew
+      } else {
+        changes.append(change)
+      }
+    }
+    facts.changes = changes
+    return .send(.sideFiles(.factsChanged(facts, read: facts.read(in: chat.transcript.turns))))
+  }
+
+  func refreshSide(after records: [NodEventRecord], _ state: State) -> Effect<Action> {
+    let mayHaveChanged = records.contains {
+      switch $0.event {
+      case .toolResult, .hunkResolved, .turnEnded: true
+      default: false
+      }
+    }
+    return mayHaveChanged ? .merge(refreshDiff(state), refreshFiles(state)) : .none
+  }
+
   /// The diff is read again after anything that may have changed a file.
-  func refreshDiff(after records: [NodEventRecord], _ state: State) -> Effect<Action> {
+  private func refreshDiff(_ state: State) -> Effect<Action> {
     guard state.sideDiff != nil, state.layout.side.isVisible,
-      state.layout.side.selectedTab?.kind == .diff,
-      records.contains(where: {
-        switch $0.event {
-        case .toolResult, .hunkResolved, .turnEnded: return true
-        default: return false
-        }
-      })
+      state.layout.side.selectedTab?.kind == .diff
     else { return .none }
     return .send(.sideDiff(.filesTouched))
   }
@@ -285,6 +385,7 @@ extension LoopWorkspaceFeature {
   private func openChat(_ tab: SidePanelTab, in state: inout State) -> Effect<Action> {
     var tab = tab
     tab.usedAt = now
+    tab.work = nil
     state.layout.side.closedChats.removeAll { $0.id == tab.id }
     guard !state.layout.side.isVisible else {
       show(tab, in: &state)
@@ -322,6 +423,7 @@ extension LoopWorkspaceFeature {
     if tab.kind == .diff, state.sideDiff == nil {
       state.sideDiff = SideDiffFeature.State(directory: state.workingDirectory)
     }
+    if tab.kind == .files, state.sideFiles == nil { state.sideFiles = SideFilesFeature.State() }
     state.layout.side.selectedTabID = tab.id
     state.layout.side.isVisible = true
     joinSplitChat(&state, selected: false)
@@ -349,7 +451,7 @@ extension LoopWorkspaceFeature {
     }
     if !chat.isSending { sideChatClient.finish([tab.id]) }
     // The pane that read its log is going away.
-    return .send(.sideChats(.element(id: tab.id, action: .task)))
+    return follow(tab.id)
   }
 
   private func closed(_ tab: SidePanelTab, _ chat: NodChatFeature.State?) -> SidePanelTab {
@@ -357,6 +459,7 @@ extension LoopWorkspaceFeature {
     closed.title = chat?.sideTitle ?? tab.title
     closed.messages = chat?.transcript.messageCount ?? tab.messages
     closed.usedAt = now
+    if let chat { closed.work = chat.isBusy ? .underWay : nil }
     return closed
   }
 
@@ -379,7 +482,7 @@ extension LoopWorkspaceFeature {
     case .terminal:
       terminalSurfaceClient.retire([id])
       terminalSurfaceClient.killSessions([id], state.projectPath)
-    case .diff:
+    case .diff, .files:
       break
     case .chat:
       effect = keepChat(tab, in: &state)
@@ -412,6 +515,8 @@ extension LoopWorkspaceFeature {
     chat.side = NodSideContext(knowsUpTo: tab?.startedAt)
     chat.defaultEngine = main?.engine ?? nodSettings.current().engine
     chat.defaultModel = main?.model
+    chat.directory = state.workingDirectory
+    chat.files = main?.files
     chat.editPolicy = main?.editPolicy ?? nodSettings.current().editsInWorktree
     return chat
   }
@@ -434,6 +539,8 @@ extension LoopWorkspaceFeature {
   }
 }
 
+private struct ClosedChatID: Hashable { var id: UUID }
+
 /// What makes a chat a side chat: how far it knows the main one.
 struct NodSideContext: Equatable, Sendable {
   var knowsUpTo: Date?
@@ -448,13 +555,21 @@ struct NodSideContext: Equatable, Sendable {
   }
 }
 
-/// A side chat's answer, waiting in the main message box.
+/// A side chat's answer or a file's passage, waiting in the message box.
 struct NodQuote: Equatable, Sendable {
   var title: String
   var text: String
+  /// Its path from the project's folder, when the words come from a file.
+  var file: String?
+
+  var label: String {
+    file == nil
+      ? "Side chat: \(title)"
+      : "\(title): \(text.replacingOccurrences(of: "\n", with: " ").prefix(80))"
+  }
 
   var markdown: String {
-    "From a side chat, \"\(title)\":\n"
+    (file.map { "From `\($0)`:\n" } ?? "From a side chat, \"\(title)\":\n")
       + text.split(separator: "\n", omittingEmptySubsequences: false)
       .map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
   }
@@ -468,7 +583,7 @@ struct NodSideMark: Equatable, Identifiable, Sendable {
   /// What a side chat is still doing after it was closed.
   var state: Activity?
 
-  enum Activity: Equatable, Sendable { case working, needsYou }
+  enum Activity: Equatable, Sendable { case working, needsYou, stopped }
 }
 
 extension NodChatFeature.State {

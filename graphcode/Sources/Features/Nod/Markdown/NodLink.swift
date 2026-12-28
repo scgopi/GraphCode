@@ -10,6 +10,8 @@ enum NodLink: Equatable {
   case file(NodFileReference)
   /// A heading in the same reply.
   case heading(String)
+  /// The words name one site and the address is another.
+  case misleading(says: String, URL)
 
   init?(_ address: String) {
     let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,14 +27,16 @@ enum NodLink: Equatable {
     {
       guard let url = URL(string: address) else { return nil }
       switch address[..<colon].lowercased() {
+      case NodLinkText.misleadingScheme:
+        guard let (says, url) = NodLinkText.misleading(address) else { return nil }
+        self = .misleading(says: says, url)
       case "http", "https":
         guard url.host()?.isEmpty == false else { return nil }
         self = .web(url)
       case "mailto": self = .mail(url)
       case "graphcode": self = .app(url)
       case "file":
-        guard let file = NodFileReference(url.path) else { return nil }
-        self = .file(file)
+        self = .file(NodFileReference(file: url))
       default: return nil
       }
       return
@@ -71,6 +75,18 @@ struct NodFileReference: Equatable, Hashable, Sendable {
     self.path = path
     self.lines = lines
     self.section = section
+  }
+
+  init(file url: URL) {
+    path = url.path(percentEncoded: false)
+    if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+    guard let fragment = url.fragment(percentEncoded: false), !fragment.isEmpty else { return }
+    let numbers = fragment.split(separator: "-").map { Int($0.drop { $0 == "L" }) }
+    if fragment.hasPrefix("L"), let first = numbers.first ?? nil {
+      lines = Self.range(first, numbers.count > 1 ? numbers[1] : nil)
+    } else {
+      section = fragment
+    }
   }
 
   /// `nil` when `text` does not read as the name of a file.

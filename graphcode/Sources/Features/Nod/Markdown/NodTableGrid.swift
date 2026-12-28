@@ -80,8 +80,8 @@ final class NodTableCanvas: NSView {
       return
     }
     let cell = grid.layoutPlan.cells[hit.row][hit.column]
-    if let address = NodLink.address(in: cell.attribute(.link, at: hit.point)) {
-      grid.onLink(address)
+    if let address = cell.address(at: hit.point) {
+      grid.links.open(address)
     } else if cell.isCut {
       grid.onOpenRow(hit.row)
     } else {
@@ -101,10 +101,10 @@ final class NodTableCanvas: NSView {
       for column in columns {
         let cell = plan.cells[row][column]
         let insets = NodTableLayout.insets(column, of: plan.columns.count)
-        cell.storage.enumerateAttribute(
-          .link, in: NSRange(location: 0, length: cell.storage.length)
-        ) { value, range, _ in
-          guard value != nil else { return }
+        cell.storage.enumerateAttributes(
+          in: NSRange(location: 0, length: cell.storage.length)
+        ) { attributes, range, _ in
+          guard attributes[.link] != nil || attributes[.nodFile] != nil else { return }
           let glyphs = cell.manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
           let box = cell.manager.boundingRect(forGlyphRange: glyphs, in: cell.container)
           addCursorRect(
@@ -114,6 +114,40 @@ final class NodTableCanvas: NSView {
         }
       }
     }
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    guard !isHeaderOnly else { return }
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero,
+        options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        owner: self))
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    let found = hit(event).flatMap { hit in
+      grid?.layoutPlan.cells[hit.row][hit.column].address(at: hit.point)
+    }
+    let point = convert(event.locationInWindow, from: nil)
+    grid?.links.rest(
+      on: found, at: NSRect(x: point.x - 4, y: point.y - 10, width: 8, height: 20), in: self)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    super.mouseExited(with: event)
+    grid?.links.leave(self)
+  }
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard let grid, let hit = hit(event),
+      let address = grid.layoutPlan.cells[hit.row][hit.column].address(at: hit.point),
+      let menu = grid.links.menu(for: address)
+    else { return super.menu(for: event) }
+    return menu
   }
 
   @objc func copy(_ sender: Any?) { grid?.copySelection() }
@@ -169,7 +203,7 @@ final class NodTableGrid: NSView {
   private var head: (row: Int, column: Int)?
   private var observers: [NSObjectProtocol] = []
 
-  var onLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
   var onOpenRow: (Int) -> Void = { _ in }
   /// How many columns are out of view to the right.
   var onHiddenColumns: (Int) -> Void = { _ in }
@@ -327,7 +361,7 @@ struct NodTableGridView: NSViewRepresentable {
   var opened: Set<Int> = []
   var onOpenRow: (Int) -> Void = { _ in }
   var onHiddenColumns: (Int) -> Void = { _ in }
-  var onLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
 
   final class Coordinator {
     private struct Key: Equatable {
@@ -355,7 +389,7 @@ struct NodTableGridView: NSViewRepresentable {
   func makeNSView(context: Context) -> NodTableGrid { NodTableGrid() }
 
   func updateNSView(_ grid: NodTableGrid, context: Context) {
-    grid.onLink = onLink
+    grid.links = links
     grid.onOpenRow = onOpenRow
     grid.onHiddenColumns = { count in
       // Told during layout, and SwiftUI state cannot change then.

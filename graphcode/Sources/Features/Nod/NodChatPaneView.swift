@@ -17,6 +17,9 @@ struct NodChatPaneView: View {
   @State private var list = NodListModel()
   @State private var search = NodSearch()
   @State private var wideTable: NodTable?
+  @State private var viewer: NodPictureChoice?
+  @State private var question: NodLinkQuestion?
+  @State private var links = NodLinkHandler()
   @State private var size = CGSize(width: 900, height: 600)
   @State private var droppedCount = 0
   @State private var leftAt: Date?
@@ -65,7 +68,7 @@ struct NodChatPaneView: View {
   private var input: NodRowInput {
     NodRowInput(
       transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
-      folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style,
+      folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
       sideMarks: slots.sideMarks, leftAt: leftAt,
       notice: store.side.map { side in
         side.moment().map { "Knows the main chat up to \($0)" } ?? "Side chat"
@@ -84,7 +87,7 @@ struct NodChatPaneView: View {
   private var messages: some View {
     GeometryReader { pane in
       NodMessageList(
-        input: input, slots: slots, model: list, width: pane.size.width, onLink: actions.openLink
+        input: input, slots: slots, model: list, width: pane.size.width, links: links
       ) { row in
         NodRowView(row: row, store: store, list: list, projectName: projectName)
           .environment(\.nodContentActions, actions)
@@ -114,24 +117,66 @@ struct NodChatPaneView: View {
     .overlay {
       if let wideTable {
         NodWideTableView(table: wideTable, title: "Table") { self.wideTable = nil }
+          .environment(\.nodContentActions, actions)
+      }
+    }
+    .overlay {
+      if let viewer {
+        NodPictureViewer(
+          pictures: viewer.pictures, index: viewer.index,
+          onAsk: { image, question in
+            guard let url = NodPastedFiles.save(image, in: store.stateDirectory) else { return }
+            attach(url)
+            if !question.isEmpty { actions.addToMessage(question) }
+          }, onClose: { self.viewer = nil }
+        )
+        .id(viewer)
+        .environment(\.nodContentActions, actions)
       }
     }
   }
 
+  private var facts: NodFileFacts {
+    NodFileFacts(directory: store.directory, index: store.files)
+  }
+
+  private func attach(_ url: URL) {
+    store.send(.attachmentAdded(NodAttachment(file: url)))
+  }
+
   private var actions: NodContentActions {
-    NodContentActions(
-      openLink: { address in
-        guard let link = NodLink(address) else { return }
-        switch link {
-        case .web(let url), .mail(let url), .app(let url): NSWorkspace.shared.open(url)
-        case .file, .heading: break
-        }
-      },
+    links.facts = facts
+    links.show = { store.send(.delegate(.show($0))) }
+    links.ask = { question = $0 }
+    links.showPicture = { viewer = NodPictureChoice([$0], at: 0) }
+    links.goToHeading = { list.scrollToHeading($0) }
+    links.changes = {
+      let facts = facts
+      return store.transcript.turns.flatMap { facts.changes(in: $0) }
+    }
+    let content = NodContentActions(
+      links: links,
       openWide: { wideTable = $0 },
       addToMessage: { text in
         let draft = store.draft
         store.send(.draftChanged(draft.isEmpty ? text : "\(draft)\n\n\(text)"))
-      })
+      },
+      showPicture: { picture, among in
+        viewer = NodPictureChoice(among, at: among.firstIndex(of: picture) ?? 0)
+      }, attach: attach)
+    links.addToMessage = content.addToMessage
+    return content
+  }
+
+  private func answer(_ question: NodLinkQuestion, _ isYes: Bool) {
+    self.question = nil
+    guard isYes else { return }
+    switch question {
+    case .misleading(_, let url): links.show(.page(url))
+    case .outside(let file, let inEditor):
+      links.open(file, elsewhere: inEditor, isAllowed: true)
+    case .missing(let file): links.show(.search(file.name))
+    }
   }
 
   // MARK: Search
@@ -177,6 +222,9 @@ struct NodChatPaneView: View {
   private var bottom: some View {
     VStack(spacing: 12) {
       slots.aboveComposer?()
+      if let question {
+        NodLinkQuestionCard(question: question, project: facts.project) { answer(question, $0) }
+      }
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
       if let error = store.sendError {
         HStack(spacing: 8) {

@@ -13,6 +13,7 @@ struct NodSideChatSplitTests {
     let stopped = LockIsolated<[UUID]>([])
     let finishing = LockIsolated<Set<UUID>>([])
     let running = LockIsolated<Set<UUID>>([])
+    let ended = AsyncStream.makeStream(of: Void.self)
   }
 
   private static let now = Date(timeIntervalSince1970: 1_780_000_000)
@@ -43,7 +44,8 @@ struct NodSideChatSplitTests {
       $0.sideChatClient = SideChatClient(
         start: { _ in }, stop: { ids in calls.stopped.withValue { $0 += ids } },
         finish: { ids in calls.finishing.withValue { $0.formUnion(ids) } },
-        isRunning: { calls.running.value.contains($0) }, discard: { _ in })
+        isRunning: { calls.running.value.contains($0) },
+        waitForEnd: { _ in for await _ in calls.ended.stream { return } }, discard: { _ in })
       $0.nodClient = NodClient(
         events: { _ in AsyncStream { $0.finish() } }, send: { _, _ in })
       $0.continuousClock = ImmediateClock()
@@ -225,6 +227,40 @@ struct NodSideChatSplitTests {
     let store = store(calls: calls) { $0.layout.side.closedChats = [chat, idle] }
     await store.send(.chatSurfaceAppeared)
     #expect(store.state.sideChats.ids == [chat.id])
+  }
+
+  @Test
+  func aClosedSideChatWhoseRuntimeEndsSaysItStopped() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    let (id, _) = try await openBusyChat(store)
+    await store.send(.side(.tabClosed(id)))
+    #expect(store.state.sideMarks.first?.state == .working)
+    #expect(store.state.layout.side.closedChats.first?.work == .underWay)
+    calls.ended.continuation.yield()
+    await store.receive(\.side)
+    #expect(store.state.sideMarks.first?.state == .stopped)
+    #expect(store.state.sideChats[id: id] == nil)
+
+    await store.send(.side(.closedChatOpened(id)))
+    #expect(store.state.splitChat?.id == id)
+    #expect(store.state.splitChat?.work == nil)
+  }
+
+  @Test
+  func aSideChatCutShortWhileTheAppWasAwayIsLookedAtAgain() async throws {
+    var chat = SidePanelTab(kind: .chat, title: "Why?", startedAt: Self.now, fromTurn: 1)
+    chat.work = .underWay
+    let store = store { $0.layout.side.closedChats = [chat] }
+    await store.send(.chatSurfaceAppeared)
+    #expect(store.state.sideChats.ids == [chat.id])
+  }
+
+  @Test
+  func aRuntimeThatIsGoneIsNoticed() async {
+    let start = ContinuousClock.now
+    await SideChatProcesses().waitForEnd(UUID(), checkingEvery: .milliseconds(20))
+    #expect(ContinuousClock.now - start < .seconds(5))
   }
 
   @Test

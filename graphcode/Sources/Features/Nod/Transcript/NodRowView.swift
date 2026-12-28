@@ -44,7 +44,7 @@ struct NodRowView: View {
           get: { list.tables[row.id] ?? NodTableState() }, set: { list.tables[row.id] = $0 }),
         fixed: fixedWidths(table))
     case .images(let images):
-      NodImagePlaceholder(images: images)
+      NodPicturesView(pictures: images)
     case .rule:
       Rectangle().fill(NodTokens.Palette.lineStrong).frame(height: 1)
     case .prompt(let message, let origin, let text, let sentAt):
@@ -73,10 +73,10 @@ struct NodRowView: View {
       itemView(item)
     case .answerActions(let answer):
       answerActions(answer)
-    case .turnSummary(let ended):
-      quiet(
-        "\(ended.filesChanged) file\(ended.filesChanged == 1 ? "" : "s") changed, "
-          + "+\(ended.added) −\(ended.removed)")
+    case .changedFiles(let changes):
+      NodChangedFilesView(changes: changes)
+    case .document(let document):
+      NodDocumentCard(document: document)
     case .stopped(let text, let canContinue):
       HStack(spacing: 10) {
         RoundedRectangle(cornerRadius: 2).fill(NodStyle.secondary).frame(width: 9, height: 9)
@@ -215,6 +215,7 @@ struct NodRowView: View {
       switch mark.state {
       case .working: Text("Still working").foregroundStyle(NodStyle.muted)
       case .needsYou: NodNeedsYou(text: "Needs your approval")
+      case .stopped: Text("Stopped before it finished").foregroundStyle(NodStyle.body)
       case nil: EmptyView()
       }
       Button("Open") { store.send(.delegate(.sideChatReopened(mark.id))) }
@@ -307,13 +308,7 @@ struct NodPromptBand: View {
         Button(isOpen ? "Show less" : "Show all") { isOpen.toggle() }
           .buttonStyle(NodLinkButtonStyle())
       }
-      if !message.attachments.isEmpty {
-        NodFlowRow(spacing: 6) {
-          ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, attachment in
-            NodChip { Label(attachment.name, systemImage: attachment.symbol) }
-          }
-        }
-      }
+      if !message.attachments.isEmpty { NodSentAttachments(attachments: message.attachments) }
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 11)

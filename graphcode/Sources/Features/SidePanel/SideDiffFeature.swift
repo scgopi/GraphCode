@@ -23,6 +23,9 @@ struct SideDiffFeature {
     var error: String?
     var collapsed: Set<String> = []
     var comments: [Comment] = []
+    /// The file to bring into view, and how often one was asked for.
+    var wanted: String?
+    var wantedCount = 0
     /// The line being commented on, and what has been typed so far.
     var editing: Comment?
   }
@@ -35,6 +38,8 @@ struct SideDiffFeature {
     case failed(String)
     case baseChosen(SideDiffClient.Base)
     case fileToggled(String)
+    /// A file named in the chat: it is opened and scrolled to.
+    case fileWanted(String)
     case commentStarted(path: String, line: SideDiffFile.Line)
     case commentChanged(String)
     case commentSaved
@@ -98,6 +103,12 @@ struct SideDiffFeature {
 
       case .fileToggled(let path):
         state.collapsed.formSymmetricDifference([path])
+        return .none
+
+      case .fileWanted(let path):
+        state.collapsed.remove(path)
+        state.wanted = path
+        state.wantedCount += 1
         return .none
 
       case .commentStarted(let path, let line):

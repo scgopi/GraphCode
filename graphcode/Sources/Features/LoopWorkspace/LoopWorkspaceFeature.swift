@@ -84,6 +84,7 @@ struct LoopWorkspaceFeature {
     /// Side chats that have been on screen; the others are only tabs in the layout.
     var sideChats: IdentifiedArrayOf<NodChatFeature.State> = []
     var sideDiff: SideDiffFeature.State?
+    var sideFiles: SideFilesFeature.State?
     /// Whether the keyboard is in the side panel rather than in a pane of the workspace.
     var isSideFocused = false
     /// Goes up when the keyboard belongs in a message box again. A click into the text of a
@@ -176,9 +177,11 @@ struct LoopWorkspaceFeature {
     case side(SidePanelAction)
     case sideChats(IdentifiedActionOf<NodChatFeature>)
     case sideDiff(SideDiffFeature.Action)
+    case sideFiles(SideFilesFeature.Action)
   }
 
   @Dependency(\.terminalLayoutStore) var terminalLayoutStore
+  @Dependency(\.openURL) var openURL
   /// Closing a tab or a pane is the one thing that should still end a surface — and,
   /// since #254, the shell session behind it. Switching loops deliberately doesn't — see
   /// `TerminalSurfaceStore` — so without telling it here, a closed pane's terminal would
@@ -402,11 +405,11 @@ struct LoopWorkspaceFeature {
         return nodChatDelegate(&state, delegate)
 
       case .nodChat(.eventsReceived(let records)):
-        return refreshDiff(after: records, state)
+        return refreshSide(after: records, state)
 
       case .sideChats(.element(let id, .eventsReceived(let records))):
         followClosedChat(id, &state)
-        return refreshDiff(after: records, state)
+        return refreshSide(after: records, state)
 
       case .sideChats(.element(let id, .commandFinished)):
         followClosedChat(id, &state)
@@ -421,7 +424,10 @@ struct LoopWorkspaceFeature {
       case .sideDiff(.delegate(.send(let message))):
         return .send(.nodChat(.messageSent(message)))
 
-      case .nodChat, .sideChats, .sideDiff:
+      case .nodChat(.filesRead):
+        return refreshFiles(state)
+
+      case .nodChat, .sideChats, .sideDiff, .sideFiles:
         return .none
 
       case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
@@ -437,6 +443,7 @@ struct LoopWorkspaceFeature {
     .ifLet(\.nodChat, action: \.nodChat) { NodChatFeature() }
     .forEach(\.sideChats, action: \.sideChats) { NodChatFeature() }
     .ifLet(\.sideDiff, action: \.sideDiff) { SideDiffFeature() }
+    .ifLet(\.sideFiles, action: \.sideFiles) { SideFilesFeature() }
   }
 
   private func stepPaneFocus(_ state: inout State, by offset: Int) {
@@ -482,6 +489,7 @@ extension LoopWorkspaceFeature {
       chat.defaultEngine = settings.engine
       chat.defaultModel = settings.resolvedModel(for: node.loopType, tier: node.modelTier).id
       chat.editPolicy = settings.editsInWorktree
+      chat.directory = state.workingDirectory
       state.nodChat = chat
     } else {
       state.nodChat?.loopTitle = node.title

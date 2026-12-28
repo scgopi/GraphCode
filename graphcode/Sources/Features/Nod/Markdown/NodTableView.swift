@@ -37,7 +37,7 @@ struct NodTableView: View {
       NodTableGridView(
         table: shown, fixed: state.sortColumn == nil ? fixed : nil, opened: state.opened,
         onOpenRow: { state.opened.insert($0) }, onHiddenColumns: { hiddenColumns = $0 },
-        onLink: actions.openLink
+        links: actions.links
       )
       .overlay(alignment: .topTrailing) {
         tools

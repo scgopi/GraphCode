@@ -6,6 +6,7 @@ import SwiftUI
 extension SidePanelTab.Kind {
   var name: String {
     switch self {
+    case .files: return "Files"
     case .browser: return "Browser"
     case .terminal: return "Terminal"
     case .diff: return "Diff"
@@ -15,6 +16,7 @@ extension SidePanelTab.Kind {
 
   var symbol: String {
     switch self {
+    case .files: return "folder"
     case .browser: return "globe"
     case .terminal: return "terminal"
     case .diff: return "plus.forwardslash.minus"
@@ -25,6 +27,7 @@ extension SidePanelTab.Kind {
   /// Works while the menu is open, on its own.
   var key: String {
     switch self {
+    case .files: return "F"
     case .browser: return "B"
     case .terminal: return "T"
     case .diff: return "D"
@@ -100,7 +103,7 @@ struct SidePanelView<Terminal: View>: View {
     case .chat: return store.sideChats[id: tab.id]?.sideTitle ?? tab.title ?? tab.kind.name
     case .browser:
       return tab.title ?? tab.url.flatMap { URL(string: $0)?.host() } ?? tab.kind.name
-    case .terminal, .diff: return tab.kind.name
+    case .terminal, .diff, .files: return tab.kind.name
     }
   }
 
@@ -118,9 +121,36 @@ struct SidePanelView<Terminal: View>: View {
       } else {
         Color.clear.onAppear { store.send(.side(.opened(.diff))) }
       }
+    case .files:
+      if let files = store.scope(state: \.sideFiles, action: \.sideFiles) {
+        SideFilesView(store: files, actions: fileActions) { store.send(.side(.fileQuoted($0))) }
+          .simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
+      } else {
+        Color.clear.onAppear { store.send(.side(.opened(.files))) }
+      }
     case .chat:
       NodSideChatPane(store: store, tab: tab)
     }
+  }
+
+  private var fileActions: NodContentActions {
+    let links = NodLinkHandler()
+    links.facts = store.sideFiles?.facts ?? NodFileFacts()
+    links.show = { store.send(.side(.linkOpened($0))) }
+    let add = { (text: String) in
+      let draft = store.nodChat?.draft ?? ""
+      store.send(.nodChat(.draftChanged(draft.isEmpty ? text : "\(draft)\n\n\(text)")))
+    }
+    links.addToMessage = add
+    links.showPicture = {
+      if case .file(let path) = $0.source {
+        store.send(.side(.linkOpened(.file(path: path, lines: nil, section: nil))))
+      }
+    }
+    return NodContentActions(
+      links: links, addToMessage: add,
+      showPicture: { picture, _ in links.showPicture(picture) },
+      attach: { store.send(.nodChat(.attachmentAdded(NodAttachment(file: $0)))) })
   }
 
   private func browser(_ tab: SidePanelTab) -> some View {

@@ -57,7 +57,10 @@ extension NSAttributedString {
   func withCaret(in style: NodTokens.TextStyle) -> NSAttributedString {
     let result = NSMutableAttributedString(attributedString: self)
     var attributes = length > 0 ? self.attributes(at: length - 1, effectiveRange: nil) : [:]
-    for key in [NSAttributedString.Key.nodChip, .link, .underlineStyle, .strikethroughStyle] {
+    for key in [
+      NSAttributedString.Key.nodChip, .link, .nodFile, .nodIcon, .cursor, .kern, .underlineStyle,
+      .strikethroughStyle,
+    ] {
       attributes[key] = nil
     }
     attributes[.font] = attributes[.font] ?? style.nsFont

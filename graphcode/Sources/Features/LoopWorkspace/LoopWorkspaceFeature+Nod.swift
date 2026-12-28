@@ -47,6 +47,9 @@ extension LoopWorkspaceFeature {
       state.nodChat?.editPolicy = policy
       return .run { _ in await nodSettings.setEditPolicy(policy) }
 
+    case .show(let target):
+      return .send(.side(.linkOpened(target)))
+
     case .sideChat, .sideChatReopened, .addToMainChat, .mentionsNeeded, .restartNeeded,
       .runtimeNeeded:
       return nodChatRequest(state, delegate)

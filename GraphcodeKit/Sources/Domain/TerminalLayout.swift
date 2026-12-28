@@ -272,6 +272,7 @@ extension TabLayout: Codable {
 /// One tab of the panel beside a loop's chat.
 public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
   public enum Kind: String, Codable, Sendable, CaseIterable {
+    case files
     case browser
     case terminal
     case diff
@@ -292,6 +293,13 @@ public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
   public var fromTurn: Int?
   /// How much was said in a side chat, as of when it was closed.
   public var messages: Int?
+  public enum Work: String, Codable, Sendable {
+    /// Closed in the middle of an answer, which goes on.
+    case underWay
+    /// Its runtime ended before the answer did.
+    case cutShort
+  }
+  public var work: Work?
 
   public init(
     id: UUID = UUID(), kind: Kind, url: String? = nil, title: String? = nil,

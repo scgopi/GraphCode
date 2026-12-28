@@ -35,6 +35,8 @@ final class NodListModel {
   @ObservationIgnored var scrollToBottom: () -> Void = {}
   /// Puts a row this far under the top, once there is such a row.
   @ObservationIgnored var scrollToRow: (String, CGFloat) -> Void = { _, _ in }
+  /// Goes to a heading of the newest reply that has it.
+  @ObservationIgnored var scrollToHeading: (String) -> Void = { _ in }
   @ObservationIgnored var moveKey: (Int) -> Void = { _ in }
   @ObservationIgnored var moveQuestion: (Int) -> Void = { _ in }
   @ObservationIgnored var keyedRow: () -> NodRow? = { nil }
@@ -47,7 +49,7 @@ struct NodMessageList<RowView: View>: NSViewRepresentable {
   let slots: NodGraphSlots
   let model: NodListModel
   let width: CGFloat
-  let onLink: (String) -> Void
+  let links: NodLinkHandler
   @ViewBuilder let row: (NodRow) -> RowView
 
   func makeCoordinator() -> NodMessageListController { NodMessageListController(model: model) }
@@ -57,7 +59,7 @@ struct NodMessageList<RowView: View>: NSViewRepresentable {
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     let controller = context.coordinator
     if model.slots.revision != slots.revision { model.slots = slots }
-    controller.onLink = onLink
+    controller.links = links
     controller.makeRow = { AnyView(row($0)) }
     controller.setWidth(width)
     controller.submit(input)
@@ -73,7 +75,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   let table = NodListTableView()
   private let model: NodListModel
 
-  var onLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
   var makeRow: (NodRow) -> AnyView = { _ in AnyView(EmptyView()) }
 
   private(set) var rows: [NodRow] = []
@@ -131,6 +133,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     }
     model.scrollToBottom = { [weak self] in self?.goToEnd() }
     model.scrollToRow = { [weak self] in self?.go(toRow: $0, below: $1) }
+    model.scrollToHeading = { [weak self] in self?.go(toHeading: $0) }
     model.moveKey = { [weak self] in self?.moveKey(by: $0) }
     model.moveQuestion = { [weak self] in self?.moveQuestion(by: $0) }
     model.keyedRow = { [weak self] in
@@ -298,6 +301,18 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     updatePlace()
   }
 
+  private func go(toHeading name: String) {
+    let wanted = NodDocument.anchor(name)
+    for row in rows.reversed() {
+      guard case .prose(let text) = row.content, let place = text.nodHeading(wanted) else {
+        continue
+      }
+      let layout = NodTextLayout(text, width: contentWidth(row))
+      go(toRow: row.id, below: NodTokens.Space.xl - layout.top(of: place))
+      return
+    }
+  }
+
   /// The height the last scroll was made for. AppKit measures rows late and moves the page
   /// by itself then, which must not be taken for a person scrolling away from the end.
   private var knownHeight: CGFloat = 0
@@ -409,7 +424,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       }
     }
     if case .prose(let text) = row.content {
-      cell.showText(text, onLink: onLink)
+      cell.showText(text, links: links)
       cell.showMarks(model.marks(for: row.id))
     } else {
       let id = row.id
@@ -545,7 +560,12 @@ extension NodMessageListController {
     case .prompt(let message, _, _, _):
       return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.toolsHeight
     case .rule: return 1
-    case .activity, .note, .turnSummary, .stopped, .status, .divider: return 22
+    case .activity, .note, .stopped, .status, .divider: return 22
+    case .changedFiles(let changes):
+      return NodChangedFilesView.headerHeight
+        + CGFloat(changes.files.count) * NodChangedFilesView.rowHeight
+    case .document: return 72
+    case .images: return 300
     case .answerActions: return 26
     case .step: return 26
     default: return 60
@@ -616,7 +636,7 @@ final class NodRowCell: NSView {
 
   func showMarks(_ marks: NodMarks) { text?.marks = marks }
 
-  func showText(_ string: NSAttributedString, onLink: @escaping (String) -> Void) {
+  func showText(_ string: NSAttributedString, links: NodLinkHandler) {
     let view =
       text
       ?? {
@@ -625,7 +645,7 @@ final class NodRowCell: NSView {
         text = view
         return view
       }()
-    view.onLink = onLink
+    view.links = links
     view.set(string)
   }
 

@@ -9,16 +9,11 @@ struct NodMarkdown: Equatable {
     case paragraph, list, quote, table, code, image, rule
   }
 
-  struct Image: Equatable {
-    var alt: String
-    var address: String
-  }
-
   enum Content: Equatable {
     case prose(NSAttributedString)
     case code(NodCodeBlock)
     case table(NodTable)
-    case images([Image])
+    case images([NodPicture])
     case rule
   }
 
@@ -34,7 +29,7 @@ struct NodMarkdown: Equatable {
 
   init(
     _ text: String, style: NodMarkdownStyle, isLive: Bool = false, keepsLineBreaks: Bool = false,
-    ink: NSColor = NodInk.body
+    ink: NSColor = NodInk.body, files: NodFileFacts = NodFileFacts()
   ) {
     let source = NodMarkdownSource.prepare(text, isLive: isLive, keepsLineBreaks: keepsLineBreaks)
     guard
@@ -53,7 +48,7 @@ struct NodMarkdown: Equatable {
       blocks = [Block(content: .prose(plain), first: .paragraph, last: .paragraph)]
       return
     }
-    var builder = NodMarkdownBuilder(style: style, ink: ink)
+    var builder = NodMarkdownBuilder(style: style, ink: ink, files: files)
     for run in parsed.runs {
       builder.add(String(parsed[run.range].characters), run)
     }
@@ -117,6 +112,7 @@ struct NodMarkdownBuilder {
 
   let style: NodMarkdownStyle
   let ink: NSColor
+  let files: NodFileFacts
 
   private var blocks: [NodMarkdown.Block] = []
   private var prose = NSMutableAttributedString()
@@ -128,10 +124,11 @@ struct NodMarkdownBuilder {
   private var startedItems: Set<Int> = []
   private var itemID: Int?
   /// Images seen since the paragraph began, while it holds nothing else.
-  private var images: [NodMarkdown.Image] = []
+  private var images: [(picture: NodPicture, address: String)] = []
   private var table: (id: Int, value: NodTable, filled: Int)?
 
-  init(style: NodMarkdownStyle, ink: NSColor) {
+  init(style: NodMarkdownStyle, ink: NSColor, files: NodFileFacts) {
+    self.files = files
     self.style = style
     self.ink = ink
   }
@@ -186,14 +183,25 @@ struct NodMarkdownBuilder {
 
   private mutating func flushImages() {
     guard !images.isEmpty else { return }
-    let shown = images
+    var shown = images.map(\.picture)
     images = []
     if prose.length > 0 { closeProse() }
-    if case .images(let earlier) = blocks.last?.content {
-      blocks[blocks.count - 1].content = .images(earlier + shown)
-    } else {
-      blocks.append(NodMarkdown.Block(content: .images(shown), first: .image, last: .image))
+    if case .images(let earlier) = blocks.last?.content, !NodPicture.arePair(earlier),
+      !NodPicture.arePair(shown)
+    {
+      blocks.removeLast()
+      shown = earlier + shown
     }
+    // A before and an after stay together, whatever came in front of them.
+    if shown.count > 2, NodPicture.arePair(shown.suffix(2)) {
+      addPictures(Array(shown.dropLast(2)))
+      shown = shown.suffix(2)
+    }
+    addPictures(shown)
+  }
+
+  private mutating func addPictures(_ pictures: [NodPicture]) {
+    blocks.append(NodMarkdown.Block(content: .images(pictures), first: .image, last: .image))
   }
 
   private mutating func addProse(_ text: String, _ run: Run, _ intents: [Intent]) {
@@ -206,7 +214,10 @@ struct NodMarkdownBuilder {
     let isBlank = text.allSatisfy(\.isWhitespace)
     if !paragraphIsDone {
       if let url = run.imageURL {
-        images.append(NodMarkdown.Image(alt: text, address: url.relativeString))
+        // Without words Foundation leaves a stand-in character.
+        let alt = text == "\u{FFFC}" ? "" : text
+        images.append(
+          (files.picture(alt: alt, address: url.relativeString), url.relativeString))
         return
       }
       if isBlank { return }
@@ -225,7 +236,8 @@ struct NodMarkdownBuilder {
       var attributes = baseAttributes(place)
       attributes[.link] = image.address
       attributes[.foregroundColor] = NodInk.link
-      prose.append(NSAttributedString(string: image.alt + " ", attributes: attributes))
+      let words = image.picture.alt.isEmpty ? image.picture.name : image.picture.alt
+      prose.append(NSAttributedString(string: words + " ", attributes: attributes))
     }
   }
 
@@ -268,7 +280,8 @@ struct NodMarkdownBuilder {
   private var lastAttributes: [NSAttributedString.Key: Any] {
     guard prose.length > 0 else { return [:] }
     let dropped: Set<NSAttributedString.Key> = [
-      .nodChip, .link, .nodCopyAs, .strikethroughStyle, .underlineStyle,
+      .nodChip, .link, .nodCopyAs, .nodFile, .nodIcon, .cursor, .kern, .strikethroughStyle,
+      .underlineStyle,
     ]
     return prose.attributes(at: prose.length - 1, effectiveRange: nil).filter {
       !dropped.contains($0.key)
@@ -292,7 +305,7 @@ struct NodMarkdownBuilder {
       }
     }
     prose.append(
-      Self.inline(
+      inline(
         text, run, base: baseAttributes(place), size: place.textStyle(style).size,
         isStrong: place.element.isHeading))
   }
@@ -325,7 +338,7 @@ extension NodMarkdownBuilder {
     "center", "a", "small", "code", "font", "mark", "ins", "abbr", "br",
   ]
 
-  static func inline(
+  func inline(
     _ text: String, _ run: Run, base: [NSAttributedString.Key: Any], size: CGFloat,
     isStrong: Bool = false, weight: NSFont.Weight = .regular
   ) -> NSAttributedString {
@@ -338,7 +351,9 @@ extension NodMarkdownBuilder {
     if intent.contains(.inlineHTML) {
       let tag = text.lowercased().drop { $0 == "<" || $0 == "/" }.prefix(while: \.isLetter)
       if tag == "br" { return NSAttributedString(string: "\u{2028}", attributes: base) }
-      if text.hasPrefix("<!--") || quietTags.contains(String(tag)) { return NSAttributedString() }
+      if text.hasPrefix("<!--") || Self.quietTags.contains(String(tag)) {
+        return NSAttributedString()
+      }
     }
     let isBold = isStrong || intent.contains(.stronglyEmphasized)
     if isBold, attributes[.foregroundColor] as? NSColor == NodInk.body {
@@ -349,7 +364,11 @@ extension NodMarkdownBuilder {
       attributes[.foregroundColor] = NodInk.secondary
     }
     if intent.contains(.code) {
-      return chip(text, base: attributes, size: size, isBold: isBold)
+      if run.link == nil, let file = files.find(code: text) {
+        return .nodFileChip(
+          file, text: text, project: files.project, base: attributes, size: size, isBold: isBold)
+      }
+      return Self.chip(text, base: attributes, size: size, isBold: isBold)
     }
     if isBold || intent.contains(.emphasized) || weight != .regular {
       var font = NSFont.systemFont(ofSize: size, weight: isBold ? .semibold : weight)
@@ -360,22 +379,8 @@ extension NodMarkdownBuilder {
       attributes[.font] = font
     }
     if let address = run.link?.relativeString ?? run.imageURL?.relativeString {
-      return link(text, address: address, attributes: attributes)
+      return NodLinkText.make(text, address: address, attributes: attributes)
     }
-    return NSAttributedString(string: text, attributes: attributes)
-  }
-
-  private static func link(
-    _ text: String, address: String, attributes: [NSAttributedString.Key: Any]
-  ) -> NSAttributedString {
-    var attributes = attributes
-    // The words of a bare address are the address, scheme included.
-    let text = text == address && text.hasPrefix("mailto:") ? String(text.dropFirst(7)) : text
-    guard NodLink(address) != nil else {
-      return NSAttributedString(string: text, attributes: attributes)
-    }
-    attributes[.link] = address
-    attributes[.foregroundColor] = NodInk.link
     return NSAttributedString(string: text, attributes: attributes)
   }
 
@@ -395,12 +400,12 @@ extension NodMarkdownBuilder {
   }
 
   /// Room at each end of a chip. A no-break space, so a line never ends between the two.
-  private static func chipPadding(_ attributes: [NSAttributedString.Key: Any])
-    -> NSAttributedString
-  {
+  static func chipPadding(
+    _ attributes: [NSAttributedString.Key: Any], copiedAs copy: String = ""
+  ) -> NSAttributedString {
     let pad = "\u{202F}"
     var attributes = attributes
-    attributes[.nodCopyAs] = ""
+    attributes[.nodCopyAs] = copy
     let width = (pad as NSString).size(withAttributes: [.font: attributes[.font] as Any]).width
     attributes[.kern] = NodTokens.Radius.chip - width
     return NSAttributedString(string: pad, attributes: attributes)
@@ -460,6 +465,7 @@ extension NodMarkdownBuilder {
         .nodChip, at: 0, longestEffectiveRange: &range,
         in: NSRange(location: 0, length: cell.length))
       return chip != nil && range.length == cell.length
+        && cell.attribute(.nodFile, at: 0, effectiveRange: nil) == nil
     }
     guard isAllCode, cells.count > 1 else { return }
     for row in table.rows.indices where table.rows[row][column].length > 2 {
@@ -502,18 +508,44 @@ extension NodMarkdownBuilder {
         value.rows.append(Array(repeating: NSAttributedString(), count: value.columns.count))
       }
       let base = cellAttributes(isFirst: column == 0)
-      let piece = Self.inline(
-        text, run, base: base, size: style.cell.size, weight: column == 0 ? .medium : .regular)
+      let piece =
+        run.imageURL.flatMap { cellPicture(text, $0.relativeString, base) }
+        ?? inline(
+          text, run, base: base, size: style.cell.size, weight: column == 0 ? .medium : .regular)
       value.rows[row][column] = value.rows[row][column].nodAppending(piece)
     } else {
       let base: [NSAttributedString.Key: Any] = [
         .font: style.header.nsFont, .foregroundColor: NodInk.secondary,
         .paragraphStyle: NSAttributedString.nodParagraph(style.header),
       ]
-      let piece = Self.inline(text, run, base: base, size: style.header.size, weight: .semibold)
+      let piece = inline(text, run, base: base, size: style.header.size, weight: .semibold)
       value.columns[column].title = value.columns[column].title.nodAppending(piece)
     }
     table?.value = value
+  }
+
+  /// In a cell a picture is at most 40 points tall, and a click opens it.
+  private func cellPicture(
+    _ alt: String, _ address: String, _ base: [NSAttributedString.Key: Any]
+  ) -> NSAttributedString? {
+    let picture = files.picture(alt: alt, address: address)
+    guard case .file(let path) = picture.source, let points = picture.points,
+      let image = NodPicture.read(path, longestSide: 320)
+    else { return nil }
+    let scale = min(40 / points.height, 160 / points.width, 1)
+    let attachment = NSTextAttachment()
+    let size = NSSize(width: points.width * scale, height: points.height * scale)
+    attachment.image = NSImage(cgImage: image, size: size)
+    attachment.bounds = NSRect(origin: NSPoint(x: 0, y: -4), size: size)
+    let result = NSMutableAttributedString(attachment: attachment)
+    var attributes = base
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.paragraphSpacingBefore = 4
+    attributes[.paragraphStyle] = paragraph
+    attributes[.nodFile] = URL(fileURLWithPath: path).absoluteString
+    attributes[.nodCopyAs] = "![\(alt)](\(address))"
+    result.addAttributes(attributes, range: NSRange(location: 0, length: result.length))
+    return result
   }
 
   private func cellAttributes(isFirst: Bool) -> [NSAttributedString.Key: Any] {

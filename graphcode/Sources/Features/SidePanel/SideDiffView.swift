@@ -57,17 +57,23 @@ struct SideDiffView: View {
     } else if store.files.isEmpty {
       notice(store.hasLoaded ? "No changes." : "Reading changes…")
     } else {
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-          ForEach(store.files) { file in
-            Section {
-              if !store.collapsed.contains(file.path) { fileBody(file) }
-            } header: {
-              fileHeader(file)
+      ScrollViewReader { scroll in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            ForEach(store.files) { file in
+              Section {
+                if !store.collapsed.contains(file.path) { fileBody(file) }
+              } header: {
+                fileHeader(file)
+              }
+              .id(file.path)
             }
           }
+          .padding(.bottom, 16)
         }
-        .padding(.bottom, 16)
+        .onChange(of: store.wantedCount, initial: true) {
+          if let wanted = store.wanted { scroll.scrollTo(wanted, anchor: .top) }
+        }
       }
     }
   }

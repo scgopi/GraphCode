@@ -179,7 +179,9 @@ struct NodMarkdownTests {
       if let address = NodLink.address(in: value) { links.append(address) }
     }
     #expect(links == ["https://x.app", "Sources/App.swift#L3-L9"])
-    #expect(text.string == "a b c d")
+    #expect(
+      text.string
+        == "a b Not a safe link: javascript:alert(1) c d Not a safe link: weird:thing")
   }
 
   @Test

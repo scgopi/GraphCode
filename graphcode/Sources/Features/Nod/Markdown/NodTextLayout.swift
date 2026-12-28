@@ -43,12 +43,11 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
       }
     }
     guard let font else { return false }
-    let height = paragraph.maximumLineHeight
-    var tallest: CGFloat = 0
+    // A picture stands on the line the system made for it.
     if storage.containsAttachments(in: NSRange(location: character, length: last - character + 1)) {
-      tallest = used.pointee.height
+      return false
     }
-    let line = max(height, tallest)
+    let line = paragraph.maximumLineHeight
     let top = max(rect.pointee.height - max(line, rect.pointee.height > line ? line : 0), 0)
     baselineOffset.pointee =
       top + ((line + font.ascender + font.descender) / 2).rounded(.toNearestOrAwayFromZero)
@@ -60,8 +59,13 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     _ manager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt index: Int
   ) -> Bool {
     guard let storage = textStorage, index > 0, index < storage.length else { return true }
+    if storage.attribute(.nodIcon, at: index - 1, effectiveRange: nil) != nil { return false }
     var range = NSRange()
-    guard storage.attribute(.nodChip, at: index, effectiveRange: &range) != nil else { return true }
+    guard
+      storage.attribute(
+        .nodChip, at: index, longestEffectiveRange: &range,
+        in: NSRange(location: 0, length: storage.length)) != nil
+    else { return true }
     return index == range.location || range.length > Self.shortChip
   }
 
@@ -79,6 +83,9 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         ).fill()
       }
     }
+    storage.enumerateAttribute(.nodMarked, in: characters) { value, range, _ in
+      if value != nil { drawMark(range, origin: origin) }
+    }
     storage.enumerateAttribute(.nodQuote, in: characters) { value, range, _ in
       guard let depth = value as? Int else { return }
       drawQuoteBars(range, depth: depth, origin: origin)
@@ -89,6 +96,9 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     }
     storage.enumerateAttribute(.nodCheckbox, in: characters) { value, range, _ in
       if let isTicked = value as? Bool { drawCheckbox(range, isTicked: isTicked, origin: origin) }
+    }
+    storage.enumerateAttribute(.nodIcon, in: characters) { value, range, _ in
+      if let symbol = value as? String { drawIcon(range, symbol, origin: origin) }
     }
     storage.enumerateAttribute(.nodStatus, in: characters) { value, range, _ in
       if let status = value as? NodStatusWord { drawStatus(range, status, origin: origin) }
@@ -105,6 +115,21 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
       lines.append((rect, NSIntersectionRange(line, glyphs)))
     }
     for (rect, glyphs) in lines { body(rect, glyphs) }
+  }
+
+  /// The paragraph a link named, without the gap above it.
+  private func drawMark(_ range: NSRange, origin: NSPoint) {
+    var whole = NSRect.null
+    eachLine(range) { rect, _ in whole = whole.union(rect) }
+    guard !whole.isNull else { return }
+    let style =
+      textStorage?.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+      as? NSParagraphStyle
+    let gap = whole.minY > 0 ? style?.paragraphSpacingBefore ?? 0 : 0
+    let box = NSRect(
+      x: 0, y: whole.minY + gap - 4 + origin.y, width: whole.width, height: whole.height - gap + 8)
+    NodInk.menu.setFill()
+    NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
   }
 
   private func drawQuoteBars(_ range: NSRange, depth: Int, origin: NSPoint) {
@@ -176,6 +201,32 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
           roundedRect: box.insetBy(dx: 0.75, dy: 0.75), xRadius: 3.5, yRadius: 3.5)
         edge.lineWidth = 1.5
         edge.stroke()
+      }
+    }
+  }
+
+  private func drawIcon(_ range: NSRange, _ symbol: String, origin: NSPoint) {
+    guard let attributes = textStorage?.attributes(at: range.location, effectiveRange: nil),
+      let font = attributes[.font] as? NSFont
+    else { return }
+    let colour = attributes[.foregroundColor] as? NSColor ?? NodInk.secondary
+    // The room is one character wide and its kern makes up the difference.
+    let width =
+      ("\u{2003}" as NSString).size(withAttributes: [.font: font]).width
+      + (attributes[.kern] as? CGFloat ?? 0) - 4
+    eachLine(range) { rect, glyphs in
+      guard glyphs.length > 0 else { return }
+      let at = location(forGlyphAt: glyphs.location)
+      MainActor.assumeIsolated {
+        guard let image = NodInlineIcon.image(symbol, size: width, colour: colour) else { return }
+        let fit = min(width / image.size.width, (width + 2) / image.size.height, 1)
+        let size = NSSize(width: image.size.width * fit, height: image.size.height * fit)
+        let middle = rect.minY + at.y - font.capHeight / 2
+        image.draw(
+          in: NSRect(
+            x: origin.x + rect.minX + at.x + (width - size.width) / 2,
+            y: origin.y + middle - size.height / 2, width: size.width, height: size.height),
+          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
       }
     }
   }
@@ -284,6 +335,8 @@ final class NodTextLayout {
       attributes[.link] = nil
       attributes[.nodCopyAs] = nil
       attributes[.kern] = nil
+      attributes[.nodFile] = nil
+      attributes[.nodIcon] = nil
       shown.append(NSAttributedString(string: "…\u{00A0}", attributes: attributes))
       attributes[.foregroundColor] = NodInk.link
       shown.append(NSAttributedString(string: "more", attributes: attributes))
@@ -304,6 +357,17 @@ final class NodTextLayout {
     return storage.attribute(key, at: index, effectiveRange: nil)
   }
 
+  func top(of character: Int) -> CGFloat {
+    let glyph = manager.glyphIndexForCharacter(at: character)
+    return manager.boundingRect(
+      forGlyphRange: NSRange(location: glyph, length: 1), in: container
+    ).minY
+  }
+
+  func address(at point: NSPoint) -> String? {
+    character(at: point).flatMap(storage.nodAddress(at:))
+  }
+
   func character(at point: NSPoint) -> Int? {
     guard storage.length > 0 else { return nil }
     let glyph = manager.glyphIndex(for: point, in: container)
@@ -316,7 +380,7 @@ final class NodTextLayout {
 
 /// Selectable text in an answer. It never scrolls and never edits.
 final class NodTextView: NSTextView {
-  var onLink: ((String) -> Void)?
+  var links: NodLinkHandler?
   var marks = NodMarks() { didSet { if marks != oldValue { paintMarks() } } }
 
   private func paintMarks() {
@@ -350,6 +414,7 @@ final class NodTextView: NSTextView {
   }
 
   private var ownedStorage: NSTextStorage?
+  private var pointerArea: NSTrackingArea?
 
   func set(_ text: NSAttributedString) {
     guard let storage = textStorage, !storage.isEqual(to: text) else { return }
@@ -378,7 +443,90 @@ final class NodTextView: NSTextView {
   }
 
   override func clicked(onLink link: Any, at charIndex: Int) {
-    if let address = NodLink.address(in: link) { onLink?(address) }
+    if let address = NodLink.address(in: link) { links?.open(address) }
+  }
+
+  // MARK: Files and links under the pointer
+
+  private struct Place {
+    var address: String
+    var rect: NSRect
+    /// Links in the text are followed by the text view itself, and chips are not.
+    var isChip: Bool
+  }
+
+  private func place(_ event: NSEvent) -> Place? {
+    guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else {
+      return nil
+    }
+    let origin = textContainerOrigin
+    let point = convert(event.locationInWindow, from: nil)
+    let glyph = layoutManager.glyphIndex(
+      for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: textContainer)
+    let bounds = layoutManager.boundingRect(
+      forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer
+    ).offsetBy(dx: origin.x, dy: origin.y)
+    guard bounds.insetBy(dx: -1, dy: 0).contains(point) else { return nil }
+    let index = layoutManager.characterIndexForGlyph(at: glyph)
+    return textStorage.nodAddress(at: index).map {
+      Place(
+        address: $0, rect: bounds,
+        isChip: textStorage.attribute(.nodFile, at: index, effectiveRange: nil) != nil)
+    }
+  }
+
+  /// A chip is pressed like a link, and text can still be selected through it.
+  override func mouseDown(with event: NSEvent) {
+    let pressed = place(event)
+    // Returns once the button is up.
+    super.mouseDown(with: event)
+    offerSelection()
+    guard let pressed, pressed.isChip, event.clickCount == 1, selectedRange().length == 0,
+      let released = NSApp.currentEvent, released.type == .leftMouseUp,
+      place(released)?.address == pressed.address
+    else { return }
+    links?.open(pressed.address)
+  }
+
+  private func offerSelection() {
+    let selection = selectedRange()
+    guard selection.length > 0, let links, links.quote != nil, let layoutManager, let textContainer,
+      let textStorage
+    else { return }
+    let glyphs = layoutManager.glyphRange(forCharacterRange: selection, actualCharacterRange: nil)
+    let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+      .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    links.offer(
+      textStorage.nodCopied(selection).string, at: rect.intersection(visibleRect), in: self)
+  }
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard let address = place(event)?.address, let menu = links?.menu(for: address) else {
+      return super.menu(for: event)
+    }
+    return menu
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area = pointerArea { removeTrackingArea(area) }
+    let area = NSTrackingArea(
+      rect: .zero,
+      options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+      owner: self)
+    addTrackingArea(area)
+    pointerArea = area
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    let place = place(event)
+    links?.rest(on: place?.address, at: place?.rect ?? .zero, in: self)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    super.mouseExited(with: event)
+    links?.leave(self)
   }
 
   override func writeSelection(to board: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool

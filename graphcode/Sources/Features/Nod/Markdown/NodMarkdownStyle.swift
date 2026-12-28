@@ -57,6 +57,10 @@ extension NSAttributedString.Key {
   static let nodChip = NSAttributedString.Key("nodChip")
   /// How deep in quotes a paragraph is, for the bars at its left.
   static let nodQuote = NSAttributedString.Key("nodQuote")
+  /// The file a chip opens, as an address.
+  static let nodFile = NSAttributedString.Key("nodFile")
+  /// Room for an icon, by its symbol's name.
+  static let nodIcon = NSAttributedString.Key("nodIcon")
   /// Room for the icon of a `NodStatusWord`.
   static let nodStatus = NSAttributedString.Key("nodStatus")
   /// A to-do item's box: whether it is ticked.
@@ -65,6 +69,7 @@ extension NSAttributedString.Key {
   static let nodCaret = NSAttributedString.Key("nodCaret")
   /// A colour filled behind the whole line, for a diff.
   static let nodLineFill = NSAttributedString.Key("nodLineFill")
+  static let nodMarked = NSAttributedString.Key("nodMarked")
   /// What a copy takes instead of the characters on screen.
   static let nodCopyAs = NSAttributedString.Key("nodCopyAs")
 }
@@ -101,6 +106,29 @@ extension NSAttributedString {
       }
     }
     return result
+  }
+
+  /// Where the heading with this anchor begins.
+  func nodHeading(_ anchor: String) -> Int? {
+    let string = string as NSString
+    var found: Int?
+    string.enumerateSubstrings(
+      in: NSRange(location: 0, length: string.length), options: .byParagraphs
+    ) { line, range, _, stop in
+      guard range.length > 0, let line, NodDocument.anchor(line) == anchor,
+        let font = self.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont,
+        font.fontDescriptor.symbolicTraits.contains(.bold)
+      else { return }
+      found = range.location
+      stop.pointee = true
+    }
+    return found
+  }
+
+  func nodAddress(at index: Int) -> String? {
+    guard index >= 0, index < length else { return nil }
+    let attributes = attributes(at: index, effectiveRange: nil)
+    return attributes[.nodFile] as? String ?? NodLink.address(in: attributes[.link])
   }
 
   var nodPlainText: String { nodCopied(NSRange(location: 0, length: length)).string }

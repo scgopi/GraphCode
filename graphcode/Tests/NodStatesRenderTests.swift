@@ -340,7 +340,7 @@ struct NodStatesRenderTests {
         input: NodRowInput(
           transcript: chat.transcript, showsCompacted: false, folds: store.folds,
           hasAfterTurn: false, style: NodMarkdownStyle()),
-        slots: NodGraphSlots(), model: list, width: 940, onLink: { _ in }
+        slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
       ) { NodRowView(row: $0, store: store, list: list, projectName: "graphcode") }
     }
     .background(NodStyle.paneBackground)

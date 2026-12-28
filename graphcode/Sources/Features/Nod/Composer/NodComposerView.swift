@@ -154,7 +154,7 @@ struct NodComposerView: View {
   private func quoteRow(_ quote: NodQuote, _ index: Int) -> some View {
     HStack(spacing: 8) {
       Image(systemName: "arrow.right").font(.system(size: 11))
-      Text("Side chat: \(quote.title)").lineLimit(1)
+      Text(quote.label).lineLimit(1)
       Spacer(minLength: 4)
       Button {
         store.send(.quoteRemoved(index))

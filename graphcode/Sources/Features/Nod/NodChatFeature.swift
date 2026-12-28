@@ -36,7 +36,9 @@ struct NodChatFeature {
     var side: NodSideContext?
     /// Loops and files `@` can name, supplied by whoever knows the graph.
     var mentionCandidates: [NodMention] = []
-    /// The folder's files, for `@`. Read when the menu first opens, then kept fresh.
+    /// The folder this chat works in.
+    var directory: String?
+    /// The folder's files, for `@` and for the files an answer names.
     var files: NodFileIndex?
     var filesReadAt: Date?
     /// The row of the `/` or `@` menu the keyboard is on.
@@ -194,6 +196,8 @@ struct NodChatFeature {
       /// `/handoff`, `/ask`, `/promote` — verbs that act on other loops.
       case graphCommand(name: String, argument: String)
       case messageLoop(UUID)
+      /// A file, page or change that belongs in the panel beside the chat.
+      case show(NodLinkTarget)
       /// `/side`, with the question if one was typed.
       case sideChat(question: String)
       /// The line a closed side chat left in the main chat.
@@ -246,6 +250,7 @@ struct NodChatFeature {
             }
           }
           .cancellable(id: CancelID.events, cancelInFlight: true),
+          readFiles(&state),
           isNew
             ? .run { send in
               let isSignedIn = await nodSettings.isSignedIn(engine)
@@ -261,8 +266,10 @@ struct NodChatFeature {
         }
         state.transcript = transcript
         if transcript.hasTurns { state.isSigningIn = false }
+        let wasReplaying = state.isReplaying
         state.isReplaying = false
-        return .none
+        let hasEnded = records.contains { if case .turnEnded = $0.event { true } else { false } }
+        return hasEnded && !wasReplaying ? readFiles(&state) : .none
 
       case .draftChanged(let text):
         let wasMentioning = state.isMentioning
@@ -549,6 +556,10 @@ extension NodChatFeature {
       }
 
     case .filesRead(let files):
+      // The same files again would only make every answer be laid out once more.
+      if state.files?.directory == files.directory, state.files?.paths == files.paths {
+        return .none
+      }
       state.files = files
       return .none
 
@@ -562,6 +573,15 @@ extension NodChatFeature {
     state.draft = [unsent.text, state.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
     state.attachments =
       unsent.attachments + state.attachments.filter { !unsent.attachments.contains($0) }
+  }
+
+  private func readFiles(_ state: inout State) -> Effect<Action> {
+    guard let directory = state.directory else { return .none }
+    state.filesReadAt = now
+    return .run { send in
+      await send(
+        .filesRead(NodFileIndex(directory: directory, paths: await nodFiles.list(directory))))
+    }
   }
 
   private func submit(_ state: inout State, delivery: NodDelivery) -> Effect<Action> {

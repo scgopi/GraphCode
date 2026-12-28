@@ -3,9 +3,13 @@ import SwiftUI
 /// What a reply's blocks can ask of the pane around them.
 @MainActor
 struct NodContentActions {
-  var openLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
   var openWide: (NodTable) -> Void = { _ in }
   var addToMessage: (String) -> Void = { _ in }
+  var showPicture: (NodPicture, [NodPicture]) -> Void = { _, _ in }
+  var attach: (URL) -> Void = { _ in }
+
+  func openLink(_ address: String) { links.open(address) }
 }
 
 private struct NodContentActionsKey: @preconcurrency EnvironmentKey {
@@ -117,7 +121,7 @@ struct NodCodeBlockView: View {
       .padding(.top, 8)
       .padding(.bottom, 4)
 
-      NodCodeText(text: code.text, isWrapped: isWrapped, onLink: actions.openLink)
+      NodCodeText(text: code.text, isWrapped: isWrapped, links: actions.links)
         .padding(.top, 2)
         .padding(.bottom, 14)
     }
@@ -144,7 +148,7 @@ struct NodCodeText: NSViewRepresentable {
 
   let text: NSAttributedString
   var isWrapped = false
-  var onLink: (String) -> Void = { _ in }
+  var links = NodLinkHandler()
 
   static func naturalWidth(of text: NSAttributedString) -> CGFloat {
     NodTextLayout(text, width: 100_000).size.width
@@ -162,7 +166,7 @@ struct NodCodeText: NSViewRepresentable {
     guard let view = scroll.documentView as? NodTextView else { return }
     view.set(text)
     view.marks = context.environment.nodMarks
-    view.onLink = onLink
+    view.links = links
     scroll.isWrapped = isWrapped
     scroll.fit()
   }
