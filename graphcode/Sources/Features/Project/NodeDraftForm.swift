@@ -26,6 +26,7 @@ import SwiftUI
 /// whose fields are load-bearing would drift.
 struct NodeDraftForm: View {
   @Bindable var store: StoreOf<ProjectFeature>
+  @Environment(\.handoverAccess) private var handover
   @State private var nodSignedIn: Bool?
   var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
   private var nodSettings: NodSettings {
@@ -73,6 +74,7 @@ struct NodeDraftForm: View {
     .frame(minWidth: 520, idealWidth: 520, maxWidth: .infinity)
     .frame(minHeight: 560, idealHeight: 760, maxHeight: .infinity)
     .background(Theme.sheet)
+    .modifier(HandoverSheetInForm())
     // Save-as-template's sheet: the dialog is already a sheet, and one prompt plus a
     // name and a destination is all the ceremony a save needs.
     .sheet(item: $store.templates.pendingSave) { _ in
@@ -203,6 +205,9 @@ struct NodeDraftForm: View {
       // The capability logic stays exactly where it was — this only shows what it says.
       if let refusal = store.nodRefusal {
         DraftWarningNote(text: refusal.sentence + ". Choose another agent.")
+        if refusal == .overSSH, let move = handover.open(store.graph.project.path) {
+          Button("Hand Over to Its Host…", action: move)
+        }
       } else if !store.draftBackend.canHost(store.draftLoopType) {
         DraftWarningNote(
           text: BackendPicker.unsupportedReason(

@@ -8,6 +8,10 @@ public enum NodAvailability {
     case notEnabled
     /// The project's loops run on another machine than the person's Mac.
     case remoteMachine
+    /// This Mac runs the project over ssh. Its machine could run it instead.
+    case overSSH
+    /// Its machine cannot run it instead. Why, as sentences without the last end.
+    case notMovable(String)
     /// What is missing on the machine that owns the project, as one sentence without its end.
     case missingThere(String)
 
@@ -16,6 +20,8 @@ public enum NodAvailability {
       switch self {
       case .notEnabled: return "not available yet"
       case .remoteMachine: return "not on remote machines yet"
+      case .overSSH: return "not over ssh"
+      case .notMovable: return "not on that machine"
       case .missingThere: return "not on that machine yet"
       }
     }
@@ -25,7 +31,8 @@ public enum NodAvailability {
       switch self {
       case .notEnabled: return "\(name) is not enabled on this install yet"
       case .remoteMachine: return "\(name) can't run on remote machines yet"
-      case .missingThere(let sentence): return sentence
+      case .overSSH: return "\(name) can't run while this Mac runs the project over ssh"
+      case .notMovable(let sentence), .missingThere(let sentence): return sentence
       }
     }
   }
@@ -67,7 +74,7 @@ public enum NodAvailability {
     in directory: URL = SupportDirectory.url
   ) -> Refusal? {
     guard DelegatedProjects(directory: directory).isRunByHost(projectPath) == true else {
-      return .remoteMachine
+      return NodRuntimeLocator.isRampedOn ? whileTheMacRunsIt(location, directory) : .remoteMachine
     }
     guard NodRuntimeLocator.isRampedOn else { return .notEnabled }
     let host = DelegatedProjects.host(of: location)
@@ -80,6 +87,18 @@ public enum NodAvailability {
       problem = "\(CLISessionBackendKind.nod.fullName) has not arrived on \(location.host) yet"
     }
     return problem.map { .missingThere($0.hasSuffix(".") ? String($0.dropLast()) : $0) }
+  }
+
+  private static func whileTheMacRunsIt(
+    _ location: RemoteProjectLocation, _ directory: URL
+  ) -> Refusal {
+    let name = CLISessionBackendKind.nod.fullName
+    guard !location.isCodespace else { return .notMovable("\(name) can't run in a codespace") }
+    let host = DelegatedProjects.host(of: location)
+    guard let reason = UnfitHosts.read(in: directory).reasons[host] else { return .overSSH }
+    return .notMovable(
+      "\(name) can't run on \(location.host). "
+        + (reason.hasSuffix(".") ? String(reason.dropLast()) : reason))
   }
 
   /// Why `backend` cannot run for the project. Every other backend can, as far as this knows.

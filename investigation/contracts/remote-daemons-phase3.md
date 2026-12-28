@@ -125,6 +125,10 @@ when `GraphcodeSettings` or `NodSettings` has a field that is in no list.
   On a marked host they say "in Settings on the Mac" instead.
 - `nod` on a host's project is refused in words at creation while the Mac has Nod off or its
   files have not arrived (`NodAvailability`).
+- `nod` on a project that the Mac runs over ssh is refused, and the app offers the window that
+  hands the project over. A machine that can never take one (`HostRefusal.isForGood`) is written
+  to `unfit-hosts.json` on the Mac and gets the reason alone. With Nod off nothing is written or
+  asked for this.
 
 ### GraphCode Nod's chat
 

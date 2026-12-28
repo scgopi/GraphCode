@@ -18,7 +18,7 @@ struct NodAvailabilityTests {
     NodRuntimeLocation.isAvailable = { NodRuntimeLocator.rampHere ?? before() }
   }()
 
-  private func withNod(_ isOn: Bool = true, _ body: () async throws -> Void) async rethrows {
+  func withNod(_ isOn: Bool = true, _ body: () async throws -> Void) async rethrows {
     Self.letTasksDecide
     try await NodRuntimeLocator.$binaryHere.withValue(URL(fileURLWithPath: "/r/graphcode-nod")) {
       try await NodRuntimeLocator.$rampHere.withValue(isOn) { try await body() }
@@ -33,12 +33,16 @@ struct NodAvailabilityTests {
     await withNod {
       #expect(NodAvailability.refusal(forProjectAt: "/p") == nil)
       #expect(NodAvailability.refusal(forProjectAt: "graphcode://global") == nil)
-      #expect(NodAvailability.refusal(forProjectAt: Self.remote) == .remoteMachine)
-      #expect(NodAvailability.refusal(forProjectAt: Self.codespace) == .remoteMachine)
+      #expect(NodAvailability.refusal(forProjectAt: Self.remote) == .overSSH)
+      #expect(
+        NodAvailability.refusal(forProjectAt: Self.codespace)
+          == .notMovable("GraphCode Nod can't run in a codespace"))
       #expect(NodAvailability.placeRefusal(of: .codex, forProjectAt: Self.remote) == nil)
     }
     await withNod(false) {
       #expect(NodAvailability.refusal(forProjectAt: "/p") == .notEnabled)
+      #expect(NodAvailability.refusal(forProjectAt: Self.remote) == .remoteMachine)
+      #expect(NodAvailability.refusal(forProjectAt: Self.codespace) == .remoteMachine)
     }
   }
 
@@ -51,12 +55,12 @@ struct NodAvailabilityTests {
         Issue.record("expected a refusal, got \(result)")
         return
       }
-      let words = "GraphCode Nod can't run on remote machines yet"
+      let words = "GraphCode Nod can't run while this Mac runs the project over ssh"
       #expect(message == "node creation refused: \(words)")
       #expect(await store.graph.nodes.isEmpty)
-      #expect(GraphcodeCommand.describe(.nodUnavailable(.remoteMachine)) == "refused: \(words)")
+      #expect(GraphcodeCommand.describe(.nodUnavailable(.overSSH)) == "refused: \(words)")
       #expect(
-        throws: GraphcodeCommand.ParseError.nodUnavailable(.remoteMachine),
+        throws: GraphcodeCommand.ParseError.nodUnavailable(.overSSH),
         performing: {
           try GraphcodeCommand.parse([
             "node", "create", Self.remote, "--title", "Chat", "--type", "main", "--backend", "nod",
@@ -117,7 +121,7 @@ struct NodAvailabilityTests {
     }
     try await withNod {
       note(nil)
-      #expect(refusal() == .remoteMachine)
+      #expect(refusal() == .overSSH)
       try DelegatedProjects(directory: folder).add(macName: path)
       #expect(refusal() == nil)
       note("There is too little disk space.")
@@ -145,7 +149,7 @@ struct NodAvailabilityTests {
         .createNode(
           NodeDraft(title: "Routine", loopType: .composite, backend: .claudeCode, subGraph: inside))
       )
-      #expect(composite.refusal?.contains("remote machines") == true)
+      #expect(composite.refusal?.contains("over ssh") == true)
       _ = await store.handle(
         .importNodes(GraphImportRequest(snapshot: inside, memoryByNodeID: [:])))
       #expect(await store.graph.nodes.isEmpty)
@@ -161,7 +165,8 @@ struct NodAvailabilityTests {
     await withNod {
       let node = LoopNode(title: "Chat", loopType: .goalBased, backend: .nod)
       let failure = await ProviderPath.missingProvider(for: node, projectPath: Self.remote)
-      #expect(failure?.title == "GraphCode Nod can't run on remote machines yet")
+      #expect(
+        failure?.title == "GraphCode Nod can't run while this Mac runs the project over ssh")
       #expect(failure?.message.contains("PATH") == false)
       #expect(ZmxSessionLauncher.executable(forNode: node, projectPath: Self.remote) == nil)
       #expect(ZmxSessionLauncher.executable(forNode: node, projectPath: "/p") != nil)
@@ -200,7 +205,8 @@ struct NodAvailabilityTests {
       let entry = AgentMenuSection.sections(for: .sketch, projectPath: Self.remote)[0].entries[0]
       #expect(entry.backend == .nod)
       #expect(!entry.isEnabled)
-      #expect(entry.note == "not on remote machines yet")
+      #expect(entry.note == "not over ssh")
+      #expect(entry.refusal == .overSSH)
       let here = AgentMenuSection.sections(for: .sketch, projectPath: "/p")
       #expect(here[0].entries[0].isEnabled)
       #expect(
@@ -222,22 +228,40 @@ struct NodAvailabilityTests {
       state.draftBackend = .nod
       state.draftLoopType = .sketch
       state.showingNewNodeForm = true
-      #expect(state.nodRefusal == .remoteMachine)
+      #expect(state.nodRefusal == .overSSH)
       #expect(state.draft.isValid)
       _ = feature.confirmCreateNode(&state)
       #expect(state.showingNewNodeForm)
     }
   }
 
-  @MainActor
-  @Test func anOldLoopsPaneSaysItCannotStart() throws {
-    try NodSetupRenderTests.render(
-      NodUnavailablePane(refusal: .remoteMachine), "nod-unavailable-pane",
-      size: CGSize(width: 720, height: 420))
-    try NodSetupRenderTests.render(
-      DraftWarningNote(
-        text: NodAvailability.Refusal.remoteMachine.sentence + ". Choose another agent."
-      ).padding(20), "nod-unavailable-form", size: CGSize(width: 520, height: 90))
+  @Test func aMachineThatCanNeverRunAProjectIsNotOfferedAMove() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("nod-unfit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let location = try #require(RemoteProjectLocation.parse(projectPath: Self.remote))
+    func refusal() -> NodAvailability.Refusal? {
+      NodAvailability.refusal(at: location, projectPath: Self.remote, in: folder)
+    }
+    await withNod(false) {
+      UnfitHosts.note(.notLinux("Darwin"), of: location, in: folder)
+      #expect(UnfitHosts.read(in: folder).reasons.isEmpty)
+    }
+    await withNod {
+      UnfitHosts.note(.notLinux("Darwin"), of: location, in: folder)
+      #expect(
+        refusal()
+          == .notMovable(
+            "GraphCode Nod can't run on \(location.host). It runs Darwin. "
+              + "GraphCode can set up its daemon only on Linux"))
+      UnfitHosts.note(.diskFull(neededMB: 1000, freeMB: 1), of: location, in: folder)
+      #expect(refusal() == .overSSH)
+      UnfitHosts.note(.glibcTooOld("2.31"), of: location, in: folder)
+      #expect(refusal() != .overSSH)
+      UnfitHosts.note(nil, of: location, in: folder)
+      #expect(refusal() == .overSSH)
+    }
   }
 }
 

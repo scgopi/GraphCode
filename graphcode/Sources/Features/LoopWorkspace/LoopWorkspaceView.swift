@@ -446,7 +446,7 @@ extension LoopWorkspaceView {
           onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
       }
       if ref.launchesClaudeCode, let refusal = store.nodRefusal {
-        NodUnavailablePane(refusal: refusal)
+        NodUnavailablePane(refusal: refusal, projectPath: store.projectPath)
       } else if let host,
         Self.showsHostAwayPane(
           isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))

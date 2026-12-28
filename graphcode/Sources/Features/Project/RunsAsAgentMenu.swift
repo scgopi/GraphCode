@@ -14,6 +14,7 @@ struct RunsAsAgentMenu: View {
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
   var nodSignedIn: Bool?
+  @Environment(\.handoverAccess) private var handover
 
   var body: some View {
     Menu {
@@ -58,6 +59,9 @@ struct RunsAsAgentMenu: View {
           + (nodSignedIn.map { $0 ? " ✓" : " · not signed in" } ?? ""))
     }
     .disabled(!entry.isEnabled)
+    if entry.refusal == .overSSH, let projectPath, let move = handover.open(projectPath) {
+      Button("Hand Over to Its Host…", action: move)
+    }
     Menu("Model") {
       Picker("Model", selection: $modelTier) {
         Text("Default · \(start.model.displayName)")
@@ -81,6 +85,8 @@ struct AgentMenuSection: Equatable {
     let isEnabled: Bool
     /// The capability that's missing for this loop type, e.g. "no sub-agents".
     let note: String?
+    /// Why it cannot run in this project, whatever the loop type.
+    var refusal: NodAvailability.Refusal?
 
     var label: String { backend.displayName }
   }
@@ -112,7 +118,8 @@ struct AgentMenuSection: Equatable {
             let isEnabled = refusal == nil && backend.canHost(loopType)
             return Entry(
               backend: backend, isEnabled: isEnabled,
-              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType))
+              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType),
+              refusal: refusal)
           })
     }
   }
