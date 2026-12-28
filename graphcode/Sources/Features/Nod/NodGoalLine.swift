@@ -234,9 +234,14 @@ enum NodMoment {
     date.formatted(date: .omitted, time: .shortened)
   }
 
-  /// `today at 10:44`, `yesterday at 10:44`, `3 Dec at 10:44`.
-  static func dayAndTime(_ date: Date, now: Date = Date()) -> String {
-    "\(day(date, now: now)) at \(time(date))"
+  /// `10:44` today, and `Dec 26, 10:44` before that.
+  static func short(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    guard !calendar.isDate(date, inSameDayAs: now) else { return time(date) }
+    let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+    let day = date.formatted(
+      sameYear
+        ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+    return "\(day), \(time(date))"
   }
 
   static func day(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {

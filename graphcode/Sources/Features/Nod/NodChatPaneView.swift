@@ -112,11 +112,15 @@ struct NodChatPaneView: View {
   private var messages: some View {
     GeometryReader { pane in
       NodMessageList(
-        input: input, slots: slots, model: list, width: pane.size.width, links: links
+        input: input, slots: slots, model: list, width: pane.size.width, links: links,
+        forking: store.forkMenuMessageID
       ) { row in
         NodRowView(row: row, store: store, list: list, projectName: projectName)
           .environment(\.nodContentActions, actions)
           .environment(\.nodMarkdownStyle, style)
+      } bar: { row in
+        NodRowBar(row: row, store: store, list: list, style: style)
+          .environment(\.nodContentActions, actions)
       }
       .overlay(alignment: .top) {
         NodPinnedQuestion(store: store, list: list, style: style, paneWidth: pane.size.width)

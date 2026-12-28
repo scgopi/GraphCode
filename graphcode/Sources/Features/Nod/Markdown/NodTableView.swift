@@ -7,6 +7,11 @@ struct NodTableState: Equatable {
   var opened: Set<Int> = []
   var sortColumn: Int?
   var isAscending = true
+
+  func sorted(_ table: NodTable) -> NodTable {
+    guard let sortColumn else { return table }
+    return table.sorted(by: sortColumn, ascending: isAscending)
+  }
 }
 
 struct NodTableView: View {
@@ -14,15 +19,11 @@ struct NodTableView: View {
   @Binding var state: NodTableState
   var fixed: [CGFloat]?
 
-  @State private var isHovering = false
   @State private var hiddenColumns = 0
 
   @Environment(\.nodContentActions) private var actions
 
-  private var sorted: NodTable {
-    guard let column = state.sortColumn else { return table }
-    return table.sorted(by: column, ascending: state.isAscending)
-  }
+  private var sorted: NodTable { state.sorted(table) }
 
   private var isFolded: Bool { !state.showsAll && table.rows.count > NodTable.foldAbove }
 
@@ -39,11 +40,6 @@ struct NodTableView: View {
         onOpenRow: { state.opened.insert($0) }, onHiddenColumns: { hiddenColumns = $0 },
         links: actions.links
       )
-      .overlay(alignment: .topTrailing) {
-        tools
-          .offset(y: -18)
-          .opacity(isHovering && !table.isOpen ? 1 : 0)
-      }
       if table.rows.count > NodTable.foldAbove, !table.isOpen {
         Button(state.showsAll ? "Show fewer rows" : "Show all \(table.rows.count) rows") {
           state.showsAll.toggle()
@@ -64,55 +60,41 @@ struct NodTableView: View {
         .padding(.top, 6)
       }
     }
-    .onHover { isHovering = $0 }
-    .contextMenu { copyMenu }
+    .contextMenu { if !table.isOpen { NodTableCommands(table: table, state: $state) } }
   }
+}
 
-  private var tools: some View {
-    HStack(spacing: 4) {
-      Menu {
-        ForEach(Array(table.columns.enumerated()), id: \.offset) { index, column in
-          Button(
-            column.title.nodPlainText.isEmpty ? "Column \(index + 1)" : column.title.nodPlainText
-          ) {
-            if state.sortColumn == index {
-              state.isAscending.toggle()
-            } else {
-              state.sortColumn = index
-              state.isAscending = true
-            }
-          }
+/// What can be done with one table, in the menu of its answer and on a right click.
+struct NodTableCommands: View {
+  let table: NodTable
+  @Binding var state: NodTableState
+
+  @Environment(\.nodContentActions) private var actions
+
+  var body: some View {
+    Menu("Sort by") {
+      ForEach(Array(table.columns.enumerated()), id: \.offset) { index, column in
+        Button(
+          column.title.nodPlainText.isEmpty ? "Column \(index + 1)" : column.title.nodPlainText
+        ) {
+          state.isAscending = state.sortColumn == index ? !state.isAscending : true
+          state.sortColumn = index
         }
-        if state.sortColumn != nil {
-          Divider()
-          Button("As written") { state.sortColumn = nil }
-        }
-      } label: {
-        NodToolLabel(title: "Sort", symbol: "arrow.up.arrow.down")
       }
-      .nodPlainMenu()
-      Menu {
-        copyMenu
-      } label: {
-        NodToolLabel(title: "Copy", symbol: "doc.on.doc")
+      if state.sortColumn != nil {
+        Divider()
+        Button("As written") { state.sortColumn = nil }
       }
-      .nodPlainMenu()
-      NodToolButton(title: "Open wide", symbol: "arrow.left.and.right") { actions.openWide(sorted) }
     }
-  }
-
-  @ViewBuilder
-  private var copyMenu: some View {
-    Button("Copy as Markdown") { copy(sorted.markdown()) }
-    Button("Copy as CSV") { copy(sorted.csv()) }
-    Button("Copy as tab-separated") { copy(sorted.tabSeparated()) }
+    Button("Open wide") { actions.openWide(state.sorted(table)) }
     Divider()
-    Button("Ask about this table") { actions.addToMessage(sorted.markdown() + "\n\n") }
-  }
-
-  private func copy(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
+    Button("Copy table as Markdown") { NodClipboard.copy(state.sorted(table).markdown()) }
+    Button("Copy table as CSV") { NodClipboard.copy(state.sorted(table).csv()) }
+    Button("Copy table as tab-separated") { NodClipboard.copy(state.sorted(table).tabSeparated()) }
+    Divider()
+    Button("Ask about this table") {
+      actions.addToMessage(state.sorted(table).markdown() + "\n\n")
+    }
   }
 }
 
