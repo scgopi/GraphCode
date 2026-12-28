@@ -134,8 +134,10 @@ no messages; when it closes, the runtime ends.
 
 A turn claims each file it changes, in `edits/` beside the state directories, until the turn
 ends. A chat of the same folder that wants a claimed file stops before staging and asks
-(`conflictAsked`); an `--unattended` loop waits. A claim of a process that is gone counts for
-nothing.
+(`conflictAsked`). Nobody is asked in an `--unattended` loop, or in Auto when another loop has
+the file: the chat waits up to two minutes, then the edit is refused and the agent is told to
+try later, since two loops can each hold what the other wants. A claim of a process that is
+gone counts for nothing.
 
 ## The graphcode MCP server
 

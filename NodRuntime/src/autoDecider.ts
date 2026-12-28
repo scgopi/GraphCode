@@ -114,7 +114,10 @@ export function isOwnMailRead(command: string, projectPath: string): boolean {
   if (/[\n\r&;<>`$(){}\\]/.test(line) || writingOptions.test(line)) return false;
   const [mail = "", ...filters] = line.split("|");
   if (!filters.every((part) => plainReadHeads.test(part.trim()))) return false;
-  const words = (mail.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
+  // The shell joins a quoted part to what touches it, so only words quoted as a whole are read.
+  const quoted = mail.trim().match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? [];
+  if (!quoted.every((word) => /^("[^"]*"|'[^']*'|[^"']+)$/.test(word))) return false;
+  const words = quoted.map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
   const [program = "", noun, verb = "", path = "", ...rest] = words;
   const installed = join(homedir(), ".graphcode", "bin", "graphcode");
   return (

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decideAutomatically, isPlainRead, judgePrompt, needsHuman, parseAutoVerdict } from "../src/autoDecider";
+import { decideAutomatically, isOwnMailRead, isPlainRead, judgePrompt, needsHuman, parseAutoVerdict } from "../src/autoDecider";
 import { EventLog } from "../src/eventLog";
 import { serverName } from "../src/mcp";
 import { PermissionGate } from "../src/permissions";
@@ -207,6 +207,12 @@ describe("a loop's own mail", () => {
     expect(s.types()).toEqual(["permissionDecided"]);
   });
 
+  test("a quoted part joined to a plain path is another path", () => {
+    expect(isOwnMailRead("graphcode mail inbox /p/one", "/p/one")).toBe(true);
+    expect(isOwnMailRead(`graphcode mail inbox /p/one"/../two"`, "/p/one")).toBe(false);
+    expect(isOwnMailRead("graphcode mail inbox /p/one'/../two'", "/p/one")).toBe(false);
+  });
+
   test("its Mailroom tools never ask", async () => {
     const s = setup(unsure);
     for (const tool of ["mailroom", "mailroom_read"]) {
@@ -221,6 +227,11 @@ describe("a loop's own mail", () => {
     `graphcode node send ${mine} 12 hello`,
     "graphcode mail inbox /work/another",
     "graphcode mail inbox /work/loop",
+    `graphcode mail inbox "/work/My Project"/../another`,
+    `graphcode mail inbox "/work/My Project""/../another"`,
+    `graphcode mail inbox '/work/My Project'"/../another"`,
+    `graphcode mail inbox ${mine}'/../another'`,
+    `graphcode mail inbox ${mine} --search "open`,
     `/tmp/graphcode mail inbox ${mine}`,
     `graphcode mail inbox ${mine} && graphcode mail post ${mine} hi`,
     `graphcode mail inbox ${mine}; swift build`,

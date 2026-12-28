@@ -72,6 +72,8 @@ export interface RuntimeOptions {
   messagesOtherLoops?: () => MessagePolicy;
   /** How often a chat waiting for a file looks whether it is free. */
   claimPollMs?: number;
+  /** How long it waits when no person is asked. Two chats can each hold what the other wants. */
+  claimWaitMs?: number;
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
   mcpServers?: Record<string, ProjectMcpServer>;
 }
@@ -732,7 +734,8 @@ export class NodRuntime {
     const other = otherChat(holder, this.options.nodeID);
     const again = `${name} may have changed since you read it. Read it again, then make your edit again.`;
     let decision: NodConflictDecision = "wait";
-    if (!this.unattended) {
+    const asks = !this.unattended && !(other === "loop" && this.settings().editsInWorktree === "auto");
+    if (asks) {
       this.asked += 1;
       const askID = `c${turn}-${this.asked}`;
       this.options.log.append({
@@ -753,8 +756,13 @@ export class NodRuntime {
       return readOr(edit.path) === before ? undefined : { allow: false, message: again };
     }
     this.options.log.append({ type: "activity", line: `Waiting for ${otherName(other)} to finish with ${name} · turn ${turn}` });
+    const giveUpAt = asks ? Infinity : performance.now() + (this.options.claimWaitMs ?? 120_000);
     while (this.claims.holder(edit.path)) {
       if (this.stopRequested || this.closed) return { allow: false, message: "The turn was stopped." };
+      if (performance.now() >= giveUpAt) {
+        const who = other === "loop" ? "Another loop" : `The ${other} chat`;
+        return { allow: false, message: `${who} is changing ${name}. Do other work first, then read it again and try this edit later.` };
+      }
       await new Promise((resolve) => setTimeout(resolve, this.options.claimPollMs ?? 1000));
     }
     if (this.claims.take(edit.path, lines)) return { allow: false, message: again };

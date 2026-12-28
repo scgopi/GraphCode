@@ -277,6 +277,56 @@ describe("two chats, one file", () => {
     await main.runtime.whenIdle();
   });
 
+  /** Two loops: each changes a file of its own, then wants the other's. */
+  async function crossed(one: Partial<RuntimeOptions>, two: Partial<RuntimeOptions>) {
+    const root = mkdtempSync(join(tmpdir(), "nod-crossed-"));
+    const engines = [new FakeEngine(), new FakeEngine()];
+    const loops = [one, two].map((options, i) => chat(engines[i]!, { root, name: `loop-${i}`, nodeID: `node-${i}`, claimWaitMs: 40, ...options }));
+    const files = ["a.txt", "b.txt"].map((name) => join(root, "project", name));
+    for (const file of files) writeFileSync(file, "1\n");
+    const verdicts: Authorization[][] = [[], []];
+    let ready = 0;
+    engines.forEach((engine, i) =>
+      engine.queueTurn(async (cb) => {
+        verdicts[i]!.push(await cb.authorize(change(files[i]!, `${i}\n`)));
+        ready += 1;
+        await until(() => ready === 2);
+        verdicts[i]!.push(await cb.authorize(change(files[1 - i]!, `${i}\n`)));
+        return { lastMessage: "" };
+      }),
+    );
+    await Promise.all(loops.map((loop) => loop.runtime.start("go")));
+    return { loops, verdicts };
+  }
+
+  const refusal = /^Another loop is changing [ab]\.txt\. Do other work first/;
+
+  test.each([
+    ["timed loops", { unattended: true }],
+    ["loops in Auto", {}],
+  ])("%s that each hold what the other wants both go on", async (_, options) => {
+    const { loops, verdicts } = await crossed(options, options);
+    await Promise.all(loops.map((loop) => loop.runtime.whenIdle()));
+    for (const [own] of verdicts) expect(own).toEqual({ allow: true });
+    expect(verdicts.some(([, others]) => !others!.allow && refusal.test(others!.message))).toBe(true);
+    for (const loop of loops) expect(loop.all("conflictAsked")).toEqual([]);
+  });
+
+  test("outside Auto another loop's file is still asked about", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "reviewHunks" as const };
+    const main = await mainAtWork();
+    const engine = new FakeEngine([async (cb) => (await cb.authorize(change(main.file, "x\n")), { lastMessage: "" })]);
+    const loop = chat(engine, { root: main.main.root, name: "other", nodeID: "node-2", settings });
+    await loop.runtime.start("go");
+    await until(() => loop.all("conflictAsked").length === 1);
+    expect(loop.all("conflictAsked")[0]).toMatchObject({ other: "loop" });
+    await loop.runtime.handle({ type: "resolveConflict", askID: loop.all("conflictAsked")[0]!.askID, decision: "cancel" });
+    await loop.runtime.whenIdle();
+    await main.side.runtime.stop();
+    main.finish();
+    await main.main.runtime.whenIdle();
+  });
+
   test("a claim of a process that is gone, or of this chat, holds nobody up", () => {
     const root = mkdtempSync(join(tmpdir(), "nod-claims-"));
     const one = new EditClaims(join(root, "one"), root, "n", false);
