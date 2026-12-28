@@ -35,6 +35,11 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   range, and a person present. Without one of these the chat starts, sends nothing, and
   every message answers with `engineUnavailable` (or `signInExpired`) until it is put right.
   The words of a message that was not sent go out with the next one.
+- Codex runs in `<support-dir>/nod/codex`, a home of Nod's own without the person's rules,
+  hooks, plugins, MCP servers and memories: a rule of theirs can let a command run without
+  a question. Only `auth.json` and its locks are links into the person's own Codex folder.
+  Nod sends nothing unless Codex confirms that it asks about everything (`untrusted`, a
+  person as reviewer, a read-only sandbox) and reports no settings but Nod's.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on

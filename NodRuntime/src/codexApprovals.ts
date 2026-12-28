@@ -47,7 +47,7 @@ export function shownCommand(command: string, cwd: string | undefined, home: str
 }
 
 const plainPath = String.raw`(\s+[\w./~@+][\w./~@+-]*)+`;
-const linesOfFile = new RegExp(String.raw`^sed\s+-n\s+(['"]?)\d+(,\d+)?p\1${plainPath}$`);
+const linesOfFile = new RegExp(String.raw`^sed\s+-n\s+(['"]?)\d+(,\d+)?p(;\d+(,\d+)?p)*\1${plainPath}$`);
 
 /**
  * Codex has no tool that reads a file, only commands. One that can do nothing else counts as

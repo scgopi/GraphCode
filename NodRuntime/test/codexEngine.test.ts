@@ -128,8 +128,8 @@ describe("a command", () => {
   });
 
   test("counts as reading only when it can do nothing else", () => {
-    expect(["cat a", "ls -la src", "rg foo | head -5", "sed -n 1,20p a.txt", "sed -n '3p' src/a.ts | head -2"].filter((c) => !isReading(c))).toEqual([]);
-    const others = ["git status", "sed -n 'w x' a", "sed -n 1p a > b", "sed -i s/a/b/ a", "sed -n 1p -i a", "sed -n 1p '-i' a", "sed -n 1p a | sh", "cat a; rm a", "cat $(x)", "find . -delete", "rg --pre x y", "ls | git hash-object -w a", "cd '/' && ls", "FOO=1 ls", "write_stdin --session-id 1 'ls'"];
+    expect(["cat a", "ls -la src", "rg foo | head -5", "sed -n 1,20p a.txt", "sed -n '3p' src/a.ts | head -2", "sed -n '1,3p;26,30p' a"].filter((c) => !isReading(c))).toEqual([]);
+    const others = ["git status", "sed -n 'w x' a", "sed -n 1p a > b", "sed -n 1p;ls a", "sed -n '1p;w x' a", "sed -i s/a/b/ a", "sed -n 1p -i a", "sed -n 1p '-i' a", "sed -n 1p a | sh", "cat a; rm a", "cat $(x)", "find . -delete", "rg --pre x y", "ls | git hash-object -w a", "cd '/' && ls", "FOO=1 ls", "write_stdin --session-id 1 'ls'"];
     expect(others.filter(isReading)).toEqual([]);
   });
 
