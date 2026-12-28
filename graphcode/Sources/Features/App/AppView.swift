@@ -96,39 +96,22 @@ struct AppView: View {
       // something in it, not on standing counts, so the count itself is absent whenever the
       // answer is zero. See `NeedsYouChip`.
       //
-      // Dropping the whole item when the count is zero is what put the jump field on the
-      // left: a principal item is what makes macOS lay the titlebar out as leading /
+      // Dropping the whole item when the count is zero is what put the trailing controls
+      // on the left: a principal item is what makes macOS lay the titlebar out as leading /
       // centre / trailing runs at all, and without one every item flows left-to-right from
       // the sidebar toggles. `ToolbarSpacer(.flexible)` was tried in that arrangement and
       // contributed no width — the trailing group has to be measured against something.
       ToolbarItem(placement: .principal) {
-        // The worktree notice stands beside the needs-you count on the same terms: a
-        // folder past its own threshold (`WorktreeHygienePolicy`) is the only other
-        // standing fact worth this strip, and it too is absent whenever the answer is
-        // "nothing to mention". Clicking it opens the sweeper scoped to that folder.
-        let notices = worktreeNotices
-        if store.attentionItems.isEmpty && notices.isEmpty {
+        if store.attentionItems.isEmpty {
           Color.clear.frame(width: 1, height: 1)
         } else {
-          HStack(spacing: 6) {
-            if !store.attentionItems.isEmpty {
-              NeedsYouChip(count: store.attentionItems.count) {
-                store.send(.reviewAttentionTapped)
-              }
-            }
-            if let worst = notices.first {
-              WorktreeNoticeChip(notice: worst, extraFolders: notices.count - 1) {
-                store.send(.worktrees(.sweepRequested(projectPath: worst.projectPath)))
-              }
-            }
+          NeedsYouChip(count: store.attentionItems.count) {
+            store.send(.reviewAttentionTapped)
           }
         }
       }
       if #available(macOS 26.0, *) {
         ToolbarSpacer(.flexible, placement: .primaryAction)
-      }
-      ToolbarItem(placement: .primaryAction) {
-        JumpFieldButton { store.send(.jumpPaletteRequested) }
       }
       // Only when the open loop has a panel worth opening. It was shown greyed before,
       // on the argument that a visibly-unavailable control answers "where did the panel
@@ -137,11 +120,6 @@ struct AppView: View {
       // unavailable. ⌥G still works; the panel only matters once a loop is wired to
       // something, and that is exactly when the button comes back.
       if railHasContent {
-        // A spacer, or macOS 26 fuses every trailing item into one glass capsule and the
-        // toggle reads as part of the jump field rather than as its own control.
-        if #available(macOS 26.0, *) {
-          ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
         ToolbarItem(placement: .primaryAction) { railToggle }
       }
     }
@@ -271,15 +249,6 @@ struct AppView: View {
     // A loop stopped because its CLI is not on PATH — the daemon finds it whichever
     // project the loop is in, so it is hosted with the rest.
     .modifier(LaunchFailureDialog(store: store))
-  }
-
-  /// Folders past their worktree notice threshold, for the titlebar chip. Policies
-  /// come off `SettingsModel` — the in-memory view of the settings file — for the same
-  /// no-disk-on-render reason `showsActivityStrip` reads it.
-  private var worktreeNotices: [WorktreeNotice] {
-    store.state.worktreeNotices { path in
-      SettingsModel.shared.settings.worktreePolicy(forProjectPath: path)
-    }
   }
 
   /// The open loop's trailing panel, toggled from where macOS puts an inspector toggle.

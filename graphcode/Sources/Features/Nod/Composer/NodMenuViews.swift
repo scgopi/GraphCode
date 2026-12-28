@@ -20,6 +20,13 @@ struct NodMenuPanel<Content: View>: View {
   }
 }
 
+/// Rows with an icon and rows with a tick begin their text at the same place.
+enum NodMenuMetrics {
+  static let iconWidth: CGFloat = 16
+  static let textInset: CGFloat = 9 + iconWidth + 10
+  @MainActor static var choiceFont: Font { .nod(size: 13.5) }
+}
+
 struct NodMenuHeader: View {
   let title: String
 
@@ -59,7 +66,7 @@ struct NodMenuRow: View {
     Button(action: action) {
       HStack(spacing: 10) {
         if let symbol {
-          Image(systemName: symbol).font(.nod(size: 12)).frame(width: 16)
+          Image(systemName: symbol).font(.nod(size: 12)).frame(width: NodMenuMetrics.iconWidth)
             .foregroundStyle(isLit ? NodStyle.ink : NodStyle.secondary)
         }
         title
