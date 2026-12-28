@@ -17,7 +17,7 @@ export interface AcpTurn {
   isCompacting: boolean;
   failure?: EngineFailure;
   /** One for the message, and one for everything said to the agent while it worked. */
-  prompts: Promise<unknown>[];
+  prompts: Promise<Params>[];
   message?: { id: string; text: string };
   thought?: string;
   /** Steps shown and not ended, by the call's id. */
@@ -80,8 +80,16 @@ export abstract class AcpEngine extends InstalledEngine {
     });
   }
 
-  private say(turn: AcpTurn, prompt: Params[]): void {
-    const reply = this.call("session/prompt", { sessionId: this.session, prompt });
+  /** One prompt to the agent, and its reply. */
+  protected send(prompt: Params[]): Promise<Params> {
+    return this.call("session/prompt", { sessionId: this.session, prompt });
+  }
+
+  /** Before the turn may end: what is said here is still part of it. */
+  protected answered(_turn: AcpTurn, _reply: Params, _isLast: boolean): void {}
+
+  protected say(turn: AcpTurn, prompt: Params[]): void {
+    const reply = this.send(prompt);
     reply.catch(() => {});
     turn.prompts.push(reply);
   }
@@ -91,8 +99,9 @@ export abstract class AcpEngine extends InstalledEngine {
     try {
       // What is said meanwhile is answered in the same turn, which is over with the last of them.
       for (let i = 0; i < turn.prompts.length; i++) {
-        const { stopReason } = (await turn.prompts[i]) as Params;
-        if (stopReason === "cancelled") turn.isInterrupted = true;
+        const reply = await turn.prompts[i]!;
+        if (reply.stopReason === "cancelled") turn.isInterrupted = true;
+        if (this.active === turn) this.answered(turn, reply, i === turn.prompts.length - 1);
       }
     } catch (error) {
       if (!turn.isInterrupted) failure = await this.explain(error as Error);
@@ -157,7 +166,7 @@ export abstract class AcpEngine extends InstalledEngine {
 
   // MARK: What the agent says
 
-  private hear(update: Params): void {
+  protected hear(update: Params): void {
     const turn = this.active;
     if (!turn) return;
     const text: string = update.content?.text ?? "";

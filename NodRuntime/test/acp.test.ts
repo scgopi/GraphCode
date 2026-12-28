@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AcpEngine, acpServer, promptBlocks, type Params } from "../src/acp";
+import { AcpEngine, acpServer, promptBlocks, type AcpTurn, type Params } from "../src/acp";
 import type { EngineFailure, EngineSession, ModelListing, TurnCallbacks, TurnResult } from "../src/engine";
 import type { NodEffort } from "../src/protocol";
 import { until } from "./fakeEngine";
@@ -12,8 +12,10 @@ class Agent extends AcpEngine {
   readonly canFork = false;
   readonly prompts: Answer[] = [];
   readonly cancels: string[] = [];
+  readonly replies: [Params, boolean][] = [];
   isClosed = false;
   isSettled = false;
+  onReply: (turn: AcpTurn, isLast: boolean) => void = () => {};
   readonly peer: any = {
     child: {},
     request: (_: string, { prompt }: Params) => new Promise((resolve, reject) => this.prompts.push({ resolve, reject, text: prompt[0].text })),
@@ -35,8 +37,13 @@ class Agent extends AcpEngine {
   text = (messageId: string, text: string, kind = "message") => this.update({ sessionUpdate: `agent_${kind}_chunk`, messageId, content: { text } });
   begin = (id: string) => this.stepBegan(this.active!, id, "bash", {});
   blame = (what: string) => this.distrust(what);
+  talk = (turn: AcpTurn, text: string) => this.say(turn, promptBlocks(text));
   go = (callbacks: TurnCallbacks, isCompacting = false): Promise<TurnResult> => this.run(callbacks, promptBlocks("go"), isCompacting);
 
+  protected override answered(turn: AcpTurn, reply: Params, isLast: boolean): void {
+    this.replies.push([reply, isLast]);
+    this.onReply(turn, isLast);
+  }
   protected permit = async ({ toolCall }: Params) => (toolCall.toolCallId === "good" ? "once" : "reject");
   protected checkDone(): void {}
   protected settle = async () => void (this.isSettled = true);
@@ -59,7 +66,7 @@ function agent(steers: string[] = []) {
   return { a: new Agent(), callbacks, heard };
 }
 
-test("a turn is over only with the last of its prompts, also one that was said meanwhile", async () => {
+test("a turn is over only with the last of its prompts, also one that a reply brought on", async () => {
   const { a, callbacks, heard } = agent(["use tabs"]);
   let isOver = false;
   const turn = a.go(callbacks).finally(() => (isOver = true));
@@ -67,12 +74,20 @@ test("a turn is over only with the last of its prompts, also one that was said m
   a.update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ content: { text: "out" } }] });
   expect(a.prompts.map((p) => p.text)).toEqual(["go", "use tabs"]);
   expect(heard).toContainEqual(["toolResult", "c1", "ok", expect.anything(), "out"]);
-  a.prompts[0]!.resolve({ stopReason: "end_turn" });
-  await Bun.sleep(20);
+  a.onReply = (turn, isLast) => {
+    a.onReply = () => {};
+    expect(isLast).toBe(false);
+    a.talk(turn, "go on");
+  };
+  a.prompts[0]!.resolve({ stopReason: "end_turn", usage: 1 });
+  a.prompts[1]!.resolve({ stopReason: "end_turn" });
+  await until(() => a.replies.length === 2);
   expect(isOver).toBe(false);
   a.text("m1", "all done");
-  a.prompts[1]!.resolve({ stopReason: "end_turn" });
+  a.prompts[2]!.resolve({ stopReason: "end_turn" });
   expect(await turn).toEqual({ lastMessage: "all done", interrupted: false });
+  expect(a.replies.map(([, isLast]) => isLast)).toEqual([false, false, true]);
+  expect(a.replies[0]![0].usage).toBe(1);
   expect(a.isSettled).toBe(true);
 });
 
