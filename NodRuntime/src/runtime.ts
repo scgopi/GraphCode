@@ -119,6 +119,7 @@ export class NodRuntime {
       projectPath: projectPath ?? "",
       daemon: projectPath ? (options.daemon ?? daemonClient()) : noProject,
       messagesOtherLoops: options.messagesOtherLoops ?? (() => settings.messagesOtherLoops),
+      allowsMessage: (to, text) => this.gate.allowsMessage(to, text),
       emit: (draft) => {
         this.drafts.set(draft.draftID, draft.toNodeID);
         log.append(draft);

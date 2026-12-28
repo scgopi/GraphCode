@@ -47,6 +47,8 @@ export interface GraphcodeToolContext {
   daemon: GraphDaemon;
   /** Read per call, so a change in Settings › Agents › Nod applies without a restart. */
   messagesOtherLoops(): MessagePolicy;
+  /** Auto mode's say on a message that would otherwise wait as a draft. */
+  allowsMessage?(to: string, text: string): Promise<boolean>;
   emit(event: MailDraftEvent): void;
   newID?(): string;
 }
@@ -63,15 +65,15 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
   async function deliver(to: WireNode[], text: string, inReplyTo?: string): Promise<ToolResult> {
     const policy = ctx.messagesOtherLoops();
     if (policy === "never") return { text: policyOff, isError: true };
-    if (policy === "draftForMe") {
+    const names = to.map((t) => t.title).join(", ");
+    if (policy === "draftForMe" && !(await ctx.allowsMessage?.(names, text))) {
       for (const target of to) {
         ctx.emit({ type: "mailDraft", draftID: newID(), toNodeID: target.id, inReplyTo, text });
       }
-      const names = to.map((t) => t.title).join(", ");
       return { text: `Drafted for the human to approve; nothing is sent until they do. To: ${names}.` };
     }
     for (const target of to) await sendDraft(ctx, { toNodeID: target.id, text });
-    return { text: `Sent to ${to.map((t) => t.title).join(", ")}.` };
+    return { text: `Sent to ${names}.` };
   }
 
   return [

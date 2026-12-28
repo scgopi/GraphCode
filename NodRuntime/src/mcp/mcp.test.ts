@@ -60,7 +60,7 @@ class FakeDaemon implements GraphDaemon {
   }
 }
 
-function tools(policy: MessagePolicy, daemon = new FakeDaemon()) {
+function tools(policy: MessagePolicy, daemon = new FakeDaemon(), allowsMessage?: (to: string, text: string) => Promise<boolean>) {
   const drafts: MailDraftEvent[] = [];
   let n = 0;
   const all = createGraphcodeTools({
@@ -68,6 +68,7 @@ function tools(policy: MessagePolicy, daemon = new FakeDaemon()) {
     projectPath: "/work/repo",
     daemon,
     messagesOtherLoops: () => policy,
+    allowsMessage,
     emit: (event) => drafts.push(event),
     newID: () => `d${++n}`,
   });
@@ -167,6 +168,22 @@ describe("ask and handoff are gated by messagesOtherLoops", () => {
     await t.call("ask", { to: "BillingUI", text: "done?" });
     expect(t.drafts).toEqual([]);
     expect(t.daemon.commands).toEqual([{ messageNode: { _0: BILLING, text: "done?", from: ME, followUp: true } }]);
+  });
+
+  test("auto mode sends the drafts it allows, and never overrides Never", async () => {
+    const seen: string[][] = [];
+    const judge = (answer: boolean) => async (to: string, text: string) => (seen.push([to, text]), answer);
+    const sent = tools("draftForMe", new FakeDaemon(), judge(true));
+    expect((await sent.call("ask", { to: "BillingUI", text: "done" })).text).toContain("Sent to");
+    expect(sent.drafts).toEqual([]);
+    expect(sent.daemon.commands.length).toBe(1);
+    const held = tools("draftForMe", new FakeDaemon(), judge(false));
+    await held.call("ask", { to: "BillingUI", text: "done" });
+    expect(held.drafts.length).toBe(1);
+    expect(held.daemon.commands).toEqual([]);
+    const never = tools("never", new FakeDaemon(), judge(true));
+    expect((await never.call("ask", { to: "BillingUI", text: "x" })).isError).toBe(true);
+    expect(seen.length).toBe(2);
   });
 
   test("Never refuses and does nothing", async () => {

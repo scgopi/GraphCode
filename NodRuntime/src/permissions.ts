@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { decideAutomatically, type AutoJudge } from "./autoDecider";
+import { decideAutomatically, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
 import { serverName } from "./mcp";
 import type { NodPermissionDecision, NodPermissionKind } from "./protocol";
@@ -51,6 +51,8 @@ export class PermissionGate {
   private sessionAllowed = new Set<string>();
   private nextID = 1;
   private stops = 0;
+  private declinedInARow = 0;
+  private declinedInAll = 0;
 
   constructor(private readonly options: GateOptions) {}
 
@@ -64,7 +66,13 @@ export class PermissionGate {
       case "read":
         return { verdict: "allow" };
       case "edit":
-        if (isInside(this.options.worktree, intent.path)) return { verdict: "stage" };
+        if (isInside(this.options.worktree, intent.path)) {
+          if (settings.editsInWorktree !== "auto" || !isProtected(relative(this.options.worktree, resolve(this.options.worktree, intent.path)))) {
+            return { verdict: "stage" };
+          }
+          const verdict = await this.ask("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.");
+          return verdict.verdict === "allow" ? { verdict: "stage" } : verdict;
+        }
         return this.byPolicy(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path,
           "Edits a file outside this loop's worktree.");
       case "shell": {
@@ -88,6 +96,34 @@ export class PermissionGate {
         if (settings.messagesOtherLoops === "never") return deny("messageLoop", intent.subject);
         return this.ask("messageLoop", intent.subject, "Sends a message to another loop.");
     }
+  }
+
+  /** Whether auto mode sends this itself; anything it is unsure of stays a draft for the human. */
+  async allowsMessage(to: string, text: string): Promise<boolean> {
+    const stops = this.stops;
+    const verdict = await this.decide("messageLoop", to, text);
+    if (verdict?.decision !== "allow" || stops !== this.stops) return false;
+    this.logDecision("messageLoop", to, verdict);
+    return true;
+  }
+
+  /** Undefined when auto mode is off, so the human answers as they always have. */
+  private async decide(kind: NodPermissionKind, subject: string, message?: string): Promise<AutoVerdict | undefined> {
+    const { auto, worktree } = this.options;
+    if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
+    const verdict = await decideAutomatically({ kind, subject, worktree, task: auto.task(), message }, auto.judge);
+    // Claude Code's own limits: past them the agent is arguing with the judge, not working.
+    if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
+      return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };
+    }
+    return verdict;
+  }
+
+  private logDecision(kind: NodPermissionKind, subject: string, { decision, reason }: AutoVerdict): void {
+    if (decision === "ask") return;
+    this.declinedInARow = decision === "deny" ? this.declinedInARow + 1 : 0;
+    if (decision === "deny") this.declinedInAll += 1;
+    this.options.log.append({ type: "permissionDecided", kind, subject, decision, reason });
   }
 
   resolve(askID: string, decision: NodPermissionDecision): void {
@@ -114,16 +150,12 @@ export class PermissionGate {
 
   private async ask(kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> {
     if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
-    const { auto } = this.options;
-    if (auto && kind !== "messageLoop" && this.options.settings().editsInWorktree === "auto") {
-      const stops = this.stops;
-      const verdict = await decideAutomatically(
-        { kind, subject, worktree: this.options.worktree, task: auto.task() }, auto.judge);
-      if (stops !== this.stops) return { verdict: "deny", message: "The turn was stopped." };
+    const stops = this.stops;
+    const verdict = await this.decide(kind, subject);
+    if (stops !== this.stops) return { verdict: "deny", message: "The turn was stopped." };
+    if (verdict) {
       if (verdict.decision !== "ask") {
-        this.options.log.append({
-          type: "permissionDecided", kind, subject, decision: verdict.decision, reason: verdict.reason,
-        });
+        this.logDecision(kind, subject, verdict);
         return verdict.decision === "allow"
           ? { verdict: "allow" }
           : { verdict: "deny", message: `Auto mode declined to ${describe(kind)} \`${subject}\`: ${verdict.reason} Find another way, or tell the human why it is needed.` };
@@ -149,6 +181,10 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
+    if (decision !== "deny") {
+      this.declinedInARow = 0;
+      this.declinedInAll = 0;
+    }
     return decision === "deny"
       ? { verdict: "deny", message: `The human denied this: ${describe(kind)} \`${subject}\`.` }
       : { verdict: "allow" };

@@ -289,7 +289,7 @@ extension NodSettings.EditPolicy {
         + "accept it."
     case .auto:
       "Edits arrive already accepted and stay reviewable until the turn ends. Nod also decides "
-        + "what is set to Ask, and stops for you only when something is risky or unclear."
+        + "what is set to Ask or Draft for me, and stops for you only when something is risky or unclear."
     }
   }
 }
