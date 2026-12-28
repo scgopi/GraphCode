@@ -6,6 +6,8 @@ export interface Past {
   lastTurn: number;
   marks: Map<number, string>;
   endMark?: string;
+  /** What the last process spent. */
+  costUSD: number;
   /** What was said, oldest first, and cut at the start when it is long. */
   words: string;
 }
@@ -14,7 +16,7 @@ const MOST_WORDS = 60_000;
 
 /** What a new process has to know of the log its predecessors wrote. */
 export function readPast(path: string): Past {
-  const past: Past = { lastTurn: 0, marks: new Map(), words: "" };
+  const past: Past = { lastTurn: 0, marks: new Map(), costUSD: 0, words: "" };
   if (!existsSync(path)) return past;
   let engine: string | undefined;
   let said: { turn: number; who: string; text: string; id?: string }[] = [];
@@ -46,6 +48,10 @@ export function readPast(path: string): Past {
         // The marks before this name places in a conversation another provider holds.
         if (engine && engine !== event.engine) past.marks.clear();
         engine = event.engine;
+        past.costUSD = 0;
+        break;
+      case "usage":
+        past.costUSD = event.costUSD ?? past.costUSD;
         break;
       case "userMessage":
         said.push({ turn: past.lastTurn + 1, who: "Human", text: event.text });

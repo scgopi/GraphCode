@@ -126,6 +126,41 @@ struct NodMessageBoxTests {
   }
 
   @Test
+  func aTurnARestartCutIsNotOneThePersonStopped() {
+    func note(_ log: NodLog) -> (text: String, canContinue: Bool, canUndo: Bool)? {
+      rows(log).lazy.compactMap { row -> (String, Bool, Bool)? in
+        guard case .stopped(let text, let canContinue, let canUndo) = row.content else {
+          return nil
+        }
+        return (text, canContinue, canUndo)
+      }.first
+    }
+    var log = NodLog()
+    log.session()
+    log.user("Go", id: "u1")
+    log.turn(1)
+    log.hunk(
+      "h1", turn: 1, file: "a.swift", header: "@@", diff: "+a", added: 1, removed: 0, auto: true)
+    var killed = log
+    killed.session()
+    #expect(note(killed)?.text == "Stopped by a restart.")
+
+    log.user("Then this", id: "u2")
+    log.add(
+      "turnEnded",
+      ["turn": 1, "filesChanged": 1, "added": 1, "removed": 0, "stopped": true, "cut": true])
+    log.session()
+    #expect(note(log)?.text.hasPrefix("Stopped by a restart, ") == true)
+    #expect(note(log)?.text.hasSuffix("Edits to 1 file were kept.") == true)
+    #expect(note(log)?.canContinue == true && note(log)?.canUndo == false)
+
+    log.add("turnStarted", ["turn": 2, "origin": "steer"])
+    #expect(note(log)?.canContinue == false)
+    #expect(log.transcript.turns.last?.prompt == nil)
+    #expect(log.transcript.queued.map(\.id) == ["u2"])
+  }
+
+  @Test
   func aLostConnectionIsToldFromOtherErrors() {
     var lost = doneLog
     lost.failure("engineError", "API Error: Connection error (ECONNRESET)")

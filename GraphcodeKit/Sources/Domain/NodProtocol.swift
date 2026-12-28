@@ -446,6 +446,8 @@ public enum NodEvent: Equatable, Sendable {
     public var summary: String?
     /// The person stopped it. Absent from runtimes that do not say.
     public var stopped: Bool?
+    /// The runtime ended in the middle of it. `stopped` is set as well, for older readers.
+    public var cut: Bool?
     /// Where the conversation stood before this turn, in the engine's own words. With one, the
     /// chat can go back to there.
     public var mark: String?

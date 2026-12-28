@@ -237,6 +237,27 @@ describe("undoing a stopped turn", () => {
     await expect(it.runtime.handle({ type: "undoEdits", turn: 1 })).rejects.toThrow("can no longer be undone");
   });
 
+  test("is not taken up again by the next process, and neither is the turn", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, cwd, root, kept } = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" } });
+    const file = join(cwd, "a.txt");
+    writeFileSync(file, "1\n");
+    engine.queueTurn(writes(file, "2\n"));
+    await runtime.start("change it");
+    await until(() => readFileSync(file, "utf8") === "2\n");
+    await runtime.stop();
+    await runtime.whenIdle();
+    await runtime.handle({ type: "undoEdits", turn: all("turnEnded")[0]!.turn });
+    expect(kept().waiting.current).toBeUndefined();
+    await runtime.close();
+    const next = new FakeEngine();
+    const second = chat(next, { root, resume: "conv-1" });
+    await second.runtime.start();
+    await tick(20);
+    expect(next.turns).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe("1\n");
+  });
+
   test("removes a file the turn made", async () => {
     const it = await stopped((cwd) => ({ file: join(cwd, "New.swift"), after: "new\n" }));
     await it.runtime.handle({ type: "undoEdits", turn: 1 });

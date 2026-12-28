@@ -498,7 +498,7 @@ extension NodRowBuilder {
         "stopped", gap: NodTokens.Space.m,
         .stopped(
           Self.stopped(turn), canContinue: isNewest,
-          canUndo: isNewest && turn.wasStopped && isKept))
+          canUndo: isNewest && !turn.wasCut && isKept))
     } else if let ended = turn.ended, ended.filesChanged > 0 || !changes.isEmpty {
       made.add(
         "summary", gap: NodTokens.Space.m,
@@ -571,12 +571,12 @@ extension NodRowBuilder {
   }
 
   private static func stopped(_ turn: NodTranscript.Turn) -> String {
-    var words = turn.wasStopped ? "You stopped Nod" : "Stopped"
+    var words = turn.wasCut ? "Stopped by a restart" : "You stopped Nod"
     if turn.wasStopped, let endedAt = turn.endedAt { words += ", \(NodMoment.time(endedAt))" }
     let decisions = turn.items.compactMap { item in
       if case .hunk(let card) = item { return card.decision } else { return nil }
     }
-    if turn.wasStopped, !decisions.isEmpty, decisions.allSatisfy({ $0 == .reject }) {
+    if !turn.wasCut, !decisions.isEmpty, decisions.allSatisfy({ $0 == .reject }) {
       return words + ". Its edits were undone."
     }
     guard let files = turn.ended?.filesChanged, files > 0 else { return words + "." }

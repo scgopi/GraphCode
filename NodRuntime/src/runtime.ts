@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import type { Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
@@ -18,7 +18,7 @@ import {
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
-import { readPast } from "./past";
+import { readPast, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
 import {
@@ -32,10 +32,12 @@ import {
   type NodEffort,
   type NodMode,
   type NodPlanStep,
+  type NodQueued,
   type NodQuestion,
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
+import { carryOnText, isMail, readWaiting, saveConversation, type Current, type Pending, type Steer, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
@@ -80,16 +82,6 @@ export interface RuntimeOptions {
   mcpServers?: Record<string, ProjectMcpServer>;
 }
 
-interface Pending {
-  /** The `userMessage` it came from; absent for what the runtime queues itself. */
-  id?: string;
-  text: string;
-  origin: NodTurnOrigin;
-  attachments: NodAttachment[];
-  /** Being changed by the person: it keeps its place and does not start. */
-  held?: boolean;
-}
-
 interface Plan {
   id: string;
   version: number;
@@ -109,6 +101,7 @@ const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
 const CONTEXT_COMPACT_AT = 0.95;
+const ENGINE_END_MS = 300;
 
 /**
  * One Nod session: turns run one at a time off a queue, every engine report becomes an
@@ -151,6 +144,14 @@ export class NodRuntime {
   private conversationID = "";
   private model = "";
   private closed = false;
+  /** Until then nothing runs, and what is in `conversation.json` stays as it was. */
+  private started = false;
+  /** The turn at work, kept so that a restart can carry on with it. A turn that is over has none. */
+  private current?: Current;
+  /** The goal is being judged, so a restart has to judge it again. */
+  private checking = false;
+  /** A cut turn that is not carried on waits for the person, and the queue waits with it. */
+  private paused = false;
   private idleWaiters: (() => void)[] = [];
   private readonly unattended: boolean;
   private readonly settings: () => NodSettings;
@@ -179,6 +180,7 @@ export class NodRuntime {
   constructor(private readonly options: RuntimeOptions) {
     const { log, settings, cwd } = options;
     this.unattended = options.unattended ?? options.loopType === "timed";
+    if (options.resume) this.takeWaiting(readWaiting(options.stateDir));
     this.settings = options.currentSettings ?? (() => settings);
     this.gate = new PermissionGate({
       settings: this.settings,
@@ -267,6 +269,8 @@ export class NodRuntime {
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.conversationID = session.conversationID;
     this.model = session.model;
+    this.takeUpCutTurn(past, resume !== undefined);
+    this.started = true;
     log.append({
       type: "sessionStarted",
       engine: engine.kind,
@@ -276,12 +280,47 @@ export class NodRuntime {
     });
     this.writeConversation();
     this.sayOptions();
+    if (this.options.resume) this.sayQueue();
     void this.readEfforts();
     presence.sessionID(nodeID, session.conversationID, cwd);
     void presence.presence("idle");
     if (inherit) this.send(inherit.text, "queue", inherit.attachments, "handoff", inherit.fromNodeID);
     if (firstPrompt?.trim()) this.send(firstPrompt, "queue", [], "user");
     else if (this.goal && !this.options.resume && !inherit) this.send(this.goal.goal, "queue", [], "user");
+    if (this.checking && this.queue.length === 0 && this.goal && !this.goalMet) void this.alone(() => this.checkAgain()).then(() => this.pump());
+    else this.pump();
+  }
+
+  private takeWaiting(waiting: Waiting): void {
+    this.queue = waiting.queue ?? [];
+    this.steerBuffer = waiting.steers ?? [];
+    this.current = waiting.current;
+    this.checking = waiting.checking ?? false;
+    this.paused = waiting.paused ?? false;
+    this.lastRequest = waiting.lastRequest ?? "";
+    // A goal that was changed since has not been met.
+    if (waiting.goalMet && waiting.goalMet.goal === this.options.goal) {
+      this.goalMet = true;
+      this.goalMetAt = waiting.goalMet.turn;
+    }
+  }
+
+  /**
+   * What the last process was doing when it ended. The log says a turn began before the engine
+   * gets its message, so a turn it does not know was never sent and is simply sent now.
+   */
+  private takeUpCutTurn(past: Past, isSameConversation: boolean): void {
+    const cut = this.current;
+    this.current = undefined;
+    this.queueLeftoverSteers();
+    if (!cut) return;
+    this.note = [this.note, cut.note].filter(Boolean).join("\n\n") || undefined;
+    this.runCostBaseline = cut.costBaseline - past.costUSD;
+    if (cut.turn > past.lastTurn) this.queue.unshift(cut.message);
+    else if (isSameConversation && !this.options.sideChat && !cut.message.carriesOn) {
+      const { text, attachments } = cut.message;
+      this.queue.unshift({ text: carryOnText(text), attachments, origin: "steer", carriesOn: true });
+    } else this.paused = !this.unattended;
   }
 
   /** Resolves once no turn is running and nothing is queued. */
@@ -383,9 +422,7 @@ export class NodRuntime {
         return;
       case "sendQueuedNow": {
         const queued = this.queued(command.id);
-        this.queue.splice(this.queue.indexOf(queued), 1);
-        this.sayQueue();
-        this.send(queued.text, "steer", queued.attachments);
+        this.send(queued.text, "steer", queued.attachments, undefined, undefined, { insteadOf: queued });
         return;
       }
       case "checkGoal":
@@ -402,7 +439,7 @@ export class NodRuntime {
   }
 
   private refuseWhileWorking(): void {
-    if (this.busy || this.running || this.queue.length > 0) throw new Error("Nod is still working. Stop it first.");
+    if (this.busy || this.running || (this.queue.length > 0 && !this.paused)) throw new Error("Nod is still working. Stop it first.");
   }
 
   /** Holds back the queue while the conversation itself is being changed. */
@@ -433,9 +470,7 @@ export class NodRuntime {
       this.pump();
       throw error;
     }
-    const waiting = this.queue.splice(0);
-    this.send(text, "queue", attachments, "user");
-    this.queue.push(...waiting);
+    this.send(text, "queue", attachments, "user", undefined, { isNext: true });
   }
 
   /** Answers at once: writing the summary takes longer than anybody waits for a command. */
@@ -513,56 +548,101 @@ export class NodRuntime {
   private holdGoal(): void {
     this.goalMet = true;
     this.goalMetAt = this.turn;
+    this.writeConversation();
   }
 
   /** A user message: queued for the next turn, or steered into this one at a tool boundary. */
-  send(text: string, delivery: NodDelivery, attachments: NodAttachment[] = [], origin?: NodTurnOrigin, fromNodeID?: string): void {
+  send(
+    text: string,
+    delivery: NodDelivery,
+    attachments: NodAttachment[] = [],
+    origin?: NodTurnOrigin,
+    fromNodeID?: string,
+    place: { isNext?: boolean; insteadOf?: Pending } = {},
+  ): void {
+    const { log } = this.options;
+    const { insteadOf } = place;
     const id = randomUUID();
-    this.options.log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
+    const steers = delivery === "steer" && this.busy;
+    const before = { queue: [...this.queue], paused: this.paused };
+    if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
+    const others = this.queueItems();
+    // Mail does not lift the wait for the person, and does not get ahead of what was there.
+    const isAnswer = this.paused && !fromNodeID && !isMail(text);
+    const isNext = place.isNext || insteadOf !== undefined || isAnswer;
+    if (steers) this.steerBuffer.push({ text, attachments });
+    else {
+      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}) };
+      if (isNext) this.queue.unshift(pending);
+      else this.queue.push(pending);
+      if (isNext) this.paused = false;
+    }
     if (!fromNodeID) this.lastRequest = text;
     this.goalContinuations = 0;
-    if (delivery === "steer" && this.busy) {
-      this.steerBuffer.push({ text, attachments });
-      return;
+    try {
+      this.writeConversation();
+    } catch (error) {
+      if (steers) this.steerBuffer.pop();
+      Object.assign(this, before);
+      throw error;
     }
-    this.queue.push({ id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user") });
+    if (insteadOf) log.append({ type: "queueChanged", items: others });
+    log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
+    if (steers) return;
+    if (isNext && others.length > 0) log.append({ type: "queueChanged", items: this.queueItems() });
     this.pump();
   }
 
   /** A note for the agent at its next tool boundary, without a user-message echo. */
   private steer(text: string): void {
     if (this.busy) this.steerBuffer.push({ text, attachments: [] });
-    else {
-      this.queue.push({ text, attachments: [], origin: "steer" });
-      this.pump();
-    }
+    else this.queue.push({ text, attachments: [], origin: "steer" });
+    this.writeConversation();
+    if (!this.busy) this.pump();
+  }
+
+  private queueLeftoverSteers(): void {
+    const leftover = this.steerBuffer.splice(0);
+    if (leftover.length === 0) return;
+    this.queue.unshift({
+      text: leftover.map((s) => s.text).filter(Boolean).join("\n\n"),
+      attachments: leftover.flatMap((s) => s.attachments),
+      origin: "steer",
+    });
   }
 
   async stop(): Promise<void> {
     const hadQueue = this.queue.some((q) => q.id);
     this.queue = [];
-    if (hadQueue) this.sayQueue();
     this.steerBuffer = [];
+    this.paused = false;
+    this.current = undefined;
+    if (hadQueue) this.sayQueue();
+    else this.writeConversation();
     if (this.isStartingFresh) await this.options.engine.interrupt();
     if (!this.busy) return;
     this.stopRequested = true;
+    await this.interruptTurn();
+  }
+
+  private async interruptTurn(): Promise<void> {
     this.stager.rejectPending("the turn was stopped");
     this.gate.denyAll();
     for (const { end } of [...this.waiting.values()]) end();
     await this.options.engine.interrupt();
   }
 
+  /** The process ends, which is no stop: the queue and the turn at work are there after a resume. */
   async close(): Promise<void> {
     this.closed = true;
-    this.queue = [];
-    if (this.busy) await this.stop();
+    if (this.busy) await this.interruptTurn();
     await this.running;
     await this.options.engine.close();
     await this.options.presence.presence("absent");
   }
 
   private pump(): void {
-    if (this.running || this.closed || this.queue.length === 0 || this.queue[0]!.held) return;
+    if (this.running || this.closed || !this.started || this.paused || this.queue.length === 0 || this.queue[0]!.held) return;
     this.running = (async () => {
       // A message being changed keeps its place, so what is behind it waits too.
       while (this.queue.length > 0 && !this.queue[0]!.held && !this.closed) {
@@ -590,38 +670,52 @@ export class NodRuntime {
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
+    const { note } = this;
+    this.current = { turn, message: { ...pending }, note, costBaseline: this.runCostBaseline };
+    this.note = undefined;
+    // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
+    if (engine.wake) await this.wakeEngine();
+    if (this.closed) return;
+    const isReached = engine.isReady !== false;
+    const isSent = isReached && !this.stopRequested;
+    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
+    this.writeConversation();
     log.append({ type: "turnStarted", turn, origin: pending.origin });
     void presence.presence("busy");
 
     let result: TurnResult;
-    const { note } = this;
     try {
-      const opened = await engine.wake?.();
-      if (opened) this.adopt(opened, opened.conversationID === this.conversationID);
-      const text = [this.note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
-      if (this.note) {
-        this.note = undefined;
-        this.writeConversation();
-      }
-      result = await engine.runTurn(text, pending.attachments, this.callbacks(turn));
+      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     }
-    if (result.failure) this.fail(result.failure);
-    if (engine.isReady === false) {
-      if (note) this.addNote(note);
-      this.addNote(`[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`);
+    // What ends this process often ends its engine a moment earlier, and that is no failure.
+    if (isReached && result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
+    const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
+    if (result.failure && !isCut) this.fail(result.failure);
+    if (!isSent && !isCut) {
+      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`;
+      this.note = [note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
 
     const tally = this.stager.tally(turn);
     const { mark, endMark } = engine;
     if (mark !== undefined) this.marks.set(turn, mark);
+    this.queueLeftoverSteers();
+    const checksGoal = () =>
+      this.goal !== undefined && !this.goalMet && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
+    if (!isCut) {
+      this.current = undefined;
+      this.checking = checksGoal();
+    }
+    this.writeConversation();
     log.append({
       type: "turnEnded",
       turn,
       ...tally,
       summary: summaryLine(result.lastMessage),
-      ...(this.stopRequested ? { stopped: true } : {}),
+      ...(this.stopRequested || isCut ? { stopped: true } : {}),
+      ...(isCut ? { cut: true } : {}),
       ...(mark === undefined ? {} : { mark }),
       ...(endMark === undefined ? {} : { endMark }),
     });
@@ -631,28 +725,39 @@ export class NodRuntime {
     this.shared.clear();
     this.busy = false;
 
-    const leftover = this.steerBuffer.splice(0);
-    if (leftover.length > 0) {
-      this.queue.unshift({
-        text: leftover.map((s) => s.text).filter(Boolean).join("\n\n"),
-        attachments: leftover.flatMap((s) => s.attachments),
-        origin: "steer",
-      });
-    }
-
+    if (this.closed) return;
     if (this.compactRequested || (this.lastUsage?.contextUsed ?? 0) >= CONTEXT_COMPACT_AT) {
       this.compactRequested = false;
       await this.compactNow();
     }
+    if (checksGoal()) await this.checkGoal(turn, result.lastMessage);
+    else if (this.checking) {
+      this.checking = false;
+      this.writeConversation();
+    }
+  }
 
-    const stoppedEarly = this.stopRequested || result.interrupted || this.runFailed;
-    if (this.goal && !this.goalMet && !stoppedEarly && this.mode === "work" && this.queue.length === 0) await this.checkGoal(turn, result.lastMessage);
+  private async wakeEngine(): Promise<void> {
+    const { engine } = this.options;
+    this.writeConversation();
+    void this.options.presence.presence("busy");
+    // One that cannot open says why when it gets the message.
+    const opened = await engine.wake?.().catch(() => undefined);
+    if (!opened) return;
+    // What the new session spends is counted from nothing.
+    this.runCostBaseline -= this.costSoFar;
+    if (this.current) this.current.costBaseline = this.runCostBaseline;
+    this.adopt(opened, opened.conversationID === this.conversationID);
   }
 
   private async checkGoal(turn: number, lastMessage: string): Promise<void> {
     const goal = this.goal!;
+    this.checking = true;
+    this.writeConversation();
     void this.options.presence.presence("busy", "checking the goal");
     const verdict = await goal.check(turn, { lastMessage, toolResults: this.recentTools.slice(-20) });
+    if (this.closed && !verdict.met) return;
+    this.checking = false;
     if (verdict.met) {
       this.holdGoal();
       return;
@@ -660,10 +765,12 @@ export class NodRuntime {
     const limit = this.options.maxGoalContinuations ?? 20;
     if (this.goalContinuations >= limit) {
       this.options.log.append({ type: "activity", line: `Goal not met after ${limit} checks · waiting for you` });
+      this.writeConversation();
       return;
     }
     this.goalContinuations += 1;
     this.queue.push({ text: GoalEvaluator.continuation(verdict), attachments: [], origin: "goalCheck" });
+    this.writeConversation();
   }
 
   private async compactNow(): Promise<void> {
@@ -747,6 +854,10 @@ export class NodRuntime {
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {
         const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
+        if (text && this.current) {
+          this.current.message.text += `\n\nWhile you worked, this was added: ${text}`;
+          this.writeConversation();
+        }
         return text ? `The human steered while you worked: ${text}` : undefined;
       },
     };
@@ -858,6 +969,16 @@ export class NodRuntime {
     if (steps.length === 0) throw new Error("the plan has no steps");
     this.openPlan = undefined;
     this.lastPlanVersion = undefined;
+    if (mode === "here") {
+      const text = approvedPlan(steps);
+      this.lastRequest = text;
+      this.goalContinuations = 0;
+      const pending: Pending = { text, attachments: [], origin: "steer" };
+      if (this.paused) this.queue.unshift(pending);
+      else this.queue.push(pending);
+      this.paused = false;
+      this.writeConversation();
+    }
     this.options.log.append({
       type: "planResolved",
       planID,
@@ -871,14 +992,6 @@ export class NodRuntime {
       if (!this.busy) void this.options.presence.presence("idle");
       return;
     }
-    const lines = steps.map((step, index) => {
-      const files = step.files.length > 0 ? ` [${step.files.join(", ")}]` : "";
-      return `${index + 1}. ${step.text}${files}${step.editedByHuman ? " (edited by the human — keep it as written)" : ""}`;
-    });
-    const text = ["The human approved this plan. Keep these steps as your task list, and carry them out in order:", ...lines].join("\n");
-    this.lastRequest = text;
-    this.goalContinuations = 0;
-    this.queue.push({ text, attachments: [], origin: "steer" });
     this.pump();
   }
 
@@ -914,11 +1027,13 @@ export class NodRuntime {
     return queued;
   }
 
+  private queueItems(): NodQueued[] {
+    return this.queue.flatMap((q) => (q.id ? [{ id: q.id, text: q.text, attachments: q.attachments, held: q.held === true }] : []));
+  }
+
   private sayQueue(): void {
-    this.options.log.append({
-      type: "queueChanged",
-      items: this.queue.flatMap((q) => (q.id ? [{ id: q.id, text: q.text, attachments: q.attachments, held: q.held === true }] : [])),
-    });
+    this.writeConversation();
+    this.options.log.append({ type: "queueChanged", items: this.queueItems() });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
@@ -998,6 +1113,7 @@ export class NodRuntime {
   private async checkAgain(): Promise<void> {
     this.goalMet = false;
     this.goalContinuations = 0;
+    this.paused = false;
     this.busy = true;
     try {
       await this.checkGoal(this.turn, "");
@@ -1043,6 +1159,8 @@ export class NodRuntime {
   private fail(failure: EngineFailure): void {
     if (this.runFailed && failure.kind !== "signInExpired") return;
     this.runFailed = true;
+    this.current = undefined;
+    this.writeConversation();
     this.options.log.append({ type: "failure", kind: failure.kind, message: failure.message });
   }
 
@@ -1084,6 +1202,16 @@ export class NodRuntime {
   }
 
   private writeConversation(): void {
+    const waiting: Waiting = {
+      ...(this.queue.length > 0 ? { queue: this.queue } : {}),
+      ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
+      ...(this.current ? { current: this.current } : {}),
+      ...(this.checking ? { checking: true } : {}),
+      ...(this.paused ? { paused: true } : {}),
+      ...(this.lastRequest ? { lastRequest: this.lastRequest } : {}),
+      ...(this.goalMet && this.options.goal ? { goalMet: { goal: this.options.goal, turn: this.goalMetAt } } : {}),
+    };
+    if (!this.started) return saveConversation(this.options.stateDir, { waiting }, true);
     const conversation = {
       engine: this.options.engine.kind,
       model: this.model,
@@ -1093,9 +1221,18 @@ export class NodRuntime {
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
+      ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
-    writeFileSync(join(this.options.stateDir, "conversation.json"), JSON.stringify(conversation, null, 2) + "\n");
+    saveConversation(this.options.stateDir, conversation);
   }
+}
+
+function approvedPlan(steps: NodPlanStep[]): string {
+  const lines = steps.map((step, index) => {
+    const files = step.files.length > 0 ? ` [${step.files.join(", ")}]` : "";
+    return `${index + 1}. ${step.text}${files}${step.editedByHuman ? " (edited by the human — keep it as written)" : ""}`;
+  });
+  return ["The human approved this plan. Keep these steps as your task list, and carry them out in order:", ...lines].join("\n");
 }
 
 function otherChat(holder: Claim, nodeID: string): "main" | "side" | "loop" {
@@ -1143,11 +1280,6 @@ function capitalize(text: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-interface Steer {
-  text: string;
-  attachments: NodAttachment[];
 }
 
 /** A tool boundary only takes text, so attachments go as paths the agent can open. */

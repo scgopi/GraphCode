@@ -1,0 +1,87 @@
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import type { NodAttachment, NodTurnOrigin } from "./protocol";
+
+export interface Pending {
+  /** The `userMessage` it came from; absent for what the runtime queues itself. */
+  id?: string;
+  text: string;
+  origin: NodTurnOrigin;
+  attachments: NodAttachment[];
+  fromNodeID?: string;
+  /** Being changed by the person: it keeps its place and does not start. */
+  held?: boolean;
+  /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
+  carriesOn?: boolean;
+}
+
+export interface Steer {
+  text: string;
+  attachments: NodAttachment[];
+}
+
+/** The turn at work. */
+export interface Current {
+  turn: number;
+  message: Pending;
+  /** The note that went ahead of the message. */
+  note?: string;
+  /** What this process had spent when the run began, so a run keeps its cap over a restart. */
+  costBaseline: number;
+}
+
+/** What `conversation.json` keeps under `waiting` for the process after this one. */
+export interface Waiting {
+  queue?: Pending[];
+  steers?: Steer[];
+  current?: Current;
+  /** The goal was being judged. */
+  checking?: boolean;
+  /** Nothing starts before the person says something. */
+  paused?: boolean;
+  lastRequest?: string;
+  goalMet?: { goal: string; turn: number };
+}
+
+const FILE = "conversation.json";
+
+export function readWaiting(stateDir: string): Waiting {
+  return (readSaved(stateDir).waiting ?? {}) as Waiting;
+}
+
+/** Whole or not at all, also when the process or the Mac ends in the middle of it. */
+export function saveConversation(stateDir: string, conversation: Record<string, unknown>, keepsTheRest = false): void {
+  const path = join(stateDir, FILE);
+  const whole = keepsTheRest ? { ...readSaved(stateDir), ...conversation } : conversation;
+  const file = openSync(`${path}.new`, "w");
+  try {
+    writeSync(file, JSON.stringify(whole, null, 2) + "\n");
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+  renameSync(`${path}.new`, path);
+}
+
+function readSaved(stateDir: string): Record<string, unknown> {
+  try {
+    return JSON.parse(readFileSync(join(stateDir, FILE), "utf8")) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+/** Other loops and graphcode itself type their messages with this in front. */
+export function isMail(text: string): boolean {
+  return text.startsWith("[graphcode] ");
+}
+
+export function carryOnText(request: string): string {
+  return `[graphcode] A restart cut off your last turn before it was done. This is what that turn was asked:
+
+<request>
+${request}
+</request>
+
+Look first at what is already done: the files, git, and what your commands left behind. A command that was running then may still be at work: look for its process, and if it is there wait for it instead of starting it a second time. Then carry on from there, without starting over. Do not repeat a command with an effect outside this folder, such as a push, a message, a release or a payment, before you have checked whether it went through. A question or permission request that was open is closed now: ask again if you still need the answer.`;
+}

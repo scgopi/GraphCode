@@ -51,7 +51,7 @@ export function chosenModel(stateDir: string): string | undefined {
   return (existsSync(path) && readFileSync(path, "utf8").trim()) || undefined;
 }
 
-export function makeEngine(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
+export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
   if (isInstalledKind(kind)) {
     const make = installed[kind];
     if (!make) throw new Error(`this version of Nod cannot run ${programs[kind].name}`);
@@ -67,7 +67,7 @@ export function makeEngine(kind: NodEngineKind, options: InstalledEngineOptions 
   });
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], makeEngine = engineFor): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -179,6 +179,9 @@ async function main(argv: string[]): Promise<number> {
   const shutdown = async (code: number) => {
     if (closing) return;
     closing = true;
+    // An engine that was ended together with this process never answers. What has to outlive it
+    // is saved, and a late write would go over that of the next process.
+    setTimeout(() => process.exit(code), 3000);
     await runtime.close().catch(() => {});
     await control.close().catch(() => {});
     process.exit(code);
