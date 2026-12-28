@@ -84,7 +84,7 @@ describe("readiness", () => {
     expect(await words(machine({ program: undefined }))).toContain("not installed");
     expect(await words(machine({ version: "0.1.0" }))).toContain(`Update it to ${oldest} or later`);
     expect(await words(machine({ version: undefined }))).toContain("could not read which version");
-    expect(await words(machine({ version: "99.0.0" }))).toBeUndefined();
+    expect(await words(machine({ version: "99.0.0" }))).toContain(`newer than ${tested}`);
   });
 
   test("the switch is a file, and without it the engine is off", () => {

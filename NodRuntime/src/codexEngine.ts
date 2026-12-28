@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { commandIntent, readOr, shownCommand, unwrap } from "./codexApprovals";
-import { isSignedInElsewhere, nodCodexHome, personsCodexHome, prepareCodexHome } from "./codexHome";
+import { LinkedCodexSignIn, nodCodexHome, prepareCodexHome, type CodexSignIn } from "./codexHome";
 import type { Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, TurnCallbacks, TurnResult } from "./engine";
-import { EngineStop, InstalledEngine, programs, signedOut, type InstalledEngineOptions } from "./installedEngine";
+import { EngineStop, InstalledEngine, programs, type InstalledEngineOptions } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
 import type { ProjectMcpServer } from "./mcpServers";
@@ -40,7 +40,7 @@ const NOTES = `[graphcode] How commands and edits work here:
 
 export interface CodexOptions extends InstalledEngineOptions {
   home?: string;
-  personsHome?: string;
+  signIn?: CodexSignIn;
   /** More arguments for the program. Tests point it at a model of their own. */
   args?: string[];
 }
@@ -64,9 +64,11 @@ export class CodexEngine extends InstalledEngine {
   private unsent: string[] = [];
   private steering: Promise<void> = Promise.resolve();
   private plans = 0;
+  private readonly signIn: CodexSignIn;
 
   constructor(protected override readonly options: CodexOptions = {}) {
     super(options);
+    this.signIn = options.signIn ?? new LinkedCodexSignIn();
   }
 
   // MARK: Opening
@@ -81,9 +83,9 @@ export class CodexEngine extends InstalledEngine {
 
   private async connect(cwd: string): Promise<RpcChild> {
     const home = this.options.home ?? nodCodexHome();
-    const persons = this.options.personsHome ?? personsCodexHome();
-    prepareCodexHome(home, persons);
-    const rpc = new RpcChild(this.program, ["app-server", ...(this.options.args ?? [])], cwd, { CODEX_HOME: home });
+    prepareCodexHome(home);
+    await this.signIn.prepare(home);
+    const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...this.signIn.environment, CODEX_HOME: home });
     rpc.onNotification = (method, params) => this.hear(method, params);
     rpc.onRequest = (method, params) => this.decide(method, params);
     rpc.onLost = (reason) => this.end(rpc, reason);
@@ -92,7 +94,7 @@ export class CodexEngine extends InstalledEngine {
       rpc.notify("initialized");
       await this.checkSettings(rpc, cwd, home);
       const { account, requiresOpenaiAuth } = await rpc.request("account/read", { refreshToken: false }, 30_000);
-      if (requiresOpenaiAuth && !account) throw await this.signInMissing(persons);
+      if (requiresOpenaiAuth && !account) throw await this.signIn.missing(this.program);
       return rpc;
     } catch (error) {
       await rpc.close();
@@ -124,14 +126,6 @@ export class CodexEngine extends InstalledEngine {
         message: "Codex on this Mac has settings from an administrator, which could let it act without asking you. Nod did not start it. Choose another model for this chat.",
       });
     }
-  }
-
-  private async signInMissing(persons: string): Promise<EngineStop> {
-    if (!(await isSignedInElsewhere(this.program, persons))) return signedOut("codex");
-    return new EngineStop({
-      kind: "signInExpired",
-      message: "Codex keeps your sign-in in the Keychain, where Nod does not look. Add cli_auth_credentials_store = \"file\" to ~/.codex/config.toml, run “codex login” in a terminal, then send your message again.",
-    });
   }
 
   private threadParams(): Params {
@@ -280,7 +274,8 @@ export class CodexEngine extends InstalledEngine {
 
   private began(id: string): void {
     const turn = this.active;
-    if (!turn) return;
+    // Codex says this twice, in either order.
+    if (!turn || turn.id === id) return;
     turn.id = id;
     if (turn.isInterrupted) void this.stopTurn(turn);
   }

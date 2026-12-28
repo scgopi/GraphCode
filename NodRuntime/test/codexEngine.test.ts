@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync
 import { join } from "node:path";
 import { isReading, shellWords, shownCommand, unwrap } from "../src/codexApprovals";
 import { CodexEngine, turnFailure } from "../src/codexEngine";
-import { prepareCodexHome } from "../src/codexHome";
+import { LinkedCodexSignIn, prepareCodexHome } from "../src/codexHome";
 import { serveGraphcodeTools } from "../src/mcpHttp";
 import { applyUnified, editsOf } from "../src/patch";
 import { folder, type Person } from "./engineChat";
@@ -38,9 +38,16 @@ describe("before Codex is told anything", () => {
 
   test("a sign-in in the Keychain has words of its own", async () => {
     const c = codex({ account: null });
-    (c.engine as any).options.personsHome = join(c.place, "keychain");
+    (c.engine as any).signIn = new LinkedCodexSignIn(join(c.place, "keychain"));
     await said(c);
     expect(c.of("failure")[0]?.message).toContain("Keychain");
+  });
+
+  test("the engine starts Codex with what the sign-in says, and nothing else", async () => {
+    const c = codex({ turn: ({ say }) => say(`${process.env.PLAN_KEY} ${process.argv.slice(2).join(" ")}`) });
+    (c.engine as any).signIn = { prepare: () => {}, args: ["-c", "x=1"], environment: { PLAN_KEY: "k" }, missing: async () => new Error("never") };
+    await said(c);
+    expect(c.of("turnEnded")[0]?.summary).toBe("k app-server -c x=1");
   });
 
   const user = (home: string) => ({ name: { type: "user", file: `${home}/config.toml` }, config: {} });
@@ -90,7 +97,7 @@ describe("the folder Codex runs in", () => {
     const { home, person } = made();
     mkdirSync(join(home, "rules"));
     for (const name of ["rules/default.rules", "hooks.json", "AGENTS.md", "config.toml"]) writeFileSync(join(home, name), "allow");
-    prepareCodexHome(home, person);
+    prepareCodexHome(home);
     expect(["rules", "hooks.json", "AGENTS.md"].filter((name) => existsSync(join(home, name)))).toEqual([]);
     const settings = readFileSync(join(home, "config.toml"), "utf8");
     for (const line of ['approvals_reviewer = "user"', 'sandbox_mode = "read-only"', "[agents]\nenabled = false", "hooks = false", "plugins = false", "guardian_approval = false"]) expect(settings).toContain(line);
@@ -100,19 +107,19 @@ describe("the folder Codex runs in", () => {
     const { home, person } = made();
     writeFileSync(join(person, "config.toml"), "theirs");
     symlinkSync(join(person, "config.toml"), join(home, "config.toml"));
-    prepareCodexHome(home, person);
+    prepareCodexHome(home);
     expect(readFileSync(join(person, "config.toml"), "utf8")).toBe("theirs");
     renameSync(join(home, "config.toml"), join(person, "same.toml"));
     symlinkSync(join(person, "same.toml"), join(home, "config.toml"));
-    prepareCodexHome(home, person);
+    prepareCodexHome(home);
     expect(lstatSync(join(home, "config.toml")).isSymbolicLink()).toBe(false);
   });
 
   test("links the sign-in and its locks, and follows a person who moved them", () => {
     const { home, person } = made();
     writeFileSync(join(home, "auth.json"), "a copy");
-    prepareCodexHome(home, "/earlier");
-    prepareCodexHome(home, person);
+    new LinkedCodexSignIn("/earlier").prepare(home);
+    new LinkedCodexSignIn(person).prepare(home);
     expect(["auth.json", "auth.lock", "auth.json.lock"].map((name) => readlinkSync(join(home, name)))).toEqual(["auth.json", "auth.lock", "auth.json.lock"].map((name) => join(person, name)));
   });
 });

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { programEnvironment } from "./installedEngine";
+import { EngineStop, programEnvironment, signedOut } from "./installedEngine";
 import { supportDirectory } from "./settings";
 
 /** Where the person's own Codex keeps its sign-in. */
@@ -63,15 +63,14 @@ ${switchedOff.map((name) => `${name} = false`).join("\n")}
 /** Everything Codex reads that could allow a command or start a program of its own. */
 const neverHere = ["rules", "hooks.json", "hooks", "plugins", "AGENTS.md", "AGENTS.override.md"];
 
-/** The sign-in and its locks, so that two Codex processes never renew it at the same time. */
+/** The sign-in, which Nod never opens, and its locks, so that two Codex processes never renew it at the same time. */
 const signIn = ["auth.json", "auth.lock", "auth.json.lock"];
 
 /**
  * A folder of Nod's own for Codex. The person's rules can let a command run without asking,
- * and their hooks can answer an approval, so none of them may be there. Only the sign-in is
- * theirs: a link, which Codex reads and renews in the person's own file. Nod never opens it.
+ * and their hooks can answer an approval, so none of them may be there.
  */
-export function prepareCodexHome(home = nodCodexHome(), persons = personsCodexHome()): void {
+export function prepareCodexHome(home = nodCodexHome()): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   for (const name of neverHere) rmSync(join(home, name), { recursive: true, force: true });
   const file = join(home, "config.toml");
@@ -80,7 +79,34 @@ export function prepareCodexHome(home = nodCodexHome(), persons = personsCodexHo
     writeFileSync(fresh, config, { mode: 0o600 });
     renameSync(fresh, file);
   }
-  for (const name of signIn) link(join(persons, name), join(home, name));
+}
+
+/** How Codex gets the person's access. The engine only hands on what this says. */
+export interface CodexSignIn {
+  /** Called before each start, once Nod's folder for Codex is there. */
+  prepare(home: string): Promise<void> | void;
+  /** What the program is started with to use it. */
+  readonly args?: string[];
+  readonly environment?: Record<string, string>;
+  /** Why Codex says that nobody is signed in. */
+  missing(program: string): Promise<EngineStop>;
+}
+
+/** The sign-in of the person's own Codex. Only for development, until Nod has a sign-in of its own. */
+export class LinkedCodexSignIn implements CodexSignIn {
+  constructor(private readonly persons = personsCodexHome()) {}
+
+  prepare(home: string): void {
+    for (const name of signIn) link(join(this.persons, name), join(home, name));
+  }
+
+  async missing(program: string): Promise<EngineStop> {
+    if (!(await isSignedInElsewhere(program, this.persons))) return signedOut("codex");
+    return new EngineStop({
+      kind: "signInExpired",
+      message: 'Codex keeps your sign-in in the Keychain, where Nod does not look. Add cli_auth_credentials_store = "file" to ~/.codex/config.toml, run “codex login” in a terminal, then send your message again.',
+    });
+  }
 }
 
 function link(target: string, path: string): void {

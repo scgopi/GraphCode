@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodexEngine } from "../src/codexEngine";
+import { LinkedCodexSignIn } from "../src/codexHome";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
 import { chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -9,7 +10,7 @@ import { humanWords, scriptedModel, type Step } from "./scriptedModel";
 
 /** The real Codex, when this Mac has it, against a scripted model: no account and no cost. */
 const program = findProgram("codex");
-const fits = program ? !["tooOld", "unknown"].includes(versionFit(await readVersion(program), programs.codex)) : false;
+const fits = program ? versionFit(await readVersion(program), programs.codex) === "tested" : false;
 
 const at: Surroundings = { isSwitchedOn: () => true, find: () => program, version: async () => programs.codex.tested };
 const run = (code: string): Step => ({ run: code });
@@ -30,7 +31,7 @@ function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<
     new CodexEngine({
       at,
       home,
-      personsHome: folder("nod-person-"),
+      signIn: new LinkedCodexSignIn(folder("nod-person-")),
       args: ["-c", 'model_provider="scripted"', "-c", `model_providers.scripted={name="scripted",base_url="${model.url}",wire_api="responses",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}`],
     });
   const c = chat(make(), person, { model: "gpt-5.6-luna", ...rest });

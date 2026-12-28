@@ -123,6 +123,9 @@ export async function readiness(kind: InstalledKind, unattended: boolean, at: Su
       return { ...refuse(`Nod could not read which version of ${name} is installed, so it did not start it.`), program };
     case "tooOld":
       return { ...refuse(`${name} ${version} is too old for Nod. Update it to ${oldest} or later, then send your message again.`), program, version };
+    // What is checked at each start cannot show that a version nobody tried still asks before it acts.
+    case "newer":
+      return { ...refuse(`${name} ${version} is newer than ${programs[kind].tested}, the last version Nod was tested with, so Nod did not start it. An update of GraphCode will bring it.`), program, version };
     default:
       return { program, version: version! };
   }

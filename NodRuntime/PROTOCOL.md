@@ -31,13 +31,14 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
   is the model chosen with it.
 - `codex` and `opencode` run a program the person installed and signed in to. Each needs its
-  own switch, `<support-dir>/nod/<engine>.on`, a version that is not older than the tested
-  range, and a person present. Without one of these the chat starts, sends nothing, and
+  own switch, `<support-dir>/nod/<engine>.on`, a version that is neither older nor newer than
+  the tested range, and a person present. Without one of these the chat starts, sends nothing, and
   every message answers with `engineUnavailable` (or `signInExpired`) until it is put right.
   The words of a message that was not sent go out with the next one.
 - Codex runs in `<support-dir>/nod/codex`, a home of Nod's own without the person's rules,
   hooks, plugins, MCP servers and memories: a rule of theirs can let a command run without
-  a question. Only `auth.json` and its locks are links into the person's own Codex folder.
+  a question. For development only, `auth.json` and its locks there are links into the
+  person's own Codex folder. Nod's own sign-in takes their place before Codex is turned on.
   Nod sends nothing unless Codex confirms that it asks about everything (`untrusted`, a
   person as reviewer, a read-only sandbox) and reports no settings but Nod's.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,

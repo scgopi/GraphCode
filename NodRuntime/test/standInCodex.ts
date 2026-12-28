@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodexEngine } from "../src/codexEngine";
+import { LinkedCodexSignIn } from "../src/codexHome";
 import { programs } from "../src/installedEngine";
 import { chat, folder, type Person } from "./engineChat";
 
@@ -111,7 +112,7 @@ export function standInCodex(standIn: StandIn = {}, person?: Person, options: Pa
   const engine = new CodexEngine({
     at: { isSwitchedOn: () => true, find: () => program, version: async () => programs.codex.tested },
     home: join(place, "home"),
-    personsHome: join(place, "person"),
+    signIn: new LinkedCodexSignIn(join(place, "person")),
   });
   const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []) as any[];
   return { ...chat(engine, person, options), engine, program, place, received, sent: (method: string) => received().filter((m) => m.method === method).map((m) => m.params) };
