@@ -21,8 +21,10 @@ struct NodSetupView: View {
         .fixedSize(horizontal: false, vertical: true)
       }
 
-      HStack(alignment: .top, spacing: 10) {
-        ForEach(NodEngine.allCases, id: \.self) { engine in
+      LazyVGrid(
+        columns: [.init(spacing: 10, alignment: .top), .init(alignment: .top)], spacing: 10
+      ) {
+        ForEach(NodEngine.offered, id: \.self) { engine in
           NodEngineCard(
             engine: engine,
             isSelected: model.settings.engine == engine,
@@ -40,6 +42,9 @@ struct NodSetupView: View {
         switch model.settings.engine {
         case .claudeAgentSDK: NodClaudeSignInSection(model: model)
         case .copilotSDK: NodCopilotSignInCard(model: model)
+        case .codex, .openCode:
+          NodProgramSignIn(model: model, engine: model.settings.engine) { EmptyView() }
+            .id(model.settings.engine)
         }
       }
 
@@ -120,6 +125,9 @@ struct NodEngineCard: View {
         : "Claude models. Sign in with an Anthropic API key."
     case .copilotSDK:
       return "Your Copilot plan's models, billed to that seat. Sign in with GitHub."
+    case .codex, .openCode:
+      return "Uses the \(engine.displayName) on this Mac and the sign-in it keeps. "
+        + "Only for chats you are present in."
     }
   }
 }

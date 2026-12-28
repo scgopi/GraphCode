@@ -112,7 +112,7 @@ export type Readiness = { program: string; version: string; failure?: undefined 
 
 export async function readiness(kind: InstalledKind, unattended: boolean, at: Surroundings = surroundings): Promise<Readiness> {
   const { name, command, oldest, install } = programs[kind];
-  const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineError", message } });
+  const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineUnavailable", message } });
   if (!at.isSwitchedOn(kind)) return refuse(`${name} is turned off in this version of GraphCode. Choose another model for this chat.`);
   if (unattended) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
   const program = at.find(command);

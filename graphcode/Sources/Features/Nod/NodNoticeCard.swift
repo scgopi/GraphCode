@@ -47,6 +47,19 @@ struct NodNoticeCard: View {
   @ViewBuilder
   private var buttons: some View {
     switch notice {
+    case .signInRejected(let engine) where engine.isInstalledProgram:
+      Button("Try again") { store.send(.continueTapped) }
+        .buttonStyle(NodButtonStyle(weight: .primary))
+      Button("Copy the command") {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(engine.signInCommand, forType: .string)
+      }
+      .buttonStyle(NodButtonStyle(weight: .secondary))
+      copilotInstead
+    case .unavailable:
+      Button("Try again") { store.send(.continueTapped) }
+        .buttonStyle(NodButtonStyle(weight: .primary))
+      copilotInstead
     case .signInRejected(let engine):
       Button(engine == .claudeAgentSDK ? "Enter a new key" : "Sign in again") {
         store.send(.signInTapped)
@@ -86,6 +99,14 @@ struct NodNoticeCard: View {
       .buttonStyle(NodButtonStyle(weight: .secondary))
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
+    }
+  }
+
+  @ViewBuilder
+  private var copilotInstead: some View {
+    if store.side == nil {
+      Button("Use GitHub Copilot") { store.send(.message(.engineChosen(.copilotSDK))) }
+        .buttonStyle(NodButtonStyle(weight: .secondary))
     }
   }
 

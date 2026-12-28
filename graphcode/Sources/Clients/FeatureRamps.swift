@@ -32,6 +32,10 @@ enum FeatureRamps {
     /// GraphCode Nod, the chat-native backend. Beta-only: every surface that offers Nod
     /// (setup, Settings › Agents, the agent menu) checks this as well as `isSpiked`.
     case nod
+    /// Codex and OpenCode as Nod engines. The runtime reads them through
+    /// `publishNodEngineFlags`.
+    case nodCodex
+    case nodOpenCode
     /// Sessions named after their loop's title. Beta-only; `graphcoded` reads it through
     /// `publishSessionNamingFlag`.
     case sessionNaming
@@ -45,7 +49,9 @@ enum FeatureRamps {
     /// the kill switch the moment it shipped ahead of the deployed file.
     var legacyRawValue: String? {
       switch self {
-      case .codespaces, .codespaceMultiplex, .nod, .sessionNaming, .remoteDaemons: return nil
+      case .codespaces, .codespaceMultiplex, .nod, .nodCodex, .nodOpenCode, .sessionNaming,
+        .remoteDaemons:
+        return nil
       case .mailroom: return "artifactory"
       }
     }
@@ -60,6 +66,7 @@ enum FeatureRamps {
       case .mailroom: return ["beta": 100, "stable": 100]
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
+      case .nodCodex, .nodOpenCode: return ["beta": 0, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
       case .remoteDaemons: return ["beta": 100, "stable": 100]
       }
@@ -113,6 +120,7 @@ enum FeatureRamps {
     version: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0",
     codespaceMultiplexFlag: URL = RemoteProjectLocation.codespaceMultiplexFlag,
     nodFlag: URL = NodRuntimeLocator.rampFlag,
+    nodEngineFlag: ((NodEngine) -> URL)? = nil,
     sessionNamingFlag: URL = SessionNaming.rampFlag,
     remoteDaemonsFlag: URL = RemoteDaemons.rampFlag,
     fetch: (URLRequest) async throws -> (Data, URLResponse) = {
@@ -125,6 +133,10 @@ enum FeatureRamps {
         flag: codespaceMultiplexFlag)
       publishNodFlag(
         enabled: isEnabled(.nod, defaults: defaults, version: version), flag: nodFlag)
+      publishNodEngineFlags(
+        flag: nodEngineFlag
+          ?? { nodFlag.deletingLastPathComponent().appendingPathComponent("\($0.rawValue).on") }
+      ) { isEnabled($0, defaults: defaults, version: version) }
       publishSessionNamingFlag(
         enabled: isEnabled(.sessionNaming, defaults: defaults, version: version),
         flag: sessionNamingFlag)
@@ -163,6 +175,17 @@ enum FeatureRamps {
     publishCodespaceMultiplexFlag(enabled: enabled, flag: flag)
   }
 
+  /// The same mirror for each installed engine, which the runtime checks before it starts one.
+  static func publishNodEngineFlags(
+    flag: (NodEngine) -> URL = NodRuntimeLocator.engineFlag,
+    isEnabled: (Feature) -> Bool = { FeatureRamps.isEnabled($0) }
+  ) {
+    for engine in NodEngine.allCases {
+      guard let feature = engine.ramp else { continue }
+      publishCodespaceMultiplexFlag(enabled: isEnabled(feature), flag: flag(engine))
+    }
+  }
+
   /// The same mirror for `.sessionNaming`, which every launch path checks
   /// (`SessionNaming.isRampedOn`).
   static func publishSessionNamingFlag(enabled: Bool, flag: URL = SessionNaming.rampFlag) {
@@ -191,5 +214,21 @@ enum FeatureRamps {
     let fresh = UUID().uuidString
     defaults.set(fresh, forKey: installIDDefaultsKey)
     return fresh
+  }
+}
+
+extension NodEngine {
+  /// The switch of its own an engine has. `nil` for those that come with Nod.
+  var ramp: FeatureRamps.Feature? {
+    switch self {
+    case .claudeAgentSDK, .copilotSDK: return nil
+    case .codex: return .nodCodex
+    case .openCode: return .nodOpenCode
+    }
+  }
+
+  /// The engines this install may use.
+  static var offered: [NodEngine] {
+    allCases.filter { $0.ramp.map { FeatureRamps.isEnabled($0) } ?? true }
   }
 }

@@ -21,6 +21,13 @@ public enum NodRuntimeLocator {
       .appendingPathComponent("ramp.on")
   }
 
+  /// Present while an installed engine's own switch is on. The runtime looks for it before
+  /// it starts the program.
+  public static func engineFlag(_ engine: NodEngine) -> URL {
+    SupportDirectory.url.appendingPathComponent("nod", isDirectory: true)
+      .appendingPathComponent("\(engine.rawValue).on")
+  }
+
   /// The test host shares ~/.graphcode with whatever Nod this Mac has installed; its
   /// answers must come from the overrides above, never from that install.
   static let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

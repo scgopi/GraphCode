@@ -15,7 +15,8 @@ export type NodFailureKind =
   | "contextFull"
   | "spendCap"
   | "permissionUnavailable"
-  | "engineError";
+  | "engineError"
+  | "engineUnavailable";
 
 export interface NodAttachment {
   kind: "file" | "image" | "loopTranscript";

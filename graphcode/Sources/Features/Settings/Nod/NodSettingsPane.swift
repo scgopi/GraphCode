@@ -22,6 +22,7 @@ struct NodSettingsPane: View {
       mcpSection
     }
     .formStyle(.grouped)
+    .task { await setup.checkPrograms() }
     .sheet(isPresented: $showsSetup) {
       NodSetupView(model: setup) { showsSetup = false }
         .preferredColorScheme(.dark)
@@ -30,7 +31,7 @@ struct NodSettingsPane: View {
 
   private var engineSection: some View {
     Section {
-      ForEach(NodEngine.allCases, id: \.self) { engine in
+      ForEach(NodEngine.offered, id: \.self) { engine in
         HStack(spacing: 10) {
           Image(systemName: settings.engine == engine ? "largecircle.fill.circle" : "circle")
             .foregroundStyle(settings.engine == engine ? Color.accentColor : .secondary)
@@ -43,10 +44,13 @@ struct NodSettingsPane: View {
           Spacer()
           if setup.isSignedIn(engine) {
             Text("signed in").font(.caption).foregroundStyle(NodSetupInk.ok)
-            Button("Sign out") { setup.signOut(engine) }
+            if !engine.isInstalledProgram {
+              Button("Sign out") { setup.signOut(engine) }
+            }
           } else {
-            Text("not signed in").font(.caption).foregroundStyle(.secondary)
-            Button("Sign in…") {
+            Text(setup.programs[engine] == .notInstalled ? "not installed" : "not signed in")
+              .font(.caption).foregroundStyle(.secondary)
+            Button(engine.isInstalledProgram ? "Set up…" : "Sign in…") {
               settings.switchEngine(to: engine)
               showsSetup = true
             }
@@ -180,6 +184,14 @@ struct NodSettingsPane: View {
           .multilineTextAlignment(.trailing)
         }
       }
+      if NodEngine.offered.contains(where: \.isInstalledProgram) {
+        LabeledContent("Token limit per run") {
+          TextField("", value: tokenBinding, format: .number)
+            .frame(width: 100)
+            .multilineTextAlignment(.trailing)
+        }
+        .help("For Codex and OpenCode, which report tokens and no dollars. 0 is no limit.")
+      }
     } header: {
       Text("Spend cap")
     } footer: {
@@ -264,6 +276,10 @@ struct NodSettingsPane: View {
 
   private var spendBinding: Binding<Double> {
     Binding(get: { settings.spendCapUSD }, set: { settings.setSpendCap($0) })
+  }
+
+  private var tokenBinding: Binding<Int> {
+    Binding(get: { settings.tokenCap }, set: { settings.setTokenCap($0) })
   }
 
   private func mcpBinding(_ name: String) -> Binding<Bool> {

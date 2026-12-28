@@ -608,7 +608,10 @@ export class NodRuntime {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     }
     if (result.failure) this.fail(result.failure);
-    if (note && engine.isReady === false) this.addNote(note);
+    if (engine.isReady === false) {
+      if (note) this.addNote(note);
+      this.addNote(`[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`);
+    }
 
     const tally = this.stager.tally(turn);
     const { mark, endMark } = engine;

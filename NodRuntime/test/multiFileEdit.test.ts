@@ -160,6 +160,6 @@ test("a note for the agent waits until the engine can take it", async () => {
   };
   c.runtime.send("two", "queue");
   await c.runtime.whenIdle();
-  expect(engine.turns[1]).toBe("[graphcode] remember this\n\ntwo");
+  expect(engine.turns[1]).toMatch(/^\[graphcode\] remember this\n\n\[graphcode\] You could not be reached .*\none\n\ntwo$/);
   expect(c.records.filter((r) => r.type === "sessionStarted").at(-1)).toMatchObject({ engine: "codex", conversationID: "conv-9", resumed: false });
 });
