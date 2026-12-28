@@ -20,6 +20,7 @@ private actor StandIn {
   private var counter = 0
 
   var subject = "person-1"
+  var code = "c0de"
   var claims: @Sendable (inout [String: Any]) -> Void = { _ in }
   var header: [String: String] = ["alg": "RS256", "kid": "k1"]
   var isForged = false
@@ -50,7 +51,7 @@ private actor StandIn {
       fields.merging(["at": page.absoluteString.prefix { $0 != "?" }.description]) { a, _ in a })
     nonce = fields["nonce"] ?? ""
     challenge = fields["code_challenge"] ?? ""
-    var back = ["code": "c0de", "state": fields["state"] ?? ""]
+    var back = ["code": code, "state": fields["state"] ?? ""]
     if fields["client_id"] == "dynamic_agent_client" { back["client_id"] = "oaiapp_\(pages.count)" }
     callback(&back)
     var url = URLComponents(string: fields["redirect_uri"]!)!
@@ -79,7 +80,7 @@ private actor StandIn {
       if fields["grant_type"] == "authorization_code" {
         exchanges.append(fields)
         let made = Data(SHA256.hash(data: Data((fields["code_verifier"] ?? "").utf8))).base64URL
-        guard made == challenge, fields["code"] == "c0de" else {
+        guard made == challenge, fields["code"] == code else {
           return Self.reply(url, 400, Data(#"{"error":"invalid_grant"}"#.utf8))
         }
       } else {
@@ -242,6 +243,37 @@ private struct Rig {
     #expect(rig.record?.registration?.subject == "person-2")
     #expect(rig.record?.registration?.clientID == "oaiapp_3")
     #expect(await rig.openAI.revoked.map { $0["client_id"] } == ["oaiapp_1"])
+    #expect(await rig.openAI.pages.last?["id_token_hint"] == nil)
+  }
+
+  @Test func aCodeArrivesAsItWasGiven() async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.code = "a&b=c d%+/é" }
+    try await rig.signIn(rig.session())
+  }
+
+  @Test(arguments: [
+    #"{"access_token":"a","refresh_token":"r","id_token":"i","token_type":"mac","expires_in":9}"#,
+    #"{"access_token":"","refresh_token":"r","id_token":"i","token_type":"Bearer","expires_in":9}"#,
+    "<html>",
+  ])
+  func anAnswerWithoutAUsableTokenIsRefused(body: String) async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.troubles = [("/token", 200, body)] }
+    await #expect(throws: ChatGPTError.refused("unreadable answer")) {
+      try await rig.signIn(rig.session())
+    }
+  }
+
+  @Test func onlyThisMacReachesTheCallback() async throws {
+    let callback = try await ChatGPTCallback.listen(state: "s")
+    defer { callback.close() }
+    let page = try #require(URL(string: callback.redirectURI))
+    let (_, reply) = try await URLSession.shared.data(from: page)
+    #expect((reply as? HTTPURLResponse)?.statusCode == 404)
+    // Listening on every address would answer here too.
+    let other = try #require(URL(string: "http://[::1]:\(page.port ?? 0)/auth/callback"))
+    await #expect(throws: URLError.self) { try await URLSession.shared.data(from: other) }
   }
 
   @Test func aSignInWithoutThePlanSaysSo() async throws {
@@ -357,6 +389,39 @@ private struct Rig {
     #expect(try await one.accessToken(rejected: old).value == "access-2")
     #expect(try await two.accessToken(rejected: old).value == "access-2")
     #expect(await rig.openAI.refreshes.count == 1)
+  }
+
+  @Test func aCallerThatGoesAwayLosesNothing() async throws {
+    let rig = Rig()
+    let session = rig.session()
+    try await rig.signIn(session)
+    await rig.openAI.set { $0.refreshDelay = .milliseconds(200) }
+    rig.pass(4000)
+    let caller = Task { try await session.accessToken() }
+    while await rig.openAI.refreshes.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    caller.cancel()
+    _ = try? await caller.value
+    #expect(try await rig.session().accessToken().value == "access-2")
+    #expect(await rig.openAI.refreshes.count == 1)
+  }
+
+  @Test func aRejectedTokenIsNotGivenAgain() async throws {
+    let rig = Rig()
+    let session = rig.session()
+    try await rig.signIn(session)
+    let old = try await session.accessToken()
+    await rig.openAI.set { $0.troubles = [("/token", 503, "")] }
+    await #expect(throws: ChatGPTError.unreachable) { try await session.accessToken(rejected: old) }
+  }
+
+  @Test func aLockThatStaysTakenIsNotWaitedForForever() async throws {
+    let vault = Rig().vault
+    let descriptor = open(vault.lockFile.path, O_CREAT | O_RDWR, 0o600)
+    defer { close(descriptor) }
+    #expect(flock(descriptor, LOCK_EX) == 0)
+    await #expect(throws: ChatGPTError.busy) {
+      try await vault.locked(patience: .milliseconds(120)) {}
+    }
   }
 
   @Test func withoutAnswerAGoodTokenGoesOnAndNothingIsLost() async throws {

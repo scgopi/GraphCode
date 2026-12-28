@@ -13,7 +13,6 @@
     private let send: Send
     private let now: @Sendable () -> Date
     private let pause: @Sendable (Duration) async throws -> Void
-    private var refreshing: Task<ChatGPTRecord.Session, Error>?
     /// A refresh the Keychain did not take. The token before it is already dead.
     private var unsaved: ChatGPTRecord?
 
@@ -122,10 +121,8 @@
     public func accessToken(rejected: ChatGPTSecret? = nil) async throws -> ChatGPTSecret {
       guard let session = try current()?.session else { throw ChatGPTError.signedOut }
       if isGood(session, rejected) { return session.accessToken }
-      let task =
-        refreshing ?? Task { [self] in try await vault.locked { try await self.refresh(rejected) } }
-      refreshing = task
-      defer { if refreshing == task { refreshing = nil } }
+      // A chat that ends must not end its refresh: the old token is dead once OpenAI has it.
+      let task = Task { try await vault.locked { try await self.refresh(rejected) } }
       do {
         return try await task.value.accessToken
       } catch let error as ChatGPTError
