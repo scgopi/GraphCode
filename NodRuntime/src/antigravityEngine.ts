@@ -590,8 +590,10 @@ export function planLeft(text: string): NodPlanLeft[] | undefined {
   return found.length > 0 ? found : undefined;
 }
 
-/** A command puts its words in `rawOutput` alone. */
+/** A command puts its words in `rawOutput` alone, and a refusal says first that it came from a hook. */
 function said({ content, rawOutput }: Params): Params[] {
+  const refusal = typeof rawOutput === "string" && /^tool call denied by pre-tool hook: ([\s\S]*)/.exec(rawOutput)?.[1];
+  if (refusal) return [{ type: "content", content: { type: "text", text: refusal } }];
   const texts = (content ?? []).filter(({ type }: Params) => type === "content");
   if (texts.length > 0 || typeof rawOutput?.output !== "string") return texts;
   return [{ type: "content", content: { type: "text", text: rawOutput.output.replaceAll("\r\n", "\n") } }];

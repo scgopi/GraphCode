@@ -245,6 +245,7 @@ describe("what it may do", () => {
     expect(asked).toEqual(["touch x"]);
     expect(no.has("x")).toBe(false);
     expect(summary(no)).toContain("denied by pre-tool hook: The human denied this");
+    expect(no.of("toolResult")[0]?.summary).toStartWith("The human denied this");
     const yes = await said(agy({ turn: command("{ write: { [cwd + '/x']: '' }, output: 'fine' }") }, allow));
     expect(yes.has("x")).toBe(true);
     expect(summary(yes)).toBe("heard: fine");

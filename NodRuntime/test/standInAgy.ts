@@ -117,7 +117,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
         steps += 1;
         const call = { toolCallId: id, name, title: args.CommandLine ?? name, rawInput: args };
         const over = (status: string, words: string) => {
-          update({ sessionUpdate: "tool_call_update", ...call, status, rawOutput: { output: words }, content: status === "failed" ? [{ type: "content", content: { type: "text", text: words } }] : [{ type: "diff", path: "x", newText: "y" }] });
+          update({ sessionUpdate: "tool_call_update", ...call, status, rawOutput: status === "failed" ? words : { output: words }, content: status === "failed" ? [{ type: "content", content: { type: "text", text: words } }] : [{ type: "diff", path: "x", newText: "y" }] });
           return words;
         };
         update({ sessionUpdate: "tool_call", ...call, status: "in_progress" });

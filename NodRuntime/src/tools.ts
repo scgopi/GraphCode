@@ -68,6 +68,10 @@ export function describeTool(tool: string, input: unknown): ToolDescription {
       const description = field(input, "description");
       return { title: `Delegate ${oneLine(description, 60)}`, activity: `delegating ${description}` };
     }
+    case "manage_task":
+      return field(input, "Action") === "kill"
+        ? { title: "Stop a background command", activity: "stopping a background command" }
+        : { title: "Look at background commands", activity: "looking at background commands" };
     case "todowrite":
     case "update_todo":
       return { title: "Plan", activity: "planning" };
