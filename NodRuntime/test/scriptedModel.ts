@@ -1,0 +1,47 @@
+/** What a scripted model does next: talk, or run JavaScript with Codex's tools. */
+export type Step = { say: string } | { run: string } | { fail: number };
+
+/** An OpenAI Responses endpoint on loopback, so that the real Codex runs with no account and no cost. */
+export function scriptedModel(script: (request: any, index: number) => Step | Promise<Step>) {
+  const requests: any[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/models")) return Response.json({ models: [], data: [] });
+      if (!pathname.endsWith("/responses")) return new Response(null, { status: 404 });
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const body = JSON.parse(new TextDecoder().decode(request.headers.get("content-encoding") === "zstd" ? Bun.zstdDecompressSync(bytes) : bytes));
+      const index = requests.push(body) - 1;
+      const step = await script(body, index);
+      if ("fail" in step) return Response.json({ error: { message: `refused with ${step.fail}` } }, { status: step.fail });
+      return new Response(events(step, index), { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}/v1`, requests, stop: () => void server.stop(true) };
+}
+
+function events(step: { say: string } | { run: string }, index: number): string {
+  const id = `r${index}`;
+  const said: Record<string, unknown>[] = [{ type: "response.created", response: { id } }];
+  let item: Record<string, unknown>;
+  if ("say" in step) {
+    item = { type: "message", role: "assistant", id: `m${index}`, content: [{ type: "output_text", text: step.say }] };
+    said.push({ type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } });
+    for (const delta of step.say.match(/.{1,12}/gs) ?? []) said.push({ type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta });
+  } else item = { type: "custom_tool_call", id: `c${index}`, call_id: `call${index}`, name: "exec", input: step.run };
+  said.push({ type: "response.output_item.done", output_index: 0, item });
+  const usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 10, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 110 };
+  said.push({ type: "response.completed", response: { id, usage } });
+  return said.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+/** What the human's side of a request says, newest last. */
+export function humanWords(request: any): string[] {
+  return request.input
+    .filter(({ role }: any) => role === "user")
+    .map(({ content }: any) => content.map(({ text }: any) => text ?? "").join(""))
+    .filter((text: string) => !text.startsWith("<environment_context"));
+}

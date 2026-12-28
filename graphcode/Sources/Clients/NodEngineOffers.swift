@@ -16,7 +16,6 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   var status: Status
   var models: [NodModel]
   /// Newer than the newest version Nod was tested with.
-  var isUntested = false
 
   var id: NodEngine { engine }
 
@@ -41,7 +40,7 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   /// A longer word on what is the matter.
   var help: String? {
     if case .unusable(let words) = status { return words }
-    return isUntested ? "This version of \(title) is newer than the one Nod was tested with." : nil
+    return nil
   }
 }
 
@@ -102,15 +101,14 @@ enum NodEngineOffers {
       let models = models(of: program)
       return NodEngineOffer(
         engine: engine, status: status(of: program),
-        models: models.isEmpty ? [] : [NodModelCatalog.ownChoice(of: engine)] + models,
-        isUntested: program.fit == "newer")
+        models: models.isEmpty ? [] : [NodModelCatalog.ownChoice(of: engine)] + models)
     }
   }
 
   static func status(of program: NodProgramState) -> NodEngineOffer.Status {
     if !program.isInstalled { return .notInstalled }
     if program.problem == nil { return .signedIn }
-    if program.fit == "tested" || program.fit == "newer", !program.isSignedIn {
+    if program.fit == "tested", !program.isSignedIn {
       return .notSignedIn
     }
     return .unusable(program.problem ?? "")

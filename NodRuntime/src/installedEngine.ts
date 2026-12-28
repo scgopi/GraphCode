@@ -123,6 +123,9 @@ export async function readiness(kind: InstalledKind, unattended: boolean, at: Su
       return { ...refuse(`Nod could not read which version of ${name} is installed, so it did not start it.`), program };
     case "tooOld":
       return { ...refuse(`${name} ${version} is too old for Nod. Update it to ${oldest} or later, then send your message again.`), program, version };
+    // What is checked at each start cannot show that a version nobody tried still asks before it acts.
+    case "newer":
+      return { ...refuse(`${name} ${version} is newer than ${programs[kind].tested}, the last version Nod was tested with, so Nod did not start it. An update of GraphCode will bring it.`), program, version };
     default:
       return { program, version: version! };
   }
@@ -154,6 +157,7 @@ export abstract class InstalledEngine implements Engine {
   protected program = "";
   private isOpen = false;
   private failure?: EngineFailure;
+  private waking?: Promise<EngineSession | undefined>;
 
   constructor(protected readonly options: InstalledEngineOptions = {}) {}
 
@@ -183,10 +187,32 @@ export abstract class InstalledEngine implements Engine {
     this.model = start.model ?? "default";
     this.effort = start.effort;
     const session = await this.wake();
+    // A copy that cannot be made is for the caller to know, not something to try again.
+    if (start.forkFrom && this.failure?.kind === "engineError") throw new Error(this.failure.message);
     return session ?? { conversationID: resume ?? `${NOTHING_YET}${randomUUID()}`, model: this.model };
   }
 
+  /** A message can come while the chat still opens. It waits for that one start, whose caller is told of the session. */
   async wake(): Promise<EngineSession | undefined> {
+    if (this.waking) {
+      await this.waking;
+      return undefined;
+    }
+    this.waking = this.wakeUp();
+    try {
+      return await this.waking;
+    } finally {
+      this.waking = undefined;
+    }
+  }
+
+  /** For what needs the program outside a turn. */
+  protected async ready(): Promise<void> {
+    await this.wake();
+    if (!this.isOpen) throw new EngineStop(this.failure ?? { kind: "engineError", message: `${programs[this.kind].name} is not running.` });
+  }
+
+  private async wakeUp(): Promise<EngineSession | undefined> {
     if (this.isOpen) return undefined;
     this.failure = undefined;
     try {

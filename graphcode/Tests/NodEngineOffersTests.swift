@@ -49,6 +49,9 @@ struct NodEngineOffersTests {
       NodEngineOffers.status(of: program(signedIn: false, fit: "tooOld", problem: "Update it"))
         == .unusable("Update it"))
     #expect(
+      NodEngineOffers.status(of: program(signedIn: false, fit: "newer", problem: "Too new"))
+        == .unusable("Too new"))
+    #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "unknown", problem: "Which one?"))
         == .unusable("Which one?"))
   }

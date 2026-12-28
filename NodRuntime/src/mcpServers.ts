@@ -75,7 +75,7 @@ function projectServer(entry: unknown, env: Record<string, string | undefined>):
 }
 
 /** A thrown handler — graphcoded down, a bad reply — is the model's to read, not a crash. */
-async function run(t: GraphcodeTool, args: Record<string, unknown>): Promise<ToolResult> {
+export async function runGraphcodeTool(t: GraphcodeTool, args: Record<string, unknown>): Promise<ToolResult> {
   try {
     return await t.handler(args ?? {});
   } catch (error) {
@@ -122,7 +122,7 @@ export function claudeGraphcodeTools(tools: GraphcodeTool[]): SdkMcpToolDefiniti
       t.description,
       zodShape(t.inputSchema),
       async (args) => {
-        const result = await run(t, args as Record<string, unknown>);
+        const result = await runGraphcodeTool(t, args as Record<string, unknown>);
         return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) };
       },
       { annotations: { readOnlyHint: t.readOnly }, alwaysLoad: true },
@@ -144,7 +144,7 @@ export function copilotGraphcodeTools(tools: GraphcodeTool[]): Tool[] {
     parameters: t.inputSchema,
     defer: "never",
     async handler(args: unknown): Promise<ToolResultObject> {
-      const result = await run(t, args as Record<string, unknown>);
+      const result = await runGraphcodeTool(t, args as Record<string, unknown>);
       return result.isError
         ? { textResultForLlm: result.text, resultType: "failure", error: result.text }
         : { textResultForLlm: result.text, resultType: "success" };
