@@ -51,7 +51,7 @@ struct NodPicturesView: View {
         VStack(alignment: .leading, spacing: 8) {
           tile(picture, height: isStacked ? width * 0.62 : (width - 16) / 2 * 0.625)
           Text(Self.label(picture.alt))
-            .font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+            .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
         }
       }
     }
@@ -61,7 +61,7 @@ struct NodPicturesView: View {
     var text = AttributedString(alt)
     let word = alt.prefix { $0.isLetter }
     if let range = text.range(of: word) {
-      text[range].font = .system(size: 13, weight: .semibold)
+      text[range].font = .nod(size: 13, weight: .semibold)
       text[range].foregroundColor = NodStyle.ink
     }
     return text
@@ -89,7 +89,7 @@ struct NodPicturesView: View {
           showsAll = true
         } label: {
           Text("\(pictures.count - 3) more")
-            .font(.system(size: 15, weight: .semibold))
+            .font(.nod(size: 15, weight: .semibold))
             .foregroundStyle(NodStyle.ink)
             .frame(maxWidth: .infinity)
             .frame(height: Self.stripHeight)
@@ -158,7 +158,7 @@ struct NodPictureFigure: View {
         figure(points)
         if !picture.alt.isEmpty {
           Text(picture.alt)
-            .font(.system(size: 13))
+            .font(.nod(size: 13))
             .lineSpacing(4)
             .foregroundStyle(NodStyle.secondary)
         }
@@ -179,7 +179,7 @@ struct NodPictureFigure: View {
           Button("Show the whole image", action: onOpen)
             .buttonStyle(NodLinkButtonStyle())
             .frame(maxWidth: .infinity)
-            .frame(height: 40)
+            .frame(minHeight: 40)
             .background(NodTokens.Palette.surfaceMenu)
         }
         .modifier(frame)
@@ -289,7 +289,7 @@ struct NodPictureImage: View {
         ZStack {
           NodTokens.Palette.surfaceRaised
           Text("Loading \(picture.name)")
-            .font(.system(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
+            .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
             .padding(8)
         }
       } else {
@@ -324,12 +324,12 @@ struct NodPicturePlaceholder: View {
         }
       case .missing(let path), .file(let path):
         Image(systemName: "exclamationmark.triangle")
-        Text("Cannot find \(Text(path).font(.system(size: 13, design: .monospaced)))")
+        Text("Cannot find \(Text(path).font(.nod(size: 13, design: .monospaced)))")
         Button("Look for it") { actions.links.show(.search(picture.name)) }
       }
     }
     .buttonStyle(NodLinkButtonStyle())
-    .font(.system(size: 13))
+    .font(.nod(size: 13))
     .multilineTextAlignment(.center)
     .foregroundStyle(NodStyle.secondary)
     .padding(12)

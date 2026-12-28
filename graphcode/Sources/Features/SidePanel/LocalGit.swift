@@ -40,6 +40,10 @@ enum LocalGit {
     )
   }
 
+  static func nod(_ program: String, _ arguments: [String], input: String) async throws -> String {
+    try await start(program, arguments, environment: [:], input: input)
+  }
+
   /// What another of the system's own tools prints, or nothing when it fails.
   static func read(_ program: String, _ arguments: [String]) async -> String? {
     try? await start(program, arguments, environment: [:])

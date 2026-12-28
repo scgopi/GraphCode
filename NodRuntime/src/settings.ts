@@ -17,6 +17,8 @@ export interface NodSettings {
   editsOutsideWorktree: Ask;
   messagesOtherLoops: "draftForMe" | "send" | "never";
   shellAllowlist: string[];
+  /** Commands that may run in one project only, by its path. */
+  projectAllowlists: Record<string, string[]>;
   spendCapUSD: number;
   /** `.mcp.json` servers switched off for Nod; the built-in graphcode server never is. */
   disabledMCPServers: string[];
@@ -31,6 +33,7 @@ export const defaultSettings: NodSettings = {
   editsOutsideWorktree: "never",
   messagesOtherLoops: "draftForMe",
   shellAllowlist: [],
+  projectAllowlists: {},
   spendCapUSD: 0,
   disabledMCPServers: [],
 };
@@ -47,6 +50,7 @@ export function loadSettings(
   path = join(supportDirectory(), "settings.json"),
   /** What an unreadable file means: a running session keeps the policy it had. */
   unreadable: NodSettings = defaultSettings,
+  projectPath = process.env.NOD_PROJECT_PATH,
 ): NodSettings {
   if (!existsSync(path)) return { ...unreadable };
   let nod: Record<string, unknown> = {};
@@ -60,6 +64,9 @@ export function loadSettings(
     (valid(nod[key]) ? nod[key] : defaultSettings[key]) as T;
   const oneOf = (...values: string[]) => (value: unknown) => typeof value === "string" && values.includes(value);
   const isString = (value: unknown) => typeof value === "string";
+  const isList = (value: unknown) => Array.isArray(value) && value.every(isString);
+  const projectAllowlists = pick<Record<string, string[]>>("projectAllowlists", (v) => typeof v === "object" && v !== null && Object.values(v).every(isList));
+  const forProject = (projectPath && Object.hasOwn(projectAllowlists, projectPath) && projectAllowlists[projectPath]) || [];
   return {
     engine: pick("engine", oneOf("claude", "copilot")),
     modelsByLoopType: pick("modelsByLoopType", (v) => typeof v === "object" && v !== null && !Array.isArray(v)),
@@ -71,8 +78,9 @@ export function loadSettings(
     editsInWorktree: nod.editsInWorktree == null || nod.editsInWorktree === "auto" ? "auto" : "reviewHunks",
     editsOutsideWorktree: pick("editsOutsideWorktree", oneOf("always", "ask", "never")),
     messagesOtherLoops: pick("messagesOtherLoops", oneOf("draftForMe", "send", "never")),
-    shellAllowlist: pick("shellAllowlist", (v) => Array.isArray(v) && v.every(isString)),
+    shellAllowlist: [...pick<string[]>("shellAllowlist", isList), ...forProject],
+    projectAllowlists,
     spendCapUSD: pick("spendCapUSD", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
-    disabledMCPServers: pick("disabledMCPServers", (v) => Array.isArray(v) && v.every(isString)),
+    disabledMCPServers: pick("disabledMCPServers", isList),
   };
 }

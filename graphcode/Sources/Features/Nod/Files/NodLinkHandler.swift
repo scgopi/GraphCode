@@ -29,6 +29,7 @@ final class NodLinkHandler {
   var ask: (NodLinkQuestion) -> Void = { _ in }
   var showPicture: (NodPicture) -> Void = { _ in }
   var goToHeading: (String) -> Void = { _ in }
+  var goToMessage: (NodMessageLink) -> Void = { _ in }
   var addToMessage: (String) -> Void = { _ in }
 
   /// Set where selected text can become a quote in the message box.
@@ -49,7 +50,8 @@ final class NodLinkHandler {
     switch link {
     case .web(let url): elsewhere ? NodEditor.openOutside(url) : show(.page(url))
     case .mail(let url): NodEditor.openOutside(url)
-    case .app(let url): show(.loop(url))
+    case .app(let url):
+      if let place = NodMessageLink(url) { goToMessage(place) } else { show(.loop(url)) }
     case .heading(let name): goToHeading(name)
     case .misleading(let says, let url): ask(.misleading(says: says, url))
     case .file(let reference):
@@ -118,7 +120,9 @@ final class NodLinkHandler {
         NodClipboard.copy(url.absoluteString.replacingOccurrences(of: "mailto:", with: ""))
       }
     case .app(let url):
-      add("Open Loop") { [self] in show(.loop(url)) }
+      add(NodMessageLink(url)?.message == nil ? "Open Loop" : "Go to Message") { [self] in
+        open(address, elsewhere: false)
+      }
       add("Copy Link") { NodClipboard.copy(url.absoluteString) }
     case .heading: return nil
     case .file(let reference):
@@ -177,20 +181,37 @@ final class NodLinkHandler {
     guard let address, NSEvent.pressedMouseButtons == 0 else { return }
     let work = DispatchWorkItem { [weak self, weak view] in
       MainActor.assumeIsolated {
-        guard let self, let view, view.window != nil, self.hovered == address,
-          let content = self.look(at: address)
-        else { return }
-        let popover = NSPopover()
-        popover.animates = false
-        popover.behavior = .semitransient
-        popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentViewController = NSHostingController(rootView: content)
-        popover.show(relativeTo: rect, of: view, preferredEdge: .maxY)
-        self.card = popover
+        guard let self, let view, view.window != nil, self.hovered == address else { return }
+        self.showLook(at: address, rect, in: view)
       }
     }
     hover = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+  }
+
+  /// Asked for with a key. A picture opens large, as it does with a click.
+  func lookNow(at address: String, _ rect: NSRect, in view: NSView) {
+    hover?.cancel()
+    hovered = nil
+    closeCard()
+    if case .file(let reference)? = NodLink(address), let file = facts.find(reference),
+      file.kind == .image, file.place == .project
+    {
+      showPicture(NodPicture(file: file))
+      return
+    }
+    showLook(at: address, rect, in: view)
+  }
+
+  private func showLook(at address: String, _ rect: NSRect, in view: NSView) {
+    guard let content = look(at: address) else { return }
+    let popover = NSPopover()
+    popover.animates = false
+    popover.behavior = .semitransient
+    popover.appearance = NSAppearance(named: .darkAqua)
+    popover.contentViewController = NSHostingController(rootView: content)
+    popover.show(relativeTo: rect, of: view, preferredEdge: .maxY)
+    card = popover
   }
 
   /// The pointer may go into the card to press something there.
@@ -232,7 +253,7 @@ final class NodLinkHandler {
     card = popover
   }
 
-  private func closeCard() {
+  func closeCard() {
     card?.close()
     card = nil
   }

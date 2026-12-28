@@ -27,6 +27,8 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot --loop-type ma
   permission it would have to ask about fails the run (`permissionUnavailable`).
 - `--inherit <path>` hands a fresh composite child or fork the brief it starts from. It is
   never passed on `--resume`.
+- `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
+  only. It wins over `--engine`, and `--model` is then left out.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
@@ -56,7 +58,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
-| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?` | `stopped` is true when a `stop` command ended the turn. |
+| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1) | running totals for the run, so the newest one is the answer |
 | `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
 | `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
@@ -72,6 +74,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `options` | `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
 | `compacted` | `fromTurn`, `throughTurn` | |
+| `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
 | `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
@@ -99,6 +102,10 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `editQueued` | `id`, `text`, `attachments[]`; also ends the hold |
 | `removeQueued` | `id` |
 | `sendQueuedNow` | `id`; it joins the running turn as a `steer` |
+| `editMessage` | `turn`, `text`, `attachments[]`; the conversation goes back to before that turn, then this is sent. Refused while a turn runs, and for a turn without a `mark` or before a `compacted` |
+| `undoEdits` | `turn`; puts back what the newest turn wrote, once it was stopped. Nothing is written when one of its files has changed since |
+| `stopCommand` | `callID`; ends that command and not the turn. Refused while other steps run beside it |
+| `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
 
 `setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
 
@@ -119,7 +126,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `fork?` | `{conversationID?, messageID}`: resume the source's engine conversation forked after `messageID` (Claude Agent SDK `resume` + `forkSession`), instead of summarising it |
+| `fork?` | `{conversationID?, messageID, mark?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied |
 
 ### Side chats: `--side-chat <path>`
 

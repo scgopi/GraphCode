@@ -20,7 +20,7 @@ struct NodMessageListTests {
     window.contentView = controller.scroll
     controller.scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
     controller.makeRow = { row in AnyView(Text(row.id).frame(height: 30)) }
-    controller.setWidth(900)
+    controller.setSize(width: 900, scale: 1)
   }
 
   private func chat(turns: Int, last: String = "Done.") -> NodLog {

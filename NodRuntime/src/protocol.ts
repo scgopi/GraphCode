@@ -126,7 +126,9 @@ export type NodEvent =
       reason: string;
     }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
-  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean }
+  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; mark?: string; endMark?: string }
+  /** These turns are no longer part of the conversation: the message that began them was sent again. */
+  | { type: "rewound"; fromTurn: number; throughTurn: number }
   | {
       type: "usage";
       inputTokens: number;
@@ -192,12 +194,20 @@ export type NodCommand =
   | { type: "holdQueued"; id: string }
   | { type: "editQueued"; id: string; text: string; attachments: NodAttachment[] }
   | { type: "removeQueued"; id: string }
-  | { type: "sendQueuedNow"; id: string };
+  | { type: "sendQueuedNow"; id: string }
+  /** Goes back to before `turn` and sends this in place of the message that began it. */
+  | { type: "editMessage"; turn: number; text: string; attachments: NodAttachment[] }
+  /** Takes back the edits of the newest turn, once it was stopped. */
+  | { type: "undoEdits"; turn: number }
+  | { type: "stopCommand"; callID: string }
+  /** A new conversation that begins with a summary of this one. */
+  | { type: "startFresh" };
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
-  "holdQueued", "editQueued", "removeQueued", "sendQueuedNow",
+  "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
+  "startFresh",
 ];
 
 /**
@@ -245,6 +255,10 @@ export function parseCommand(line: string): NodCommand {
     if (!allowed.has(value)) throw new Error(`${String(o.type)}: bad ${key} ${value}`);
     return value as T;
   };
+  const turn = (): number => {
+    if (typeof o.turn !== "number" || !Number.isInteger(o.turn)) throw new Error(`${String(o.type)}: missing turn`);
+    return o.turn;
+  };
   switch (o.type) {
     case "send": {
       const attachments = Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [];
@@ -256,7 +270,19 @@ export function parseCommand(line: string): NodCommand {
     case "markGoalDone":
     case "checkGoal":
     case "stopHelpers":
+    case "startFresh":
       return { type: o.type };
+    case "stopCommand":
+      return { type: "stopCommand", callID: str("callID") };
+    case "undoEdits":
+      return { type: "undoEdits", turn: turn() };
+    case "editMessage":
+      return {
+        type: "editMessage",
+        turn: turn(),
+        text: str("text"),
+        attachments: Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [],
+      };
     case "answerQuestion":
       if (!Array.isArray(o.answers)) throw new Error("answerQuestion: missing answers");
       return { type: "answerQuestion", askID: str("askID"), answers: o.answers.map(parseAnswer) };

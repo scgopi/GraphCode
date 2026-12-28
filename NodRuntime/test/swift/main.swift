@@ -50,6 +50,11 @@ let commands: [NodCommand] = [
     .init(id: "u", text: "hello", attachments: [.init(kind: .file, reference: "A.swift")])),
   .removeQueued(.init(id: "u")),
   .sendQueuedNow(.init(id: "u")),
+  .editMessage(
+    .init(turn: 3, text: "better", attachments: [.init(kind: .file, reference: "A.swift")])),
+  .undoEdits(.init(turn: 3)),
+  .stopCommand(.init(callID: "c1")),
+  .startFresh,
   .runPlan(
     .init(
       planID: "p", steps: [.init(id: "1", text: "do")], mode: .composite, loops: 3,

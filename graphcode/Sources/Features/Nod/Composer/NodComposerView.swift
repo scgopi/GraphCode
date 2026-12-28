@@ -15,6 +15,8 @@ struct NodComposerView: View {
   var onMove: (NodComposerTextView.Move) -> Bool = { _ in false }
   /// Escape in an empty box with nothing to stop. Returns whether it meant something.
   var onLeave: () -> Bool = { false }
+  /// Something else in the chat has the keys, and the one blue ring.
+  var isRingElsewhere = false
   var isCardKey: (NodCardKey) -> Bool = { _ in false }
   /// The keyboard went into the box or out of it.
   var onEditing: (Bool) -> Void = { _ in }
@@ -82,11 +84,13 @@ struct NodComposerView: View {
     .overlay(
       RoundedRectangle(cornerRadius: radius)
         .stroke(
-          isEditing
+          hasRing
             ? NodStyle.action
             : isDocked ? NodTokens.Palette.lineQuiet : NodTokens.Palette.lineStrong,
-          lineWidth: isEditing ? 2 : 1))
+          lineWidth: hasRing ? 2 : 1))
   }
+
+  private var hasRing: Bool { isEditing && !isRingElsewhere }
 
   private var radius: CGFloat {
     isDocked ? NodTokens.Radius.card : NodTokens.Radius.messageBox
@@ -166,24 +170,24 @@ struct NodComposerView: View {
 
   private func quoteRow(_ quote: NodQuote, _ index: Int) -> some View {
     HStack(spacing: 8) {
-      Image(systemName: "arrow.right").font(.system(size: 11))
+      Image(systemName: "arrow.right").font(.nod(size: 11))
       Text(quote.label).lineLimit(1)
       Spacer(minLength: 4)
       Button {
         store.send(.quoteRemoved(index))
       } label: {
-        Image(systemName: "xmark").font(.system(size: 10)).frame(width: 22, height: 22)
+        Image(systemName: "xmark").font(.nod(size: 10)).frame(width: 22, height: 22)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .help("Remove quote")
       .accessibilityLabel("Remove quote")
     }
-    .font(.system(size: 13))
+    .font(.nod(size: 13))
     .foregroundStyle(NodStyle.body)
     .padding(.leading, 10)
     .padding(.trailing, 6)
-    .frame(height: 30)
+    .frame(minHeight: 30)
     .background(
       RoundedRectangle(cornerRadius: NodTokens.Radius.button)
         .fill(NodTokens.Palette.surfaceMenu)
@@ -199,7 +203,7 @@ struct NodComposerView: View {
         store.send(.mentionsWanted)
         isAttachMenuOpen = true
       } label: {
-        Image(systemName: "plus").font(.system(size: 14)).frame(width: 26, height: 26)
+        Image(systemName: "plus").font(.nod(size: 14)).frame(width: 26, height: 26)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -216,7 +220,7 @@ struct NodComposerView: View {
       Spacer(minLength: 8)
       if let hint, !isNarrow {
         Text(hint)
-          .font(.system(size: 12))
+          .font(.nod(size: 12))
           .foregroundStyle(NodStyle.muted)
           .lineLimit(1)
           .padding(.trailing, 8)
@@ -250,7 +254,7 @@ struct NodComposerView: View {
     Button {
       store.send(.returnPressed)
     } label: {
-      Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold))
+      Image(systemName: "arrow.up").font(.nod(size: 13, weight: .semibold))
         .foregroundStyle(canSend ? NodTokens.Palette.actionOnFill : NodStyle.secondary)
         .frame(width: 28, height: 28)
         .background(

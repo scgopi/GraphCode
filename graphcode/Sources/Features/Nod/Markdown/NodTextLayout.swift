@@ -475,6 +475,17 @@ final class NodTextView: NSTextView {
     }
   }
 
+  func look(at character: Int) {
+    guard let layoutManager, let textContainer, let textStorage, character < textStorage.length,
+      let address = textStorage.nodAddress(at: character)
+    else { return }
+    let glyphs = layoutManager.glyphRange(
+      forCharacterRange: NSRange(location: character, length: 1), actualCharacterRange: nil)
+    let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+      .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    links?.lookNow(at: address, rect, in: self)
+  }
+
   /// A chip is pressed like a link, and text can still be selected through it.
   override func mouseDown(with event: NSEvent) {
     let pressed = place(event)

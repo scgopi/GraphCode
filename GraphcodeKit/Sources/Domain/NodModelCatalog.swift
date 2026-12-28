@@ -172,15 +172,25 @@ extension NodSettings {
   /// Adds a shell pattern, trimmed, ignoring blanks and duplicates. Returns whether the
   /// list changed.
   @discardableResult
-  public mutating func addAllowlistPattern(_ pattern: String) -> Bool {
+  public mutating func addAllowlistPattern(_ pattern: String, project: String? = nil) -> Bool {
     let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !shellAllowlist.contains(trimmed) else { return false }
-    shellAllowlist.append(trimmed)
+    guard let project else {
+      shellAllowlist.append(trimmed)
+      return true
+    }
+    guard projectAllowlists[project]?.contains(trimmed) != true else { return false }
+    projectAllowlists[project, default: []].append(trimmed)
     return true
   }
 
-  public mutating func removeAllowlistPattern(_ pattern: String) {
-    shellAllowlist.removeAll { $0 == pattern }
+  public mutating func removeAllowlistPattern(_ pattern: String, project: String? = nil) {
+    guard let project else {
+      shellAllowlist.removeAll { $0 == pattern }
+      return
+    }
+    projectAllowlists[project]?.removeAll { $0 == pattern }
+    if projectAllowlists[project]?.isEmpty == true { projectAllowlists[project] = nil }
   }
 
   /// A negative or non-finite cap is stored as no cap rather than as a value the runtime

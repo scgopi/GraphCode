@@ -48,7 +48,12 @@ struct SidePanelRenderTests {
     let host = NSHostingView(
       rootView: HStack(spacing: 0) {
         NodChatPaneView(store: main, projectName: "billing")
-        SidePanelView(store: store) { _ in Color.black }.frame(width: 540)
+        SidePanelView(store: store) { _ in
+          Color.black
+        } loop: {
+          Color.clear
+        }
+        .frame(width: 540)
       }
       .frame(width: size.width, height: size.height)
       .environment(\.colorScheme, .dark))

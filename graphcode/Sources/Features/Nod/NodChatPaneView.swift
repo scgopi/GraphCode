@@ -27,7 +27,9 @@ struct NodChatPaneView: View {
   @State private var isBoxFocused = false
 
   private var isNarrow: Bool { size.width < NodTokens.Width.narrowPaneBelow }
-  private var style: NodMarkdownStyle { NodMarkdownStyle(isNarrow: isNarrow) }
+  private var style: NodMarkdownStyle {
+    NodMarkdownStyle(isNarrow: isNarrow, scale: NodTextSize.shared.scale)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -61,6 +63,9 @@ struct NodChatPaneView: View {
       if query.isEmpty { list.match = nil }
     }
     .onChange(of: store.draft) { list.keyRow = nil }
+    .onChange(of: store.editingMessage == nil) { _, isOver in
+      if isOver, focus.isActive, !search.isOpen { focusReturns += 1 } else { list.keyRow = nil }
+    }
     .onChange(of: isBoxFocused && focus.isActive, initial: true) { _, hasKeys in
       list.hasKeys = hasKeys
     }
@@ -85,7 +90,8 @@ struct NodChatPaneView: View {
     NodRowInput(
       transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
       folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
-      sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, leftAt: leftAt,
+      sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, forks: slots.forks,
+      shownVersions: store.shownVersions, leftAt: leftAt,
       notice: store.side.map { side in
         side.moment().map { "Knows the main chat up to \($0)" } ?? "Side chat"
       })
@@ -93,9 +99,12 @@ struct NodChatPaneView: View {
 
   private var signIn: some View {
     NodSignInView(
-      model: NodSetupModel(), engine: store.engine,
+      model: NodSetupModel(), engine: store.signInEngine ?? store.engine,
       isEngineFixed: store.transcript.hasTurns || store.side != nil,
-      onSignedIn: { store.send(.signedIn) }, onLater: { store.send(.signInDeferred) })
+      setsDefault: store.signInEngine == nil,
+      onSignedIn: { store.send(.signedIn) }, onLater: { store.send(.signInDeferred) }
+    )
+    .id(store.signInEngine)
   }
 
   // MARK: Messages
@@ -153,7 +162,8 @@ struct NodChatPaneView: View {
   }
 
   private var facts: NodFileFacts {
-    NodFileFacts(directory: store.directory, index: store.files)
+    NodFileFacts(
+      directory: store.directory, index: store.files, pullRequests: store.pullRequests)
   }
 
   private func attach(_ url: URL) {
@@ -166,6 +176,7 @@ struct NodChatPaneView: View {
     links.ask = { question = $0 }
     links.showPicture = { viewer = NodPictureChoice([$0], at: 0) }
     links.goToHeading = { list.scrollToHeading($0) }
+    links.goToMessage = goTo
     links.changes = {
       let facts = facts
       return store.transcript.turns.flatMap { facts.changes(in: $0) }
@@ -182,6 +193,19 @@ struct NodChatPaneView: View {
       }, attach: attach)
     links.addToMessage = content.addToMessage
     return content
+  }
+
+  private func goTo(_ link: NodMessageLink) {
+    guard link.loop == store.nodeID, let message = link.message else {
+      if let url = URL(string: link.address) { links.show(.loop(url)) }
+      return
+    }
+    guard let turn = store.transcript.turn(ofMessage: message) else { return }
+    if turn.isCompacted, !store.isCompactedExpanded { store.send(.compactedToggled) }
+    let isPrompt = turn.prompt?.id == message
+    let row = "\(turn.number)." + (isPrompt ? "prompt" : "\(message).0")
+    // The rows of an older part of the chat are made after this.
+    DispatchQueue.main.async { list.goToMessage(row) }
   }
 
   private func answer(_ question: NodLinkQuestion, _ isYes: Bool) {
@@ -205,6 +229,14 @@ struct NodChatPaneView: View {
         "g", modifiers: [.command, .shift])
       Button("Change Mode") { store.send(.card(.modeStepped)) }
         .keyboardShortcut("p", modifiers: [.command, .option])
+      Button("Copy as Markdown") { copyKeyedRow(asMarkdown: true) }
+        .keyboardShortcut("c", modifiers: [.command, .shift])
+        .disabled(list.keyRow == nil)
+      Button("Quick Look") { _ = list.quickLook() }.keyboardShortcut("y")
+      Button("Larger Text") { NodTextSize.shared.step(by: 1) }.keyboardShortcut("=")
+      Button("Larger Text") { NodTextSize.shared.step(by: 1) }.keyboardShortcut("+")
+      Button("Smaller Text") { NodTextSize.shared.step(by: -1) }.keyboardShortcut("-")
+      Button("Usual Text Size") { NodTextSize.shared.reset() }.keyboardShortcut("0")
     }
     .frame(width: 0, height: 0)
     .opacity(0)
@@ -251,14 +283,14 @@ struct NodChatPaneView: View {
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
       if let error = store.sendError {
         HStack(spacing: 8) {
-          Text(error).font(.system(size: 13)).foregroundStyle(NodStyle.failed)
+          Text(error).font(.nod(size: 13)).foregroundStyle(NodStyle.failed)
           Spacer()
           Button("Dismiss") { store.send(.errorDismissed) }.buttonStyle(NodLinkButtonStyle())
         }
       }
       NodComposerView(
         store: store, projectName: projectName, pane: size, droppedCount: droppedCount,
-        onMove: move, onLeave: leave,
+        onMove: move, onLeave: leave, isRingElsewhere: isRingElsewhere,
         isCardKey: { list.keyRow == nil && store.state.takes($0) },
         onEditing: { isBoxFocused = $0 }
       )
@@ -278,6 +310,11 @@ struct NodChatPaneView: View {
     return focus
   }
 
+  private var isRingElsewhere: Bool {
+    list.keyRow != nil || store.editingMessage != nil
+      || (store.state.isBoxEmpty && store.transcript.openCard != nil)
+  }
+
   /// Escape in an empty box walks among the messages, and Escape again comes back.
   private func leave() -> Bool {
     if list.keyRow == nil { list.moveKey(0) } else { list.keyRow = nil }
@@ -293,7 +330,14 @@ struct NodChatPaneView: View {
     case .nextQuestion: list.moveQuestion(1)
     case .latest: list.scrollToBottom()
     case .copy: return copyKeyedRow()
+    case .look:
+      guard list.keyRow != nil else { return false }
+      return list.quickLook()
     case .open:
+      if let row = list.keyedRow(), case .prompt = row.content, store.state.canEdit(row.turn) {
+        store.send(.message(.editTapped(turn: row.turn)))
+        return true
+      }
       guard let row = list.keyedRow(), case .activity(_, let isOpen) = row.content else {
         return list.keyRow != nil
       }
@@ -302,9 +346,12 @@ struct NodChatPaneView: View {
     return true
   }
 
-  private func copyKeyedRow() -> Bool {
+  @discardableResult
+  private func copyKeyedRow(asMarkdown: Bool = false) -> Bool {
     switch list.keyedRow()?.content {
-    case .prompt(let message, _, let text, _)?:
+    case .prompt(let message, _, _, _, _)? where asMarkdown: NodClipboard.copy(message.text)
+    case .answerActions(let answer)? where asMarkdown: NodClipboard.copy(answer.message.text)
+    case .prompt(let message, _, let text, _, _)?:
       NodClipboard.copy(message.text, rich: text.plainRichText)
     case .answerActions(let answer)?:
       NodClipboard.copy(
@@ -322,7 +369,7 @@ struct NodSideIntro: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text("Ask something on the side")
-        .font(NodTokens.Typography.heading2.font)
+        .font(NodTokens.Typography.heading2.scaledFont)
         .foregroundStyle(NodStyle.ink)
       Text(
         (side.moment().map { "This chat knows the main chat up to \($0). " } ?? "")
@@ -333,13 +380,13 @@ struct NodSideIntro: View {
         "It works in the same folder and can do everything the main chat can. "
           + "Close it with ⌘W and it is kept."
       )
-      .font(.system(size: 13))
+      .font(.nod(size: 13))
       .lineSpacing(4)
       .foregroundStyle(NodStyle.secondary)
       .padding(.top, 10)
     }
-    .font(NodTokens.Typography.bodyNarrow.font)
-    .lineSpacing(NodTokens.Typography.bodyNarrow.lineSpacing)
+    .font(NodTokens.Typography.bodyNarrow.scaledFont)
+    .lineSpacing(NodTokens.Typography.bodyNarrow.scaledLineSpacing)
     .foregroundStyle(NodStyle.body)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: 460, alignment: .leading)

@@ -43,13 +43,13 @@ struct NodToolButton: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 6) {
-        Image(systemName: symbol).font(.system(size: 11))
+        Image(systemName: symbol).font(.nod(size: 11))
         Text(title)
       }
-      .font(NodTokens.Typography.hint.font)
+      .font(NodTokens.Typography.hint.scaledFont)
       .foregroundStyle(isHovering ? NodStyle.ink : NodStyle.secondary)
       .padding(.horizontal, 6)
-      .frame(height: 24)
+      .frame(minHeight: 24)
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(isHovering ? NodTokens.Palette.surfaceMenu : .clear)
@@ -96,16 +96,16 @@ struct NodCodeBlockView: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 4) {
         Text(code.title)
-          .font(NodTokens.Typography.hint.font)
+          .font(NodTokens.Typography.hint.scaledFont)
           .foregroundStyle(NodStyle.muted)
           .lineLimit(1)
         Spacer(minLength: 8)
         if code.isOpen {
           Text("Writing")
-            .font(NodTokens.Typography.hint.font)
+            .font(NodTokens.Typography.hint.scaledFont)
             .foregroundStyle(NodStyle.muted)
             .padding(.horizontal, 6)
-            .frame(height: 24)
+            .frame(minHeight: 24)
         } else {
           if isTooWide || isWrapped {
             NodToolButton(

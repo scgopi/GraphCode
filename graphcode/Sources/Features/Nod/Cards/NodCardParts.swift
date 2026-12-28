@@ -32,8 +32,8 @@ struct NodCardTitle: View {
 
   var body: some View {
     Text(text)
-      .font(NodTokens.Typography.cardQuestion.font)
-      .lineSpacing(NodTokens.Typography.cardQuestion.lineSpacing)
+      .font(NodTokens.Typography.cardQuestion.scaledFont)
+      .lineSpacing(NodTokens.Typography.cardQuestion.scaledLineSpacing)
       .foregroundStyle(NodStyle.ink)
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
@@ -49,7 +49,7 @@ struct NodCardWords: View {
 
   var body: some View {
     Text(text)
-      .font(.system(size: 14))
+      .font(.nod(size: 14))
       .lineSpacing(4)
       .foregroundStyle(NodStyle.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -71,18 +71,18 @@ struct NodCardButton: View {
       HStack(spacing: 6) {
         Text(title)
           .font(
-            .system(
+            .nod(
               size: 13,
               weight: weight == .primary ? .semibold : weight == .secondary ? .medium : .regular))
         if !key.isEmpty {
-          Text(key).font(.system(size: 12)).accessibilityHidden(true)
+          Text(key).font(.nod(size: 12)).accessibilityHidden(true)
         }
       }
       .lineLimit(1)
       .fixedSize()
       .foregroundStyle(ink)
       .padding(.horizontal, weight == .primary ? 13 : weight == .secondary ? 12 : 9)
-      .frame(height: 30)
+      .frame(minHeight: 30)
       .background(RoundedRectangle(cornerRadius: 6).fill(fill))
       .contentShape(Rectangle())
     }
@@ -133,7 +133,7 @@ struct NodCardHint: View {
   let text: String
 
   var body: some View {
-    Text(text).font(.system(size: 12)).foregroundStyle(NodStyle.muted).lineLimit(1)
+    Text(text).font(.nod(size: 12)).foregroundStyle(NodStyle.muted).lineLimit(1)
   }
 }
 
@@ -144,10 +144,10 @@ struct NodCardLink: View {
   var body: some View {
     Button(action: action) {
       Text(title)
-        .font(.system(size: 12.5))
+        .font(.nod(size: 12.5))
         .foregroundStyle(NodStyle.actionInk)
         .padding(.horizontal, 6)
-        .frame(height: 24)
+        .frame(minHeight: 24)
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -166,22 +166,22 @@ struct NodSettledLine: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 9) {
-      Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 14)
+      Image(systemName: symbol).font(.nod(size: 10, weight: .semibold)).frame(width: 14)
         .accessibilityHidden(true)
       words
-        .lineSpacing(NodTokens.Typography.activity.lineSpacing)
+        .lineSpacing(NodTokens.Typography.activity.scaledLineSpacing)
         .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
     }
-    .font(NodTokens.Typography.activity.font)
+    .font(NodTokens.Typography.activity.scaledFont)
     .foregroundStyle(NodStyle.secondary)
     .frame(minHeight: 22)
   }
 }
 
 extension Text {
-  static func nodCode(_ text: String) -> Text {
-    Text(text).font(.system(size: 12.5, design: .monospaced))
+  @MainActor static func nodCode(_ text: String) -> Text {
+    Text(text).font(.nod(size: 12.5, design: .monospaced))
   }
 }
 
@@ -197,7 +197,7 @@ struct NodCardField: View {
   var body: some View {
     TextField(placeholder, text: $text, axis: .vertical)
       .textFieldStyle(.plain)
-      .font(.system(size: 15))
+      .font(.nod(size: 15))
       .lineLimit(1...8)
       .foregroundStyle(NodStyle.ink)
       .focused($isFocused)

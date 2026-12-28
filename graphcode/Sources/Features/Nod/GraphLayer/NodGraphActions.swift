@@ -53,7 +53,7 @@ enum NodGraphActions {
   /// creates it beside the source. Returns its id.
   @discardableResult
   static func fork(
-    _ source: LoopNode, in graph: LoopGraph, atMessage messageID: String,
+    _ source: LoopNode, in graph: LoopGraph, at place: NodForkPlace,
     conversationID: String? = nil, approach: String? = nil,
     briefDirectory: URL = briefDirectory,
     enabled: Bool = FeatureRamps.isEnabled(.nod),
@@ -65,8 +65,8 @@ enum NodGraphActions {
     let briefID = UUID()
     let path = briefPath(for: briefID, in: briefDirectory)
     let fork = NodFork(
-      of: source, in: graph, atMessage: messageID, conversationID: conversationID,
-      approach: approach, briefPath: path)
+      of: source, in: graph, atMessage: place.messageID, conversationID: conversationID,
+      mark: place.mark, asked: place.asked, approach: approach, briefPath: path)
     var draft = fork.draft
     draft.worktree = try await createWorktree(fork.worktree)
     try write(fork.brief, to: path)

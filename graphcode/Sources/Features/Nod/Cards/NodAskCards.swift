@@ -8,6 +8,7 @@ struct NodPermissionCard: View {
   let ask: NodEvent.PermissionAsked
   let store: StoreOf<NodChatFeature>
   let isActive: Bool
+  var projectName = "this project"
 
   private var draft: NodCardDraft { store.state.cardDraft(ask.askID) }
 
@@ -32,7 +33,7 @@ struct NodPermissionCard: View {
       NodCardButton(title: "Allow once", key: "1", weight: .primary) {
         store.send(.permissionDecided(askID: ask.askID, .allowOnce))
       }
-      NodCardButton(title: "Always allow", key: "2") { store.send(.card(.alwaysTapped)) }
+      NodCardButton(title: always, key: "2") { store.send(.card(.alwaysTapped)) }
       NodCardButton(title: "Deny", key: "3", weight: .plain) {
         store.send(.permissionDecided(askID: ask.askID, .deny))
       }
@@ -44,9 +45,14 @@ struct NodPermissionCard: View {
     .padding(.top, 14)
   }
 
+  private var always: String {
+    let isListed = store.projectPath != nil && !NodAlwaysRule.rules(for: ask).isEmpty
+    return isListed ? "Always in \(projectName)" : "Always allow"
+  }
+
   private var subject: some View {
     Text(ask.subject)
-      .font(.system(size: 13, design: .monospaced))
+      .font(.nod(size: 13, design: .monospaced))
       .lineSpacing(4)
       .foregroundStyle(NodStyle.ink)
       .textSelection(.enabled)
@@ -90,8 +96,12 @@ struct NodPermissionCard: View {
         }
       }
       .padding(.top, 12)
-      NodCardWords("For every Nod loop on this Mac. You can undo it in Settings.")
-        .padding(.top, 10)
+      NodCardWords(
+        store.projectPath == nil
+          ? "For every Nod loop on this Mac. You can undo it in Settings."
+          : "For every Nod loop in \(projectName). You can undo it in Settings."
+      )
+      .padding(.top, 10)
     }
     HStack(spacing: 8) {
       NodCardButton(title: "Allow and remember", weight: .primary) {
@@ -129,9 +139,9 @@ struct NodRadioRow: View {
           if isOn { Circle().fill(NodStyle.action).padding(3) }
         }
         .frame(width: 13, height: 13)
-        Text(title).font(.system(size: 15)).foregroundStyle(NodStyle.body).fixedSize()
+        Text(title).font(.nod(size: 15)).foregroundStyle(NodStyle.body).fixedSize()
         Text(code)
-          .font(.system(size: 13, design: .monospaced))
+          .font(.nod(size: 13, design: .monospaced))
           .foregroundStyle(NodStyle.ink)
           .lineLimit(1)
           .truncationMode(.middle)
@@ -281,12 +291,12 @@ struct NodQuestionCardView: View {
         tile(index)
         VStack(alignment: .leading, spacing: 0) {
           Text(option.label)
-            .font(.system(size: 15, weight: isOn ? .semibold : .medium))
+            .font(.nod(size: 15, weight: isOn ? .semibold : .medium))
             .foregroundStyle(NodStyle.ink)
             .frame(minHeight: 22)
           if let detail = option.detail, !detail.isEmpty {
             Text(detail)
-              .font(.system(size: 13))
+              .font(.nod(size: 13))
               .lineSpacing(3)
               .foregroundStyle(isOn ? NodStyle.body : NodStyle.secondary)
           }
@@ -295,7 +305,7 @@ struct NodQuestionCardView: View {
         .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
         if isOn {
-          Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
+          Image(systemName: "checkmark").font(.nod(size: 12, weight: .semibold))
             .foregroundStyle(NodStyle.ink)
             .padding(.top, 4)
         }
@@ -315,7 +325,7 @@ struct NodQuestionCardView: View {
   private func tile(_ index: Int) -> some View {
     let isOn = draft.picks.contains(index)
     return Text(Self.letter(index))
-      .font(.system(size: 12, weight: .semibold))
+      .font(.nod(size: 12, weight: .semibold))
       .foregroundStyle(isOn ? NodTokens.Palette.actionOnFill : NodStyle.body)
       .frame(width: 22, height: 22)
       .background(
@@ -329,7 +339,7 @@ struct NodQuestionCardView: View {
       text: Binding(get: { draft.other }, set: { store.send(.card(.otherChanged($0))) })
     )
     .textFieldStyle(.plain)
-    .font(.system(size: 15))
+    .font(.nod(size: 15))
     .foregroundStyle(NodStyle.ink)
     .focused($isWriting)
     .onSubmit { store.send(.card(.answerSent)) }
@@ -351,9 +361,9 @@ struct NodQuestionCardView: View {
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             box(isOn)
-            Text(option.label).font(.system(size: 15)).foregroundStyle(NodStyle.body)
+            Text(option.label).font(.nod(size: 15)).foregroundStyle(NodStyle.body)
             if let detail = option.detail, !detail.isEmpty {
-              Text(detail).font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
+              Text(detail).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
             }
             Spacer(minLength: 0)
           }
@@ -375,7 +385,7 @@ struct NodQuestionCardView: View {
       .fill(isOn ? NodStyle.action : NodTokens.Palette.surfaceControl)
       .overlay {
         if isOn {
-          Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+          Image(systemName: "checkmark").font(.nod(size: 9, weight: .bold))
             .foregroundStyle(NodTokens.Palette.actionOnFill)
         } else {
           RoundedRectangle(cornerRadius: 3.5).stroke(NodStyle.muted, lineWidth: 1)

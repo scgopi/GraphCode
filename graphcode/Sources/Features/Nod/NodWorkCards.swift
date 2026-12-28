@@ -11,7 +11,7 @@ struct NodAutoDecisionRow: View {
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(isAllowed ? "Auto allowed" : "Auto declined")
-        .font(.system(size: 11, weight: .semibold))
+        .font(.nod(size: 11, weight: .semibold))
         .foregroundStyle(isAllowed ? NodStyle.muted : NodStyle.attentionInk)
         .fixedSize()
       Text(decided.subject)
@@ -21,7 +21,7 @@ struct NodAutoDecisionRow: View {
         .truncationMode(.middle)
         .layoutPriority(1)
       Text(decided.reason)
-        .font(.system(size: 11))
+        .font(.nod(size: 11))
         .foregroundStyle(NodStyle.muted)
         .lineLimit(1)
       Spacer(minLength: 0)
@@ -39,15 +39,15 @@ struct NodGoalCheckLine: View {
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: check.met ? "checkmark" : "circle")
-        .font(.system(size: 10, weight: .semibold))
+        .font(.nod(size: 10, weight: .semibold))
         .frame(width: 10)
       Text(words)
       Button("Details", action: onDetails).buttonStyle(NodLinkButtonStyle())
       Spacer(minLength: 0)
     }
-    .font(NodTokens.Typography.activity.font)
+    .font(NodTokens.Typography.activity.scaledFont)
     .foregroundStyle(NodStyle.secondary)
-    .frame(height: 22)
+    .frame(minHeight: 22)
   }
 
   private var words: String {
@@ -66,8 +66,8 @@ struct NodMailDraftCardView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Nod's draft reply").font(.system(size: 11.5)).foregroundStyle(NodStyle.muted)
-      Text(draft.text).font(.system(size: 12.5)).foregroundStyle(NodStyle.body)
+      Text("Nod's draft reply").font(.nod(size: 11.5)).foregroundStyle(NodStyle.muted)
+      Text(draft.text).font(.nod(size: 12.5)).foregroundStyle(NodStyle.body)
         .textSelection(.enabled)
       HStack {
         Spacer()

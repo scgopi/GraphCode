@@ -56,7 +56,7 @@ struct NodGraphActionsTests {
     }
     await #expect(throws: NodGraphActions.Failure.nodUnavailable) {
       try await NodGraphActions.fork(
-        source, in: NodForkTests.graph([source]), atMessage: "m", enabled: false,
+        source, in: NodForkTests.graph([source]), at: NodForkPlace(messageID: "m"), enabled: false,
         createWorktree: { _ in
           Issue.record("no worktree while off")
           throw CancellationError()
@@ -75,7 +75,8 @@ struct NodGraphActionsTests {
     let source = LoopNode(title: "Spike", loopType: .sketch, backend: .nod)
 
     let id = try await NodGraphActions.fork(
-      source, in: NodForkTests.graph([source]), atMessage: "m3", conversationID: "c",
+      source, in: NodForkTests.graph([source]), at: NodForkPlace(messageID: "m3"),
+      conversationID: "c",
       briefDirectory: directory, enabled: true,
       createWorktree: { request in
         requests.withValue { $0.append(request) }

@@ -25,7 +25,7 @@ struct NodMenuHeader: View {
 
   var body: some View {
     Text(title)
-      .font(.system(size: 12))
+      .font(.nod(size: 12))
       .foregroundStyle(NodStyle.muted)
       .padding(.horizontal, 9)
       .padding(.top, 8)
@@ -59,7 +59,7 @@ struct NodMenuRow: View {
     Button(action: action) {
       HStack(spacing: 10) {
         if let symbol {
-          Image(systemName: symbol).font(.system(size: 12)).frame(width: 16)
+          Image(systemName: symbol).font(.nod(size: 12)).frame(width: 16)
             .foregroundStyle(isLit ? NodStyle.ink : NodStyle.secondary)
         }
         title
@@ -68,21 +68,21 @@ struct NodMenuRow: View {
           .frame(width: titleWidth, alignment: .leading)
           .layoutPriority(1)
         Text(detail)
-          .font(.system(size: 12))
+          .font(.nod(size: 12))
           .foregroundStyle(isLit ? NodStyle.body : NodStyle.muted)
           .lineLimit(1)
           .truncationMode(.middle)
         Spacer(minLength: 0)
         if !hint.isEmpty {
           Text(hint)
-            .font(.system(size: 12))
+            .font(.nod(size: 12))
             .foregroundStyle(isLit ? NodStyle.body : NodStyle.muted)
             .fixedSize()
         }
       }
-      .font(.system(size: 13))
+      .font(.nod(size: 13))
       .padding(.horizontal, 9)
-      .frame(height: 30)
+      .frame(minHeight: 30)
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(isLit ? NodTokens.Palette.surfaceSelected : .clear)
@@ -112,9 +112,9 @@ struct NodComposerMenuView: View {
           Button("Choose a file") { onChoose(.chooseFile) }
             .buttonStyle(NodLinkButtonStyle())
         }
-        .font(.system(size: 13))
+        .font(.nod(size: 13))
         .padding(.horizontal, 10)
-        .frame(height: 40)
+        .frame(minHeight: 40)
       }
     } else {
       NodMenuPanel(width: width) {
@@ -136,7 +136,7 @@ struct NodComposerMenuView: View {
     switch item {
     case .command(let command):
       NodMenuRow(
-        title: Text("/\(command.name)").font(.system(size: 12.5, design: .monospaced)),
+        title: Text("/\(command.name)").font(.nod(size: 12.5, design: .monospaced)),
         titleWidth: 84, detail: command.detail, hint: isSelected ? "Return" : "",
         isSelected: isSelected
       ) { onChoose(item) }

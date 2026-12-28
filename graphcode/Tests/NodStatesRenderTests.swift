@@ -284,14 +284,21 @@ struct NodStatesRenderTests {
     let markdown = NodMarkdown("Is `Option-Command-B` free?", style: NodMarkdownStyle())
     let message = NodTranscript.Message(id: "m", text: "It is free.", isFinal: true)
     let prompt = try #require(log().transcript.turns.first?.prompt)
-    let answer = NodAnswer(message: message, endedAt: Date(), seconds: 26, isNewest: true)
+    let answer = NodAnswer(
+      message: message, endedAt: Date(), seconds: 26, isNewest: true, canFork: true)
     let column = VStack(alignment: .leading, spacing: 24) {
       NodPromptBand(
-        message: prompt, origin: .user, text: markdown, sentAt: Date(), isOpen: .constant(true),
-        isActive: true, showsTools: true)
+        message: prompt, origin: .user, text: markdown, isOpen: .constant(true), isActive: true,
+        version: NodVersion(index: 1, count: 2))
+      NodPromptTools(
+        sentAt: Date(), markdown: markdown, source: prompt.text, link: "graphcode://loop/x",
+        isForking: .constant(false), onEdit: {}, onFork: {}
+      )
+      .frame(maxWidth: .infinity, alignment: .trailing)
       ForEach([false, true], id: \.self) { isSide in
         NodAnswerActions(
-          answer: answer, isShown: true, isSideChat: isSide, isForking: .constant(false),
+          answer: answer, isShown: true, isSideChat: isSide, link: "graphcode://loop/x",
+          isForking: .constant(false),
           markdown: { markdown }, onAddToMain: {}, onAskOnSide: {}, onFork: {})
       }
       NodWordsDivider(
@@ -303,7 +310,7 @@ struct NodStatesRenderTests {
     .padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
-    try await render("message-actions", width: 940, height: 460, column)
+    try await render("message-actions", width: 940, height: 560, column)
   }
 
   @Test

@@ -35,7 +35,7 @@ struct NodGoalLine: View {
     let phase = NodChatPhase(chat.state)
     return HStack(spacing: 16) {
       Text(context.title.isEmpty ? chat.loopTitle : context.title)
-        .font(.system(size: 13, weight: .semibold))
+        .font(.nod(size: 13, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
         .layoutPriority(1)
       if !isCompact || chat.goal == nil {
@@ -47,7 +47,7 @@ struct NodGoalLine: View {
       if let goal = goalWords {
         if isMet {
           HStack(spacing: 6) {
-            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+            Image(systemName: "checkmark").font(.nod(size: 10, weight: .semibold))
             Text("Goal met")
           }
           .foregroundStyle(NodStyle.ink)
@@ -67,16 +67,16 @@ struct NodGoalLine: View {
         HStack(spacing: 6) {
           if !isCompact { Text(chat.isGoalExpanded ? "Close" : "Details") }
           Image(systemName: chat.isGoalExpanded ? "chevron.up" : "chevron.down")
-            .font(.system(size: 9, weight: .medium))
+            .font(.nod(size: 9, weight: .medium))
         }
         .padding(.horizontal, 6)
-        .frame(height: 24)
+        .frame(minHeight: 24)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel(chat.isGoalExpanded ? "Close details" : "Details")
     }
-    .font(.system(size: 12))
+    .font(.nod(size: 12))
     .foregroundStyle(NodStyle.secondary)
     .lineLimit(1)
     .padding(.leading, isCompact ? 16 : 24)
@@ -116,13 +116,13 @@ struct NodGoalLine: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         Text(chat.goal ?? "This loop has no goal.")
-          .font(.system(size: 15, weight: .semibold))
+          .font(.nod(size: 15, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .textSelection(.enabled)
           .lineLimit(6)
           .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
-        if let checked { Text(checked).font(.system(size: 12)).foregroundStyle(NodStyle.muted) }
+        if let checked { Text(checked).font(.nod(size: 12)).foregroundStyle(NodStyle.muted) }
       }
       if let clauses = chat.transcript.lastGoalCheck?.clauses, !clauses.isEmpty {
         NodGoalClauses(clauses: clauses).padding(.top, 6)
@@ -179,7 +179,7 @@ struct NodGoalClauses: View {
     return parts.enumerated().reduce(into: AttributedString()) { whole, part in
       var piece = AttributedString(part.element)
       if part.offset % 2 == 1 {
-        piece.font = .system(size: 12.5, design: .monospaced)
+        piece.font = .nod(size: 12.5, design: .monospaced)
         piece.foregroundColor = NodStyle.ink
         piece.backgroundColor = NodTokens.Palette.surfaceMenu
       }
@@ -192,20 +192,20 @@ struct NodGoalClauses: View {
       ForEach(Array(clauses.enumerated()), id: \.offset) { _, clause in
         HStack(alignment: .firstTextBaseline, spacing: 12) {
           Image(systemName: clause.met ? "checkmark" : "circle")
-            .font(.system(size: 11, weight: .semibold))
+            .font(.nod(size: 11, weight: .semibold))
             .foregroundStyle(clause.met ? NodStyle.ink : NodStyle.secondary)
             .frame(width: 16)
           VStack(alignment: .leading, spacing: 2) {
-            Text(clause.text).font(.system(size: 15)).foregroundStyle(NodStyle.ink)
+            Text(clause.text).font(.nod(size: 15)).foregroundStyle(NodStyle.ink)
             if let evidence = clause.evidence {
-              Text(Self.marked(evidence)).font(.system(size: 13)).foregroundStyle(
+              Text(Self.marked(evidence)).font(.nod(size: 13)).foregroundStyle(
                 NodStyle.secondary)
             }
           }
           .fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 8)
           Text(clause.met ? "Met" : "Not yet")
-            .font(.system(size: 13))
+            .font(.nod(size: 13))
             .foregroundStyle(clause.met ? NodStyle.body : NodStyle.secondary)
         }
         .padding(.vertical, 9)
@@ -222,7 +222,7 @@ struct NodNeedsYou: View {
   var body: some View {
     HStack(spacing: 7) {
       Circle().fill(NodStyle.attention).frame(width: 6, height: 6)
-      Text(text).font(.system(size: 12.5, weight: .semibold))
+      Text(text).font(.nod(size: 12.5, weight: .semibold))
     }
     .foregroundStyle(NodStyle.attentionInk)
     .fixedSize()

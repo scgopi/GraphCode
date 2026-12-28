@@ -43,6 +43,8 @@ public struct NodSettings: Codable, Equatable, Sendable {
   public var messagesOtherLoops: MessagePolicy
   /// Shell patterns that run without asking, e.g. `swift test *`.
   public var shellAllowlist: [String]
+  /// The same, for one project only, by the project's path.
+  public var projectAllowlists: [String: [String]]
   /// Per-run cap for unattended loops (timed and composite children), in dollars; 0, the
   /// default, is no cap. Copilot reports premium requests instead and is capped by its plan.
   public var spendCapUSD: Double
@@ -53,6 +55,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case engine, modelsByLoopType, compositeChildModel, goalEvaluatorModel, shell, network
     case editsInWorktree, editsOutsideWorktree, messagesOtherLoops, shellAllowlist
+    case projectAllowlists
     case spendCapUSD, disabledMCPServers
     case unrecognizedEngine = "engineID"
   }
@@ -68,6 +71,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree: Ask = .never,
     messagesOtherLoops: MessagePolicy = .draftForMe,
     shellAllowlist: [String] = [],
+    projectAllowlists: [String: [String]] = [:],
     spendCapUSD: Double = 0,
     disabledMCPServers: [String] = []
   ) {
@@ -81,6 +85,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     self.editsOutsideWorktree = editsOutsideWorktree
     self.messagesOtherLoops = messagesOtherLoops
     self.shellAllowlist = shellAllowlist
+    self.projectAllowlists = projectAllowlists
     self.spendCapUSD = spendCapUSD
     self.disabledMCPServers = disabledMCPServers
   }
@@ -110,6 +115,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree = value(.editsOutsideWorktree, defaults.editsOutsideWorktree)
     messagesOtherLoops = value(.messagesOtherLoops, defaults.messagesOtherLoops)
     shellAllowlist = value(.shellAllowlist, defaults.shellAllowlist)
+    projectAllowlists = value(.projectAllowlists, defaults.projectAllowlists)
     spendCapUSD = value(.spendCapUSD, defaults.spendCapUSD)
     disabledMCPServers = value(.disabledMCPServers, defaults.disabledMCPServers)
   }

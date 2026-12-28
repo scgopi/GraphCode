@@ -326,6 +326,9 @@ struct LoopWorkspaceFeature {
         state.node.state = succeeded ? .succeeded : .failed
         return .none
 
+      case .railToggled where state.hasSidePanel:
+        return .send(.side(.loopToggled))
+
       case .railToggled:
         state.isRailVisible.toggle()
         state.hasCustomRailVisibility = true
@@ -495,6 +498,7 @@ extension LoopWorkspaceFeature {
       chat.defaultModel = settings.resolvedModel(for: node.loopType, tier: node.modelTier).id
       chat.editPolicy = settings.editsInWorktree
       chat.directory = state.workingDirectory
+      chat.projectPath = state.allowlistProject
       state.nodChat = chat
     } else {
       state.nodChat?.loopTitle = node.title

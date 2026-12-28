@@ -59,6 +59,10 @@ struct NodFileFacts: Equatable, Sendable {
   var directory: String?
   var index: NodFileIndex?
   var changes: [NodFileChange] = []
+  /// The number of each page in the answer's list of sources, by address.
+  var sources: [String: Int] = [:]
+  /// `Merged` or `Open`, by the pull request's address.
+  var pullRequests: [String: String] = [:]
 
   var project: String { directory.map { ($0 as NSString).lastPathComponent } ?? "the project" }
 

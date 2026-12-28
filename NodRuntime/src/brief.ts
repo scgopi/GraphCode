@@ -7,7 +7,7 @@ export interface NodBrief {
   fromNodeID?: string;
   text: string;
   attachments: NodAttachment[];
-  fork?: { conversationID?: string; messageID: string };
+  fork?: { conversationID?: string; messageID: string; mark?: string };
 }
 
 export function readBrief(path: string): NodBrief {
@@ -23,7 +23,7 @@ export function readBrief(path: string): NodBrief {
       : [],
     fork:
       fork && typeof fork.messageID === "string"
-        ? { messageID: fork.messageID, conversationID: typeof fork.conversationID === "string" ? fork.conversationID : undefined }
+        ? { messageID: fork.messageID, conversationID: typeof fork.conversationID === "string" ? fork.conversationID : undefined, mark: typeof fork.mark === "string" ? fork.mark : undefined }
         : undefined,
   };
 }

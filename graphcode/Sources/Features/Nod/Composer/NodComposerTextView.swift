@@ -32,6 +32,8 @@ struct NodComposerTextView: NSViewRepresentable {
     case up, down, previousQuestion, nextQuestion, latest
     /// ⌘C and ⏎ in an empty box, for the message the arrow keys are on.
     case copy, open
+    /// Space, for the next file, link or picture of that message.
+    case look
   }
 
   /// At least one line, at most `maximum`, and never half a line. The last line has no
@@ -329,13 +331,16 @@ struct NodComposerTextView: NSViewRepresentable {
       case (126, .option) where string.isEmpty: return .previousQuestion
       case (125, .option) where string.isEmpty: return .nextQuestion
       case (125, .command) where string.isEmpty: return .latest
+      case (49, []) where string.isEmpty: return .look
       default: return nil
       }
     }
 
     override func paste(_ sender: Any?) {
       let urls = NodPastedFiles.read(.general, savingImagesIn: coordinator?.parent.imageDirectory)
-      if urls.isEmpty {
+      if urls.isEmpty, let table = NodPastedTable.markdown(.general) {
+        insertText(table, replacementRange: selectedRange())
+      } else if urls.isEmpty {
         pasteAsPlainText(sender)
       } else {
         coordinator?.parent.onAttach(urls)

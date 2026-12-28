@@ -29,10 +29,10 @@ struct NodNoticeCard: View {
   var body: some View {
     NodCard {
       Text(notice.title)
-        .font(.system(size: 15, weight: .semibold))
+        .font(.nod(size: 15, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
       Text(notice.message)
-        .font(.system(size: 14))
+        .font(.nod(size: 14))
         .lineSpacing(4)
         .foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
@@ -52,13 +52,19 @@ struct NodNoticeCard: View {
         store.send(.signInTapped)
       }
       .buttonStyle(NodButtonStyle(weight: .primary))
-      Button("Open Settings") { store.send(.settingsTapped) }
-        .buttonStyle(NodButtonStyle(weight: .secondary))
+      Button(engine == .claudeAgentSDK ? "Use GitHub Copilot" : "Use an Anthropic API key") {
+        store.send(.message(.engineChosen(engine.other)))
+      }
+      .buttonStyle(NodButtonStyle(weight: .secondary))
       Button("Check again") { store.send(.signedIn) }
         .buttonStyle(NodButtonStyle(weight: .plain))
     case .nearlyFull:
       Button("Shorten and continue") { store.send(.compactNowTapped) }
         .buttonStyle(NodButtonStyle(weight: .primary))
+      if store.state.offers("startFresh") {
+        Button("Start fresh with a summary") { store.send(.message(.startFreshTapped)) }
+          .buttonStyle(NodButtonStyle(weight: .secondary))
+      }
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
     case .spendCap(let limit):
@@ -92,14 +98,14 @@ struct NodNoticeCard: View {
           NodChevron(isOpen: showsDetail)
           Text("What went wrong")
         }
-        .font(NodTokens.Typography.activity.font)
+        .font(NodTokens.Typography.activity.scaledFont)
         .foregroundStyle(NodStyle.secondary)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       if showsDetail {
         Text(detail)
-          .font(.system(size: 12, design: .monospaced))
+          .font(.nod(size: 12, design: .monospaced))
           .foregroundStyle(NodStyle.body)
           .textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
@@ -118,11 +124,11 @@ struct NodNewChat: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text("What should this loop do?")
-        .font(NodTokens.Typography.heading2.font)
+        .font(NodTokens.Typography.heading2.scaledFont)
         .foregroundStyle(NodStyle.ink)
       place
-        .font(NodTokens.Typography.bodyNarrow.font)
-        .lineSpacing(NodTokens.Typography.bodyNarrow.lineSpacing)
+        .font(NodTokens.Typography.bodyNarrow.scaledFont)
+        .lineSpacing(NodTokens.Typography.bodyNarrow.scaledLineSpacing)
         .foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 470, alignment: .leading)
@@ -131,6 +137,12 @@ struct NodNewChat: View {
         NodToolButton(
           title: store.goal == nil ? "Set a goal" : "Edit the goal", symbol: "checkmark"
         ) { store.send(.editGoalTapped) }
+        if store.state.offers("setMode") {
+          NodToolButton(
+            title: store.state.mode == .plan ? "Starts with a plan" : "Start with a plan",
+            symbol: "pencil"
+          ) { store.send(.card(.modeChosen(.plan))) }
+        }
         NodToolButton(title: "Continue another loop", symbol: "bubble.left") {
           store.send(.draftChanged("Continue the work of @"))
         }
@@ -149,7 +161,7 @@ struct NodNewChat: View {
     if let branch = store.branch {
       text =
         text + Text(", on the branch ")
-        + Text(branch).font(.system(size: 13, design: .monospaced)).foregroundStyle(NodStyle.ink)
+        + Text(branch).font(.nod(size: 13, design: .monospaced)).foregroundStyle(NodStyle.ink)
     }
     let others = store.mentionCandidates.count
     guard others > 0 else { return text + Text(".") }

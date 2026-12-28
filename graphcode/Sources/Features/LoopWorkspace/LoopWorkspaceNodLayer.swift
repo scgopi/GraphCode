@@ -68,12 +68,20 @@ extension NodGraphSlots {
             onHandOff: { store.send(.nodHandoffTapped(offer, brief: $0, turn: check.turn)) },
             onDismiss: { store.send(.nodHandoffDismissed(turn: check.turn)) }))
       },
-      sideMarks: store.sideMarks, gitNotes: store.layout.side.gitNotes)
+      sideMarks: store.sideMarks, gitNotes: store.layout.side.gitNotes,
+      forks: NodGraphLayerModel.forks(of: node.id, in: graph))
   }
 }
 
 /// The decisions behind the slots, apart from the views so they can be tested as values.
 enum NodGraphLayerModel {
+  static func forks(of id: UUID, in graph: LoopGraph) -> [NodForkMark] {
+    graph.nodesAtAnyDepth
+      .filter { $0.lineage?.kind == .fork && $0.lineage?.sourceNodeID == id }
+      .map { NodForkMark(id: $0.id, title: $0.title, at: $0.createdAt) }
+      .sorted { $0.at < $1.at }
+  }
+
   /// Turn prompts that came from another loop, by message id.
   static func inboundMail(in transcript: NodTranscript, nodeID: UUID, graph: LoopGraph)
     -> [String: NodInboundMail]

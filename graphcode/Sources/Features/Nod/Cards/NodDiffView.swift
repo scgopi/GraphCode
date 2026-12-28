@@ -86,10 +86,10 @@ struct NodDiffView: View {
         .frame(width: 18, alignment: .leading)
       Text(line.text)
     }
-    .font(.system(size: 12.5, design: .monospaced))
+    .font(.nod(size: 12.5, design: .monospaced))
     .foregroundStyle(ink(line.kind))
     .padding(.horizontal, 14)
-    .frame(height: 21)
+    .frame(minHeight: 21)
     .accessibilityElement(children: .combine)
   }
 
@@ -147,7 +147,7 @@ struct NodReviewCard: View {
           Text("Change \(index + 1) of \(hunks.count)").fixedSize()
           Text("\(index + 1) of \(hunks.count)").fixedSize()
         }
-        .font(.system(size: 12))
+        .font(.nod(size: 12))
         .foregroundStyle(NodStyle.muted)
         step("chevron.left", "Previous change", -1)
         step("chevron.right", "Next change", 1)
@@ -161,7 +161,7 @@ struct NodReviewCard: View {
     Button {
       store.send(.card(.changeMoved(by)))
     } label: {
-      Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+      Image(systemName: symbol).font(.nod(size: 11, weight: .medium))
         .foregroundStyle(NodStyle.secondary)
         .frame(width: 26, height: 26)
         .contentShape(Rectangle())

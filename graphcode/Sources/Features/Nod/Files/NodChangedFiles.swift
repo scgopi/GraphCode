@@ -20,12 +20,12 @@ struct NodFileChip: View {
 
   var body: some View {
     HStack(spacing: 4) {
-      Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(NodStyle.secondary)
+      Image(systemName: symbol).font(.nod(size: 11)).foregroundStyle(NodStyle.secondary)
       Text(NSAttributedString.shortened(name, limit: 40))
-        .font(.system(size: 12.5, design: .monospaced))
+        .font(.nod(size: 12.5, design: .monospaced))
         .foregroundStyle(NodStyle.ink)
       if let detail {
-        Text(detail).font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+        Text(detail).font(.nod(size: 12)).foregroundStyle(NodStyle.secondary)
           .padding(.leading, 3)
       }
     }
@@ -45,7 +45,7 @@ struct NodChangeCount: View {
       Text("+\(added)").foregroundStyle(NodTokens.Palette.textAdded)
       Text("−\(removed)").foregroundStyle(NodTokens.Palette.textRemoved)
     }
-    .font(.system(size: 13).monospacedDigit())
+    .font(.nod(size: 13).monospacedDigit())
     .accessibilityElement()
     .accessibilityLabel("\(added) lines added, \(removed) removed")
   }
@@ -64,7 +64,7 @@ struct NodChangedFilesView: View {
     VStack(spacing: 0) {
       HStack(spacing: 0) {
         Text("\(changes.count) file\(changes.count == 1 ? "" : "s") changed")
-          .font(.system(size: 13, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          .font(.nod(size: 13, weight: .semibold)).foregroundStyle(NodStyle.ink)
         Spacer(minLength: 8)
         if changes.files.isEmpty {
           NodChangeCount(added: changes.added, removed: changes.removed).padding(.trailing, 8)
@@ -73,7 +73,7 @@ struct NodChangedFilesView: View {
           actions.links.show(.diff(nil))
         }
       }
-      .frame(height: 32)
+      .frame(minHeight: 32)
       line
       ForEach(changes.files) { file in
         HStack(spacing: 12) {
@@ -87,21 +87,21 @@ struct NodChangedFilesView: View {
           .buttonStyle(.plain)
           .help(file.path)
           if file.isNew {
-            Text("New file").font(.system(size: 13)).foregroundStyle(NodStyle.muted)
+            Text("New file").font(.nod(size: 13)).foregroundStyle(NodStyle.muted)
           }
           Spacer(minLength: 8)
           NodChangeCount(added: file.added, removed: file.removed)
         }
-        .frame(height: Self.rowHeight - 1)
+        .frame(minHeight: Self.rowHeight - 1)
         .contentShape(Rectangle())
         .contextMenu { menu(file) }
         line
       }
       if changes.others > 0, !changes.files.isEmpty {
         Text("and \(changes.others) more")
-          .font(.system(size: 13)).foregroundStyle(NodStyle.muted)
+          .font(.nod(size: 13)).foregroundStyle(NodStyle.muted)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .frame(height: Self.rowHeight)
+          .frame(minHeight: Self.rowHeight)
       }
     }
   }
@@ -152,13 +152,13 @@ struct NodDocumentCard: View {
       : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
     layout {
       if !style.isNarrow {
-        Image(systemName: "doc.text").font(.system(size: 16)).foregroundStyle(NodStyle.secondary)
+        Image(systemName: "doc.text").font(.nod(size: 16)).foregroundStyle(NodStyle.secondary)
       }
       VStack(alignment: .leading, spacing: 1) {
         Text(document.title)
-          .font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          .font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
           .lineLimit(2)
-        Text(detail).font(.system(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
+        Text(detail).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button("Read") {

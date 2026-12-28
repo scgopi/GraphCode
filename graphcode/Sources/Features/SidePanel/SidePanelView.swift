@@ -11,6 +11,8 @@ extension SidePanelTab.Kind {
     case .terminal: return "Terminal"
     case .diff: return "Diff"
     case .chat: return "Side chat"
+    case .loop: return "Loop"
+    case .helper: return "Helper"
     }
   }
 
@@ -21,6 +23,8 @@ extension SidePanelTab.Kind {
     case .terminal: return "terminal"
     case .diff: return "plus.forwardslash.minus"
     case .chat: return "bubble.left"
+    case .loop: return "point.3.connected.trianglepath.dotted"
+    case .helper: return "person.2"
     }
   }
 
@@ -32,16 +36,19 @@ extension SidePanelTab.Kind {
     case .terminal: return "T"
     case .diff: return "D"
     case .chat: return "S"
+    case .loop: return "L"
+    case .helper: return ""
     }
   }
 }
 
 /// The tabs beside a Nod chat. The terminal comes from the workspace, which knows how one of
 /// its surfaces is built.
-struct SidePanelView<Terminal: View>: View {
+struct SidePanelView<Terminal: View, Loop: View>: View {
   @Bindable var store: StoreOf<LoopWorkspaceFeature>
   var coversChat = false
   @ViewBuilder let terminal: (SurfaceRef) -> Terminal
+  @ViewBuilder let loop: () -> Loop
 
   private var side: SidePanel { store.layout.side }
 
@@ -81,7 +88,8 @@ struct SidePanelView<Terminal: View>: View {
     case .chat: return store.sideChats[id: tab.id]?.sideTitle ?? tab.title ?? tab.kind.name
     case .browser:
       return tab.title ?? tab.url.flatMap { URL(string: $0)?.host() } ?? tab.kind.name
-    case .terminal, .diff, .files: return tab.kind.name
+    case .helper: return tab.title ?? tab.kind.name
+    case .terminal, .diff, .files, .loop: return tab.kind.name
     }
   }
 
@@ -114,6 +122,12 @@ struct SidePanelView<Terminal: View>: View {
       }
     case .chat:
       NodSideChatPane(store: store, tab: tab)
+    case .loop:
+      loop().simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
+    case .helper:
+      SideHelperView(helper: tab.url.flatMap { store.nodChat?.transcript.helper(id: $0) })
+        .environment(\.nodContentActions, fileActions)
+        .simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
     }
   }
 
@@ -175,7 +189,7 @@ struct SidePanelMenu: View {
   @State private var monitor: Any?
   @State private var chosen = 0
 
-  static let kinds: [SidePanelTab.Kind] = [.browser, .terminal, .diff, .chat, .files]
+  static let kinds: [SidePanelTab.Kind] = [.browser, .terminal, .diff, .chat, .files, .loop]
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {

@@ -307,7 +307,7 @@ struct NodWorkCardTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodClient.send = { _, command in await sink.append(command) }
-      $0.nodSettings.addAllowlistPattern = { rule in rules.withValue { $0.append(rule) } }
+      $0.nodSettings.addAllowlistPattern = { rule, _ in rules.withValue { $0.append(rule) } }
     }
     store.exhaustivity = .off
     return store

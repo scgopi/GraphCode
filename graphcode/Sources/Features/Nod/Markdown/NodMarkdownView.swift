@@ -4,6 +4,8 @@ import SwiftUI
 struct NodProseView: NSViewRepresentable {
   let text: NSAttributedString
   var links = NodLinkHandler()
+  /// As wide as its longest line, and not as wide as the room.
+  var hugs = false
 
   func makeNSView(context: Context) -> NodTextView { NodTextView.make() }
 
@@ -16,7 +18,8 @@ struct NodProseView: NSViewRepresentable {
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: NodTextView, context: Context) -> CGSize?
   {
     let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 600
-    return CGSize(width: width, height: NodTextLayout(text, width: width).size.height)
+    let size = NodTextLayout(text, width: width).size
+    return CGSize(width: hugs ? min(size.width + 1, width) : width, height: size.height)
   }
 }
 
@@ -33,6 +36,8 @@ struct NodMarkdownView: View {
 
   let markdown: NodMarkdown
   var target: Target?
+  /// As wide as its text needs. Anything but text takes all the room there is.
+  var hugs = false
 
   @State private var tables: [Int: NodTableState] = [:]
   @State private var wrapped: Set<Int> = []
@@ -52,7 +57,7 @@ struct NodMarkdownView: View {
               ? 0 : NodMarkdown.gap(from: markdown.blocks[index - 1].last, to: block.first))
       }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(maxWidth: hugs ? nil : .infinity, alignment: .leading)
   }
 
   private func marks(before index: Int) -> NodMarks {
@@ -66,7 +71,7 @@ struct NodMarkdownView: View {
   private func content(_ block: NodMarkdown.Block, _ index: Int) -> some View {
     switch block.content {
     case .prose(let text):
-      NodProseView(text: text, links: actions.links)
+      NodProseView(text: text, links: actions.links, hugs: hugs)
         .overlay(alignment: .topLeading) {
           if let target, target.block == index {
             GeometryReader { area in
@@ -76,7 +81,7 @@ struct NodMarkdownView: View {
             }
           }
         }
-        .frame(maxWidth: NodTokens.Width.paragraph)
+        .frame(maxWidth: hugs ? nil : NodTokens.Width.paragraph)
     case .code(let code):
       NodCodeBlockView(
         code: code,

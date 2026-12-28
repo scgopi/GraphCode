@@ -15,9 +15,9 @@ struct NodActivityLine: View {
         NodChevron(isOpen: isOpen)
         Text(activity.line).lineLimit(1).monospacedDigit()
       }
-      .font(NodTokens.Typography.activity.font)
+      .font(NodTokens.Typography.activity.scaledFont)
       .foregroundStyle(isHovering ? NodStyle.ink : NodStyle.secondary)
-      .frame(height: 22)
+      .frame(minHeight: 22)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -32,7 +32,7 @@ struct NodChevron: View {
 
   var body: some View {
     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-      .font(.system(size: 9, weight: .medium))
+      .font(.nod(size: 9, weight: .medium))
       .foregroundStyle(NodStyle.muted)
       .frame(width: 10)
       .accessibilityHidden(true)
@@ -93,7 +93,7 @@ struct NodStepRow: View {
     HStack(spacing: 10) {
       Group {
         if step.isFailed {
-          Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+          Image(systemName: "xmark").font(.nod(size: 9, weight: .semibold))
             .foregroundStyle(NodStyle.failed)
             .accessibilityLabel("Failed")
         } else if canOpen {
@@ -121,15 +121,15 @@ struct NodStepRow: View {
           .fixedSize()
       }
     }
-    .font(NodTokens.Typography.activity.font)
-    .frame(height: 26)
+    .font(NodTokens.Typography.activity.scaledFont)
+    .frame(minHeight: 26)
     .contentShape(Rectangle())
   }
 
   private var words: Text {
     let words = step.words
     var subject = AttributedString(words.subject)
-    if words.isCode { subject.font = .system(size: 12.5, design: .monospaced) }
+    if words.isCode { subject.font = .nod(size: 12.5, design: .monospaced) }
     return Text(marks.paint(AttributedString(words.verb) + subject))
   }
 
@@ -169,7 +169,7 @@ struct NodStepRow: View {
     VStack(alignment: .leading, spacing: 0) {
       if output.hiddenLines > 0, output.keepsEnd {
         Text("… \(output.hiddenLines) line\(output.hiddenLines == 1 ? "" : "s") above")
-          .font(.system(size: 12.5, design: .monospaced))
+          .font(.nod(size: 12.5, design: .monospaced))
           .foregroundStyle(NodStyle.muted)
           .padding(.horizontal, 14)
           .padding(.top, 12)
@@ -232,14 +232,15 @@ struct NodOutputText: View {
   }
 
   private static func attributed(_ text: String) -> NSAttributedString {
+    let scale = NodTextSize.shared.scale
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = 20
-    paragraph.maximumLineHeight = 20
+    paragraph.minimumLineHeight = (20 * scale).rounded()
+    paragraph.maximumLineHeight = paragraph.minimumLineHeight
     paragraph.lineBreakMode = .byCharWrapping
     return NSAttributedString(
       string: text,
       attributes: [
-        .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+        .font: NSFont.monospacedSystemFont(ofSize: 12 * scale, weight: .regular),
         .foregroundColor: NodInk.body, .paragraphStyle: paragraph,
       ])
   }

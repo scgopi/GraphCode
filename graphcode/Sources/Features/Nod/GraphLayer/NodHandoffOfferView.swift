@@ -15,14 +15,14 @@ struct NodHandoffOfferView: View {
     NodCard {
       NodNeedsYou()
       Text("Hand this on to \(targetNames)?")
-        .font(NodTokens.Typography.cardQuestion.font)
+        .font(NodTokens.Typography.cardQuestion.scaledFont)
         .foregroundStyle(NodStyle.ink)
         .padding(.top, 8)
       if isEditing {
         NodNoteEditor(text: $brief).padding(.top, 8)
       } else {
         Text("“\(offer.suggestedBrief)”")
-          .font(.system(size: 15))
+          .font(.nod(size: 15))
           .lineSpacing(5)
           .foregroundStyle(NodStyle.body)
           .lineLimit(8)
@@ -64,12 +64,12 @@ struct NodHandedOnLine: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      Image(systemName: "arrow.right").font(.system(size: 10, weight: .semibold))
+      Image(systemName: "arrow.right").font(.nod(size: 10, weight: .semibold))
       Text(
         "Handed on to \(ListFormatter.localizedString(byJoining: handedOn.targets)), "
           + NodMoment.time(handedOn.at))
     }
-    .font(.system(size: 13))
+    .font(.nod(size: 13))
     .foregroundStyle(NodStyle.secondary)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -83,7 +83,7 @@ struct NodNoteEditor: View {
 
   var body: some View {
     TextEditor(text: $text)
-      .font(.system(size: 15))
+      .font(.nod(size: 15))
       .foregroundStyle(NodStyle.ink)
       .scrollContentBackground(.hidden)
       .frame(minHeight: 64, maxHeight: 200)

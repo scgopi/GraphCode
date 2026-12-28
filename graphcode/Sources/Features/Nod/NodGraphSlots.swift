@@ -28,6 +28,8 @@ struct NodGraphSlots {
   /// Closed side chats, each a quiet line after the turn it began from.
   var sideMarks: [NodSideMark] = []
   var gitNotes: [NodGitNote] = []
+  /// Loops that began as a copy of this chat.
+  var forks: [NodForkMark] = []
 
   init(
     goalLine: (() -> AnyView)? = nil,
@@ -38,7 +40,7 @@ struct NodGraphSlots {
     openLoop: @escaping (UUID) -> Void = { _ in },
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
-    sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = []
+    sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = [], forks: [NodForkMark] = []
   ) {
     self.goalLine = goalLine
     self.afterTurn = afterTurn
@@ -50,6 +52,7 @@ struct NodGraphSlots {
     self.afterGoalCheck = afterGoalCheck
     self.sideMarks = sideMarks
     self.gitNotes = gitNotes
+    self.forks = forks
   }
 }
 
