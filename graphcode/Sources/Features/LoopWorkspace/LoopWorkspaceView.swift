@@ -26,6 +26,7 @@ struct LoopWorkspaceView: View {
     HStack(spacing: 0) {
       workspace
       if showsSidePanel {
+        sideDivider
         SidePanelView(store: store) { ref in
           terminal(
             ref: ref, isActive: store.isSideFocused, isVisible: true, isDimmable: false,
@@ -33,7 +34,6 @@ struct LoopWorkspaceView: View {
             onExit: { store.send(.side(.tabClosed(ref.id))) })
         }
         .frame(width: sideWidth)
-        .overlay(alignment: .leading) { sideResizeHandle }
       }
       // Never drawn empty, whatever the toggle says — see `LoopWorkspaceRail.hasContent`.
       if store.isRailVisible && railHasContent {
@@ -247,7 +247,9 @@ struct LoopWorkspaceView: View {
       }
     }
   }
+}
 
+extension LoopWorkspaceView {
   /// The tab strip is the workspace's only chrome. There used to be a header row above
   /// it carrying the loop's title and a state badge, and neither survived: the title is
   /// already the selected row in the sidebar, and the state is already the colored dot
@@ -274,17 +276,33 @@ struct LoopWorkspaceView: View {
       }
       Spacer(minLength: 8)
       HStack(spacing: 2) {
-        tabBarIconButton("rectangle.split.2x1", help: "Split right") {
-          store.send(.splitButtonTapped(direction: .horizontal))
-        }
-        tabBarIconButton("rectangle.split.1x2", help: "Split down") {
-          store.send(.splitButtonTapped(direction: .vertical))
+        if store.hasSidePanel, store.isChatTabSelected {
+          tabBarToggle(
+            "rectangle.split.2x1", isOn: store.splitChat != nil,
+            help: store.splitChat == nil ? "Open a side chat (⌘D)" : "Close the side chat (⌘W)"
+          ) {
+            if let chat = store.splitChat {
+              store.send(.side(.tabClosed(chat.id)))
+            } else {
+              store.send(.side(.latestChatOpened))
+            }
+          }
+        } else {
+          tabBarIconButton("rectangle.split.2x1", help: "Split right") {
+            store.send(.splitButtonTapped(direction: .horizontal))
+          }
+          tabBarIconButton("rectangle.split.1x2", help: "Split down") {
+            store.send(.splitButtonTapped(direction: .vertical))
+          }
         }
         tabBarIconButton("plus", help: "New tab (plain shell)") {
           store.send(.newTabButtonTapped)
         }
-        if store.hasSidePanel, !store.layout.side.isVisible {
-          tabBarIconButton("sidebar.right", help: "Browser, terminal, diff and side chat (⌥⌘B)") {
+        if store.hasSidePanel {
+          tabBarToggle(
+            "sidebar.right", isOn: store.layout.side.isVisible,
+            help: "Browser, terminal, diff and side chat (⌥⌘B)"
+          ) {
             store.send(.side(.toggled))
           }
         }
@@ -334,6 +352,16 @@ struct LoopWorkspaceView: View {
       .opacity(0)
   }
 
+  private func tabBarToggle(
+    _ systemImage: String, isOn: Bool, help: String, action: @escaping () -> Void
+  ) -> some View {
+    GlossyIconButton(systemImage: systemImage, help: help, action: action)
+      .background(
+        RoundedRectangle(cornerRadius: 6).fill(isOn ? NodTokens.Palette.surfaceMenu : .clear)
+      )
+      .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+
   private func tabBarIconButton(
     _ systemImage: String, help: String, action: @escaping () -> Void
   ) -> some View {
@@ -356,8 +384,15 @@ struct LoopWorkspaceView: View {
   }
 
   /// One tab's panes, however many splits deep they go.
+  @ViewBuilder
   private func paneContent(for tab: TabLayout) -> some View {
-    SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+    if isChat, tab.surfaces.contains(where: \.launchesClaudeCode) {
+      NodSplitView(store: store) {
+        SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+      }
+    } else {
+      SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
+    }
   }
 
   @ViewBuilder
@@ -366,12 +401,14 @@ struct LoopWorkspaceView: View {
     VStack(spacing: 0) {
       // 22pt of "which pane is this and does it have the keyboard". The veil below says
       // only the second half, and two identical black rectangles said neither.
-      PaneHeaderView(
-        title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
-        isFocused: isFocused && tab.id == store.layout.selectedTabID && !store.isSideFocused,
-        detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
-        canClose: tab.isSplit,
-        onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+      if !(isChat && ref.launchesClaudeCode && !tab.isSplit) {
+        PaneHeaderView(
+          title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
+          isFocused: isFocused && tab.id == store.layout.selectedTabID && !store.isSideFocused,
+          detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
+          canClose: tab.isSplit,
+          onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
+      }
       if let host,
         Self.showsHostAwayPane(
           isHostAway: isHostAway, isRetained: TerminalSurfaceStore.shared.isRetained(ref.id))
@@ -433,20 +470,30 @@ struct LoopWorkspaceView: View {
   /// splits around it, so a zsh tab is still one ⌘-number away.
   private var isChat: Bool { store.node.backend.surface == .chat }
 
+  private func isInFront(_ tab: TabLayout, _ ref: SurfaceRef) -> Bool {
+    tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id && !store.isSideFocused
+  }
+
   @ViewBuilder
   private func chat(tab: TabLayout, ref: SurfaceRef) -> some View {
     if let chatStore = store.scope(state: \.nodChat, action: \.nodChat) {
       NodChatPaneView(store: chatStore, projectName: store.projectName)
         .environment(\.nodGraphSlots, .workspace(store, chat: chatStore))
         .nodGoalEditSheet(store)
-        .simultaneousGesture(
-          TapGesture().onEnded { store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id)) })
+        .environment(
+          \.nodPaneFocus,
+          NodPaneFocus(
+            isActive: isInFront(tab, ref), request: store.chatFocusRequests,
+            onFocused: {
+              if !isInFront(tab, ref) {
+                store.send(.paneFocused(tabID: tab.id, surfaceID: ref.id))
+              }
+            }))
     } else {
       NodStyle.paneBackground
         .onAppear { store.send(.chatSurfaceAppeared) }
     }
   }
-
 }
 
 extension LoopWorkspaceView {
@@ -560,27 +607,37 @@ extension LoopWorkspaceView {
   }
 
   static func sideWidth(wanted: CGFloat?, available: CGFloat) -> CGFloat {
-    min(max(wanted ?? available * 0.45, 320), max(available - 380, 280))
+    let least = NodTokens.Width.minimumPane
+    let usual = min(NodTokens.Width.rightPanel, available / 2)
+    return min(max(wanted ?? usual, least), max(available - least, 280))
   }
 
-  private var sideResizeHandle: some View {
-    Rectangle()
-      .fill(.clear)
-      .frame(width: 8)
-      .contentShape(Rectangle())
-      .pointerStyle(.columnResize)
-      .gesture(
-        // Global, because the handle moves with the edge it drags.
-        DragGesture(minimumDistance: 1, coordinateSpace: .global)
-          .onChanged { value in
-            sideDragWidth = (sideDragStart ?? sideWidth) - value.translation.width
-            if sideDragStart == nil { sideDragStart = sideWidth }
-          }
-          .onEnded { _ in
-            store.send(.side(.widthChanged(Double(sideWidth))))
-            sideDragWidth = nil
-            sideDragStart = nil
-          }
-      )
+  private var sideDivider: some View {
+    NodDivider(
+      help: "Drag, or use ⌃⌘← and ⌃⌘→.\nDouble-click for the usual width.",
+      onDrag: { translation, isDone in
+        if sideDragWidth == nil { sideDragStart = sideWidth }
+        sideDragWidth = (sideDragStart ?? sideWidth) - translation
+        guard isDone else { return }
+        store.send(.side(.widthChanged(Double(sideWidth))))
+        sideDragWidth = nil
+        sideDragStart = nil
+      },
+      onReset: { store.send(.side(.widthChanged(nil))) }
+    )
+    .background {
+      Group {
+        Button("") { moveSide(40) }.keyboardShortcut(.leftArrow, modifiers: [.command, .control])
+        Button("") { moveSide(-40) }.keyboardShortcut(.rightArrow, modifiers: [.command, .control])
+      }
+      .frame(width: 0, height: 0)
+      .opacity(0)
+    }
+  }
+
+  private func moveSide(_ points: CGFloat) {
+    let rail = store.isRailVisible && railHasContent ? railWidth : 0
+    let width = Self.sideWidth(wanted: sideWidth + points, available: totalWidth - rail)
+    store.send(.side(.widthChanged(Double(width))))
   }
 }

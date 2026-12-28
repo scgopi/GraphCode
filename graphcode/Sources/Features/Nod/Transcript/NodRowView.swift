@@ -61,6 +61,8 @@ struct NodRowView: View {
       compactedDivider(count)
     case .queued(let message, let turn):
       queuedRow(message, turn)
+    case .sideMark(let mark):
+      sideMark(mark)
     case .afterTurn(let turn):
       if let view = list.slots.afterTurn?(turn) { view }
     case .empty(let isStarting):
@@ -155,13 +157,30 @@ struct NodRowView: View {
   private func answerActions(_ message: NodTranscript.Message) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 4) {
-        NodCopyButton(title: "Copy reply") { message.text }
-        NodToolButton(title: "Fork from here", symbol: "arrow.triangle.branch") {
-          store.send(.forkMenuToggled(messageID: message.id))
+        if store.side != nil {
+          Button {
+            store.send(.delegate(.addToMainChat(message.text)))
+          } label: {
+            HStack(spacing: 7) {
+              Image(systemName: "arrow.right").font(.system(size: 11))
+              Text("Add to main chat")
+            }
+          }
+          .buttonStyle(NodTintedButtonStyle())
+          .help("Put this answer into the main message box as a quote. It does not send.")
+          .padding(.leading, 6)
+          .padding(.trailing, 4)
+          NodCopyButton(title: "Copy") { message.text }
+        } else {
+          NodCopyButton(title: "Copy reply") { message.text }
+          NodToolButton(title: "Fork from here", symbol: "arrow.triangle.branch") {
+            store.send(.forkMenuToggled(messageID: message.id))
+          }
         }
         Spacer(minLength: 0)
       }
       .padding(.leading, -6)
+      .padding(.top, store.side == nil ? 0 : 8)
       if store.forkMenuMessageID == message.id {
         NodForkMenuView(
           canBranch: !store.unavailableCommands.contains("fork"),
@@ -169,6 +188,22 @@ struct NodRowView: View {
           onSibling: { store.send(.forkChosen(messageID: message.id, asSibling: true)) })
       }
     }
+  }
+
+  private func sideMark(_ mark: NodSideMark) -> some View {
+    HStack(spacing: 9) {
+      Image(systemName: "bubble.left").font(.system(size: 12))
+      Text(
+        "Side chat from here"
+          + (mark.messages > 0 ? ", \(mark.messages) message\(mark.messages == 1 ? "" : "s")" : ""))
+      Button("Open") { store.send(.delegate(.sideChatReopened(mark.id))) }
+        .buttonStyle(NodLinkButtonStyle())
+        .padding(.leading, 6)
+      Spacer(minLength: 0)
+    }
+    .font(NodTokens.Typography.activity.font)
+    .foregroundStyle(NodStyle.secondary)
+    .frame(height: 24)
   }
 
   private func steerRow(_ message: NodEvent.UserMessage) -> some View {

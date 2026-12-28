@@ -12,6 +12,7 @@ struct NodChatPaneView: View {
   var projectName: String
 
   @Environment(\.nodGraphSlots) private var slots
+  @Environment(\.nodPaneFocus) private var focus
   @State private var list = NodListModel()
   @State private var wideTable: NodTable?
 
@@ -25,6 +26,7 @@ struct NodChatPaneView: View {
       bottom
     }
     .background(NodStyle.paneBackground)
+    .background { NodPaneClicks(onClick: focus.onFocused) }
     .task { await store.send(.task).finish() }
   }
 
@@ -85,7 +87,10 @@ struct NodChatPaneView: View {
       NodMessageList(
         input: NodRowInput(
           transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
-          hasAfterTurn: slots.afterTurn != nil, style: style),
+          hasAfterTurn: slots.afterTurn != nil, style: style, sideMarks: slots.sideMarks,
+          notice: store.side.map { side in
+            side.moment().map { "Knows the main chat up to \($0)" } ?? "Side chat"
+          }),
         slots: slots, model: list, width: pane.size.width, onLink: actions.openLink
       ) { row in
         NodRowView(row: row, store: store, list: list, projectName: projectName)
@@ -94,6 +99,9 @@ struct NodChatPaneView: View {
       }
       .overlay(alignment: .top) {
         NodPinnedQuestion(store: store, list: list, style: style, paneWidth: pane.size.width)
+      }
+      .overlay(alignment: .bottom) {
+        if let side = store.side, !store.transcript.hasTurns { NodSideIntro(side: side) }
       }
       .overlay(alignment: .bottom) {
         NodJumpToLatest(store: store, list: list)
@@ -214,5 +222,39 @@ struct NodBannerView: View {
     case .other:
       EmptyView()
     }
+  }
+}
+
+/// What a side chat says before its first question.
+struct NodSideIntro: View {
+  let side: NodSideContext
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text("Ask something on the side")
+        .font(NodTokens.Typography.heading2.font)
+        .foregroundStyle(NodStyle.ink)
+      Text(
+        (side.moment().map { "This chat knows the main chat up to \($0). " } ?? "")
+          + "The main chat is not told what you say here."
+      )
+      .padding(.top, 8)
+      Text(
+        "It works in the same folder and can do everything the main chat can. "
+          + "Close it with ⌘W and it is kept."
+      )
+      .font(.system(size: 13))
+      .lineSpacing(4)
+      .foregroundStyle(NodStyle.secondary)
+      .padding(.top, 10)
+    }
+    .font(NodTokens.Typography.bodyNarrow.font)
+    .lineSpacing(NodTokens.Typography.bodyNarrow.lineSpacing)
+    .foregroundStyle(NodStyle.body)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: 460, alignment: .leading)
+    .frame(maxWidth: NodTokens.Width.block, alignment: .leading)
+    .padding(.bottom, 26)
+    .nodSidePadding()
   }
 }

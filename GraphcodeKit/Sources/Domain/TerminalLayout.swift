@@ -284,12 +284,27 @@ public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
   /// Where a browser tab was last, without anything private in the address.
   public var url: String?
   public var title: String?
+  /// When a side chat began, which is how much of the main chat it knows.
+  public var startedAt: Date?
+  /// When a side chat was last opened or closed.
+  public var usedAt: Date?
+  /// The main chat's turn that was newest when a side chat began.
+  public var fromTurn: Int?
+  /// How much was said in a side chat, as of when it was closed.
+  public var messages: Int?
 
-  public init(id: UUID = UUID(), kind: Kind, url: String? = nil, title: String? = nil) {
+  public init(
+    id: UUID = UUID(), kind: Kind, url: String? = nil, title: String? = nil,
+    startedAt: Date? = nil, usedAt: Date? = nil, fromTurn: Int? = nil, messages: Int? = nil
+  ) {
     self.id = id
     self.kind = kind
     self.url = url
     self.title = title
+    self.startedAt = startedAt
+    self.usedAt = usedAt
+    self.fromTurn = fromTurn
+    self.messages = messages
   }
 }
 
@@ -302,16 +317,37 @@ public struct SidePanel: Equatable, Sendable {
   public var width: Double?
   /// Side chats whose tab was closed. The conversation is kept, so it can be opened again.
   public var closedChats: [SidePanelTab]
+  /// The side chat that shares the workspace with the main chat, while the panel is hidden.
+  public var splitChat: SidePanelTab?
+  /// How far the edge between the two chats is from the middle, to the left. `nil` is half.
+  public var splitOffset: Double?
 
   public init(
     tabs: [SidePanelTab] = [], selectedTabID: UUID? = nil, isVisible: Bool = false,
-    width: Double? = nil, closedChats: [SidePanelTab] = []
+    width: Double? = nil, closedChats: [SidePanelTab] = [], splitChat: SidePanelTab? = nil,
+    splitOffset: Double? = nil
   ) {
     self.tabs = tabs
     self.selectedTabID = selectedTabID
     self.isVisible = isVisible
     self.width = width
     self.closedChats = closedChats
+    self.splitChat = splitChat
+    self.splitOffset = splitOffset
+  }
+
+  /// Every side chat that is open, wherever it is shown.
+  public var openChats: [SidePanelTab] {
+    tabs.filter { $0.kind == .chat } + (splitChat.map { [$0] } ?? [])
+  }
+
+  /// The side chat somebody used last, open or closed.
+  public var latestChat: SidePanelTab? {
+    (openChats.reversed() + closedChats).enumerated().max {
+      let left = $0.element.usedAt ?? .distantPast
+      let right = $1.element.usedAt ?? .distantPast
+      return left == right ? $0.offset > $1.offset : left < right
+    }?.element
   }
 
   public var selectedTab: SidePanelTab? {
@@ -325,7 +361,7 @@ public struct SidePanel: Equatable, Sendable {
 
 extension SidePanel: Codable {
   private enum CodingKeys: String, CodingKey {
-    case tabs, selectedTabID, isVisible, width, closedChats
+    case tabs, selectedTabID, isVisible, width, closedChats, splitChat, splitOffset
   }
 
   /// A tab of a kind this build does not know is left out, and the rest are kept.
@@ -343,7 +379,9 @@ extension SidePanel: Codable {
       isVisible: try container.decodeIfPresent(Bool.self, forKey: .isVisible) ?? false,
       width: try container.decodeIfPresent(Double.self, forKey: .width),
       closedChats: (try container.decodeIfPresent([KnownTab].self, forKey: .closedChats) ?? [])
-        .compactMap(\.tab))
+        .compactMap(\.tab),
+      splitChat: try container.decodeIfPresent(KnownTab.self, forKey: .splitChat)?.tab,
+      splitOffset: try container.decodeIfPresent(Double.self, forKey: .splitOffset))
   }
 }
 

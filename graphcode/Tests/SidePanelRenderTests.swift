@@ -127,4 +127,120 @@ struct SidePanelRenderTests {
         isVisible: true, closedChats: [SidePanelTab(kind: .chat, title: "Why cents?")])
     }
   }
+
+  private func renderSplit(_ name: String, side: NodLog?, width: CGFloat = 1160) async throws {
+    let started = Date()
+    let node = LoopNode(
+      title: "Nod chat workspace", loopType: .turnBased, checkDescription: "", backend: .nod)
+    var state = LoopWorkspaceFeature.State(
+      node: node, layout: .defaultLayout(forNode: node.id), projectPath: "/tmp/billing",
+      projectName: "billing")
+    var main = NodLog(startingAt: Date().addingTimeInterval(-200))
+    main.session()
+    main.user(
+      "Read `README.md` and `PROTOCOL.md`, then tell me which tools you really have.", id: "u1")
+    main.turn(1)
+    main.say(NodDesignFixtures.arrivingTable + "s", turn: 1, id: "m1", final: true)
+    main.endTurn(1)
+    var chat = NodChatFeature.State(
+      nodeID: node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"), loopTitle: node.title,
+      loopType: .turnBased)
+    chat.transcript = main.transcript
+    if side != nil {
+      chat.quotes = [NodQuote(title: "Why not make the text as wide as the pane?", text: "x")]
+      chat.draft = "Use these two widths everywhere."
+    }
+    state.nodChat = chat
+    let split = SidePanelTab(kind: .chat, startedAt: started, usedAt: started, fromTurn: 1)
+    state.layout.side.splitChat = split
+    state.isSideFocused = true
+    var other = NodChatFeature.State(
+      nodeID: split.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"), loopTitle: "Side chat",
+      loopType: .turnBased)
+    other.side = NodSideContext(knowsUpTo: started)
+    other.transcript = side?.transcript ?? NodTranscript()
+    state.sideChats = [other]
+    let store = Store(initialState: state) {
+      LoopWorkspaceFeature()
+    } withDependencies: {
+      $0.nodClient = NodClient(events: { _ in AsyncStream { $0.finish() } }, send: { _, _ in })
+      $0.continuousClock = ContinuousClock()
+    }
+    let scoped: StoreOf<NodChatFeature>? = store.scope(state: \.nodChat, action: \.nodChat)
+    let mainStore = try #require(scoped)
+    let host = NSHostingView(
+      rootView: NodSplitView(store: store) {
+        NodChatPaneView(store: mainStore, projectName: "billing")
+          .environment(
+            \.nodGraphSlots,
+            NodGraphSlots(sideMarks: [
+              NodSideMark(id: UUID(), turn: 1, messages: 2)
+            ]))
+      }
+      .frame(width: width, height: 800)
+      .environment(\.colorScheme, .dark))
+    host.appearance = NSAppearance(named: .darkAqua)
+    host.frame = CGRect(x: 0, y: 0, width: width, height: 800)
+    let window = NSWindow(
+      contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(400))
+    host.layoutSubtreeIfNeeded()
+    let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    #expect(window.firstResponder is NSTextView, "the side chat's message box has the keyboard")
+    guard FileManager.default.fileExists(atPath: "/tmp/nod-chat-renders") else { return }
+    try rep.representation(using: .png, properties: [:])?
+      .write(to: URL(fileURLWithPath: "/tmp/nod-chat-renders/\(name).png"))
+  }
+
+  @Test
+  func aSideChatJustOpened() async throws { try await renderSplit("split-new", side: nil) }
+
+  @Test
+  func aSideChatWithAnAnswer() async throws {
+    var log = NodLog(startingAt: Date())
+    log.session()
+    log.user("Why not make the text as wide as the pane?", id: "s1")
+    log.turn(1)
+    log.say(
+      """
+      Because long lines are hard to follow back. At 15 px, an 860 px line holds about 120 characters.
+
+      So I would keep two widths:
+
+      - **Prose** stops at 740 px.
+      - **Tables and code** use the full 860 px, because people scan them instead of reading across.
+      """, turn: 1, id: "a1", final: true)
+    log.endTurn(1)
+    try await renderSplit("split-answer", side: log)
+  }
+
+  @Test
+  func aSideChatInANarrowWindow() async throws {
+    try await renderSplit("split-narrow", side: nil, width: 600)
+  }
+
+  @Test
+  func theMenuOfSideChats() async throws {
+    let now = Date()
+    let host = NSHostingView(
+      rootView: NodSideChatMenu(
+        chats: [
+          SidePanelTab(kind: .chat, title: "Why not make the text as wide", usedAt: now),
+          SidePanelTab(
+            kind: .chat, title: "Does Copilot support effort",
+            usedAt: now.addingTimeInterval(-86_400)),
+        ], onNew: {}, onOpen: { _ in }
+      ).environment(\.colorScheme, .dark))
+    host.frame = CGRect(origin: .zero, size: host.fittingSize)
+    host.layoutSubtreeIfNeeded()
+    let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard FileManager.default.fileExists(atPath: "/tmp/nod-chat-renders") else { return }
+    try rep.representation(using: .png, properties: [:])?
+      .write(to: URL(fileURLWithPath: "/tmp/nod-chat-renders/split-menu.png"))
+  }
 }

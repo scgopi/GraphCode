@@ -58,7 +58,6 @@ struct SidePanelView<Terminal: View>: View {
       }
     }
     .background(NodStyle.paneBackground)
-    .overlay(alignment: .leading) { Rectangle().fill(NodStyle.hairline).frame(width: 1) }
   }
 
   private var strip: some View {
@@ -120,7 +119,7 @@ struct SidePanelView<Terminal: View>: View {
         Color.clear.onAppear { store.send(.side(.opened(.diff))) }
       }
     case .chat:
-      chat(tab)
+      NodSideChatPane(store: store, tab: tab)
     }
   }
 
@@ -140,34 +139,6 @@ struct SidePanelView<Terminal: View>: View {
       }
       page.onPicked = { store.send(.side(.elementPicked($0))) }
     }
-  }
-
-  @ViewBuilder
-  private func chat(_ tab: SidePanelTab) -> some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 8) {
-        Text("Started from this loop's chat. It isn't told what is said here.")
-          .foregroundStyle(NodStyle.muted)
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        Button("Add to chat") { store.send(.side(.answerAdded(tab.id))) }
-          .buttonStyle(NodLinkButtonStyle())
-          .disabled(store.sideChats[id: tab.id]?.transcript.lastAssistantText == nil)
-          .help("Put the last answer into the main chat's message")
-      }
-      .font(.system(size: 11))
-      .padding(.horizontal, 12)
-      .frame(height: 28)
-      if let chat = store.scope(
-        state: \.sideChats[id: tab.id], action: \.sideChats[id: tab.id])
-      {
-        NodChatPaneView(store: chat, projectName: store.projectName)
-          .simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
-      } else {
-        Spacer()
-      }
-    }
-    .onAppear { store.send(.side(.chatAppeared(tab.id))) }
   }
 }
 

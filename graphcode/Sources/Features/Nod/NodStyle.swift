@@ -85,3 +85,19 @@ struct NodChip<Label: View>: View {
       .background(RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.surfaceMenu))
   }
 }
+
+/// A blue tint with blue words: the answer's one offer, quieter than a filled button.
+struct NodTintedButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.system(size: 13, weight: .semibold))
+      .foregroundStyle(NodStyle.actionInk)
+      .padding(.horizontal, 12)
+      .frame(height: 30)
+      .background(
+        RoundedRectangle(cornerRadius: 6)
+          .fill(NodTokens.Palette.surfaceTinted.opacity(configuration.isPressed ? 0.7 : 1))
+      )
+      .contentShape(Rectangle())
+  }
+}

@@ -221,6 +221,17 @@ extension NodTranscript {
     return kept.reversed().joined(separator: "\n\n")
   }
 
+  /// Questions and answers, as a person counts them.
+  var messageCount: Int {
+    turns.reduce(0) { count, turn in
+      let hasAnswer = turn.items.contains {
+        if case .text(let message) = $0 { return !message.text.isEmpty }
+        return false
+      }
+      return count + (turn.prompt == nil ? 0 : 1) + (hasAnswer ? 1 : 0)
+    }
+  }
+
   var hasTurns: Bool { !turns.isEmpty || !queued.isEmpty }
 }
 

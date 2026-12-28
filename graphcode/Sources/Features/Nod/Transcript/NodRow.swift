@@ -20,6 +20,7 @@ struct NodRow: Equatable, Identifiable {
     case queued(NodEvent.UserMessage, afterTurn: Int?)
     case afterTurn(Int)
     case empty(isStarting: Bool)
+    case sideMark(NodSideMark)
   }
 
   var id: String
@@ -38,6 +39,9 @@ struct NodRowInput: Equatable {
   var showsCompacted: Bool
   var hasAfterTurn: Bool
   var style: NodMarkdownStyle
+  var sideMarks: [NodSideMark] = []
+  /// A line above the first message.
+  var notice: String?
 }
 
 /// Turns a transcript into rows. Rows of a turn that has not changed are kept from the last
@@ -54,6 +58,8 @@ final class NodRowBuilder {
   private var built: [Int: Built] = [:]
   private var style: NodMarkdownStyle?
   private var hasAfterTurn = false
+  private var sideMarks: [NodSideMark] = []
+  private var header: [NodRow] = []
   private var parsed: [String: (text: String, isLive: Bool, markdown: NodMarkdown)] = [:]
 
   /// Everything before `keep` is the same as last time.
@@ -75,6 +81,11 @@ final class NodRowBuilder {
       style = input.style
       hasAfterTurn = input.hasAfterTurn
     }
+    if sideMarks != input.sideMarks {
+      sideMarks = input.sideMarks
+      starts = []
+      shownTurns = []
+    }
     let transcript = input.transcript
     let compacted = transcript.turns.count(where: \.isCompacted)
     var turns =
@@ -83,6 +94,9 @@ final class NodRowBuilder {
     if let lastTurns { turns = turns.suffix(lastTurns) }
 
     var header: [NodRow] = []
+    if let notice = input.notice, !transcript.turns.isEmpty {
+      header.append(NodRow(id: "notice", turn: 0, gap: NodTokens.Space.l, content: .note(notice)))
+    }
     if compacted > 0, !isPartial {
       header.append(
         NodRow(id: "compacted", turn: 0, gap: NodTokens.Space.m, content: .compacted(compacted)))
@@ -108,6 +122,12 @@ final class NodRowBuilder {
       let made = hit ?? self.rows(for: turn, isNewest: isNewest, activity: activity, input.style)
       built[turn.number] = Built(turn: turn, isNewest: isNewest, activity: activity, rows: made)
       rows += made
+      for mark in sideMarks where mark.turn == turn.number {
+        rows.append(
+          NodRow(
+            id: "side.\(mark.id)", turn: turn.number, gap: 10, isDimmed: turn.isCompacted,
+            content: .sideMark(mark)))
+      }
       if hasAfterTurn {
         rows.append(
           NodRow(
@@ -123,15 +143,15 @@ final class NodRowBuilder {
           gap: index == 0 ? NodTokens.Space.l : NodTokens.Space.s,
           content: .queued(message, afterTurn: transcript.currentTurn?.number)))
     }
-    if transcript.turns.isEmpty, transcript.queued.isEmpty {
+    if transcript.turns.isEmpty, transcript.queued.isEmpty, input.notice == nil {
       rows.append(
         NodRow(
           id: "empty", turn: 0, gap: 40, content: .empty(isStarting: transcript.session == nil)))
     }
     starts = newStarts
     shownTurns = newShown
-    // The divider above everything counts turns, so a change to it moves the start.
-    let kept = min(tail, count, header.isEmpty ? tail : 0)
+    let kept = header == self.header ? min(tail, count) : 0
+    self.header = header
     count = rows.count
     return Update(keep: kept, rows: Array(rows[kept...]))
   }

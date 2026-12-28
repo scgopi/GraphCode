@@ -9,14 +9,22 @@ import UniformTypeIdentifiers
 struct NodComposerView: View {
   @Bindable var store: StoreOf<NodChatFeature>
 
+  @Environment(\.nodPaneFocus) private var focus
+  @State private var isEditing = false
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
+      ForEach(Array(store.quotes.enumerated()), id: \.offset) { index, quote in
+        quoteRow(quote, index)
+      }
       if !store.attachments.isEmpty {
         attachmentRow
       }
       NodComposerTextView(
         text: $store.draft.sending(\.draftChanged),
         placeholder: placeholder,
+        focus: focus,
+        onEditing: { isEditing = $0 },
         onReturn: { store.send(.returnPressed) },
         onSteer: { store.send(.commandReturnPressed) },
         onEscape: { store.send(.escapePressed) },
@@ -28,7 +36,10 @@ struct NodComposerView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .background(RoundedRectangle(cornerRadius: 12).fill(NodStyle.composerBackground))
-    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12), lineWidth: 1))
+    .overlay(
+      RoundedRectangle(cornerRadius: 12)
+        .stroke(isEditing ? NodStyle.action : NodStyle.hairline, lineWidth: isEditing ? 2 : 1)
+    )
     .overlay(alignment: .topLeading) {
       menu.alignmentGuide(.top) { $0[.bottom] + 6 }
     }
@@ -36,7 +47,35 @@ struct NodComposerView: View {
   }
 
   private var placeholder: String {
-    store.transcript.isRunning ? "Steer Nod while it works…" : "Ask Nod…"
+    if store.side != nil { return "Ask the side chat" }
+    return store.transcript.isRunning ? "Add to this turn" : "Ask Nod, or tell it what to change"
+  }
+
+  private func quoteRow(_ quote: NodQuote, _ index: Int) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "arrow.right").font(.system(size: 11))
+      Text("Side chat: \(quote.title)").lineLimit(1)
+      Spacer(minLength: 4)
+      Button {
+        store.send(.quoteRemoved(index))
+      } label: {
+        Image(systemName: "xmark").font(.system(size: 10)).frame(width: 22, height: 22)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("Remove quote")
+      .accessibilityLabel("Remove quote")
+    }
+    .font(.system(size: 13))
+    .foregroundStyle(NodStyle.body)
+    .padding(.leading, 10)
+    .padding(.trailing, 6)
+    .frame(height: 30)
+    .background(
+      RoundedRectangle(cornerRadius: NodTokens.Radius.button)
+        .fill(NodTokens.Palette.surfaceMenu)
+    )
+    .help(quote.text)
   }
 
   private var attachmentRow: some View {
@@ -350,6 +389,8 @@ private struct FlowRow: Layout {
 struct NodComposerTextView: NSViewRepresentable {
   @Binding var text: String
   var placeholder: String
+  var focus = NodPaneFocus()
+  var onEditing: (Bool) -> Void = { _ in }
   var onReturn: () -> Void
   var onSteer: () -> Void
   var onEscape: () -> Void
@@ -407,6 +448,7 @@ struct NodComposerTextView: NSViewRepresentable {
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     context.coordinator.parent = self
     guard let textView = scroll.documentView as? ComposerTextView else { return }
+    context.coordinator.takeKeyboardIfAsked(textView)
     if textView.string != text {
       textView.string = text
       textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
@@ -448,7 +490,19 @@ struct NodComposerTextView: NSViewRepresentable {
   final class Coordinator: NSObject, NSTextViewDelegate {
     var parent: NodComposerTextView
 
+    private var answered: Int?
+
     init(_ parent: NodComposerTextView) { self.parent = parent }
+
+    func takeKeyboardIfAsked(_ textView: ComposerTextView) {
+      guard answered != parent.focus.request, let window = textView.window else { return }
+      let isFirst = answered == nil
+      answered = parent.focus.request
+      guard parent.focus.isActive else { return }
+      // Somebody typing in a field of the sidebar keeps it when a chat merely appears.
+      if isFirst, let editor = window.firstResponder as? NSText, editor.isFieldEditor { return }
+      DispatchQueue.main.async { window.makeFirstResponder(textView) }
+    }
 
     func textDidChange(_ notification: Notification) {
       guard let textView = notification.object as? NSTextView else { return }
@@ -510,6 +564,31 @@ struct NodComposerTextView: NSViewRepresentable {
         return true
       }
       return super.performKeyEquivalent(with: event)
+    }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      coordinator?.takeKeyboardIfAsked(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      guard super.becomeFirstResponder() else { return false }
+      report(true)
+      return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+      guard super.resignFirstResponder() else { return false }
+      report(false)
+      return true
+    }
+
+    private func report(_ isEditing: Bool) {
+      DispatchQueue.main.async { [weak self] in
+        guard let parent = self?.coordinator?.parent else { return }
+        parent.onEditing(isEditing)
+        if isEditing, !parent.focus.isActive { parent.focus.onFocused() }
+      }
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -64,6 +64,12 @@ extension LoopWorkspaceFeature {
     case .sideChat(let question):
       return .send(.side(.chatAsked(question)))
 
+    case .sideChatReopened(let id):
+      return .send(.side(.closedChatOpened(id)))
+
+    case .addToMainChat:
+      return .none
+
     case .runtimeNeeded:
       return requestNodSession(state)
     }

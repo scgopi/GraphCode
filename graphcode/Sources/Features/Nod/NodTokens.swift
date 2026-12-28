@@ -23,6 +23,7 @@ enum NodTokens {
     static let surfaceControl = Color(nodHex: 0x242A27)
     static let surfaceAdded = Color(nodHex: 0x0F1F15)
     static let surfaceRemoved = Color(nodHex: 0x241413)
+    static let surfaceTinted = Color(nodHex: 0x0B2138)
     static let surfaceSelected = Color(nodHex: 0x12395F)
     static let lineQuiet = Color(nodHex: 0x242A27)
     static let lineStrong = Color(nodHex: 0x38403C)

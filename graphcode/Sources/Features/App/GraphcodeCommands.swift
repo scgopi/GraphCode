@@ -123,7 +123,7 @@ struct GraphcodeCommands: Commands {
       // renames itself to "Close Tab" collides with the item below it, and a menu with
       // the same words twice teaches nobody which key does what.
       Button("Close Pane") {
-        if let open = store.openLoop, open.isSideFocused, let tab = open.layout.side.selectedTab {
+        if let open = store.openLoop, let tab = open.focusedSideTab {
           store.send(.openLoop(.side(.tabClosed(tab.id))))
           return
         }
@@ -143,12 +143,16 @@ struct GraphcodeCommands: Commands {
 
       // The two that prompted this: ⌘D and ⌘⇧D have split panes since the workspace
       // existed, and no menu in the bar admitted it.
-      Button("Split Right") { store.send(.openLoop(.splitButtonTapped(direction: .horizontal))) }
-        .keyboardShortcut("d", modifiers: .command)
-        .disabled(!hasWorkspace)
-      Button("Split Down") { store.send(.openLoop(.splitButtonTapped(direction: .vertical))) }
-        .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(!hasWorkspace)
+      Button(isChatInFront ? "Open Side Chat" : "Split Right") {
+        store.send(.openLoop(.splitButtonTapped(direction: .horizontal)))
+      }
+      .keyboardShortcut("d", modifiers: .command)
+      .disabled(!hasWorkspace)
+      Button(isChatInFront ? "New Side Chat" : "Split Down") {
+        store.send(.openLoop(.splitButtonTapped(direction: .vertical)))
+      }
+      .keyboardShortcut("d", modifiers: [.command, .shift])
+      .disabled(!hasWorkspace)
 
       Divider()
 
@@ -194,8 +198,12 @@ struct GraphcodeCommands: Commands {
     (store.openLoop?.isRailVisible ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
   }
 
+  private var isChatInFront: Bool { store.openLoop?.isChatInFront == true }
+
   private var isSplit: Bool {
-    guard let layout = store.openLoop?.layout else { return false }
+    guard let open = store.openLoop else { return false }
+    if open.splitChat != nil || (open.hasSidePanel && open.layout.side.isVisible) { return true }
+    let layout = open.layout
     return layout.tabs[id: layout.selectedTabID]?.isSplit ?? false
   }
 

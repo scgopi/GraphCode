@@ -86,6 +86,9 @@ struct LoopWorkspaceFeature {
     var sideDiff: SideDiffFeature.State?
     /// Whether the keyboard is in the side panel rather than in a pane of the workspace.
     var isSideFocused = false
+    /// Goes up when the keyboard belongs in a message box again. A click into the text of a
+    /// chat does not raise it, or selecting an answer would lose the selection.
+    var chatFocusRequests = 0
     /// Plan cards as the human has edited them, by plan id, so Run as Composite runs
     /// what is on screen rather than what Nod proposed.
     var nodPlanEdits: [String: NodEditablePlan] = [:]
@@ -180,6 +183,7 @@ struct LoopWorkspaceFeature {
   @Dependency(\.sideBrowserClient) var sideBrowserClient
   @Dependency(\.sideChatClient) var sideChatClient
   @Dependency(\.nodSettings) var nodSettings
+  @Dependency(\.date.now) var now
   @Dependency(\.nodGraphActions) var nodGraphActions
   @Dependency(\.orchestratorClient) var orchestratorClient
 
@@ -197,6 +201,7 @@ struct LoopWorkspaceFeature {
       case .tabSelected(let id):
         guard state.layout.tabs[id: id] != nil else { return .none }
         state.isSideFocused = false
+        state.chatFocusRequests += 1
         state.layout.selectedTabID = id
         persist(state)
         return .none
@@ -240,6 +245,9 @@ struct LoopWorkspaceFeature {
       // pane you are in, so pressing ⌘D three times gives four panes rather than two and
       // two ignored keystrokes.
       case .splitButtonTapped(let direction):
+        if state.isChatInFront {
+          return .send(.side(direction == .horizontal ? .latestChatOpened : .newChatOpened))
+        }
         guard var tab = state.layout.tabs[id: state.layout.selectedTabID] else { return .none }
         let addition = SurfaceRef(id: UUID(), launchesClaudeCode: false)
         // The focused pane is the one that divides. Always splitting `primary` instead
@@ -421,11 +429,19 @@ struct LoopWorkspaceFeature {
   }
 
   private func stepPaneFocus(_ state: inout State, by offset: Int) {
-    guard var tab = state.layout.tabs[id: state.layout.selectedTabID], tab.isSplit else { return }
+    guard var tab = state.layout.tabs[id: state.layout.selectedTabID] else { return }
     let panes = tab.surfaces
-    guard let index = panes.firstIndex(where: { $0.id == tab.focusedSurface.id }) else { return }
-    let count = panes.count
-    tab.focusedSurfaceID = panes[((index + offset) % count + count) % count].id
+    // The side chat or panel is one more stop, after the last pane.
+    let hasSide = state.splitChat != nil || (state.hasSidePanel && state.layout.side.isVisible)
+    let count = panes.count + (hasSide ? 1 : 0)
+    guard count > 1, let pane = panes.firstIndex(where: { $0.id == tab.focusedSurface.id })
+    else { return }
+    let index = state.isSideFocused ? panes.count : pane
+    let next = ((index + offset) % count + count) % count
+    state.chatFocusRequests += 1
+    state.isSideFocused = next == panes.count
+    guard next < panes.count else { return }
+    tab.focusedSurfaceID = panes[next].id
     state.layout.tabs[id: tab.id] = tab
     persist(state)
   }

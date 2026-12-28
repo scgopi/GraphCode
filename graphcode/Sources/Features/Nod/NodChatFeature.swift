@@ -30,6 +30,10 @@ struct NodChatFeature {
 
     var draft = ""
     var attachments: [NodAttachment] = []
+    /// Side chats' answers that go out ahead of the draft.
+    var quotes: [NodQuote] = []
+    /// Set for a side chat.
+    var side: NodSideContext?
     /// Loops and files `@` can name, supplied by whoever knows the graph.
     var mentionCandidates: [NodMention] = []
 
@@ -96,6 +100,7 @@ struct NodChatFeature {
     case mentionChosen(NodMention, alternate: Bool)
     case attachmentAdded(NodAttachment)
     case attachmentRemoved(Int)
+    case quoteRemoved(Int)
     case modelChosen(String)
 
     case toolToggled(callID: String)
@@ -138,6 +143,9 @@ struct NodChatFeature {
       case messageLoop(UUID)
       /// `/side`, with the question if one was typed.
       case sideChat(question: String)
+      /// The line a closed side chat left in the main chat.
+      case sideChatReopened(UUID)
+      case addToMainChat(String)
       case editPolicyChosen(NodSettings.EditPolicy)
       /// Nothing is running behind the pane: ask graphcoded to start or resume the session.
       case runtimeNeeded
@@ -245,6 +253,11 @@ struct NodChatFeature {
       case .attachmentRemoved(let index):
         guard state.attachments.indices.contains(index) else { return .none }
         state.attachments.remove(at: index)
+        return .none
+
+      case .quoteRemoved(let index):
+        guard state.quotes.indices.contains(index) else { return .none }
+        state.quotes.remove(at: index)
         return .none
 
       case .modelChosen(let model):
@@ -359,7 +372,9 @@ struct NodChatFeature {
       }
     }
   }
+}
 
+extension NodChatFeature {
   /// A message that never arrived goes back ahead of whatever was typed since.
   private func restore(_ unsent: NodCommand.Send, in state: inout State) {
     state.draft = [unsent.text, state.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -370,7 +385,9 @@ struct NodChatFeature {
   private func submit(_ state: inout State, delivery: NodDelivery) -> Effect<Action> {
     state.isMenuDismissed = false
     let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !state.attachments.isEmpty else { return .none }
+    guard !text.isEmpty || !state.attachments.isEmpty || !state.quotes.isEmpty else {
+      return .none
+    }
 
     if text.hasPrefix("/") {
       let parts = text.dropFirst().split(separator: " ", maxSplits: 1)
@@ -398,7 +415,10 @@ struct NodChatFeature {
       }
     }
 
-    let send = NodCommand.Send(text: text, delivery: delivery, attachments: state.attachments)
+    let whole = (state.quotes.map(\.markdown) + [text]).filter { !$0.isEmpty }
+      .joined(separator: "\n\n")
+    state.quotes = []
+    let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
     state.draft = ""
     state.attachments = []
     return command(.send(send), state)

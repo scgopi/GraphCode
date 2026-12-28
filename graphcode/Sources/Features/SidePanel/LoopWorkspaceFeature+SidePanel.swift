@@ -12,7 +12,7 @@ enum SidePanelAction: Equatable {
   /// The keyboard went into the panel. Leaving it is `.paneFocused`.
   case focused
   /// Sent once, when a drag on the panel's edge ends.
-  case widthChanged(Double)
+  case widthChanged(Double?)
   case browserMoved(UUID, url: String?, title: String?)
   case elementPicked(SideBrowserPick)
   /// A side chat's tab came on screen: it is built and started now, not when the loop opens.
@@ -20,8 +20,14 @@ enum SidePanelAction: Equatable {
   /// `/side <question>`.
   case chatAsked(String)
   case closedChatOpened(UUID)
-  /// "Add to chat": the side chat's last answer, into the main chat's draft.
-  case answerAdded(UUID)
+  /// "Add to main chat": a side chat's answer waits in the main message box as a quote.
+  case answerAdded(UUID, String)
+  /// ⌘D: the side chat used last, or the first one.
+  case latestChatOpened
+  /// ⇧⌘D.
+  case newChatOpened
+  /// The edge between the two chats was moved. `nil` puts it back in the middle.
+  case splitMoved(Double?)
 }
 
 extension LoopWorkspaceFeature.State {
@@ -32,6 +38,34 @@ extension LoopWorkspaceFeature.State {
   }
 
   var hasSidePanel: Bool { node.backend.surface == .chat }
+
+  /// Whether the main chat's own tab is the one on screen.
+  var isChatTabSelected: Bool {
+    layout.tabs[id: layout.selectedTabID]?.surfaces.contains(where: \.launchesClaudeCode) == true
+  }
+
+  /// Whether ⌘D means a side chat here. Beside a shell it still splits the shell.
+  var isChatInFront: Bool {
+    hasSidePanel && (isSideFocused || layout.focusedSurface?.launchesClaudeCode == true)
+  }
+
+  /// The side chat that has the other half of the main chat's tab.
+  var splitChat: SidePanelTab? {
+    hasSidePanel && !layout.side.isVisible && isChatTabSelected ? layout.side.splitChat : nil
+  }
+
+  /// What the keyboard is in beside the main chat, and so what ⌘W closes.
+  var focusedSideTab: SidePanelTab? {
+    guard isSideFocused else { return nil }
+    return splitChat ?? (layout.side.isVisible ? layout.side.selectedTab : nil)
+  }
+
+  /// The closed side chats, each at the turn of the main chat it began from.
+  var sideMarks: [NodSideMark] {
+    layout.side.closedChats.compactMap { chat in
+      chat.fromTurn.map { NodSideMark(id: chat.id, turn: $0, messages: chat.messages ?? 0) }
+    }
+  }
 
   /// Side chats with nothing under way: stopping one loses nothing.
   var idleSideChatIDs: [UUID] {
@@ -58,16 +92,20 @@ extension LoopWorkspaceFeature {
     switch action {
     case .toggled:
       state.layout.side.isVisible.toggle()
+      joinSplitChat(&state, selected: true)
       state.isSideFocused = state.layout.side.isVisible && !state.layout.side.tabs.isEmpty
+      state.chatFocusRequests += 1
 
     case .opened(let kind):
       let shown = state.layout.side.tabs.first { $0.kind == kind && kind == .diff }
-      show(shown ?? SidePanelTab(kind: kind), in: &state)
+      let tab = kind == .chat ? newSideChat(state) : SidePanelTab(kind: kind)
+      show(shown ?? tab, in: &state)
 
     case .tabSelected(let id):
       guard state.layout.side.tabs.contains(where: { $0.id == id }) else { return .none }
       state.layout.side.selectedTabID = id
       state.isSideFocused = true
+      state.chatFocusRequests += 1
 
     case .tabClosed(let id):
       close(id, in: &state)
@@ -94,12 +132,22 @@ extension LoopWorkspaceFeature {
       addToDraft(pick.draft, &state)
       return .none
 
+    case .chatAppeared, .chatAsked, .closedChatOpened, .answerAdded, .latestChatOpened,
+      .newChatOpened, .splitMoved:
+      return sideChat(&state, action)
+    }
+    persist(state)
+    return .none
+  }
+
+  private func sideChat(_ state: inout State, _ action: SidePanelAction) -> Effect<Action> {
+    switch action {
     case .chatAppeared(let id):
       return startSideChat(id, &state)
 
     case .chatAsked(let question):
-      let tab = SidePanelTab(kind: .chat)
-      show(tab, in: &state)
+      let tab = newSideChat(state)
+      openChat(tab, in: &state)
       persist(state)
       let start = startSideChat(tab.id, &state)
       guard !question.isEmpty else { return start }
@@ -111,16 +159,31 @@ extension LoopWorkspaceFeature {
       guard let tab = state.layout.side.closedChats.first(where: { $0.id == id }) else {
         return .none
       }
-      state.layout.side.closedChats.removeAll { $0.id == id }
-      show(tab, in: &state)
+      openChat(tab, in: &state)
 
-    case .answerAdded(let id):
-      guard let answer = state.sideChats[id: id]?.transcript.lastAssistantText else {
+    case .answerAdded(let id, let text):
+      let quote = NodQuote(
+        title: state.sideChats[id: id]?.sideTitle ?? "Side chat", text: text)
+      if state.nodChat?.quotes.contains(quote) == false { state.nodChat?.quotes.append(quote) }
+      state.isSideFocused = false
+      state.chatFocusRequests += 1
+      return .none
+
+    case .latestChatOpened:
+      if let open = state.focusedSideTab ?? state.splitChat, open.kind == .chat {
+        state.isSideFocused = true
+        state.chatFocusRequests += 1
         return .none
       }
-      let quoted = answer.split(separator: "\n", omittingEmptySubsequences: false)
-        .map { "> \($0)" }.joined(separator: "\n")
-      addToDraft("From a side chat:\n\(quoted)\n", &state)
+      openChat(state.layout.side.latestChat ?? newSideChat(state), in: &state)
+
+    case .newChatOpened:
+      openChat(newSideChat(state), in: &state)
+
+    case .splitMoved(let offset):
+      state.layout.side.splitOffset = offset
+
+    default:
       return .none
     }
     persist(state)
@@ -133,12 +196,15 @@ extension LoopWorkspaceFeature {
     switch delegate {
     case .runtimeNeeded:
       return startSideChat(id, &state)
+    case .addToMainChat(let text):
+      return .send(.side(.answerAdded(id, text)))
     case .openInShellTab, .signIn, .raiseSpendCap:
       return nodChatDelegate(&state, delegate)
     case .editPolicyChosen(let policy):
       state.sideChats[id: id]?.editPolicy = policy
       return nodChatDelegate(&state, delegate)
-    case .editGoal, .forkAsSibling, .runPlanAsComposite, .graphCommand, .messageLoop, .sideChat:
+    case .editGoal, .forkAsSibling, .runPlanAsComposite, .graphCommand, .messageLoop, .sideChat,
+      .sideChatReopened:
       state.sideChats[id: id]?.sendError = "That works in the main chat only."
       return .none
     }
@@ -158,6 +224,43 @@ extension LoopWorkspaceFeature {
     return .send(.sideDiff(.filesTouched))
   }
 
+  private func newSideChat(_ state: State) -> SidePanelTab {
+    SidePanelTab(
+      kind: .chat, startedAt: now, usedAt: now,
+      fromTurn: state.nodChat?.transcript.turns.last?.number)
+  }
+
+  /// Half the workspace is the side chat's while the panel is hidden. With the panel open it
+  /// is one of its tabs, so that there are never three columns.
+  private func openChat(_ tab: SidePanelTab, in state: inout State) {
+    var tab = tab
+    tab.usedAt = now
+    state.layout.side.closedChats.removeAll { $0.id == tab.id }
+    guard !state.layout.side.isVisible else {
+      show(tab, in: &state)
+      return
+    }
+    if let other = state.layout.side.splitChat, other.id != tab.id { close(other.id, in: &state) }
+    state.layout.side.tabs.removeAll { $0.id == tab.id }
+    state.layout.side.splitChat = tab
+    if !state.isChatTabSelected,
+      let chat = state.layout.tabs.first(where: {
+        $0.surfaces.contains(where: \.launchesClaudeCode)
+      })
+    {
+      state.layout.selectedTabID = chat.id
+    }
+    state.isSideFocused = true
+    state.chatFocusRequests += 1
+  }
+
+  private func joinSplitChat(_ state: inout State, selected: Bool) {
+    guard state.layout.side.isVisible, let chat = state.layout.side.splitChat else { return }
+    state.layout.side.splitChat = nil
+    state.layout.side.tabs.append(chat)
+    if selected { state.layout.side.selectedTabID = chat.id }
+  }
+
   private func show(_ tab: SidePanelTab, in state: inout State) {
     if !state.layout.side.tabs.contains(where: { $0.id == tab.id }) {
       state.layout.side.tabs.append(tab)
@@ -167,10 +270,34 @@ extension LoopWorkspaceFeature {
     }
     state.layout.side.selectedTabID = tab.id
     state.layout.side.isVisible = true
+    joinSplitChat(&state, selected: false)
     state.isSideFocused = true
+    state.chatFocusRequests += 1
+  }
+
+  private func keepChat(_ tab: SidePanelTab, in state: inout State) {
+    // A chat that was never on screen since the app started has no state to ask.
+    let chat = state.sideChats.remove(id: tab.id)
+    if let chat, !chat.transcript.hasTurns {
+      sideChatClient.discard(tab.id)
+      return
+    }
+    sideChatClient.stop([tab.id])
+    var closed = tab
+    closed.title = chat?.sideTitle ?? tab.title
+    closed.messages = chat?.transcript.messageCount ?? tab.messages
+    closed.usedAt = now
+    state.layout.side.closedChats.insert(closed, at: 0)
   }
 
   private func close(_ id: UUID, in state: inout State) {
+    if let chat = state.layout.side.splitChat, chat.id == id {
+      state.layout.side.splitChat = nil
+      keepChat(chat, in: &state)
+      state.isSideFocused = false
+      state.chatFocusRequests += 1
+      return
+    }
     guard let index = state.layout.side.tabs.firstIndex(where: { $0.id == id }) else { return }
     let tab = state.layout.side.tabs.remove(at: index)
     switch tab.kind {
@@ -182,16 +309,7 @@ extension LoopWorkspaceFeature {
     case .diff:
       break
     case .chat:
-      // A chat that was never on screen since the app started has no state to ask.
-      let chat = state.sideChats.remove(id: id)
-      if let chat, !chat.transcript.hasTurns {
-        sideChatClient.discard(id)
-      } else {
-        sideChatClient.stop([id])
-        var closed = tab
-        closed.title = chat?.sideTitle ?? tab.title
-        state.layout.side.closedChats.insert(closed, at: 0)
-      }
+      keepChat(tab, in: &state)
     }
     let tabs = state.layout.side.tabs
     if state.layout.side.selectedTabID == id || tabs.isEmpty {
@@ -202,6 +320,7 @@ extension LoopWorkspaceFeature {
       state.layout.side.isVisible = false
       state.isSideFocused = false
     }
+    state.chatFocusRequests += 1
   }
 
   private func addToDraft(_ text: String, _ state: inout State) {
@@ -215,6 +334,8 @@ extension LoopWorkspaceFeature {
       var chat = NodChatFeature.State(
         nodeID: id, loopTitle: "Side chat", loopType: state.node.loopType,
         branch: state.node.worktreeBinding?.branch)
+      let tab = state.layout.side.openChats.first { $0.id == id }
+      chat.side = NodSideContext(knowsUpTo: tab?.startedAt)
       chat.defaultEngine = main?.engine ?? nodSettings.current().engine
       chat.defaultModel = main?.model
       chat.editPolicy = main?.editPolicy ?? nodSettings.current().editsInWorktree
@@ -233,6 +354,39 @@ extension LoopWorkspaceFeature {
       await send(.sideChats(.element(id: id, action: .startFailed(error.localizedDescription))))
     }
   }
+}
+
+/// What makes a chat a side chat: how far it knows the main one.
+struct NodSideContext: Equatable, Sendable {
+  var knowsUpTo: Date?
+
+  /// "10:44", or with the day when that was not today.
+  func moment(now: Date = Date()) -> String? {
+    knowsUpTo.map {
+      Calendar.current.isDate($0, inSameDayAs: now)
+        ? $0.formatted(date: .omitted, time: .shortened)
+        : $0.formatted(date: .abbreviated, time: .shortened)
+    }
+  }
+}
+
+/// A side chat's answer, waiting in the main message box.
+struct NodQuote: Equatable, Sendable {
+  var title: String
+  var text: String
+
+  var markdown: String {
+    "From a side chat, \"\(title)\":\n"
+      + text.split(separator: "\n", omittingEmptySubsequences: false)
+      .map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
+  }
+}
+
+/// The line in the main chat that says a closed side chat began there.
+struct NodSideMark: Equatable, Identifiable, Sendable {
+  var id: UUID
+  var turn: Int
+  var messages: Int
 }
 
 extension NodChatFeature.State {
@@ -256,7 +410,7 @@ extension AppFeature {
   func endSidePanel(_ side: SidePanel) {
     @Dependency(\.sideChatClient) var sideChatClient
     @Dependency(\.sideBrowserClient) var sideBrowserClient
-    sideChatClient.stop(side.tabs.filter { $0.kind == .chat }.map(\.id))
+    sideChatClient.stop(side.openChats.map(\.id))
     sideBrowserClient.retire(side.tabs.filter { $0.kind == .browser }.map(\.id))
   }
 }

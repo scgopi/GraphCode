@@ -115,6 +115,7 @@ struct SidePanelFeatureTests {
         events: { _ in AsyncStream { $0.finish() } },
         send: { _, command in calls.note { $0.sent.append(command) } })
       $0.continuousClock = ImmediateClock()
+      $0.date.now = Date(timeIntervalSince1970: 1_780_000_000)
     }
     store.exhaustivity = .off
     return store
@@ -203,7 +204,7 @@ struct SidePanelFeatureTests {
     #expect(store.state.layout.side.closedChats.map(\.id) == [used])
     #expect(store.state.layout.side.closedChats.first?.title?.isEmpty == false)
     await store.send(.side(.closedChatOpened(used)))
-    #expect(store.state.layout.side.selectedTab?.id == used)
+    #expect(store.state.layout.side.splitChat?.id == used)
     #expect(store.state.layout.side.closedChats.isEmpty)
   }
 
@@ -215,7 +216,7 @@ struct SidePanelFeatureTests {
     await store.send(.nodChat(.returnPressed))
     await store.receive(\.side)
     await store.finish()
-    #expect(store.state.layout.side.tabs.map(\.kind) == [.chat])
+    #expect(store.state.layout.side.splitChat?.kind == .chat)
     #expect(store.state.nodChat?.draft.isEmpty == true)
     guard case .send(let sent) = try #require(calls.sent.first) else {
       Issue.record("expected a message")
@@ -313,9 +314,10 @@ struct SidePanelFeatureTests {
 
   @Test
   func theChatKeepsRoomBesideThePanel() {
-    #expect(LoopWorkspaceView.sideWidth(wanted: nil, available: 1200) == 540)
+    #expect(LoopWorkspaceView.sideWidth(wanted: nil, available: 1200) == 600)
+    #expect(LoopWorkspaceView.sideWidth(wanted: nil, available: 1000) == 500)
     #expect(LoopWorkspaceView.sideWidth(wanted: 2000, available: 1200) == 820)
-    #expect(LoopWorkspaceView.sideWidth(wanted: 100, available: 1200) == 320)
+    #expect(LoopWorkspaceView.sideWidth(wanted: 100, available: 1200) == 380)
     #expect(LoopWorkspaceView.sideWidth(wanted: 500, available: 600) == 280)
   }
 }
