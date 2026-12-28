@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://graphcode.app/">Website</a> · <a href="https://github.com/scgopi/GraphCode/releases/latest/download/graphcode-macos-arm64.dmg">Download .dmg</a> · <a href="https://github.com/scgopi/GraphCode/releases">All releases</a> · <a href="https://graphcode.app/shortcuts.html">Shortcuts</a>
+  <a href="https://graphcode.app/">Website</a> · <a href="https://graphcode.app/download">Download .dmg</a> · <a href="https://github.com/scgopi/GraphCode/releases">All releases</a> · <a href="https://graphcode.app/shortcuts.html">Shortcuts</a>
 </p>
 
 You can run one coding-agent session in a terminal. GraphCode lets you run ten — connected, unattended, and
@@ -49,7 +49,7 @@ Requires **macOS 15+ on Apple Silicon** (arm64), with at least one agent CLI on 
 brew install --cask scgopi/graphcode/graphcode
 ```
 
-Or drag **GraphCode** to Applications from the [latest `.dmg`](https://github.com/scgopi/GraphCode/releases/latest/download/graphcode-macos-arm64.dmg).
+Or drag **GraphCode** to Applications from the [latest `.dmg`](https://graphcode.app/download).
 Releases are Developer ID signed and notarized.
 
 If GraphCode runs a loop you'd otherwise have babysat, a ⭐ on the repo helps other people find it.
