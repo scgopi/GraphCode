@@ -225,10 +225,10 @@ enum HostSetupScript {
       # Exactly these plain files, looked at before anything is unpacked.
       listed=$(tar -tvzf "$t/archive" 2>/dev/null | awk '{ print substr($1, 1, 1), $NF }' \
         | sed 's,^\(.\) [^/]*/,\1 ,' | sort | tr '\n' ',')
-      [ "$listed" = '- SHA256SUMS,- copilot-runtime,- graphcode-nod,- runtime.node,d ,' ] || give_up bad-archive "$listed"
+      [ "$listed" = '- LICENSE-copilot.txt,- SHA256SUMS,- copilot-runtime,- graphcode-nod,- runtime.node,d ,' ] || give_up bad-archive "$listed"
       tar -xzf "$t/archive" -C "$t/files" --strip-components=1 --no-same-owner 2>/dev/null || give_up bad-archive
       rm -f "$t/archive"
-      for f in graphcode-nod copilot-runtime runtime.node; do
+      for f in graphcode-nod copilot-runtime runtime.node LICENSE-copilot.txt; do
         grep -q "^[0-9a-f]\{64\}  $f\$" "$t/files/SHA256SUMS" || give_up bad-archive SHA256SUMS
       done
       verified "$t/files" || give_up bad-archive SHA256SUMS

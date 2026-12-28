@@ -22,6 +22,7 @@ trap 'rm -rf "$root"' EXIT
 (cd "$artifact_dir" && sha256sum -c SHA256SUMS-nod)
 tar -xzf "$artifact_dir/$name.tar.gz" -C "$root"
 (cd "$root/$name" && sha256sum -c SHA256SUMS)
+grep -q 'Copyright GitHub' "$root/$name/LICENSE-copilot.txt"
 
 export HOME="$root/home" GRAPHCODE_SUPPORT_DIR="$root/home/.graphcode"
 mkdir -p "$GRAPHCODE_SUPPORT_DIR"

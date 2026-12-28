@@ -38,6 +38,8 @@ bun build src/main.ts --compile --minify --target="$target" --outfile "$stage/$n
 cp "node_modules/@github/copilot-sdk-$platform/prebuilds/$platform/"{copilot-runtime,runtime.node} \
   "$stage/$name/"
 cd - >/dev/null
+# GitHub's terms ask for this beside every copy, and the npm package has none.
+cp "$tools/licenses/copilot.txt" "$stage/$name/LICENSE-copilot.txt"
 
 files=(graphcode-nod copilot-runtime runtime.node)
 for file in "${files[@]}"; do
@@ -52,8 +54,9 @@ for file in "${files[@]}"; do
     exit 1
   fi
 done
-chmod 0755 "$stage/$name"/*
-(cd "$stage/$name" && sha256sum "${files[@]}" >SHA256SUMS)
+chmod 0755 "${files[@]/#/$stage/$name/}"
+chmod 0644 "$stage/$name/LICENSE-copilot.txt"
+(cd "$stage/$name" && sha256sum "${files[@]}" LICENSE-copilot.txt >SHA256SUMS)
 
 mkdir -p "$out_dir"
 tar -czf "$out_dir/$name.tar.gz" --owner=0 --group=0 -C "$stage" "$name"
