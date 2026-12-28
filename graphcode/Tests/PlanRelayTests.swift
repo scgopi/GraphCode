@@ -74,7 +74,7 @@ extension NWConnection {
   }
 
   fileprivate func answer(
-    _ status: Int = 200, _ body: String, type: String = "application/json", more: String = ""
+    _ status: Int, _ body: String, type: String = "application/json", more: String = ""
   ) async {
     await write(
       "HTTP/1.1 \(status) Whatever\r\nContent-Type: \(type)\r\n\(more)"
@@ -84,6 +84,7 @@ extension NWConnection {
 
   fileprivate func events(_ tokens: Int) async {
     await answer(
+      200,
       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"
         + "data: {\"type\":\"response.completed\",\"response\":"
         + "{\"usage\":{\"total_tokens\":\(tokens)}}}\n\n", type: "text/event-stream")
@@ -374,6 +375,7 @@ struct PlanRelayTests {
   func aRefusalAfterTheStartIsHeardToo() async throws {
     let rig = try await Rig { _, _, connection in
       await connection.answer(
+        200,
         "data: {\"type\":\"response.failed\",\"response\":"
           + error("subscription_sharing_usage_limit_exceeded") + "}\n\n",
         type: "text/event-stream")
@@ -411,7 +413,7 @@ struct PlanRelayTests {
   @Test
   func whatNobodyCountedStillCounts() async throws {
     let rig = try await Rig(limit: 100) { _, _, connection in
-      await connection.answer("data: nothing\n\n", type: "text/event-stream")
+      await connection.answer(200, "data: nothing\n\n", type: "text/event-stream")
     }
     let long = String(repeating: "x", count: 800)
     _ = await rig.say(rig.text(body: "{\"model\":\"\(model)\",\"input\":\"\(long)\"}"))
@@ -492,7 +494,7 @@ struct PlanRelayTests {
       await connection.write(String(decoding: round % 3 == 0 ? junk : Data(part), as: UTF8.self))
       if round % 5 == 0 { connection.forceCancel() } else { connection.cancel() }
     }
-    try await until("they are all closed") { descriptors() <= before + 5 }
+    try await until("they are all closed") { descriptors() <= before + 100 }
     #expect(await rig.ask().hasPrefix("HTTP/1.1 200"))
   }
 

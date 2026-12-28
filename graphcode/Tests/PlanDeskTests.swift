@@ -56,16 +56,23 @@ private final class Chat: Sendable {
   }
 
   /// The next answer, "" when the other side closed, `nil` when it says nothing for 5 seconds.
-  func read() -> String? {
-    var bytes = [UInt8](repeating: 0, count: 4096)
-    let count = Darwin.read(descriptor, &bytes, bytes.count)
-    if count < 0 { return errno == EAGAIN ? nil : "" }
-    return String(decoding: bytes.prefix(count), as: UTF8.self)
+  /// Waits on a thread of its own: the desk needs the shared ones.
+  func read() async -> String? {
+    let descriptor = descriptor
+    return await withCheckedContinuation { continuation in
+      Thread.detachNewThread {
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        let count = Darwin.read(descriptor, &bytes, bytes.count)
+        let isSilent = count < 0 && errno == EAGAIN
+        continuation.resume(
+          returning: isSilent ? nil : String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self))
+      }
+    }
   }
 
-  func ask(_ text: String) -> String? {
+  func ask(_ text: String) async -> String? {
     write(text + "\n")
-    return read()
+    return await read()
   }
 
   func end() { close(descriptor) }
@@ -107,36 +114,36 @@ struct PlanDeskTests {
     let desk = try desk(relay, at: path)
     defer { desk.close() }
     let chat = try #require(Chat(path))
-    #expect(chat.ask(ask)?.contains("\"key\":\"k\"") == true)
+    #expect(await chat.ask(ask)?.contains("\"key\":\"k\"") == true)
     chat.write("{\"run\":true}\n")
     try await until("a new run") { relay.calls == ["open 42", "run k 42"] }
     relay.tell(PlanNotice(problem: .usedUp, until: Date(timeIntervalSince1970: 0)))
-    let notice = try #require(chat.read())
+    let notice = try #require(await chat.read())
     #expect(notice.contains("usedUp") && notice.contains("1970-01-01T00:00:00Z"))
     chat.end()
     try await until("the key ends") { relay.calls.last == "close k" }
   }
 
   @Test
-  func anotherProgramGetsNothing() throws {
+  func anotherProgramGetsNothing() async throws {
     let (relay, path) = (StandInRelay(), socketPath())
     let desk = try desk(relay, at: path, isNod: false)
     defer { desk.close() }
     let chat = try #require(Chat(path))
-    #expect(chat.ask(ask) == "")
+    #expect(await chat.ask(ask) == "")
     #expect(relay.calls.isEmpty)
     chat.end()
   }
 
   @Test
-  func thisProgramIsNotNod() throws {
+  func thisProgramIsNotNod() async throws {
     let path = socketPath()
     let desk = try PlanDesk(
       path: path, relay: StandInRelay(),
       rules: .init(isChat: { _ in true }, account: { nil }, tokenLimit: { 0 }))
     defer { desk.close() }
     let chat = try #require(Chat(path))
-    #expect(chat.ask(ask) == "")
+    #expect(await chat.ask(ask) == "")
     chat.end()
   }
 
@@ -144,12 +151,12 @@ struct PlanDeskTests {
     "{\"signOut\":true}", "{\"signIn\":true}", "{}", "nonsense", "", "[1]", "{\"run\":true}",
     "{\"chat\":\"x\"}",
   ])
-  func nothingElseIsOffered(message: String) throws {
+  func nothingElseIsOffered(message: String) async throws {
     let (relay, path) = (StandInRelay(), socketPath())
     let desk = try desk(relay, at: path)
     defer { desk.close() }
     let chat = try #require(Chat(path))
-    #expect(chat.ask(message) == "")
+    #expect(await chat.ask(message) == "")
     #expect(relay.calls.isEmpty)
     chat.end()
   }
@@ -160,14 +167,14 @@ struct PlanDeskTests {
     let desk = try desk(relay, at: path)
     defer { desk.close() }
     let chat = try #require(Chat(path))
-    _ = chat.ask(ask)
-    #expect(chat.ask(ask) == "")
+    _ = await chat.ask(ask)
+    #expect(await chat.ask(ask) == "")
     try await until("the key ends") { relay.calls == ["open 42", "close k"] }
     chat.end()
   }
 
   @Test
-  func whoCannotUseThePlanHearsWhy() throws {
+  func whoCannotUseThePlanHearsWhy() async throws {
     let cases: [(ChatGPTAccount?, String, String)] = [
       (nil, ask, "signedOut"),
       (ChatGPTAccount(email: nil, canUsePlan: false), ask, "noPlan"),
@@ -178,7 +185,7 @@ struct PlanDeskTests {
       let (relay, path) = (StandInRelay(), socketPath())
       let desk = try desk(relay, at: path, account: account)
       let chat = try #require(Chat(path))
-      #expect(chat.ask(question)?.contains(answer) == true, "\(answer)")
+      #expect(await chat.ask(question)?.contains(answer) == true, "\(answer)")
       #expect(relay.calls.isEmpty)
       chat.end()
       desk.close()
@@ -186,13 +193,13 @@ struct PlanDeskTests {
   }
 
   @Test
-  func tooLongALineEndsTheConnection() throws {
+  func tooLongALineEndsTheConnection() async throws {
     let path = socketPath()
     let desk = try desk(StandInRelay(), at: path)
     defer { desk.close() }
     let chat = try #require(Chat(path))
     chat.write(String(repeating: "x", count: 5000))
-    #expect(chat.read() == "")
+    #expect(await chat.read() == "")
     chat.end()
   }
 
@@ -224,10 +231,10 @@ struct PlanDeskTests {
     #expect(FileManager.default.createFile(atPath: flag.path, contents: nil))
     try await until("it opens") { FileManager.default.fileExists(atPath: path) }
     let chat = try #require(Chat(path))
-    _ = chat.ask(ask)
+    _ = await chat.ask(ask)
     try FileManager.default.removeItem(at: flag)
     try await until("it closes") { relay.calls.last == "close k" }
-    #expect(chat.read() == "" && Chat(path) == nil)
+    #expect(await chat.read() == "" && Chat(path) == nil)
     chat.end()
   }
 }

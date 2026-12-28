@@ -72,9 +72,10 @@
     ) async throws -> PlanPass {
       let key = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }).base64URL
       chats[key] = Chat(limit: limit, notify: notify)
-      let listening =
-        listening
-        ?? Task { try await PlanListener.start { [weak self] in self?.accept($0) ?? $0.cancel() } }
+      let accept: @Sendable (NWConnection) -> Void = { [weak self] in
+        self?.accept($0) ?? $0.cancel()
+      }
+      let listening = listening ?? Task { try await PlanListener.start(accept) }
       self.listening = listening
       do {
         let port = try await listening.value.port
