@@ -129,7 +129,8 @@ struct NodSavedStartTests {
                 try? await Task.sleep(for: .seconds(5))
                 return false
               }
-              wasFirst.setValue(await group.next() == true)
+              let isAnnounced = await group.next() == true
+              wasFirst.setValue(isAnnounced)
               group.cancelAll()
             }
           })
