@@ -1,6 +1,18 @@
 import GraphcodeKit
 import SwiftUI
 
+private struct NodIsOpenKey: EnvironmentKey {
+  static var defaultValue: Binding<Bool> { .constant(false) }
+}
+
+extension EnvironmentValues {
+  /// Whether a long message is shown whole. The list keeps it, as a row away from the screen is gone.
+  var nodIsOpen: Binding<Bool> {
+    get { self[NodIsOpenKey.self] }
+    set { self[NodIsOpenKey.self] = newValue }
+  }
+}
+
 /// A message from another loop, where it arrived, under its sender's name, so it is never
 /// taken for the person's words or for Nod's. A reply Nod drafted waits below it.
 struct NodInlineMailCard: View {
@@ -19,10 +31,32 @@ struct NodInlineMailCard: View {
     case answeringMyself
   }
 
+  /// A message with more lines than this shows the first `foldTo`.
+  static let foldAbove = 10
+  static let foldTo = 6
+
   @State private var composing = Composing.none
   @State private var text = ""
+  @State private var height: CGFloat = 0
 
-  @Environment(\.nodMarkdownStyle) private var style
+  @Environment(\.nodMarkdownStyle) private var chatStyle
+  @Environment(\.nodMarks) private var marks
+  @Environment(\.nodIsOpen) private var isOpen
+
+  private var style: NodMarkdownStyle {
+    var style = chatStyle
+    style.isBoxed = true
+    return style
+  }
+
+  /// Half a line is room for what a chip adds to its line.
+  static func folds(height: CGFloat, line: CGFloat) -> Bool {
+    height > line * (CGFloat(foldAbove) + 0.5)
+  }
+
+  private var isLong: Bool { Self.folds(height: height, line: style.body.lineHeight) }
+  /// What a search found must be on screen.
+  private var isFolded: Bool { isLong && !isOpen.wrappedValue && marks.current == nil }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -30,7 +64,22 @@ struct NodInlineMailCard: View {
       if !mail.body.isEmpty {
         NodMarkdownView(markdown: NodMarkdown(mail.body, style: style, keepsLineBreaks: true))
           .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 8)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: {
+            height = $0
+          }
+          .frame(
+            maxHeight: isFolded ? style.body.lineHeight * CGFloat(Self.foldTo) : nil,
+            alignment: .top
+          )
+          .clipped()
+          .padding(.top, 5)
+        if isLong, marks.current == nil {
+          Button(isOpen.wrappedValue ? "Show less" : "Show all") { isOpen.wrappedValue.toggle() }
+            .buttonStyle(NodLinkButtonStyle())
+            .padding(.top, 5)
+        }
       }
       if mail.kind == .mail {
         reply
@@ -42,7 +91,8 @@ struct NodInlineMailCard: View {
         .padding(.top, 8)
       }
     }
-    .padding(EdgeInsets(top: 14, leading: 16, bottom: 12, trailing: 16))
+    .environment(\.nodMarkdownStyle, style)
+    .padding(EdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14))
     .background(
       RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
         .fill(NodTokens.Palette.surfaceRaised)
@@ -67,7 +117,7 @@ struct NodInlineMailCard: View {
         Text(NodMoment.time(receivedAt)).font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
       }
     }
-    .font(.nod(size: 13))
+    .font(.nod(size: 12.5))
     .lineLimit(1)
   }
 
@@ -92,10 +142,10 @@ struct NodInlineMailCard: View {
             Spacer()
             open
           }
-          .padding(.top, 12)
+          .padding(.top, 9)
         }
       case .editingDraft, .answeringMyself:
-        NodNoteEditor(text: $text).padding(.top, 12)
+        NodNoteEditor(text: $text).padding(.top, 9)
         HStack(spacing: 8) {
           Button("Send reply", action: send)
             .buttonStyle(NodButtonStyle(weight: .primary))
@@ -103,7 +153,7 @@ struct NodInlineMailCard: View {
             .disabled(text.allSatisfy(\.isWhitespace))
           Button("Cancel") { composing = .none }.buttonStyle(NodButtonStyle(weight: .plain))
         }
-        .padding(.top, 12)
+        .padding(.top, 9)
       }
     }
   }
@@ -111,11 +161,11 @@ struct NodInlineMailCard: View {
   private func drafted(_ draft: NodEvent.MailDraft) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       Rectangle().fill(NodStyle.hairline).frame(height: 1)
-      NodNeedsYou(text: "Nod drafted a reply").padding(.top, 12)
+      NodNeedsYou(text: "Nod drafted a reply").padding(.top, 9)
       NodMarkdownView(markdown: NodMarkdown(draft.text, style: style, keepsLineBreaks: true))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: NodTokens.Width.paragraph, alignment: .leading)
-        .padding(.top, 6)
+        .padding(.top, 4)
       HStack(spacing: 8) {
         Button("Send reply") { onSendReply(draft, draft.text) }
           .buttonStyle(NodButtonStyle(weight: .primary))
@@ -126,9 +176,9 @@ struct NodInlineMailCard: View {
         Spacer(minLength: 0)
         open
       }
-      .padding(.top, 12)
+      .padding(.top, 9)
     }
-    .padding(.top, 12)
+    .padding(.top, 9)
   }
 
   @ViewBuilder private var open: some View {

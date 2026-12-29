@@ -191,11 +191,11 @@ struct NodReviewCard: View {
         store.send(.delegate(.show(.diff(hunk.file))))
       }
     }
-    .padding(EdgeInsets(top: 10, leading: 14, bottom: 14, trailing: 14))
+    .padding(EdgeInsets(top: 9, leading: 14, bottom: 12, trailing: 14))
   }
 
   private var comment: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 9) {
       NodCardField(
         placeholder: draft.line == nil ? "What should be different" : "About this line",
         text: $store.hunkComment.sending(\.hunkCommentChanged),
@@ -206,6 +206,6 @@ struct NodReviewCard: View {
         NodCardButton(title: "Cancel", weight: .plain) { store.send(.hunkCommentCancelled) }
       }
     }
-    .padding(EdgeInsets(top: 4, leading: 14, bottom: 14, trailing: 14))
+    .padding(EdgeInsets(top: 4, leading: 14, bottom: 12, trailing: 14))
   }
 }

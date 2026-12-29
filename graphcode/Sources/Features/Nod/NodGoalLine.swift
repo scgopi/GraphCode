@@ -222,7 +222,7 @@ struct NodNeedsYou: View {
   var body: some View {
     HStack(spacing: 7) {
       Circle().fill(NodStyle.attention).frame(width: 6, height: 6)
-      Text(text).font(.nod(size: 12.5, weight: .semibold))
+      Text(text).font(.nod(size: 12, weight: .semibold))
     }
     .foregroundStyle(NodStyle.attentionInk)
     .fixedSize()

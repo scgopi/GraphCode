@@ -9,7 +9,7 @@ struct NodCard<Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) { content }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(EdgeInsets(top: 13, leading: 16, bottom: 12, trailing: 14))
+      .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
           .fill(NodTokens.Palette.surfaceRaised)
@@ -30,16 +30,16 @@ struct NodNoticeCard: View {
   var body: some View {
     NodCard {
       Text(notice.title)
-        .font(.nod(size: 14, weight: .semibold))
+        .font(.nod(size: 13, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
       Text(notice.message)
-        .font(.nod(size: 13))
-        .lineSpacing(4)
+        .font(NodTokens.Typography.cardNote.scaledFont)
+        .lineSpacing(NodTokens.Typography.cardNote.scaledLineSpacing)
         .foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 3)
+        .padding(.top, 2)
       NodFlowRow(spacing: 8) { buttons }
-        .padding(.top, 12)
+        .padding(.top, 11)
       if let detail = notice.detail { whatWentWrong(detail) }
     }
     .accessibilityElement(children: .contain)

@@ -8,7 +8,7 @@ import { LinkedCodexSignIn } from "./linkedSignIn";
 import { serveGraphcodeTools } from "../src/mcpHttp";
 import { applyUnified, editsOf } from "../src/patch";
 import { folder, type Person } from "./engineChat";
-import { until } from "./fakeEngine";
+import { tick, until } from "./fakeEngine";
 import { standInCodex, type StandIn } from "./standInCodex";
 
 setDefaultTimeout(30_000);
@@ -246,6 +246,13 @@ describe("an edit", () => {
     const c = await said(codex({ turn }, allow));
     expect(c.of("failure")[0]?.message).toContain(words);
     await until(() => c.sent("turn/interrupt").length === 1);
+  });
+
+  test("a turn that is over before the answer to its start is stopped once", async () => {
+    const c = await said(codex({ isAtOnce: true, turn: async ({ command }) => void (await command("c", "touch a", { isUnasked: true })) }, allow));
+    await until(() => c.sent("turn/interrupt").length > 0);
+    await tick(200);
+    expect(c.sent("turn/interrupt")).toHaveLength(1);
   });
 
   test("a turn that is said to begin twice is stopped once", async () => {
