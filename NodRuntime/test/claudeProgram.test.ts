@@ -472,7 +472,7 @@ describe("what Claude costs, against what Anthropic charged", () => {
 
 describe("what Claude Code says about costs, late or not at all", () => {
   /** A Claude Code whose every word the test says; each question about costs waits for its answer. */
-  function scripted() {
+  function scripted(mostWaitMs?: number) {
     const runs: { sent: unknown[]; say: (message: object) => void; answers: ((dollars: number | undefined) => void)[] }[] = [];
     const query = (({ prompt }: { prompt: AsyncIterable<unknown> }) => {
       const words: object[] = [];
@@ -496,7 +496,7 @@ describe("what Claude Code says about costs, late or not at all", () => {
           ),
       });
     }) as never;
-    const engine = new ClaudeEngine({ apiKey: "k", configDir: folder(), query });
+    const engine = new ClaudeEngine({ apiKey: "k", configDir: folder(), query, mostWaitMs });
     closing.push(() => engine.close());
     const costs: (number | undefined)[] = [];
     const turn = () => engine.runTurn("go", [], { usage: ({ costUSD }: { costUSD?: number }) => costs.push(costUSD) } as never);
@@ -520,15 +520,57 @@ describe("what Claude Code says about costs, late or not at all", () => {
     expect(costs).toEqual([2]);
   });
 
-  test("a message goes out when Claude Code cannot say it", async () => {
-    const { engine, runs, turn } = scripted();
+  /** An unattended loop that cost 50 dollars before, runs for 10 cents, and may spend one dollar. */
+  async function oldLoop(first: "in time" | "late" | "never" | "throws") {
+    const { engine, runs } = scripted(50);
+    const c = chat(engine, undefined, { resume: "x", loopType: "timed", unattended: true, settings: { spendCapUSD: 1 } });
+    closing.push(() => c.runtime.close());
+    await c.runtime.start();
+    const [run] = runs;
+    if (first === "in time") run!.answers[0]!(50);
+    if (first === "throws") run!.answers[0]!(undefined);
+    let answered = 1;
+    const one = async (total: number) => {
+      const running = c.say("go");
+      await until(() => run!.sent.length === answered, 5000);
+      run!.say(stop);
+      await until(() => run!.answers.length > answered, 5000);
+      run!.answers[answered++]!(total);
+      await settled();
+      run!.say(result(total));
+      await running;
+    };
+    await one(50.1);
+    if (first === "late") run!.answers[0]!(50);
+    await settled();
+    await one(50.2);
+    expect(c.of("failure")).toEqual([]);
+    return c.of("usage").map(({ costUSD }) => Number(costUSD!.toFixed(2)));
+  }
+
+  test("a late word on the old cost still counts, and the cap does not take the old cost for new", async () => {
+    expect(await oldLoop("in time")).toEqual([0.1, 0.1, 0.2, 0.2]);
+    expect(await oldLoop("late")).toEqual([0, 0, 0.2, 0.2]);
+  });
+
+  test.each(["never", "throws"] as const)("without a word on the old cost (%s) one step is missed, and the cap does not take the old cost for new", async (first) => {
+    expect(await oldLoop(first)).toEqual([0, 0, 0.1, 0.1]);
+  });
+
+  test("a chat whose cost was never known gives nothing to the next Claude Code", async () => {
+    const { engine, runs, costs, turn } = scripted(50);
     await engine.start({ cwd: folder(), resume: "x" });
     const running = turn();
-    runs[0]!.answers[0]!(undefined);
+    await Bun.sleep(80);
+    runs[0]!.say(result(50.1));
+    await running;
+    await engine.rewind("entry");
+    const next = turn();
+    runs[1]!.answers[0]!(50.1);
     await settled();
-    expect(runs[0]!.sent).toHaveLength(1);
-    runs[0]!.say(result(1));
-    expect((await running).failure).toBeUndefined();
+    runs[1]!.say(result(50.2));
+    await next;
+    expect(costs.map((cost) => Number(cost?.toFixed(2)))).toEqual([0, 0.1]);
   });
 
   test("a message stopped while it waits is not sent", async () => {

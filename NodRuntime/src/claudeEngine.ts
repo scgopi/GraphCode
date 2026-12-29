@@ -88,6 +88,8 @@ export interface ClaudeEngineOptions {
   configDir: string;
   /** Where requests go instead of Anthropic; only tests set it. */
   baseURL?: string;
+  /** How long a message waits for the cost of a resumed chat; only tests set it. */
+  mostWaitMs?: number;
   /** Claude Code to run; the SDK's bundled build when absent. */
   executable?: string;
   /** The SDK's `query`; tests pass a fake to see the options a session opens with. */
@@ -125,7 +127,8 @@ export class ClaudeEngine implements Engine {
   private spentBefore = NOTHING;
   /** Claude Code's own totals: they go on from what a resumed conversation cost, if it was saved. */
   private totals = NOTHING;
-  private totalsAtOpen = NOTHING;
+  /** Undefined while nobody knows it, which is not the same as nothing. */
+  private totalsAtOpen?: Spent = NOTHING;
   private opened: Promise<void> = Promise.resolve();
   private isCounting = false;
   private countsAgain = false;
@@ -200,6 +203,7 @@ export class ClaudeEngine implements Engine {
   private open(conversation: Partial<Options>): void {
     const start = this.start_!;
     this.settle();
+    if (conversation.resume) this.totalsAtOpen = undefined;
     this.words = projectWords(start.cwd);
     this.inbox = new Inbox();
     const options: Options = {
@@ -540,10 +544,23 @@ export class ClaudeEngine implements Engine {
     }
   }
 
-  /** What a resumed conversation cost before belongs to an earlier session. */
+  /**
+   * What a resumed conversation cost before belongs to an earlier session. The message waits for the
+   * answer only so long, but a late one still counts: it was asked for before anything was sent.
+   */
   private async readTotalsAtOpen(q: Query): Promise<void> {
-    const totals = await askTotals(q);
-    if (this.q === q && totals) this.totals = this.totalsAtOpen = totals;
+    const answer = askTotals(q).then((totals) => {
+      if (this.q !== q || !totals) return;
+      if (!this.totalsAtOpen || totals.cost < this.totalsAtOpen.cost) this.totalsAtOpen = totals;
+      this.takeTotals(totals);
+    });
+    await this.within(answer);
+  }
+
+  private async within<T>(answer: Promise<T>): Promise<T | undefined> {
+    let timer: Timer | undefined;
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, this.options.mostWaitMs ?? MOST_WAIT_MS)));
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
   }
 
   /** Asks Claude Code what was spent, helpers and compacting included, so that the cap holds in the middle of a turn. */
@@ -554,7 +571,7 @@ export class ClaudeEngine implements Engine {
     while (this.countsAgain && this.q) {
       this.countsAgain = false;
       const q: Query = this.q;
-      const totals = await askTotals(q);
+      const totals = await this.within(askTotals(q));
       if (this.q !== q || !totals) continue;
       this.takeTotals(totals);
       this.turn?.callbacks.usage(this.usageReport());
@@ -565,10 +582,12 @@ export class ClaudeEngine implements Engine {
   private takeTotals(totals: Spent): void {
     // A result after a crash can hold nothing, and an answer can come after a newer one.
     if (totals.cost >= this.totals.cost && totals.input >= this.totals.input) this.totals = totals;
+    // Better to miss one step than to take everything the chat ever cost for new.
+    this.totalsAtOpen ??= totals;
   }
 
   private spent(): Spent {
-    return combine(this.spentBefore, combine(this.totals, this.totalsAtOpen, -1));
+    return combine(this.spentBefore, combine(this.totals, this.totalsAtOpen ?? this.totals, -1));
   }
 
   private settle(): void {
@@ -590,15 +609,11 @@ function totalsOf(cost: number, models: Record<string, ModelUsage> = {}): Spent 
 }
 
 async function askTotals(q: Query): Promise<Spent | undefined> {
-  let timer: Timer | undefined;
   try {
-    const late = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, MOST_WAIT_MS)));
-    const usage = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), late]);
-    return usage && totalsOf(usage.session.total_cost_usd, usage.session.model_usage);
+    const { session } = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+    return totalsOf(session.total_cost_usd, session.model_usage);
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
