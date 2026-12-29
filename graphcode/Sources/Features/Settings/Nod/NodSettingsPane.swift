@@ -192,8 +192,9 @@ struct NodSettingsPane: View {
       Text("Shell allowlist")
     } footer: {
       Text(
-        "Commands matching a pattern run without asking, and their asks can be allowed from "
-          + "the canvas card. A * never covers a private place, a file being written or a "
+        "With Claude, commands matching a pattern run without asking. Copilot, Codex and "
+          + "Antigravity do not use this list: there you allow a command when it asks, once "
+          + "or for that chat. A * never covers a private place, a file being written or a "
           + "second command. Unattended types (Timed, and Composite children) can't stop to "
           + "ask. A command they'd have to ask about fails the run and shows up on the card. "
           + "It never waits silently."
@@ -406,8 +407,10 @@ extension NodSettings.EditPolicy {
       "Edits are staged, not written. A hunk lands in the loop's worktree only when you "
         + "accept it."
     case .auto:
-      "Edits arrive already accepted and stay reviewable until the turn ends. Nod also decides "
-        + "what is set to Ask or Draft for me, and stops for you only when something is risky or unclear."
+      "Edits arrive already accepted and stay reviewable until the turn ends. Copilot, Codex and "
+        + "Antigravity decide themselves when to ask you about a command, and stay on Ask unless "
+        + "messages to other loops are set to Send. With Claude, Nod decides, and stops for you "
+        + "only when something is risky or unclear."
     }
   }
 }
