@@ -286,6 +286,71 @@ extension SideFilePageTests {
         "/x/codex"))
   }
 
+  private func readsFolder(_ site: Site, limit: SideFilePage.Limit = .init()) -> Bool {
+    SideFilePage(path: site.page, limit: limit).readsFolder
+  }
+
+  @Test
+  func aLinkToSomethingHiddenLeavesOnlyTheFile() throws {
+    for links in [
+      [("site/notes.js", "site/.env")], [("site/sub/keys", "site/.keys")],
+      [("site/x", "site/sub"), ("site/sub/notes", "site/.env")],
+      [("site/a.js", "site/b.js"), ("site/b.js", "site/.env")],
+      [("site/nowhere.js", "site/gone.js")],
+    ] {
+      let site = try Site()
+      defer { site.remove() }
+      #expect(readsFolder(site))
+      for (name, target) in links { try site.link(name, to: target) }
+      #expect(!readsFolder(site), "\(links)")
+    }
+  }
+
+  @Test
+  func ordinaryLinksAndLinksInHiddenFoldersLeaveTheFolder() throws {
+    let site = try Site()
+    defer { site.remove() }
+    try site.link("site/plain.js", to: "site/near.js")
+    try site.link("site/also", to: "site/sub")
+    try site.link("site/.keys/env", to: "site/.env")
+    #expect(readsFolder(site))
+  }
+
+  @Test
+  func aFolderThatCannotBeSearchedLeavesOnlyTheFile() throws {
+    let site = try Site()
+    defer { site.remove() }
+    #expect(!readsFolder(site, limit: .init(entries: 5)))
+    #expect(!readsFolder(site, limit: .init(time: .zero)))
+    let sub = site.folder.appendingPathComponent("sub").path
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sub)
+    #expect(!readsFolder(site))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sub)
+    #expect(readsFolder(site))
+  }
+
+  @Test
+  func reloadLooksAgainAndForgetsWhatThePageCouldRead() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    let first = page.webView
+    #expect(await ask(page, Self.found) == "near deep 7 rgb(1, 2, 3)")
+    try site.link("site/notes.js", to: "site/.env")
+    page.reload()
+    try await until("alone") { page.file?.readsFolder == false && !page.isLoading }
+    try await loaded(page)
+    #expect(await ask(page, Self.found) == " 0 rgb(0, 0, 0)")
+    #expect(page.webView !== first)
+    #expect(page.webView.window === window && first.superview == nil)
+    #expect(page.address == "index.html" && page.title == "Report")
+    let picture = site.folder.appendingPathComponent("picture.png").absoluteString
+    _ = await ask(page, "document.getElementById('picture').src = '\(picture)'; 1")
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await ask(page, "document.getElementById('picture').naturalWidth") == "0")
+  }
+
   @Test
   func onlyTheButtonShowsAFileAsAPage() async throws {
     let store = TestStore(initialState: SideFilesFeature.State()) {

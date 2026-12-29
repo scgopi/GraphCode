@@ -30,7 +30,7 @@ struct SideBrowserPick: Equatable, Sendable {
 @MainActor
 @Observable
 final class SideBrowserPage: NSObject {
-  let webView: SideWebView
+  private(set) var webView: SideWebView
   private(set) var address = ""
   private(set) var title = ""
   private(set) var isLoading = false
@@ -55,12 +55,20 @@ final class SideBrowserPage: NSObject {
   private static let pickMessage = "picked"
 
   init(dataStore: WKWebsiteDataStore, pictures: URL) {
+    self.pictures = pictures
+    webView = Self.view(dataStore)
+    super.init()
+    follow(webView)
+  }
+
+  private static func view(_ dataStore: WKWebsiteDataStore) -> SideWebView {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = dataStore
-    self.pictures = pictures
-    webView = SideWebView(frame: .zero, configuration: configuration)
-    super.init()
-    configuration.userContentController.add(
+    return SideWebView(frame: .zero, configuration: configuration)
+  }
+
+  private func follow(_ webView: SideWebView) {
+    webView.configuration.userContentController.add(
       Relay(self), contentWorld: Self.world, name: Self.pickMessage)
     webView.navigationDelegate = self
     webView.uiDelegate = self
@@ -73,6 +81,22 @@ final class SideBrowserPage: NSObject {
       webView.observe(\.canGoBack) { [weak self] _, _ in self?.refresh() },
       webView.observe(\.canGoForward) { [weak self] _, _ in self?.refresh() },
     ]
+  }
+
+  /// A view keeps what it was once allowed to read.
+  private func startOver() {
+    let old = webView
+    observations = []
+    old.stopLoading()
+    old.navigationDelegate = nil
+    old.uiDelegate = nil
+    let new = Self.view(.nonPersistent())
+    new.frame = old.frame
+    new.autoresizingMask = old.autoresizingMask
+    new.onClicked = old.onClicked
+    old.superview?.replaceSubview(old, with: new)
+    webView = new
+    follow(new)
   }
 
   /// WebKit changes these on the main thread, which key-value observing cannot say.
@@ -110,7 +134,15 @@ final class SideBrowserPage: NSObject {
       }.value
       let rule = page.readsFolder ? await SideFilePage.hiddenFilesRule() : nil
       guard !Task.isCancelled else { return }
+      let before = file
       file = page
+      if before?.readsFolder == true {
+        if before == page, webView.url != nil {
+          webView.reload()
+          return
+        }
+        startOver()
+      }
       if page.readsFolder, let rule {
         webView.configuration.userContentController.add(rule)
         webView.loadFileURL(
@@ -126,7 +158,7 @@ final class SideBrowserPage: NSObject {
 
   func reload() {
     error = nil
-    if let file, !file.readsFolder || webView.url == nil { return openFile(file.path) }
+    if let file { return openFile(file.path) }
     if webView.url == nil, let url = URL(string: address) { open(url) } else { webView.reload() }
   }
 

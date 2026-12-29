@@ -19,14 +19,15 @@ struct SideFilePage: Equatable, Sendable {
   /// A page reads everything below its folder, so the folder may neither hold nor lie in a place
   /// that keeps private things.
   init(
-    path: String, home: String = NSHomeDirectory(), settings: [String] = Self.settingsFolders()
+    path: String, home: String = NSHomeDirectory(), settings: [String] = Self.settingsFolders(),
+    limit: Limit = Limit()
   ) {
     self.path = path
     let real = Self.real(path)
     file = URL(fileURLWithPath: real, isDirectory: false)
     let folder = (real as NSString).deletingLastPathComponent
     let library = (home as NSString).appendingPathComponent("Library")
-    let isHidden = (real as NSString).pathComponents.contains { $0.hasPrefix(".") }
+    let isHidden = Self.isHidden(real)
     let isLinkedFromElsewhere =
       Self.real((path as NSString).deletingLastPathComponent) != folder
     // The second way to `/Users` is by the data disk, which passes itself off as part of `/`.
@@ -37,7 +38,54 @@ struct SideFilePage: Equatable, Sendable {
     let isInPrivatePlace = ([library] + settings).contains { Self.holds($0, folder) }
     readsFolder =
       !isHidden && !isLinkedFromElsewhere && !holdsPrivatePlace && !isInPrivatePlace
-      && !Self.isDiskRoot(folder)
+      && !Self.isDiskRoot(folder) && Self.hasOnlyOpenLinks(folder, limit)
+  }
+
+  /// How long a folder is searched for links.
+  struct Limit {
+    var entries = 20_000
+    var time = Duration.milliseconds(300)
+  }
+
+  /// Whether no link below the folder leads to anything hidden. `false` as well when that could
+  /// not be found out. Such a link opens the whole folder's hidden files to a page, as one path
+  /// has too many spellings to block them one by one.
+  private static func hasOnlyOpenLinks(_ folder: String, _ limit: Limit) -> Bool {
+    let end = ContinuousClock.now + limit.time
+    var left = limit.entries
+    var folders = [folder]
+    while let each = folders.popLast() {
+      guard let listing = opendir(each) else { return false }
+      defer { closedir(listing) }
+      errno = 0
+      while let entry = readdir(listing) {
+        left -= 1
+        guard left >= 0, ContinuousClock.now < end else { return false }
+        let name = withUnsafePointer(to: &entry.pointee.d_name) {
+          $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
+            String(cString: $0)
+          }
+        }
+        let path = each + "/" + name
+        switch Int32(entry.pointee.d_type) {
+        case DT_LNK:
+          guard let target = realpath(path, nil) else { return false }
+          defer { free(target) }
+          if isHidden(String(cString: target)) { return false }
+        case DT_DIR:
+          if !name.hasPrefix(".") { folders.append(path) }
+        case DT_UNKNOWN: return false
+        default: break
+        }
+        errno = 0
+      }
+      guard errno == 0 else { return false }
+    }
+    return true
+  }
+
+  private static func isHidden(_ path: String) -> Bool {
+    (path as NSString).pathComponents.contains { $0.hasPrefix(".") }
   }
 
   static func settingsFolders(
