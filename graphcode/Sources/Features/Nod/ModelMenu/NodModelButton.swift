@@ -18,8 +18,8 @@ struct NodModelButton: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 7) {
-        NodProviderLogo(engine: choice.engine, size: 14)
         HStack(spacing: 0) {
+          Text("\(choice.engine.tabName) · ").foregroundStyle(NodStyle.secondary).fixedSize()
           Text(Self.shown(name, on: choice.engine, isCompact: isCompact)).truncationMode(.tail)
           if problem == nil, let level { Text(", \(level.title)").fixedSize() }
         }
@@ -56,7 +56,7 @@ struct NodModelButton: View {
 
   private var bill: String { NodPickerWords.inlineBilled(choice.engine) }
 
-  /// In a narrow pane the maker's name goes first; the logo says where the model comes from.
+  /// In a narrow pane the maker's name goes first; the provider stands before it.
   static func shown(_ name: String, on engine: NodEngine, isCompact: Bool) -> String {
     guard isCompact, engine != .claudeAgentSDK, name.hasPrefix("Claude ") else { return name }
     return String(name.dropFirst("Claude ".count))

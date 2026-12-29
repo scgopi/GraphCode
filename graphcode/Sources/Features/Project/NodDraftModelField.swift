@@ -19,7 +19,6 @@ struct NodDraftModelField: View {
   var body: some View {
     Button(action: toggle) {
       HStack(spacing: 8) {
-        NodProviderLogo(engine: start.engine, size: 16)
         Text(words).lineLimit(1)
         Text(start.engine.title).foregroundStyle(NodStyle.secondary).lineLimit(1).layoutPriority(-1)
         Spacer(minLength: 4)

@@ -23,8 +23,8 @@ enum NodPickerWords {
     return level.detail
   }
 
-  static func stillUses(_ model: String, isForm: Bool) -> String {
-    "This \(isForm ? "loop" : "chat") still uses \(model)"
+  static func stillUses(_ model: String, from engine: NodEngine, isForm: Bool) -> String {
+    "This \(isForm ? "loop" : "chat") still uses \(model), from \(engine.title)"
   }
 
   static func changing(to engine: NodEngine) -> String {

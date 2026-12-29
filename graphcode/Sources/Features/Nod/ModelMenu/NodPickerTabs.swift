@@ -1,21 +1,22 @@
 import GraphcodeKit
 import SwiftUI
 
-/// Favorites, the providers and the plus. The names go when they do not all fit.
+/// Favorites, the providers and the plus. Where the names do not fit with less room between
+/// them either, the row scrolls.
 struct NodPickerTabs: View {
   let model: NodPickerModel
-  let isNarrow: Bool
 
   private var picker: NodModelPicker { model.picker }
 
   var body: some View {
     HStack(spacing: 3) {
-      if isNarrow {
-        crowded
-      } else {
-        ViewThatFits(in: .horizontal) {
-          tabs(names: true)
-          crowded
+      ViewThatFits(in: .horizontal) {
+        tabs(padding: 9)
+        tabs(padding: 6)
+        ScrollViewReader { proxy in
+          ScrollView(.horizontal, showsIndicators: false) { tabs(padding: 6) }
+            .onAppear { proxy.scrollTo(picker.tab) }
+            .onChange(of: picker.tab) { _, tab in proxy.scrollTo(tab) }
         }
       }
       Spacer(minLength: 0)
@@ -29,18 +30,7 @@ struct NodPickerTabs: View {
     .accessibilityLabel("Providers")
   }
 
-  private var crowded: some View {
-    ViewThatFits(in: .horizontal) {
-      tabs(names: false)
-      ScrollViewReader { proxy in
-        ScrollView(.horizontal, showsIndicators: false) { tabs(names: false) }
-          .onAppear { proxy.scrollTo(picker.tab) }
-          .onChange(of: picker.tab) { _, tab in proxy.scrollTo(tab) }
-      }
-    }
-  }
-
-  private func tabs(names: Bool) -> some View {
+  private func tabs(padding: CGFloat) -> some View {
     HStack(spacing: 3) {
       tab(.favorites) { isOpen in
         Image(systemName: isOpen ? "star.fill" : "star").font(.nod(size: 13))
@@ -48,7 +38,14 @@ struct NodPickerTabs: View {
       }
       ForEach(picker.facts.offers) { offer in
         tab(.provider(offer.engine)) { isOpen in
-          provider(offer.engine, showsName: names || isOpen, isOpen: isOpen)
+          HStack(spacing: 5) {
+            Text(offer.engine.tabName)
+              .font(.nod(size: 12.5, weight: isOpen ? .semibold : .regular))
+            if let sign = picker.sign(of: offer.engine) { NodPickerSign(sign: sign) }
+          }
+          .fixedSize()
+          .padding(.horizontal, padding)
+          .frame(height: 32)
         }
       }
     }
@@ -75,32 +72,11 @@ struct NodPickerTabs: View {
     .accessibilityLabel(words)
     .accessibilityAddTraits(isOpen ? .isSelected : [])
   }
+}
 
-  @ViewBuilder
-  private func provider(_ engine: NodEngine, showsName: Bool, isOpen: Bool) -> some View {
-    let sign = picker.sign(of: engine)
-    if showsName {
-      HStack(spacing: 6) {
-        NodProviderLogo(engine: engine)
-        Text(engine.tabName).font(.nod(size: 12.5, weight: isOpen ? .semibold : .regular))
-        if let sign { NodPickerSign(sign: sign).padding(.leading, -1) }
-      }
-      .fixedSize()
-      .padding(.horizontal, 9)
-      .frame(height: 32)
-    } else {
-      NodProviderLogo(engine: engine)
-        .frame(width: 32, height: 32)
-        .overlay(alignment: .bottomTrailing) {
-          if let sign {
-            NodPickerSign(sign: sign)
-              .padding(2)
-              .background(Circle().fill(NodTokens.Palette.surfaceMenu))
-              .offset(x: 2, y: 2)
-          }
-        }
-    }
-  }
+extension NodEngine {
+  /// Where there is little room.
+  var tabName: String { self == .copilotSDK ? "Copilot" : title }
 }
 
 /// Each has its own shape, so none depends on its color.

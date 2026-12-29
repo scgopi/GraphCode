@@ -85,7 +85,6 @@ struct NodModelPicker: Equatable {
 
   struct Foot: Equatable {
     enum Icon: Equatable {
-      case logo(NodEngine)
       case chat, clock
     }
 
@@ -345,8 +344,8 @@ struct NodModelPicker: Equatable {
 
   var foot: Foot {
     let stillUses = Foot(
-      icon: .logo(facts.engine),
-      line: NodPickerWords.stillUses(title(of: facts.inUse), isForm: facts.isForm))
+      line: NodPickerWords.stillUses(
+        title(of: facts.inUse), from: facts.engine, isForm: facts.isForm))
     guard let marked else {
       guard case .provider(let engine) = tab, !isSearching else { return stillUses }
       if isReady(engine), !isUsedUp(engine), isLocked(engine) { return locked(engine) }

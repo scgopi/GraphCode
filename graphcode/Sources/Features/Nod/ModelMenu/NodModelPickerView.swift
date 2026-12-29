@@ -23,7 +23,7 @@ struct NodModelPickerView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      NodPickerTabs(model: model, isNarrow: isNarrow)
+      NodPickerTabs(model: model)
       line
       search
       line
@@ -222,7 +222,6 @@ struct NodModelPickerView: View {
           ForEach(Array(zip(picker.facts.offers, model.connectButtons).enumerated()), id: \.offset)
           { index, item in
             HStack(spacing: 12) {
-              NodProviderLogo(engine: item.0.engine, size: 18)
               VStack(alignment: .leading, spacing: 0) {
                 Text(item.0.title).font(.nod(size: 13)).foregroundStyle(NodStyle.ink)
                   .frame(minHeight: 18)
@@ -313,19 +312,15 @@ struct NodModelPickerView: View {
 
   private func footLine(_ foot: NodModelPicker.Foot, _ words: String) -> some View {
     HStack(alignment: .top, spacing: 8) {
-      Group {
-        switch foot.icon {
-        case .logo(let engine): NodProviderLogo(engine: engine, size: 14)
-        case .chat: Image(systemName: "bubble.left").font(.nod(size: 11.5))
-        case .clock: Image(systemName: "clock").font(.nod(size: 12))
-        case nil: EmptyView()
-        }
+      if let icon = foot.icon {
+        Image(systemName: icon == .chat ? "bubble.left" : "clock")
+          .font(.nod(size: icon == .chat ? 11.5 : 12))
+          .frame(width: 14, height: 18)
+          .accessibilityHidden(true)
       }
-      .frame(width: 14, height: 18)
-      .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 8) {
         Text(words)
-          .font(.nod(size: foot.icon == .logo(picker.facts.engine) ? 12 : 12.5))
+          .font(.nod(size: foot.icon == nil ? 12 : 12.5))
           .foregroundStyle(
             foot.newLoops == nil && foot.detail == nil ? NodStyle.body : NodStyle.ink
           )

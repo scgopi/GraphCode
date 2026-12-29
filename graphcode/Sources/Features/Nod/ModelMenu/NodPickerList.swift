@@ -35,7 +35,6 @@ struct NodPickerRow: View {
           .foregroundStyle(NodStyle.ink)
           .opacity(row.isInUse ? 1 : 0)
           .frame(width: 14)
-        if row.provider != nil { NodProviderLogo(engine: row.choice.engine, size: 15) }
         Self.marked(row.name, model.picker.query)
           .font(.nod(size: 13, weight: row.isInUse ? .semibold : .regular))
           .foregroundStyle(row.isEnabled ? NodStyle.ink : NodStyle.muted)

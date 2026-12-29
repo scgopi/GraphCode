@@ -333,6 +333,14 @@ struct NodModelPickerTests {
   }
 
   @Test
+  func theMenuSaysOnceWhoseModelIsStillInUse() {
+    var picker = NodModelPicker(facts: facts())
+    picker.open(.connect)
+    #expect(picker.foot.line == "This chat still uses Sonnet, Medium, from Claude")
+    #expect(picker.foot.icon == nil)
+  }
+
+  @Test
   func theNarrowButtonDropsTheMakersNameFirst() {
     let name = "Claude Opus 5.5"
     #expect(NodModelButton.shown(name, on: .copilotSDK, isCompact: true) == "Opus 5.5")
