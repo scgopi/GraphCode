@@ -49,6 +49,28 @@ export function readPast(path: string): Past {
   return past;
 }
 
+const signs = new Set<NodEvent["type"]>(["sessionStarted", "rewound", "assistantText", "thinking", "toolCall"]);
+
+/**
+ * Whether the log shows this conversation from its beginning, and no answer in it. A log that was
+ * lost or cut does not, though every resume adds a `sessionStarted`.
+ */
+export function isUnanswered(path: string, conversationID: string): boolean {
+  let isThis = false;
+  let isBegun = false;
+  let isAnswered = false;
+  let isRewound = false;
+  eachRecord<NodEvent>(path, signs, (event) => {
+    if (event.type === "sessionStarted") {
+      isThis = event.conversationID === conversationID;
+      // Going back to the first message opens another conversation, which is not called new.
+      if (isThis && (!event.resumed || isRewound)) isBegun = true;
+    } else if (event.type !== "rewound" && isThis) isAnswered = true;
+    isRewound = event.type === "rewound";
+  });
+  return isBegun && !isAnswered;
+}
+
 interface Said {
   turn: number;
   who: string;

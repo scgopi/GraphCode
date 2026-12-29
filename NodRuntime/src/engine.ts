@@ -8,6 +8,10 @@ export interface EngineStart {
   effort?: NodEffort;
   /** Continue this conversation instead of starting one. */
   resume?: string;
+  /** On a resume, the `endMark` the conversation had when it was opened. */
+  beginning?: string;
+  /** On a resume, whether the log shows no answer in this conversation. Reads the log. */
+  isUnanswered?: () => boolean;
   /** Start as a copy of this conversation (a fork); engines that can't fork start fresh. */
   forkFrom?: string;
   /** A turn's `mark`: the copy ends there instead of at the newest message. */
