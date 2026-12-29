@@ -262,7 +262,7 @@ struct NodChatFeature {
         if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
           state.isContextNoticeDismissed = false
         }
-        // Asks are numbered from the start in each run, so nothing chosen for one may meet another.
+        // An older Nod numbers its asks from the start in each run: nothing chosen may meet another.
         if transcript.runs != state.transcript.runs {
           state.card = NodCardDraft()
           state.rulesToKeep = [:]
