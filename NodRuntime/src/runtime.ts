@@ -19,7 +19,7 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { holdsOneOf, isInOneOf, ownFolders, providerHomes } from "./ownFolders";
+import { holdsOneOf, isInOneOf, ownFolders, settingsHomes } from "./ownFolders";
 import { isInside, PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
@@ -234,7 +234,7 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
-      isOwnFile: (path) => isInOneOf(isInside(options.cwd, path) ? this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)) : [...this.ownFolders, ...providerHomes()], path),
+      isOwnFile: (path) => isInOneOf(isInside(options.cwd, path) ? this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)) : [...this.ownFolders, ...settingsHomes()], path),
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
