@@ -6,9 +6,14 @@
 #
 #   scripts/check-vendors.sh path/to/nod
 set -eu
-folder=$1
+folder=${1%/}
 github=VEKTX9H2N7
 anthropic=Q6L2SF6YDW
+# One processor's, the one Copilot's runtime is for.
+case $(lipo -archs "$folder/copilot-runtime" 2>/dev/null) in
+  x86_64) rg=ripgrep/bin/darwin-x64/rg ;;
+  *) rg=ripgrep/bin/darwin-arm64/rg ;;
+esac
 
 fail() { echo "check-vendors: $1" >&2; exit 1; }
 
@@ -21,12 +26,13 @@ check() {
 
 check copilot-runtime "$github" GitHub
 check runtime.node "$github" GitHub
+check "$rg" "$github" GitHub
 check claude "$anthropic" Anthropic
 
-for file in "$folder"/*; do
-  case ${file##*/} in
-    graphcode-nod | copilot-runtime | runtime.node | claude) ;;
-    *) fail "${file##*/} is not known here: add it with its vendor's team, or as our own" ;;
+find "$folder" ! -type d | while IFS= read -r file; do
+  case ${file#"$folder"/} in
+    graphcode-nod | copilot-runtime | runtime.node | "$rg" | claude) ;;
+    *) fail "${file#"$folder"/} is not known here: add it with its vendor's team, or as our own" ;;
   esac
 done
 echo "check-vendors: GitHub's and Anthropic's signatures are in place"

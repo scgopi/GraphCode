@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts a packed graphcode-nod on a clean, older Linux: the program itself, then a chat
-# without any sign-in, which reaches the Copilot runtime and must say that a sign-in is missing.
+# Starts a packed graphcode-nod on a clean, older Linux: the program itself, a search in a chat
+# with a stand-in for GitHub, then a chat without any sign-in, which reaches the Copilot runtime and must say that a sign-in is missing.
 set -euo pipefail
 
 arch="" artifact_dir=""
@@ -23,6 +23,7 @@ trap 'rm -rf "$root"' EXIT
 tar -xzf "$artifact_dir/$name.tar.gz" -C "$root"
 (cd "$root/$name" && sha256sum -c SHA256SUMS)
 grep -q 'Copyright GitHub' "$root/$name/LICENSE-copilot.txt"
+grep -q 'Andrew Gallant' "$root/$name/LICENSE-copilot.txt"
 
 export HOME="$root/home" GRAPHCODE_SUPPORT_DIR="$root/home/.graphcode"
 mkdir -p "$GRAPHCODE_SUPPORT_DIR"
@@ -30,6 +31,10 @@ mkdir -p "$GRAPHCODE_SUPPORT_DIR"
 echo "verify-nod: ok   graphcode-nod --help"
 sh "$(dirname "${BASH_SOURCE[0]}")/../../NodRuntime/scripts/check-program.sh" "$root/$name/graphcode-nod"
 echo "verify-nod: ok   takes no settings from the folder it starts in"
+
+BUN_BE_BUN=1 "$root/$name/graphcode-nod" "$(dirname "${BASH_SOURCE[0]}")/../../NodRuntime/scripts/check-search.ts" \
+  "$root/$name/graphcode-nod"
+echo "verify-nod: ok   Copilot searches with the ripgrep in the archive"
 
 said="$(timeout 120 "$root/$name/graphcode-nod" --list-models --engine copilot 2>&1 || true)"
 echo "verify-nod: without a sign-in: ${said:0:600}"
