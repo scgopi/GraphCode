@@ -27,6 +27,10 @@ export interface AgyStandIn {
   /** What a conversation offers, in place of the commands of Nod's agent. */
   offers?: string[] | null;
   mode?: string;
+  /** Whether it offers its own Auto, as it does only with its command sandbox on. */
+  offersAuto?: boolean;
+  /** Whether it offers its Auto and then does not change to it. */
+  refusesAuto?: boolean;
   models?: { value: string; name: string }[];
   /** Whether the hook does not run before the model is asked. */
   isSilent?: boolean;
@@ -74,7 +78,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const choices = () => [
     { id: "model", currentValue: values.model, options: models },
     { id: "thought_level", currentValue: values.thought_level, options: ["low", "medium", "high", "xhigh"].map((value) => ({ value, name: value })) },
-    { id: "mode", currentValue: values.mode, options: [] },
+    { id: "mode", currentValue: values.mode, options: setup.offersAuto && process.argv.includes("--sandbox") ? [{ value: "default" }, { value: "auto" }] : [{ value: "default" }] },
   ];
 
   const request = (method: string, params: object) =>
@@ -172,6 +176,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
       case "session/resume":
         return opened(params.sessionId);
       case "session/set_config_option":
+        if (setup.refusesAuto && params.value === "auto") return send({ id, error: { code: -32603, message: "Auto is not rolled out to you yet" } });
         values[params.configId] = params.value;
         return send({ id, result: { configOptions: choices() } });
       case "session/prompt": {

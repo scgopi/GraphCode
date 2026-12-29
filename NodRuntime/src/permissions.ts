@@ -36,10 +36,14 @@ export interface ProviderStep {
   needsPerson?: boolean;
   /** What the turn this step belongs to was begun in, where that lasts until it ends. */
   mode?: Approvals;
+  /** The provider decides after Nod: only what Nod refuses, or knows already, is settled here. */
+  isUndecided?: boolean;
 }
 
 export type GateVerdict =
   | { verdict: "allow"; byPerson?: boolean }
+  /** Nod has nothing against it, so it is the provider's to decide. */
+  | { verdict: "open" }
   /** An edit inside the worktree: allowed, but through the hunk stager. */
   | { verdict: "stage" }
   | { verdict: "deny"; message: string }
@@ -160,12 +164,13 @@ export class PermissionGate {
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
     const asksPerson = isPlanning && intent.kind === "mcp";
     const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
+    const isOpen = isUndecided && isAuto;
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
@@ -180,6 +185,7 @@ export class PermissionGate {
         this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
         return { verdict: "allow" };
       }
+      if (isOpen && !asksPerson) return { verdict: "open" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };
@@ -189,6 +195,7 @@ export class PermissionGate {
         if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
         return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
+        if (isOpen && isInside(this.options.worktree, intent.path)) return { verdict: "open" };
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
