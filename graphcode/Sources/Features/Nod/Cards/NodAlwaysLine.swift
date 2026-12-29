@@ -61,7 +61,11 @@ enum NodAlwaysWords {
 
   /// The button, where Nod keeps the answer in memory only.
   static func title(_ ask: NodEvent.PermissionAsked) -> String {
-    ask.kind == .mcpTool && ask.always == "chat" ? "Always this tool, in this chat" : untilRestart
+    isForOneTool(ask) ? "Always this tool, in this chat" : untilRestart
+  }
+
+  private static func isForOneTool(_ ask: NodEvent.PermissionAsked) -> Bool {
+    ask.kind == .mcpTool && ask.always == "chat"
   }
 
   /// What "Always" covers, said before anybody agrees. `nil` when there is something to choose.
@@ -70,7 +74,7 @@ enum NodAlwaysWords {
     let rules = NodAlwaysRule.rules(for: ask)
     guard rules.count < 2 else { return nil }
     guard let rule = rules.first else {
-      return ask.kind == .mcpTool
+      return isForOneTool(ask)
         ? "Always covers \(unlisted(ask)), in this chat until Nod restarts."
         : "\(title(ask)) covers \(unlisted(ask)), in this chat only."
     }
