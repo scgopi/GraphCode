@@ -21,7 +21,8 @@ function gate(overrides: Partial<NodSettings> = {}, unattended = false) {
     log,
     onAwaiting: (a) => awaiting.push(a),
   });
-  return { gate: g, records, awaiting };
+  const asked = () => records.findLast((r) => r.type === "permissionAsked")!.askID;
+  return { gate: g, records, awaiting, asked };
 }
 
 describe("allowlist patterns", () => {
@@ -120,37 +121,47 @@ describe("PermissionGate", () => {
   });
 
   test("a network command is asked about as network, even when plain shell is allowed", async () => {
-    const { gate: g, records } = gate({ shell: "always", network: "ask" });
+    const { gate: g, records, asked } = gate({ shell: "always", network: "ask" });
     const verdict = g.check({ kind: "shell", command: "swift package resolve" });
     await tick();
     const ask = records.find((r) => r.type === "permissionAsked");
-    expect(ask).toMatchObject({ askID: "p1", kind: "network", subject: "swift package resolve", answerableFromCard: false });
-    g.resolve("p1", "deny");
+    expect(ask).toMatchObject({ kind: "network", subject: "swift package resolve", answerableFromCard: false });
+    g.resolve(asked(), "deny");
     expect((await verdict).verdict).toBe("deny");
   });
 
   test("an ask waits for its answer, reports awaiting, and logs the resolution", async () => {
-    const { gate: g, records, awaiting } = gate();
+    const { gate: g, records, awaiting, asked } = gate();
     let settled = false;
     const verdict = g.check({ kind: "shell", command: "git status" }).then((v) => ((settled = true), v));
     await tick(5);
     expect(settled).toBe(false);
     expect(g.openAsks).toBe(1);
     expect(records.at(-1)).toMatchObject({ type: "permissionAsked", kind: "shell", answerableFromCard: true });
-    g.resolve("p1", "allowOnce");
+    g.resolve(asked(), "allowOnce");
     expect(await verdict).toEqual({ verdict: "allow" });
-    expect(records.at(-1)).toMatchObject({ type: "permissionResolved", askID: "p1", decision: "allowOnce" });
+    expect(records.at(-1)).toMatchObject({ type: "permissionResolved", askID: asked(), decision: "allowOnce" });
     expect(awaiting).toEqual([true, false]);
   });
 
   test("always allow stops asking about that subject for the rest of the session", async () => {
-    const { gate: g, records } = gate();
+    const { gate: g, records, asked } = gate();
     const first = g.check({ kind: "shell", command: "make bundle" });
     await tick();
-    g.resolve("p1", "alwaysAllow");
+    g.resolve(asked(), "alwaysAllow");
     await first;
     expect(await g.check({ kind: "shell", command: "make bundle" })).toEqual({ verdict: "allow" });
     expect(records.filter((r) => r.type === "permissionAsked").length).toBe(1);
+  });
+
+  test("an answer meant for another run of Nod opens nothing", async () => {
+    const [before, now] = [gate(), gate()];
+    void before.gate.check({ kind: "shell", command: "make a" });
+    void now.gate.check({ kind: "shell", command: "make b" });
+    await tick();
+    expect(() => now.gate.resolve(before.asked(), "alwaysAllow")).toThrow("no open ask");
+    expect(now.gate.openAsks).toBe(1);
+    expect(now.records.at(-1)!.type).toBe("permissionAsked");
   });
 
   test("an unattended loop fails instead of waiting", async () => {
@@ -173,13 +184,13 @@ describe("PermissionGate", () => {
   });
 
   test("denyAll answers every open ask, so a stopped turn never hangs on one", async () => {
-    const { gate: g } = gate();
+    const { gate: g, asked } = gate();
     const a = g.check({ kind: "shell", command: "make a" });
     const b = g.check({ kind: "fetch", url: "https://x" });
     await tick();
     g.denyAll();
     expect([(await a).verdict, (await b).verdict]).toEqual(["deny", "deny"]);
-    expect(() => g.resolve("p1", "allowOnce")).toThrow("no open ask p1");
+    expect(() => g.resolve(asked(), "allowOnce")).toThrow("no open ask");
   });
 });
 

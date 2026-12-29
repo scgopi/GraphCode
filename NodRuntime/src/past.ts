@@ -202,7 +202,7 @@ function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<stri
 
 function editedFiles(path: string): string[] {
   const hunks: { file: string; isMade: boolean }[] = [];
-  // Every process counts its hunks from h1 again.
+  // In older logs every process counts its hunks from h1 again.
   const newest = new Map<string, { isMade: boolean }>();
   eachRecord<NodEvent>(path, edits, (event) => {
     if (event.type === "hunkStaged") {
