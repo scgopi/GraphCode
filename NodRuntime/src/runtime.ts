@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
+import { askIDs } from "./askIDs";
 import type { Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
@@ -182,7 +183,7 @@ export class NodRuntime {
   private helpers = new Map<string, { title: string; line?: string; at: number }>();
   /** Questions and same-file asks the person has not answered; a stop ends them all. */
   private waiting = new Map<string, { end: () => void; answer: (reply: unknown) => void }>();
-  private asked = 0;
+  private readonly nextAskID = askIDs();
   private readonly claims: EditClaims;
   /** Files the person let this chat change although another one is changing them. */
   private shared = new Set<string>();
@@ -1128,8 +1129,7 @@ export class NodRuntime {
     const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
     if (this.unattended) return { message: `Nobody is here to answer. ${decide}` };
     if (questions.length === 0) return { message: decide };
-    this.asked += 1;
-    const askID = `q${turn}-${this.asked}`;
+    const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });
     const answers = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined);
     const given = (answers ?? []).filter((a) => a.choices.length > 0);
@@ -1153,8 +1153,7 @@ export class NodRuntime {
     let decision: NodConflictDecision = "wait";
     const asks = !this.unattended && !(other === "loop" && this.settings().editsInWorktree === "auto");
     if (asks) {
-      this.asked += 1;
-      const askID = `c${turn}-${this.asked}`;
+      const askID = this.nextAskID("c");
       this.options.log.append({
         type: "conflictAsked",
         turn,
