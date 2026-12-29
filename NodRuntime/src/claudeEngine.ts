@@ -5,17 +5,21 @@ import { extname, isAbsolute, resolve } from "node:path";
 import {
   query,
   type HookCallback,
+  type HookJSONOutput,
   type ModelInfo,
   type ModelUsage,
   type Options,
+  type PreToolUseHookInput,
   type PermissionResult,
   type Query,
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnvironment } from "./credentials";
-import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import { readOr } from "./codexApprovals";
 import { claudeMcpServers } from "./mcpServers";
+import type { ProviderVerdict } from "./permissions";
 import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
 import { summarizeResult } from "./tools";
@@ -82,6 +86,9 @@ interface ActiveTurn {
   failure?: EngineFailure;
   interrupted: boolean;
   isThinking?: boolean;
+  /** What the person allowed after Claude had refused it, each once. */
+  allowedAnyway: string[];
+  hasLeftAuto?: boolean;
   resolve: (result: TurnResult) => void;
 }
 
@@ -96,6 +103,8 @@ export interface ClaudeEngineOptions {
   mostWaitMs?: number;
   /** Claude Code to run; the SDK's bundled build when absent. */
   executable?: string;
+  /** Rules of an organisation; only tests set them. */
+  managed?: Options["managedSettings"];
   /** The SDK's `query`; tests pass a fake to see the options a session opens with. */
   query?: typeof query;
 }
@@ -104,6 +113,12 @@ const EMPTY = "empty";
 const COPY = "copy:";
 const NOT_FOUND = /No conversation found with session ID/;
 const GONE = "Claude Code no longer has this conversation, so Nod can not go on with it. What was said is still here to read. Open a new chat to go on.";
+const REVIEWED = "GraphCode Nod reviews this tool call";
+const NO_AUTO = "Claude has no Auto for this model, or your organisation does not allow it, so this chat stays on Ask.";
+const HOOK_SECONDS = 86_400;
+const unknownTool = (tool: string) => `Nod does not know the tool ${tool}, so it was not run.`;
+const callKey = (tool: string, input: unknown) => JSON.stringify([tool, input]);
+
 const isEntry = (mark: string) => mark !== EMPTY && !mark.startsWith(COPY);
 
 const TITLE = "GraphCode Nod";
@@ -112,9 +127,10 @@ const KEY_REJECTED = "The Anthropic API key was rejected. Update it in Settings 
 
 /**
  * The Claude Agent SDK engine: one long-lived streaming-input query per session, so
- * turns share a Claude Code process. Every gated tool is forced through `canUseTool` by
+ * turns share a Claude Code process. In Ask every gated tool is forced through `canUseTool` by
  * a PreToolUse "ask", which is what makes Nod's gate authoritative over the human's own
- * Claude Code allow rules; steering rides the PostToolUse hook's `additionalContext`.
+ * Claude Code allow rules. In Auto that hook refuses what Nod refuses and leaves the rest to
+ * Claude. Steering rides the PostToolUse hook's `additionalContext`.
  */
 export class ClaudeEngine implements Engine {
   readonly kind = "claude" as const;
@@ -146,6 +162,10 @@ export class ClaudeEngine implements Engine {
   private words = "";
   /** Where the shell stood when a tool was about to run, by the tool's use. */
   private shellFolders = new Map<string, string>();
+  private approvals: Approvals = "ask";
+  /** Files as they were before an edit that Claude decides about, by the tool's use. */
+  private before = new Map<string, { path: string; text: string | undefined }>();
+  onProblem?: (message: string) => void;
   /** The helpers at work, each with the tool call that started it. */
   private helpers = new Map<string, string>();
   private thinkingBlocks = 0;
@@ -215,7 +235,8 @@ export class ClaudeEngine implements Engine {
       cwd: start.cwd,
       model: this.model,
       ...conversation,
-      permissionMode: "default",
+      permissionMode: this.approvals === "auto" ? "auto" : "default",
+      askWhenAutoModeCannotCheck: true,
       // Without one Claude Code asks a model for a title that nobody sees.
       title: TITLE,
       // Claude Code gets new tools with new versions, and some run commands. Only those Nod knows are offered.
@@ -230,11 +251,14 @@ export class ClaudeEngine implements Engine {
       // Only what Nod mounts: the project's .mcp.json minus disabledMCPServers, read by the runtime.
       mcpServers: start.mcp ? claudeMcpServers(start.mcp) : {},
       strictMcpConfig: true,
-      canUseTool: (tool, input, { signal, toolUseID }) => this.canUseTool(tool, input, toolUseID, signal),
+      canUseTool: (tool, input, { signal, toolUseID, decisionReason }) => this.canUseTool(tool, input, toolUseID, signal, decisionReason),
       hooks: {
-        PreToolUse: [{ hooks: [this.preToolUse] }],
+        // These wait for the person and for other loops. A hook that fails would otherwise let the step through.
+        PreToolUse: [{ hooks: [this.preToolUse], timeout: HOOK_SECONDS, onFailure: "block" }],
         PostToolUse: [{ hooks: [this.postToolUse] }],
+        PermissionDenied: [{ hooks: [this.refusedByClaude], timeout: HOOK_SECONDS }],
       },
+      ...(this.options.managed ? { managedSettings: this.options.managed } : {}),
       env: this.environment(),
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
@@ -248,7 +272,7 @@ export class ClaudeEngine implements Engine {
   async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     if (!this.options.apiKey) return { lastMessage: "", failure: { kind: "signInExpired", message: NO_KEY } };
     // A conversation nobody has written in yet does not exist, and cannot be resumed.
-    if (!this.q) this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
+    this.reopen();
     this.mark = this.endMark;
     const result = await this.oneTurn(text, attachments, callbacks);
     if (!isNotFound(result)) return result;
@@ -264,9 +288,27 @@ export class ClaudeEngine implements Engine {
     return isNotFound(again) ? gone : again;
   }
 
+  private reopen(): void {
+    if (!this.q) this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
+  }
+
+  /** Claude Code refuses Auto for a model that has none, and where an organisation forbids it. */
+  async setApprovals(approvals: Approvals): Promise<string | undefined> {
+    if (!this.options.apiKey || (approvals === "ask" && this.approvals === "ask")) return undefined;
+    this.reopen();
+    if (approvals === "ask") {
+      await this.q!.setPermissionMode("default");
+      this.approvals = "ask";
+      return undefined;
+    }
+    const refused = await this.q!.setPermissionMode("auto").then((answer) => answer?.mode !== "auto", () => true);
+    this.approvals = refused ? "ask" : "auto";
+    return refused ? NO_AUTO : undefined;
+  }
+
   private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, allowedAnyway: [], resolve };
       this.turn = turn;
       void this.opened.then(() => {
         if (this.turn !== turn) return;
@@ -400,7 +442,7 @@ export class ClaudeEngine implements Engine {
     await this.consumer?.catch(() => {});
   }
 
-  private preToolUse: HookCallback = async (input) => {
+  private preToolUse: HookCallback = async (input, _, { signal }) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     if (HELPER_TOOLS.has(input.tool_name)) {
       // One left in the background would answer after the turn, when nobody listens any more.
@@ -411,35 +453,94 @@ export class ClaudeEngine implements Engine {
       return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } };
     }
     if (FREE_TOOLS.has(input.tool_name)) return {};
+    if (input.permission_mode === "auto") return this.beforeClaude(input, signal);
+    this.leftAuto();
     if (input.cwd) this.shellFolders.set(input.tool_use_id, input.cwd);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "ask",
-        permissionDecisionReason: "GraphCode Nod reviews this tool call",
+        permissionDecisionReason: REVIEWED,
       },
     };
   };
 
   private postToolUse: HookCallback = async (input) => {
     if (input.hook_event_name !== "PostToolUse") return {};
-    const steer = this.turn?.callbacks.takeSteer();
-    return steer ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steer } } : {};
+    const words = [this.kept(input.tool_use_id), this.turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
+    return words ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: words } } : {};
   };
 
-  private async canUseTool(tool: string, input: Record<string, unknown>, id: string, signal: AbortSignal): Promise<PermissionResult> {
+  /** In Auto: Nod looks first, and leaves to Claude what it has nothing against. */
+  private async beforeClaude({ tool_name, tool_input, tool_use_id, cwd }: PreToolUseHookInput, signal: AbortSignal): Promise<HookJSONOutput> {
+    const decided = (permissionDecision: "allow" | "deny", permissionDecisionReason?: string): HookJSONOutput => ({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision, ...(permissionDecisionReason ? { permissionDecisionReason } : {}) },
+    });
+    const { turn } = this;
+    if (!turn) return decided("deny", "No turn is running.");
+    const request = this.requestFor(tool_name, tool_input as Record<string, unknown>, cwd);
+    if (!request) return decided("deny", unknownTool(tool_name));
+    const verdict = await unlessStopped(signal, turn.callbacks.authorize({ ...request, provider: { mode: "auto", isUndecided: true } }));
+    if (!verdict.allow) {
+      if (verdict.interrupt) void this.interrupt();
+      return decided("deny", verdict.message);
+    }
+    const at = turn.allowedAnyway.indexOf(callKey(tool_name, tool_input));
+    if (at >= 0) turn.allowedAnyway.splice(at, 1);
+    const isOpen = verdict.next === "provider";
+    if (isOpen && request.intent.kind === "edit" && request.intent.path) this.before.set(tool_use_id, { path: request.intent.path, text: readOr(request.intent.path) });
+    return isOpen && at < 0 ? {} : decided("allow");
+  }
+
+  /** An edit Claude made without asking, which can be taken back like any other. */
+  private kept(id: string): string | undefined {
+    const file = this.before.get(id);
+    if (!file || !this.before.delete(id)) return undefined;
+    const after = readOr(file.path);
+    return after === file.text ? undefined : (this.turn?.callbacks.edited([{ path: file.path, before: file.text, after }]) ?? undefined);
+  }
+
+  /** The person may allow what Claude refused. Claude then tries the same step again. */
+  private refusedByClaude: HookCallback = async (input, _, { signal }) => {
+    const { turn } = this;
+    if (input.hook_event_name !== "PermissionDenied" || !turn?.callbacks.reviewed) return {};
+    this.before.delete(input.tool_use_id);
+    const request = this.requestFor(input.tool_name, input.tool_input as Record<string, unknown>, input.cwd);
+    if (!request) return {};
+    const isAllowed = await unlessStopped(signal, turn.callbacks.reviewed({ by: "Claude", intent: request.intent, allow: false, reason: input.reason }), false);
+    if (!isAllowed || turn !== this.turn || turn.interrupted) return {};
+    turn.allowedAnyway.push(callKey(input.tool_name, input.tool_input));
+    return { hookSpecificOutput: { hookEventName: "PermissionDenied", retry: true } };
+  };
+
+  private leftAuto(): void {
+    if (this.approvals !== "auto" || !this.turn || this.turn.hasLeftAuto) return;
+    this.turn.hasLeftAuto = true;
+    this.onProblem?.("Claude left its Auto, so Nod asks you.");
+  }
+
+  private requestFor(tool: string, input: Record<string, unknown>, cwd?: string): ToolRequest | undefined {
+    const request = toolRequest(tool, input, this.start_!.cwd);
+    if (cwd && request?.intent.kind === "shell") request.intent.cwd = cwd;
+    return request;
+  }
+
+  private async canUseTool(tool: string, input: Record<string, unknown>, id: string, signal: AbortSignal, reason?: string): Promise<PermissionResult> {
     const turn = this.turn;
     if (!turn) return { behavior: "deny", message: "No turn is running." };
     if (tool === "AskUserQuestion") return askQuestions(input, turn.callbacks);
-    const request = toolRequest(tool, input, this.start_!.cwd);
-    const cwd = this.shellFolders.get(id);
+    const request = this.requestFor(tool, input, this.shellFolders.get(id));
     this.shellFolders.delete(id);
-    if (cwd !== undefined && request?.intent.kind === "shell") request.intent.cwd = cwd;
-    if (!request) return { behavior: "deny", message: `Nod does not know the tool ${tool}, so it was not run.` };
+    this.before.delete(id);
+    if (!request) return { behavior: "deny", message: unknownTool(tool) };
+    // Nod's own question brings its reason, and so does Claude's judge. A rule of the organisation has none.
+    const needsPerson = reason === undefined;
+    const verdict: ProviderVerdict = { decision: "ask", reason: reason ?? "" };
+    const provider = reason === REVIEWED ? { mode: "ask" as const } : { needsPerson, ...(needsPerson ? {} : { mode: "auto" as const, verdict }) };
     const aborted = new Promise<PermissionResult>((resolve) =>
       signal.addEventListener("abort", () => resolve({ behavior: "deny", message: "The turn was stopped." }), { once: true }),
     );
-    const decided = turn.callbacks.authorize(request).then<PermissionResult>((authorization) =>
+    const decided = turn.callbacks.authorize({ ...request, provider }).then<PermissionResult>((authorization) =>
       authorization.allow
         ? { behavior: "allow", updatedInput: input }
         : { behavior: "deny", message: authorization.message, interrupt: authorization.interrupt },
@@ -722,6 +823,13 @@ function userMessage(text: string, attachments: NodAttachment[], cwd: string): S
     message: { role: "user", content: content.length === 1 ? (content[0]!.text as string) : (content as never) },
     parent_tool_use_id: null,
   };
+}
+
+function unlessStopped(signal: AbortSignal, answer: Promise<Authorization>): Promise<Authorization>;
+function unlessStopped<T>(signal: AbortSignal, answer: Promise<T>, stopped: T): Promise<T>;
+function unlessStopped(signal: AbortSignal, answer: Promise<unknown>, stopped: unknown = { allow: false, message: "The turn was stopped." }): Promise<unknown> {
+  if (signal.aborted) return Promise.resolve(stopped);
+  return Promise.race([answer, new Promise((resolve) => signal.addEventListener("abort", () => resolve(stopped), { once: true }))]);
 }
 
 /** Maps a Claude Code tool call onto the gate's vocabulary, computing an edit's result for staging. */

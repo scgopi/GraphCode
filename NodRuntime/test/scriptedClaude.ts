@@ -10,9 +10,11 @@ interface Tokens {
 
 /** Dollars for a million tokens, from Anthropic's list. */
 const prices: [RegExp, Tokens][] = [
-  [/haiku-4-5/, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 }],
-  // Anthropic lists 0.1 for a cache read; the Claude Code in this SDK reckons with 0.2.
-  [/sonnet-5-5/, { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 }],
+  // For a prompt of at most 100,000 tokens.
+  [/haiku-5-5/, { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }],
+  [/sonnet-5-[56]/, { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 }],
+  // The judge of Claude Code.
+  [/sonnet-5$/, { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 }],
   [/opus-5-[56]/, { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 }],
 ];
 
@@ -38,6 +40,12 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       const price = prices.find(([model]) => model.test(body.model))?.[1];
       if (!price) throw new Error(`no price for ${body.model}`);
       for (const kind of Object.keys(price) as (keyof Tokens)[]) billed += (tokens[kind] * price[kind]) / 1_000_000;
+      // Claude Code's own judge asks for its answer in one piece.
+      if (!body.stream) {
+        const said = "say" in step ? step.say : "";
+        const stop = (body.stop_sequences ?? []).find((word: string) => said.includes(word)) ?? null;
+        return Response.json({ id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: stop ? said.slice(0, said.indexOf(stop)) : said }], stop_reason: stop ? "stop_sequence" : "end_turn", stop_sequence: stop, usage: { input_tokens: tokens.input, output_tokens: tokens.output, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite } });
+      }
       const blocks: [object, object[]][] =
         isCut ? [[{ type: "text", text: "" }, [{ type: "text_delta", text: step.cut }]]]
         : "say" in step

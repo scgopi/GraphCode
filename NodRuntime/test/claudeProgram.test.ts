@@ -32,8 +32,8 @@ async function said(c: ReturnType<typeof claude>, first = "go") {
   return c;
 }
 
-/** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 4.5. */
-const haiku = (answers: number) => expect.closeTo((answers * (100 * 1 + 10 * 5)) / 1_000_000, 8);
+/** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 5.5. */
+const haiku = (answers: number) => expect.closeTo((answers * (100 * 0.1 + 10 * 0.5)) / 1_000_000, 8);
 
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `  line ${i + 1}`).join("\n") + "\n";
