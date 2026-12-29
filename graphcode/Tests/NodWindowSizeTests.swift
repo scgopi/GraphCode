@@ -338,7 +338,9 @@ struct NodWindowSizeTests {
     let size = CGSize(width: 1300, height: 800)
     let bench = try await open(Self.answer("Done."), in: folder(), size: size)
     defer { bench.window.close() }
-    for action in [SidePanelAction.opened(.files), .widened, .toggled, .latestChatOpened] {
+    for action in [
+      SidePanelAction.opened(.files), .widened, .toggled, .latestChatOpened, .newChatOpened,
+    ] {
       bench.store.send(.side(action))
       try await bench.settle()
       #expect(bench.window.frame.size == size, "\(action)")
@@ -370,5 +372,53 @@ struct NodWindowSizeTests {
       #expect(window.frame.size == CGSize(width: 640, height: 600))
       window.close()
     }
+  }
+}
+
+extension NodWindowSizeTests {
+  /// Wide enough for both, and so narrow that the panel covers the chat.
+  @Test(arguments: [1300, 640])
+  func aSecondSideChatIsATabAndHasTheKeyboard(_ width: Int) async throws {
+    let size = CGSize(width: width, height: 760)
+    var asked = NodLog(startingAt: Date())
+    asked.session()
+    asked.user("Why cents and not dollars?", id: "s1")
+    asked.turn(1)
+    asked.say("Cents are whole numbers, so nothing is lost by rounding.", turn: 1, id: "a1")
+    asked.endTurn(1)
+    let bench = try await open(
+      Self.answer("The cap is counted in cents now."), in: folder(), beside: .sideChat, size: size,
+      isAlone: true
+    ) { state in
+      state.isSideFocused = true
+      guard let first = state.layout.side.splitChat?.id else { return }
+      state.sideChats[id: first]?.transcript = asked.transcript
+      state.sideChats[id: first]?.draft = "And what about yen?"
+    }
+    defer { bench.window.close() }
+    let first = try #require(bench.store.splitChat?.id)
+    try await bench.settle()
+    try save(bench, "one-side-chat-\(width)")
+
+    bench.store.send(.side(.newChatOpened))
+    try await bench.settle()
+    try save(bench, "second-side-chat-\(width)")
+    #expect(bench.window.frame.size == size)
+    #expect(bench.store.layout.side.tabs.count == 2)
+    let second = try #require(bench.store.layout.side.selectedTabID)
+    #expect(
+      await eventually {
+        bench.view.layoutSubtreeIfNeeded()
+        return bench.window.firstResponder is NSTextView
+      })
+    let box = try #require(bench.window.firstResponder as? NSTextView)
+    box.insertText("Here", replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(bench.store.sideChats[id: second]?.draft == "Here")
+    #expect(bench.store.sideChats[id: first]?.draft == "And what about yen?")
+
+    bench.store.send(.side(.tabSelected(first)))
+    try await bench.settle()
+    try save(bench, "back-to-the-first-\(width)")
+    #expect(bench.store.sideChats[id: first]?.transcript == asked.transcript)
   }
 }
