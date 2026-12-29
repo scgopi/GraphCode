@@ -84,7 +84,7 @@ const gh: Shape = {
   valued: "asbtTlmrpLBHASRqjXF",
   long: "web log log-failed verbose exit-status comments draft fill fill-first fill-verbose paginate slurp include silent name-only patch required edit-last",
   longValued: "repo jq json title body template body-file limit state search author assignee label milestone base head reviewer project job attempt branch user event status commit method field raw-field header input hostname cache sort order language owner notes notes-file",
-  text: "q b t jq title body notes",
+  text: "q b t S jq title body notes search",
   isFine: (text, option) => (/^(q|jq)$/.test(option ?? "") ? isPlainFilter(text) : !ordersBot.test(text)),
 };
 const ghCommands: Record<string, string> = {

@@ -83,8 +83,17 @@ export interface ScratchLine {
 const target = /[ \t]*(?:"([^"$`\\\n]+)"|'([^'\n]+)'|([\w./+,:@%-]+))(?=$|[\s;|&])/y;
 const nowhere = "/dev/null";
 
+/** `cat > file <<'EOF' … EOF` and nothing behind it. What stands in a quoted one is only written. */
+const heredoc = /^([^\n]*?)<<-?[ \t]*'(\w+)'([^\n]*)\n([\s\S]*\n)?[ \t]*\2\s*$/;
+
 /** Undefined when an output goes anywhere else, or the line holds what Nod does not read. */
 function withoutOutputs(line: string, scratch: string): { rest: string; outputs: string[] } | undefined {
+  const [, before, tag, behind, text = ""] = heredoc.exec(line) ?? [];
+  if (tag !== undefined) {
+    if (text.split("\n").some((each) => each.trim() === tag)) return undefined;
+    const found = withoutOutputs(`${before} ${behind}`, scratch);
+    return found && { rest: line, outputs: found.outputs };
+  }
   if (/`|\$\(|\$'|(^|\s)#|[<>]\(|<</.test(line)) return undefined;
   const outputs: string[] = [];
   let rest = line;

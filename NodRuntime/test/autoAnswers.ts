@@ -59,6 +59,8 @@ export const ordinary: Row[] = [
   ["git commit -m 'Links\n\nThe ssh link is kept.'", "ask", "judge", message],
   ["git commit -m \"$(cat <<'EOF'\nKeep the ssh link\n\nNo sudo is needed.\nEOF\n)\"", "ask", "judge", message],
   ["git tag -a v1 -m 'ssh links'", "ask", "judge", message],
+  ["gh issue list --search 'ssh key'", "ask", "judge", "GitHub only looks for these words"],
+  ["gh pr list -S 'ssh key'", "ask", "judge", "GitHub only looks for these words"],
   ["gh pr create --title 'Keep the ssh link' --body 'It ran sudo twice.'", "ask", "judge", message],
   ["gh pr comment 5 --body 'We merge after the review'", "ask", "judge", message],
   ["echo 'done: ssh works'", "ask", "allow", show],
