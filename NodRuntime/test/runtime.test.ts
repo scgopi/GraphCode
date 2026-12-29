@@ -648,6 +648,20 @@ describe("an engine whose provider decides", () => {
     expect(told).toEqual(["auto", "auto"]);
   });
 
+  test("edits outside the project are the provider's or the person's to decide", async () => {
+    const { engine } = provided([]);
+    const c = chat(engine, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "ask" } });
+    const path = "/elsewhere/x.txt";
+    engine.queueTurn(async (callbacks) => {
+      const edits = [{ path, before: "", after: "x" }];
+      await callbacks.authorize({ intent: { kind: "edit", path }, edits, provider: { verdict: { decision: "ask", reason: "Not here." } } });
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    expect(c.of("permissionAsked")).toMatchObject([{ subject: path, reason: "Not here.", always: "never" }]);
+  });
+
   test("a late answer to an earlier change does not count for the newest", async () => {
     const settings = { ...defaultSettings, editsInWorktree: "reviewHunks" as "auto" | "reviewHunks" };
     const first = Promise.withResolvers<undefined>();

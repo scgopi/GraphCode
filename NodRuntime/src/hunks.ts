@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { basename, dirname, relative } from "node:path";
 import { askIDs } from "./askIDs";
 import { applyHunk, hunkHeader, hunks, hunkStats, type Hunk } from "./diff";
-import type { FileEdit } from "./engine";
+import type { EditedFile, FileEdit } from "./engine";
 import type { EventLog } from "./eventLog";
 import { realPath } from "./permissions";
 import type { NodHunkDecision } from "./protocol";
@@ -79,6 +79,13 @@ export class HunkStager {
     const result = outcome(staged, this.worktree);
     if (!result.allAccepted) for (const file of perFile) writeAccepted(file);
     return result;
+  }
+
+  /** Edits already on disk. They can be taken back like any other of the turn. */
+  recordEdits(edits: EditedFile[], turn: number): void {
+    for (const { path, before, after } of edits) {
+      for (const hunk of hunks(before ?? "", after ?? "")) this.stage(path, hunk, turn, true, before === undefined);
+    }
   }
 
   pending(): StagedHunk[] {

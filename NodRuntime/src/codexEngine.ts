@@ -1,15 +1,16 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { commandIntent, readOr, shownCommand, unwrap } from "./codexApprovals";
+import { approvalsOf, deniedEvent, isAsking, madeBy, reviewOf } from "./codexAuto";
 import { nodCodexHome, prepareCodexHome, type CodexSignIn } from "./codexHome";
 import { PlanSignIn } from "./codexPlan";
-import type { Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, TurnCallbacks, TurnResult } from "./engine";
+import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, InstalledEngine, programs, type InstalledEngineOptions } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { editsOf, type CodexChange } from "./patch";
-import { realPath } from "./permissions";
+import { namesOf, realPath } from "./permissions";
 import { stopProcessesSince } from "./processes";
 import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
@@ -28,6 +29,14 @@ interface Turn {
   steps: Map<string, string>;
   /** When the first command was approved, which is when Codex may have started one. */
   commandsSince?: number;
+  /** What Codex was told for this turn. A change counts from its next one. */
+  approvals: Approvals;
+  /** Stopped only to go on in Ask. */
+  isRenewed: boolean;
+  /** The end of what the stopped part had started. */
+  stopping?: Promise<void>;
+  /** What the person still has to say to a step that Codex refused. */
+  refusals: Promise<boolean>[];
   resolve(result: TurnResult): void;
 }
 
@@ -35,8 +44,8 @@ interface Turn {
 const BEGINNING = "beginning";
 
 const NOTES = `[graphcode] How commands and edits work here:
-- Commands run in a sandbox that cannot write files or use the network. For a command that has to do either, set sandbox_permissions to "require_escalated" from the start. A command that hides a failure (for example with "|| true") would otherwise do nothing and look as if it had worked.
-- The human approves commands and reviews edits. Change files with apply_patch, never with a shell command, so that they see the change.
+- Commands run in a sandbox that cannot use the network. Unless approvals are reviewed automatically, it cannot write files either. For a command that has to do what the sandbox forbids, set sandbox_permissions to "require_escalated" from the start. A command that hides a failure (for example with "|| true") would otherwise do nothing and look as if it had worked.
+- The human approves commands and reviews edits, or has Codex's own reviewer do it. When the human was asked, a message says so. Change files with apply_patch, never with a shell command, so that they see the change.
 - When a command or an edit is declined, the reason follows as a message. An edit may have been accepted in part: read the file again before you go on.`;
 
 export interface CodexOptions extends InstalledEngineOptions {
@@ -55,6 +64,7 @@ export class CodexEngine extends InstalledEngine {
   readonly kind = "codex";
   readonly canFork = true;
   readonly keepsInstructions = true;
+  readonly decidesAlone = true;
   private rpc?: RpcChild;
   private tools?: McpEndpoint;
   private servers = new Map<string, string>();
@@ -62,6 +72,7 @@ export class CodexEngine extends InstalledEngine {
   private isEmpty = true;
   private active?: Turn;
   private items = new Map<string, Params>();
+  private begunInAuto = new Set<string>();
   private approved = new Map<string, string | FileEdit[]>();
   private asked = new Map<string, (method: string, params: Params) => void>();
   private listing?: Params[];
@@ -71,6 +82,10 @@ export class CodexEngine extends InstalledEngine {
   private unsent: string[] = [];
   private steering: Promise<void> = Promise.resolve();
   private plans = 0;
+  private toldProblem?: string;
+  private approvals: Approvals = "ask";
+  /** What the person was asked about and allowed, until the agent hears of it. */
+  private answered: string[] = [];
   private readonly signIn: CodexSignIn;
 
   constructor(protected override readonly options: CodexOptions = {}) {
@@ -89,8 +104,12 @@ export class CodexEngine extends InstalledEngine {
     return this.begin();
   }
 
+  private get home(): string {
+    return this.options.home ?? nodCodexHome();
+  }
+
   private async connect(cwd: string): Promise<RpcChild> {
-    const home = this.options.home ?? nodCodexHome();
+    const { home } = this;
     prepareCodexHome(home);
     await this.signIn.prepare(home);
     const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...this.signIn.environment, CODEX_HOME: home });
@@ -154,11 +173,11 @@ export class CodexEngine extends InstalledEngine {
     };
   }
 
-  /** Every server asks for each call: one marked "auto" is let through on its own word that it only reads. */
+  /** Nod's own tools ask by themselves where they have to. Every other server asks for each call: one marked "auto" is let through on its own word that it only reads. */
   private mount(): Params {
     this.servers.clear();
     const mounted: Params = {
-      [serverName]: { url: this.tools!.url, http_headers: { Authorization: this.tools!.authorization }, default_tools_approval_mode: "prompt" },
+      [serverName]: { url: this.tools!.url, http_headers: { Authorization: this.tools!.authorization }, default_tools_approval_mode: "approve" },
     };
     for (const [name, server] of Object.entries(this.start_.mcp?.servers ?? {})) {
       const id = name.replace(/[^\w-]/g, "_");
@@ -214,8 +233,9 @@ export class CodexEngine extends InstalledEngine {
     return { conversationID: this.threadID, model: this.model };
   }
 
-  private checkHeld({ approvalPolicy, approvalsReviewer, sandbox }: Params): void {
-    if (approvalPolicy === "untrusted" && approvalsReviewer === "user" && sandbox?.type === "readOnly" && !sandbox.networkAccess) return;
+  /** Every conversation opens in Ask. A turn in Auto says so itself. */
+  private checkHeld(reply: Params): void {
+    if (isAsking(reply)) return;
     throw new EngineStop({
       kind: "engineUnavailable",
       message: "Codex did not agree to ask before everything it does, so Nod did not start it. Choose another model for this chat.",
@@ -229,6 +249,7 @@ export class CodexEngine extends InstalledEngine {
     this.listing = undefined;
     this.items.clear();
     this.approved.clear();
+    this.begunInAuto.clear();
     this.signIn.close?.();
     await rpc?.close();
     tools?.stop();
@@ -264,7 +285,7 @@ export class CodexEngine extends InstalledEngine {
   protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     this.mark = this.endMark ?? (this.isEmpty ? BEGINNING : undefined);
     this.signIn.beginRun?.();
-    return this.run(callbacks, () => this.say([...this.unsent.splice(0), text].join("\n\n"), attachments));
+    return this.run(callbacks, () => this.say([...this.answered.splice(0), ...this.unsent.splice(0), text].join("\n\n"), attachments));
   }
 
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
@@ -276,19 +297,33 @@ export class CodexEngine extends InstalledEngine {
 
   private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
     return new Promise((resolve) => {
-      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), resolve };
+      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], resolve };
       begin().catch((error) => this.finish(turnFailure({ message: error.message })));
     });
   }
 
   private async say(text: string, attachments: NodAttachment[] = []): Promise<void> {
-    const { turn } = await this.call("turn/start", {
-      threadId: this.threadID,
-      input: turnInput(text, attachments, this.start_.cwd),
-      model: this.model === "default" ? undefined : this.model,
-      ...(this.effort ? { effort: this.effort } : {}),
+    const { active } = this;
+    if (!active) return;
+    const begin = async (approvals: Approvals) => {
+      active.approvals = approvals;
+      const { turn } = await this.call("turn/start", {
+        threadId: this.threadID,
+        input: turnInput(text, attachments, this.start_.cwd),
+        model: this.model === "default" ? undefined : this.model,
+        ...(this.effort ? { effort: this.effort } : {}),
+        ...approvalsOf(approvals),
+      });
+      this.began(turn.id);
+    };
+    if (this.approvals === "ask") return begin("ask");
+    // The project's settings must still be off, which could have changed since the start.
+    await this.checkSettings(this.rpc!, this.start_.cwd, this.home);
+    await begin("auto").catch(async (error) => {
+      if (!(error instanceof RpcError)) throw error;
+      await begin("ask");
+      this.sayOnce(`Codex cannot use its Auto here, so Nod asks you. Codex says: ${error.message}`);
     });
-    this.began(turn.id);
   }
 
   private began(id: string): void {
@@ -296,7 +331,22 @@ export class CodexEngine extends InstalledEngine {
     // Codex says this twice, in either order.
     if (!turn || turn.id === id) return;
     turn.id = id;
-    if (turn.isInterrupted) void this.stopTurn(turn);
+    if (turn.isInterrupted || turn.isRenewed) turn.stopping = this.stopTurn(turn);
+  }
+
+  private sayOnce(problem: string): void {
+    if (problem !== this.toldProblem) this.onProblem?.(problem);
+    this.toldProblem = problem;
+  }
+
+  async setApprovals(approvals: Approvals): Promise<undefined> {
+    this.approvals = approvals;
+    const turn = this.active;
+    if (approvals === "auto" || turn?.approvals !== "auto" || turn.isRenewed) return;
+    // Codex would go on in Auto until this turn ends.
+    turn.isRenewed = true;
+    if (turn.id) turn.stopping = this.stopTurn(turn);
+    await turn.stopping;
   }
 
   private finish(failure?: EngineFailure): void {
@@ -325,12 +375,13 @@ export class CodexEngine extends InstalledEngine {
 
   private async stopTurn(turn: Turn): Promise<void> {
     const { rpc } = this;
+    const { id } = turn;
     setTimeout(() => {
-      if (this.active !== turn) return;
+      if (this.active !== turn || turn.id !== id) return;
       this.lost();
       void this.shut();
     }, 5000).unref();
-    await this.call("turn/interrupt", { threadId: this.threadID, turnId: turn.id }, 5000).catch(() => {});
+    await this.call("turn/interrupt", { threadId: this.threadID, turnId: id }, 5000).catch(() => {});
     // Codex leaves a command that runs outside its sandbox going.
     if (turn.commandsSince && rpc?.child.pid) await stopProcessesSince(turn.commandsSince, rpc.child.pid);
   }
@@ -355,11 +406,22 @@ export class CodexEngine extends InstalledEngine {
     this.isEmpty = false;
     const turn = this.active;
     if (!turn) return;
-    if (status === "interrupted") turn.isInterrupted = true;
+    if (status === "interrupted" && !turn.isRenewed && turn.refusals.length === 0) turn.isInterrupted = true;
+    turn.id = undefined;
+    const isAllowed = (await Promise.all(turn.refusals.splice(0))).some(Boolean);
     await this.steering;
     if (this.active !== turn) return;
-    if (status === "completed" && !turn.isInterrupted && this.unsent.length > 0) {
-      turn.id = undefined;
+    if (turn.isRenewed) {
+      // Or it would end what the next part starts.
+      await turn.stopping;
+      if (this.active !== turn) return;
+      turn.isRenewed = false;
+      turn.commandsSince = undefined;
+      this.unsent.unshift("[graphcode] The human changed from Auto to Ask, which stopped you in the middle of a step. Look at how far it got, then go on. The human approves commands and edits from now on.");
+    } else if (status === "interrupted" && !isAllowed) {
+      turn.isInterrupted = true;
+    }
+    if (status !== "failed" && !turn.isInterrupted && !turn.failure && this.unsent.length > 0) {
       await this.say(this.unsent.splice(0).join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
       return;
     }
@@ -406,13 +468,35 @@ export class CodexEngine extends InstalledEngine {
       case "item/completed":
         this.ended(params.item);
         return;
+      case "item/autoApprovalReview/completed":
+        turn?.refusals.push(this.reviewed(turn, params));
+        return;
+      case "thread/settings/updated": {
+        const { sandboxPolicy: sandbox, ...settings } = params.threadSettings;
+        if (turn?.approvals === "ask" && !isAsking({ ...settings, sandbox })) this.distrust("Codex did not go back to asking.");
+        return;
+      }
     }
+  }
+
+  private async reviewed(turn: Turn, params: Params): Promise<boolean> {
+    const review = reviewOf(params, this.start_.cwd);
+    if (!review || !(await turn.callbacks.reviewed(review)) || turn.isInterrupted || turn !== this.active) return false;
+    const isTold = await this.call("thread/approveGuardianDeniedAction", { threadId: this.threadID, event: deniedEvent(params) }).then(() => true, () => false);
+    if (!isTold) {
+      this.sayOnce("Codex did not take your answer, so it does not do this step.");
+      return false;
+    }
+    await this.steer(`[graphcode] The human was asked about a step that Codex's reviewer had refused, and allowed it: ${namesOf(review.intent)[1]}\nDo exactly this step again, then go on.`);
+    return true;
   }
 
   private stepBegan(item: Params): void {
     this.items.set(item.id, item);
+    if (this.active?.approvals === "auto") this.begunInAuto.add(item.id);
     const step = stepOf(item);
     if (!step || !this.active) return;
+    if (item.type === "commandExecution" && this.active.approvals === "auto") this.active.commandsSince ??= Date.now();
     this.active.steps.set(item.id, step.tool);
     this.active.callbacks.toolCall(item.id, step.tool, step.input);
   }
@@ -422,6 +506,7 @@ export class CodexEngine extends InstalledEngine {
     this.items.delete(item.id);
     this.checkDone(item);
     this.approved.delete(item.id);
+    this.begunInAuto.delete(item.id);
     if (!turn) return;
     switch (item.type) {
       case "agentMessage":
@@ -443,12 +528,16 @@ export class CodexEngine extends InstalledEngine {
     const output = outputOf(item);
     const summary = item.type === "commandExecution" && !output.trim() && item.exitCode !== null ? `exit ${item.exitCode}` : summarizeResult(step.tool, output, isError);
     turn.callbacks.toolResult(item.id, isError ? "error" : "ok", summary, output, item.durationMs ?? undefined);
-    void this.steer();
+    if (!turn.isInterrupted) void this.steer(this.answered.splice(0).join("\n"));
   }
 
   /** Looks at what was done, so that a Codex that stops asking is noticed at once. */
   private checkDone(item: Params): void {
     const approval = this.approved.get(item.id);
+    if (this.begunInAuto.has(item.id) && approval === undefined) {
+      if (item.type === "fileChange" && item.status === "completed") this.active?.callbacks.edited(madeBy(item.changes, this.start_.cwd));
+      return;
+    }
     if (item.type === "commandExecution" && item.source !== "unifiedExecInteraction" && typeof item.exitCode === "number" && approval === undefined) {
       this.distrust(`Codex ran “${unwrap(item.command)}” without asking.`);
     }
@@ -504,14 +593,15 @@ export class CodexEngine extends InstalledEngine {
   private async decideCommand(turn: Turn, params: Params): Promise<string> {
     const { itemId, approvalId, command, cwd, networkApprovalContext: network } = params;
     if (network) {
-      return this.answer(turn, await turn.callbacks.authorize({ intent: { kind: "fetch", url: `${network.protocol}://${network.host}` } }));
+      return this.answer(turn, await turn.callbacks.authorize({ intent: { kind: "fetch", url: `${network.protocol}://${network.host}` }, provider: { mode: turn.approvals } }));
     }
     if (typeof command !== "string" || !command) return this.answer(turn, { allow: false, message: "Nod could not see this command, so it was not run." });
     const shown = shownCommand(command, cwd, this.start_.cwd);
     // An approved command runs in the sandbox first. When that stops it, Codex asks once more to leave it.
     if (String(approvalId ?? "").startsWith("sandbox-retry:") && this.approved.get(itemId) === shown) return "accept";
-    const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown, this.start_.cwd) });
+    const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown, this.start_.cwd), provider: { mode: turn.approvals } });
     if (verdict.allow) {
+      if (verdict.byPerson) this.answered.push(`[graphcode] The human was asked about this and allowed it: ${shown}`);
       this.approved.set(itemId, shown);
       turn.commandsSince ??= Date.now();
     }
@@ -527,7 +617,7 @@ export class CodexEngine extends InstalledEngine {
     }
     const edits = planned.flatMap((some) => some!);
     const before = edits.map(({ path }) => readOr(path));
-    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edits[0]!.path }, edits });
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edits[0]!.path }, edits, provider: { mode: turn.approvals } });
     if (verdict.allow && edits.some(({ path }, i) => readOr(path) !== before[i])) {
       return this.answer(turn, { allow: false, message: "A file changed while this edit waited for review, so it was not made. Read it again, then make your edit again." });
     }
@@ -537,7 +627,7 @@ export class CodexEngine extends InstalledEngine {
 
   private async decideTool(turn: Turn, { serverName: server, _meta: about }: Params): Promise<boolean> {
     if (about?.codex_approval_kind !== "mcp_tool_call") return false;
-    const verdict = await turn.callbacks.authorize({ intent: { kind: "mcp", server: this.servers.get(server) ?? server, tool: String(about.tool_name) } });
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "mcp", server: this.servers.get(server) ?? server, tool: String(about.tool_name) }, provider: { mode: turn.approvals } });
     return (await this.answer(turn, verdict)) === "accept";
   }
 

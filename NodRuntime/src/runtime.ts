@@ -19,7 +19,7 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { PermissionGate, realPath } from "./permissions";
+import { PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
@@ -113,6 +113,7 @@ interface Kept {
 }
 
 const APPROVALS_MS = 10_000;
+const APPROVALS_LOOK_MS = 500;
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
@@ -226,6 +227,7 @@ export class NodRuntime {
       worktree: cwd,
       planning: () => this.mode === "plan",
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
+      readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.isAutoTooFree,
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -787,10 +789,14 @@ export class NodRuntime {
     void presence.presence("busy");
 
     let result: TurnResult;
+    // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
+    const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
       result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
+    } finally {
+      clearInterval(watch);
     }
     // What ends this process often ends its engine a moment earlier, and that is no failure.
     if (isReached && result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
@@ -958,6 +964,11 @@ export class NodRuntime {
         if (throughTurn > 0) log.append({ type: "compacted", fromTurn: 1, throughTurn });
       },
       authorize: (request) => this.authorize(request, turn),
+      edited: (files) => {
+        for (const { path, before, after } of files) this.claims.take(path, changedLines(before ?? "", after ?? ""));
+        this.stager.recordEdits(files, turn);
+      },
+      reviewed: (review) => this.gate.heard(review),
       takeSteer: () => {
         const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
         if (text && this.current) {
@@ -971,7 +982,7 @@ export class NodRuntime {
 
   private async authorize(request: ToolRequest, turn: number): Promise<Authorization> {
     void this.matchApprovals();
-    if (request.edits) return this.authorizeEdits(request.edits, turn);
+    if (request.edits) return this.authorizeEdits(request.edits, turn, request.provider);
     this.deciding += 1;
     const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
     switch (verdict.verdict) {
@@ -983,7 +994,7 @@ export class NodRuntime {
         this.fail({ kind: "permissionUnavailable", message: verdict.message });
         return { allow: false, message: verdict.message, interrupt: true };
       case "stage": {
-        const auto = this.isAuto;
+        const auto = this.isAutoFor(request.provider);
         if (!request.edit) {
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.
@@ -1001,20 +1012,40 @@ export class NodRuntime {
     return this.settings().editsInWorktree === "auto" && (!this.options.engine.setApprovals || this.providerIsAuto);
   }
 
+  /** An Auto that runs commands without a word to Nod cannot hold to what Nod always refuses. */
+  private get isAutoTooFree(): boolean {
+    const { shell, network } = this.settings();
+    return this.options.engine.decidesAlone === true && (shell === "never" || network === "never");
+  }
+
+  /** A turn begun in Ask stays in Ask, whatever was switched since. */
+  private isAutoFor(provider?: ProviderStep): boolean {
+    return this.isAuto && provider?.mode !== "ask";
+  }
+
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
   private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
     const { engine } = this.options;
-    const wanted = this.settings().editsInWorktree === "auto" ? "auto" : "ask";
+    const { editsInWorktree } = this.settings();
+    const refuses = this.isAutoTooFree;
+    const isPlanning = engine.decidesAlone && this.mode === "plan";
+    const wanted = editsInWorktree === "auto" && !refuses && !isPlanning ? "auto" : "ask";
+    const kept =
+      editsInWorktree !== "auto" ? undefined
+      : refuses ? "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you."
+      : isPlanning ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans."
+      : undefined;
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
     this.approvals = wanted;
     this.providerIsAuto = false;
     const change = ++this.approvalsChange;
     const tooLong = Promise.withResolvers<string>();
     const timer = setTimeout(() => tooLong.resolve("Auto could not be switched on or off in time, so Nod asks you."), this.options.approvalsMs ?? APPROVALS_MS);
-    const problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
+    let problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
       .catch((error) => `Auto could not be switched ${wanted === "auto" ? "on" : "off"}: ${errorMessage(error)}`)
       .finally(() => clearTimeout(timer));
     if (this.approvalsChange === change) this.providerIsAuto = wanted === "auto" && !problem;
+    problem ??= kept;
     const isNews = problem !== this.toldAboutApprovals;
     this.toldAboutApprovals = problem;
     if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
@@ -1037,18 +1068,18 @@ export class NodRuntime {
   }
 
   /** The engine writes all of these files or none, so one that may not be changed refuses them all. */
-  private async authorizeEdits(edits: FileEdit[], turn: number): Promise<Authorization> {
+  private async authorizeEdits(edits: FileEdit[], turn: number, provider?: ProviderStep): Promise<Authorization> {
     if (edits.length === 0) return { allow: false, message: "This edit names no file, so it cannot be reviewed." };
     if (new Set(edits.map((edit) => realPath(edit.path))).size < edits.length) {
       return { allow: false, message: "This edit names one file twice, so it cannot be reviewed. Make one edit for each file." };
     }
-    const auto = this.isAuto;
+    const auto = this.isAutoFor(provider);
     const unseen = edits.find((edit) => (edit.after ?? "") === readOr(edit.path));
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
     }
     for (const { path } of edits) {
-      const verdict = await this.authorizeOne({ intent: { kind: "edit", path } });
+      const verdict = await this.authorizeOne({ intent: { kind: "edit", path }, provider });
       if (verdict) return verdict;
     }
     return this.stage(edits, turn, auto);
@@ -1056,7 +1087,7 @@ export class NodRuntime {
 
   private async authorizeOne(request: ToolRequest): Promise<Authorization | undefined> {
     this.deciding += 1;
-    const verdict = await this.gate.check(request.intent).finally(() => (this.deciding -= 1));
+    const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
     if (verdict.verdict === "allow" || verdict.verdict === "stage") return undefined;
     if (verdict.verdict === "fail") this.fail({ kind: "permissionUnavailable", message: verdict.message });
     return { allow: false, message: verdict.message, ...(verdict.verdict === "fail" ? { interrupt: true } : {}) };

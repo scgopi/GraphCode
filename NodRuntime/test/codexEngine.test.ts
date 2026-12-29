@@ -83,7 +83,7 @@ describe("before Codex is told anything", () => {
     const [start] = c.sent("thread/start");
     expect(start).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" });
     expect(Object.keys(start.config.mcp_servers)).toEqual(["graphcode", "my_docs", "run"]);
-    expect(Object.values(start.config.mcp_servers).map((s: any) => s.default_tools_approval_mode)).toEqual(["prompt", "prompt", "prompt"]);
+    expect(Object.values(start.config.mcp_servers).map((s: any) => s.default_tools_approval_mode)).toEqual(["approve", "prompt", "prompt"]);
   });
 });
 
