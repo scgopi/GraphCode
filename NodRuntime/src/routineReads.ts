@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { hooksBehindCommit, isLinkedWorktree, isSameRepository, programsBehindGit, repositoryAt } from "./gitSettings";
+import { branchOf, hooksBehindCommit, isSameRepository, programsBehindGit, repositoryAt } from "./gitSettings";
 import { expandWildcards, goesBack, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
 import { plainParts, type Part, type Word } from "./shellLine";
 import { isPlainFilter, textWords } from "./textWords";
@@ -15,6 +15,8 @@ export interface ReadContext {
   isAstray?: boolean;
   /** A shell in which a name may stand for something else by now. */
   isChanged?: boolean;
+  /** The worktrees this chat made by rule, each with its branch. Everyday work goes on in them, and new ones are added. */
+  made?: Map<string, string>;
   env?: Record<string, string | undefined>;
   home?: string;
 }
@@ -25,6 +27,8 @@ interface Place extends ReadContext {
   cwd: string;
   /** Whether the everyday work counts as well, and not only reading. */
   mayWork?: boolean;
+  /** The worktrees this line would make. */
+  making?: [path: string, branch: string][];
 }
 
 /** What a part of a line does, in the words the log shows; undefined when no rule knows it. */
@@ -143,21 +147,24 @@ function isHarmless(folder: string, at: Place): boolean {
   return programsBehindGit(root, at.env) === undefined;
 }
 
-/** In the chat's own worktree, or in another one beside the main one: the person may be at work in that. A new worktree touches neither. */
+/** In the chat's own worktree, or in one it made: in any other the person or another loop may be at work. A new worktree touches none. */
 function isWorkplace(folder: string, verb: string, at: Place): boolean {
   const root = repositoryAt(folder);
-  if (root === undefined || !(verb === "worktree" || root === repositoryAt(at.worktree) || isLinkedWorktree(root))) return false;
+  if (root === undefined) return false;
+  const branch = at.made?.get(root);
+  if (!(verb === "worktree" || root === repositoryAt(at.worktree) || (branch !== undefined && branch === branchOf(root)))) return false;
   const program = installed("git", at);
   return program !== undefined && hooksBehindCommit(root, program, at.env) === undefined;
 }
 
-function isNewInProject(path: string, at: Place): boolean {
-  if (existsSync(path)) return false;
+/** Where a new folder would really lie, when that is in the project. */
+function newInProject(path: string, at: Place): string | undefined {
+  if (existsSync(path)) return undefined;
   let above = dirname(path);
   while (!existsSync(above)) above = dirname(above);
   const project = realOr(at.projectPath ?? at.worktree);
   const place = realOr(above) + path.slice(above.length);
-  return isIn(project, place) && !place.slice(project.length + 1).split(sep).some((name) => name.startsWith("."));
+  return isIn(project, place) && !place.slice(project.length + 1).split(sep).some((name) => name.startsWith(".")) ? place : undefined;
 }
 
 /** Saved in this repository only, and git can take it back. */
@@ -171,9 +178,13 @@ const gitWork: Record<string, Rule> = {
     left.length === 0 && args.some((arg) => /^(-[sqv]*m|--message(=|$))/.test(arg)),
   ),
   // A new folder in the project, on a new branch. Git refuses both when they are there already.
-  worktree: ([verb, option, branch, path, from, ...more], at) =>
-    verb === "add" && option === "-b" && branch && path && more.length === 0 && [branch, path, from ?? "HEAD"].every((word) => /^[\w/][\w./@-]*$/.test(word)) &&
-    isNewInProject(resolve(at.cwd, path), at) ? "a new worktree in the project" : undefined,
+  worktree: ([verb, option, branch, path, from, ...more], at) => {
+    const isPlain = verb === "add" && option === "-b" && branch && path && more.length === 0 && [branch, path, from ?? "HEAD"].every((word) => /^[\w/][\w./@-]*$/.test(word));
+    const place = isPlain ? newInProject(resolve(at.cwd, path), at) : undefined;
+    if (!place) return undefined;
+    at.making?.push([place, branch!]);
+    return "a new worktree in the project";
+  },
 };
 
 const git: Rule = (args, at) => {
@@ -349,6 +360,7 @@ const sed: Rule = (args) =>
 
 /** Pull requests of this repository. Only named fields: other ways to print it start programs or see the sign-in. */
 const gh: Rule = (args, at) =>
+  !["GH_REPO", "GH_HOST"].some((name) => (at.env ?? process.env)[name]) &&
   /^pr (checks( \d+)?$|(view( \d+)?|list( --(limit \d+|state [a-z]+|head [\w./-]+|base [\w./-]+))*) --json [A-Za-z]+(,[A-Za-z]+)*$)/.test(args.join(" ")) && isHarmless(at.cwd, at) ? "pull requests" : undefined;
 
 const graphcode: Rule = (args, at) => {
@@ -523,7 +535,7 @@ function ruleFor(words: Word[], at: Place): string | undefined {
 }
 
 /** What each part of a line does, when it is known to do nothing but read. From a `cd` on that Nod cannot follow, nothing is. */
-export function readsOf(parts: Part[], context: ReadContext & { home: string; mayWork?: boolean }): (string | undefined)[] {
+export function readsOf(parts: Part[], context: ReadContext & Pick<Place, "home" | "mayWork" | "making">): (string | undefined)[] {
   const at: Place = { ...context, cwd: resolve(context.cwd ?? context.worktree) };
   let isLost = false;
   return parts.map(({ words, after }, index) => {
@@ -558,12 +570,15 @@ export function routineRead(line: string, context: ReadContext): string | undefi
   return kindsIn(line, context, false);
 }
 
-/** The same, where marking files for a commit and a commit without hooks count too. */
+/** The same, where marking files for a commit and a commit without hooks count too. The line is about to run, so a worktree it makes is remembered. */
 export function routineWork(line: string, context: ReadContext): string | undefined {
-  return kindsIn(line, context, true);
+  const making: Place["making"] = [];
+  const work = kindsIn(line, context, true, making);
+  if (work) for (const [path, branch] of making) context.made?.set(path, branch);
+  return work;
 }
 
-function kindsIn(line: string, context: ReadContext, mayWork: boolean): string | undefined {
+function kindsIn(line: string, context: ReadContext, mayWork: boolean, making?: Place["making"]): string | undefined {
   if (context.isChanged) return undefined;
   const inner: string[] = [];
   const simple = line.replace(turned, "$1 ").replace(handedOver, (_, each: string) => {
@@ -576,7 +591,7 @@ function kindsIn(line: string, context: ReadContext, mayWork: boolean): string |
   const moves = parts[0]!.words[0]!.text === "cd";
   if (context.isAstray && !(moves && isAbsolute(parts[0]!.words[1]?.text ?? ""))) return undefined;
   if (inner.length > 0 && parts.some(({ words }) => words[0]!.text === "cd")) return undefined;
-  const kinds = [...inner.map((each) => kindsIn(each, context, false)), ...readsOf(parts, { ...context, home, mayWork })];
+  const kinds = [...inner.map((each) => kindsIn(each, context, false)), ...readsOf(parts, { ...context, home, mayWork, making })];
   if (kinds.includes(undefined)) return undefined;
   return [...new Set(kinds.filter(Boolean))].join(", ") || undefined;
 }
