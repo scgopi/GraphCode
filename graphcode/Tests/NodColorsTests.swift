@@ -41,7 +41,8 @@ struct NodColorsTests {
       let levels = try parts(NSColor(colour))
       let highest = try #require(levels.max())
       let lowest = try #require(levels.min())
-      #expect(highest - lowest < 0.05, "\(try hex(colour)) has a colour")
+      let name = try hex(colour)
+      #expect(highest - lowest < 0.05, "\(name) has a colour")
     }
   }
 
