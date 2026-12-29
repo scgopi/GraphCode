@@ -114,7 +114,7 @@ export class Commands {
 
   watch(): void {
     if (this.timer) return;
-    if (this.known.length === 0) this.isBlind = true;
+    this.isBlind = true;
     this.newest = this.look();
     this.timer = setInterval(() => (this.newest = this.look()), this.everyMs);
     this.timer.unref();
@@ -130,9 +130,13 @@ export class Commands {
 
   private async look(): Promise<void> {
     const seen = await look();
-    if (!seen) return;
-    this.isBlind = false;
+    if (!seen) {
+      this.isBlind = true;
+      return;
+    }
     const { all, at } = seen;
+    // Once the program is gone, its commands have another parent and are not found here.
+    if (all.some(({ pid }) => pid === this.root)) this.isBlind = false;
     const visit = (parent: number) => {
       for (const { pid, parent: of, seconds } of all) {
         if (of !== parent) continue;
@@ -161,14 +165,13 @@ export class Commands {
       // A pid is given out again: the time it began at tells the two apart.
       return this.known.filter(({ pid, at }) => running.has(pid) && Math.abs(running.get(pid)! - at) < 3000).map(({ pid }) => pid);
     };
-    if (this.isBlind) return false;
     const pids = this.known.length > 0 ? await left() : [];
     if (!pids) return false;
-    if (pids.length === 0) return true;
+    if (pids.length === 0) return !this.isBlind;
     signal(pids, "SIGTERM");
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const stubborn = await left();
     signal(stubborn ?? [], "SIGKILL");
-    return stubborn !== undefined;
+    return stubborn !== undefined && !this.isBlind;
   }
 }

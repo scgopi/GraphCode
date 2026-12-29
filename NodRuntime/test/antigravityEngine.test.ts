@@ -7,6 +7,7 @@ import { openGate } from "../src/antigravityGate";
 import { AntigravityHome, projectServers } from "../src/antigravityHome";
 import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
+import { RpcChild } from "../src/rpc";
 import { NodRuntime } from "../src/runtime";
 import { chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -539,6 +540,23 @@ describe("a turn", () => {
     await until(() => !isRunning(), 8000);
   }, 20_000);
 
+  test("the gate stops listening also when the program cannot be closed", async () => {
+    const { close } = RpcChild.prototype;
+    RpcChild.prototype.close = async function () {
+      await close.call(this);
+      throw new Error("EPIPE");
+    };
+    try {
+      const c = await said(agy());
+      const url = c.received()[0].env.NOD_GATE_URL as string;
+      expect((await fetch(url)).status).toBeGreaterThan(0);
+      await c.engine.close();
+      await expect(fetch(url)).rejects.toThrow();
+    } finally {
+      RpcChild.prototype.close = close;
+    }
+  });
+
   test("goes back to an earlier message in a copy, and to the first in a new conversation", async () => {
     const c = await said(agy({ turn: ({ say, text }) => say(`re ${text}`) }));
     await c.say("two");
@@ -670,6 +688,35 @@ describe("only the person starts a turn", () => {
     expect(await seen.end()).toBe(true);
     program.kill();
   });
+
+  test.each([["from the start", false], ["after a command it had seen", true]])("a command is not taken for ended when ps fails %s until the program is gone", async (_, seesOne) => {
+    const at = folder();
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/first; while [ ! -e ${at}/go ]; do sleep 0.05; done; sleep 61 & echo $! > ${at}/pid; wait`]);
+    const commands = new Commands(program.pid, 100);
+    if (seesOne) {
+      commands.watch();
+      await until(() => (commands as any).known.length > 0, 5000);
+      commands.pause();
+      await (commands as any).newest;
+    }
+    ps("exit 1");
+    commands.watch();
+    writeFileSync(join(at, "go"), "");
+    await until(() => existsSync(join(at, "pid")) && readFileSync(join(at, "pid"), "utf8") !== "", 5000);
+    await Bun.sleep(500);
+    program.kill("SIGKILL");
+    await program.exited;
+    ps('exec /bin/ps "$@"');
+    await Bun.sleep(700);
+    const [first, second] = ["first", "pid"].map((name) => Number(readFileSync(join(at, name), "utf8")));
+    try {
+      expect(await commands.end()).toBe(false);
+      expect(isRunning(second!)).toBe(true);
+      expect(isRunning(first!)).toBe(!seesOne);
+    } finally {
+      for (const pid of [first!, second!]) if (isRunning(pid)) process.kill(pid, "SIGKILL");
+    }
+  }, 20_000);
 
   test("the chat says that a command may still run when ps never answers", async () => {
     const c = agy({ turn: async ({ tool, cwd, sleep }) => {
