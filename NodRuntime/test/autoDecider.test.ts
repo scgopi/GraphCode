@@ -32,7 +32,8 @@ function setup(answer: string | (() => Promise<string>), overrides: Partial<NodS
       task: () => "Fix the build",
     },
   });
-  return { gate, records, prompts, settings, types: () => records.map((r) => r.type) };
+  const asked = () => records.findLast((r) => r.type === "permissionAsked")!.askID;
+  return { gate, records, asked, prompts, settings, types: () => records.map((r) => r.type) };
 }
 
 test("files that change what an agent may do are protected", () => {
@@ -76,7 +77,7 @@ describe("auto mode at the gate", () => {
     await tick(5);
     expect(s.prompts).toEqual([]);
     expect(s.types()).toEqual(["permissionAsked"]);
-    s.gate.resolve("p1", "deny");
+    s.gate.resolve(s.asked(), "deny");
     expect((await pending).verdict).toBe("deny");
   });
 
@@ -86,7 +87,7 @@ describe("auto mode at the gate", () => {
     const pending = s.gate.check({ kind: "shell", command: "swift test" });
     await tick(5);
     expect(s.types()).toEqual(["permissionAsked"]);
-    s.gate.resolve("p1", "allowOnce");
+    s.gate.resolve(s.asked(), "allowOnce");
     expect((await pending).verdict).toBe("allow");
     expect((await setup(broken, {}, true).gate.check({ kind: "shell", command: "swift test" })).verdict).toBe("fail");
   });
@@ -128,7 +129,7 @@ describe("matching the SDKs' own auto modes", () => {
     const pending = s.gate.check({ kind: "shell", command: "tool 4" });
     await tick(5);
     expect(s.types().at(-1)).toBe("permissionAsked");
-    s.gate.resolve("p1", "allowOnce");
+    s.gate.resolve(s.asked(), "allowOnce");
     expect((await pending).verdict).toBe("allow");
     expect((await s.gate.check({ kind: "shell", command: "tool 5" })).verdict).toBe("deny");
   });
@@ -258,7 +259,7 @@ describe("a loop's own mail", () => {
     await tick();
     expect(s.prompts).toHaveLength(1);
     expect(s.types()).toEqual(["permissionAsked"]);
-    s.gate.resolve("p1", "deny");
+    s.gate.resolve(s.asked(), "deny");
     await pending;
   });
 
@@ -267,7 +268,7 @@ describe("a loop's own mail", () => {
     const pending = s.gate.check({ kind: "shell", command: `graphcode mail inbox ${mine}` });
     await tick();
     expect(s.types()).toEqual(["permissionAsked"]);
-    s.gate.resolve("p1", "deny");
+    s.gate.resolve(s.asked(), "deny");
     await pending;
   });
 });
