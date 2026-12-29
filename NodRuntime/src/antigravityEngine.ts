@@ -6,7 +6,7 @@ import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
-import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
+import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
 import { Commands } from "./processes";
@@ -141,7 +141,7 @@ export class AntigravityEngine extends AcpEngine {
       const sessions = can?.sessionCapabilities ?? {};
       const missing = [
         protocolVersion !== 1 && "the protocol",
-        versionFit(agentInfo?.version, programs.antigravity) !== "tested" && "the version",
+        fitOf("antigravity", agentInfo?.version, this.options.at) !== "tested" && "the version",
         !(sessions.resume && sessions.close && sessions.fork) && "conversations",
         !can?.mcpCapabilities?.http && "tool servers",
         !can?._meta?.antigravity?.systemPrompt?.append && "instructions",

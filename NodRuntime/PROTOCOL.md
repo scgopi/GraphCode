@@ -36,7 +36,8 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   `copilot/goalEvaluator`. Releases up to 0.1.94-beta2 write such keys back untouched.
 - `codex`, `opencode` and `antigravity` run a program the person installed and signed in to. Each needs its
   own switch, `<support-dir>/nod/<engine>.on`, a version that is neither older nor newer than
-  the tested range, and a person present. Without one of these the chat starts, sends nothing, and
+  the tested range or is named in `<support-dir>/nod/tested-versions.json` (the app's copy of
+  `graphcode.app/nod-versions.json`), and a person present. Without one of these the chat starts, sends nothing, and
   every message answers with `engineUnavailable` (or `signInExpired`) until it is put right.
   The words of a message that was not sent go out with the next one.
 - Codex runs in `<support-dir>/nod/codex`, a home of Nod's own without the person's rules,

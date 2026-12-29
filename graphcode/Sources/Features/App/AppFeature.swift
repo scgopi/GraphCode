@@ -721,6 +721,7 @@ extension AppFeature {
       Self.refresh(
         ramps: {
           await FeatureRamps.refresh()
+          await NodTestedVersions.refresh()
           let settings = await MainActor.run { SettingsModel.shared.settings.nod }
           await NodEngineOffers.refreshAtLaunch(settings)
         },

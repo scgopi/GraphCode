@@ -134,8 +134,8 @@ struct NodProgramSignIn<Other: View>: View {
     case .tooOld(let version, let oldest):
       return "\(name) \(version) is too old for Nod. Update it to \(oldest) or later."
     case .tooNew(let version, let tested):
-      return "\(name) \(version) is newer than \(tested), the last version Nod was tested with. An "
-        + "update of GraphCode will bring it."
+      return "Nod was not tested with \(name) \(version) yet. It works with \(tested). GraphCode "
+        + "looks for newly tested versions each time it starts."
     case .loading: return "Looking for \(name) on this Mac."
     case .failed: return "Nod could not find out about \(name). Check again."
     }

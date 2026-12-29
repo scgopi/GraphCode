@@ -7,6 +7,7 @@ import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, T
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
+import { listedVersions } from "./testedVersions";
 
 export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode" | "antigravity">;
 
@@ -56,11 +57,16 @@ export const isInstalledKind = (kind: string): kind is InstalledKind => kind in 
 
 export type VersionFit = "tested" | "newer" | "tooOld" | "unknown";
 
-export function versionFit(version: string | undefined, { oldest, tested }: Pick<Program, "oldest" | "tested">): VersionFit {
+/** `listed` can only add single versions to the range this build was tested with. */
+export function versionFit(version: string | undefined, { oldest, tested }: Pick<Program, "oldest" | "tested">, listed: readonly string[] = []): VersionFit {
   if (!version) return "unknown";
   if (compareVersions(version, oldest) < 0) return "tooOld";
-  return compareVersions(version, tested) > 0 ? "newer" : "tested";
+  return compareVersions(version, tested) > 0 && !listed.includes(version) ? "newer" : "tested";
 }
+
+export const fitOf = (kind: InstalledKind, version: string | undefined, at: Surroundings = surroundings): VersionFit => versionFit(version, programs[kind], at.listed?.(kind));
+
+const newestTested = (kind: InstalledKind, at: Surroundings): string => [programs[kind].tested, ...(at.listed?.(kind) ?? [])].reduce((a, b) => (compareVersions(b, a) > 0 ? b : a));
 
 /** A pre-release comes before the version it leads to. */
 export function compareVersions(a: string, b: string): number {
@@ -122,9 +128,11 @@ export interface Surroundings {
   isSwitchedOn(kind: InstalledKind): boolean;
   find(command: string): string | undefined;
   version(program: string): Promise<string | undefined>;
+  /** Versions tested after this build. */
+  listed?(kind: InstalledKind): string[];
 }
 
-export const surroundings: Surroundings = { isSwitchedOn, find: findProgram, version: readVersion };
+export const surroundings: Surroundings = { isSwitchedOn, find: findProgram, version: readVersion, listed: listedVersions };
 
 export type Readiness = { program: string; version: string; failure?: undefined } | { failure: EngineFailure; version?: string; program?: string };
 
@@ -138,14 +146,14 @@ export async function readiness(kind: InstalledKind, unattended: boolean, at: Su
   const program = at.find(command);
   if (!program) return refuse(`${name} is not installed on this Mac. ${install}`);
   const version = await at.version(program);
-  switch (versionFit(version, programs[kind])) {
+  switch (fitOf(kind, version, at)) {
     case "unknown":
       return { ...refuse(`Nod could not read which version of ${name} is installed, so it did not start it.`), program };
     case "tooOld":
       return { ...refuse(`${name} ${version} is too old for Nod. Update it to ${oldest} or later, then send your message again.`), program, version };
     // What is checked at each start cannot show that a version nobody tried still asks before it acts.
     case "newer":
-      return { ...refuse(`${name} ${version} is newer than ${programs[kind].tested}, the last version Nod was tested with, so Nod did not start it. An update of GraphCode will bring it.`), program, version };
+      return { ...refuse(`Nod was not tested with ${name} ${version} yet, so it did not start it. It works with ${newestTested(kind, at)}. GraphCode looks for newly tested versions each time it starts.`), program, version };
     default:
       return { program, version: version! };
   }
@@ -309,8 +317,8 @@ export async function engineState(kind: InstalledKind, listModels: () => Promise
     engine: kind,
     isInstalled: ready.program !== undefined,
     oldest: programs[kind].oldest,
-    tested: programs[kind].tested,
-    ...(ready.version ? { version: ready.version, fit: versionFit(ready.version, programs[kind]) } : {}),
+    tested: newestTested(kind, at),
+    ...(ready.version ? { version: ready.version, fit: fitOf(kind, ready.version, at) } : {}),
   };
   if (ready.failure) return { ...seen, isSignedIn: false, problem: ready.failure.message, models: [] };
   try {
