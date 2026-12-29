@@ -14,12 +14,23 @@ public struct NodModelChoices: Equatable, Sendable {
 public struct NodPick: Codable, Equatable, Sendable {
   public var engine: NodEngine
   public var model: String?
+  public var level: NodEffort?
   /// Written by the app, which alone can look for a sign-in.
   public var isSignedOut: Bool?
 
-  public init(engine: NodEngine, model: String?) {
+  public init(engine: NodEngine, model: String?, level: NodEffort? = nil) {
     self.engine = engine
     self.model = model
+    self.level = level
+  }
+
+  /// A level only a newer build knows costs the level and not the pick, which also sits in graphs.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    engine = try container.decode(NodEngine.self, forKey: .engine)
+    model = try container.decodeIfPresent(String.self, forKey: .model)
+    level = (try? container.decodeIfPresent(String.self, forKey: .level)).flatMap(NodEffort.init)
+    isSignedOut = try container.decodeIfPresent(Bool.self, forKey: .isSignedOut)
   }
 }
 
@@ -65,6 +76,8 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// Keyed by `NodEngine.rawValue`, so what a newer build stored for an engine unknown here
   /// survives a save.
   private var choicesByEngine: [String: NodModelChoices] = [:]
+  /// "Use for new chats", by `LoopType.rawValue`, as it is stored: `codex max gpt-6-sol`.
+  private var savedStarts: [String: String] = [:]
   /// Starts the loops nobody chose a model for (`start(for:)`).
   public private(set) var lastPicked: NodPick?
   public var shell: Ask
@@ -93,6 +106,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     case engineID, lastPicked
   }
 
+  private static let startKey = "start"
   private static let compositeChildKey = "compositeChild"
   private static let goalEvaluatorKey = "goalEvaluator"
 
@@ -166,12 +180,17 @@ public struct NodSettings: Codable, Equatable, Sendable {
 
   /// `modelsByLoopType` also holds the other engines' choices, as `copilot/goalBased`. Releases
   /// up to 0.1.94-beta2 skip such keys and write them back, where they would drop a field of its
-  /// own. Those releases change only the plain ones, so these win.
+  /// own. Those releases change only the plain ones, so these win. `start/goalBased` is one of
+  /// `savedStarts`, which releases up to beta4 keep in the same way.
   private mutating func readChoices(
     _ stored: [String: String], compositeChild: String?, goalEvaluator: String?
   ) {
     for (key, model) in stored {
       guard let slash = key.firstIndex(of: "/") else { continue }
+      if key[..<slash] == Self.startKey {
+        savedStarts[String(key[key.index(after: slash)...])] = model
+        continue
+      }
       var choices = choicesByEngine[String(key[..<slash])] ?? NodModelChoices()
       switch String(key[key.index(after: slash)...]) {
       case Self.compositeChildKey: choices.compositeChild = model
@@ -194,6 +213,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
       stored["\(engine)/\(Self.compositeChildKey)"] = choices.compositeChild
       stored["\(engine)/\(Self.goalEvaluatorKey)"] = choices.goalEvaluator
     }
+    for (loopType, start) in savedStarts { stored["\(Self.startKey)/\(loopType)"] = start }
     return stored
   }
 
@@ -230,7 +250,15 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// This and the next two are the default engine's.
   public var modelsByLoopType: [String: String] {
     get { choices(for: engine).byLoopType }
-    set { change { $0.byLoopType = newValue } }
+    set {
+      let before = modelsByLoopType
+      change { $0.byLoopType = newValue }
+      for loopType in Set(before.keys).union(newValue.keys)
+      where before[loopType] != newValue[loopType] {
+        let level = savedStart(loopType).flatMap { $0.engine == engine ? $0.level : nil }
+        save(newValue[loopType].map { NodPick(engine: engine, model: $0, level: level) }, loopType)
+      }
+    }
   }
   public var compositeChildModel: String? {
     get { choices(for: engine).compositeChild }
@@ -251,17 +279,62 @@ public struct NodSettings: Codable, Equatable, Sendable {
     modelsByLoopType[loopType.rawValue]
   }
 
+  private func savedStart(_ loopType: String) -> NodPick? {
+    let parts = (savedStarts[loopType] ?? "").split(separator: " ", maxSplits: 2).map(String.init)
+    guard parts.count == 3, let engine = NodEngine(rawValue: parts[0]) else { return nil }
+    return NodPick(engine: engine, model: parts[2], level: NodEffort(rawValue: parts[1]))
+  }
+
+  /// Written only where the older fields cannot say it: on another engine, or with a level.
+  private mutating func save(_ start: NodPick?, _ loopType: String) {
+    guard let start, let model = start.model, start.engine != engine || start.level != nil else {
+      savedStarts[loopType] = nil
+      return
+    }
+    savedStarts[loopType] =
+      "\(start.engine.rawValue) \(start.level?.rawValue ?? "-") \(model)"
+  }
+
+  /// What a person chose for loops of this type, in Settings or with "Use for new chats".
+  public func saved(for loopType: LoopType) -> NodPick? {
+    savedStart(loopType.rawValue)
+      ?? model(for: loopType).map { NodPick(engine: engine, model: $0) }
+  }
+
+  func savedLevels(on engine: NodEngine) -> [String: String] {
+    savedStarts.keys.reduce(into: [:]) { levels, loopType in
+      guard let start = savedStart(loopType), start.engine == engine else { return }
+      levels[loopType] = start.level?.rawValue
+    }
+  }
+
+  /// "Use for new chats". Loops of other types keep theirs.
+  public mutating func setDefault(
+    _ model: String, level: NodEffort? = nil, on newEngine: NodEngine, for loopType: LoopType
+  ) {
+    var choices = choices(for: newEngine)
+    choices.byLoopType[loopType.rawValue] = model
+    setChoices(choices, for: newEngine)
+    save(NodPick(engine: newEngine, model: model, level: level), loopType.rawValue)
+  }
+
   /// Makes `engine` the default. A pick on another engine is older than this choice.
   public mutating func switchEngine(to newEngine: NodEngine) {
     if newEngine != engine || unrecognizedEngine != nil { engine = newEngine }
+    savedStarts = savedStarts.filter { savedStart($0.key)?.engine == newEngine }
     if lastPicked?.engine != newEngine { lastPicked = nil }
   }
 
-  public mutating func rememberPick(_ model: String?, on engine: NodEngine) {
-    lastPicked = NodPick(engine: engine, model: model)
+  public mutating func rememberPick(
+    _ model: String?, level: NodEffort? = nil, on engine: NodEngine
+  ) {
+    lastPicked = NodPick(engine: engine, model: model, level: level)
   }
 
-  mutating func forgetPick() { lastPicked = nil }
+  mutating func forgetPicks() {
+    lastPicked = nil
+    savedStarts = [:]
+  }
 
   public mutating func notePick(on engine: NodEngine, isSignedIn: Bool) {
     if lastPicked?.engine == engine { lastPicked?.isSignedOut = isSignedIn ? nil : true }

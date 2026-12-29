@@ -721,6 +721,7 @@ extension AppFeature {
       .run { _ in
         await FeatureRamps.refresh()
         await NodEngineOffers.refresh()
+        await NodModelDiscovery.refreshClaude()
         // The connection was announced before the ramps were known.
         guard RemoteDaemons.isServing else { return }
         try? await orchestratorClient.send(

@@ -83,8 +83,9 @@ struct NodModelDefaultsTests {
     codex.setDefault("gpt-5.6-sol", on: .codex, for: .goalBased)
     let written = try stored(codex)
     let models = try #require(written["modelsByLoopType"] as? [String: String])
-    #expect(written["engine"] as? String == "copilot" && written["engineID"] as? String == "codex")
+    #expect(written["engine"] as? String == "copilot" && written["engineID"] == nil)
     #expect(models["goalBased"] == "gpt-6-sol" && models["codex/goalBased"] == "gpt-5.6-sol")
+    #expect(models["start/goalBased"] == "codex - gpt-5.6-sol")
     let again = try JSONDecoder().decode(NodSettings.self, from: JSONEncoder().encode(codex))
     #expect(again == codex)
   }
@@ -254,11 +255,11 @@ struct NodModelDefaultsTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.current = { settings.value }
-      $0.nodSettings.rememberPick = { engine, model in
-        settings.withValue { $0.rememberPick(model, on: engine) }
+      $0.nodSettings.rememberPick = { pick in
+        settings.withValue { $0.rememberPick(pick.model, level: pick.level, on: pick.engine) }
       }
-      $0.nodSettings.setDefault = { engine, model, type in
-        settings.withValue { $0.setDefault(model, on: engine, for: type) }
+      $0.nodSettings.setDefault = { engine, model, level, type in
+        settings.withValue { $0.setDefault(model, level: level, on: engine, for: type) }
       }
     }
     store.exhaustivity = .off
@@ -272,8 +273,9 @@ struct NodModelDefaultsTests {
     await store.send(.message(.useForNewChatsTapped))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(settings.value.engine == .copilotSDK)
-    #expect(settings.value.modelsByLoopType == ["goalBased": "gpt-5.5"])
+    #expect(
+      settings.value.saved(for: .goalBased) == NodPick(engine: .copilotSDK, model: "gpt-5.5"))
+    #expect(settings.value.engine == .claudeAgentSDK && settings.value.saved(for: .sketch) == nil)
     #expect(store.state.newChatChoice == nil && store.state.isOnDefaultModel)
   }
 
@@ -299,7 +301,7 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: side) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.rememberPick = { _, model in picks.withValue { $0.append(model ?? "-") } }
+      $0.nodSettings.rememberPick = { pick in picks.withValue { $0.append(pick.model ?? "-") } }
     }
     store.exhaustivity = .off
     await store.send(.commandFinished(.sent(.setModel(.init(model: "opus")))))
@@ -313,9 +315,9 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: chat(.claudeAgentSDK, "sonnet", defaults: nil)) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.chooseEngine = { _, _, _ in }
-      $0.nodSettings.rememberPick = { engine, model in
-        picks.withValue { $0.append("\(engine.rawValue) \(model ?? "-")") }
+      $0.nodSettings.chooseEngine = { _, _, _, _ in }
+      $0.nodSettings.rememberPick = { pick in
+        picks.withValue { $0.append("\(pick.engine.rawValue) \(pick.model ?? "-")") }
       }
     }
     store.exhaustivity = .off

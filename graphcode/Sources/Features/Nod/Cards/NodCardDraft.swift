@@ -193,7 +193,7 @@ extension NodChatFeature.State {
 
   var modes: [NodChatMode] { offers("setMode") ? NodChatMode.allCases : [.ask, .auto] }
 
-  var efforts: [NodEffort] { offers("setEffort") ? transcript.options?.efforts ?? [] : [] }
+  var efforts: [NodEffort] { offers("setEffort") ? transcript.options?.levels ?? [] : [] }
 
   func editablePlan(_ planID: String) -> NodEditablePlan? {
     planEdits[planID] ?? transcript.plan(id: planID).map(NodEditablePlan.init)

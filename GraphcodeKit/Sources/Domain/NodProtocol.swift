@@ -155,18 +155,21 @@ public struct NodBrief: Codable, Equatable, Sendable {
     public var messageID: String
     /// The `mark` of the first turn the copy leaves out. `nil` copies the whole conversation.
     public var mark: String?
+    /// For runtimes up to 0.1.94-beta4, which know three levels; the others read `level`.
     public var effort: NodEffort?
+    public var level: NodEffort?
     /// What was said, when the fork runs on another engine than its parent.
     public var history: String?
 
     public init(
       conversationID: String? = nil, messageID: String, mark: String? = nil,
-      effort: NodEffort? = nil, history: String? = nil
+      level: NodEffort? = nil, history: String? = nil
     ) {
       self.conversationID = conversationID
       self.messageID = messageID
       self.mark = mark
-      self.effort = effort
+      self.effort = level?.older
+      self.level = level
       self.history = history
     }
   }
@@ -191,8 +194,24 @@ public struct NodBrief: Codable, Equatable, Sendable {
   }
 }
 
-public enum NodEffort: String, Codable, CaseIterable, Sendable {
-  case low, medium, high
+/// From the least to the most. Which one runs while nobody picked is said by the runtime alone
+/// (`NodRuntime/src/level.ts`).
+public enum NodEffort: String, Codable, CaseIterable, Comparable, Sendable {
+  case low, medium, high, xhigh, max
+
+  public static func < (left: NodEffort, right: NodEffort) -> Bool {
+    left.rank < right.rank
+  }
+
+  private var rank: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+
+  /// This level, or the nearest lower one there is.
+  public func nearest(in offered: [NodEffort]) -> NodEffort? {
+    offered.filter { $0 <= self }.max()
+  }
+
+  /// What 0.1.94-beta2 to beta4 can read of it. They drop a whole record over a new level.
+  var older: NodEffort { min(self, .high) }
 }
 
 /// `plan` reads and proposes; nothing is changed until a plan is approved.
@@ -562,10 +581,48 @@ public enum NodEvent: Equatable, Sendable {
     /// What the chat runs on now. Not said by a runtime up to 0.1.94-beta3.
     public var model: String?
     public var mode: NodMode
-    public var effort: NodEffort?
+    /// What the model thinks on now.
+    public var level: NodEffort?
     /// Empty when the model has no such setting.
-    public var efforts: [NodEffort]
+    public var levels: [NodEffort]
+    /// What somebody picked or saved, which this model may not offer.
+    public var pickedLevel: NodEffort?
     public var commands: [String]
+
+    private enum CodingKeys: String, CodingKey {
+      case model, mode, effort, efforts, level, levels, pickedLevel, commands
+    }
+
+    /// A level only a newer runtime knows is left out, and the rest of the line still counts.
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      func named(_ key: CodingKeys) -> NodEffort? {
+        (try? container.decodeIfPresent(String.self, forKey: key)).flatMap(NodEffort.init)
+      }
+      func all(_ key: CodingKeys) -> [NodEffort]? {
+        (try? container.decodeIfPresent([String].self, forKey: key))?
+          .compactMap(NodEffort.init)
+      }
+      model = try container.decodeIfPresent(String.self, forKey: .model)
+      mode = try container.decode(NodMode.self, forKey: .mode)
+      level = named(.level) ?? named(.effort)
+      levels = all(.levels) ?? all(.efforts) ?? []
+      // A runtime that says no `level` names one in `effort` only when it was picked.
+      pickedLevel = named(.pickedLevel) ?? (container.contains(.level) ? nil : named(.effort))
+      commands = try container.decode([String].self, forKey: .commands)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encodeIfPresent(model, forKey: .model)
+      try container.encode(mode, forKey: .mode)
+      try container.encodeIfPresent(level?.older, forKey: .effort)
+      try container.encode(levels.filter { $0 <= .high }, forKey: .efforts)
+      try container.encodeIfPresent(level, forKey: .level)
+      try container.encode(levels, forKey: .levels)
+      try container.encodeIfPresent(pickedLevel, forKey: .pickedLevel)
+      try container.encode(commands, forKey: .commands)
+    }
   }
 
   /// A reply Nod drafted to another loop's question; sent only when a human approves it
@@ -596,6 +653,9 @@ public enum NodEvent: Equatable, Sendable {
   public struct Failure: Codable, Equatable, Sendable {
     public var kind: NodFailureKind
     public var message: String
+    /// Nothing is left of the person's plan, until `until` when the provider says.
+    public var usedUp: Bool?
+    public var until: Date?
   }
 
   case sessionStarted(SessionStarted)

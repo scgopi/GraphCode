@@ -1,3 +1,4 @@
+import type { ModelListing } from "./engine";
 import { efforts, type NodEffort } from "./protocol";
 
 /** What a chat thinks on when nobody picked or saved a level, if its model offers it. This is the only place that says so. */
@@ -18,4 +19,10 @@ export function olderLevel(level: NodEffort): NodEffort {
 
 export function olderLevels(levels: readonly NodEffort[]): NodEffort[] {
   return known.filter((level) => levels.includes(level));
+}
+
+/** Told to the app, so that it needs no rule of its own. */
+export function withDefaultLevel(model: ModelListing): ModelListing {
+  const defaultLevel = levelFor(undefined, model.levels ?? []);
+  return { ...model, ...(defaultLevel ? { defaultLevel } : {}) };
 }

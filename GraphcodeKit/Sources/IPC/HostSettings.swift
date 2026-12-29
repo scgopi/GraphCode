@@ -80,6 +80,8 @@ public struct HostSettings: Codable, Equatable, Sendable {
 /// that are switched off: those are the host's own.
 public struct HostNodSettings: Codable, Equatable, Sendable {
   public var modelsByLoopType: [String: String]?
+  /// The level saved with a model of `modelsByLoopType`. Hosts up to 0.1.94-beta4 skip it.
+  public var levelsByLoopType: [String: String]?
   public var compositeChildModel: String?
   public var goalEvaluatorModel: String?
   public var shell: String?
@@ -92,6 +94,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public init(_ settings: NodSettings) {
     let models = settings.choices(for: .copilotSDK)
     modelsByLoopType = models.byLoopType
+    levelsByLoopType = settings.savedLevels(on: .copilotSDK)
     compositeChildModel = models.compositeChild
     goalEvaluatorModel = models.goalEvaluator
     shell = settings.shell.rawValue
@@ -108,6 +111,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
       try? container.decodeIfPresent(Value.self, forKey: key)
     }
     modelsByLoopType = read(.modelsByLoopType)
+    levelsByLoopType = read(.levelsByLoopType)
     compositeChildModel = read(.compositeChildModel)
     goalEvaluatorModel = read(.goalEvaluatorModel)
     shell = read(.shell)
@@ -123,8 +127,14 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   func applied(to own: NodSettings) -> NodSettings {
     var result = own
     result.engine = .copilotSDK
-    result.forgetPick()
+    result.forgetPicks()
     result.modelsByLoopType = modelsByLoopType ?? [:]
+    for (loopType, level) in levelsByLoopType ?? [:] {
+      guard let loopType = LoopType(rawValue: loopType), let level = NodEffort(rawValue: level),
+        let model = result.model(for: loopType)
+      else { continue }
+      result.setDefault(model, level: level, on: .copilotSDK, for: loopType)
+    }
     result.compositeChildModel = compositeChildModel
     result.goalEvaluatorModel = goalEvaluatorModel
     result.shell = shell.flatMap(NodSettings.Ask.init) ?? .ask

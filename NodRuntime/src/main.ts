@@ -13,6 +13,7 @@ import type { Engine } from "./engine";
 import { readBrief } from "./brief";
 import { EventLog } from "./eventLog";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
+import { withDefaultLevel } from "./level";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
@@ -158,7 +159,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     const engine = makeEngine(engineKind);
     try {
       const models = engine.listModels ? await engine.listModels() : undefined;
-      process.stdout.write(JSON.stringify({ engine: engineKind, models: models ?? null, ...(engine.planLeft ? { planLeft: engine.planLeft } : {}) }) + "\n");
+      process.stdout.write(JSON.stringify({ engine: engineKind, models: models?.map(withDefaultLevel) ?? null, ...(engine.planLeft ? { planLeft: engine.planLeft } : {}) }) + "\n");
       return 0;
     } finally {
       await engine.close();

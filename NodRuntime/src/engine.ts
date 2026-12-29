@@ -116,6 +116,8 @@ export interface ModelListing {
   multiplier?: number;
   /** Empty when the model has none, missing when the engine did not say. */
   levels?: NodEffort[];
+  /** What Nod uses while nobody picked one; see `withDefaultLevel`. */
+  defaultLevel?: NodEffort;
 }
 
 export interface Engine {

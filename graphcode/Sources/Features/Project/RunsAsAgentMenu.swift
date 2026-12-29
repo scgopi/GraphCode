@@ -151,6 +151,14 @@ extension NodStart {
       let missing = NodModelCatalog.copilotModel(id: id).displayName
       return String(
         localized: "Starts with \(start). Your default, \(missing), is not offered at the moment.")
+    case .choiceUnusable(let chosen, let obstacle):
+      let why =
+        obstacle == .off
+        ? String(localized: "is switched off")
+        : obstacle == .needsAPerson
+          ? String(localized: "works only while you are present")
+          : String(localized: "is not signed in")
+      return String(localized: "Starts with \(start). \(chosen.title), your default, \(why).")
     case .lastPickUnusable(let last, let obstacle):
       switch obstacle {
       case .off:

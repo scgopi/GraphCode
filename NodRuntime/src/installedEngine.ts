@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
 import { supportDirectory } from "./settings";
+import { withDefaultLevel } from "./level";
 
 export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode">;
 
@@ -274,6 +275,8 @@ export interface EngineState {
   isSignedIn: boolean;
   version?: string;
   fit?: VersionFit;
+  oldest: string;
+  tested: string;
   /** Why it cannot be used, in words for the person. */
   problem?: string;
   models: ModelListing[];
@@ -284,11 +287,13 @@ export async function engineState(kind: InstalledKind, listModels: () => Promise
   const seen = {
     engine: kind,
     isInstalled: ready.program !== undefined,
+    oldest: programs[kind].oldest,
+    tested: programs[kind].tested,
     ...(ready.version ? { version: ready.version, fit: versionFit(ready.version, programs[kind]) } : {}),
   };
   if (ready.failure) return { ...seen, isSignedIn: false, problem: ready.failure.message, models: [] };
   try {
-    return { ...seen, isSignedIn: true, models: await listModels() };
+    return { ...seen, isSignedIn: true, models: (await listModels()).map(withDefaultLevel) };
   } catch (error) {
     const failure = failureOf(error);
     return { ...seen, isSignedIn: failure.kind !== "signInExpired", problem: failure.message, models: [] };

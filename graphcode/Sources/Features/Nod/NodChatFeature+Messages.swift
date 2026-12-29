@@ -113,7 +113,7 @@ extension NodChatFeature {
     case .useForNewChatsTapped:
       guard let choice = state.newChatChoice else { return .none }
       return .run { [loopType = state.loopType] send in
-        await nodSettings.setDefault(choice.engine, choice.model.id, loopType)
+        await nodSettings.setDefault(choice.engine, choice.model.id, choice.level, loopType)
         await send(.message(.defaultsRead(nodSettings.current())))
       }
     case .defaultsRead(let settings):
@@ -152,10 +152,12 @@ extension NodChatFeature {
     state.signInModel = nil
     state.defaultModel = model
     state.chosenModel = nil
+    // The level a person picked goes along, and the next provider takes the nearest it has.
+    let level = state.pickedLevel
     let directory = state.stateDirectory
     return .run { send in
-      try await nodSettings.chooseEngine(engine, model, directory)
-      await nodSettings.rememberPick(engine, model)
+      try await nodSettings.chooseEngine(engine, model, level, directory)
+      await nodSettings.rememberPick(NodPick(engine: engine, model: model, level: level))
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))
@@ -163,12 +165,15 @@ extension NodChatFeature {
   }
 
   func modelPicked(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
-    guard case .setModel(let picked) = command else { return .none }
-    state.chosenModel = picked.model
-    guard state.side == nil else { return .none }
-    return .run { [engine = state.engine] _ in
-      await nodSettings.rememberPick(engine, picked.model)
+    var level = state.pickedLevel
+    switch command {
+    case .setModel(let picked): state.chosenModel = picked.model
+    case .setEffort(let picked): level = picked.effort
+    default: return .none
     }
+    guard state.side == nil else { return .none }
+    let pick = NodPick(engine: state.engine, model: state.model, level: level)
+    return .run { _ in await nodSettings.rememberPick(pick) }
   }
 
   func planCommand(_ state: inout State, _ words: String) -> Effect<Action> {
@@ -206,6 +211,10 @@ extension NodChatFeature.State {
   /// Another engine takes over between turns, and only in the chat that is the loop's own.
   var canChangeEngine: Bool { transcript.session != nil && !transcript.isRunning && side == nil }
 
+  /// What the model thinks on, and what a person picked, which it may not offer.
+  var level: NodEffort? { transcript.options?.level }
+  var pickedLevel: NodEffort? { transcript.options?.pickedLevel }
+
   /// What "Use for new chats" would make the default. Not in a side chat, and only for a
   /// provider that is on and signed in.
   var newChatChoice: NodStart? {
@@ -214,15 +223,16 @@ extension NodChatFeature.State {
       let shown = NodModelCatalog.models(for: engine).first(where: {
         $0.displayName == NodChatPresentation.modelLabel(model, engine: engine)
       }),
-      !defaults.isDefault(shown.id, on: engine, for: loopType)
+      !defaults.isDefault(
+        shown.id, level: level, picked: pickedLevel, on: engine, for: loopType)
     else { return nil }
-    return NodStart(engine: engine, model: shown, reason: .chosen)
+    return NodStart(engine: engine, model: shown, reason: .chosen, level: level)
   }
 
   /// The model shown is the one a person made the default for this type.
   var isOnDefaultModel: Bool {
-    guard side == nil, let defaults, defaults.engine == engine,
-      let stored = defaults.model(for: loopType)
+    guard side == nil, let saved = defaults?.saved(for: loopType), saved.engine == engine,
+      let stored = saved.model
     else { return false }
     return NodModelCatalog.model(id: stored, engine: engine)?.displayName
       == NodChatPresentation.modelLabel(model, engine: engine)

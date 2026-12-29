@@ -23,7 +23,7 @@ struct NodEngineOffersTests {
   ) -> NodProgramState {
     NodProgramState(
       engine: "codex", isInstalled: installed, isSignedIn: signedIn, version: "1", fit: fit,
-      problem: problem, models: [])
+      oldest: "2", tested: "0.9", problem: problem, models: [])
   }
 
   @Test
@@ -47,10 +47,10 @@ struct NodEngineOffersTests {
       NodEngineOffers.status(of: program(signedIn: false, problem: "sign in")) == .notSignedIn)
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "tooOld", problem: "Update it"))
-        == .unusable("Update it"))
+        == .tooOld(version: "1", oldest: "2"))
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "newer", problem: "Too new"))
-        == .unusable("Too new"))
+        == .tooNew(version: "1", tested: "0.9"))
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "unknown", problem: "Which one?"))
         == .unusable("Which one?"))
@@ -65,10 +65,12 @@ struct NodEngineOffersTests {
     func read(_ name: String) -> String? {
       try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
     }
-    try await choose(.codex, "gpt-5.6-luna", directory)
+    try await choose(.codex, "gpt-5.6-luna", .max, directory)
     #expect(read("engine") == "codex" && read("engine-model") == "gpt-5.6-luna")
-    try await choose(.copilotSDK, nil, directory)
+    #expect(read("engine-level") == "max")
+    try await choose(.copilotSDK, nil, nil, directory)
     #expect(read("engine") == "copilot" && read("engine-model") == nil)
+    #expect(read("engine-level") == nil)
   }
 
   @Test
@@ -79,7 +81,7 @@ struct NodEngineOffersTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-      $0.nodSettings.chooseEngine = { engine, model, _ in
+      $0.nodSettings.chooseEngine = { engine, model, _, _ in
         chosen.withValue { $0.append("\(engine.rawValue) \(model ?? "-")") }
       }
     }

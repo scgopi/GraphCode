@@ -14,7 +14,7 @@ struct NodChoices: View {
 
   var body: some View {
     let model = NodChatPresentation.modelLabel(store.model, engine: store.engine)
-    let effort = store.transcript.options?.effort
+    let effort = store.transcript.options?.level
     let hasEffort = !store.state.efforts.isEmpty
     HStack(spacing: 2) {
       if isCompact, hasEffort, let effort {
@@ -235,7 +235,7 @@ struct NodModelMenu: View {
         }
       case .notSignedIn, .notInstalled:
         NodChoiceRow(title: "Set up \(offer.title)", isOn: false) { choose(offer.engine, nil) }
-      case .unusable, .unknown: EmptyView()
+      case .tooOld, .tooNew, .unusable, .loading, .failed: EmptyView()
       }
     }
   }
@@ -269,7 +269,7 @@ private struct NodEffortRows: View {
     ForEach(store.state.efforts, id: \.self) { effort in
       NodChoiceRow(
         title: effort.title, detail: effort.detail,
-        isOn: effort == store.transcript.options?.effort
+        isOn: effort == store.transcript.options?.level
       ) {
         store.send(.card(.effortChosen(effort)))
         onDone()
@@ -330,13 +330,17 @@ extension NodEngine {
 }
 
 extension NodEffort {
-  var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+  var title: String {
+    self == .xhigh ? "Extra High" : rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+  }
 
   var detail: String {
     switch self {
     case .low: return "Quick answers"
     case .medium: return "Everyday work"
     case .high: return "Hard problems"
+    case .xhigh: return "Long, difficult work"
+    case .max: return "Slowest, uses most"
     }
   }
 }

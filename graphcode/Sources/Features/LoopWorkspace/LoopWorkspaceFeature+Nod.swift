@@ -20,7 +20,7 @@ extension LoopWorkspaceFeature {
       }
       let conversationID = chat.transcript.session?.conversationID
       let origin = NodFork.Origin(
-        engine: chat.engine, model: chat.model, effort: chat.transcript.options?.effort,
+        engine: chat.engine, model: chat.model, level: chat.transcript.options?.pickedLevel,
         history: chat.transcript.upTo(place).history(goal: nil))
       let settings = nodSettings.current()
       return nodGraphEffect(state) { send in

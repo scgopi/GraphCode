@@ -7,15 +7,20 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
     case signedIn
     case notSignedIn
     case notInstalled
+    case tooOld(version: String, oldest: String)
+    case tooNew(version: String, tested: String)
     /// Installed, but not one Nod can use. The words say why.
     case unusable(String)
-    case unknown
+    /// Nobody has said yet, and nothing is known from before.
+    case loading
+    case failed
   }
 
   var engine: NodEngine
   var status: Status
   var models: [NodModel]
-  /// Newer than the newest version Nod was tested with.
+  /// What the provider reports of the person's plan, as it is now and never from before.
+  var plan: [NodPlanLeft] = []
 
   var id: NodEngine { engine }
 
@@ -26,8 +31,8 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
     case .signedIn: return engine == .claudeAgentSDK ? "API key saved" : "Signed in"
     case .notSignedIn: return engine == .claudeAgentSDK ? "No API key" : "Not signed in"
     case .notInstalled: return "Not installed"
-    case .unusable: return "Cannot be used"
-    case .unknown: return ""
+    case .tooOld, .tooNew, .unusable: return "Cannot be used"
+    case .loading, .failed: return ""
     }
   }
 
@@ -38,20 +43,27 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   }
 }
 
+/// What is left of a plan over one stretch of time.
+struct NodPlanLeft: Codable, Equatable, Sendable {
+  /// `fiveHours`, `week` or `month`; others are not shown.
+  var window: String
+  /// 0…1.
+  var left: Double
+  var resetsAt: Date?
+  var isUsedUp: Bool?
+}
+
 /// `graphcode-nod --engines`: what the programs the person installed can do.
 struct NodProgramState: Codable, Equatable, Sendable {
-  struct Model: Codable, Equatable, Sendable {
-    var id: String
-    var name: String
-  }
-
   var engine: String
   var isInstalled: Bool
   var isSignedIn: Bool
   var version: String?
   var fit: String?
+  var oldest: String?
+  var tested: String?
   var problem: String?
-  var models: [Model]
+  var models: [NodModelCatalog.Listed]
 }
 
 enum NodEngineOffers {
@@ -71,24 +83,23 @@ enum NodEngineOffers {
   }
 
   static func models(of state: NodProgramState) -> [NodModel] {
-    var seen = Set<String>()
-    return state.models.filter { seen.insert($0.id).inserted }
-      .map { NodModelCatalog.copilotModel(id: $0.id, name: $0.name) }
+    NodModelCatalog.models(of: state.models)
   }
 
   /// The menu's groups, in the order it shows them.
   static func offers(
     _ engines: [NodEngine], programs: [NodEngine: NodProgramState],
-    isSignedIn: (NodEngine) -> Bool
+    isAsked: Bool = false, copilotPlan: [NodPlanLeft] = [], isSignedIn: (NodEngine) -> Bool
   ) -> [NodEngineOffer] {
     engines.map { engine in
       guard engine.isInstalledProgram else {
         return NodEngineOffer(
           engine: engine, status: isSignedIn(engine) ? .signedIn : .notSignedIn,
-          models: NodModelCatalog.models(for: engine))
+          models: NodModelCatalog.models(for: engine),
+          plan: engine == .copilotSDK ? copilotPlan : [])
       }
       guard let program = programs[engine] else {
-        return NodEngineOffer(engine: engine, status: .unknown, models: [])
+        return NodEngineOffer(engine: engine, status: isAsked ? .failed : .loading, models: [])
       }
       let models = models(of: program)
       return NodEngineOffer(
@@ -103,6 +114,14 @@ enum NodEngineOffers {
     if program.fit == "tested", !program.isSignedIn {
       return .notSignedIn
     }
+    if let version = program.version {
+      if program.fit == "tooOld", let oldest = program.oldest {
+        return .tooOld(version: version, oldest: oldest)
+      }
+      if program.fit == "newer", let tested = program.tested {
+        return .tooNew(version: version, tested: tested)
+      }
+    }
     return .unusable(program.problem ?? "")
   }
 
@@ -110,10 +129,35 @@ enum NodEngineOffers {
     AsyncStream { continuation in
       let task = Task.detached(priority: .userInitiated) {
         let engines = NodEngine.offered
-        continuation.yield(offers(engines, programs: cachedStates(), isSignedIn: hasCredential))
-        if engines.contains(where: \.isInstalledProgram) {
-          await refresh()
-          continuation.yield(offers(engines, programs: cachedStates(), isSignedIn: hasCredential))
+        let hasPrograms = engines.contains(where: \.isInstalledProgram)
+        let asksCopilot = engines.contains(.copilotSDK) && hasCredential(.copilotSDK)
+        var isAsked = false
+        var plan: [NodPlanLeft] = []
+        func tell() {
+          continuation.yield(
+            offers(
+              engines, programs: cachedStates(), isAsked: isAsked, copilotPlan: plan,
+              isSignedIn: hasCredential))
+        }
+        tell()
+        await withTaskGroup(of: [NodPlanLeft]?.self) { group in
+          if hasPrograms {
+            group.addTask {
+              await refresh()
+              return nil
+            }
+          }
+          if asksCopilot { group.addTask { await NodModelDiscovery.refreshCopilot() ?? [] } }
+          group.addTask {
+            await NodModelDiscovery.refreshClaude()
+            return nil
+          }
+          // Each answer shows as it comes: one slow provider holds up none of the others.
+          for await found in group {
+            if let found { plan = found }
+            if group.isEmpty { isAsked = true }
+            tell()
+          }
         }
         continuation.finish()
       }

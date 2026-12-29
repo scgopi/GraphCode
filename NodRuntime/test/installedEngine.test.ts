@@ -153,7 +153,10 @@ describe("an engine that could not open", () => {
 
 test("--engines says what is installed and signed in", async () => {
   const models = [{ id: "a", name: "A" }];
-  expect(await engineState("codex", async () => models, machine())).toEqual({ engine: "codex", isInstalled: true, version: tested, fit: "tested", isSignedIn: true, models });
+  const { oldest, tested: newest } = programs.codex;
+  expect(await engineState("codex", async () => models, machine())).toEqual({ engine: "codex", isInstalled: true, oldest, tested: newest, version: tested, fit: "tested", isSignedIn: true, models });
+  const thinks = [{ id: "a", name: "A", levels: ["low", "medium"] as const }, { id: "b", name: "B", levels: ["low"] as const }];
+  expect((await engineState("codex", async () => thinks.map((model) => ({ ...model, levels: [...model.levels] })), machine())).models.map(({ defaultLevel }) => defaultLevel)).toEqual(["medium", undefined]);
   expect(await engineState("codex", async () => { throw signedOut("codex"); }, machine())).toMatchObject({ isInstalled: true, isSignedIn: false, models: [] });
   expect(await engineState("codex", async () => models, machine({ program: undefined }))).toMatchObject({ isInstalled: false, isSignedIn: false, models: [] });
   expect(await engineState("codex", async () => models, machine({ version: "0.0.1" }))).toMatchObject({ isInstalled: true, fit: "tooOld", models: [] });

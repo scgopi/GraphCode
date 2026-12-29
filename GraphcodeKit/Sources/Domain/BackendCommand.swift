@@ -218,6 +218,7 @@ extension CLISessionBackendKind {
     if let workingDirectory { arguments += ["--cwd", workingDirectory] }
     arguments += ["--engine", start.engine.rawValue, "--loop-type", loopType.nodArgument]
     if let model = start.argument { arguments += ["--model", model] }
+    if let level = start.level { arguments += ["--level", level.rawValue] }
     if let goalFile { arguments += ["--goal-file", goalFile] }
     if let inheritFile { arguments += ["--inherit", inheritFile] }
     if unattended { arguments.append("--unattended") }
