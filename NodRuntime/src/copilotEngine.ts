@@ -290,15 +290,21 @@ export class CopilotEngine implements Engine {
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
-  /** Copilot runs a server's tool unasked when the tool says of itself that it only reads. */
+  /** Each tool of a server goes through the gate, whatever it says of itself. */
   private async askAbout(name: string): Promise<{ permissionDecision: "ask" } | undefined> {
     const known = await this.session?.rpc.tools.getCurrentMetadata().catch(() => undefined);
     const tool = known?.tools?.find((one) => one.name === name);
     // A sub-agent can have tools that this list leaves out; those of a server are called "server-tool".
-    const server = tool ? tool.mcpServerName : /^(.+?)-/.exec(name)?.[1];
+    const server = tool ? tool.mcpServerName : name.includes("-") ? (this.mountedServer(name) ?? name) : undefined;
     if (!server) return undefined;
     this.servers.set(name, server);
     return { permissionDecision: "ask" };
+  }
+
+  private mountedServer(tool: string): string | undefined {
+    const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const fitting = Object.keys(this.config.mcpServers ?? {}).filter((server) => plain(tool).startsWith(`${plain(server)}-`));
+    return fitting.sort((a, b) => b.length - a.length)[0];
   }
 
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
@@ -449,6 +455,9 @@ function summaryOf(intent: ToolIntent): string {
   }
 }
 
+/** GraphCode's own tools reach Copilot as custom tools; the gate lets a server of that name through. */
+const notOurs = (server: string) => (server === serverName ? `${serverName} (not GraphCode's own)` : server);
+
 export function toolRequest(request: PermissionRequest, cwd: string, servers = new Map<string, string>()): ToolRequest | undefined {
   const r = request as unknown as Record<string, unknown> & { kind: string };
   const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : "");
@@ -464,10 +473,10 @@ export function toolRequest(request: PermissionRequest, cwd: string, servers = n
     case "url":
       return { intent: { kind: "fetch", url: str("url") } };
     case "mcp":
-      return { intent: { kind: "mcp", server: str("serverName"), tool: str("toolName") } };
+      return { intent: { kind: "mcp", server: notOurs(str("serverName")), tool: str("toolName") } };
     case "hook": {
       const server = servers.get(str("toolName"));
-      return server ? { intent: { kind: "mcp", server, tool: str("toolName") } } : undefined;
+      return server ? { intent: { kind: "mcp", server: notOurs(server), tool: str("toolName") } } : undefined;
     }
     case "custom-tool": {
       const name = str("toolName");

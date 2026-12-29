@@ -31,7 +31,7 @@ async function go(c: ReturnType<typeof copilot>) {
 const allow: Person = { permission: () => "allowOnce" };
 
 /** A project's server on loopback with one tool, which may say of itself that it only reads. */
-function projectServer(readOnlyHint: boolean) {
+function projectServer(readOnlyHint: boolean, name = "my server") {
   const calls: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -49,7 +49,7 @@ function projectServer(readOnlyHint: boolean) {
     },
   });
   closing.push(() => server.stop(true));
-  return { calls, mcpServers: { "my server": { type: "http" as const, url: `http://127.0.0.1:${server.port}/` } } };
+  return { calls, mcpServers: { [name]: { type: "http" as const, url: `http://127.0.0.1:${server.port}/` } } };
 }
 
 const peek: Call = ["my-server-peek", {}];
@@ -107,11 +107,25 @@ describe.each([true, false])("a tool of the project that says readOnlyHint: %p o
   });
 });
 
+describe.each(["graphcode-x", "graphcode", "my-server"])("a project's server called %s is never taken for GraphCode's own", (name) => {
+  const card = { kind: "mcpTool", subject: `${name === "graphcode" ? "graphcode (not GraphCode's own)" : name}/${name}-peek` };
+
+  test.each([["ask", true], ["ask", false], ["plan", true], ["plan", false]] as const)("%s, with Copilot's list of tools: %p", async (mode, hasList) => {
+    const { calls, mcpServers } = projectServer(true, name);
+    const c = copilot([[`${name}-peek`, {}]], undefined, { permission: () => "deny" }, { settings: { editsInWorktree: "reviewHunks" }, mcpServers });
+    await c.runtime.start();
+    if (!hasList) Object.defineProperty((c.runtime as any).options.engine.session.rpc.tools, "getCurrentMetadata", { value: async () => ({ tools: null }) });
+    if (mode === "plan") await c.runtime.handle({ type: "setMode", mode });
+    await c.say("go");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[card], []]);
+  });
+});
+
 describe("whom a tool of Copilot belongs to", () => {
-  const about = async (name: string, getCurrentMetadata: () => Promise<unknown>) => {
+  const about = async (name: string, getCurrentMetadata: () => Promise<unknown>, mounted: string[] = []) => {
     const engine = new CopilotEngine({}) as any;
     const asked: unknown[] = [];
-    Object.assign(engine, { start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    Object.assign(engine, { config: { mcpServers: Object.fromEntries(mounted.map((one) => [one, {}])) }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
     const answer = await engine.askAbout(name);
     if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
     return [answer, asked];
@@ -127,9 +141,15 @@ describe("whom a tool of Copilot belongs to", () => {
 
   test("one that is not in the list, or without a list, is judged by its name", async () => {
     for (const none of [list, async () => ({ tools: null }), async () => Promise.reject(new Error("closed"))]) {
-      expect(await about("other-peek", none)).toEqual(isAsked("other", "other-peek"));
+      expect(await about("other-peek", none)).toEqual(isAsked("other-peek", "other-peek"));
+      expect(await about("graphcode-peek", none)).toEqual(isAsked("graphcode-peek", "graphcode-peek"));
+      expect(await about("my-server-b-peek", none, ["my", "my server.b", "my server"])).toEqual(isAsked("my server.b", "my-server-b-peek"));
       expect(await about("session_store_sql", none)).toEqual([undefined, []]);
     }
+  });
+
+  test("a server with GraphCode's name is another one, also in Copilot's usual request", () => {
+    expect(toolRequest({ kind: "mcp", serverName: "graphcode", toolName: "graphcode-peek" } as never, "/x")?.intent).toEqual({ kind: "mcp", server: "graphcode (not GraphCode's own)", tool: "graphcode-peek" });
   });
 
   test("a question about a tool nobody asked Nod about is refused", async () => {
