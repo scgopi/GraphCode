@@ -27,14 +27,17 @@ const ASKED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSe
 const HELPER_TOOLS = new Set(["Agent", "Task"]);
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
-/** What a token costs beside a plain input token, near enough the same for every Claude model. */
-const WEIGHT = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
-
-/** Dollars for an input token until Claude Code has reported a real cost; rather too much than too little. */
-function firstPrice(model: string): number {
-  const perMillion = /haiku/.test(model) ? 1 : /sonnet/.test(model) ? 3 : /opus/.test(model) ? 5 : 10;
-  return perMillion / 1_000_000;
+interface Spent {
+  input: number;
+  output: number;
+  cost: number;
 }
+
+const NOTHING: Spent = { input: 0, output: 0, cost: 0 };
+const combine = (a: Spent, b: Spent, sign = 1): Spent => ({ input: a.input + sign * b.input, output: a.output + sign * b.output, cost: a.cost + sign * b.cost });
+
+/** Claude Code answers this within milliseconds; one that cannot must not hold up a message. */
+const MOST_WAIT_MS = 10_000;
 
 /** An async iterable that is fed from outside: the streaming-input prompt of a long-lived query. */
 class Inbox<T> implements AsyncIterable<T> {
@@ -118,18 +121,17 @@ export class ClaudeEngine implements Engine {
   private conversationID = "";
   private model = "";
   private turn?: ActiveTurn;
-  /** The output tokens counted so far, by message. */
-  private countedOutput = new Map<string, number>();
-  private tokens = { input: 0, output: 0 };
-  /** Dollars this session spent, as far as Claude Code has reported them. */
-  private spent = 0;
-  /** Weighted tokens used since that report, and what one costs. */
-  private unreported = 0;
-  private price?: number;
-  /** Claude Code's own total, which goes on across its processes for some resumed conversations and not for others. */
-  private reported?: number;
+  /** What this session spent outside the Claude Code that runs now. */
+  private spentBefore = NOTHING;
+  /** Claude Code's own totals: they go on from what a resumed conversation cost, if it was saved. */
+  private totals = NOTHING;
+  private totalsAtOpen = NOTHING;
+  private opened: Promise<void> = Promise.resolve();
+  private isCounting = false;
+  private countsAgain = false;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
   private contextTokens = 0;
+  private promptTokens = 0;
   private toolNames = new Map<string, string>();
   private consumer?: Promise<void>;
   private effort?: NodEffort;
@@ -180,8 +182,8 @@ export class ClaudeEngine implements Engine {
     await this.close();
     if (mark === EMPTY || mark.startsWith(COPY)) this.conversationID = randomUUID();
     this.endMark = mark;
-    this.spent = 0;
-    this.unreported = 0;
+    this.settle();
+    this.spentBefore = { ...this.spentBefore, cost: 0 };
     if (this.options.apiKey) this.open(this.opening(mark));
     return { conversationID: this.conversationID, model: this.model };
   }
@@ -197,10 +199,7 @@ export class ClaudeEngine implements Engine {
 
   private open(conversation: Partial<Options>): void {
     const start = this.start_!;
-    // What an earlier process used and never reported stays counted.
-    this.spent = this.cost();
-    this.unreported = 0;
-    this.reported = conversation.resume ? undefined : 0;
+    this.settle();
     this.words = projectWords(start.cwd);
     this.inbox = new Inbox();
     const options: Options = {
@@ -233,6 +232,7 @@ export class ClaudeEngine implements Engine {
     };
     this.q = (this.options.query ?? query)({ prompt: this.inbox, options });
     this.consumer = this.consume(this.q);
+    this.opened = conversation.resume ? this.readTotalsAtOpen(this.q) : Promise.resolve();
   }
 
   async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
@@ -256,8 +256,13 @@ export class ClaudeEngine implements Engine {
 
   private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     return new Promise<TurnResult>((resolve) => {
-      this.turn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
-      this.inbox!.push(userMessage(text, attachments, this.start_!.cwd));
+      const turn: ActiveTurn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
+      this.turn = turn;
+      void this.opened.then(() => {
+        if (this.turn !== turn) return;
+        if (turn.interrupted) this.finishTurn();
+        else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
+      });
     });
   }
 
@@ -268,11 +273,6 @@ export class ClaudeEngine implements Engine {
   }
 
   async setModel(model: string): Promise<void> {
-    if (model !== this.model) {
-      this.spent = this.cost();
-      this.unreported = 0;
-      this.price = undefined;
-    }
     this.model = model;
     await this.q?.setModel(model);
   }
@@ -327,7 +327,7 @@ export class ClaudeEngine implements Engine {
         text = textOf(message.message.content);
       }
       if (message.type === "result") {
-        this.spent += message.total_cost_usd;
+        this.spentBefore = combine(this.spentBefore, totalsOf(message.total_cost_usd, message.modelUsage));
         if (message.subtype === "success" && message.result) text = message.result;
         else if (message.subtype !== "success") throw new Error(message.errors.join("; ") || message.subtype);
       }
@@ -453,7 +453,9 @@ export class ClaudeEngine implements Engine {
         if (!turn || message.parent_tool_use_id) return;
         const event = message.event;
         if (event.type === "message_start") this.streamMessageID = event.message.id;
-        if (event.type === "message_delta") this.recordOutput(this.streamMessageID, event.usage.output_tokens, true);
+        // A message begins with a count of one or so, and says how long it became when it is over.
+        if (event.type === "message_delta") this.contextTokens = this.promptTokens + event.usage.output_tokens;
+        if (event.type === "message_stop") void this.count();
         if (event.type === "content_block_start" && event.content_block.type === "thinking") {
           this.thinkingBlocks += 1;
           turn.callbacks.thinking(`t${this.thinkingBlocks}`, "", false);
@@ -479,7 +481,7 @@ export class ClaudeEngine implements Engine {
           const helper = [...this.helpers].find(([, call]) => call === message.parent_tool_use_id)?.[0];
           const said = textOf(message.message.content);
           if (helper && said.trim()) turn.callbacks.helperText(helper, said);
-          this.recordUsage(message.message.id, message.message.usage, false);
+          void this.count();
           return;
         }
         const failure = assistantFailure(message.error, textOf(message.message.content));
@@ -501,7 +503,9 @@ export class ClaudeEngine implements Engine {
             turn.callbacks.toolCall(block.id, block.name, block.input);
           }
         }
-        this.recordUsage(id, message.message.usage, true);
+        const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } = message.message.usage;
+        this.promptTokens = input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
+        this.contextTokens = this.promptTokens + output_tokens;
         return;
       }
       case "user": {
@@ -522,7 +526,7 @@ export class ClaudeEngine implements Engine {
         for (const usage of Object.values(message.modelUsage ?? {})) {
           if (usage.contextWindow > 0) this.contextWindow = usage.contextWindow;
         }
-        this.settleCost(message.total_cost_usd, message.modelUsage ?? {});
+        this.takeTotals(totalsOf(message.total_cost_usd, message.modelUsage));
         turn?.callbacks.usage(this.usageReport());
         if (turn && message.subtype !== "success" && !turn.interrupted) {
           turn.failure ??= resultFailure(message.subtype, message.errors, message.terminal_reason);
@@ -536,65 +540,66 @@ export class ClaudeEngine implements Engine {
     }
   }
 
-  private recordUsage(messageID: string, usage: unknown, isOwn: boolean): void {
-    // Claude Code repeats a message's usage on every content block; count each message once.
-    if (!usage || this.countedOutput.has(messageID)) return;
-    const u = usage as Record<string, number | undefined>;
-    const [input, cacheRead, cacheWrite] = [u.input_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0];
-    const prompt = input + cacheRead + cacheWrite;
-    this.tokens.input += prompt;
-    this.unreported += weigh({ input, cacheRead, cacheWrite, output: 0 });
-    if (isOwn) this.contextTokens = prompt;
-    this.countedOutput.set(messageID, 0);
-    this.recordOutput(messageID, u.output_tokens ?? 0, isOwn);
+  /** What a resumed conversation cost before belongs to an earlier session. */
+  private async readTotalsAtOpen(q: Query): Promise<void> {
+    const totals = await askTotals(q);
+    if (this.q === q && totals) this.totals = this.totalsAtOpen = totals;
   }
 
-  /** A message begins with a count of one or so, and says how long it became when it is over. */
-  private recordOutput(messageID: string, output: number, isOwn: boolean): void {
-    const counted = this.countedOutput.get(messageID);
-    if (counted === undefined) return;
-    const more = Math.max(0, output - counted);
-    this.countedOutput.set(messageID, counted + more);
-    this.tokens.output += more;
-    this.unreported += more * WEIGHT.output;
-    if (isOwn) this.contextTokens += more;
-    this.turn?.callbacks.usage(this.usageReport());
-  }
-
-  private cost(): number {
-    return this.spent + this.unreported * (this.price ?? firstPrice(this.model));
-  }
-
-  /** Puts what Claude Code reports in the place of what was estimated since its last report. */
-  private settleCost(total: number, models: Record<string, ModelUsage>): void {
-    let since = total - (this.reported ?? 0);
-    if (this.reported === undefined) {
-      // The first report of a resumed conversation may hold what it cost before; only our part of it counts.
-      const all = Object.values(models).reduce(
-        (sum, m) => sum + weigh({ input: m.inputTokens, cacheRead: m.cacheReadInputTokens, cacheWrite: m.cacheCreationInputTokens, output: m.outputTokens }),
-        0,
-      );
-      if (all > this.unreported) since = (total * this.unreported) / all;
+  /** Asks Claude Code what was spent, helpers and compacting included, so that the cap holds in the middle of a turn. */
+  private async count(): Promise<void> {
+    this.countsAgain = true;
+    if (this.isCounting) return;
+    this.isCounting = true;
+    while (this.countsAgain && this.q) {
+      this.countsAgain = false;
+      const q: Query = this.q;
+      const totals = await askTotals(q);
+      if (this.q !== q || !totals) continue;
+      this.takeTotals(totals);
+      this.turn?.callbacks.usage(this.usageReport());
     }
-    this.reported = total;
-    if (since <= 0) return;
-    this.spent += since;
-    if (this.unreported > 0) this.price = since / this.unreported;
-    this.unreported = 0;
+    this.isCounting = false;
+  }
+
+  private takeTotals(totals: Spent): void {
+    // A result after a crash can hold nothing, and an answer can come after a newer one.
+    if (totals.cost >= this.totals.cost && totals.input >= this.totals.input) this.totals = totals;
+  }
+
+  private spent(): Spent {
+    return combine(this.spentBefore, combine(this.totals, this.totalsAtOpen, -1));
+  }
+
+  private settle(): void {
+    this.spentBefore = this.spent();
+    this.totals = this.totalsAtOpen = NOTHING;
   }
 
   private usageReport() {
-    return {
-      inputTokens: this.tokens.input,
-      outputTokens: this.tokens.output,
-      costUSD: this.cost(),
-      contextUsed: Math.min(1, this.contextTokens / this.contextWindow),
-    };
+    const { input, output, cost } = this.spent();
+    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow) };
   }
 }
 
-function weigh(tokens: Record<keyof typeof WEIGHT, number>): number {
-  return tokens.input * WEIGHT.input + tokens.cacheWrite * WEIGHT.cacheWrite + tokens.cacheRead * WEIGHT.cacheRead + tokens.output * WEIGHT.output;
+function totalsOf(cost: number, models: Record<string, ModelUsage> = {}): Spent {
+  return Object.values(models).reduce(
+    (sum, m) => combine(sum, { input: m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens, output: m.outputTokens, cost: 0 }),
+    { ...NOTHING, cost },
+  );
+}
+
+async function askTotals(q: Query): Promise<Spent | undefined> {
+  let timer: Timer | undefined;
+  try {
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, MOST_WAIT_MS)));
+    const usage = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), late]);
+    return usage && totalsOf(usage.session.total_cost_usd, usage.session.model_usage);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function helperStatus(status: "completed" | "failed" | "stopped"): HelperUpdate["status"] {

@@ -357,3 +357,217 @@ describe("the real Claude Code", () => {
     expect(c.of("failure")).toMatchObject([{ kind: "engineError", message: expect.stringContaining("Install GraphCode again") }]);
   });
 });
+
+describe("what Claude costs, against what Anthropic charged", () => {
+  const helper = (more: object = {}) => call("Agent", { description: "d", prompt: "HELPER", subagent_type: "general-purpose", ...more });
+  const isHelper = (request: any) => JSON.stringify(request.messages[0]).includes("HELPER");
+  const big = { tokens: { input: 3_000, cacheRead: 40_000, cacheWrite: 2_000, output: 900 } };
+  const spent = (c: { of: ReturnType<typeof claude>["of"] }) => c.of("usage").at(-1)?.costUSD ?? 0;
+  const same = (dollars: number) => expect.closeTo(dollars, 6);
+
+  /** A turn whose commands stop and look: by then Nod has to know all that was charged. */
+  function watched(script: Script, options: Parameters<typeof chat>[2] = {}, onAsk: (ask: number) => void = () => {}) {
+    const seen: { counted: number; charged: number }[] = [];
+    let asks = 0;
+    const c = claude(script, {
+      permission: () => {
+        onAsk((asks += 1));
+        return "allowOnce";
+      },
+    }, options);
+    const look = async () => {
+      await Bun.sleep(300);
+      seen.push({ counted: spent(c), charged: c.model.billed() });
+    };
+    return { ...c, seen, look, agrees: () => expect(seen.map(({ counted }) => counted)).toEqual(seen.map(({ charged }) => same(charged))) };
+  }
+
+  test("a model changed in the middle of a turn", async () => {
+    const c = watched(async (_, i) => {
+      if (i > 0) await c.look();
+      return i < 3 ? { ...bash("true"), ...big } : { say: "done", ...big };
+    }, { model: "opus" }, (ask) => {
+      if (ask === 1) void c.runtime.handle({ type: "setModel", model: "sonnet" });
+    });
+    await said(c);
+    await c.say("more");
+    await c.look();
+    expect(new Set(c.model.requests.map(({ model }) => model)).size).toBe(2);
+    expect(c.seen.length).toBeGreaterThan(3);
+    c.agrees();
+  });
+
+  test("a helper with a model of its own", async () => {
+    let own = 0;
+    const steps = [0, 1, 2].map(() => ({ ...bash("true"), ...big }));
+    const c = watched(async (request) => {
+      if (isHelper(request)) {
+        if (steps.length < 3) await c.look();
+        return steps.shift() ?? { say: "helped", ...big };
+      }
+      return own++ === 0 ? { ...helper({ model: "haiku" }), ...big } : { say: "done", ...big };
+    }, { model: "opus" });
+    await said(c);
+    await c.look();
+    await c.say("more");
+    await c.look();
+    expect(new Set(c.model.requests.map(({ model }) => model)).size).toBe(2);
+    expect(c.seen.length).toBeGreaterThan(4);
+    c.agrees();
+  });
+
+  test("compacting, and the turn after it", async () => {
+    const c = watched(async (_, i) => {
+      if (i === 3) await c.look();
+      return i === 2 ? { ...bash("true"), ...big } : { say: "short", ...big };
+    });
+    await said(c);
+    await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
+    expect(c.of("compacted")).toHaveLength(1);
+    await c.look();
+    await c.say("more");
+    await c.look();
+    expect(c.seen).toHaveLength(3);
+    c.agrees();
+  });
+
+  test.each(["ended", "killed"])("the first turn after a resume, when Claude Code was %s", async (how) => {
+    let own = 0;
+    const c = claude((request) => (isHelper(request) ? { say: "helped", ...big } : own++ === 2 ? { ...helper(), ...big } : { say: "ok", ...big }), allow);
+    await said(c);
+    await c.say("two");
+    if (how === "killed") Bun.spawnSync(["pkill", "-9", "-f", c.of("sessionStarted")[0]!.conversationID]);
+    await c.runtime.close();
+    const before = c.model.billed();
+    const d = chat(c.make(), allow, { cwd: c.cwd, stateDir: c.stateDir, model: "haiku", resume: c.of("sessionStarted")[0]!.conversationID });
+    closing.push(() => d.runtime.close());
+    await d.runtime.start();
+    await d.say("three");
+    expect(c.model.requests.some(isHelper)).toBe(true);
+    expect(d.of("usage").map(({ costUSD }) => costUSD! <= c.model.billed() - before + 1e-9)).not.toContain(false);
+    expect(spent(d)).toEqual(same(c.model.billed() - before));
+  });
+
+  test("a fork, and going back in it", async () => {
+    const c = await said(claude(() => ({ say: "ok", ...big })));
+    await c.say("two");
+    await c.runtime.close();
+    const conversationID = c.of("sessionStarted")[0]!.conversationID;
+    let before = c.model.billed();
+    const d = chat(c.make(), allow, { cwd: c.cwd, model: "haiku", inherit: { kind: "fork", text: "three", attachments: [], fork: { conversationID, messageID: "m" } } });
+    closing.push(() => d.runtime.close());
+    await d.runtime.start();
+    await d.runtime.whenIdle();
+    expect(humanWords(c.model.requests.at(-1)).join()).toContain("two");
+    expect(spent(d)).toEqual(same(c.model.billed() - before));
+    await d.say("four");
+    expect(spent(d)).toEqual(same(c.model.billed() - before));
+    before = c.model.billed();
+    await d.runtime.handle({ type: "editMessage", turn: 2, text: "again", attachments: [] });
+    await d.runtime.whenIdle();
+    expect(spent(d)).toEqual(same(c.model.billed() - before));
+  });
+});
+
+describe("what Claude Code says about costs, late or not at all", () => {
+  /** A Claude Code whose every word the test says; each question about costs waits for its answer. */
+  function scripted() {
+    const runs: { sent: unknown[]; say: (message: object) => void; answers: ((dollars: number | undefined) => void)[] }[] = [];
+    const query = (({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      const words: object[] = [];
+      let wake = () => {};
+      let isOver = false;
+      const run: (typeof runs)[number] = { sent: [], say: (message) => (words.push(message), wake()), answers: [] };
+      runs.push(run);
+      void (async () => { for await (const message of prompt) run.sent.push(message); })();
+      const messages = (async function* () {
+        while (!isOver) {
+          if (words.length > 0) yield words.shift();
+          else await new Promise<void>((resolve) => (wake = resolve));
+        }
+      })();
+      return Object.assign(messages, {
+        close: () => ((isOver = true), wake()),
+        interrupt: async () => {},
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () =>
+          new Promise((resolve, reject) =>
+            run.answers.push((dollars) => (dollars === undefined ? reject(new Error("gone")) : resolve({ session: { total_cost_usd: dollars, model_usage: {} } }))),
+          ),
+      });
+    }) as never;
+    const engine = new ClaudeEngine({ apiKey: "k", configDir: folder(), query });
+    closing.push(() => engine.close());
+    const costs: (number | undefined)[] = [];
+    const turn = () => engine.runTurn("go", [], { usage: ({ costUSD }: { costUSD?: number }) => costs.push(costUSD) } as never);
+    return { engine, runs, costs, turn };
+  }
+  const settled = () => Bun.sleep(20);
+  const result = (dollars: number) => ({ type: "result", subtype: "success", total_cost_usd: dollars, modelUsage: {}, errors: [] });
+  const stop = { type: "stream_event", parent_tool_use_id: null, event: { type: "message_stop" } };
+
+  test("a message waits until the old cost of a resumed chat is known", async () => {
+    const { engine, runs, costs, turn } = scripted();
+    await engine.start({ cwd: folder(), resume: "x" });
+    const running = turn();
+    await settled();
+    expect(runs[0]!.sent).toEqual([]);
+    runs[0]!.answers[0]!(5);
+    await settled();
+    expect(runs[0]!.sent).toHaveLength(1);
+    runs[0]!.say(result(7));
+    await running;
+    expect(costs).toEqual([2]);
+  });
+
+  test("a message goes out when Claude Code cannot say it", async () => {
+    const { engine, runs, turn } = scripted();
+    await engine.start({ cwd: folder(), resume: "x" });
+    const running = turn();
+    runs[0]!.answers[0]!(undefined);
+    await settled();
+    expect(runs[0]!.sent).toHaveLength(1);
+    runs[0]!.say(result(1));
+    expect((await running).failure).toBeUndefined();
+  });
+
+  test("a message stopped while it waits is not sent", async () => {
+    const { engine, runs, turn } = scripted();
+    await engine.start({ cwd: folder(), resume: "x" });
+    const running = turn();
+    await engine.interrupt();
+    runs[0]!.answers[0]!(5);
+    expect(await Promise.race([running, Bun.sleep(1000)])).toMatchObject({ interrupted: true });
+    expect(runs[0]!.sent).toEqual([]);
+  });
+
+  test("a result that holds nothing takes nothing back", async () => {
+    const { engine, runs, costs, turn } = scripted();
+    await engine.start({ cwd: folder() });
+    const running = turn();
+    runs[0]!.say(stop);
+    await settled();
+    runs[0]!.answers[0]!(3);
+    await settled();
+    runs[0]!.say(result(0));
+    await running;
+    expect(costs).toEqual([3, 3]);
+  });
+
+  test("the answer of a Claude Code that is gone does not count for the next", async () => {
+    const { engine, runs, costs, turn } = scripted();
+    await engine.start({ cwd: folder() });
+    const running = turn();
+    runs[0]!.say(stop);
+    await settled();
+    await engine.rewind("empty");
+    await running;
+    runs[0]!.answers[0]!(50);
+    await settled();
+    const next = turn();
+    await settled();
+    runs[1]!.say(result(1));
+    await next;
+    expect(costs).toEqual([1]);
+  });
+});
