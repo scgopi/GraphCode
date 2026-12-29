@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { planToolName, serverName } from "./mcp";
 import { copilotToolPrefix } from "./mcpServers";
 
 export interface ToolDescription {
@@ -37,6 +38,41 @@ function purposeOf(input: unknown, command: string): string | undefined {
   return line && line !== command ? line : undefined;
 }
 
+/** Antigravity writes down how each tool is called, and what a step gave, and its agent reads that as files. */
+const ANTIGRAVITY_TOOL = /\/antigravity-cli\/mcp\/[^/]+\/[^/]+\.json$/;
+const ANTIGRAVITY_OUTPUT = /\/antigravity-cli\/brain\/[^/]+\/\.system_generated\/.*output\.txt$/;
+
+/** A loop as the agent named it. An id says nothing to a person. */
+function loopIn(input: unknown, other: string): string {
+  const name = oneLine(field(input, "to").replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, " "), 40);
+  return !name || /^[0-9a-f]{8}(-[0-9a-f-]*)?$/i.test(name) ? other : name;
+}
+
+/** Title and activity of one of GraphCode's own tools. */
+function ownTool(tool: string, input: unknown): [string, string] | undefined {
+  switch (tool) {
+    case "siblings":
+      return ["Look at the other loops", "looking at the other loops"];
+    case "edges":
+      return ["Look at how the loops are connected", "looking at how the loops are connected"];
+    case "handoff_briefs":
+      return ["Read what was handed over", "reading what was handed over"];
+    case "mailroom": {
+      const search = oneLine(field(input, "search"), 60);
+      return search ? [`Search the Mailroom for "${search}"`, "searching the Mailroom"] : ["Read the Mailroom", "reading the Mailroom"];
+    }
+    case "mailroom_read":
+      return ["Read a post in the Mailroom", "reading a post in the Mailroom"];
+    case "ask":
+      return [`Write to ${loopIn(input, "another loop")}`, `writing to ${loopIn(input, "another loop")}`];
+    case "handoff":
+      return [`Hand over to ${loopIn(input, "the next loops")}`, `handing over to ${loopIn(input, "the next loops")}`];
+    case planToolName:
+      return ["Propose a plan", "proposing a plan"];
+  }
+  return undefined;
+}
+
 /** Covers both engines' tool names: Claude Code's (`Read`, `Bash`) and Copilot's (`view`, `bash`). */
 export function describeTool(tool: string, input: unknown): ToolDescription {
   const path = field(input, "file_path", "path", "notebook_path", "fileName");
@@ -51,6 +87,8 @@ export function describeTool(tool: string, input: unknown): ToolDescription {
       return { title: `Edit ${name}`, activity: `editing ${name}` };
     case "read":
     case "view":
+      if (ANTIGRAVITY_TOOL.test(path)) return { title: "Look up how a tool works", activity: "looking up how a tool works" };
+      if (ANTIGRAVITY_OUTPUT.test(path)) return { title: "Read the output of an earlier step", activity: "reading the output of an earlier step" };
       return { title: `Read ${name}`, activity: `reading ${name}` };
     case "bash":
     case "shell":
@@ -96,6 +134,9 @@ export function describeTool(tool: string, input: unknown): ToolDescription {
     case "update_todo":
       return { title: "Plan", activity: "planning" };
   }
+  const own = [`mcp__${serverName}__`, copilotToolPrefix].find((prefix) => tool.startsWith(prefix));
+  const words = own && ownTool(tool.slice(own.length), input);
+  if (words) return { title: words[0], activity: words[1] };
   if (tool.startsWith("mcp__") || tool.startsWith(copilotToolPrefix)) {
     const short = tool.startsWith("mcp__") ? (tool.split("__").pop() ?? tool) : tool.slice(copilotToolPrefix.length);
     return { title: `Use ${short}`, activity: `using ${short}` };

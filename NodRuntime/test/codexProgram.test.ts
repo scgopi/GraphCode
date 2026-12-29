@@ -48,6 +48,9 @@ function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<
 /** Codex may ask its model once more before a note reaches it. */
 const heard = ({ model }: { model: { requests: any[] } }, words: string): boolean => model.requests.some((request) => humanWords(request).join("\n").includes(words));
 
+const MODEL_NOTE = /^\[graphcode\] .* That is the answer when you are asked which model you are\./;
+const withoutModel = (request: any): string[] => humanWords(request).map((text) => text.replace(MODEL_NOTE, ""));
+
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
 
@@ -61,6 +64,18 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("assistantText").map((t) => t.delta).join("")).toBe("Hello there, this comes in several parts.");
     expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 100, outputTokens: 10 });
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
+  });
+
+  test("its agent hears its real model, and the new one after a change", async () => {
+    const c = codex(() => ({ say: "ok" }));
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.say("two");
+    await c.engine.setModel("gpt-5.6-terra");
+    await c.say("three");
+    expect(c.of("failure")).toEqual([]);
+    expect(c.model.requests.at(-1).model).toBe("gpt-5.6-terra");
+    expect(humanWords(c.model.requests.at(-1)).map((text) => /(gpt-[\w.-]*\w)\./.exec(text)?.[1])).toEqual(["gpt-5.6-luna", undefined, "gpt-5.6-terra"]);
   });
 
   test("the project's words come after Nod's, so that they win", async () => {
@@ -193,13 +208,13 @@ describe.skipIf(!fits)("the real Codex", () => {
     process.kill(pid, "SIGKILL");
     await Bun.sleep(300);
     await c.say("SECOND");
-    expect(humanWords(c.model.requests[1])).toEqual(["FIRST", "SECOND"]);
+    expect(withoutModel(c.model.requests[1])).toEqual(["FIRST", "SECOND"]);
     await c.runtime.close();
     const again = chat(c.make(), {}, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
     closing.push(() => again.runtime.close());
     await again.runtime.start();
     await again.say("THIRD");
-    expect(humanWords(c.model.requests[2])).toEqual(["FIRST", "SECOND", "THIRD"]);
+    expect(withoutModel(c.model.requests[2])).toEqual(["FIRST", "SECOND", "THIRD"]);
     expect(again.of("sessionStarted")[0]).toMatchObject({ resumed: true, conversationID: c.of("sessionStarted")[0]!.conversationID });
   }, 30_000);
 
@@ -211,10 +226,10 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.say("THREE");
     await c.runtime.handle({ type: "editMessage", turn: 2, text: "TWO AGAIN", attachments: [] });
     await c.runtime.whenIdle();
-    expect(humanWords(c.model.requests.at(-1))).toEqual(["ONE", "TWO AGAIN"]);
+    expect(withoutModel(c.model.requests.at(-1))).toEqual(["ONE", "TWO AGAIN"]);
     await c.runtime.handle({ type: "editMessage", turn: 1, text: "ONE AGAIN", attachments: [] });
     await c.runtime.whenIdle();
-    expect(humanWords(c.model.requests.at(-1))).toEqual(["ONE AGAIN"]);
+    expect(withoutModel(c.model.requests.at(-1))).toEqual(["ONE AGAIN"]);
     expect(c.of("failure")).toEqual([]);
   }, 30_000);
 

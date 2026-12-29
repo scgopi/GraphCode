@@ -2,7 +2,7 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
-import { AntigravityHome, isGuarded, OWN_RULES, projectServers } from "./antigravityHome";
+import { AntigravityHome, isGuarded, isNote, notesFolder, OWN_RULES, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
@@ -93,6 +93,10 @@ export class AntigravityEngine extends AcpEngine {
   /** Nod's own rules stand in where Antigravity does not decide. */
   get readsByRule(): boolean {
     return this.approvals === "ask";
+  }
+
+  isOwnNote(path: string): boolean {
+    return this.running !== undefined && isNote(path, this.running.home.path, this.session);
   }
 
   // MARK: Opening
@@ -493,7 +497,8 @@ export class AntigravityEngine extends AcpEngine {
       if (error instanceof NoSuchEdit) return error.message;
       throw error;
     }
-    if (isGuarded(edit.path, this.running!.home.path)) return "Nod does not let you change this file: it decides what may run without asking.";
+    const { path: home } = this.running!.home;
+    if (isGuarded(edit.path, home, this.session)) return `Nod does not let you change this file: it lies where it is decided what may run without asking. Files of your own go into ${notesFolder(home, this.session)}.`;
     const before = readOr(edit.path);
     const request: ToolRequest = { intent: { kind: "edit", path: edit.path }, edits: [edit] };
     const verdict = await this.authorize(turn, request);
