@@ -105,7 +105,7 @@ public enum LostSessionGuard {
         now=$(born "$p"); [ "$now" != "$b" ] || return 0
         [ -n "$now" ] || ! kill -0 "$p" 2>/dev/null || return 0
       done <"$kept/$1"
-      rm -f "$kept/$1"; return 1
+      rm "$kept/$1" 2>/dev/null; return 1
     }
     none() { if outlived "$name"; then say "$1"; else say clear; fi; }
     pick() {
