@@ -8,7 +8,7 @@ import { AntigravityHome, projectServers } from "../src/antigravityHome";
 import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
 import { NodRuntime } from "../src/runtime";
-import { chat, folder, type Person } from "./engineChat";
+import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInAgy, type AgyStandIn } from "./standInAgy";
 
@@ -258,6 +258,20 @@ describe("Nod's folder", () => {
 
 describe("what it may do", () => {
   const command = (more: string) => new Function(`return async ({ tool, say, cwd }) => say("heard: " + await tool("c1", "run_command", { CommandLine: "touch x" }, ${more}))`)() as AgyStandIn["turn"];
+
+  test("a message to another loop goes out without a click", async () => {
+    const graph = besidePricing();
+    const c = await said(agy({ turn: async (t) => t.say(await t.tool("m1", "mcp_graphcode_ask", { to: "Pricing", text: "free tier?" })) }, undefined, graph.options));
+    expect(summary(c)).toBe("done");
+    // The stand-in has no client for tool servers, so the test calls the tool agy was given.
+    const [{ url, headers }] = c.sent("session/new")[0].mcpServers;
+    const params = { name: "ask", arguments: { to: "Pricing", text: "free tier?" } };
+    const reply = await fetch(url, { method: "POST", headers: { [headers[0].name]: headers[0].value }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }) });
+    expect(await reply.text()).toContain("Sent to Pricing.");
+    expect(graph.commands).toEqual(graph.wentOut("free tier?"));
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("mailSent")).toMatchObject([{ to: "Pricing", text: "free tier?" }]);
+  });
 
   test("a command waits for the person, and the reason of a refusal is heard", async () => {
     const asked: string[] = [];

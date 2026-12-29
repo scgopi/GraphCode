@@ -137,6 +137,20 @@ extension NodTranscript {
     append(.plan(PlanCard(plan: plan)), toTurn: number)
   }
 
+  /// A draft that was sent is not a draft any more: the line takes its place.
+  mutating func recordSent(_ sent: SentMail, inTurn number: Int) {
+    var wasDraft = false
+    updateItems { item in
+      guard case .mailDraft(let draft) = item, draft.draftID == sent.mail.messageID else {
+        return false
+      }
+      item = .mailSent(sent)
+      wasDraft = true
+      return true
+    }
+    if !wasDraft { append(.mailSent(sent), toTurn: number) }
+  }
+
   mutating func appendThought(_ thinking: NodEvent.Thinking) {
     guard let turn = index(ofTurn: thinking.turn) else { return }
     let known = turns[turn].items.lastIndex {

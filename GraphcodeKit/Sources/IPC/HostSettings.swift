@@ -119,7 +119,8 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   }
 
   /// `own` with these over it. A permission that is missing or unknown counts as the strictest
-  /// that can still be answered. `hostNodSettings` in NodRuntime/src/settings.ts does the same.
+  /// that can still be answered, but a missing rule for messages as the default.
+  /// `hostNodSettings` in NodRuntime/src/settings.ts does the same.
   func applied(to own: NodSettings) -> NodSettings {
     var result = own
     result.engine = .copilotSDK
@@ -134,7 +135,8 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     result.editsOutsideWorktree =
       editsOutsideWorktree.flatMap(NodSettings.Ask.init) ?? .never
     result.messagesOtherLoops =
-      messagesOtherLoops.flatMap(NodSettings.MessagePolicy.init) ?? .draftForMe
+      messagesOtherLoops.map { NodSettings.MessagePolicy(rawValue: $0) ?? .draftForMe }
+      ?? NodSettings().messagesOtherLoops
     result.spendCapUSD = spendCapUSD.map { max(0, $0) } ?? own.spendCapUSD
     return result
   }

@@ -158,10 +158,6 @@ extension LoopWorkspaceFeature {
       state.nodRepliedMail[mail.messageID] = now
       return nodGraphEffect(state) { send in try await send(command) }
 
-    case .nodDraftSent(let draftID, let text, let mailID):
-      state.nodRepliedMail[mailID] = now
-      return .send(.nodChat(.sendDraftTapped(draftID: draftID, text: text)))
-
     case .nodGoalDraftChanged(let draft):
       state.nodGoalDraft = draft
       return .none

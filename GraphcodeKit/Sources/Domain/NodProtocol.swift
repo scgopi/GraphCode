@@ -583,11 +583,22 @@ public enum NodEvent: Equatable, Sendable {
     public var commands: [String]
   }
 
-  /// A reply Nod drafted to another loop's question; sent only when a human approves it
-  /// (the default "Draft for me" messaging permission).
+  /// A message Nod drafted to another loop; sent only when a human approves it, for those who
+  /// chose "Draft for me".
   public struct MailDraft: Codable, Equatable, Sendable {
     public var draftID: String
     public var toNodeID: UUID
+    public var inReplyTo: String?
+    public var text: String
+  }
+
+  /// A message to another loop that went out.
+  public struct MailSent: Codable, Equatable, Sendable {
+    /// The draft's `draftID`, if it was one.
+    public var messageID: String
+    public var toNodeID: UUID
+    /// The loop's title when it was sent.
+    public var to: String?
     public var inReplyTo: String?
     public var text: String
   }
@@ -640,6 +651,7 @@ public enum NodEvent: Equatable, Sendable {
   case queueChanged(QueueChanged)
   case options(Options)
   case mailDraft(MailDraft)
+  case mailSent(MailSent)
   case compacted(Compacted)
   case rewound(Rewound)
   case activity(Activity)

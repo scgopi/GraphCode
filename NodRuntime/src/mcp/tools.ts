@@ -27,6 +27,16 @@ export interface MailDraftEvent {
   text: string;
 }
 
+/** The `mailSent` event: this message went out. `messageID` is the draft's, if it was one. */
+export interface MailSentEvent {
+  type: "mailSent";
+  messageID: string;
+  toNodeID: string;
+  to?: string;
+  inReplyTo?: string;
+  text: string;
+}
+
 export interface ToolResult {
   text: string;
   isError?: boolean;
@@ -49,7 +59,7 @@ export interface GraphcodeToolContext {
   messagesOtherLoops(): MessagePolicy;
   /** Auto mode's say on a message that would otherwise wait as a draft. */
   allowsMessage?(to: string, text: string): Promise<boolean>;
-  emit(event: MailDraftEvent): void;
+  emit(event: MailDraftEvent | MailSentEvent): void;
   /** Puts a plan before the human. Without it the tool is not there. */
   propose?(plan: ProposedPlan): void;
   newID?(): string;
@@ -82,7 +92,10 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
       }
       return { text: `Drafted for the human to approve; nothing is sent until they do. To: ${names}.` };
     }
-    for (const target of to) await sendDraft(ctx, { toNodeID: target.id, text });
+    for (const target of to) {
+      await sendDraft(ctx, { toNodeID: target.id, text });
+      ctx.emit({ type: "mailSent", messageID: newID(), toNodeID: target.id, to: target.title, inReplyTo, text });
+    }
     return { text: `Sent to ${names}.` };
   }
 
@@ -221,7 +234,7 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
     {
       name: "ask",
       description:
-        "Message another loop — a question or an answer to one. Depending on the human's setting this is drafted for their approval, sent, or refused. Pass inReplyTo with the id of the message you are answering.",
+        "Message another loop — a question or an answer to one. It is sent at once; no one has to approve it. Only if the human chose otherwise in Settings is it drafted for them or refused, and the result says so. Pass inReplyTo with the id of the message you are answering.",
       inputSchema: {
         type: "object",
         properties: {
@@ -244,7 +257,7 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
     {
       name: "handoff",
       description:
-        "Pass a brief downstream: to every loop this one hands off to, or to the named loop. Use when your part is done and the next loop should know what you found. Gated like ask.",
+        "Pass a brief downstream: to every loop this one hands off to, or to the named loop. Use when your part is done and the next loop should know what you found. Sent at once, like ask.",
       inputSchema: {
         type: "object",
         properties: {

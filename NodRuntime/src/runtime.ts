@@ -14,6 +14,7 @@ import {
   sendDraft,
   type GraphDaemon,
   type GraphcodeToolContext,
+  type MailDraftEvent,
   type MessagePolicy,
   type ProposedPlan,
 } from "./mcp";
@@ -105,7 +106,9 @@ interface Kept {
 
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
-const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
+const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
+
+const MESSAGES_NOTE = "To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so.";
 
 const CONTEXT_COMPACT_AT = 0.95;
 const ENGINE_END_MS = 300;
@@ -168,8 +171,8 @@ export class NodRuntime {
   private readonly settings: () => NodSettings;
   private lastRequest = "";
   private readonly graph: GraphcodeToolContext;
-  /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
-  private drafts = new Map<string, string>();
+  /** Drafts on their way, by id: a second press waits for the first. */
+  private readonly sendingDrafts = new Map<string, Promise<void>>();
   private mode: NodMode = "work";
   private effort?: NodEffort;
   private efforts: NodEffort[] = [];
@@ -213,10 +216,7 @@ export class NodRuntime {
       daemon: projectPath ? (options.daemon ?? daemonClient()) : noProject,
       messagesOtherLoops: options.messagesOtherLoops ?? (() => settings.messagesOtherLoops),
       allowsMessage: (to, text) => this.gate.allowsMessage(to, text),
-      emit: (draft) => {
-        this.drafts.set(draft.draftID, draft.toNodeID);
-        log.append(draft);
-      },
+      emit: (event) => void log.append(event),
       ...(this.unattended ? {} : { propose: (plan: ProposedPlan) => this.propose(plan) }),
     };
     this.claims = new EditClaims(options.stateDir, cwd, options.nodeID, Boolean(options.sideChat));
@@ -271,7 +271,7 @@ export class NodRuntime {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
         ANSWER_FORMAT,
-        this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
+        this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
       return engine.start({
@@ -388,11 +388,10 @@ export class NodRuntime {
       case "fork":
         throw new Error("fork is not supported by this runtime yet");
       case "sendDraft": {
-        const toNodeID = this.drafts.get(command.draftID) ?? this.loggedDraftTarget(command.draftID);
-        if (!toNodeID) throw new Error(`no mail draft ${command.draftID}`);
-        await sendDraft(this.graph, { toNodeID, text: command.text });
-        this.drafts.delete(command.draftID);
-        return;
+        const { draftID, text } = command;
+        const sending = this.sendingDrafts.get(draftID) ?? this.sendOnce(draftID, text).finally(() => this.sendingDrafts.delete(draftID));
+        this.sendingDrafts.set(draftID, sending);
+        return sending;
       }
       case "compact":
         if (this.busy) this.compactRequested = true;
@@ -1239,13 +1238,18 @@ export class NodRuntime {
     this.options.log.append({ type: "failure", kind: failure.kind, message: failure.message });
   }
 
-  /** A draft from before a resume is only in the log. */
-  private loggedDraftTarget(draftID: string): string | undefined {
-    let target: string | undefined;
-    eachRecord<NodEvent>(this.options.log.path, new Set(["mailDraft"]), (event) => {
-      if (event.type === "mailDraft" && event.draftID === draftID) target ??= event.toNodeID;
+  private async sendOnce(draftID: string, text: string): Promise<void> {
+    let draft: MailDraftEvent | undefined;
+    let isSent = false;
+    eachRecord<NodEvent>(this.options.log.path, new Set(["mailDraft", "mailSent"]), (event) => {
+      if (event.type === "mailDraft" && event.draftID === draftID) draft ??= event;
+      if (event.type === "mailSent" && event.messageID === draftID) isSent = true;
     });
-    return target;
+    if (!draft) throw new Error(`no mail draft ${draftID}`);
+    if (isSent) return;
+    const { toNodeID, inReplyTo } = draft;
+    await sendDraft(this.graph, { toNodeID, text });
+    this.options.log.append({ type: "mailSent", messageID: draftID, toNodeID, inReplyTo, text });
   }
 
   /** What was chosen in this chat before its process ended. */

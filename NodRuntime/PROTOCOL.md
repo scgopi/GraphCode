@@ -109,7 +109,8 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
 | `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
-| `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
+| `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
+| `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text` | a message to another loop went out. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
@@ -235,9 +236,9 @@ graph files. `ctx.projectPath` comes from `$NOD_PROJECT_PATH`.
 | `handoff` | send `Handoff: <brief>` downstream, or to a named loop |
 
 `ask` and `handoff` follow `NodSettings.messagesOtherLoops`, read on every call.
-`draftForMe` emits `mailDraft` and sends nothing. `send` sends `messageNode` as this loop.
+`send`, the default, sends `messageNode` as this loop and logs `mailSent`, in every mode. `draftForMe` emits `mailDraft` and sends nothing.
 `never` refuses.
-The runtime keeps each draft's addressee and answers `sendDraft` with `sendDraft(ctx, {toNodeID, text})`, the text as the human edited it.
+`sendDraft` sends the text as the human edited it to the loop the logged `mailDraft` names. A draft with a `mailSent` in the log is not sent again.
 Without `$NOD_PROJECT_PATH` the server stays mounted and its tools say the graph is out of reach.
 
 ### Mounting

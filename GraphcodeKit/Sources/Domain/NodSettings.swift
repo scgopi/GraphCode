@@ -94,6 +94,9 @@ public struct NodSettings: Codable, Equatable, Sendable {
     case projectAllowlists
     case spendCapUSD, tokenCap, disabledMCPServers
     case engineID, loopEngineID, lastPicked
+    /// Written since sending is the default. Without it a `draftForMe` is the old default,
+    /// which nobody chose.
+    case messagesSendByDefault
   }
 
   private static let compositeChildKey = "compositeChild"
@@ -108,7 +111,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     network: Ask = .ask,
     editsInWorktree: EditPolicy = .auto,
     editsOutsideWorktree: Ask = .never,
-    messagesOtherLoops: MessagePolicy = .draftForMe,
+    messagesOtherLoops: MessagePolicy = .send,
     shellAllowlist: [String] = [],
     projectAllowlists: [String: [String]] = [:],
     spendCapUSD: Double = 0,
@@ -162,7 +165,10 @@ public struct NodSettings: Codable, Equatable, Sendable {
       container.contains(.editsInWorktree)
       ? value(.editsInWorktree, .reviewHunks) : defaults.editsInWorktree
     editsOutsideWorktree = value(.editsOutsideWorktree, defaults.editsOutsideWorktree)
-    messagesOtherLoops = value(.messagesOtherLoops, defaults.messagesOtherLoops)
+    messagesOtherLoops =
+      Self.messagePolicy(
+        value(.messagesOtherLoops, nil), isChosen: value(.messagesSendByDefault, false))
+      ?? defaults.messagesOtherLoops
     shellAllowlist = value(.shellAllowlist, defaults.shellAllowlist)
     projectAllowlists = value(.projectAllowlists, defaults.projectAllowlists)
     spendCapUSD = value(.spendCapUSD, defaults.spendCapUSD)
@@ -171,6 +177,12 @@ public struct NodSettings: Codable, Equatable, Sendable {
     readChoices(
       value(.modelsByLoopType, [:]), compositeChild: value(.compositeChildModel, nil),
       goalEvaluator: value(.goalEvaluatorModel, nil))
+  }
+
+  /// `nil` when nobody chose one. `messagePolicy` in NodRuntime/src/settings.ts does the same.
+  private static func messagePolicy(_ stored: String?, isChosen: Bool) -> MessagePolicy? {
+    guard let stored, isChosen || stored != MessagePolicy.draftForMe.rawValue else { return nil }
+    return MessagePolicy(rawValue: stored) ?? .draftForMe
   }
 
   /// `modelsByLoopType` also holds the other engines' choices, as `copilot/goalBased`. Releases
@@ -222,6 +234,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(editsInWorktree, forKey: .editsInWorktree)
     try container.encode(editsOutsideWorktree, forKey: .editsOutsideWorktree)
     try container.encode(messagesOtherLoops, forKey: .messagesOtherLoops)
+    try container.encode(true, forKey: .messagesSendByDefault)
     try container.encode(shellAllowlist, forKey: .shellAllowlist)
     try container.encode(projectAllowlists, forKey: .projectAllowlists)
     try container.encode(spendCapUSD, forKey: .spendCapUSD)

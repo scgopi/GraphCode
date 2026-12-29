@@ -8,6 +8,7 @@ export {
   type GraphcodeTool,
   type GraphcodeToolContext,
   type MailDraftEvent,
+  type MailSentEvent,
   type MessagePolicy,
   type ProposedPlan,
   type ToolResult,

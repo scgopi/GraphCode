@@ -31,7 +31,13 @@ test("what the Mac did not say, or says in words nobody knows, is strict", () =>
   const own = { shell: "always", network: "always", editsInWorktree: "auto", editsOutsideWorktree: "always", messagesOtherLoops: "send" };
   expect(loadSettings(machine({ own }))).toMatchObject(strict);
   expect(loadSettings(machine({ own, sent: {} }))).toMatchObject(strict);
-  expect(loadSettings(machine({ own, sent: { nod: { shell: "sometimes", network: 1, editsInWorktree: "x" } } }))).toMatchObject(strict);
+  expect(loadSettings(machine({ own, sent: { nod: { shell: "sometimes", network: 1, editsInWorktree: "x", messagesOtherLoops: "sometimes" } } }))).toMatchObject(strict);
+});
+
+test("messages go out on a host whose Mac has no rule for them", () => {
+  expect(loadSettings(machine({ sent: { nod: {} } })).messagesOtherLoops).toBe("send");
+  expect(loadSettings(machine({ sent: { nod: { messagesOtherLoops: "draftForMe" } } })).messagesOtherLoops).toBe("draftForMe");
+  expect(loadSettings(machine({ sent: { nod: { messagesOtherLoops: "never" } } })).messagesOtherLoops).toBe("never");
 });
 
 test("a running chat keeps its rules while the Mac's file cannot be read", () => {

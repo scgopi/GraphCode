@@ -69,7 +69,7 @@ function tools(policy: MessagePolicy, daemon = new FakeDaemon(), allowsMessage?:
     daemon,
     messagesOtherLoops: () => policy,
     allowsMessage,
-    emit: (event) => drafts.push(event),
+    emit: (event) => void (event.type === "mailDraft" && drafts.push(event)),
     newID: () => `d${++n}`,
   });
   const call = (name: string, args: Record<string, unknown> = {}) => all.find((t) => t.name === name)!.handler(args);

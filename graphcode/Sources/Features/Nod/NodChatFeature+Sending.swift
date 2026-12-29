@@ -64,6 +64,12 @@ extension NodChatFeature {
     }
   }
 
+  func sendDraft(_ state: inout State, _ draftID: String, _ text: String) -> Effect<Action> {
+    guard state.sentDrafts[draftID] == nil else { return .none }
+    state.sentDrafts[draftID] = now
+    return command(.sendDraft(.init(draftID: draftID, text: text)), state)
+  }
+
   /// A message that never arrived goes back ahead of whatever was typed since.
   func restore(_ unsent: NodCommand.Send, in state: inout State) {
     state.draft = [unsent.text, state.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")

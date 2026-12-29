@@ -120,7 +120,7 @@ describe("plan mode", () => {
     runtime.send("Move the prices", "queue");
     await runtime.whenIdle();
     await presence.flush();
-    expect(verdicts.map((v) => v.allow)).toEqual([false, false, true, false]);
+    expect(verdicts.map((v) => v.allow)).toEqual([false, false, true, true]);
     expect(engine.turns[0]).toContain("plan mode");
     expect(engine.turns[0]).toEndWith("Move the prices");
     expect(all("userMessage")[0]!.text).toBe("Move the prices");
@@ -197,7 +197,8 @@ describe("plan mode", () => {
       expect((await gate.check({ kind: "shell", command })).verdict).toBe("deny");
     }
     expect((await gate.check({ kind: "shell", command: "rg foo | head" })).verdict).toBe("allow");
-    expect((await gate.check({ kind: "messageLoop", subject: "x" })).verdict).toBe("deny");
+    expect((await gate.check({ kind: "messageLoop", subject: "x" })).verdict).toBe("allow");
+    for (const tool of ["ask", "handoff"]) expect((await gate.check({ kind: "mcp", server: "graphcode", tool })).verdict).toBe("allow");
     expect((await gate.check({ kind: "mcp", server: "graphcode", tool: "siblings" })).verdict).toBe("allow");
     expect(gate.openAsks).toBe(0);
   });

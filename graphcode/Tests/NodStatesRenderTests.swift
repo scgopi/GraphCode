@@ -281,12 +281,22 @@ struct NodStatesRenderTests {
         onAnswerMyself: { _ in }, onOpenTranscript: { _ in })
       NodHandoffOfferView(offer: offer, onHandOff: { _ in }, onDismiss: {})
       NodHandedOnLine(handedOn: NodHandedOn(targets: ["Loops Article"], at: Date()))
+      ForEach([false, true], id: \.self) { isOpen in
+        NodSentLine(
+          sent: .init(
+            mail: .init(messageID: "s1", toNodeID: from.id, text: "Yes, it is free."), at: Date()),
+          title: "Loops Article", isOpen: isOpen, onToggle: {})
+      }
+      if let draft {
+        NodMailDraftCardView(draft: draft, onSend: {})
+        NodMailDraftCardView(draft: draft, isSent: true, onSend: {})
+      }
     }
     .frame(width: 860)
     .padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
-    try await render("cards-loops", width: 940, height: 960, column)
+    try await render("cards-loops", width: 940, height: 1240, column)
   }
 
   @Test

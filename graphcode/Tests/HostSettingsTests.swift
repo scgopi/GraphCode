@@ -147,13 +147,21 @@ struct HostSettingsTests {
     var own = GraphcodeSettings()
     own.nod = NodSettings(
       shell: .always, network: .always, editsOutsideWorktree: .always, messagesOtherLoops: .send)
-    let json = #"{"nod":{"shell":"sometimes","network":3,"spendCapUSD":-1}}"#
+    let json = #"{"nod":{"shell":"sometimes","network":3,"messagesOtherLoops":"sometimes"}}"#
     let nod = try decode(json).applied(to: own).settings.nod
     #expect(nod.shell == .ask)
     #expect(nod.network == .ask)
     #expect(nod.editsInWorktree == .reviewHunks)
     #expect(nod.editsOutsideWorktree == .never)
     #expect(nod.messagesOtherLoops == .draftForMe)
+  }
+
+  @Test
+  func messagesGoOutOnAHostWhoseMacHasNoRuleForThem() throws {
+    var own = GraphcodeSettings()
+    own.nod.messagesOtherLoops = .never
+    let nod = try decode(#"{"nod":{"spendCapUSD":-1}}"#).applied(to: own).settings.nod
+    #expect(nod.messagesOtherLoops == .send)
     #expect(nod.spendCapUSD == 0)
   }
 

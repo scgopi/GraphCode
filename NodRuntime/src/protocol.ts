@@ -177,6 +177,7 @@ export type NodEvent =
   | { type: "queueChanged"; items: NodQueued[] }
   | { type: "options"; model?: string; mode: NodMode; effort?: NodEffort; efforts: NodEffort[]; commands: string[] }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
+  | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string }
   | { type: "compacted"; fromTurn: number; throughTurn: number }
   | { type: "activity"; line: string }
   | { type: "failure"; kind: NodFailureKind; message: string };

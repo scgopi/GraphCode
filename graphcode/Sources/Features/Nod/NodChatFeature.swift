@@ -54,6 +54,8 @@ struct NodChatFeature {
     var commentingHunkID: String?
     var hunkComment = ""
     var sendError: String?
+    /// Drafts sent from here, by id, before the log says so.
+    var sentDrafts: [String: Date] = [:]
     var card = NodCardDraft()
     /// Plans as the person left them.
     var planEdits: [String: NodEditablePlan] = [:]
@@ -208,7 +210,7 @@ struct NodChatFeature {
 
   /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
   /// one of these greys its action out instead of showing an error.
-  static let gatedCommands: Set<String> = ["fork", "sendDraft", "runPlan"]
+  static let gatedCommands: Set<String> = ["fork", "runPlan"]
 
   private enum CancelID { case events }
 
@@ -402,7 +404,7 @@ struct NodChatFeature {
         return command(.runPlan(.init(planID: planID, steps: steps, mode: .here)), state)
 
       case .sendDraftTapped(let draftID, let text):
-        return command(.sendDraft(.init(draftID: draftID, text: text)), state)
+        return sendDraft(&state, draftID, text)
 
       case .compactNowTapped:
         return command(.compact, state)
@@ -449,6 +451,7 @@ struct NodChatFeature {
           state.editingMessage?.isSending = false
         }
         if case .holdQueued = command { state.endQueuedEdit() }
+        if case .sendDraft(let draft) = command { state.sentDrafts[draft.draftID] = nil }
         state.card.answered = nil
         state.sendError = error.localizedDescription
         return .none

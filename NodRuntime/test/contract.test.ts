@@ -44,6 +44,7 @@ const everyEvent: NodEvent[] = [
   { type: "queueChanged", items: [{ id: "u", text: "hi", attachments: [], held: true }] },
   { type: "options", model: "opus", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
   { type: "mailDraft", draftID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", text: "402" },
+  { type: "mailSent", messageID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", to: "Pricing", inReplyTo: "u", text: "402" },
   { type: "compacted", fromTurn: 1, throughTurn: 9 },
   { type: "rewound", fromTurn: 2, throughTurn: 4 },
   { type: "activity", line: "Running swift test · turn 4" },

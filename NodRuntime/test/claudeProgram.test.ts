@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { ClaudeEngine } from "../src/claudeEngine";
-import { chat, folder, type Person } from "./engineChat";
+import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedClaude, toolAnswers, type Step } from "./scriptedClaude";
 
@@ -46,6 +46,16 @@ describe("the real Claude Code", () => {
     expect(c.of("assistantText").map((t) => t.delta).join("")).toBe("Hello there, this comes in several parts.");
     expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 100, outputTokens: 10, costUSD: haiku(1) });
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
+  });
+
+  test("a message to another loop goes out without a click", async () => {
+    const graph = besidePricing();
+    const c = await said(claude([call("mcp__graphcode__ask", { to: "Pricing", text: "free tier?" })], undefined, graph.options));
+    expect(graph.commands).toEqual(graph.wentOut("free tier?"));
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("mailDraft")).toEqual([]);
+    expect(c.of("mailSent")).toMatchObject([{ to: "Pricing", text: "free tier?" }]);
+    expect(toolAnswers(c.model.requests[1])[0]).toContain("Sent to Pricing.");
   });
 
   test("a denied command does nothing, and the model hears why", async () => {

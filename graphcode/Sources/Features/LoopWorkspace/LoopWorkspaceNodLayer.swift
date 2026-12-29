@@ -30,7 +30,7 @@ extension NodGraphSlots {
         }
         return AnyView(
           NodMailDraftCardView(
-            draft: draft, canSend: !chat.unavailableCommands.contains("sendDraft")
+            draft: draft, isSent: chat.sentDrafts[draft.draftID] != nil
           ) {
             chat.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
           })
@@ -40,15 +40,19 @@ extension NodGraphSlots {
         return children.map { NodGraphContext.Neighbour($0) }
       },
       openLoop: open,
+      loopTitle: { id in graph.nodesAtAnyDepth.first { $0.id == id }?.title },
       inboundMessage: { message, _ in
         guard let mail = inbound[message.id] else { return nil }
+        let draft = transcript.mailDraft(inReplyTo: mail.messageID)
         return AnyView(
           NodInlineMailCard(
-            mail: mail, draft: transcript.mailDraft(inReplyTo: mail.messageID),
+            mail: mail, draft: draft,
             receivedAt: transcript.turns.first { $0.prompt?.id == message.id }?.startedAt,
-            repliedAt: store.nodRepliedMail[mail.messageID],
+            repliedAt: transcript.repliedAt(mail.messageID, from: mail.sender?.id)
+              ?? draft.flatMap { chat.sentDrafts[$0.draftID] }
+              ?? store.nodRepliedMail[mail.messageID],
             onSendReply: { draft, text in
-              store.send(.nodDraftSent(draftID: draft.draftID, text: text, mailID: mail.messageID))
+              chat.send(.sendDraftTapped(draftID: draft.draftID, text: text))
             },
             onAnswerMyself: { store.send(.nodMailAnswered(mail, text: $0)) },
             onOpenTranscript: open))
@@ -115,6 +119,19 @@ extension NodTranscript {
     for turn in turns.reversed() {
       for item in turn.items.reversed() {
         if case .mailDraft(let draft) = item, draft.inReplyTo == messageID { return draft }
+      }
+    }
+    return nil
+  }
+
+  /// When Nod's answer to this message went out. Nod rarely names the message, so what it sent
+  /// to the sender in the same turn counts too.
+  func repliedAt(_ messageID: String, from sender: UUID?) -> Date? {
+    for turn in turns.reversed() {
+      let isAbout = turn.prompt?.id == messageID
+      for case .mailSent(let sent) in turn.items.reversed()
+      where sent.mail.inReplyTo == messageID || (isAbout && sent.mail.toNodeID == sender) {
+        return sent.at
       }
     }
     return nil

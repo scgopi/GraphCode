@@ -174,7 +174,6 @@ struct LoopWorkspaceFeature {
     case nodHandoffDismissed(turn: Int)
     /// Answer myself: the human's reply to a sibling's mail, sent as this loop.
     case nodMailAnswered(NodInboundMail, text: String)
-    case nodDraftSent(draftID: String, text: String, mailID: String)
     case nodGoalDraftChanged(String?)
     case nodGoalSaved
     case nodGraphActionFailed(String)
@@ -445,7 +444,7 @@ struct LoopWorkspaceFeature {
       case .nodChat, .sideChats, .sideDiff, .sideFiles:
         return .none
 
-      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
+      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
         .nodGoalDraftChanged, .nodGoalSaved, .nodGraphActionFailed:
         return nodGraphLayer(&state, action)
 
