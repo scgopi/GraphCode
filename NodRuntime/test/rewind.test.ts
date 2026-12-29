@@ -292,6 +292,35 @@ describe("stopping one command", () => {
     expect(older.exitCode ?? older.signalCode).toBeNull();
   }, 10_000);
 
+  test.each([
+    ["answers late", 'said=$(/bin/ps "$@"); sleep 3; echo "$said"'],
+    ["starts late", 'sleep 3; exec /bin/ps "$@"'],
+  ])("ends the command and nothing older when ps %s", async (_, script) => {
+    const folder = mkdtempSync(join(tmpdir(), "nod-ps-"));
+    writeFileSync(join(folder, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const older = spawn("sleep", ["30"]);
+    started.push(older);
+    await tick(2600);
+    const since = Date.now();
+    const command = spawn("sleep", ["30"]);
+    started.push(command);
+    const path = process.env.PATH;
+    process.env.PATH = `${folder}:${path}`;
+    try {
+      expect(await stopProcessesSince(since)).toBe(true);
+    } finally {
+      process.env.PATH = path;
+    }
+    await until(() => command.exitCode !== null || command.signalCode !== null);
+    expect(older.exitCode ?? older.signalCode).toBeNull();
+  }, 20_000);
+
+  test("does not take its own look at the processes for a command", async () => {
+    await tick(2600);
+    const since = Date.now();
+    expect(await Promise.all([1, 2, 3].map(() => stopProcessesSince(since)))).toEqual([false, false, false]);
+  }, 20_000);
+
   test("says so when nothing runs, such as before the command was allowed", async () => {
     await tick(2600);
     expect(await stopProcessesSince(Date.now())).toBe(false);

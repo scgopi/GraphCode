@@ -127,7 +127,9 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 `conversation.json` also keeps, under `waiting`, the queue, the steers nobody took yet and the turn
 at work. It is saved before a command is answered and before a record says so, and a message leaves
-the queue in the same write that names it as the turn at work. On `--resume`:
+the queue in the same write that names it as the turn at work. A new loop's first messages (`--prompt`,
+the goal, the brief) are saved before `sessionStarted`, as a resume does not bring them again.
+On `--resume`:
 
 - What waited is in the queue as it was, held messages too. `queueChanged` says so.
 - A turn that was named but never got its `turnStarted` never reached the engine. Its message is sent.

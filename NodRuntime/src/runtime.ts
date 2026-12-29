@@ -270,7 +270,12 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.model = session.model;
     this.takeUpCutTurn(past, resume !== undefined);
+    const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
+    this.queue.push(...first);
+    this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
     this.started = true;
+    // Who reads this record resumes the conversation from then on, and a resume brings no first message.
+    this.writeConversation();
     log.append({
       type: "sessionStarted",
       engine: engine.kind,
@@ -278,17 +283,24 @@ export class NodRuntime {
       conversationID: session.conversationID,
       resumed: Boolean(resume),
     });
-    this.writeConversation();
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
     void this.readEfforts();
     presence.sessionID(nodeID, session.conversationID, cwd);
     void presence.presence("idle");
-    if (inherit) this.send(inherit.text, "queue", inherit.attachments, "handoff", inherit.fromNodeID);
-    if (firstPrompt?.trim()) this.send(firstPrompt, "queue", [], "user");
-    else if (this.goal && !this.options.resume && !inherit) this.send(this.goal.goal, "queue", [], "user");
+    for (const { id, text, attachments, fromNodeID } of first) log.append({ type: "userMessage", id, text, delivery: "queue", attachments, fromNodeID });
+    if (this.options.resume && firstPrompt?.trim()) this.send(firstPrompt, "queue", [], "user");
     if (this.checking && this.queue.length === 0 && this.goal && !this.goalMet) void this.alone(() => this.checkAgain()).then(() => this.pump());
     else this.pump();
+  }
+
+  private firstMessages(prompt?: string): (Pending & { id: string })[] {
+    const { inherit } = this.options;
+    const said = prompt?.trim() ? prompt : inherit ? undefined : this.goal?.goal;
+    return [
+      ...(inherit ? [{ id: randomUUID(), text: inherit.text, attachments: inherit.attachments, origin: "handoff" as const, fromNodeID: inherit.fromNodeID }] : []),
+      ...(said ? [{ id: randomUUID(), text: said, attachments: [], origin: "user" as const }] : []),
+    ];
   }
 
   private takeWaiting(waiting: Waiting): void {

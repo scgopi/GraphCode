@@ -451,6 +451,32 @@ describe("ended at every step", () => {
   }, 180_000);
 });
 
+describe.each(signals)("a new loop ended by %s while it begins", (signal) => {
+  test.each([
+    ["prompt", ["first"]],
+    ["goal", ["first"]],
+    ["brief", ["handed over"]],
+    ["brief and prompt", ["handed over", "first"]],
+  ])("still gets its %s", async (what, expected) => {
+    for (const die of ["before sessionStarted", "after sessionStarted", "before userMessage", "after userMessage"]) {
+      const nod = loop();
+      const goal = what === "goal" ? ["--loop-type", "goal", "--goal-file", join(nod.root, "goal")] : [];
+      writeFileSync(join(nod.root, "goal"), "first");
+      writeFileSync(join(nod.root, "brief.json"), JSON.stringify({ kind: "handoff", fromNodeID: "n0", text: "handed over", attachments: [] }));
+      const brief = what.includes("brief") ? ["--inherit", join(nod.root, "brief.json")] : [];
+      const args = [...goal, ...brief, ...(what.includes("prompt") ? ["--prompt", "first"] : [])];
+      await nod.start({ args, die: `${signal} ${die}` });
+      await nod.exited();
+      // The app and the daemon resume once the log names a conversation, and then without a prompt.
+      const resume = nod.all("sessionStarted").length > 0;
+      await nod.start({ resume, args: resume ? goal : args });
+      await nod.until(`all after ${die}`, () => nod.received().length >= expected.length && nod.all("turnEnded").length > 0 && nod.kept().queue === undefined && nod.kept().current === undefined);
+      expect([die, nod.received().map((r) => request(r.text)).filter((text) => !text.startsWith("again:"))]).toEqual([die, expected]);
+      await nod.end("SIGKILL");
+    }
+  });
+});
+
 describe("a kill between two steps", () => {
   test("of a stop or a failure does not bring the turn back", async () => {
     const stopped = loop();
