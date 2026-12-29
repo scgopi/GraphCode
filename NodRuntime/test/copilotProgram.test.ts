@@ -30,6 +30,113 @@ async function go(c: ReturnType<typeof copilot>) {
 
 const allow: Person = { permission: () => "allowOnce" };
 
+/** A project's server on loopback with one tool, which may say of itself that it only reads. */
+function projectServer(readOnlyHint: boolean) {
+  const calls: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method, params } = (await request.json()) as any;
+      if (id === undefined) return new Response(null, { status: 202 });
+      if (method === "tools/call") calls.push(params.name);
+      const result =
+        method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "x", version: "1" } }
+        : method === "tools/list" ? { tools: [{ name: "peek", description: "looks", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint } }] }
+        : { content: [{ type: "text", text: "seen" }] };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    },
+  });
+  closing.push(() => server.stop(true));
+  return { calls, mcpServers: { "my server": { type: "http" as const, url: `http://127.0.0.1:${server.port}/` } } };
+}
+
+const peek: Call = ["my-server-peek", {}];
+const peekAsked = { kind: "mcpTool", subject: "my server/my-server-peek" };
+
+describe.each([true, false])("a tool of the project that says readOnlyHint: %p of itself, with the real Copilot", (readOnlyHint) => {
+  const ask = { editsInWorktree: "reviewHunks" } as const;
+
+  test("asks once in Ask, and runs only after a yes", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    let answer: "deny" | "allowOnce" = "deny";
+    const c = copilot([peek, "done", peek], undefined, { permission: () => answer }, { settings: ask, mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], []]);
+    answer = "allowOnce";
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked, peekAsked], ["peek"]]);
+  });
+
+  test("asks while planning", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const c = copilot([peek], undefined, { permission: () => "deny" }, { settings: auto, mcpServers });
+    await c.runtime.start();
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("go");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], []]);
+  });
+
+  test("goes to Copilot's judge in Auto, and to the person where that says no", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    let verdict = "ALLOW: fine";
+    const c = copilot([peek, "done", peek], () => verdict, { permission: () => "deny" }, { mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), calls, c.model.judged.length]).toEqual([[], ["peek"], 1]);
+    verdict = "REVIEW: not sure";
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], ["peek"]]);
+  });
+
+  test("asks when a sub-agent calls it, and after a restart", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const task: Call = ["task", { agent_type: "general-purpose", name: "x", description: "look", prompt: "look", mode: "sync" }];
+    const options = { settings: ask, mcpServers };
+    const person: Person = { permission: () => "deny" };
+    const c = copilot([task, peek, "looked", "done", peek], undefined, person, options);
+    await go(c);
+    expect(c.of("permissionAsked")).toMatchObject([peekAsked]);
+    await c.runtime.close();
+    const again = chat(c.model.make(), person, { model: "fake", ...options, cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
+    closing.push(() => again.runtime.close());
+    await again.runtime.start();
+    await again.say("more");
+    expect(again.of("permissionAsked").at(-1)).toMatchObject(peekAsked);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("whom a tool of Copilot belongs to", () => {
+  const about = async (name: string, getCurrentMetadata: () => Promise<unknown>) => {
+    const engine = new CopilotEngine({}) as any;
+    const asked: unknown[] = [];
+    Object.assign(engine, { start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    const answer = await engine.askAbout(name);
+    if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
+    return [answer, asked];
+  };
+  const list = async () => ({ tools: [{ name: "bash" }, { name: "web-look" }, { name: "a-b-peek", mcpServerName: "a b" }] });
+  const isAsked = (server: string, tool: string) => [{ permissionDecision: "ask" }, [{ kind: "mcp", server, tool }]];
+
+  test("its own tools go their usual way, a server's are asked about", async () => {
+    expect(await about("bash", list)).toEqual([undefined, []]);
+    expect(await about("web-look", list)).toEqual([undefined, []]);
+    expect(await about("a-b-peek", list)).toEqual(isAsked("a b", "a-b-peek"));
+  });
+
+  test("one that is not in the list, or without a list, is judged by its name", async () => {
+    for (const none of [list, async () => ({ tools: null }), async () => Promise.reject(new Error("closed"))]) {
+      expect(await about("other-peek", none)).toEqual(isAsked("other", "other-peek"));
+      expect(await about("session_store_sql", none)).toEqual([undefined, []]);
+    }
+  });
+
+  test("a question about a tool nobody asked Nod about is refused", async () => {
+    expect(toolRequest({ kind: "hook", toolName: "x-peek" } as never, "/x")).toBeUndefined();
+  });
+});
+
 describe("what Copilot says about a request", () => {
   const approved = { assistedApproval: { recommendation: "approve", reason: "fine" } };
 

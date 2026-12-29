@@ -78,6 +78,8 @@ export class CopilotEngine implements Engine {
   /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
   private verdicts = new WeakMap<object, ProviderVerdict>();
   private config: SessionConfig = {};
+  /** Which server a tool belongs to, by the name the model calls it. */
+  private servers = new Map<string, string>();
   mark?: string;
   planLeft?: NodPlanLeft[];
 
@@ -112,6 +114,7 @@ export class CopilotEngine implements Engine {
       tools: copilotGraphcodeTools(start.mcp?.graphcode ?? []),
       mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
       hooks: {
+        onPreToolUse: ({ toolName }) => this.askAbout(toolName),
         onPostToolUse: () => {
           const steer = [...this.answered.splice(0), this.turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
           if (!steer) return undefined;
@@ -287,10 +290,21 @@ export class CopilotEngine implements Engine {
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
+  /** Copilot runs a server's tool unasked when the tool says of itself that it only reads. */
+  private async askAbout(name: string): Promise<{ permissionDecision: "ask" } | undefined> {
+    const known = await this.session?.rpc.tools.getCurrentMetadata().catch(() => undefined);
+    const tool = known?.tools?.find((one) => one.name === name);
+    // A sub-agent can have tools that this list leaves out; those of a server are called "server-tool".
+    const server = tool ? tool.mcpServerName : /^(.+?)-/.exec(name)?.[1];
+    if (!server) return undefined;
+    this.servers.set(name, server);
+    return { permissionDecision: "ask" };
+  }
+
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
     const turn = this.turn;
     if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
-    const asked = toolRequest(request, this.start_!.cwd);
+    const asked = toolRequest(request, this.start_!.cwd, this.servers);
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
     // The SDK calls this before it passes on the event with Copilot's verdict.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -435,7 +449,7 @@ function summaryOf(intent: ToolIntent): string {
   }
 }
 
-export function toolRequest(request: PermissionRequest, cwd: string): ToolRequest | undefined {
+export function toolRequest(request: PermissionRequest, cwd: string, servers = new Map<string, string>()): ToolRequest | undefined {
   const r = request as unknown as Record<string, unknown> & { kind: string };
   const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : "");
   const abs = (path: string) => (isAbsolute(path) ? path : resolve(cwd, path));
@@ -451,6 +465,10 @@ export function toolRequest(request: PermissionRequest, cwd: string): ToolReques
       return { intent: { kind: "fetch", url: str("url") } };
     case "mcp":
       return { intent: { kind: "mcp", server: str("serverName"), tool: str("toolName") } };
+    case "hook": {
+      const server = servers.get(str("toolName"));
+      return server ? { intent: { kind: "mcp", server, tool: str("toolName") } } : undefined;
+    }
     case "custom-tool": {
       const name = str("toolName");
       if (name.startsWith(copilotToolPrefix)) return { intent: { kind: "mcp", server: serverName, tool: name.slice(copilotToolPrefix.length) } };
