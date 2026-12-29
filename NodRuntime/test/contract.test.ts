@@ -15,7 +15,7 @@ const everyEvent: NodEvent[] = [
   { type: "sessionStarted", engine: "codex", model: "gpt-5.6-luna", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "opencode", model: "default", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "antigravity", model: "gemini-4-carbon", conversationID: "c", resumed: false },
-  { type: "sessionStarted", engine: "claude", model: "opus", conversationID: "c", resumed: false, sameRun: true },
+  { type: "sessionStarted", engine: "claude", model: "opus", conversationID: "c", resumed: false, sameRun: true, program: "0123456789abcdef" },
   { type: "turnStarted", turn: 1, origin: "goalCheck" },
   { type: "userMessage", id: "u", text: "hi", delivery: "queue", attachments: [{ kind: "file", reference: "A.swift" }], fromNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
   { type: "assistantText", turn: 1, messageID: "m", delta: "Found it.", final: true },

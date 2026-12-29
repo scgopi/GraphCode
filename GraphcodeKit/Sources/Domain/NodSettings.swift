@@ -271,6 +271,24 @@ public struct NodSettings: Codable, Equatable, Sendable {
     return settings
   }
 
+  /// A timed loop or a composite child asks nobody, and a program the person installed runs
+  /// only for somebody who answers. So these run on the last engine chosen that needs nobody.
+  public var withNobodyThere: NodSettings {
+    guard engine.isInstalledProgram else { return self }
+    var settings = self
+    settings.engine = olderEngine
+    settings.savedStarts = savedStarts.filter {
+      savedStart($0.key)?.engine.isInstalledProgram == false
+    }
+    return settings
+  }
+
+  /// Whether any new loop would start a program the person installed.
+  public var usesInstalledProgram: Bool {
+    engine.isInstalledProgram || lastPicked?.engine.isInstalledProgram == true
+      || savedStarts.keys.contains { savedStart($0)?.engine.isInstalledProgram == true }
+  }
+
   public func choices(for engine: NodEngine) -> NodModelChoices {
     choicesByEngine[engine.rawValue] ?? NodModelChoices()
   }
@@ -339,6 +357,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
       return setDefault(model, level: start.level, on: start.engine, for: loopType)
     }
     modelsByLoopType[loopType.rawValue] = nil
+    if loopType == .timeBased {
+      var used = choices(for: olderEngine)
+      used.byLoopType[loopType.rawValue] = nil
+      setChoices(used, for: olderEngine)
+    }
     save(nil, loopType.rawValue)
   }
 

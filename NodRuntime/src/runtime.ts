@@ -25,6 +25,7 @@ import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
 import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
+import { program } from "./program";
 import { stopProcessesSince } from "./processes";
 import {
   ADDED_COMMANDS,
@@ -43,7 +44,7 @@ import {
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
-import { carryOnText, isMail, readWaiting, saveConversation, type Current, type Pending, type Steer, type Waiting } from "./carryOn";
+import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
@@ -114,7 +115,7 @@ const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
-const MESSAGES_NOTE = "To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
+const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them before the `graphcode` command line: `siblings` to see the other loops and what they do, `edges` for who hands off to whom, `handoff_briefs` before you go on with another loop's work, `mailroom` and `mailroom_read` for the project's notices. The command line is for what no tool does. To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
 const CONTEXT_COMPACT_AT = 0.95;
 const ENGINE_END_MS = 300;
@@ -130,6 +131,10 @@ export class NodRuntime {
   readonly goal?: GoalEvaluator;
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
+  /** Mail that starts no turn and goes along with the next one. */
+  private forPerson: Pending[] = [];
+  /** Mail of a turn that has not reached the engine. */
+  private onItsWay: Pending[] = [];
   private turn = 0;
   /** Where the conversation stood before each turn it can still go back to. */
   private marks = new Map<number, string>();
@@ -309,10 +314,10 @@ export class NodRuntime {
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
     this.queue.push(...first);
     this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
-    if (engine.waitsForPerson) {
-      for (const { text } of this.queue.filter(({ text, fromNodeID }) => isFromOthers(text, fromNodeID))) this.keepForPerson(text);
-      this.queue = this.queue.filter(({ text, fromNodeID }) => !isFromOthers(text, fromNodeID));
-    }
+    if (engine.keepsMail) {
+      this.forPerson.push(...this.queue.filter(isOthers));
+      this.queue = this.queue.filter((message) => !isOthers(message));
+    } else this.queue.push(...this.forPerson.splice(0));
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
     this.writeConversation();
@@ -322,6 +327,7 @@ export class NodRuntime {
       model: session.model,
       conversationID: session.conversationID,
       resumed: Boolean(resume),
+      program,
     });
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
@@ -329,6 +335,7 @@ export class NodRuntime {
     presence.sessionID(nodeID, session.conversationID, cwd);
     void presence.presence("idle");
     for (const { id, text, attachments, fromNodeID } of first) log.append({ type: "userMessage", id, text, delivery: "queue", attachments, fromNodeID });
+    if (!this.options.resume && this.forPerson.length > 0) this.sayQueue();
     if (this.options.resume && firstPrompt?.trim()) this.send(firstPrompt, "queue", [], "user");
     if (this.checking && this.queue.length === 0 && this.goal && !this.goalMet) void this.alone(() => this.checkAgain()).then(() => this.pump());
     else this.pump();
@@ -338,7 +345,7 @@ export class NodRuntime {
     const { inherit } = this.options;
     const said = prompt?.trim() ? prompt : inherit ? undefined : this.goal?.goal;
     return [
-      ...(inherit ? [{ id: randomUUID(), text: inherit.text, attachments: inherit.attachments, origin: "handoff" as const, fromNodeID: inherit.fromNodeID }] : []),
+      ...(inherit ? [{ id: randomUUID(), text: inherit.text, attachments: inherit.attachments, origin: "handoff" as const, fromNodeID: inherit.fromNodeID, ...(inherit.kind === "fork" ? { isPersons: true } : {}) }] : []),
       ...(said ? [{ id: randomUUID(), text: said, attachments: [], origin: "user" as const }] : []),
     ];
   }
@@ -346,6 +353,7 @@ export class NodRuntime {
   private takeWaiting(waiting: Waiting): void {
     this.queue = waiting.queue ?? [];
     this.steerBuffer = waiting.steers ?? [];
+    this.forPerson = waiting.forPerson ?? [];
     this.current = waiting.current;
     this.checking = waiting.checking ?? false;
     this.paused = waiting.paused ?? false;
@@ -366,12 +374,15 @@ export class NodRuntime {
     this.current = undefined;
     this.queueLeftoverSteers();
     if (!cut) return;
-    this.note = [this.note, cut.note].filter(Boolean).join("\n\n") || undefined;
+    const isKnown = cut.turn <= past.lastTurn && this.options.engine.waitsForPerson;
+    const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
+    this.note = [this.note, told && isKnown ? `[graphcode] You may have seen this already, before a restart:\n${told}` : told].filter(Boolean).join("\n\n") || undefined;
     this.runCostBaseline = cut.costBaseline - past.costUSD;
     if (cut.turn > past.lastTurn) this.queue.unshift(cut.message);
     else if (isSameConversation && !this.options.sideChat && !this.options.engine.waitsForPerson && !cut.message.carriesOn) {
       const { text, attachments } = cut.message;
-      this.queue.unshift({ text: carryOnText(text), attachments, origin: "steer", carriesOn: true });
+      const asked = [isOthers(cut.message) ? signed(text, true) : text, cut.heard].filter(Boolean).join("\n\n");
+      this.queue.unshift({ text: carryOnText(asked), attachments, origin: "steer", carriesOn: true });
     } else this.paused = !this.unattended;
   }
 
@@ -475,7 +486,7 @@ export class NodRuntime {
         return;
       case "sendQueuedNow": {
         const queued = this.queued(command.id);
-        this.send(queued.text, "steer", queued.attachments, undefined, undefined, { insteadOf: queued });
+        this.send(queued.text, "steer", queued.attachments, undefined, queued.fromNodeID, { insteadOf: queued });
         return;
       }
       case "checkGoal":
@@ -594,7 +605,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -638,28 +649,37 @@ export class NodRuntime {
     const { log } = this.options;
     const { insteadOf } = place;
     const id = randomUUID();
-    if (this.options.engine.waitsForPerson && isFromOthers(text, fromNodeID)) {
-      this.keepForPerson(text);
-      this.writeConversation();
-      log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
-      log.append({ type: "activity", line: "A message came in · the agent gets it with your next one" });
+    const { waitsForPerson, keepsMail } = this.options.engine;
+    const isPersons = insteadOf?.isPersons;
+    const isMessageFromOthers = !isPersons && isFromOthers(text, fromNodeID);
+    if (isMessageFromOthers && keepsMail && !this.busy && !insteadOf) {
+      this.forPerson.push({ id, text, attachments, origin: "mail", ...(fromNodeID ? { fromNodeID } : {}) });
+      try {
+        this.writeConversation();
+      } catch (error) {
+        this.forPerson.pop();
+        throw error;
+      }
+      log.append({ type: "userMessage", id, text, delivery: "queue", attachments, fromNodeID });
+      this.logQueue();
       return;
     }
+    if (isMessageFromOthers && waitsForPerson && this.busy) delivery = "steer";
     const steers = delivery === "steer" && this.busy;
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
-    const isAnswer = this.paused && !isFromOthers(text, fromNodeID);
+    const isAnswer = this.paused && !isMessageFromOthers;
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
-    if (steers) this.steerBuffer.push({ text, attachments });
+    if (steers) this.steerBuffer.push({ id, text, attachments, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
-      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}) };
+      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}), ...(isPersons ? { isPersons } : {}) };
       if (isNext) this.queue.unshift(pending);
       else this.queue.push(pending);
       if (isNext) this.paused = false;
     }
-    if (!fromNodeID) this.lastRequest = text;
+    if (!fromNodeID && !(isMessageFromOthers && waitsForPerson)) this.lastRequest = text;
     this.goalContinuations = 0;
     try {
       this.writeConversation();
@@ -668,15 +688,20 @@ export class NodRuntime {
       Object.assign(this, before);
       throw error;
     }
-    if (insteadOf) log.append({ type: "queueChanged", items: others });
+    if (insteadOf) this.logQueue(others);
     log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
     if (steers) return;
-    if (isNext && others.length > 0) log.append({ type: "queueChanged", items: this.queueItems() });
+    if (isNext && others.length > 0) this.logQueue();
     this.pump();
   }
 
-  private keepForPerson(text: string): void {
-    this.note = [this.note, text].filter(Boolean).join("\n\n");
+  /** Takes the mail that no turn gets any more out of what was meant for the running one. */
+  private keepMail(): boolean {
+    if (!this.options.engine.keepsMail) return false;
+    const mail = this.steerBuffer.filter(({ fromOthers }) => fromOthers);
+    this.steerBuffer = this.steerBuffer.filter(({ fromOthers }) => !fromOthers);
+    this.forPerson.push(...mail.map(({ id, text, attachments, fromNodeID }) => ({ id, text, attachments, origin: "mail" as const, ...(fromNodeID ? { fromNodeID } : {}) })));
+    return mail.length > 0;
   }
 
   /** A note for the agent at its next tool boundary, without a user-message echo. */
@@ -688,10 +713,12 @@ export class NodRuntime {
   }
 
   private queueLeftoverSteers(): void {
+    if (this.keepMail() && this.started) this.sayQueue();
     const leftover = this.steerBuffer.splice(0);
     if (leftover.length === 0) return;
     this.queue.unshift({
-      text: leftover.map((s) => s.text).filter(Boolean).join("\n\n"),
+      text: together(leftover),
+      ...(needNames(leftover) ? { isSigned: true } : {}),
       attachments: leftover.flatMap((s) => s.attachments),
       origin: "steer",
     });
@@ -700,10 +727,11 @@ export class NodRuntime {
   async stop(): Promise<void> {
     const hadQueue = this.queue.some((q) => q.id);
     this.queue = [];
+    const hadMail = this.keepMail();
     this.steerBuffer = [];
     this.paused = false;
     this.current = undefined;
-    if (hadQueue) this.sayQueue();
+    if (hadQueue || hadMail) this.sayQueue();
     else this.writeConversation();
     if (this.isStartingFresh) await this.options.engine.interrupt();
     if (!this.busy) return;
@@ -762,7 +790,10 @@ export class NodRuntime {
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
-    const { note } = this;
+    const ownNote = this.note;
+    const mail = this.forPerson.splice(0);
+    this.onItsWay = mail;
+    const note = [ownNote, ...mail.map(({ text, attachments }) => signed(steerText({ text, attachments }, this.options.cwd), true))].filter(Boolean).join("\n\n") || undefined;
     this.current = { turn, message: { ...pending }, note, costBaseline: this.runCostBaseline };
     this.note = undefined;
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
@@ -770,9 +801,14 @@ export class NodRuntime {
     if (this.closed) return;
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
-    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
+    if (isSent) this.onItsWay = [];
+    const isHuman = !isOthers(pending) && !pending.isSigned;
+    const isNods = pending.origin === "goalCheck" || pending.carriesOn;
+    const needsName = !isNods && !pending.isSigned && pending.text !== "" && (!isHuman || holdsSigned(note));
+    const message = needsName ? signed(pending.text, !isHuman) : pending.text;
+    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, message].filter(Boolean).join("\n\n");
     this.writeConversation();
-    log.append({ type: "turnStarted", turn, origin: pending.origin });
+    log.append({ type: "turnStarted", turn, origin: pending.origin, ...(pending.id ? { messageID: pending.id } : {}) });
     void presence.presence("busy");
 
     let result: TurnResult;
@@ -786,8 +822,11 @@ export class NodRuntime {
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
     if (result.failure && !isCut) this.fail(result.failure);
     if (!isSent && !isCut) {
-      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`;
-      this.note = [note, unseen, this.note].filter(Boolean).join("\n\n") || undefined;
+      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
+      this.note = [ownNote, unseen, this.note].filter(Boolean).join("\n\n") || undefined;
+      this.forPerson.unshift(...mail);
+      this.onItsWay = [];
+      if (mail.length > 0) this.sayQueue();
     }
 
     const tally = this.stager.tally(turn);
@@ -948,12 +987,17 @@ export class NodRuntime {
       },
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {
-        const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
-        if (text && this.current) {
-          this.current.message.text += `\n\nWhile you worked, this was added: ${text}`;
+        const steers = this.steerBuffer.splice(0);
+        const isHuman = !steers.some(({ fromOthers }) => fromOthers);
+        const text = together(steers.map((steer) => ({ ...steer, text: steerText(steer, this.options.cwd) })));
+        if (!text) return undefined;
+        const said = `${isHuman ? "The human steered while you worked: " : "This came in while you worked:\n\n"}${text}`;
+        if (this.current) {
+          const heard = this.options.engine.waitsForPerson ? together(steers.filter(({ fromOthers }) => fromOthers)) : said;
+          this.current.heard = [this.current.heard, heard].filter(Boolean).join("\n\n") || undefined;
           this.writeConversation();
         }
-        return text ? `The human steered while you worked: ${text}` : undefined;
+        return said;
       },
     };
   }
@@ -1162,7 +1206,12 @@ export class NodRuntime {
 
   private sayQueue(): void {
     this.writeConversation();
-    this.options.log.append({ type: "queueChanged", items: this.queueItems() });
+    this.logQueue();
+  }
+
+  private logQueue(items = this.queueItems()): void {
+    const forPerson = this.forPerson.map(({ id, text, attachments }) => ({ id: id!, text, attachments, held: false }));
+    this.options.log.append({ type: "queueChanged", items, ...(this.options.engine.keepsMail ? { forPerson } : {}) });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
@@ -1335,9 +1384,11 @@ export class NodRuntime {
   }
 
   private writeConversation(): void {
+    const forPerson = this.current ? this.forPerson : [...this.onItsWay, ...this.forPerson];
     const waiting: Waiting = {
       ...(this.queue.length > 0 ? { queue: this.queue } : {}),
       ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
+      ...(forPerson.length > 0 ? { forPerson } : {}),
       ...(this.current ? { current: this.current } : {}),
       ...(this.checking ? { checking: true } : {}),
       ...(this.paused ? { paused: true } : {}),
@@ -1366,6 +1417,10 @@ export class NodRuntime {
 
 function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
   return fromNodeID !== undefined || isMail(text);
+}
+
+function isOthers({ text, fromNodeID, isPersons }: Pending): boolean {
+  return !isPersons && isFromOthers(text, fromNodeID);
 }
 
 function approvedPlan(steps: NodPlanStep[]): string {

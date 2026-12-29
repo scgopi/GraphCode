@@ -1,0 +1,206 @@
+import ComposableArchitecture
+import Foundation
+import Testing
+
+@testable import GraphcodeKit
+@testable import graphcode
+
+/// A chat that was running when GraphCode was updated goes on with the Nod it was started with.
+@MainActor
+@Suite
+struct NodProgramTests {
+  private func session(_ log: inout NodLog, program: String? = nil, resumed: Bool = false) {
+    var fields: [String: Any] = [
+      "engine": "claude", "model": "m", "conversationID": "c", "resumed": resumed,
+    ]
+    fields["program"] = program
+    log.add("sessionStarted", fields)
+  }
+
+  private func makeStore(
+    loopType: LoopType = .sketch, side: NodSideContext? = nil, clock: TestClock<Duration> = .init(),
+    isEarlier: @escaping @Sendable (String?) -> Bool = { $0 != "new" }
+  ) -> TestStoreOf<NodChatFeature> {
+    var state = NodChatFeature.State(
+      nodeID: UUID(), stateDirectory: URL(fileURLWithPath: "/tmp/nod-program"), loopTitle: "M",
+      loopType: loopType)
+    state.side = side
+    let store = TestStore(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000))
+      $0.continuousClock = clock
+      $0.nodClient.runsEarlierNod = { _, program in isEarlier(program) }
+    }
+    store.exhaustivity = .off
+    return store
+  }
+
+  @Test func aChatOnAnEarlierNodSaysSoAndOffersARestartOnceItsTurnIsOver() async {
+    let store = makeStore()
+    var log = NodLog()
+    session(&log)
+    log.user("Go", id: "u1")
+    log.turn(1)
+    await store.send(.eventsReceived(log.records))
+    await store.receive(\.program)
+    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: false))
+    #expect(!NodChatPhase(store.state).needsPerson)
+    await store.send(.program(.restartTapped))
+    #expect(!store.state.restartOffer.isUnderWay)
+
+    log.endTurn(1)
+    await store.send(.eventsReceived([log.records.last!]))
+    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: true))
+    await store.send(.program(.restartTapped))
+    await store.receive(\.delegate.newerNodWanted)
+    #expect(NodNotice(store.state) == nil)
+    #expect(NodChatPhase(store.state) == .starting)
+
+    session(&log, program: "new", resumed: true)
+    await store.send(.eventsReceived([log.records.last!]))
+    await store.finish(timeout: .seconds(1))
+    #expect(NodNotice(store.state) == nil)
+    #expect(NodChatPhase(store.state) == .ready)
+    await store.skipInFlightEffects()
+  }
+
+  @Test func aChatOnTheInstalledNodSaysNothing() async {
+    let store = makeStore()
+    var log = NodLog()
+    session(&log, program: "new")
+    await store.send(.eventsReceived(log.records))
+    await store.finish()
+    #expect(store.state.restartOffer == NodRestartOffer())
+    #expect(NodNotice(store.state) == nil)
+  }
+
+  @Test func aNoticePutAwayStaysAway() async {
+    let store = makeStore()
+    var log = NodLog()
+    session(&log)
+    await store.send(.eventsReceived(log.records))
+    await store.receive(\.program)
+    await store.send(.program(.putAway))
+    #expect(NodNotice(store.state) == nil)
+    log.user("Go", id: "u1")
+    log.turn(1)
+    log.endTurn(1)
+    await store.send(.eventsReceived(Array(log.records.suffix(3))))
+    await store.finish()
+    #expect(NodNotice(store.state) == nil)
+  }
+
+  /// A look at a run that is over says nothing about the one after it.
+  @Test func aLateAnswerAboutTheRunBeforeIsDropped() async {
+    let store = makeStore(isEarlier: { _ in false })
+    var log = NodLog()
+    session(&log)
+    session(&log, program: "new", resumed: true)
+    await store.send(.eventsReceived(log.records))
+    await store.send(.program(.checked(run: 1, isOnEarlierNod: true)))
+    #expect(NodNotice(store.state) == nil)
+    await store.send(.program(.checked(run: 2, isOnEarlierNod: true)))
+    #expect(NodNotice(store.state) != nil)
+  }
+
+  /// Restarting a finished loop is refused, so it is not offered. A side chat ends with the app.
+  @Test func nothingIsOfferedWhereARestartIsNoHelp() async {
+    let side = makeStore(side: NodSideContext())
+    var log = NodLog()
+    session(&log)
+    await side.send(.eventsReceived(log.records))
+    await side.finish()
+    #expect(!side.state.restartOffer.isOnEarlierNod)
+
+    let goal = makeStore(loopType: .goalBased)
+    log.user("Go", id: "u1")
+    log.turn(1)
+    log.goalCheck(turn: 1, met: true, clauses: [("done", true, nil)])
+    log.endTurn(1)
+    await goal.send(.eventsReceived(log.records))
+    await goal.receive(\.program)
+    #expect(goal.state.restartOffer.isOnEarlierNod)
+    #expect(NodNotice(goal.state) == nil)
+  }
+
+  @Test func aRestartThatDoesNotComeIsToldAndOfferedAgain() async {
+    let clock = TestClock()
+    let store = makeStore(clock: clock)
+    var log = NodLog()
+    session(&log)
+    await store.send(.eventsReceived(log.records))
+    await store.receive(\.program)
+    await store.send(.program(.restartTapped))
+    await store.receive(\.delegate.newerNodWanted)
+    await clock.advance(by: NodChatFeature.restartPatience)
+    await store.receive(\.program)
+    #expect(store.state.sendError?.hasPrefix("Nod has not started again") == true)
+    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: true))
+  }
+
+  @Test func onlyAHostWithThisVersionIsKnownToHaveTheSameNod() throws {
+    let loop = try #require(NodHostedLoop(projectPath: "ssh://dev@box/srv/app", nodeID: UUID()))
+    func isCurrent(_ version: String, problem: String? = nil, host: String = "ssh://dev@box")
+      -> Bool
+    {
+      var notes = HostNodNotes()
+      notes.hosts[host] = .init(version: version, problem: problem)
+      return NodProgram.isHostCurrent(loop, notes: notes, version: "2.0")
+    }
+    #expect(isCurrent("2.0"))
+    #expect(!isCurrent("1.0"))
+    #expect(!isCurrent("2.0", problem: "no room"))
+    #expect(!isCurrent("2.0", host: "ssh://dev@other"))
+  }
+
+  @Test func theInstalledProgramIsAskedOnceForEachFile() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("nod-program-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let binary = folder.appendingPathComponent("graphcode-nod")
+    let asked = folder.appendingPathComponent("asked")
+    func install(_ answer: String) throws {
+      try? FileManager.default.removeItem(at: binary)
+      try Data("#!/bin/sh\necho x >>'\(asked.path)'\n\(answer)\n".utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+    }
+    let program = NodProgram()
+    try install("echo 0123456789abcdef")
+    #expect(await program.installed(at: binary) == "0123456789abcdef")
+    #expect(await program.installed(at: binary) == "0123456789abcdef")
+    #expect(try String(contentsOf: asked, encoding: .utf8) == "x\n")
+    try install("echo fedcba9876543210")
+    #expect(await program.installed(at: binary) == "fedcba9876543210")
+    // A Nod from before the question ends with an error, and another program is none.
+    try install("echo unknown option >&2; exit 1")
+    #expect(await program.installed(at: binary) == nil)
+    try install("echo hello")
+    #expect(await program.installed(at: binary) == nil)
+    #expect(await program.installed(at: folder.appendingPathComponent("none")) == nil)
+    #expect(!NodProgram.isAnother(nil, than: nil))
+    #expect(NodProgram.isAnother(nil, than: "a"))
+    #expect(!NodProgram.isAnother("a", than: "a"))
+  }
+
+  /// A killed runtime leaves its socket behind.
+  @Test func aSocketNobodyListensOnIsNoRunningChat() throws {
+    let path = "/tmp/nodprog-\(UUID().uuidString.prefix(8)).sock"
+    defer { unlink(path) }
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+    let bound = withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    try #require(bound == 0 && listen(listener, 1) == 0)
+    #expect(NodControlSocket.isAnswering(at: path))
+    close(listener)
+    #expect(FileManager.default.fileExists(atPath: path))
+    #expect(!NodControlSocket.isAnswering(at: path))
+  }
+}

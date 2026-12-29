@@ -71,8 +71,11 @@ public struct NodSessionFold: Equatable, Sendable {
     lastSeq = record.seq
     switch record.event {
     case .sessionStarted(let started):
+      // A plan can still be approved after a restart. What asked in the middle of a turn cannot.
+      let plan = started.resumed ? openPlan : nil
       self = NodSessionFold()
       lastSeq = record.seq
+      openPlan = plan
       session = started
       turnPresence = .idle
     case .turnStarted:

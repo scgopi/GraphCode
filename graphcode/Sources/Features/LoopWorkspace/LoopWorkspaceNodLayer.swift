@@ -57,6 +57,7 @@ extension NodGraphSlots {
             onAnswerMyself: { store.send(.nodMailAnswered(mail, text: $0)) },
             onOpenTranscript: open))
       },
+      senderTitle: { inbound[$0.id]?.senderTitle },
       afterGoalCheck: { check in
         if let handedOn = store.nodHandedOn[check.turn] {
           return AnyView(NodHandedOnLine(handedOn: handedOn))
@@ -86,16 +87,17 @@ enum NodGraphLayerModel {
       .sorted { $0.at < $1.at }
   }
 
-  /// Turn prompts that came from another loop, by message id.
+  /// What came from another loop, by message id.
   static func inboundMail(in transcript: NodTranscript, nodeID: UUID, graph: LoopGraph)
     -> [String: NodInboundMail]
   {
     var mail: [String: NodInboundMail] = [:]
-    for turn in transcript.turns {
-      guard let prompt = turn.prompt,
-        let classified = NodInboundMail.classify(prompt, nodeID: nodeID, in: graph)
-      else { continue }
-      mail[prompt.id] = classified
+    let added = transcript.turns.flatMap(\.items).compactMap { item in
+      if case .steer(let message) = item { return message }
+      return nil
+    }
+    for message in transcript.turns.compactMap(\.prompt) + added + transcript.forPerson {
+      mail[message.id] = NodInboundMail.classify(message, nodeID: nodeID, in: graph)
     }
     return mail
   }

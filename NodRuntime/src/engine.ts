@@ -137,8 +137,10 @@ export interface Engine {
   readonly reportsHelpers: boolean;
   /** Reports no dollars, so a token limit counts instead of the dollar cap. */
   readonly countsTokens?: boolean;
-  /** Only what the person says may start a turn: anything else waits for their next message. */
+  /** Only a person works with this one: a turn that a restart cut is not taken up without them, and mail that comes during a turn is part of it. */
   readonly waitsForPerson?: boolean;
+  /** Mail that comes while nothing runs starts no turn, and goes along with the person's next message. */
+  readonly keepsMail?: boolean;
   /** Set by the runtime: something the person has to know that no turn is there to say. */
   onProblem?: (message: string) => void;
   start(options: EngineStart): Promise<EngineSession>;

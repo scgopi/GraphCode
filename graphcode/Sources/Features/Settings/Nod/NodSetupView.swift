@@ -66,6 +66,8 @@ struct NodSetupView: View {
     }
     .padding(22)
     .frame(width: 520)
+    .onAppear { model.beginSetup() }
+    .onDisappear { model.endSetup() }
   }
 }
 

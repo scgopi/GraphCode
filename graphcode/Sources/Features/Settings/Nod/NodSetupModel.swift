@@ -55,6 +55,7 @@ final class NodSetupModel {
   /// Said once, after the first sign-in: whose plan Codex uses from now on.
   var showsPlanNote = false
 
+  @ObservationIgnored private var beforeSetup: NodSettings?
   @ObservationIgnored private let chatGPT: ChatGPTClient
   @ObservationIgnored private var chatGPTTask: Task<Void, Never>?
   @ObservationIgnored private let wasPlanNoteShown: () -> Bool
@@ -109,6 +110,23 @@ final class NodSetupModel {
 
   func selectEngine(_ engine: NodEngine) {
     settings.switchEngine(to: engine)
+  }
+
+  /// A choice in setup is the default at once. One that turns out to be of no use here must not
+  /// stay it, so what was set before comes back when setup closes.
+  func beginSetup() {
+    if beforeSetup == nil { beforeSetup = settings }
+  }
+
+  func endSetup() {
+    guard let before = beforeSetup else { return }
+    beforeSetup = nil
+    let engine = settings.engine
+    switch programs[engine] {
+    case nil, .signedIn, .loading, .failed: return
+    case .notSignedIn, .notInstalled, .tooOld, .tooNew, .unusable:
+      if engine != before.engine { settings = before }
+    }
   }
 
   func refreshSignIn() {
