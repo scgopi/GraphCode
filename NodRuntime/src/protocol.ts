@@ -78,7 +78,7 @@ export interface NodQueued {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string }
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin }
   | {
       type: "userMessage";

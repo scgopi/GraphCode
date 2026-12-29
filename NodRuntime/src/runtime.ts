@@ -25,6 +25,7 @@ import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
 import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
+import { program } from "./program";
 import { stopProcessesSince } from "./processes";
 import {
   ADDED_COMMANDS,
@@ -322,6 +323,7 @@ export class NodRuntime {
       model: session.model,
       conversationID: session.conversationID,
       resumed: Boolean(resume),
+      program,
     });
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
@@ -594,7 +596,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);

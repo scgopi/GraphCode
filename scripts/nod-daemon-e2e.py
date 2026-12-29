@@ -229,8 +229,44 @@ try:
     check("the relaunch carries --resume and no prompt",
           len(launches) == 2 and launches[1][-2:] == ["--resume", conversation] and "--prompt" not in launches[1],
           json.dumps(launches[1:]))
+
+    # A chat only a person starts comes back too, with no pane open, and nothing is said in it.
+    print(cli("node", "create", project, "--title", "NodTurn", "--type", "turn",
+              "--check", "looks right", "--prompt", "say hello", "--backend", "nod").strip())
+    turn_id = node_id_of("NodTurn")
+
+    def of(kind):
+        return [e for e in events(turn_id) if e["type"] == kind]
+
+    def wait_until(condition, seconds=40):
+        deadline = time.time() + seconds
+        while time.time() < deadline and not condition():
+            time.sleep(1)
+        return condition()
+
+    cli("node", "open", project, turn_id)
+    check("a turn chat starts when it is opened", wait_until(lambda: of("turnEnded")))
+    turn_banked = f"{support}/sessions/{turn_id}.id"
+    wait_until(lambda: os.path.exists(turn_banked))
+    first = of("sessionStarted")[0]["conversationID"]
+    said = (len(of("turnStarted")), len(of("userMessage")))
+    answer = cli("node", "restart", project, turn_id)
+    check("node restart says that the chat goes on", "goes on with the same conversation" in answer, answer)
+    check("node restart brings a turn chat back", wait_until(lambda: len(of("sessionStarted")) == 2),
+          f"{len(of('sessionStarted'))} sessionStarted")
+    again = of("sessionStarted")[-1]
+    check("…on the same conversation", again["resumed"] and again["conversationID"] == first, json.dumps(again))
+    time.sleep(5)
+    check("…without a message or a turn", (len(of("turnStarted")), len(of("userMessage"))) == said)
+
+    cli("node", "stop", project, turn_id)
+    refused = cli("node", "restart", project, turn_id)
+    check("a stopped chat stays ended and says so", "was stopped" in refused, refused)
+    time.sleep(8)
+    check("…and is not started", len(of("sessionStarted")) == 2, f"{len(of('sessionStarted'))} sessionStarted")
 finally:
-    for title, node_id in (("NodGoal", node_id_of("NodGoal")), ("NodTimed", node_id_of("NodTimed"))):
+    for title in ("NodGoal", "NodTimed", "NodTurn"):
+        node_id = node_id_of(title)
         if node_id:
             cli("node", "delete", project, node_id)
     daemon.terminate()

@@ -66,6 +66,9 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   is told that they are not available.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
+- `graphcode-nod --program` prints which Nod this is: a name made from its sources, the same for
+  the Mac and Linux builds of one release. A chat goes on with the program it was started with, also when a newer
+  one has taken its place on the disk.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
@@ -83,7 +86,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?` | first line of every run. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?` | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. When it is not that of the installed program, the app says so and offers a restart. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`) | |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |

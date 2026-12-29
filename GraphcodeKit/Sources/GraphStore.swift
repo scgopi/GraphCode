@@ -3877,8 +3877,10 @@ public actor GraphStore {
       return
     }
     guard !node.isResolved else {
+      let isStopped = node.state == .stopped
       await refuse(
-        "\(node.title) has finished — there is no session to restart", to: connectionID)
+        "\(node.title) \(isStopped ? "was stopped" : "has finished") — there is no session to restart",
+        to: connectionID)
       return
     }
     if node.loopType == .composite {
@@ -3893,7 +3895,17 @@ public actor GraphStore {
     for composite in live where composite.loopType == .composite {
       await runInSubGraph(composite.id, .restartSessions, broadcastErrors: false)
     }
-    await restart(live.filter { $0.loopType != .composite })
+    let loops = live.filter { $0.loopType != .composite }
+    await restart(loops, asleep: await chatsAsleep(among: loops))
+  }
+
+  /// Chats that nothing runs behind. Restarting every session is no reason to start them.
+  private func chatsAsleep(among nodes: [LoopNode]) async -> Set<UUID> {
+    var asleep: Set<UUID> = []
+    for node in nodes where node.backend == .nod && !node.runsUnattended {
+      if await sessionLiveness(of: node) == .absent { asleep.insert(node.id) }
+    }
+    return asleep
   }
 
   /// The kills run concurrently: each one waits on `zmx` to confirm a death, and a dozen
@@ -3901,11 +3913,11 @@ public actor GraphStore {
   /// bump is written only for a confirmed kill — it is the app's cue to reattach, and a
   /// pane reattached to a session that would not die reads the eventual exit as the
   /// loop resolving.
-  private func restart(_ nodes: [LoopNode]) async {
+  private func restart(_ nodes: [LoopNode], asleep: Set<UUID> = []) async {
     guard let onRestartSession else { return }
     let path = effectPath
     let confirmed = await withTaskGroup(of: (UUID, Bool).self) { group in
-      for node in nodes {
+      for node in nodes where !asleep.contains(node.id) {
         group.addTask { (node.id, await onRestartSession(node, path)) }
       }
       var results: [UUID: Bool] = [:]
@@ -3913,7 +3925,9 @@ public actor GraphStore {
       return results
     }
     for node in nodes {
-      if confirmed[node.id] == true {
+      if asleep.contains(node.id) {
+        graph.nodes[id: node.id]?.sessionRestarts += 1
+      } else if confirmed[node.id] == true {
         graph.nodes[id: node.id]?.sessionRestarts += 1
         recentRestarts[node.id] = Date()
         recordMemory(node.id, "session restarted in place, resumed from its transcript")

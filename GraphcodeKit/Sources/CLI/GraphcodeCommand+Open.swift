@@ -46,6 +46,13 @@ extension GraphcodeCommand {
     guard let node = after.nodes[id: nodeID], !node.runsUnattended,
       node.sessionRestarts > (before?.nodes[id: nodeID]?.sessionRestarts ?? 0)
     else { return nil }
+    if node.backend == .nod {
+      return """
+        \(node.title) is starting again and goes on with the same conversation. Nothing was sent \
+        to it. If it does not come back, open it in GraphCode, or run on the Mac: \
+        graphcode node open "\(after.project.path)" \(nodeID.uuidString)
+        """
+    }
     return """
       The session of \(node.title) has ended. If its pane is open in GraphCode, it comes back \
       there by itself. If not, open it there, or run on the Mac: \

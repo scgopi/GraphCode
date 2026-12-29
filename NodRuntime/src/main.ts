@@ -17,6 +17,7 @@ import { engineState, isInstalledKind, programs, type InstalledEngine, type Inst
 import { withDefaultLevel } from "./level";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
+import { program } from "./program";
 import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
@@ -28,6 +29,7 @@ const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|
               [--prompt <text>] [--unattended]
 graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode|antigravity] [--model <id>]   # - reads the prompt from the input
 graphcode-nod --list-models [--engine claude|copilot]     # JSON: the models this account may use, their levels, and what is left of its plan
+graphcode-nod --program     # which Nod this is, as in the sessionStarted of its chats
 graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
@@ -140,6 +142,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
       engines: { type: "boolean" },
+      program: { type: "boolean" },
       unattended: { type: "boolean" },
       "exit-when-idle": { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -148,6 +151,10 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   });
   if (values.help) {
     process.stdout.write(USAGE + "\n");
+    return 0;
+  }
+  if (values.program) {
+    process.stdout.write(program + "\n");
     return 0;
   }
   const settings = loadSettings();
