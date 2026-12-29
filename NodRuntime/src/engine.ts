@@ -146,6 +146,8 @@ export interface ModelListing {
   name: string;
   /** Premium-request multiplier, when the engine bills that way. */
   multiplier?: number;
+  /** Copilot's own `powerful`, `versatile` or `lightweight`, when it says so. */
+  category?: string;
   /** Empty when the model has none, missing when the engine did not say. */
   levels?: NodEffort[];
   /** What Nod uses while nobody picked one; see `withDefaultLevel`. */

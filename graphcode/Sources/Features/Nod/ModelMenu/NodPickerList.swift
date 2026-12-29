@@ -39,6 +39,10 @@ struct NodPickerRow: View {
           .font(.nod(size: 13, weight: row.isInUse ? .semibold : .regular))
           .foregroundStyle(row.isEnabled ? NodStyle.ink : NodStyle.muted)
           .layoutPriority(1)
+        if row.isNew {
+          Text("New").font(.nod(size: 11.5, weight: .semibold))
+            .foregroundStyle(isMarked ? NodStyle.body : NodStyle.secondary)
+        }
         Text(row.provider ?? "")
           .font(.nod(size: 12))
           .foregroundStyle(isMarked ? NodStyle.body : NodStyle.secondary)

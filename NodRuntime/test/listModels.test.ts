@@ -28,6 +28,24 @@ test("the Copilot engine lists the account's models, without ones its policy swi
   expect(stopped).toBe(true);
 });
 
+test("Copilot's own category goes along, and anything else in its place does not", async () => {
+  const client = {
+    start: async () => {},
+    stop: async () => [],
+    listModels: async () => [
+      { id: "a", name: "A", capabilities: {}, modelPickerCategory: "powerful" },
+      { id: "b", name: "B", capabilities: {}, modelPickerCategory: { is: "new" } },
+      { id: "c", name: "C", capabilities: {} },
+    ],
+  } as unknown as CopilotClient;
+
+  expect(await new CopilotEngine({ client: () => client }).listModels()).toEqual([
+    { id: "a", name: "A", category: "powerful", levels: [] },
+    { id: "b", name: "B", levels: [] },
+    { id: "c", name: "C", levels: [] },
+  ]);
+});
+
 test("edits in the loop's worktree are auto-accepted unless a person chose review", () => {
   expect(defaultSettings.editsInWorktree).toBe("auto");
 });
