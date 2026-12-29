@@ -157,8 +157,8 @@ export class AntigravityEngine extends AcpEngine {
     const { cwd, systemAppend, mcp } = this.start_;
     const others = Object.keys(mcp?.servers ?? {});
     const words = [
-      projectWords(cwd, forAntigravity) || projectWords(cwd),
       systemAppend,
+      projectWords(cwd, forAntigravity) || projectWords(cwd),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
     return {

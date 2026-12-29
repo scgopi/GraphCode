@@ -84,7 +84,7 @@ describe("before Antigravity is told anything", () => {
     const [{ cwd, mcpServers, _meta }] = c.sent("session/new");
     expect(cwd).toBe(c.cwd);
     expect(mcpServers.map(({ name }: { name: string }) => name)).toEqual(["graphcode"]);
-    for (const words of ["PROJECT WORDS", "BRIEFING", "theirs"]) expect(_meta.antigravity.systemPrompt.append).toContain(words);
+    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*PROJECT WORDS[^]*theirs/);
     expect(c.sent("session/set_config_option")[0]).toMatchObject({ configId: "model", value: "gemini-4-hydrogen" });
   });
 
