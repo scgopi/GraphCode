@@ -3,7 +3,7 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode";
+export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode" | "antigravity";
 export type NodDelivery = "queue" | "steer";
 export type NodTurnOrigin = "user" | "queue" | "steer" | "handoff" | "mail" | "timer" | "goalCheck";
 export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "messageLoop" | "mcpTool";
@@ -137,6 +137,7 @@ export type NodEvent =
       costUSD?: number;
       premiumRequests?: number;
       contextUsed: number;
+      planLeft?: NodPlanLeft[];
     }
   | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[]; version?: number; changes?: string[] }
   | { type: "planResolved"; planID: string; mode: "here" | "composite"; steps: number; loops?: number; nodeID?: string }

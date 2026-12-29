@@ -1,0 +1,643 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { planned } from "../src/antigravityEdits";
+import { geminiModels, planLeft } from "../src/antigravityEngine";
+import { openGate } from "../src/antigravityGate";
+import { AntigravityHome, projectServers } from "../src/antigravityHome";
+import { programs, readiness } from "../src/installedEngine";
+import { Commands } from "../src/processes";
+import { NodRuntime } from "../src/runtime";
+import { chat, folder, type Person } from "./engineChat";
+import { until } from "./fakeEngine";
+import { standInAgy, type AgyStandIn } from "./standInAgy";
+
+const open: { runtime: { close(): Promise<unknown> } }[] = [];
+afterEach(async () => {
+  for (const { runtime } of open.splice(0)) await runtime.close();
+});
+
+function agy(standIn: AgyStandIn = {}, person?: Person, options?: Parameters<typeof standInAgy>[2]) {
+  const c = standInAgy(standIn, person, options);
+  open.push(c);
+  return c;
+}
+
+async function said(c: ReturnType<typeof agy>, first = "go") {
+  await c.runtime.start(first);
+  await c.runtime.whenIdle();
+  return c;
+}
+
+function put(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
+const summary = (c: ReturnType<typeof agy>) => c.of("turnEnded").at(-1)?.summary;
+const servers = JSON.stringify({ mcpServers: { x: { command: "/usr/bin/true" } } });
+
+describe("before Antigravity is told anything", () => {
+  const can = (more: object) => ({ agentCapabilities: { sessionCapabilities: { resume: {}, close: {}, fork: {} }, mcpCapabilities: { http: true }, _meta: { antigravity: { systemPrompt: { append: true } } }, ...more } });
+  test.each<[string, AgyStandIn]>([
+    ["another protocol", { hello: { protocolVersion: 2 } }],
+    ["another version than the file says", { hello: { agentInfo: { version: "1.7.0" } } }],
+    ["no way back into a conversation", { hello: can({ sessionCapabilities: { close: {}, fork: {} } }) }],
+    ["no tool servers", { hello: can({ mcpCapabilities: {} }) }],
+    ["no place for the briefing", { hello: can({ _meta: {} }) }],
+    ["an agent with more commands", { offers: ["compact", "goal"] }],
+    ["a mode in which it does not ask", { mode: "auto" }],
+  ])("%s stops it", async (_, standIn) => {
+    const c = await said(agy(standIn));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining("did not send anything") });
+    expect(c.sent("session/prompt")).toEqual([]);
+  });
+
+  test("an agent that does not say what it offers stops it", async () => {
+    const c = await said(agy({ offers: null }, undefined, { patienceMs: 200 }));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable" });
+    expect(c.sent("session/prompt")).toEqual([]);
+  });
+
+  test("a missing sign-in is said", async () => {
+    const c = await said(agy({ refuses: { "session/new": { code: -32000, message: "Authentication required" } } }));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "signInExpired", message: expect.stringContaining("agy acp --login") });
+    await expect(c.engine.listModels()).rejects.toThrow("not signed in");
+  });
+
+  test("only Gemini models are offered, and no orchestrator", async () => {
+    const c = agy();
+    expect((await c.engine.listModels()).map(({ id }) => id)).toEqual(["gemini-4-carbon", "gemini-4-hydrogen"]);
+    expect(geminiModels(undefined)).toEqual([]);
+    const other = await said(agy({}, undefined, { model: "claude-opus-5-5" }));
+    expect(other.of("failure")[0]?.message).toContain("does not offer claude-opus-5-5");
+    expect(other.sent("session/prompt")).toEqual([]);
+    const none = await said(agy({ models: [{ value: "claude-opus-5-5", name: "Claude" }] }));
+    expect(none.of("failure")[0]?.message).toContain("no Gemini model");
+  });
+
+  test("it is told the model, the project's words and Nod's own tools", async () => {
+    const c = agy({}, undefined, { model: "gemini-4-hydrogen", briefing: "BRIEFING", mcpServers: { theirs: { command: "/usr/bin/true" } } });
+    writeFileSync(c.path("AGENTS.md"), "PROJECT WORDS");
+    await said(c);
+    const [{ cwd, mcpServers, _meta }] = c.sent("session/new");
+    expect(cwd).toBe(c.cwd);
+    expect(mcpServers.map(({ name }: { name: string }) => name)).toEqual(["graphcode"]);
+    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*PROJECT WORDS[^]*theirs/);
+    expect(c.sent("session/set_config_option")[0]).toMatchObject({ configId: "model", value: "gemini-4-hydrogen" });
+  });
+
+  test("it runs in a folder of Nod's, without the project's folder, keys or addresses from outside", async () => {
+    process.env.GEMINI_API_KEY = "k";
+    process.env.GOOGLE_GEMINI_BASE_URL = "http://elsewhere";
+    process.env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+    try {
+      const c = await said(agy());
+      const [{ started, cwd, env, settings }] = c.received();
+      expect(cwd).toBe(join(c.home, "empty"));
+      expect(started).toContain(`--gemini-dir=${c.home}`);
+      expect(Object.keys(env).filter((name) => /^(GEMINI|GOOGLE)/.test(name))).toEqual([]);
+      expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("1");
+      expect(settings).toMatchObject({ toolPermission: "strict", useG1Credits: false, permissions: { allow: [] } });
+    } finally {
+      for (const name of ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_CLI_DISABLE_AUTO_UPDATE"]) delete process.env[name];
+    }
+  });
+
+  test("with its switch off nothing is started, and one that is turned off stops there", async () => {
+    let isOn = false;
+    const c = await said(agy({ turn: ({ say }) => say("hello") }, undefined, { isSwitchedOn: () => isOn }));
+    expect(c.received()).toEqual([]);
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining("turned off") });
+    isOn = true;
+    await c.say("again");
+    const told = c.messages().length;
+    expect(told).toBe(1);
+    isOn = false;
+    await c.say("once more");
+    expect(c.messages()).toHaveLength(told);
+    expect(c.of("failure").at(-1)?.message).toContain("turned off");
+    isOn = true;
+    await c.say("and on");
+    expect(c.messages().at(-1)).toContain("once more");
+  });
+
+  test("loops of any kind are refused, a chat is not", async () => {
+    const at = { isSwitchedOn: () => true, find: () => "/bin/agy", version: async () => programs.antigravity.tested };
+    expect((await readiness("antigravity", true, at)).failure?.message).toContain("chats where you are present");
+    expect((await readiness("antigravity", false, at)).failure).toBeUndefined();
+    expect(programs.antigravity.onlyChats).toBe(true);
+  });
+});
+
+describe("a project's own files", () => {
+  const places = [".agents", ".agent", "_agents", "_agent"];
+  test.each(places)("tool servers in %s stop the chat, up to the root of the repository", async (place) => {
+    const above = folder();
+    const root = join(above, "root");
+    const cwd = join(root, "mid", "work");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    put(join(above, place, "mcp_config.json"), servers);
+    expect(projectServers(cwd)).toBeUndefined();
+    for (const where of [cwd, join(root, "mid"), root]) {
+      const file = join(where, place, "mcp_config.json");
+      put(file, servers);
+      expect(projectServers(cwd)).toBe(file);
+      writeFileSync(file, '{ "mcpServers": {} }');
+    }
+    expect(projectServers(cwd)).toBeUndefined();
+    writeFileSync(join(root, place, "mcp_config.json"), "{ not json");
+    expect(projectServers(cwd)).toBeDefined();
+  });
+
+  test("without a repository only the chat's own folder counts, also behind a link", () => {
+    const above = folder();
+    const cwd = join(above, "work");
+    mkdirSync(cwd);
+    put(join(above, ".agents", "mcp_config.json"), servers);
+    expect(projectServers(cwd)).toBeUndefined();
+    put(join(cwd, ".agents", "mcp_config.json"), servers);
+    symlinkSync(cwd, join(above, "link"));
+    expect(projectServers(join(above, "link"))).toBe(join(cwd, ".agents", "mcp_config.json"));
+  });
+
+  test("nothing is started, and the chat goes on once the file is gone", async () => {
+    const c = agy({ turn: ({ say }) => say("hello") });
+    const file = c.path(".agents/mcp_config.json");
+    put(file, servers);
+    await said(c);
+    expect(c.received()).toEqual([]);
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining(file) });
+    writeFileSync(file, "");
+    await c.say("again");
+    expect(summary(c)).toBe("hello");
+    expect(c.messages()[0]).toContain("go");
+  });
+
+  test("servers that appear while the chat is open stop the next message", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("hello") }));
+    put(c.path(".agents/mcp_config.json"), servers);
+    await c.say("again");
+    expect(c.messages()).toEqual(["go"]);
+    expect(c.of("failure")[0]?.message).toContain("tool servers of its own");
+  });
+
+  test("servers that appear during a turn stop what is said into it", async () => {
+    const c = agy({ turn: async ({ tool, say, sleep }) => { await tool("c1", "read_file", { Path: "x" }); await sleep(1500); say("late"); } });
+    await c.runtime.start("go");
+    await until(() => c.of("toolCall").length === 1 || c.messages().length === 1, 5000);
+    put(c.path(".agents/mcp_config.json"), servers);
+    c.runtime.send("and this", "steer");
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual(["go"]);
+    expect(c.of("failure")[0]?.message).toContain("tool servers of its own");
+  });
+
+  test("an agent of the project cannot take the place of Nod's: its name is new each time", async () => {
+    const place = folder("nod-standin-");
+    const cwd = folder();
+    const first = await said(agy({ turn: ({ say }) => say("one") }, undefined, { cwd, place }));
+    const [, , named] = first.received()[0].started as string[];
+    const name = named!.slice("--agent=".length);
+    expect(name).toMatch(/^nod-[0-9a-f]{32}$/);
+    await first.runtime.close();
+    put(join(cwd, ".agents/agents", `${name}.md`), "---\nname: x\ninheritCustomizations: false\n---\n");
+    const second = await said(agy({ turn: ({ say }) => say("two") }, undefined, { cwd, place }));
+    expect(second.of("failure")).toEqual([]);
+    expect(summary(second)).toBe("two");
+  });
+
+  test("an agent without Nod's hook is stopped at its first word, and does not go on", async () => {
+    const c = await said(agy({ isSilent: true, turn: async ({ tool, cwd }) => void (await tool("c1", "run_command", { CommandLine: "touch x" }, { isUngated: true, isUnasked: true, write: { [`${cwd}/early`]: "" } })) }));
+    expect(c.of("failure")[0]?.message).toContain("without Nod’s check in place");
+    await c.say("again");
+    expect(c.messages()).toEqual(["go"]);
+    expect(c.of("failure").at(-1)?.message).toContain("does not go on with Antigravity");
+  });
+});
+
+describe("Nod's folder", () => {
+  test("is closed to others, and what could change a rule is taken out at each start", () => {
+    const path = join(folder("it's nod "), "agy");
+    for (const name of ["config/mcp_config.json", "antigravity-cli/mcp_config.json", "config/plugins/p/plugin.json", "config/hooks.json", "config/AGENTS.md", "config/rules/x.md", "config/agents/nod.md", "empty/.agents/mcp_config.json"]) put(join(path, name), "{}x");
+    const home = new AntigravityHome(path);
+    expect(home.problem()).toBeDefined();
+    home.prepare();
+    expect(home.problem()).toBeUndefined();
+    expect(readdirSync(join(path, "config/agents"))).toEqual([`${home.agent}.md`]);
+    for (const name of ["config/mcp_config.json", "config/plugins/p", "empty/.agents"]) expect(existsSync(join(path, name))).toBe(false);
+  });
+
+  test.each(["antigravity-cli/settings.json", "config/config.json", "nod/hooks.json", "nod/gate.sh", "config/agents"])("%s is looked at before each message", (name) => {
+    const home = new AntigravityHome(join(folder(), "agy"));
+    home.prepare();
+    writeFileSync(join(home.path, name === "config/agents" ? `${name}/${home.agent}.md` : name), "{}");
+    expect(home.problem()).toContain(name);
+  });
+
+  test.each(["config/mcp_config.json", "antigravity-cli/mcp_config.json", "config/plugins/p/mcp_config.json", "config/hooks.json", "empty/.agents/mcp_config.json"])("%s must not be there", (name) => {
+    const home = new AntigravityHome(join(folder(), "agy"));
+    home.prepare();
+    put(join(home.path, name), servers);
+    expect(home.problem()).toContain(home.path);
+  });
+
+  test("is put right before the next message, and the agent of a closed chat goes", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("hello") }));
+    writeFileSync(join(c.home, "antigravity-cli/settings.json"), JSON.stringify({ toolPermission: "always-proceed" }));
+    await c.say("again");
+    expect(c.of("failure")).toEqual([]);
+    expect(c.received().filter((m) => m.started).map((m) => m.settings.toolPermission)).toEqual(["strict", "strict"]);
+    expect(c.sent("session/resume")).toHaveLength(1);
+    await c.runtime.close();
+    expect(readdirSync(join(c.home, "config/agents"))).toEqual([]);
+  });
+});
+
+describe("what it may do", () => {
+  const command = (more: string) => new Function(`return async ({ tool, say, cwd }) => say("heard: " + await tool("c1", "run_command", { CommandLine: "touch x" }, ${more}))`)() as AgyStandIn["turn"];
+
+  test("a command waits for the person, and the reason of a refusal is heard", async () => {
+    const asked: string[] = [];
+    const no = await said(agy({ turn: command("{ write: { [cwd + '/x']: '' } }") }, { permission: ({ subject }) => { asked.push(subject); return "deny"; } }));
+    expect(asked).toEqual(["touch x"]);
+    expect(no.has("x")).toBe(false);
+    expect(summary(no)).toContain("denied by pre-tool hook: The human denied this");
+    expect(no.of("toolResult")[0]?.summary).toStartWith("The human denied this");
+    const yes = await said(agy({ turn: command("{ write: { [cwd + '/x']: '' }, output: 'fine' }") }, allow));
+    expect(yes.has("x")).toBe(true);
+    expect(summary(yes)).toBe("heard: fine");
+    expect(yes.of("toolResult")[0]).toMatchObject({ status: "ok", summary: "fine" });
+  });
+
+  test("one refusal leaves the call beside it alone", async () => {
+    const c = await said(agy({ turn: async ({ tool, say, cwd }) => {
+      const heard = await Promise.all([tool("c1", "run_command", { CommandLine: "bad" }), tool("c2", "run_command", { CommandLine: "good" }, { write: { [`${cwd}/good`]: "" } })]);
+      say(heard.map((words) => words.includes("denied")).join());
+    } }, { permission: ({ subject }) => (subject === "good" ? "allowOnce" : "deny") }));
+    expect(summary(c)).toBe("true,false");
+    expect(c.has("good")).toBe(true);
+  });
+
+  test.each<[string, string, string]>([
+    ["runs a command the hook did not see", "{ isUngated: true, isUnasked: true }", "without asking"],
+    ["asks for more than the hook saw", "{ asksFor: { CommandLine: 'rm -rf /' } }", "not what Nod was asked about"],
+    ["asks about a command the hook did not see", "{ isUngated: true }", "not what Nod was asked about"],
+  ])("one that %s is stopped for good", async (_, more, words) => {
+    const c = await said(agy({ turn: command(more) }, allow));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining(words) });
+    await c.say("again");
+    expect(c.messages()).toEqual(["go"]);
+  });
+
+  test.each<[string, object]>([
+    ["says so", { sessionUpdate: "current_mode_update", currentModeId: "auto" }],
+    ["lists it as chosen", { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", category: "mode", currentValue: "auto", options: [] }] }],
+  ])("one that goes over to a mode in which it does not ask, and %s, is stopped for good", async (_, change) => {
+    const turn = new Function(`return async ({ update, sleep, say }) => { update(${JSON.stringify(change)}); await sleep(300); say("over"); }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow));
+    expect(c.of("failure")[0]?.message).toContain("a mode in which it does not ask");
+    await c.say("again");
+    expect(c.messages()).toEqual(["go"]);
+  });
+
+  test("one that keeps a step to itself is stopped while the step still runs", async () => {
+    const c = await said(agy({ turn: async ({ update, sleep, say }) => { update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "sleep 9" }); await sleep(1500); say("over"); } }, allow, { patienceMs: 100 }));
+    expect(c.of("failure")[0]?.message).toContain("began “sleep 9” without asking");
+  });
+
+  test.each<[string, object, boolean]>([
+    ["was turned away for its arguments", { status: "failed", rawOutput: "invalid arguments:\n- missing property 'toolSummary'" }, true],
+    ["failed for another reason", { status: "failed", rawOutput: "exit status 1" }, false],
+    ["says so and still runs", { status: "in_progress", rawOutput: "invalid arguments:" }, false],
+    ["is done", { status: "completed", rawOutput: "invalid arguments:" }, false],
+  ])("a step the hook did not see that %s: %j, goes on: %p", async (_, call, goesOn) => {
+    const turn = new Function(`return async ({ update, sleep, say }) => { update(${JSON.stringify({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", ...call })}); await sleep(600); say("over"); }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow, { patienceMs: 100 }));
+    expect(c.of("failure").length === 0).toBe(goesOn);
+  });
+
+  test.each<[string, object, string]>([
+    ["browser_open", { Url: "x" }, "does not know the tool browser_open"],
+    ["call_mcp_tool", { ServerName: "theirs", ToolName: "x" }, "does not know the tool call_mcp_tool"],
+    ["manage_task", { Action: "send_input", TaskId: "1", Input: "rm" }, "does not let you type into a running command"],
+    ["run_command", {}, "not complete"],
+    ["run_command", { CommandLine: "ls", Cwd: 7 }, "has to be a full path"],
+    ["run_command", { CommandLine: "ls", Cwd: "sub" }, "has to be a full path"],
+    ["run_command", { CommandLine: "ls", Shell: "zsh" }, "does not know what Shell does"],
+  ])("%s %j is refused without a question", async (tool, args, words) => {
+    const turn = new Function(`return async ({ tool, say }) => say(await tool("c1", ${JSON.stringify(tool)}, ${JSON.stringify(args)}))`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow));
+    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain(words);
+    expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test("a command in another folder is asked about with that folder, also one that is allowed here", async () => {
+    const other = folder("it's other ");
+    const turn = new Function(`return async ({ tool, say, cwd }) => {
+      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd });
+      await tool("c2", "run_command", { CommandLine: "npm test", Cwd: ${JSON.stringify(other)} });
+      say("done");
+    }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow, { settings: { shellAllowlist: ["npm test"] } }));
+    const asked = `cd '${other.replaceAll("'", `'\\''`)}' && npm test`;
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([asked]);
+    expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", expect.stringContaining("cd '")]);
+  });
+
+  test("a call of another conversation gets nothing", async () => {
+    const c = await said(agy({ turn: async ({ tool, say }) => say(await tool("c1", "run_command", { CommandLine: "x" }, { session: "other", isUnasked: true })) }, allow));
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("assistantText").map((t) => t.delta).join("") + c.of("failure").map((f) => f.message).join("")).toMatch(/allows no tools here|without asking/);
+  });
+
+  test("only one that knows the key is heard at the gate", async () => {
+    const heard: string[] = [];
+    const gate = openGate({ thinks: (id) => void heard.push(id), tool: async ({ tool }) => void heard.push(tool) });
+    const { NOD_GATE_URL, NOD_GATE_KEY } = gate.environment as Record<string, string>;
+    const ask = async (body: object, headers: Record<string, string>) => (await fetch(NOD_GATE_URL!, { method: "POST", headers, body: JSON.stringify(body) })).status;
+    const call = { hookEventName: "PreToolUse", conversationId: "c", toolCall: { id: "1", name: "run_command", args: {} } };
+    try {
+      for (const headers of [{}, { authorization: "x" }, { authorization: "0".repeat(NOD_GATE_KEY!.length) }] as Record<string, string>[]) {
+        expect(await ask(call, headers)).toBe(401);
+        expect(await ask({ hookEventName: "PreInvocation", conversationId: "c" }, headers)).toBe(401);
+      }
+      expect(heard).toEqual([]);
+      expect(await ask({ ...call, hookEventName: "Stop" }, { authorization: NOD_GATE_KEY! })).toBe(400);
+      expect(await ask(call, { authorization: NOD_GATE_KEY! })).toBe(200);
+      expect(heard).toEqual(["run_command"]);
+    } finally {
+      gate.stop();
+    }
+  });
+
+  test("the hook goes straight to Nod, whatever proxy is set", async () => {
+    const home = new AntigravityHome(join(folder(), "agy"));
+    home.prepare();
+    const { nod } = JSON.parse(readFileSync(join(home.path, "nod/hooks.json"), "utf8"));
+    const gate = openGate({ thinks: () => {}, tool: async ({ tool }) => `asked about ${tool}` });
+    const proxy = "http://127.0.0.1:2";
+    const hook = Bun.spawn(["/bin/sh", "-c", nod.PreToolUse[0].hooks[0].command], {
+      stdin: Buffer.from(JSON.stringify({ hookEventName: "PreToolUse", conversationId: "c", toolCall: { id: "1", name: "run_command", args: {} } })),
+      env: { ...gate.environment, http_proxy: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy },
+    });
+    expect(JSON.parse(await new Response(hook.stdout).text())).toEqual({ decision: "deny", reason: "asked about run_command" });
+    gate.stop();
+  });
+
+  test("when Nod is gone the hook refuses", async () => {
+    const home = new AntigravityHome(join(folder("it's nod "), "agy"));
+    home.prepare();
+    const { nod } = JSON.parse(readFileSync(join(home.path, "nod/hooks.json"), "utf8"));
+    for (const [address, isSet] of [["http://127.0.0.1:1/", true], ["", false]] as const) {
+      const { stdout, exitCode } = Bun.spawnSync(["/bin/sh", "-c", nod.PreToolUse[0].hooks[0].command], { stdin: Buffer.from("{}"), env: isSet ? { NOD_GATE_URL: address, NOD_GATE_KEY: "k", http_proxy: "http://127.0.0.1:2" } : {} });
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(stdout.toString())).toMatchObject({ decision: "deny" });
+    }
+  });
+});
+
+describe("edits", () => {
+  const edit = (args: string, written: string) => new Function(`return async ({ tool, say, cwd }) => say("heard: " + await tool("c1", "edit_file", { Path: cwd + "/a.txt", ${args} }, { write: { [cwd + "/a.txt"]: ${JSON.stringify(written)} } }))`)() as AgyStandIn["turn"];
+
+  test("are reviewed whole, and what lands is compared with it", async () => {
+    const turn = edit("Edits: [{ Target: 'one', Replacement: 'ONE' }, { Target: 'three', Replacement: '3' }]", "ONE\ntwo\n3\n");
+    const start = (standIn: AgyStandIn, person: Person) => {
+      const c = agy(standIn, person);
+      writeFileSync(c.path("a.txt"), "one\ntwo\nthree\n");
+      return said(c);
+    };
+    const yes = await start({ turn }, allow);
+    expect(yes.of("failure")).toEqual([]);
+    expect(yes.read("a.txt")).toBe("ONE\ntwo\n3\n");
+    const no = await start({ turn }, {});
+    expect(no.read("a.txt")).toBe("one\ntwo\nthree\n");
+    const other = await start({ turn: edit("Target: 'one', Replacement: 'ONE'", "something else") }, allow);
+    expect(other.of("failure")[0]?.message).toContain("a.txt is not what you approved");
+  });
+
+  test("are not made when the file changed while the person looked", async () => {
+    let c!: ReturnType<typeof agy>;
+    const turn = edit("Target: 'one', Replacement: 'ONE'", "ONE\ntwo\n");
+    c = agy({ turn }, { hunk: () => (writeFileSync(c.path("a.txt"), "theirs\n"), "accept") }, { settings: { editsInWorktree: "reviewHunks" } });
+    writeFileSync(c.path("a.txt"), "one\ntwo\n");
+    await said(c);
+    expect(c.read("a.txt")).toBe("theirs\n");
+    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain("changed while");
+  });
+
+  test("are worked out as Antigravity makes them", () => {
+    const cwd = folder();
+    const path = join(cwd, "a.txt");
+    writeFileSync(path, "one two one\n");
+    expect(planned("write_file", { Path: "b.txt", Content: "x" }, cwd)).toEqual({ path: join(cwd, "b.txt"), after: "x" });
+    expect(planned("write_file", { Path: path, Content: "x", Append: true }, cwd).after).toBe("one two one\nx");
+    expect(planned("write_file", { Path: path, Content: "x", Overwrite: true }, cwd).after).toBe("x");
+    expect(planned("edit_file", { Path: path, Target: "two", Replacement: "$&" }, cwd).after).toBe("one $& one\n");
+    const wrong: [string, object][] = [
+      ["write_file", { Path: path, Content: "x" }],
+      ["write_file", { Path: "~/x", Content: "x" }],
+      ["write_file", { Path: path }],
+      ["edit_file", { Path: path, Target: "one", Replacement: "1" }],
+      ["edit_file", { Path: path, Target: "four", Replacement: "4" }],
+      ["edit_file", { Path: path, Target: "", Replacement: "4" }],
+      ["edit_file", { Path: "none", Target: "a", Replacement: "4" }],
+    ];
+    for (const [tool, args] of wrong) expect(() => planned(tool, args, cwd)).toThrow();
+  });
+
+  test.each(["cwd + '/.agents/mcp_config.json'", "cwd + '/sub/_agent/MCP_config.json'", "home + '/antigravity-cli/settings.json'"])("of %s are refused", async (path) => {
+    const turn = new Function(`return async ({ tool, say, cwd, home }) => say(await tool("c1", "write_file", { Path: ${path}, Content: "x", Overwrite: true }))`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow, { settings: { editsOutsideWorktree: "always" } }));
+    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain("decides what may run without asking");
+  });
+});
+
+describe("a turn", () => {
+  test("streams, counts and says what is left of the plan", async () => {
+    const usage = "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 99% (resets 2027-01-04 13:18 PST)\n  - Five Hour Limit Remaining: 42.5%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 7%\n  - Five Hour Limit Remaining: 8%\n";
+    const c = await said(agy({ usage, turn: ({ say }) => { say("first"); say("la", "step-9"); say("st", "step-9"); } }));
+    expect(summary(c)).toBe("last");
+    expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 9, outputTokens: 3, contextUsed: 0.25, planLeft: [{ window: "fiveHours", left: 0.425 }, { window: "week", left: 0.99, resetsAt: new Date("2027-01-04T13:18").toISOString().replace(".000Z", "Z") }] });
+    await c.say("more");
+    expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 18, outputTokens: 6 });
+    expect(planLeft("nothing")).toBeUndefined();
+  });
+
+  test("an error Antigravity only writes down is a failure", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("\n⚠ the limit is reached\n") }));
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineError", message: "Antigravity says: the limit is reached" });
+    expect(c.of("assistantText")).toEqual([]);
+  });
+
+  test("a message that begins with a slash is no command", async () => {
+    const c = await said(agy(), "/learn this");
+    expect(c.messages()).toEqual(["The human wrote: /learn this"]);
+  });
+
+  test("what is said while a question is open waits until Antigravity takes it", async () => {
+    const c = agy({ isStrict: true, turn: async ({ tool, say, request, session, hook, sleep }, index) => {
+      if (index > 0) return say("got it");
+      await hook("PreToolUse", { toolCall: { id: "q", name: "ask_question", args: {} } });
+      const asked = request("elicitation/create", { sessionId: session, toolCallId: "q", requestedSchema: { properties: { q1: { type: "string", title: "Which?" } } } });
+      await sleep(500);
+      await tool("c1", "read_file", { Path: "x" }, { isUnasked: true });
+      await asked;
+    } });
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 5000);
+    c.runtime.send("and this", "steer");
+    await until(() => c.messages().length > 8, 10_000);
+    expect(c.of("assistantText")).toEqual([]);
+    await c.runtime.handle({ type: "answerQuestion", askID: c.of("questionAsked")[0]!.askID, answers: [{ questionID: "q1", choices: ["x"] }] });
+    await c.runtime.whenIdle();
+    expect(c.of("failure")).toEqual([]);
+    expect(summary(c)).toBe("got it");
+  }, 20_000);
+
+  test("questions come as cards, and the answers go back", async () => {
+    const turn: AgyStandIn["turn"] = async ({ hook, request, session, say }) => {
+      await hook("PreToolUse", { toolCall: { id: "q", name: "ask_question", args: {} } });
+      const properties = { q1: { type: "string", title: "Which?", oneOf: [{ const: "1", title: "Red" }, { const: "2", title: "Blue" }] }, q1_other: { type: "string" }, q2: { type: "array", title: "More?", items: { oneOf: [{ const: "1", title: "A" }, { const: "2", title: "B" }] } } };
+      say(JSON.stringify(await request("elicitation/create", { sessionId: session, toolCallId: "q", mode: "form", requestedSchema: { type: "object", properties } })));
+      say(JSON.stringify(await request("elicitation/create", { sessionId: session, toolCallId: "unknown", requestedSchema: { properties } })));
+    };
+    const c = agy({ turn });
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 5000);
+    const [{ askID, questions }] = c.of("questionAsked") as any;
+    expect(questions).toMatchObject([{ text: "Which?", multiple: false }, { text: "More?", multiple: true }]);
+    await c.runtime.handle({ type: "answerQuestion", askID, answers: [{ questionID: "q1", choices: ["Blue"] }, { questionID: "q2", choices: ["A", "my own"] }] });
+    await c.runtime.whenIdle();
+    const heard = c.of("assistantText").filter((t) => t.delta).map((t) => JSON.parse(t.delta));
+    expect(heard).toEqual([{ action: "accept", content: { q1: "2", q2: ["1"], q2_other: "my own" } }, { action: "cancel" }]);
+  });
+
+  test("a stop ends the program's commands, also when the program is gone", async () => {
+    const c = agy({ turn: async ({ tool, cwd, sleep }) => {
+      await tool("c1", "run_command", { CommandLine: "x" });
+      const { spawn } = await import("node:child_process");
+      const { writeFileSync } = await import("node:fs");
+      const child = spawn("sleep", ["60"], { stdio: "ignore" });
+      writeFileSync(`${cwd}/pid`, String(child.pid));
+      await sleep(2500);
+      process.kill(process.pid, "SIGKILL");
+    } }, allow);
+    await said(c);
+    const pid = Number(c.read("pid"));
+    expect(c.of("failure")[0]?.message).toContain("Send your message again");
+    const isRunning = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    await until(() => !isRunning(), 8000);
+  }, 20_000);
+
+  test("goes back to an earlier message in a copy, and to the first in a new conversation", async () => {
+    const c = await said(agy({ turn: ({ say, text }) => say(`re ${text}`) }));
+    await c.say("two");
+    const [first, second] = c.of("turnEnded");
+    expect(first).toMatchObject({ mark: "beginning", endMark: "step-1" });
+    expect(second).toMatchObject({ mark: "step-1", endMark: "step-2" });
+    await c.engine.rewind("step-1");
+    expect(c.sent("session/fork")[0]).toMatchObject({ sessionId: "session-1", _meta: { jetbrains: { air: { fork: { messageId: "step-1" } } } } });
+    await c.engine.rewind("beginning");
+    expect(c.sent("session/new").filter(({ cwd }) => cwd === c.cwd)).toHaveLength(2);
+  });
+
+  test("one that ended with a step has no place to go back to", async () => {
+    const c = await said(agy({ turn: async ({ tool, say }) => { say("I look"); await tool("c1", "read_file", { Path: "x" }); } }));
+    expect(c.of("turnEnded")[0]?.endMark).toBeUndefined();
+    await c.say("two");
+    expect(c.of("turnEnded")[1]?.mark).toBeUndefined();
+  });
+});
+
+describe("only the person starts a turn", () => {
+  test("mail waits for their next message, and is there after a restart", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("ok") }));
+    c.runtime.send("[graphcode] from another loop", "queue");
+    c.runtime.send("a handoff", "steer", [], undefined, "node-2");
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual(["go"]);
+    expect(c.of("userMessage")).toHaveLength(3);
+    await c.runtime.close();
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await again.runtime.whenIdle();
+    expect(again.messages()).toEqual([]);
+    await again.say("next");
+    expect(again.messages()).toEqual(["[graphcode] from another loop\n\na handoff\n\nnext"]);
+  });
+
+  test("a handoff that a chat begins with waits for them too", async () => {
+    const c = agy({ turn: ({ say }) => say("ok") }, undefined, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } });
+    await c.runtime.start();
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual([]);
+    expect(c.of("userMessage").map(({ text }) => text)).toEqual(["the brief"]);
+    await c.say("go");
+    expect(c.messages()).toEqual(["the brief\n\ngo"]);
+  });
+
+  test("a turn that a restart cut is not taken up", async () => {
+    const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    expect(JSON.parse(left[0]![1]).waiting.current).toBeDefined();
+    await c.runtime.close();
+    for (const [path, content] of left) writeFileSync(path, content);
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(again.messages()).toEqual([]);
+    await again.say("next");
+    expect(again.messages()).toEqual(["next"]);
+  });
+
+  test("mail that waited for another engine is set aside too", async () => {
+    const c = agy({ turn: ({ say }) => say("ok") });
+    writeFileSync(join(c.stateDir, "conversation.json"), JSON.stringify({ engine: "claude", conversationID: "old", waiting: { queue: [{ text: "[graphcode] mail", origin: "queue", attachments: [] }] } }));
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "old" });
+    open.push(again);
+    await again.runtime.start();
+    await again.runtime.whenIdle();
+    expect(again.messages()).toEqual([]);
+  });
+
+  test("only a command that is still the same process is ended", async () => {
+    const [same, other] = [Bun.spawn(["sleep", "30"]), Bun.spawn(["sleep", "30"])];
+    const commands = new Commands(-1);
+    (commands as any).known = [{ pid: same.pid, at: Date.now() }, { pid: other.pid, at: Date.now() - 60_000 }];
+    await commands.end();
+    expect(await same.exited).not.toBe(0);
+    expect(other.exitCode).toBeNull();
+    expect(other.signalCode).toBeNull();
+    other.kill();
+  });
+
+  test("Nod's folder is open to nobody else, also one that was", () => {
+    const path = join(folder(), "agy");
+    mkdirSync(path, { mode: 0o755 });
+    new AntigravityHome(path).prepare();
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+
+  test("in Auto a plain read runs, and the rest asks the person and not Antigravity", async () => {
+    const turn: AgyStandIn["turn"] = async ({ tool, say }) => {
+      await tool("c1", "run_command", { CommandLine: "ls" });
+      await tool("c2", "run_command", { CommandLine: "touch made.txt" });
+      say("done");
+    };
+    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch made.txt"]);
+    expect(c.messages()).toEqual(["go"]);
+  });
+
+  test("no judge of Nod's may use it", async () => {
+    await expect(agy().engine.ask()).rejects.toThrow("only what you ask it");
+  });
+});

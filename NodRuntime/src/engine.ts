@@ -38,6 +38,8 @@ export interface UsageReport {
   premiumRequests?: number;
   /** 0…1 of the context window in use. */
   contextUsed: number;
+  /** For an engine that is paid for by a plan and can say. */
+  planLeft?: NodPlanLeft[];
 }
 
 export interface ToolRequest {
@@ -130,6 +132,8 @@ export interface Engine {
   readonly reportsHelpers: boolean;
   /** Reports no dollars, so a token limit counts instead of the dollar cap. */
   readonly countsTokens?: boolean;
+  /** Only what the person says may start a turn: anything else waits for their next message. */
+  readonly waitsForPerson?: boolean;
   start(options: EngineStart): Promise<EngineSession>;
   /** Called before each turn. Returns the session when this opened one that `start` could not. */
   wake?(): Promise<EngineSession | undefined>;
