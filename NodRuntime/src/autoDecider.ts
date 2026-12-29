@@ -35,6 +35,13 @@ export type AutoVerdict = { decision: "allow" | "deny" | "ask"; reason: string }
 /** A one-shot question to a model with no tools — the engine's `ask`. */
 export type AutoJudge = (prompt: string) => Promise<string>;
 
+/** Thrown by a judge that never answers, with the words for the person who is asked in its place. */
+export class NoJudge extends Error {
+  constructor(message: string, readonly reason: string) {
+    super(message);
+  }
+}
+
 export const judgeTimeoutMs = 30_000;
 
 /**
@@ -72,8 +79,8 @@ export async function decideAutomatically(
     const verdict = parseAutoVerdict(answer);
     // The judge does not know of the permission, so it does not get to refuse.
     return goal !== undefined && verdict.decision === "deny" ? { ...verdict, decision: "ask" } : verdict;
-  } catch {
-    return { decision: "ask", reason: "Nod couldn't check this one itself." };
+  } catch (error) {
+    return { decision: "ask", reason: error instanceof NoJudge ? error.reason : "Nod couldn't check this one itself." };
   } finally {
     clearTimeout(timer);
   }

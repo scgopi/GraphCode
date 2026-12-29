@@ -10,7 +10,7 @@ export interface McpEndpoint {
 }
 
 /** The graphcode tools as an MCP server on loopback, for an engine that is another process. */
-export function serveGraphcodeTools(tools: GraphcodeTool[]): McpEndpoint {
+export function serveGraphcodeTools(tools: GraphcodeTool[], onAnswer: (tool: string, input: unknown, text: string) => void = () => {}): McpEndpoint {
   const authorization = `Bearer ${randomUUID()}`;
   const expected = Buffer.from(authorization);
   const server = Bun.serve({
@@ -36,6 +36,7 @@ export function serveGraphcodeTools(tools: GraphcodeTool[]): McpEndpoint {
         case "tools/call": {
           const tool = tools.find(({ name }) => name === params.name);
           const { text, isError } = tool ? await runGraphcodeTool(tool, params.arguments) : { text: `There is no tool ${params.name}.`, isError: true };
+          onAnswer(params.name, params.arguments ?? {}, text);
           return reply({ content: [{ type: "text", text }], isError: isError ?? false });
         }
       }
