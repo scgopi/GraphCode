@@ -99,10 +99,13 @@ export function readVersion(program: string, timeoutMs = 15_000): Promise<string
   });
 }
 
+/** Without these `graphcode` in one of its commands asks the default workspace, and does not know which loop calls. */
+const OF_THE_LOOP = ["GRAPHCODE_SUPPORT_DIR", "GRAPHCODE_SOCKET", "ZMX_SESSION", "ZMX_DIR"];
+
 /** What another agent's CLI must not inherit: Nod's own variables, and keys that would bill someone else. */
 export function programEnvironment(parent: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
   return Object.fromEntries(
-    Object.entries(parent).filter(([name]) => !/^(CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|NOD_|GRAPHCODE|ZMX)/.test(name)),
+    Object.entries(parent).filter(([name]) => OF_THE_LOOP.includes(name) || !/^(CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|NOD_|GRAPHCODE|ZMX)/.test(name)),
   );
 }
 

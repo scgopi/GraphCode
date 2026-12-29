@@ -45,6 +45,7 @@ export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
   readonly canFork = true;
   readonly waitsForPerson = true;
+  readonly keepsMail: boolean = true;
   private running?: Running;
   private tools?: McpEndpoint;
   private choices: Params[] = [];
@@ -168,6 +169,7 @@ export class AntigravityEngine extends AcpEngine {
     const words = [
       systemAppend,
       REFUSALS,
+      `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
       projectWords(cwd, forAntigravity) || projectWords(cwd),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { signed } from "../src/carryOn";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -464,8 +465,8 @@ describe.each(signals)("a new loop ended by %s while it begins", (signal) => {
   test.each([
     ["prompt", ["first"]],
     ["goal", ["first"]],
-    ["brief", ["handed over"]],
-    ["brief and prompt", ["handed over", "first"]],
+    ["brief", [signed("handed over", true)]],
+    ["brief and prompt", [signed("handed over", true), "first"]],
   ])("still gets its %s", async (what, expected) => {
     for (const die of ["before sessionStarted", "after sessionStarted", "before userMessage", "after userMessage"]) {
       const nod = loop();
@@ -600,7 +601,7 @@ describe("what is saved", () => {
     await nod.start({ resume: true });
     await nod.quiet();
     expect(nod.received().length).toBe(2);
-    expect(request(nod.received()[1]!.text)).toBe("again:STEER and WORK\n\nWhile you worked, this was added: in blue");
+    expect(request(nod.received()[1]!.text)).toBe("again:STEER and WORK\n\nThe human steered while you worked: in blue");
   });
 
   test("a new conversation starts with nothing of the old one", async () => {

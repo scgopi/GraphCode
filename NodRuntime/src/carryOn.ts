@@ -9,6 +9,8 @@ export interface Pending {
   origin: NodTurnOrigin;
   attachments: NodAttachment[];
   fromNodeID?: string;
+  /** Written by the person, though it names the loop that theirs was copied from. */
+  isPersons?: boolean;
   /** Being changed by the person: it keeps its place and does not start. */
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
@@ -16,8 +18,11 @@ export interface Pending {
 }
 
 export interface Steer {
+  id?: string;
   text: string;
   attachments: NodAttachment[];
+  fromNodeID?: string;
+  fromOthers?: boolean;
 }
 
 /** The turn at work. */
@@ -34,6 +39,8 @@ export interface Current {
 export interface Waiting {
   queue?: Pending[];
   steers?: Steer[];
+  /** Mail that goes along with the person's next message. */
+  forPerson?: Pending[];
   current?: Current;
   /** The goal was being judged. */
   checking?: boolean;
@@ -74,6 +81,23 @@ function readSaved(stateDir: string): Record<string, unknown> {
 /** Other loops and graphcode itself type their messages with this in front. */
 export function isMail(text: string): boolean {
   return text.startsWith("[graphcode] ");
+}
+
+const HUMAN = "the human";
+const OTHERS = "another loop or GraphCode, not the human";
+
+/** A message in one text with others. What stands in it cannot end it and go on as somebody else. */
+export function signed(text: string, fromOthers: boolean): string {
+  return `<message from="${fromOthers ? OTHERS : HUMAN}">\n${text.replace(/<(?=\s*\/?\s*message\b)/gi, "&lt;")}\n</message>`;
+}
+
+export const holdsSigned = (text: string | undefined): boolean => text?.includes(`<message from="${OTHERS}">`) ?? false;
+
+/** Only the human's own words may stand without a name. */
+export function together(messages: { text: string; fromOthers?: boolean }[]): string {
+  const said = messages.filter(({ text }) => text);
+  const needsNames = said.some(({ fromOthers }) => fromOthers);
+  return said.map(({ text, fromOthers = false }) => (needsNames ? signed(text, fromOthers) : text)).join("\n\n");
 }
 
 export function carryOnText(request: string): string {

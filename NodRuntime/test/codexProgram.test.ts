@@ -87,6 +87,20 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(humanWords(c.model.requests[1]).at(-1)).toContain("The human denied this");
   });
 
+  test("a command knows the workspace and the loop it belongs to", async () => {
+    const loop = { GRAPHCODE_SUPPORT_DIR: "/tmp/another workspace", ZMX_SESSION: "graphcode-1" };
+    const before = Object.keys(loop).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, loop);
+    try {
+      const c = codex([shell('echo "$GRAPHCODE_SUPPORT_DIR+$ZMX_SESSION" > seen.txt')], allow);
+      await c.runtime.start("go");
+      await c.runtime.whenIdle();
+      expect(c.read("seen.txt")).toBe("/tmp/another workspace+graphcode-1\n");
+    } finally {
+      for (const [name, value] of before) value === undefined ? delete process.env[name] : (process.env[name] = value);
+    }
+  });
+
   test("an approved command runs, asked once, whether it starts in the sandbox or not", async () => {
     const c = codex([shell("touch in.txt"), shell("touch out.txt", outside)], allow);
     await c.runtime.start("go");

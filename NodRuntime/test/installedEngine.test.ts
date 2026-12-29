@@ -105,8 +105,13 @@ describe("readiness", () => {
     expect(findProgram("nod-no-such-program", "/usr/bin", home)).toEndWith("/.local/bin/nod-no-such-program");
   });
 
+  test("its commands reach the workspace of this loop, as this loop", () => {
+    const loop = { GRAPHCODE_SUPPORT_DIR: "/w", GRAPHCODE_SOCKET: "/w/s", ZMX_SESSION: "graphcode-1", ZMX_DIR: "/z" };
+    expect(programEnvironment({ ...loop, GRAPHCODE_NOD_PATH: "/n", NOD_STATE: "/s" })).toEqual(loop);
+  });
+
   test("the program inherits no key and nothing of Nod's", () => {
-    const passed = programEnvironment({ PATH: "/bin", OPENAI_API_KEY: "k", CODEX_HOME: "/x", OPENCODE_CONFIG: "/y", ANTHROPIC_API_KEY: "k", NOD_STATE: "/s", ZMX_SESSION: "z" });
+    const passed = programEnvironment({ PATH: "/bin", OPENAI_API_KEY: "k", CODEX_HOME: "/x", OPENCODE_CONFIG: "/y", ANTHROPIC_API_KEY: "k", NOD_STATE: "/s" });
     expect(passed).toEqual({ PATH: "/bin" });
   });
 });
