@@ -358,6 +358,7 @@ describe("the queue", () => {
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (finish = r)), { lastMessage: "" })]);
     const { runtime, all } = chat(engine);
     await runtime.start("first");
+    await until(() => runtime.isBusy);
     for (const text of ["two", "three", "four"]) runtime.send(text, "queue");
     const ids = all("userMessage").map((m) => m.id);
     await runtime.handle({ type: "holdQueued", id: ids[1]! });
@@ -382,6 +383,7 @@ describe("the queue", () => {
     ]);
     const { runtime, all } = chat(engine);
     await runtime.start("first");
+    await until(() => runtime.isBusy);
     runtime.send("two", "queue");
     runtime.send("three", "queue");
     await runtime.handle({ type: "sendQueuedNow", id: all("userMessage")[1]!.id });

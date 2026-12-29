@@ -6,6 +6,7 @@ import {
   RuntimeConnection,
   type CopilotClientOptions,
   type CopilotSession,
+  type ModelInfo,
   type PermissionRequest,
   type PermissionRequestResult,
   type SessionConfig,
@@ -23,7 +24,7 @@ import type {
 } from "./engine";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
-import { efforts, type NodAttachment, type NodEffort } from "./protocol";
+import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft } from "./protocol";
 import { summarizeResult } from "./tools";
 
 interface ActiveTurn {
@@ -72,6 +73,7 @@ export class CopilotEngine implements Engine {
   private injectedSteer?: string;
   private config: SessionConfig = {};
   mark?: string;
+  planLeft?: NodPlanLeft[];
 
   constructor(private readonly options: CopilotEngineOptions) {}
 
@@ -192,19 +194,19 @@ export class CopilotEngine implements Engine {
   async setModel(model: string): Promise<void> {
     this.model = model;
     this.isModelOpen = false;
-    const effort = this.effort && (await this.efforts()).includes(this.effort) ? this.effort : undefined;
+    const effort = this.effort && (await this.efforts())?.includes(this.effort) ? this.effort : undefined;
     await this.session?.setModel(model, effort ? { reasoningEffort: effort } : undefined);
   }
 
-  async efforts(): Promise<NodEffort[]> {
+  async efforts(): Promise<NodEffort[] | undefined> {
     const models = (await this.client?.listModels().catch(() => [])) ?? [];
-    const offered: readonly string[] = models.find((m) => m.id === this.model)?.supportedReasoningEfforts ?? [];
-    return efforts.filter((effort) => offered.includes(effort));
+    const model = models.find((m) => m.id === this.model);
+    return model && levelsOf(model);
   }
 
-  async setEffort(effort: NodEffort): Promise<void> {
+  async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
-    await this.session?.setModel(this.model, { reasoningEffort: effort });
+    await this.session?.setModel(this.model, effort ? { reasoningEffort: effort } : undefined);
   }
 
   async stopHelpers(): Promise<void> {}
@@ -238,13 +240,15 @@ export class CopilotEngine implements Engine {
     const client = this.makeClient(process.cwd());
     await client.start();
     try {
-      const models = await client.listModels();
+      const [models, planLeft] = await Promise.all([client.listModels(), readPlan(client)]);
+      this.planLeft = planLeft;
       return models
         .filter((model) => model.policy?.state !== "disabled")
         .map((model) => ({
           id: model.id,
           name: model.name,
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
+          levels: levelsOf(model),
         }));
     } finally {
       await client.stop();
@@ -441,4 +445,35 @@ function fileAttachments(attachments: NodAttachment[], cwd: string) {
     .map((a) => (isAbsolute(a.reference) ? a.reference : resolve(cwd, a.reference)))
     .filter((path) => existsSync(path))
     .map((path) => ({ type: "file" as const, path }));
+}
+
+const levelsOf = ({ supportedReasoningEfforts }: ModelInfo) => efforts.filter((effort) => supportedReasoningEfforts?.includes(effort));
+
+const PLAN_MS = 5000;
+
+/**
+ * GitHub's answer about the account, which costs nothing. The runtime asks for it once, and
+ * `getQuota` alone would give the time of its answer as the date the plan resets.
+ */
+async function readPlan(client: CopilotClient): Promise<NodPlanLeft[] | undefined> {
+  const ask = async () => {
+    const { quotaSnapshots } = await client.rpc.account.getQuota({});
+    const { authInfo } = await client.rpc.account.getCurrentAuth();
+    return { quota: quotaSnapshots.premium_interactions, resets: authInfo?.copilotUser?.quota_reset_date_utc };
+  };
+  const late = new Promise<undefined>((resolve) => setTimeout(resolve, PLAN_MS).unref());
+  const answer = await Promise.race([ask(), late]).catch(() => undefined);
+  const quota = answer?.quota;
+  if (!quota || quota.isUnlimitedEntitlement || !Number.isFinite(quota.remainingPercentage)) return undefined;
+  const left = Math.min(1, Math.max(0, quota.remainingPercentage / 100));
+  const resets = new Date(answer.resets ?? NaN);
+  const goesOn = quota.usageAllowedWithExhaustedQuota || quota.overageAllowedWithExhaustedQuota;
+  return [
+    {
+      window: "month",
+      left,
+      ...(Number.isNaN(resets.getTime()) ? {} : { resetsAt: wireDate(resets) }),
+      ...(left === 0 && !goesOn ? { isUsedUp: true } : {}),
+    },
+  ];
 }

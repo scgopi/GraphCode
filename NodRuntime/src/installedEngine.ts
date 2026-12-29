@@ -169,8 +169,8 @@ export abstract class InstalledEngine implements Engine {
   abstract restart(): Promise<EngineSession>;
   abstract interrupt(): Promise<void>;
   abstract setModel(model: string): Promise<void>;
-  abstract efforts(): Promise<NodEffort[]>;
-  abstract setEffort(effort: NodEffort): Promise<void>;
+  abstract efforts(): Promise<NodEffort[] | undefined>;
+  abstract setEffort(effort?: NodEffort): Promise<void>;
   abstract compact(callbacks: TurnCallbacks): Promise<TurnResult>;
   abstract ask(prompt: string, model?: string): Promise<string>;
   abstract listModels(): Promise<ModelListing[]>;

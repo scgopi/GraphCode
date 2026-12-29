@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, isAbsolute, resolve } from "node:path";
 import {
   query,
   type HookCallback,
+  type ModelInfo,
   type Options,
   type PermissionResult,
   type Query,
@@ -11,7 +13,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnvironment } from "./credentials";
-import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { claudeMcpServers } from "./mcpServers";
 import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
@@ -58,6 +60,8 @@ class Inbox<T> implements AsyncIterable<T> {
     };
   }
 }
+
+const levelsOf = ({ supportedEffortLevels }: ModelInfo) => efforts.filter((effort) => supportedEffortLevels?.includes(effort));
 
 const isNotFound = ({ failure, interrupted }: TurnResult) => !interrupted && failure !== undefined && NOT_FOUND.test(failure.message);
 
@@ -252,15 +256,37 @@ export class ClaudeEngine implements Engine {
     await this.q?.setModel(model);
   }
 
-  async efforts(): Promise<NodEffort[]> {
+  async efforts(): Promise<NodEffort[] | undefined> {
     const models = (await this.q?.supportedModels().catch(() => [])) ?? [];
     const model = models.find((m) => m.value === this.model) ?? models.find((m) => m.resolvedModel === this.model);
-    return efforts.filter((effort) => model?.supportedEffortLevels?.includes(effort));
+    return model && levelsOf(model);
   }
 
-  async setEffort(effort: NodEffort): Promise<void> {
+  async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
-    await this.q?.applyFlagSettings({ effortLevel: effort });
+    await this.q?.applyFlagSettings({ effortLevel: effort ?? null });
+  }
+
+  /** Claude Code knows its models by itself, so this needs no key and sends no message. */
+  async listModels(): Promise<ModelListing[]> {
+    const inbox = new Inbox<SDKUserMessage>();
+    const q = (this.options.query ?? query)({
+      prompt: inbox,
+      options: {
+        cwd: tmpdir(),
+        settingSources: [],
+        tools: [],
+        env: { ...this.environment(), ANTHROPIC_API_KEY: "none", ANTHROPIC_BASE_URL: "http://127.0.0.1:9" },
+        ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
+        stderr: () => {},
+      },
+    });
+    try {
+      return (await q.supportedModels()).map((model) => ({ id: model.value, name: model.displayName, levels: levelsOf(model) }));
+    } finally {
+      inbox.end();
+      q.close();
+    }
   }
 
   async stopHelpers(): Promise<void> {

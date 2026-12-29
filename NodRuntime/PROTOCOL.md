@@ -89,12 +89,12 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
 | `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
-| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
+| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
-| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
+| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message`, `usedUp?` (nothing is left of the person's plan), `until?` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
 ## Commands — `control.sock`
 
@@ -115,7 +115,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `resolveConflict` | `askID`, `decision` |
 | `stopHelpers` | ends the helpers, not the turn |
 | `setMode` | `mode`; applies from the next step |
-| `setEffort` | `effort`; applies from the next step |
+| `setEffort` | `effort`, any level of `options.levels`; applies from the next step |
 | `holdQueued` | `id`; the message keeps its place and does not start |
 | `editQueued` | `id`, `text`, `attachments[]`; also ends the hold |
 | `removeQueued` | `id` |
@@ -173,7 +173,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `fork?` | `{conversationID?, messageID, mark?, effort?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `effort` is the source's. `history` is what was said, sent instead of a copy when the fork runs on another engine |
+| `fork?` | `{conversationID?, messageID, mark?, effort?, level?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `level` is the source's, and `effort` the same for a runtime that knows three levels. `history` is what was said, sent instead of a copy when the fork runs on another engine |
 
 ### Side chats: `--side-chat <path>`
 

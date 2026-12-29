@@ -15,17 +15,17 @@ import { EventLog } from "./eventLog";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
-import type { NodEngineKind } from "./protocol";
+import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
 import { Transcript } from "./transcript";
 
-const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode] [--model <id>]
+const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode] [--model <id>] [--level low|medium|high|xhigh|max]
               [--loop-type main|goal|timed|turn|composite] [--goal-file <path>]
               [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>] [--side-chat <brief.json>]
               [--prompt <text>] [--unattended]
 graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode] [--model <id>]   # - reads the prompt from the input
-graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use
+graphcode-nod --list-models [--engine claude|copilot]     # JSON: the models this account may use, their levels, and what is left of its plan
 graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
@@ -55,6 +55,14 @@ export function chosenModel(stateDir: string): string | undefined {
   return (existsSync(path) && readFileSync(path, "utf8").trim()) || undefined;
 }
 
+/** The level chosen together with that engine. */
+export function chosenLevel(stateDir: string): NodEffort | undefined {
+  const path = join(stateDir, "engine-level");
+  return existsSync(path) ? levelNamed(readFileSync(path, "utf8").trim()) : undefined;
+}
+
+const levelNamed = (name: string | undefined) => efforts.find((level) => level === name);
+
 /** The engine this chat's conversation was had with. */
 export function conversationEngine(stateDir: string): NodEngineKind | undefined {
   if (isHost()) return undefined;
@@ -70,7 +78,7 @@ export function conversationEngine(stateDir: string): NodEngineKind | undefined 
 const settingsKeys: Record<LoopType, string> = { main: "sketch", goal: "goalBased", timed: "timeBased", turn: "turnBased", composite: "composite" };
 
 /** What a chat runs on: what was chosen in it, then where it was, then what it was launched with. */
-export function chatStart(stateDir: string, asked: { engine: NodEngineKind; model?: string }, settings: NodSettings, loopType: LoopType): { engine: NodEngineKind; model?: string } {
+export function chatStart(stateDir: string, asked: { engine: NodEngineKind; model?: string; level?: string }, settings: NodSettings, loopType: LoopType): { engine: NodEngineKind; model?: string; level?: NodEffort } {
   const own = chosenEngine(stateDir);
   // A new default is for new chats: one that was started stays where it was.
   const engine = own ?? conversationEngine(stateDir) ?? asked.engine;
@@ -81,6 +89,7 @@ export function chatStart(stateDir: string, asked: { engine: NodEngineKind; mode
       // `--model` is named for the engine that was asked for, and means nothing to another one.
       (engine === asked.engine ? asked.model : undefined) ??
       settingsFor(settings, engine).modelsByLoopType[settingsKeys[loopType]],
+    level: own ? chosenLevel(stateDir) : engine === asked.engine ? levelNamed(asked.level) : undefined,
   };
 }
 
@@ -110,6 +119,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       cwd: { type: "string" },
       engine: { type: "string" },
       model: { type: "string" },
+      level: { type: "string" },
       "loop-type": { type: "string" },
       "goal-file": { type: "string" },
       briefing: { type: "string" },
@@ -148,7 +158,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     const engine = makeEngine(engineKind);
     try {
       const models = engine.listModels ? await engine.listModels() : undefined;
-      process.stdout.write(JSON.stringify({ engine: engineKind, models: models ?? null }) + "\n");
+      process.stdout.write(JSON.stringify({ engine: engineKind, models: models ?? null, ...(engine.planLeft ? { planLeft: engine.planLeft } : {}) }) + "\n");
       return 0;
     } finally {
       await engine.close();
@@ -181,7 +191,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const transcript = new Transcript((text) => process.stdout.write(text));
   log.onRecord((record) => transcript.render(record));
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
-  const { engine: chosen, model } = chatStart(stateDir, { engine: engineKind, model: values.model }, settings, loopType);
+  const { engine: chosen, model, level } = chatStart(stateDir, { engine: engineKind, model: values.model, level: values.level }, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
   const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
   const runtime = new NodRuntime({
@@ -194,6 +204,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     log,
     presence,
     model,
+    level,
     goal: values["goal-file"] ? readFileSync(values["goal-file"], "utf8") : undefined,
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
     resume: values.resume,

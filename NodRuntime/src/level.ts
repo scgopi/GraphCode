@@ -1,0 +1,21 @@
+import { efforts, type NodEffort } from "./protocol";
+
+/** What a chat thinks on when nobody picked or saved a level, if its model offers it. This is the only place that says so. */
+export const DEFAULT_LEVEL: NodEffort | undefined = "medium";
+
+/** The picked level, or the nearest lower one the model offers. */
+export function levelFor(picked: NodEffort | undefined, offered: readonly NodEffort[]): NodEffort | undefined {
+  if (!picked) return DEFAULT_LEVEL && offered.includes(DEFAULT_LEVEL) ? DEFAULT_LEVEL : undefined;
+  return efforts.slice(0, efforts.indexOf(picked) + 1).findLast((level) => offered.includes(level));
+}
+
+/** 0.1.94-beta2 to beta4 drop a whole record over a level they do not know, so the old fields say no more than this. */
+const known = efforts.slice(0, 3);
+
+export function olderLevel(level: NodEffort): NodEffort {
+  return known.includes(level) ? level : "high";
+}
+
+export function olderLevels(levels: readonly NodEffort[]): NodEffort[] {
+  return known.filter((level) => levels.includes(level));
+}

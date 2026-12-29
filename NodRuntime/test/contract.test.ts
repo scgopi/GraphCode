@@ -40,12 +40,14 @@ const everyEvent: NodEvent[] = [
   { type: "conflictResolved", askID: "c1-1", decision: "wait" },
   { type: "queueChanged", items: [{ id: "u", text: "hi", attachments: [], held: true }] },
   { type: "options", model: "opus", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
+  { type: "options", mode: "work", effort: "high", efforts: ["low", "medium", "high"], level: "max", levels: ["low", "medium", "high", "xhigh", "max"], pickedLevel: "max", commands: [] },
   { type: "mailDraft", draftID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", text: "402" },
   { type: "compacted", fromTurn: 1, throughTurn: 9 },
   { type: "rewound", fromTurn: 2, throughTurn: 4 },
   { type: "activity", line: "Running swift test · turn 4" },
   { type: "failure", kind: "spendCap", message: "m" },
   { type: "failure", kind: "engineUnavailable", message: "m" },
+  { type: "failure", kind: "engineError", message: "m", usedUp: true, until: "2026-12-28T17:25:00Z" },
 ];
 
 test.skipIf(!swiftc)(

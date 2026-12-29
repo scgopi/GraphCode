@@ -1,4 +1,4 @@
-import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodQuestion, NodToolStatus } from "./protocol";
+import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
 import type { ToolIntent } from "./permissions";
 
@@ -62,6 +62,8 @@ export type Authorization =
 export interface EngineFailure {
   kind: NodFailureKind;
   message: string;
+  usedUp?: boolean;
+  until?: string;
 }
 
 /** What an engine reports while a turn runs; the runtime turns these into events. */
@@ -112,6 +114,8 @@ export interface ModelListing {
   name: string;
   /** Premium-request multiplier, when the engine bills that way. */
   multiplier?: number;
+  /** Empty when the model has none, missing when the engine did not say. */
+  levels?: NodEffort[];
 }
 
 export interface Engine {
@@ -140,9 +144,10 @@ export interface Engine {
   restart(): Promise<EngineSession>;
   interrupt(): Promise<void>;
   setModel(model: string): Promise<void>;
-  /** How hard the current model can be asked to think; empty when it offers no choice. */
-  efforts(): Promise<NodEffort[]>;
-  setEffort(effort: NodEffort): Promise<void>;
+  /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
+  efforts(): Promise<NodEffort[] | undefined>;
+  /** Without one, the model decides. */
+  setEffort(effort?: NodEffort): Promise<void>;
   stopHelpers(): Promise<void>;
   /** Summarises older turns; reports `compacted` through the callbacks. */
   compact(callbacks: TurnCallbacks): Promise<TurnResult>;
@@ -150,5 +155,7 @@ export interface Engine {
   ask(prompt: string, model?: string): Promise<string>;
   /** The models this account may use, when the engine can say; undefined when it can't. */
   listModels?(): Promise<ModelListing[]>;
+  /** What `listModels` learned on the way about the person's plan. */
+  readonly planLeft?: NodPlanLeft[];
   close(): Promise<void>;
 }
