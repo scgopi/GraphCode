@@ -296,9 +296,12 @@ struct NodEngineOffersTests {
       for (name, phase) in [
         ("waiting", NodSetupModel.ChatGPTPhase.waiting(URL(string: "https://auth.openai.com")!)),
         ("failed", .failed(NodSetupModel.describe(chatGPT: ChatGPTError.anotherAccount))),
+        ("refused", .failed(NodSetupModel.describe(chatGPT: ChatGPTError.declined))),
+        ("cancelled", .idle),
       ] {
         let model = NodChatGPTTests.setup(.notSignedIn, box: .init())
         await model.checkPrograms()
+        model.chatGPTPhase = .opening
         model.chatGPTPhase = phase
         try await draw(
           "sign-in-\(name)", CGSize(width: 800, height: 560),

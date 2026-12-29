@@ -82,48 +82,57 @@
       } else if let known = before?.registration {
         client = .known(known, idToken: before?.session?.idToken)
       } else {
-        client = before?.pendingClientID.map(Client.issued) ?? .new
+        client = .new
       }
+      var trail = Trail()
       do {
-        return try await signIn(with: client, within: patience, open: open)
+        return try await signIn(with: client, within: patience, trail: &trail, open: open)
       } catch ChatGPTError.refused("invalid_grant") {
-        guard case .new = client, let issued = try current()?.pendingClientID else {
+        // The issued client is for this attempt only. It belongs to one account, and OpenAI's
+        // page stops for any other, so a later attempt registers anew.
+        guard case .new = client, let issued = trail.issued else {
           throw ChatGPTError.refused("invalid_grant")
         }
-        return try await signIn(with: .issued(issued), within: patience, open: open)
+        trail = Trail()
+        return try await signIn(with: .issued(issued), within: patience, trail: &trail, open: open)
       }
     }
 
-    private func signIn(
-      with client: Client, within patience: Duration, open: @Sendable (URL) async throws -> Void
-    ) async throws -> ChatGPTAccount {
+    private struct Trail {
       var step = "start"
+      var reason: String?
+      var issued: String?
+    }
+
+    private func signIn(
+      with client: Client, within patience: Duration, trail: inout Trail,
+      open: @Sendable (URL) async throws -> Void
+    ) async throws -> ChatGPTAccount {
       note([("signin", "started"), ("client", client.id == nil ? "new" : "issued")])
       do {
-        let account = try await signIn(with: client, within: patience, step: &step, open: open)
+        let account = try await follow(client, within: patience, trail: &trail, open: open)
         note([("signin", "done"), ("plan", account.canUsePlan ? "yes" : "no")])
         return account
       } catch {
-        note([("signin", "failed"), ("step", step), ("code", Self.logged(error))])
-        if case .issued = client, case .refused = error as? ChatGPTError {
-          try? await vault.locked { try await self.setPending(nil) }
-        }
+        note(
+          [("signin", "failed"), ("step", trail.step), ("code", Self.logged(error))]
+            + (trail.reason.map { [("reason", $0)] } ?? []))
         throw error
       }
     }
 
-    private func signIn(
-      with client: Client, within patience: Duration, step: inout String,
+    private func follow(
+      _ client: Client, within patience: Duration, trail: inout Trail,
       open: @Sendable (URL) async throws -> Void
     ) async throws -> ChatGPTAccount {
       let before = try current()
       let hostID = before?.hostID ?? "urn:uuid:\(UUID().uuidString.lowercased())"
       if before == nil {
-        step = "keychain"
+        trail.step = "keychain"
         try await vault.locked { try await self.begin(hostID) }
       }
       let (state, nonce, verifier) = (Self.random(), Self.random(), Self.random())
-      step = "listen"
+      trail.step = "listen"
       let callback = try await ChatGPTCallback.listen(state: state)
       defer { callback.close() }
 
@@ -144,32 +153,28 @@
           name: "code_challenge",
           value: Data(SHA256.hash(data: Data(verifier.utf8))).base64URL),
       ].compactMap { $0 }
-      step = "browser"
+      trail.step = "browser"
       try await open(page.url!)
 
       let answer = try await callback.answer(within: patience)
-      step = "callback"
+      trail.step = "callback"
       if let error = answer["error"] {
         throw error == "access_denied" ? ChatGPTError.declined : .refused(Self.code(error))
       }
       guard let clientID = answer["client_id"] ?? client.id,
         clientID != ChatGPTService.newClient, client.id == nil || clientID == client.id
       else { throw ChatGPTError.refused("client") }
-      if client.id == nil {
-        step = "keychain"
-        try await vault.locked { try await self.setPending(clientID) }
-      }
-
-      step = "exchange"
+      trail.issued = clientID
+      trail.step = "exchange"
       let reply = try await token([
         "grant_type": "authorization_code", "client_id": clientID, "code": answer["code"] ?? "",
         "code_verifier": verifier, "redirect_uri": callback.redirectURI,
         "resource": ChatGPTService.resource,
-      ])
+      ]) { trail.reason = Self.reason(in: $0) }
       guard let refreshToken = reply.refreshToken, let idToken = reply.idToken else {
         throw ChatGPTError.refused("incomplete answer")
       }
-      step = "identity"
+      trail.step = "identity"
       let (keys, _) = try await fetch(URLRequest(url: ChatGPTService.keys))
       let identity = try ChatGPTIDToken.verify(
         idToken, keys: keys, clientID: clientID, nonce: nonce, now: now())
@@ -183,7 +188,7 @@
           accessToken: .init(reply.accessToken), refreshToken: .init(refreshToken),
           idToken: .init(idToken), expiresAt: now().addingTimeInterval(reply.expiresIn),
           scopes: reply.scopes ?? []))
-      step = "keychain"
+      trail.step = "keychain"
       try await vault.locked { try await self.keep(record) }
       if let old = before?.session, let oldID = before?.registration?.clientID, oldID != clientID {
         _ = await revoke(old, clientID: oldID)
@@ -199,13 +204,6 @@
     private func begin(_ hostID: String) throws {
       guard try current() == nil else { return }
       try vault.save(ChatGPTRecord(hostID: hostID), isNew: true)
-    }
-
-    private func setPending(_ clientID: String?) throws {
-      guard var record = try current(), record.pendingClientID != clientID else { return }
-      record.pendingClientID = clientID
-      try vault.save(record)
-      unsaved = nil
     }
 
     /// Which reason, and nothing that came with it.
@@ -363,9 +361,11 @@
       }
       return false
     }
+  }
 
-    // MARK: Talking to OpenAI
+  // MARK: Talking to OpenAI
 
+  extension ChatGPTSession {
     private struct Discovery: Decodable {
       var revocationEndpoint: URL
       enum CodingKeys: String, CodingKey { case revocationEndpoint = "revocation_endpoint" }
@@ -395,8 +395,10 @@
       "refresh_token_invalidated", "refresh_token_reused",
     ]
 
-    private func token(_ fields: [String: String]) async throws -> TokenReply {
-      let (data, _) = try await fetch(form(ChatGPTService.token, fields))
+    private func token(
+      _ fields: [String: String], refused: (Data) -> Void = { _ in }
+    ) async throws -> TokenReply {
+      let (data, _) = try await fetch(form(ChatGPTService.token, fields), refused: refused)
       guard let reply = try? JSONDecoder().decode(TokenReply.self, from: data),
         reply.tokenType.lowercased() == "bearer", !reply.accessToken.isEmpty
       else { throw ChatGPTError.refused("unreadable answer") }
@@ -416,7 +418,9 @@
       return request
     }
 
-    private func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func fetch(
+      _ request: URLRequest, refused: (Data) -> Void = { _ in }
+    ) async throws -> (Data, HTTPURLResponse) {
       let data: Data
       let response: HTTPURLResponse
       do {
@@ -429,7 +433,9 @@
       switch response.statusCode {
       case 200: return (data, response)
       case 429, 500...: throw ChatGPTError.unreachable
-      default: throw ChatGPTError.refused(Self.errorCode(in: data))
+      default:
+        refused(data)
+        throw ChatGPTError.refused(Self.errorCode(in: data))
       }
     }
 
@@ -441,12 +447,25 @@
       return code(given.first ?? "")
     }
 
-    /// A code is shown and logged, so nothing else that came along may be in it.
-    static func code(_ text: String) -> String {
-      let isCode =
-        !text.isEmpty && text.count <= 64
-        && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
-      return isCode ? text : "no reason given"
+    /// OpenAI sometimes says more beside a code that has many causes.
+    private static func reason(in data: Data) -> String? {
+      let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      return (body?["error_reason"] as? String).map { isCode($0) ? $0 : "withheld" }
+    }
+
+    static func code(_ text: String) -> String { isCode(text) ? text : "no reason given" }
+
+    /// A code is shown and logged, so what looks like a token may not pass: only short words in
+    /// small letters, and no more digits than a version needs.
+    private static func isCode(_ text: String) -> Bool {
+      let digits = UInt8(ascii: "0")...UInt8(ascii: "9")
+      let letters = UInt8(ascii: "a")...UInt8(ascii: "z")
+      let words = text.utf8.split(separator: UInt8(ascii: "_"), omittingEmptySubsequences: false)
+      return text.utf8.count <= 64 && text.utf8.count(where: digits.contains) <= 3
+        && words.allSatisfy { word in
+          (1...20).contains(word.count)
+            && word.allSatisfy { letters.contains($0) || digits.contains($0) }
+        }
     }
 
     private static func random() -> String {
