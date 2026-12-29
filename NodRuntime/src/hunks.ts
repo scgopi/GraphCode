@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, relative } from "node:path";
+import { askIDs } from "./askIDs";
 import { applyHunk, hunkHeader, hunks, hunkStats, type Hunk } from "./diff";
 import type { FileEdit } from "./engine";
 import type { EventLog } from "./eventLog";
@@ -42,7 +43,7 @@ export interface EditOutcome {
 export class HunkStager {
   private staged = new Map<string, StagedHunk>();
   private waiters = new Map<string, () => void>();
-  private nextID = 1;
+  private readonly nextID = askIDs();
 
   private readonly worktree: string;
 
@@ -158,7 +159,7 @@ export class HunkStager {
 
   private stage(file: string, hunk: Hunk, turn: number, auto: boolean, isNew: boolean): StagedHunk {
     const staged: StagedHunk = {
-      id: `h${this.nextID++}`,
+      id: this.nextID("h"),
       file,
       hunk,
       turn,
