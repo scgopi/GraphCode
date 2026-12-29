@@ -19,10 +19,14 @@ struct HostAutoUpdateTests {
     private var atWork = 0
     private var most = 0
     private var stamps: [ContinuousClock.Instant] = []
+    /// Ended, and the daemon has not said yet what it makes of it.
+    private var unsaid: Set<String> = []
+    private var afterShown: (@Sendable () async -> Void)?
 
     var tried: [String] { lock.withLock { log } }
     var mostAtOnce: Int { lock.withLock { most } }
     var times: [ContinuousClock.Instant] { lock.withLock { stamps } }
+    var isSettled: Bool { lock.withLock { atWork == 0 && unsaid.isEmpty } }
     func shown(_ host: String) -> [HostStatus.Update?] { lock.withLock { told[host] ?? [] } }
 
     /// Whatever is not given ends well.
@@ -42,12 +46,26 @@ struct HostAutoUpdateTests {
         return next
       }
       try? await Task.sleep(for: .milliseconds(20))
-      lock.withLock { atWork -= 1 }
+      lock.withLock {
+        atWork -= 1
+        if case .ended = answer { unsaid.insert(host) }
+      }
       return answer
     }
 
-    func show(_ update: HostStatus.Update?, _ host: String) {
-      lock.withLock { told[host, default: []].append(update) }
+    func show(_ update: HostStatus.Update?, _ host: String) async {
+      let next = lock.withLock {
+        told[host, default: []].append(update)
+        defer { afterShown = nil }
+        return afterShown
+      }
+      await next?()
+      lock.withLock { _ = unsaid.remove(host) }
+    }
+
+    /// Runs `body` when the daemon next shows something, before its pause can be over.
+    func whenShown(_ body: @escaping @Sendable () async -> Void) {
+      lock.withLock { afterShown = body }
     }
   }
 
@@ -66,7 +84,7 @@ struct HostAutoUpdateTests {
       return HostAutoUpdate(
         version: version, supportDirectory: directory, timing: timing,
         attempt: { [script] in await script.attempt($0) },
-        show: { [script] in script.show($0, $1) })
+        show: { [script] in await script.show($0, $1) })
     }
 
     func set(isOn: Bool) {
@@ -77,7 +95,7 @@ struct HostAutoUpdateTests {
 
     func tries(_ count: Int) async -> Bool {
       for _ in 0..<500 {
-        if script.tried.count >= count { break }
+        if script.tried.count >= count, script.isSettled { break }
         try? await Task.sleep(for: .milliseconds(10))
       }
       // Long enough for one too many.
@@ -302,11 +320,9 @@ struct HostAutoUpdateTests {
     try await withRig { rig in
       rig.script.answer(Self.one, Self.lost)
       let daemon = rig.daemon(pause: .milliseconds(200))
+      rig.script.whenShown { await daemon.wentAway(Self.one) }
       await daemon.answered(Self.one, version: Self.older)
-      for _ in 0..<200 where rig.script.tried.isEmpty {
-        try await Task.sleep(for: .milliseconds(5))
-      }
-      await daemon.wentAway(Self.one)
+      #expect(await rig.tries(1))
       try await Task.sleep(for: .milliseconds(400))
       #expect(rig.script.tried.count == 1)
       await daemon.answered(Self.one, version: Self.older)
@@ -318,12 +334,10 @@ struct HostAutoUpdateTests {
     try await withRig { rig in
       rig.script.answer(Self.one, Self.lost)
       let daemon = rig.daemon(pause: .milliseconds(400))
-      await daemon.answered(Self.one, version: Self.older)
-      for _ in 0..<200 where rig.script.tried.isEmpty {
-        try await Task.sleep(for: .milliseconds(5))
+      rig.script.whenShown {
+        await daemon.wentAway(Self.one)
+        await daemon.answered(Self.one, version: Self.older)
       }
-      try await Task.sleep(for: .milliseconds(40))
-      await daemon.wentAway(Self.one)
       await daemon.answered(Self.one, version: Self.older)
       #expect(await rig.tries(2))
       let times = rig.script.times
