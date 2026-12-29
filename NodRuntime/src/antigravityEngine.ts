@@ -2,10 +2,10 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
-import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
+import { AntigravityHome, isGuarded, OWN_RULES, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
-import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
@@ -29,11 +29,21 @@ export interface AntigravityOptions extends InstalledEngineOptions {
   patienceMs?: number;
 }
 
+interface Approval {
+  args: Params;
+  edit?: FileEdit;
+  before?: string;
+  /** Nod has nothing against it, and Antigravity decides. It may still ask the person. */
+  open?: ToolRequest;
+}
+
 interface Running {
   rpc: RpcChild;
   home: AntigravityHome;
   gate: Gate;
   commands: Commands;
+  /** Antigravity's Auto needs its command sandbox, which only a start can switch on. */
+  isSandboxed: boolean;
   /** The commands each conversation offers. */
   offered: Map<string, string[]>;
   /** What was said in conversations that are not the chat. */
@@ -55,7 +65,10 @@ export class AntigravityEngine extends AcpEngine {
   /** The turn whose model calls the hook has announced. */
   private announced?: AcpTurn;
   private asked = new Set<string>();
-  private approved = new Map<string, { args: Params; edit?: FileEdit }>();
+  private approved = new Map<string, Approval>();
+  /** Undefined until Antigravity was asked for its Auto. */
+  private offersAuto?: boolean;
+  private approvals: Approvals = "ask";
   /** What Nod's own tools answered, until Antigravity says that the call is done. */
   private answers: { tool: string; input: unknown; text: string }[] = [];
   private overdue = new Map<string, ReturnType<typeof setTimeout>>();
@@ -69,10 +82,17 @@ export class AntigravityEngine extends AcpEngine {
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];
+  private wantsSandbox = false;
+  private isSwitching = false;
   private usageSession?: string;
 
   constructor(protected override readonly options: AntigravityOptions = {}) {
     super(options);
+  }
+
+  /** Nod's own rules stand in where Antigravity does not decide. */
+  get readsByRule(): boolean {
+    return this.approvals === "ask";
   }
 
   // MARK: Opening
@@ -81,7 +101,11 @@ export class AntigravityEngine extends AcpEngine {
     if (this.distrusted) throw this.distrusted;
     const servers = projectServers(start.cwd);
     if (servers) throw new EngineStop({ kind: "engineUnavailable", message: startsServers(servers) });
-    this.running = await this.launch();
+    // Only a start that is meant for Auto finds Antigravity's own rules, any later one the strict ones.
+    const isForAuto = this.wantsSandbox;
+    this.wantsSandbox = false;
+    this.approvals = "ask";
+    this.running = await this.launch(isForAuto);
     this.rpc = this.running.rpc;
     this.attach(this.running);
     this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? [], (tool, input, text) => this.answers.push({ tool, input, text }));
@@ -95,7 +119,7 @@ export class AntigravityEngine extends AcpEngine {
     return this.begin();
   }
 
-  private async launch(): Promise<Running> {
+  private async launch(isSandboxed = false): Promise<Running> {
     const home = new AntigravityHome(this.options.home);
     home.prepare();
     const gate = openGate({
@@ -107,13 +131,13 @@ export class AntigravityEngine extends AcpEngine {
     const foreign = Object.keys(process.env).filter((name) => /^(GEMINI|GOOGLE_|ANTIGRAVITY|AGY_)/.test(name) && name !== "AGY_CLI_DISABLE_AUTO_UPDATE");
     const rpc = new RpcChild(
       this.program,
-      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null"],
+      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${OWN_RULES}`] : [])],
       home.empty,
       { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
     );
     const commands = new Commands(rpc.child.pid ?? -1);
     const running: Running = {
-      rpc, home, gate, commands,
+      rpc, home, gate, commands, isSandboxed,
       offered: new Map(),
       aside: new Map(),
       close: async () => {
@@ -356,10 +380,16 @@ export class AntigravityEngine extends AcpEngine {
   protected override hear(update: Params): void {
     const turn = this.active;
     const kind: string = update.sessionUpdate;
-    if (kind === "current_mode_update" && update.currentModeId !== "default") return this.distrust("Antigravity changed to a mode in which it does not ask.");
+    if (kind === "current_mode_update") {
+      if (!this.expects(update.currentModeId)) return this.distrust(OTHER_MODE);
+      if (update.currentModeId === "default" && this.approvals === "auto" && !this.isSwitching) this.leftAuto();
+    }
     if (kind === "config_option_update") {
       this.choices = update.configOptions ?? this.choices;
-      if ((this.choice("mode")?.currentValue ?? "default") !== "default") return this.distrust("Antigravity changed to a mode in which it does not ask.");
+      // This can still name the mode before a change, so it says nothing about having left Auto.
+      const mode = this.choice("mode")?.currentValue ?? "default";
+      const isLate = mode === "auto" && this.running?.isSandboxed;
+      if (!isLate && !this.expects(mode)) return this.distrust(OTHER_MODE);
     }
     if (!turn || turn.isCompacting) return super.hear(update);
     if (kind === "usage_update") {
@@ -438,17 +468,20 @@ export class AntigravityEngine extends AcpEngine {
 
   private async judge(turn: AcpTurn, id: string, tool: string, args: Params): Promise<Refusal> {
     if (EDITS.has(tool)) return this.judgeEdit(turn, id, tool, args);
-    const intent = intentOf(tool, args, this.start_.cwd);
+    const intent = intentOf(tool, args, this.start_.cwd, this.running!.isSandboxed);
     if (typeof intent === "string") return intent;
-    if (intent) {
-      const verdict = await turn.callbacks.authorize({ intent });
-      if (!verdict.allow) return this.refused(verdict);
-      if (intent.kind === "shell") {
-        turn.commandsSince ??= Date.now();
-        this.running?.commands.watch();
-      }
+    const request = intent && { intent };
+    if (!request || request.intent.kind === "read") {
+      this.approved.set(id, { args, ...(request && this.approvals === "auto" ? { open: request } : {}) });
+      return undefined;
     }
-    this.approved.set(id, { args });
+    const verdict = await this.authorize(turn, request);
+    if (!verdict.allow) return this.refused(verdict);
+    if (request.intent.kind === "shell") {
+      turn.commandsSince ??= Date.now();
+      this.running?.commands.watch();
+    }
+    this.approved.set(id, { args, ...(verdict.next ? { open: request } : {}) });
     return undefined;
   }
 
@@ -462,11 +495,17 @@ export class AntigravityEngine extends AcpEngine {
     }
     if (isGuarded(edit.path, this.running!.home.path)) return "Nod does not let you change this file: it decides what may run without asking.";
     const before = readOr(edit.path);
-    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edit.path }, edits: [edit] });
+    const request: ToolRequest = { intent: { kind: "edit", path: edit.path }, edits: [edit] };
+    const verdict = await this.authorize(turn, request);
     if (!verdict.allow) return this.refused(verdict);
-    if (readOr(edit.path) !== before) return "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
-    this.approved.set(id, { args, edit });
+    if (readOr(edit.path) !== before) return CHANGED;
+    this.approved.set(id, { args, edit, before, ...(verdict.next ? { open: request } : {}) });
     return undefined;
+  }
+
+  /** In Auto Nod looks first, and leaves to Antigravity what it has nothing against. */
+  private authorize(turn: AcpTurn, request: ToolRequest): Promise<Authorization> {
+    return turn.callbacks.authorize({ ...request, provider: this.approvals === "auto" ? { mode: "auto", isUndecided: true } : IN_ASK });
   }
 
   private refused({ interrupt, message }: { message: string; interrupt?: boolean }): Refusal {
@@ -477,9 +516,27 @@ export class AntigravityEngine extends AcpEngine {
   /** Antigravity's own question comes after the hook's, about the same call. */
   protected async permit({ sessionId, toolCall }: Params): Promise<string> {
     if (sessionId !== this.session || !this.active || this.active.isInterrupted) return "deny";
+    const turn = this.active;
     const approval = this.approved.get(toolCall.toolCallId);
-    if (approval && Bun.deepEquals(approval.args, toolCall.rawInput ?? {})) return "allow";
-    this.distrust(`Antigravity wanted to do “${toolCall.title}”, which is not what Nod was asked about.`);
+    if (!approval || !Bun.deepEquals(approval.args, toolCall.rawInput ?? {})) {
+      this.distrust(`Antigravity wanted to do “${toolCall.title}”, which is not what Nod was asked about.`);
+      return "deny";
+    }
+    if (!approval.open) return "allow";
+    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: approval.args.BypassSandbox === true ? "Antigravity wants to run this outside its sandbox, where it can reach everything you can." : "Antigravity asks you about this one." } } });
+    if (turn !== this.active || turn.isInterrupted) return "deny";
+    if (verdict.allow) {
+      if (approval.edit && readOr(approval.edit.path) !== approval.before) {
+        this.say(turn, [{ type: "text", text: CHANGED }]);
+        return "deny";
+      }
+      approval.open = undefined;
+      return "allow";
+    }
+    this.approved.delete(toolCall.toolCallId);
+    if (verdict.interrupt) void this.interrupt();
+    // Antigravity tells its model only that it was refused, not what the person said.
+    else this.say(turn, [{ type: "text", text: verdict.message }]);
     return "deny";
   }
 
@@ -494,7 +551,11 @@ export class AntigravityEngine extends AcpEngine {
     this.approved.delete(id);
     if (this.active?.isInterrupted) return;
     if (!this.asked.has(id) || (status === "completed" && !approval)) return this.distrust(`Antigravity did “${title}” without asking.`);
-    if (status === "completed" && approval?.edit && readOr(approval.edit.path) !== approval.edit.after) this.distrust(`${basename(approval.edit.path)} is not what you approved.`);
+    if (status === "completed" && approval?.edit && readOr(approval.edit.path) !== approval.edit.after) return this.distrust(`${basename(approval.edit.path)} is not what you approved.`);
+    if (status !== "completed" || !approval?.open || !approval.edit || !this.active) return;
+    const { path, after } = approval.edit;
+    const note = this.active.callbacks.edited([{ path, before: approval.before, after }]);
+    if (note) this.say(this.active, [{ type: "text", text: note }]);
   }
 
   private async askPerson({ sessionId, toolCallId, requestedSchema }: Params): Promise<Params> {
@@ -531,6 +592,64 @@ export class AntigravityEngine extends AcpEngine {
     this.choices = configOptions ?? this.choices;
     if (this.choice(id)?.currentValue !== value) throw new Error(`Antigravity did not change to ${value}.`);
     if (id === "model") this.model = value;
+  }
+
+  async setApprovals(approvals: Approvals): Promise<string | undefined> {
+    if (approvals === "auto") return this.toAuto();
+    if (this.approvals === "auto") await this.switchMode("default");
+    this.approvals = "ask";
+    if (this.running?.isSandboxed && !this.active) await this.reopen(false);
+    return undefined;
+  }
+
+  private async toAuto(): Promise<string | undefined> {
+    if (this.approvals === "auto") return undefined;
+    if (this.offersAuto === false) return NO_AUTO;
+    if (!this.running?.isSandboxed && this.active) return "Auto begins with your next message.";
+    try {
+      if (!this.running?.isSandboxed) await this.reopen(true);
+      this.offersAuto = (this.choice("mode")?.options ?? []).some(({ value }: Params) => value === "auto");
+      if (!this.offersAuto) throw new Error(NO_AUTO);
+      await this.switchMode("auto");
+      return undefined;
+    } catch (error) {
+      if (!this.active) await this.reopen(false);
+      return (error as Error).message;
+    }
+  }
+
+  private async switchMode(mode: "auto" | "default"): Promise<void> {
+    this.isSwitching = true;
+    if (mode === "auto") this.approvals = "auto";
+    try {
+      await this.choose("mode", mode);
+    } catch (error) {
+      if (mode === "auto") this.approvals = "ask";
+      throw error;
+    } finally {
+      this.isSwitching = false;
+    }
+  }
+
+  private expects(mode: string): boolean {
+    return mode === "default" || (mode === "auto" && this.approvals === "auto");
+  }
+
+  private leftAuto(): void {
+    this.approvals = "ask";
+    this.onProblem?.("Antigravity left its Auto, so Nod asks you for the rest of this turn.");
+  }
+
+  /** The same conversation in a new start of the program. */
+  private async reopen(isSandboxed: boolean): Promise<void> {
+    const { isEmpty, endMark } = this;
+    this.approvals = "ask";
+    this.wantsSandbox = isSandboxed;
+    this.lost();
+    await this.shut();
+    this.start_.resumeMark = endMark;
+    await this.ready();
+    this.isEmpty = isEmpty;
   }
 
   async setModel(model: string): Promise<void> {
@@ -580,6 +699,10 @@ const MAY_STILL_RUN =
   "Antigravity is gone, and Nod could not find out whether a command it started still runs. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const REFUSALS =
   'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
+const OTHER_MODE = "Antigravity changed to a mode in which it does not ask.";
+const CHANGED = "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
+const IN_ASK = { mode: "ask" } as const;
+const NO_AUTO = "Antigravity does not offer its own Auto to your sign-in, so this chat stays on Ask. Commands that only read, and everyday work with git, still run without a question.";
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>
@@ -642,10 +765,10 @@ function said({ content, rawOutput }: Params): Params[] {
 
 const COMMAND_FIELDS = new Set(["CommandLine", "Cwd", "WaitMsBeforeAsync", "IsDaemon", "NotificationTimeoutSeconds", "toolSummary"]);
 
-function commandProblem(args: Params): string | undefined {
+function commandProblem(args: Params, isSandboxed: boolean): string | undefined {
   if (typeof args.CommandLine !== "string") return "This command is not complete, so it was not run.";
   if (args.Cwd !== undefined && !(typeof args.Cwd === "string" && isAbsolute(args.Cwd))) return "Cwd has to be a full path, so this was not run.";
-  const unknown = Object.keys(args).filter((name) => !COMMAND_FIELDS.has(name));
+  const unknown = Object.keys(args).filter((name) => !COMMAND_FIELDS.has(name) && !(isSandboxed && name === "BypassSandbox" && typeof args[name] === "boolean"));
   return unknown.length > 0 ? `Nod does not know what ${unknown.join(", ")} does to a command, so it was not run. Leave it out.` : undefined;
 }
 
@@ -653,13 +776,14 @@ function commandProblem(args: Params): string | undefined {
 const commandIn = ({ CommandLine, Cwd }: Params, cwd: string): string => inFolder(String(CommandLine), typeof Cwd === "string" ? Cwd : undefined, cwd);
 
 /** What a tool wants to do; undefined for one that only looks or asks, and words for one Nod does not let through. */
-function intentOf(tool: string, args: Params, cwd: string): ToolRequest["intent"] | string | undefined {
+function intentOf(tool: string, args: Params, cwd: string, isSandboxed: boolean): ToolRequest["intent"] | string | undefined {
   switch (tool) {
     case "read_file":
+      return { kind: "read", path: String(args.Path) };
     case "ask_question":
       return undefined;
     case "run_command":
-      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd), cwd };
+      return commandProblem(args, isSandboxed) ?? { kind: "shell", command: commandIn(args, cwd), cwd, ...(args.BypassSandbox === true ? { leavesSandbox: true } : {}) };
     case "manage_task":
       return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
   }

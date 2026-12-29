@@ -222,19 +222,21 @@ describe("everyday work in the project", () => {
     git(folderOf, "worktree", "remove", own);
   });
 
-  test("a chat remembers what it made from one command to the next", async () => {
+  test.each([["Nod decides", undefined], ["the provider has no Auto", { mode: "ask" as const }]])("a chat remembers what it made from one command to the next, where %s", async (_, provider) => {
     const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-reads-")), "events.jsonl"));
-    const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: folderOf, projectPath: folderOf, unattended: false, log, auto: { judge: async () => '{"decision":"ask","reason":""}', task: () => "" } });
+    const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: folderOf, projectPath: folderOf, unattended: false, log, readsByRule: () => true, auto: { judge: async () => '{"decision":"ask","reason":""}', task: () => "" } });
     const own = join(folderOf, "worktrees/kept");
     const HOME = process.env.HOME;
     process.env.HOME = home;
     try {
-      expect(await g.check({ kind: "shell", command: `git -C ${folderOf} worktree add -b feat/kept ${own}` })).toMatchObject({ verdict: "allow" });
+      expect(await g.check({ kind: "shell", command: `git -C ${folderOf} worktree add -b feat/kept ${own}` }, provider)).toMatchObject({ verdict: "allow" });
       git(folderOf, "worktree", "add", "-q", "-b", "feat/kept", own);
-      expect(await Promise.race([g.check({ kind: "shell", command: `git -C ${own} commit -m x` }), tick().then(() => "asked")])).toMatchObject({ verdict: "allow" });
+      expect(await Promise.race([g.check({ kind: "shell", command: `git -C ${own} commit -m x` }, provider), tick().then(() => "asked")])).toMatchObject({ verdict: "allow" });
     } finally {
       process.env.HOME = HOME;
       g.denyAll();
+      git(folderOf, "worktree", "remove", own);
+      git(folderOf, "branch", "-D", "feat/kept");
     }
   });
 

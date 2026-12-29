@@ -55,15 +55,9 @@ export async function decideAutomatically(
     needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
-  if (request.kind === "shell" || (request.kind === "network" && !request.isAddress)) {
-    const read = routineRead(request.subject, request);
-    if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
-    const work = routineWork(request.subject, request);
-    if (work) return { decision: "allow", reason: `By rule, it is everyday work here: ${work}.` };
-  }
-  if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
-    return { decision: "allow", reason: "Reads this project's GraphCode mail." };
-  }
+  const isCommand = request.kind === "shell" || (request.kind === "network" && !request.isAddress);
+  const known = isCommand ? knownByRule(request.subject, request) : undefined;
+  if (known) return { decision: "allow", reason: known };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const answer = await Promise.race([
@@ -78,6 +72,16 @@ export async function decideAutomatically(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Why a command runs by rule, or undefined when it is not known to only read, or to be everyday work. */
+export function knownByRule(command: string, at: ReadContext): string | undefined {
+  if (needsHuman("shell", command, at)) return undefined;
+  const read = routineRead(command, at);
+  if (read) return `By rule, it only reads: ${read}.`;
+  const work = routineWork(command, at);
+  if (work) return `By rule, it is everyday work here: ${work}.`;
+  return at.projectPath && isOwnMailRead(command, at.projectPath) ? "Reads this project's GraphCode mail." : undefined;
 }
 
 const privateReason = (word: string) => `“${word.length > 80 ? `${word.slice(0, 79)}…` : word}” can hold sign-ins or other private data.`;

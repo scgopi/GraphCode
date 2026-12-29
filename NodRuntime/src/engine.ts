@@ -76,7 +76,7 @@ export interface ProviderReview {
 }
 
 export type Authorization =
-  | { allow: true; byPerson?: boolean }
+  | { allow: true; byPerson?: boolean; /** The engine asked before its provider did, which decides now. */ next?: "provider" }
   /** `interrupt` ends the turn too — an unattended loop that hit a question it can't ask. */
   | { allow: false; message: string; interrupt?: boolean };
 
@@ -186,6 +186,8 @@ export interface Engine {
   setApprovals?(approvals: Approvals): Promise<string | undefined>;
   /** In Auto the provider lets steps through that Nod never hears of. */
   readonly decidesAlone?: boolean;
+  /** Its Auto is not to be had yet, so with Auto switched on Nod's own rules let plain reads and everyday work run. */
+  readonly readsByRule?: boolean;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */

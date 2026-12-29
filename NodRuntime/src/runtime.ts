@@ -19,8 +19,8 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { holdsOneOf, isInOneOf, ownFolders } from "./ownFolders";
-import { PermissionGate, realPath, type ProviderStep } from "./permissions";
+import { holdsOneOf, isInOneOf, ownFolders, providerHomes } from "./ownFolders";
+import { isInside, PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
@@ -234,8 +234,9 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
-      isOwnFile: (path) => isInOneOf(this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)), path),
+      isOwnFile: (path) => isInOneOf(isInside(options.cwd, path) ? this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)) : [...this.ownFolders, ...providerHomes()], path),
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
+      readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       unattended: this.unattended,
       log,
@@ -1040,6 +1041,10 @@ export class NodRuntime {
     switch (verdict.verdict) {
       case "allow":
         return { allow: true, ...(verdict.byPerson ? { byPerson: true } : {}) };
+      case "open": {
+        const refused = request.edit && (await this.withOtherChats(request.edit, turn));
+        return refused ?? { allow: true, next: "provider" };
+      }
       case "deny":
         return { allow: false, message: verdict.message };
       case "fail":
@@ -1077,12 +1082,12 @@ export class NodRuntime {
   private get whyNoAuto(): string | undefined {
     const { shell, network, messagesOtherLoops } = this.settings();
     if (this.holdsOwnFolder) return "This project folder holds GraphCode's own folder, where its settings are. Auto could change them, so Nod asks you.";
-    // Such an Auto runs commands without a word to Nod, so what Nod always refuses or shows first needs Ask.
-    if (!this.options.engine.decidesAlone) return undefined;
-    if (shell === "never" || network === "never") return "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you.";
+    // A message can hide in a longer command, where nothing would hold it back.
     if (messagesOtherLoops === "never") return "Your settings never allow messages to other loops. Auto here could not hold to that, so Nod asks you.";
     if (messagesOtherLoops !== "send") return "Your settings show you messages to other loops first. Auto here could not hold to that, so Nod asks you.";
-    return undefined;
+    // Such an Auto runs commands without a word to Nod, so what Nod always refuses needs Ask.
+    const isRefused = shell === "never" || network === "never";
+    return isRefused && this.options.engine.decidesAlone ? "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you." : undefined;
   }
 
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
@@ -1140,17 +1145,27 @@ export class NodRuntime {
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
     }
+    let isOpen = true;
     for (const { path } of edits) {
       const verdict = await this.authorizeOne({ intent: { kind: "edit", path }, provider });
-      if (verdict) return verdict;
+      if (!verdict.allow) return verdict;
+      isOpen &&= verdict.next === "provider";
+    }
+    if (isOpen) {
+      for (const edit of edits) {
+        const refused = await this.withOtherChats(edit, turn);
+        if (refused) return refused;
+      }
+      return { allow: true, next: "provider" };
     }
     return this.stage(edits, turn, auto);
   }
 
-  private async authorizeOne(request: ToolRequest): Promise<Authorization | undefined> {
+  private async authorizeOne(request: ToolRequest): Promise<Authorization> {
     this.deciding += 1;
     const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
-    if (verdict.verdict === "allow" || verdict.verdict === "stage") return undefined;
+    if (verdict.verdict === "open") return { allow: true, next: "provider" };
+    if (verdict.verdict === "allow" || verdict.verdict === "stage") return { allow: true };
     if (verdict.verdict === "fail") this.fail({ kind: "permissionUnavailable", message: verdict.message });
     return { allow: false, message: verdict.message, ...(verdict.verdict === "fail" ? { interrupt: true } : {}) };
   }

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
+import { decideAutomatically, isPlainRead, isProtected, knownByRule, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { Approvals, ProviderReview } from "./engine";
 import type { EventLog } from "./eventLog";
 import { onlySendsMessages } from "./graphcodeLine";
@@ -16,8 +16,11 @@ import type { Ask, NodSettings } from "./settings";
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
   | { kind: "read"; path?: string; /** Words for the person when it is no file. */ what?: string }
-  /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
-  | { kind: "shell"; command: string; cwd?: string }
+  /**
+   * `cwd` where each command gets a new shell; without it, one shell goes on through them all.
+   * An "always" for a command in the provider's sandbox says nothing about the same one outside it.
+   */
+  | { kind: "shell"; command: string; cwd?: string; leavesSandbox?: boolean }
   | { kind: "fetch"; url: string }
   | { kind: "edit"; path: string }
   | { kind: "mcp"; server: string; tool: string }
@@ -36,10 +39,14 @@ export interface ProviderStep {
   needsPerson?: boolean;
   /** What the turn this step belongs to was begun in, where that lasts until it ends. */
   mode?: Approvals;
+  /** The provider decides after Nod: only what Nod refuses, or knows already, is settled here. */
+  isUndecided?: boolean;
 }
 
 export type GateVerdict =
   | { verdict: "allow"; byPerson?: boolean }
+  /** Nod has nothing against it, so it is the provider's to decide. */
+  | { verdict: "open" }
   /** An edit inside the worktree: allowed, but through the hunk stager. */
   | { verdict: "stage" }
   | { verdict: "deny"; message: string }
@@ -64,6 +71,8 @@ export interface GateOptions {
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
   readsFreely?: () => boolean;
+  /** Whether Nod's own rules let plain reads and everyday work run, for a provider whose Auto is not to be had. */
+  readsByRule?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -91,9 +100,9 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
-  /** What an earlier command may have left behind in a shell that goes on. */
   /** The worktrees this chat made by rule, and their branches. */
   private readonly made = new Map<string, string>();
+  /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
   private stops = 0;
@@ -119,7 +128,7 @@ export class PermissionGate {
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
       };
     }
-    if (provider) return this.followProvider(intent, provider, settings);
+    if (provider) return this.followProvider(intent, provider, settings, shell);
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -168,21 +177,28 @@ export class PermissionGate {
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
     const asksPerson = isPlanning && intent.kind === "mcp";
     const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
+    const isOpen = isUndecided && isAuto;
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
-      const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
+      const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, made: this.made, ...shell }) : undefined;
+      if (read) {
+        this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
+        return { verdict: "allow" };
+      }
+      if (isOpen && !asksPerson) return { verdict: "open" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };
@@ -192,7 +208,13 @@ export class PermissionGate {
         if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
         return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
-        if (!isInside(this.options.worktree, intent.path)) {
+        const isIn = isInside(this.options.worktree, intent.path);
+        if (isOpen && (isIn || settings.editsOutsideWorktree !== "never") && this.controlsWhatRuns(intent.path)) {
+          const asked = await this.askPerson("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.", "never");
+          return asked.verdict === "allow" ? { verdict: "stage" } : asked;
+        }
+        if (isOpen && isIn) return { verdict: "open" };
+        if (!isIn) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
         // Shown for review, which is the person's answer.

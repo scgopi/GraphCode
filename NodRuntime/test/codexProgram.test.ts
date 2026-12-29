@@ -8,7 +8,7 @@ import { findProgram, readVersion, versionFit, programs, type Surroundings } fro
 import { EditClaims } from "../src/editClaims";
 import { RpcError } from "../src/rpc";
 import { defaultSettings, type NodSettings } from "../src/settings";
-import { besidePricing, chat, folder, type Person } from "./engineChat";
+import { besidePricing, chat, folder, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, inOrder, review, scriptedModel, type Step } from "./scriptedModel";
 
@@ -445,11 +445,6 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("failure")).toHaveLength(1);
     expect(c.has("x.txt")).toBe(false);
   });
-
-  const switching = (first: "auto" | "reviewHunks") => {
-    const settings = { ...defaultSettings, shellAllowlist: [], editsInWorktree: first as "auto" | "reviewHunks" };
-    return { settings, options: { currentSettings: () => settings } };
-  };
 
   test("changed to Ask in the middle of a turn, it stops and goes on asking", async () => {
     const { settings, options } = switching("auto");

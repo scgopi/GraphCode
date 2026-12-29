@@ -27,6 +27,12 @@ export interface AgyStandIn {
   /** What a conversation offers, in place of the commands of Nod's agent. */
   offers?: string[] | null;
   mode?: string;
+  /** Whether it offers its own Auto, as it does only with its command sandbox on. */
+  offersAuto?: boolean;
+  /** Whether it offers its Auto and then does not change to it. */
+  refusesAuto?: boolean;
+  /** Whether it ends at a start with its command sandbox. */
+  breaksInAuto?: boolean;
   models?: { value: string; name: string }[];
   /** Whether the hook does not run before the model is asked. */
   isSilent?: boolean;
@@ -48,7 +54,8 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const log = (entry: object) => appendFileSync(logFile, JSON.stringify(entry) + "\n");
   const option = (name: string) => process.argv.find((arg) => arg.startsWith(`--${name}=`))!.slice(name.length + 3);
   const home = option("gemini-dir");
-  log({ started: process.argv.slice(2), cwd: process.cwd(), env: process.env, settings: JSON.parse(readFileSync(join(home, "antigravity-cli/settings.json"), "utf8")) });
+  log({ started: process.argv.slice(2), cwd: process.cwd(), env: process.env, settings: JSON.parse(readFileSync(join(home, "antigravity-cli", process.argv.find((arg) => arg.startsWith("--cli_dir_name="))?.split("=")[1] ?? "", "settings.json"), "utf8")) });
+  if (setup.breaksInAuto && process.argv.includes("--sandbox")) process.exit(3);
 
   /** A file in the project wins over the one in Nod's folder. */
   const agentIn = (cwd: string) => {
@@ -74,7 +81,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const choices = () => [
     { id: "model", currentValue: values.model, options: models },
     { id: "thought_level", currentValue: values.thought_level, options: ["low", "medium", "high", "xhigh"].map((value) => ({ value, name: value })) },
-    { id: "mode", currentValue: values.mode, options: [] },
+    { id: "mode", currentValue: values.mode, options: setup.offersAuto && process.argv.includes("--sandbox") ? [{ value: "default" }, { value: "auto" }] : [{ value: "default" }] },
   ];
 
   const request = (method: string, params: object) =>
@@ -172,6 +179,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
       case "session/resume":
         return opened(params.sessionId);
       case "session/set_config_option":
+        if (setup.refusesAuto && params.value === "auto") return send({ id, error: { code: -32603, message: "Auto is not rolled out to you yet" } });
         values[params.configId] = params.value;
         return send({ id, result: { configOptions: choices() } });
       case "session/prompt": {
