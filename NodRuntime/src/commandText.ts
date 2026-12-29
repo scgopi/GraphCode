@@ -17,10 +17,12 @@ export interface Quiet {
 
 /** What a shell does itself, and that can make a name mean something else in the rest of the line. */
 const ownWords = new Set(
-  "alias autoload bind bindkey builtin command compdef coproc declare disable emulate enable eval exec export fc float function functions getopts hash history integer let local mapfile noglob popd print pushd read readarray readonly rehash return sched set setopt shift shopt source . trap typeset unalias unfunction unhash unset unsetopt vared zcompile zle zmodload zstyle nocorrect time chdir".split(" "),
+  "alias autoload bind bindkey builtin command compdef coproc declare disable emulate enable eval exec export fc float function functions getopts hash history integer let local mapfile noglob popd print pushd r read readarray readonly rehash return sched set setopt shift shopt source . trap typeset unalias unfunction unhash unset unsetopt vared zcompile zle zmodload zstyle nocorrect time chdir".split(" "),
 );
-/** Programs that start nothing they are given, though they write. */
-const writers = new Set(["mkdir", "touch", "cp", "mv", "ln", "chmod"]);
+/** Programs that start nothing they are given, though they write, and their options that name no other place. */
+const writers: Record<string, RegExp> = { mkdir: /^-[pv]+$/, touch: /^-[acm]+$/, cp: /^-[aRrpfnv]+$/, mv: /^-[fnv]+$/, ln: /^-[sfnv]+$/, chmod: /^-[Rv]+$/ };
+/** What may run words that it reads from a file, a list or a history. */
+const startsWords = /(^|[\s/=!'"])((ba|z|da|k|fi|c|tc)?sh|xargs|parallel|env|eval|exec|python[\d.]*|perl|ruby|node|deno|bun|php|lua|tclsh|osascript|swift|busybox|vim?|ed|ex)(?=$|[\s'";])/;
 
 /**
  * `git commit -m "$(cat <<'EOF' …)"`: a quoted heredoc is text. Old versions of bash read quotes
@@ -59,14 +61,17 @@ export function withoutText(line: string, context: ReadContext): Quiet {
     if (reads[i] !== undefined) return { text, still: new Set(args), startsNothing: true };
     if (name === "awk") return isPlainAwk(args) ? { text, still: new Set(args), startsNothing: true } : undefined;
     if (name === "curl") return { text, still: new Set(args.filter((word) => /^https?:\/\//.test(word.text))), startsNothing: false };
-    if (writers.has(name)) {
+    if (Object.hasOwn(writers, name)) {
       const files = args.filter((word) => !word.text.startsWith("-"));
-      return hasMoved || !files.every((word) => isOrdinary(word, at)) ? undefined : { text, still: new Set(files), startsNothing: false };
+      return hasMoved || !args.every((word) => files.includes(word) || writers[name]!.test(word.text)) || !files.every((word) => isOrdinary(word, at)) ? undefined : { text, still: new Set(files), startsNothing: false };
     }
     return textWords(words) ? { text, still: text, startsNothing: true } : undefined;
   });
 
   const isFedOn = (i: number): boolean => parts[i + 1]?.after === "|" && (!known[i + 1]?.startsNothing || isFedOn(i + 1));
+  // A commit, a file's name or a comment stays, and another part of the line can read it back.
+  const keeps = parts.some((_, i) => known[i] && reads[i] === undefined);
+  if (keeps && parts.some(({ words }, i) => (parts[i + 1]?.after === "|" && isFedOn(i)) || (!known[i] && words.some(({ text }) => startsWords.test(text))))) return whole;
   const texts = new Set<Word>();
   const stills = new Set<Word>();
   known.forEach((part, i) => {

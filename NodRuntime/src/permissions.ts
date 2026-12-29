@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { askIDs } from "./askIDs";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
 import type { Said } from "./personWords";
@@ -66,7 +67,7 @@ export class PermissionGate {
   private sessionAllowed = new Set<string>();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
-  private nextID = 1;
+  private readonly nextID = askIDs();
   private stops = 0;
   private declinedInARow = 0;
   private declinedInAll = 0;
@@ -202,7 +203,7 @@ export class PermissionGate {
         message: `This loop runs unattended and cannot stop to ask: ${describe(kind)} \`${subject}\`. ${reason}`,
       };
     }
-    const askID = `p${this.nextID++}`;
+    const askID = this.nextID("p");
     const decision = await new Promise<NodPermissionDecision>((resolve) => {
       this.asks.set(askID, { kind, subject, resolve });
       this.options.log.append({
