@@ -69,7 +69,8 @@ enum FeatureRamps {
       case .mailroom: return ["beta": 100, "stable": 100]
       case .codespaceMultiplex: return ["beta": 100, "stable": 0]
       case .nod: return ["beta": 100, "stable": 0]
-      case .nodCodexPlan, .nodOpenCode, .nodAntigravity: return ["beta": 0, "stable": 0]
+      case .nodCodexPlan, .nodAntigravity: return ["beta": 100, "stable": 0]
+      case .nodOpenCode: return ["beta": 0, "stable": 0]
       case .sessionNaming: return ["beta": 100, "stable": 0]
       case .remoteDaemons: return ["beta": 100, "stable": 100]
       }

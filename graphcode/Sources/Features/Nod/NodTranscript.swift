@@ -14,6 +14,8 @@ struct NodTranscript: Equatable {
     var engine: NodEngine
     var model: String
     var conversationID: String
+    /// Which Nod it runs. `nil` from releases that did not say.
+    var program: String?
   }
 
   struct Turn: Equatable, Identifiable {
@@ -139,6 +141,10 @@ struct NodTranscript: Equatable {
   /// Accepted with `delivery: queue` while a turn was running; each one starts a turn of
   /// its own once the current one ends.
   var queued: [NodEvent.UserMessage] = []
+  /// From other loops, and starts no turn: it goes along with the person's next message.
+  var forPerson: [NodEvent.UserMessage] = []
+  /// The message of the running turn, when the turn is in the log before it.
+  private var awaited: String?
   /// The queued message the person is changing: it keeps its place and does not start.
   var heldMessage: String?
   /// What the runtime said it can do. `nil` from one that is older than the message.
@@ -211,7 +217,7 @@ struct NodTranscript: Equatable {
     case .rewound(let rewound): rewind(rewound)
     case .activity(let activity): self.activity = activity.line
     case .options(let options): self.options = options
-    case .queueChanged(let queue): replaceQueue(queue.items)
+    case .queueChanged(let queue): replaceQueue(queue)
     case .failure(let failure): self.failure = failure
     default: return false
     }
@@ -275,15 +281,19 @@ struct NodTranscript: Equatable {
       usage?.planLeft = nil
     }
     session = Session(
-      engine: started.engine, model: started.model, conversationID: started.conversationID)
+      engine: started.engine, model: started.model, conversationID: started.conversationID,
+      program: started.program)
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 
   private mutating func startTurn(_ started: NodEvent.TurnStarted, at date: Date) {
     closeRunningTurn(at: date)
     var turn = Turn(number: started.turn, origin: started.origin, startedAt: date)
-    if started.origin.carriesPrompt, !queued.isEmpty {
-      turn.prompt = queued.removeFirst()
+    turn.prompt = takePrompt(of: started)
+    awaited = turn.prompt == nil ? started.messageID : nil
+    turn.items = forPerson.map { .steer($0) }
+    forPerson = []
+    if turn.prompt != nil {
       if turn.prompt?.id == heldMessage { heldMessage = nil }
       turn.replaces = nextReplaces
       nextReplaces = nil
@@ -363,13 +373,19 @@ struct NodTranscript: Equatable {
       turns[index].items.append(.steer(message))
       return
     }
-    if let index = runningTurnIndex, turns[index].prompt == nil, turns[index].items.isEmpty,
-      turns[index].origin.carriesPrompt
+    if let index = runningTurnIndex, turns[index].prompt == nil,
+      awaited == message.id
+        || awaited == nil && turns[index].items.isEmpty && turns[index].origin.carriesPrompt
     {
       turns[index].prompt = message
+      awaited = nil
       return
     }
-    queued.append(message)
+    if session?.engine == .antigravity, message.isFromOthers {
+      forPerson.append(message)
+    } else {
+      queued.append(message)
+    }
   }
 
   private mutating func appendText(_ text: NodEvent.AssistantText) {

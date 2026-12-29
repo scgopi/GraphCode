@@ -9,9 +9,9 @@ import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedModel, type Step } from "./scriptedModel";
 
-/** The real Codex, when this Mac has it, against a scripted model: no account and no cost. */
-const program = findProgram("codex");
-const fits = program ? versionFit(await readVersion(program), programs.codex) === "tested" : false;
+/** The real Codex, when this Mac has it, against a scripted model: no account and no cost. scripts/check-codex.sh names another one. */
+const program = process.env.NOD_CODEX ?? findProgram("codex");
+const fits = process.env.NOD_CODEX ? true : program ? versionFit(await readVersion(program), programs.codex) === "tested" : false;
 
 const at: Surroundings = { isSwitchedOn: () => true, find: () => program, version: async () => programs.codex.tested };
 const run = (code: string): Step => ({ run: code });
@@ -85,6 +85,20 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch no.txt"]);
     expect(c.has("no.txt")).toBe(false);
     expect(humanWords(c.model.requests[1]).at(-1)).toContain("The human denied this");
+  });
+
+  test("a command knows the workspace and the loop it belongs to", async () => {
+    const loop = { GRAPHCODE_SUPPORT_DIR: "/tmp/another workspace", ZMX_SESSION: "graphcode-1" };
+    const before = Object.keys(loop).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, loop);
+    try {
+      const c = codex([shell('echo "$GRAPHCODE_SUPPORT_DIR+$ZMX_SESSION" > seen.txt')], allow);
+      await c.runtime.start("go");
+      await c.runtime.whenIdle();
+      expect(c.read("seen.txt")).toBe("/tmp/another workspace+graphcode-1\n");
+    } finally {
+      for (const [name, value] of before) value === undefined ? delete process.env[name] : (process.env[name] = value);
+    }
   });
 
   test("an approved command runs, asked once, whether it starts in the sandbox or not", async () => {

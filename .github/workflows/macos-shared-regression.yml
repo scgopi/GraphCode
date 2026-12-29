@@ -65,7 +65,7 @@ jobs:
         if: steps.swift-cache.outputs.cache-hit != 'true'
         run: mise exec -- tuist install
       - name: Validate macOS app, daemon, and CLI
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: mise exec -- make test-ci -o build-ghostty
       - name: Validate macOS lint and formatting
         if: ${{ !cancelled() }}

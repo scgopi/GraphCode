@@ -85,7 +85,7 @@ describe("readiness", () => {
     expect(await words(machine({ program: undefined }))).toContain("not installed");
     expect(await words(machine({ version: "0.1.0" }))).toContain(`Update it to ${oldest} or later`);
     expect(await words(machine({ version: undefined }))).toContain("could not read which version");
-    expect(await words(machine({ version: "99.0.0" }))).toContain(`newer than ${tested}`);
+    expect(await words(machine({ version: "99.0.0" }))).toContain(`works with ${tested}`);
   });
 
   test("the switch is a file, and without it the engine is off", () => {
@@ -105,8 +105,13 @@ describe("readiness", () => {
     expect(findProgram("nod-no-such-program", "/usr/bin", home)).toEndWith("/.local/bin/nod-no-such-program");
   });
 
+  test("its commands reach the workspace of this loop, as this loop", () => {
+    const loop = { GRAPHCODE_SUPPORT_DIR: "/w", GRAPHCODE_SOCKET: "/w/s", ZMX_SESSION: "graphcode-1", ZMX_DIR: "/z" };
+    expect(programEnvironment({ ...loop, GRAPHCODE_NOD_PATH: "/n", NOD_STATE: "/s" })).toEqual(loop);
+  });
+
   test("the program inherits no key and nothing of Nod's", () => {
-    const passed = programEnvironment({ PATH: "/bin", OPENAI_API_KEY: "k", CODEX_HOME: "/x", OPENCODE_CONFIG: "/y", ANTHROPIC_API_KEY: "k", NOD_STATE: "/s", ZMX_SESSION: "z" });
+    const passed = programEnvironment({ PATH: "/bin", OPENAI_API_KEY: "k", CODEX_HOME: "/x", OPENCODE_CONFIG: "/y", ANTHROPIC_API_KEY: "k", NOD_STATE: "/s" });
     expect(passed).toEqual({ PATH: "/bin" });
   });
 });

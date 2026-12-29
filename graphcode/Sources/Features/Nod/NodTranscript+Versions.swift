@@ -58,6 +58,7 @@ extension NodTranscript {
         tail = older[...]
         if older.first?.number == wanted, let first = tail.popFirst() { kept.append(first) }
         result.queued = []
+        result.forPerson = []
       } else {
         kept.append(turn)
         tail = tail.dropFirst()

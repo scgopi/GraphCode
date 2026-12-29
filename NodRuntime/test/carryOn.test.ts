@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { signed } from "../src/carryOn";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -111,7 +112,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.start({ resume: true });
     await nod.until("four turns", () => nod.received().length === 4);
     await nod.quiet();
-    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one", "two", "[graphcode] Pricing: three"]);
+    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one", "two", signed("[graphcode] Pricing: three", true)]);
     expect(nod.received().map((r) => r.attachments.map((a) => a.reference))).toEqual([["a.txt"], ["a.txt"], ["b.txt"], []]);
     expect(nod.all("turnStarted").map((t) => [t.turn, t.origin])).toEqual([[1, "user"], [2, "steer"], [3, "queue"], [4, "queue"]]);
     const cut = nod.all("turnEnded").find((t) => t.turn === 1);
@@ -189,7 +190,7 @@ describe.each(signals)("ended by %s", (signal) => {
     expect(nod.received().length).toBe(2);
     await nod.send("Continue");
     await nod.until("all of them", () => nod.received().length === 5);
-    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["Continue", "two", "[graphcode] Pricing: hello"]);
+    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["Continue", "two", signed("[graphcode] Pricing: hello", true)]);
     // The app gives a turn the first message it knows of.
     expect(nod.all("queueChanged").at(-1)!.items.map((i) => i.text)).toEqual(["Continue", "two", "[graphcode] Pricing: hello"]);
   });
@@ -464,8 +465,8 @@ describe.each(signals)("a new loop ended by %s while it begins", (signal) => {
   test.each([
     ["prompt", ["first"]],
     ["goal", ["first"]],
-    ["brief", ["handed over"]],
-    ["brief and prompt", ["handed over", "first"]],
+    ["brief", [signed("handed over", true)]],
+    ["brief and prompt", [signed("handed over", true), "first"]],
   ])("still gets its %s", async (what, expected) => {
     for (const die of ["before sessionStarted", "after sessionStarted", "before userMessage", "after userMessage"]) {
       const nod = loop();
@@ -600,7 +601,7 @@ describe("what is saved", () => {
     await nod.start({ resume: true });
     await nod.quiet();
     expect(nod.received().length).toBe(2);
-    expect(request(nod.received()[1]!.text)).toBe("again:STEER and WORK\n\nWhile you worked, this was added: in blue");
+    expect(request(nod.received()[1]!.text)).toBe("again:STEER and WORK\n\nThe human steered while you worked: in blue");
   });
 
   test("a new conversation starts with nothing of the old one", async () => {

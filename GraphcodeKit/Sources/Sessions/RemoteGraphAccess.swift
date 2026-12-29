@@ -1066,6 +1066,13 @@ public enum RemoteGraphAccess {
                 return None
             if (node.get("sessionRestarts") or 0) <= (find(before).get("sessionRestarts") or 0):
                 return None
+            if node.get("backend") == "nod":
+                return (
+                    "%s is starting again and goes on with the same conversation. Nothing was sent "
+                    "to it. If it does not come back, open it in GraphCode, or run on the Mac: "
+                    'graphcode node open "%s" %s'
+                    % (node.get("title"), after["project"]["path"], node["id"])
+                )
             return (
                 "The session of %s has ended. If its pane is open in GraphCode, it comes back "
                 "there by itself. If not, open it there, or run on the Mac: "

@@ -261,7 +261,12 @@
           "grant_type": "refresh_token", "client_id": registration.clientID,
           "refresh_token": session.refreshToken.value, "resource": ChatGPTService.resource,
         ])
-      } catch ChatGPTError.refused(let code) where Self.endings.contains(code) {
+        note([("renewal", "done")])
+      } catch {
+        note([("renewal", "failed"), ("code", Self.logged(error))])
+        guard case ChatGPTError.refused(let code) = error, Self.endings.contains(code) else {
+          throw error
+        }
         try forget(record)
         throw ChatGPTError.ended
       }

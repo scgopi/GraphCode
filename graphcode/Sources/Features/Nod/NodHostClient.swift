@@ -34,6 +34,10 @@ struct NodHostClient: Sendable {
       -> Void
   /// Copies a file of this Mac to the host and returns its path there.
   var put: @Sendable (_ loop: NodHostedLoop, _ file: URL) async throws -> String
+  /// Whether the chat is on another Nod than the one its host would start now.
+  var runsEarlierNod: @Sendable (_ loop: NodHostedLoop, _ program: String?) async -> Bool = {
+    _, _ in false
+  }
 }
 
 /// The log of one chat as it comes from its host, in pieces.
@@ -90,7 +94,11 @@ extension NodHostClient: DependencyKey {
         }
       },
       send: { loop, command, keep in try await carry(command, keep, to: loop, line(loop), clock) },
-      put: { loop, file in try await copy(file, to: loop, line(loop), clock) })
+      put: { loop, file in try await copy(file, to: loop, line(loop), clock) },
+      runsEarlierNod: { loop, program in
+        guard NodProgram.isHostCurrent(loop) else { return false }
+        return NodProgram.isAnother(program, than: await NodProgram.shared.installed())
+      })
   }
 
   static let testValue = NodHostClient(
