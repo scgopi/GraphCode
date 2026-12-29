@@ -78,6 +78,8 @@ export interface TurnCallbacks {
   /** Waits for the person. Undefined when nobody will choose, so the agent should. */
   askQuestions(questions: NodQuestion[]): Promise<QuestionReply>;
   usage(report: UsageReport): void;
+  /** What keeps a turn waiting when no tool does. */
+  activity?(line: string): void;
   compacted(): void;
   /** Called before a gated tool runs; may wait on a human. */
   authorize(request: ToolRequest): Promise<Authorization>;
