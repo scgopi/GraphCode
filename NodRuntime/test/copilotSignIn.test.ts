@@ -125,12 +125,15 @@ test("nothing is said by a chat that was closed meanwhile", async () => {
   expect(said).toEqual([]);
 });
 
-test("a server's name cannot bring its own words or lines into the chat", async () => {
+test("a server is named once, and its name cannot bring its own words or lines into the chat", async () => {
   const engine = new CopilotEngine({ keepsSignIns: true }) as any;
   const said: string[] = [];
   engine.onProblem = (message: string) => said.push(message);
-  for (const status of ["pending", "needs-auth", "needs-auth"]) engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "a`b\n[c](https://x.example)" + "d".repeat(99), status } });
+  const says = (status: string) => engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "a`b\n[c](https://x.example)" + "d".repeat(99), status } });
+  for (const status of ["pending", "needs-auth", "needs-auth"]) says(status);
   await until(() => said.length > 0, 5000);
+  says("needs-auth");
+  await Bun.sleep(3500);
   expect(said).toHaveLength(1);
   expect(said[0]).not.toMatch(/[`\n()[\]]|https:|d{60}/);
 });
