@@ -10,10 +10,24 @@ enum LocalGit {
 
   /// `GIT_OPTIONAL_LOCKS=0` keeps this read from taking the index lock while the agent
   /// commits in the same folder.
-  static func run(_ arguments: [String], in directory: String) async throws -> String {
+  static func run(_ arguments: [String], in directory: String, input: String? = nil) async throws
+    -> String
+  {
+    try await read("/usr/bin/git", GitLook.plain(arguments, in: directory), input: input)
+  }
+
+  /// For `status` and `diff`, which can start more than `run` holds back.
+  static func look(_ arguments: [String], in directory: String) async throws -> String {
+    try await read("/bin/sh", GitLook.arguments(arguments, in: directory), input: nil)
+  }
+
+  private static func read(_ program: String, _ arguments: [String], input: String?) async throws
+    -> String
+  {
     do {
       return try await start(
-        "/usr/bin/git", ["-C", directory] + arguments, environment: ["GIT_OPTIONAL_LOCKS": "0"])
+        program, arguments,
+        environment: GitLook.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { $1 }, input: input)
     } catch let refusal as Refusal {
       throw SideDiffClient.Failure.git(refusal.words)
     }

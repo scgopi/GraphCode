@@ -29,6 +29,8 @@ struct SideDiffFile: Equatable, Identifiable, Sendable {
   var path: String
   var status: Status = .modified
   var isBinary = false
+  /// Only a program that the project names could say what changed in it.
+  var needsProgram = false
   var hunks: [Hunk] = []
 
   var id: String { path }
@@ -199,7 +201,7 @@ extension SideDiffClient: DependencyKey {
     }
     let top = root.trimmingCharacters(in: .newlines)
     let start = try await startPoint(base, in: top)
-    let diff = try await LocalGit.run(
+    let diff = try await LocalGit.look(
       [
         "-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
         "--src-prefix=a/", "--dst-prefix=b/", "-M", start, "--",
@@ -209,11 +211,37 @@ extension SideDiffClient: DependencyKey {
     let untracked = names.split(separator: "\0").prefix(untrackedFileLimit).map {
       newFile(String($0), in: top)
     }
-    return (SideDiffParser.files(from: diff) + untracked)
+    return (try await hidingFiltered(SideDiffParser.files(from: diff), in: top) + untracked)
       .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
   }
 
   static let testValue = SideDiffClient { _, _ in [] }
+
+  /// Without the project's own filter, all of a file it belongs to would look changed.
+  private static func hidingFiltered(_ files: [SideDiffFile], in directory: String) async throws
+    -> [SideDiffFile]
+  {
+    guard !files.isEmpty else { return files }
+    let names = Set(
+      try await LocalGit.look(["--programs"], in: directory).split(separator: "\n").map(String.init)
+    )
+    guard !names.isEmpty else { return files }
+    let answers = try await LocalGit.run(
+      ["check-attr", "--stdin", "-z", "filter"], in: directory,
+      input: files.map { $0.path + "\0" }.joined()
+    ).split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+    let filtered = Set(
+      stride(from: 0, to: answers.count - 2, by: 3)
+        .filter { names.contains(answers[$0 + 2]) }.map { answers[$0] })
+    return files.map { file in
+      guard filtered.contains(file.path) else { return file }
+      var file = file
+      file.isBinary = true
+      file.needsProgram = true
+      file.hunks = []
+      return file
+    }
+  }
 
   private static func startPoint(_ base: Base, in directory: String) async throws -> String {
     guard (try? await LocalGit.run(["rev-parse", "--verify", "-q", "HEAD"], in: directory)) != nil

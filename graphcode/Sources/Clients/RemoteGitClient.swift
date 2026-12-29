@@ -32,8 +32,8 @@ struct RemoteGitClient: Sendable {
 extension RemoteGitClient: DependencyKey {
   static let liveValue = RemoteGitClient(
     inspectWorktrees: { location in
-      let quoted = RemoteProjectLocation.shellQuoted
-      let listCommand = "git -C \(quoted(location.remotePath)) worktree list --porcelain"
+      let listCommand = GitLook.plainCommand(
+        ["worktree", "list", "--porcelain"], in: location.remotePath)
       let output = try await runSSH(location, listCommand)
       let repositoryPath = await canonicalRepositoryPath(location)
       let blocks = parseWorktreeBlocks(output)
@@ -80,7 +80,8 @@ extension RemoteGitClient: DependencyKey {
         ? nil
         : (try? await runSSH(
           location,
-          "git -C \(quoted(location.remotePath)) rev-parse refs/heads/\(quoted(worktree.branch))"))?
+          GitLook.plainCommand(
+            ["rev-parse", "refs/heads/\(worktree.branch)"], in: location.remotePath)))?
           .trimmingCharacters(in: .whitespacesAndNewlines)
 
       if prunable {
@@ -233,18 +234,18 @@ private func parseWorktreeBlocks(_ output: String) -> [WorktreeBlock] {
 /// Falls back to the stored path normalized, which still answers the trailing slash when
 /// the host cannot be reached.
 private func canonicalRepositoryPath(_ location: RemoteProjectLocation) async -> String {
-  let quoted = RemoteProjectLocation.shellQuoted
   let toplevel = try? await runSSH(
-    location, "git -C \(quoted(location.remotePath)) rev-parse --show-toplevel")
+    location, GitLook.plainCommand(["rev-parse", "--show-toplevel"], in: location.remotePath))
   let path = toplevel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   return RemoteProjectLocation.normalizedPath(path.isEmpty ? location.remotePath : path)
 }
 
 private func discoverDefaultBranch(_ location: RemoteProjectLocation) async -> String {
-  let quoted = RemoteProjectLocation.shellQuoted
   let repoPath = location.remotePath
   if let head = try? await runSSH(
-    location, "git -C \(quoted(repoPath)) symbolic-ref --short refs/remotes/origin/HEAD")
+    location,
+    GitLook.plainCommand(
+      ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], in: repoPath))
   {
     let name = head.trimmingCharacters(in: .whitespacesAndNewlines)
     if let slash = name.firstIndex(of: "/") {
@@ -254,11 +255,13 @@ private func discoverDefaultBranch(_ location: RemoteProjectLocation) async -> S
   for candidate in ["main", "master"] {
     let check = try? await runSSH(
       location,
-      "git -C \(quoted(repoPath)) rev-parse --verify --quiet refs/heads/\(candidate)")
+      GitLook.plainCommand(
+        ["rev-parse", "--verify", "--quiet", "refs/heads/\(candidate)"], in: repoPath))
     if check != nil { return candidate }
   }
   let current =
-    (try? await runSSH(location, "git -C \(quoted(repoPath)) symbolic-ref --short HEAD")) ?? "main"
+    (try? await runSSH(
+      location, GitLook.plainCommand(["symbolic-ref", "--short", "HEAD"], in: repoPath))) ?? "main"
   return current.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
@@ -266,10 +269,11 @@ private func discoverDefaultBranch(_ location: RemoteProjectLocation) async -> S
 private func remoteLandingBases(
   _ defaultBranch: String, location: RemoteProjectLocation
 ) async -> [String] {
-  let quoted = RemoteProjectLocation.shellQuoted
   func tip(_ ref: String) async -> String? {
     try? await runSSH(
-      location, "git -C \(quoted(location.remotePath)) rev-parse --verify --quiet \(ref)")
+      location,
+      GitLook.plainCommand(
+        ["rev-parse", "--verify", "--quiet", ref], in: location.remotePath))
   }
   return WorktreeLanding.bases(
     defaultBranch: defaultBranch,
@@ -281,14 +285,12 @@ private func remoteGitFacts(
   for block: WorktreeBlock, defaultBranch: String, bases: [String],
   location: RemoteProjectLocation
 ) async -> WorktreeGitFacts {
-  let quoted = RemoteProjectLocation.shellQuoted
   let repoPath = location.remotePath
   let tip = block.branch.map { "refs/heads/\($0)" } ?? block.head
   let landing =
     await tip.asyncFlatMap { tip in
       await WorktreeLanding.reading(tip: tip, bases: bases) { arguments in
-        let command = arguments.map(quoted).joined(separator: " ")
-        return try? await runSSH(location, "git -C \(quoted(repoPath)) \(command)")
+        try? await runSSH(location, GitLook.plainCommand(arguments, in: repoPath))
       }
     } ?? WorktreeLandedReading(commitsNotLanded: 1, squashLanded: false)
   let commitsNotLanded = landing.commitsNotLanded
@@ -299,17 +301,20 @@ private func remoteGitFacts(
       squashLanded: landing.squashLanded, dirtyFileCount: 0,
       pushed: true, prunable: true, locked: block.locked)
   }
-  let status = try? await runSSH(location, "git -C \(quoted(block.path)) status --porcelain")
+  let status = try? await runSSH(
+    location, GitLook.command(["status", "--porcelain"], in: block.path))
   let dirtyFileCount = status.map { $0.split(separator: "\n").count } ?? 1
   let ahead = try? await runSSH(
-    location, "git -C \(quoted(block.path)) rev-list --count @{upstream}..HEAD")
+    location,
+    GitLook.plainCommand(
+      ["rev-list", "--count", "@{upstream}..HEAD"], in: block.path))
   let pushed = ahead.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } == 0
   // One more round trip per worktree, and only git can say it — the remote host's
   // file system is not reachable from here. `submodule status` marks uninitialized
   // entries with `-`; any other line is a populated checkout git would refuse to
   // remove without `--force`.
   let submoduleStatus = try? await runSSH(
-    location, "git -C \(quoted(block.path)) submodule status")
+    location, GitLook.command(["submodule", "status"], in: block.path))
   let hasSubmodules =
     submoduleStatus?.split(separator: "\n").contains { !$0.hasPrefix("-") } ?? false
   return WorktreeGitFacts(
