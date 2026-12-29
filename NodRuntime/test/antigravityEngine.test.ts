@@ -550,7 +550,7 @@ describe("a turn", () => {
       const c = await said(agy());
       const url = c.received()[0].env.NOD_GATE_URL as string;
       expect((await fetch(url)).status).toBeGreaterThan(0);
-      await c.engine.close();
+      await c.engine.close().catch(() => {});
       await expect(fetch(url)).rejects.toThrow();
     } finally {
       RpcChild.prototype.close = close;

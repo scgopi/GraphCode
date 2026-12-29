@@ -223,8 +223,11 @@ export class AntigravityEngine extends AcpEngine {
     this.usageSession = undefined;
     this.isStale = false;
     this.forgetCalls();
-    await super.shut();
-    await running?.close();
+    try {
+      await super.shut();
+    } finally {
+      await running?.close();
+    }
     if (usageSession) running?.home.forget(usageSession);
     tools?.stop();
   }
