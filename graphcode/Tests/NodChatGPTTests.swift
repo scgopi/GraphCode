@@ -147,13 +147,13 @@ struct NodChatGPTTests {
     #expect(await asks { $0.setDefault("gpt-5.6-luna", on: .codex, for: .sketch) })
   }
 
-  @Test
-  func autoSaysWhatItDoesWithAntigravity() {
-    let words = NodChatMode.auto.detail(on: .antigravity)
-    #expect(words.contains("asks you about the rest"))
-    for engine in NodEngine.allCases where engine != .antigravity {
-      #expect(NodChatMode.auto.detail(on: engine) != words)
-    }
+  @Test(arguments: [
+    (NodEngine.copilotSDK, "Copilot"), (.codex, "Codex"), (.antigravity, "Antigravity"),
+  ])
+  func autoSaysWhoDecidesWhenToAsk(_ engine: NodEngine, _ name: String) {
+    #expect(
+      NodChatMode.auto.detail(on: engine) == "Works on its own, \(name) decides when to ask")
+    #expect(!NodChatMode.auto.detail(on: .claudeAgentSDK).contains("decides when to ask"))
   }
 
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
