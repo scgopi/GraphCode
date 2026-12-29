@@ -338,7 +338,9 @@ struct NodStatesRenderTests {
     .background(NodStyle.paneBackground)
     try await render("message-actions", width: 940, height: 560, column)
   }
+}
 
+extension NodStatesRenderTests {
   @Test
   func aSearchMarksWhatItFinds() async throws {
     let search = NodSearch()
@@ -382,9 +384,7 @@ struct NodStatesRenderTests {
     .background(NodStyle.paneBackground)
     try await render("search", width: 940, height: 640, view)
   }
-}
 
-extension NodStatesRenderTests {
   private func sent(to loop: UUID, isUnconfirmed: Bool) -> NodTranscript.SentMail? {
     var log = log()
     log.add(
