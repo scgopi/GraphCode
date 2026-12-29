@@ -220,14 +220,14 @@ struct NodCommandText: View {
 
   var body: some View {
     Text(text)
-      .font(.nod(size: 13, design: .monospaced))
-      .lineSpacing(4)
+      .font(.nod(size: 12.5, design: .monospaced))
+      .lineSpacing(3)
       .foregroundStyle(NodStyle.ink)
       .textSelection(.enabled)
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 12)
-      .padding(.vertical, 10)
+      .padding(.vertical, 8)
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
           .fill(NodTokens.Palette.surfaceGround))

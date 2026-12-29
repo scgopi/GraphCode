@@ -344,7 +344,8 @@ extension NodMessageEditingTests {
     let typography = NodTokens.Typography.self
     for style in [
       typography.heading3, typography.body, typography.tableCell, typography.tableHeader,
-      typography.activity, typography.hint, typography.code,
+      typography.activity, typography.hint, typography.code, typography.cardText,
+      typography.cardNote,
     ] {
       let small = style.scaled(by: scale)
       #expect(small.size >= 12)
@@ -355,6 +356,58 @@ extension NodMessageEditingTests {
     // An icon keeps the size it was drawn at, and everything still grows.
     #expect(CGFloat(9).nodScaled(by: scale) == 9)
     #expect(CGFloat(12).nodScaled(by: 1.5) == 18)
+  }
+
+  /// The chat's own answer stays the largest plain text.
+  @Test
+  func wordsInABoxAreQuieterThanAnAnswer() {
+    let answer = NodMarkdownStyle()
+    var boxed = answer
+    boxed.isBoxed = true
+    #expect(boxed.body.size < answer.body.size)
+    #expect(NodTokens.Typography.cardNote.size < boxed.body.size)
+    #expect(boxed != answer)
+  }
+
+  @Test
+  func onlyALongMessageFromALoopIsFolded() {
+    let line = NodTokens.Typography.cardText.lineHeight
+    #expect(!NodInlineMailCard.folds(height: 0, line: line))
+    #expect(!NodInlineMailCard.folds(height: 10 * line + 3, line: line))
+    #expect(NodInlineMailCard.folds(height: 11 * line, line: line))
+    #expect(NodInlineMailCard.foldTo < NodInlineMailCard.foldAbove)
+  }
+
+  @Test
+  func aLongMessageFromALoopFoldsUntilItIsOpenedOrSearched() async throws {
+    let lines = (1...20).map { "Line \($0)" }.joined(separator: "\n")
+    let mail = try #require(
+      NodInboundMail.classify(
+        NodInboundMailTests.message("[graphcode] BillingUI: \(lines)"),
+        nodeID: NodGraphVerbTests.me.id, in: NodGraphVerbTests.graph))
+    func height(isOpen: Bool, marks: NodMarks = NodMarks()) async throws -> CGFloat {
+      let host = NSHostingView(
+        rootView: NodInlineMailCard(
+          mail: mail, draft: nil, onSendReply: { _, _ in }, onAnswerMyself: { _ in },
+          onOpenTranscript: { _ in }
+        )
+        .environment(\.nodIsOpen, .constant(isOpen))
+        .environment(\.nodMarks, marks)
+        .frame(width: 600))
+      host.frame = NSRect(x: 0, y: 0, width: 600, height: 900)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      return host.fittingSize.height
+    }
+    let line = NodTokens.Typography.cardText.lineHeight
+    let folded = try await height(isOpen: false)
+    let opened = try await height(isOpen: true)
+    let searched = try await height(isOpen: false, marks: NodMarks(query: "Line 15", current: 0))
+    #expect(abs(opened - folded - 14 * line) < line)
+    #expect(searched > opened - 2 * line)
+    #expect(searched < opened)
   }
 
   @Test

@@ -44,12 +44,12 @@ struct NodPlanCard: View {
               delegate: NodStepDrop(target: step.id, dragged: $dragged, onMove: move))
         }
       }
-      .padding(.top, 8)
+      .padding(.top, 5)
       if let words = draft.changes {
-        changeRequest(words).padding(.top, 14)
+        changeRequest(words).padding(.top, 11)
       } else {
-        add.padding(.top, 8)
-        buttons.padding(.top, 14)
+        add.padding(.top, 6)
+        buttons.padding(.top, 9)
       }
     }
   }
@@ -57,11 +57,11 @@ struct NodPlanCard: View {
   // MARK: Steps
 
   private func row(_ step: NodPlanStep, number: Int) -> some View {
-    HStack(alignment: .top, spacing: 12) {
+    HStack(alignment: .top, spacing: 10) {
       Text("\(number)")
-        .font(.nod(size: 14).monospacedDigit())
+        .font(.nod(size: 13).monospacedDigit())
         .foregroundStyle(NodStyle.muted)
-        .frame(width: 18, height: 24, alignment: .leading)
+        .frame(width: 16, height: 20, alignment: .leading)
       VStack(alignment: .leading, spacing: 3) {
         if editing == step.id {
           NodCardField(
@@ -69,11 +69,11 @@ struct NodPlanCard: View {
             onCancel: { editing = nil })
         } else {
           Text(NodGoalClauses.marked(step.text))
-            .font(.nod(size: 14))
-            .lineSpacing(5)
+            .font(NodTokens.Typography.cardText.scaledFont)
+            .lineSpacing(NodTokens.Typography.cardText.scaledLineSpacing)
             .foregroundStyle(NodStyle.ink)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: 24)
+            .frame(minHeight: 20)
         }
         if !step.files.isEmpty {
           NodFlowRow(spacing: 6) {
@@ -98,7 +98,7 @@ struct NodPlanCard: View {
       }
       .opacity(hovered == step.id && editing == nil ? 1 : 0)
     }
-    .padding(.vertical, 10)
+    .padding(.vertical, 7)
     .contentShape(Rectangle())
     .onHover { hovered = $0 ? step.id : hovered == step.id ? nil : hovered }
   }
@@ -116,7 +116,7 @@ struct NodPlanCard: View {
   }
 
   private func note(_ text: String) -> some View {
-    Text(text).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+    Text(text).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
   }
 
   private func changed(_ text: String) -> some View {
@@ -200,7 +200,7 @@ struct NodPlanCard: View {
   }
 
   private func changeRequest(_ words: String) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 9) {
       NodCardField(
         placeholder: "What should be different",
         text: Binding(get: { words }, set: { store.send(.card(.planChangesChanged($0))) }),

@@ -31,6 +31,8 @@ for (const name of ["codesign", "spctl", "plutil", "defaults", "xcrun", "sw_vers
   file(join(tools, name));
   chmodSync(join(tools, name), 0o755);
 }
+// A timer of an earlier test may ask it which processes run.
+writeFileSync(join(tools, "ps"), '#!/bin/sh\nexec /bin/ps "$@"\n');
 file(join(worktree, "a.txt"));
 file(join(worktree, "src/a.ts"));
 file(join(worktree, "Info.plist"));

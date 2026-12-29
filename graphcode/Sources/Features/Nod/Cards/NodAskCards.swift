@@ -26,9 +26,9 @@ struct NodPermissionCard: View {
   private var question: some View {
     NodNeedsYou(text: store.state.isBesideMainChat ? "Side chat needs you" : "Needs you")
     NodCardTitle(text: Self.title(ask))
-    subject.padding(.top, 12)
-    if !ask.reason.isEmpty { NodCardWords(reason).padding(.top, 10) }
-    if draft.showsReason { why.padding(.top, 10) }
+    subject.padding(.top, 9)
+    if !ask.reason.isEmpty { NodCardWords(reason).padding(.top, 7) }
+    if draft.showsReason { why.padding(.top, 7) }
     NodCardFooter {
       NodCardButton(title: "Allow once", key: "1", weight: .primary) {
         store.send(.permissionDecided(askID: ask.askID, .allowOnce))
@@ -46,7 +46,7 @@ struct NodPermissionCard: View {
         store.send(.card(.reasonToggled))
       }
     }
-    .padding(.top, 14)
+    .padding(.top, 11)
     if let coverage {
       // The button already says it as its hint.
       NodCardHint(text: coverage, lines: nil).fixedSize(horizontal: false, vertical: true)
@@ -100,21 +100,21 @@ struct NodPermissionCard: View {
         }
       }
     }
-    .padding(.top, 12)
-    if draft.showsCommand { subject.padding(.top, 10) }
+    .padding(.top, 9)
+    if draft.showsCommand { subject.padding(.top, 9) }
     NodCardWords(
       store.projectPath == nil
         ? "For every Nod loop on this Mac. You can undo it in Settings."
         : "For every Nod loop in \(projectName). You can undo it in Settings."
     )
-    .padding(.top, 10)
+    .padding(.top, 7)
     HStack(spacing: 8) {
       NodCardButton(title: "Allow and remember", weight: .primary) {
         store.send(.card(.ruleAccepted))
       }
       NodCardButton(title: "Back", weight: .plain) { store.send(.card(.ruleCancelled)) }
     }
-    .padding(.top, 14)
+    .padding(.top, 11)
   }
 
   static func title(_ ask: NodEvent.PermissionAsked) -> String {
@@ -144,10 +144,10 @@ struct NodRadioRow: View {
           if isOn { Circle().fill(NodStyle.action).padding(3) }
         }
         .frame(width: 13, height: 13)
-        Text(title).font(.nod(size: 14)).foregroundStyle(NodStyle.body).fixedSize()
+        Text(title).font(.nod(size: 13)).foregroundStyle(NodStyle.body).fixedSize()
         if let code {
           Text(code)
-            .font(.nod(size: 13, design: .monospaced))
+            .font(.nod(size: 12.5, design: .monospaced))
             .foregroundStyle(NodStyle.ink)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -178,7 +178,7 @@ struct NodConflictCardView: View {
       NodNeedsYou(text: store.state.isBesideMainChat ? "Side chat needs you" : "Needs you")
       NodCardTitle(text: "\(Self.other(ask, starts: true)) is editing \(file). Change it here too?")
       if let lines = Self.lines(ask, isSide: store.state.isBesideMainChat) {
-        NodCardWords(lines).padding(.top, 6)
+        NodCardWords(lines).padding(.top, 4)
       }
       HStack(spacing: 8) {
         NodCardButton(
@@ -192,7 +192,7 @@ struct NodConflictCardView: View {
           store.send(.card(.conflictDecided(.cancel)))
         }
       }
-      .padding(.top, 14)
+      .padding(.top, 11)
     }
   }
 
@@ -249,7 +249,7 @@ struct NodQuestionCardView: View {
           .padding(.horizontal, 6)
         }
       }
-      .padding(.top, 16)
+      .padding(.top, 11)
     }
     .onChange(of: draft.fieldRequests) { isWriting = true }
   }
@@ -275,18 +275,18 @@ struct NodQuestionCardView: View {
   // MARK: One
 
   private var choices: some View {
-    VStack(spacing: 2) {
+    VStack(spacing: 1) {
       ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
         choice(index, option)
       }
-      HStack(spacing: 12) {
+      HStack(spacing: 10) {
         tile(question.options.count)
         ownAnswer
       }
-      .padding(EdgeInsets(top: 8, leading: 12, bottom: 0, trailing: 12))
+      .padding(EdgeInsets(top: 5, leading: 10, bottom: 0, trailing: 10))
     }
-    .padding(.top, 10)
-    .padding(.horizontal, -6)
+    .padding(.top, 6)
+    .padding(.horizontal, -8)
   }
 
   private func choice(_ index: Int, _ option: NodQuestion.Option) -> some View {
@@ -294,16 +294,16 @@ struct NodQuestionCardView: View {
     return Button {
       store.send(.card(.optionChosen(index)))
     } label: {
-      HStack(alignment: .top, spacing: 12) {
+      HStack(alignment: .top, spacing: 10) {
         tile(index)
         VStack(alignment: .leading, spacing: 0) {
           Text(option.label)
-            .font(.nod(size: 14, weight: isOn ? .semibold : .medium))
+            .font(.nod(size: 13, weight: isOn ? .semibold : .medium))
             .foregroundStyle(NodStyle.ink)
-            .frame(minHeight: 22)
+            .frame(minHeight: 20)
           if let detail = option.detail, !detail.isEmpty {
             Text(detail)
-              .font(.nod(size: 13))
+              .font(.nod(size: 12.5))
               .lineSpacing(3)
               .foregroundStyle(isOn ? NodStyle.body : NodStyle.secondary)
           }
@@ -317,8 +317,8 @@ struct NodQuestionCardView: View {
             .padding(.top, 4)
         }
       }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 7)
       .background(
         RoundedRectangle(cornerRadius: 8)
           .fill(isOn ? NodTokens.Palette.surfaceTinted : .clear)
@@ -334,9 +334,9 @@ struct NodQuestionCardView: View {
     return Text(Self.letter(index))
       .font(.nod(size: 12, weight: .semibold))
       .foregroundStyle(isOn ? NodTokens.Palette.actionOnFill : NodStyle.body)
-      .frame(width: 22, height: 22)
+      .frame(width: 20, height: 20)
       .background(
-        RoundedRectangle(cornerRadius: 6)
+        RoundedRectangle(cornerRadius: 5)
           .fill(isOn ? NodStyle.action : NodTokens.Palette.surfaceControl))
   }
 
@@ -346,7 +346,7 @@ struct NodQuestionCardView: View {
       text: Binding(get: { draft.other }, set: { store.send(.card(.otherChanged($0))) })
     )
     .textFieldStyle(.plain)
-    .font(.nod(size: 14))
+    .font(.nod(size: 13))
     .foregroundStyle(NodStyle.ink)
     .focused($isWriting)
     .onSubmit { store.send(.card(.answerSent)) }
@@ -368,9 +368,9 @@ struct NodQuestionCardView: View {
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             box(isOn)
-            Text(option.label).font(.nod(size: 14)).foregroundStyle(NodStyle.body)
+            Text(option.label).font(.nod(size: 13)).foregroundStyle(NodStyle.body)
             if let detail = option.detail, !detail.isEmpty {
-              Text(detail).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+              Text(detail).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
             }
             Spacer(minLength: 0)
           }
@@ -384,7 +384,7 @@ struct NodQuestionCardView: View {
         ownAnswer
       }
     }
-    .padding(.top, 12)
+    .padding(.top, 9)
   }
 
   private func box(_ isOn: Bool) -> some View {
