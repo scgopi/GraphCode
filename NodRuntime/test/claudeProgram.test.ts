@@ -468,7 +468,7 @@ describe("Claude's own Auto", () => {
 
   test("after a yes to a refused step the agent hears that it may try it again", async () => {
     const c = await said(inAuto([python("x.txt")], { judge: () => harmful }, { permission: () => "allowOnce" }));
-    console.error("DBG retry", JSON.stringify(c.model.requests.filter((r: any) => !isJudge(r)).at(-1).messages.slice(-2)).slice(0, 900));
+    expect(JSON.stringify(c.model.requests.filter((request: any) => !isJudge(request)).at(-1).messages)).toContain("allows one more try");
     expect(c.of("permissionAsked")).toHaveLength(1);
   });
 
@@ -488,20 +488,26 @@ describe("Claude's own Auto", () => {
 
   test("a tool Nod does not know is refused", async () => {
     const c = await said(inAuto([call("CronCreate", { cron: "* * * * *", prompt: "x" }), call("SubagentHandback", { message: "x" })]));
-    console.error("DBG unknown", JSON.stringify(toolAnswers(c.model.requests.at(-1))));
+    expect(toolAnswers(c.model.requests.at(-1))).toEqual(Array(2).fill(expect.stringContaining("No such tool available")));
     expect(c.of("permissionAsked")).toEqual([]);
   });
 
   test.each([400, 401, 429, 500, 529])("when its judge answers %i, the person is asked", async (fail) => {
     const c = await said(inAuto([python("x.txt")], { judge: () => ({ fail }) }, { permission: () => "deny" }));
-    console.error("DBG judge", fail, JSON.stringify(c.of("permissionAsked").map(({ reason }) => reason)), JSON.stringify(failures(c)));
+    expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual([expect.stringContaining("Claude refused this")]);
     expect(c.has("x.txt")).toBe(false);
   }, 60_000);
 
   test("what its judge costs is counted, and the cap holds for it too", async () => {
     const c = inAuto([python("a.txt"), python("b.txt")]);
     await said(c);
-    console.error("DBG cost", c.judged.length, c.model.requests.length, JSON.stringify(c.of("usage").at(-1)));
+    expect(c.judged).toHaveLength(2);
+    // Three answers of Opus and two checks by Sonnet.
+    expect(c.of("usage").at(-1)!.costUSD).toBeCloseTo(3 * 0.0006 + 2 * 0.0003, 8);
+    const capped = inAuto([python("a.txt"), python("b.txt"), python("c.txt")], { loopType: "timed", unattended: true, settings: { editsInWorktree: "auto", spendCapUSD: 0.0019 } });
+    await said(capped);
+    expect(capped.of("failure").map(({ kind }) => kind)).toEqual(["spendCap"]);
+    expect(capped.has("c.txt")).toBe(false);
   });
 
   test("a helper is held by the same rules, and its report arrives", async () => {
