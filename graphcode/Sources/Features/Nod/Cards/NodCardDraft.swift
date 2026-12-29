@@ -93,11 +93,16 @@ enum NodChatMode: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
+  static let costOfClaudesChecks =
+    "Claude checks commands with Sonnet, which costs a little extra on your key."
+
   func detail(on engine: NodEngine) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
       return "Works on its own, \(engine.shortName) decides when to ask"
+    case .auto where engine == .claudeAgentSDK:
+      return "Works on its own, Claude decides when to ask. \(Self.costOfClaudesChecks)"
     case .auto: return "Works on its own, asks only when a step is risky"
     case .plan: return "Reads only, and proposes steps to approve"
     }

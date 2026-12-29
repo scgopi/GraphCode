@@ -149,11 +149,12 @@ struct NodChatGPTTests {
 
   @Test(arguments: [
     (NodEngine.copilotSDK, "Copilot"), (.codex, "Codex"), (.antigravity, "Antigravity"),
+    (.claudeAgentSDK, "Claude"),
   ])
   func autoSaysWhoDecidesWhenToAsk(_ engine: NodEngine, _ name: String) {
-    #expect(
-      NodChatMode.auto.detail(on: engine) == "Works on its own, \(name) decides when to ask")
-    #expect(!NodChatMode.auto.detail(on: .claudeAgentSDK).contains("decides when to ask"))
+    let words = NodChatMode.auto.detail(on: engine)
+    #expect(words.hasPrefix("Works on its own, \(name) decides when to ask"))
+    #expect(words.contains("costs a little extra on your key") == (engine == .claudeAgentSDK))
   }
 
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
