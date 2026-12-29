@@ -72,6 +72,33 @@ describe("a line that only sends messages", () => {
   });
 });
 
+describe("the command by the variable GraphCode gives an agent", () => {
+  const before = process.env.GRAPHCODE_SUPPORT_DIR;
+  afterEach(() => void (before === undefined ? delete process.env.GRAPHCODE_SUPPORT_DIR : (process.env.GRAPHCODE_SUPPORT_DIR = before)));
+  const isOne = (line: string, support = join(homedir(), ".graphcode-line-test")) => {
+    process.env.GRAPHCODE_SUPPORT_DIR = support;
+    return onlySendsMessages(line, { projectPath, worktree: "/work/loop" });
+  };
+
+  test.each(['"$GRAPHCODE_SUPPORT_DIR/bin/graphcode"', "$GRAPHCODE_SUPPORT_DIR/bin/graphcode", '"${GRAPHCODE_SUPPORT_DIR}/bin/graphcode"'])("is known: %s", (program) => {
+    expect(isOne(send('"done"', program))).toBe(true);
+    expect(isOne(send('"$(id)"', program))).toBe(false);
+    expect(isOne(send('"done"', program), "")).toBe(false);
+  });
+
+  test.each([
+    'GRAPHCODE_SUPPORT_DIR=/tmp/x; "$GRAPHCODE_SUPPORT_DIR/bin/graphcode"',
+    'export GRAPHCODE_SUPPORT_DIR=/tmp/x && "$GRAPHCODE_SUPPORT_DIR/bin/graphcode"',
+    '"$GRAPHCODE_SUPPORT_DIR/../bin/graphcode"',
+    "'$GRAPHCODE_SUPPORT_DIR/bin/graphcode'",
+    '"$GRAPHCODE_SUPPORT_DIRS/bin/graphcode"',
+  ])("is not known: %s", (program) => expect(isOne(send('"done"', program))).toBe(false));
+
+  test("is not filled in inside the words", () => {
+    expect(isOne(send('"see $GRAPHCODE_SUPPORT_DIR/bin/graphcode there"'))).toBe(false);
+  });
+});
+
 test("mail is read with the command of any workspace", () => {
   expect(isOwnMailRead(`~/.graphcode-opencode/bin/graphcode mail inbox ${projectPath}`, projectPath)).toBe(true);
   expect(isOwnMailRead(`/tmp/graphcode mail inbox ${projectPath}`, projectPath)).toBe(false);
@@ -109,6 +136,21 @@ describe("messages to loops of this graph, sent from a shell", () => {
     g.denyAll();
     expect((await verdict).verdict).toBe("deny");
     expect((await gate({ messagesOtherLoops: "never" }).g.check({ kind: "shell", command: line }, managed)).verdict).toBe("deny");
+  });
+
+  test("go out after the provider refused them only when the setting is Send", async () => {
+    const review = { by: "Codex", intent: { kind: "shell", command: line }, allow: false, reason: "It is odd." } as const;
+    const sent = gate({ editsInWorktree: "auto" });
+    expect(await sent.g.heard(review)).toBe("bySetting");
+    expect(sent.asked).toEqual([]);
+    for (const messagesOtherLoops of ["never", "draftForMe"] as const) {
+      const { g, asked } = gate({ editsInWorktree: "auto", messagesOtherLoops });
+      const answer = g.heard(review);
+      await Bun.sleep(0);
+      expect(asked).toHaveLength(1);
+      g.denyAll();
+      expect(await answer).toBe(false);
+    }
   });
 
   test("are asked about when the text would run something", async () => {

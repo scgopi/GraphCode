@@ -347,8 +347,13 @@ export class PermissionGate {
   }
 
   /** A review the provider made by itself. After a refusal the person may allow the step. */
-  async heard({ by, intent, allow, reason, ifAllowed }: ProviderReview): Promise<boolean> {
+  async heard({ by, intent, allow, reason, ifAllowed }: ProviderReview): Promise<boolean | "bySetting"> {
     const [kind, subject] = namesOf(intent);
+    const settings = this.options.settings();
+    if (!allow && settings.messagesOtherLoops === "send" && this.sendsMessages(intent, settings, {})) {
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: `${by} refused this message. It is sent, because your setting for messages to other loops is Send.` });
+      return "bySetting";
+    }
     if (allow || this.options.unattended) {
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: allow ? "allow" : "deny", reason, by: "provider" });
       return false;
