@@ -185,11 +185,12 @@ function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<stri
         if (event.origin !== "steer" && event.origin !== "goalCheck") queue.shift();
         break;
       case "userMessage":
-        if (!(isBusy && event.delivery === "steer") && !event.fromNodeID && !isMail(event.text)) queue.push(event.id);
+        if (event.delivery !== "steer" && !event.fromNodeID && !isMail(event.text)) queue.push(event.id);
         break;
       case "queueChanged": {
         const left = new Set(event.items.map(({ id }) => id));
-        for (const id of queue) if (!left.has(id)) withdrawn.add(id);
+        // The first one may have left the queue for a turn that is logged only once its engine is awake.
+        for (const id of isBusy ? queue : queue.slice(1)) if (!left.has(id)) withdrawn.add(id);
         for (const { id, text } of event.items) changed.set(id, text);
         queue = [...left];
         break;
