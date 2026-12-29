@@ -918,7 +918,7 @@ extension AppFeature {
     terminalSurfaceClient.retire(surfaces.map(\.id))
     terminalSurfaceClient.killSessions(
       surfaces.filter { !$0.launchesClaudeCode }.map(\.id), openLoop.projectPath)
-    endSidePanel(openLoop.layout.side)
+    endSidePanel(openLoop.layout)
     state.openLoop = nil
   }
 

@@ -87,7 +87,7 @@ struct NodSideChatSplitTests {
     #expect(terminalLoop.state.layout.tabs[0].isSplit)
 
     let nod = store()
-    await nod.send(.newTabButtonTapped)
+    await nod.send(.newTerminalTabTapped)
     await nod.send(.splitButtonTapped(direction: .vertical))
     #expect(nod.state.layout.tabs[1].isSplit)
     #expect(nod.state.layout.side.splitChat == nil)

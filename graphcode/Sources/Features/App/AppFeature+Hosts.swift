@@ -148,9 +148,9 @@ extension ProjectFeature.Action {
 extension LoopWorkspaceFeature.Action {
   fileprivate var needsHost: Bool {
     switch self {
-    case .newTabButtonTapped, .splitButtonTapped, .lastTabClosed, .primarySurfaceExited,
-      .primaryExitAcknowledged, .stopLoopTapped, .restartLoopTapped, .nodHandoffTapped,
-      .nodGoalSaved:
+    case .newTabButtonTapped, .newChatTabTapped, .newTerminalTabTapped, .splitButtonTapped,
+      .lastTabClosed, .primarySurfaceExited, .primaryExitAcknowledged, .stopLoopTapped,
+      .restartLoopTapped, .nodHandoffTapped, .nodGoalSaved:
       return true
     default:
       return false

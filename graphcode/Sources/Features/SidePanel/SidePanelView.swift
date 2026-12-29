@@ -136,8 +136,9 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
     links.facts = store.sideFiles?.facts ?? NodFileFacts()
     links.show = { store.send(.side(.linkOpened($0))) }
     let add = { (text: String) in
-      let draft = store.nodChat?.draft ?? ""
-      store.send(.nodChat(.draftChanged(draft.isEmpty ? text : "\(draft)\n\n\(text)")))
+      let draft = store.state.frontChat?.draft ?? ""
+      store.send(
+        store.state.toFrontChat(.draftChanged(draft.isEmpty ? text : "\(draft)\n\n\(text)")))
     }
     links.addToMessage = add
     links.showPicture = {
@@ -148,7 +149,7 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
     return NodContentActions(
       links: links, addToMessage: add,
       showPicture: { picture, _ in links.showPicture(picture) },
-      attach: { store.send(.nodChat(.attachmentAdded(NodAttachment(file: $0)))) })
+      attach: { store.send(store.state.toFrontChat(.attachmentAdded(NodAttachment(file: $0)))) })
   }
 
   private func sessionName(_ id: UUID) -> String? {

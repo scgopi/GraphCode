@@ -93,7 +93,7 @@ struct NodChatPaneView: View {
       sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, forks: slots.forks,
       shownVersions: store.shownVersions, leftAt: leftAt,
       notice: store.side.map { side in
-        side.moment().map { "Knows the main chat up to \($0)" } ?? "Side chat"
+        side.moment().map { "Knows the main chat up to \($0)" } ?? "Separate from the main chat"
       })
   }
 
@@ -372,17 +372,21 @@ struct NodSideIntro: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Ask something on the side")
+      Text(side.isSeparate ? "Start a new chat" : "Ask something on the side")
         .font(NodTokens.Typography.heading2.scaledFont)
         .foregroundStyle(NodStyle.ink)
       Text(
-        (side.moment().map { "This chat knows the main chat up to \($0). " } ?? "")
-          + "The main chat is not told what you say here."
+        side.moment().map {
+          "This chat knows the main chat up to \($0). The main chat is not told what you say here."
+        } ?? "This chat starts empty. Your other chats in this loop can't see it."
       )
       .padding(.top, 8)
       Text(
-        "It works in the same folder and can do everything the main chat can. "
-          + "Close it with ⌘W and it is kept."
+        (side.isSeparate
+          ? "Same folder and rules. "
+            + "Once you've written something, you can open it again after closing."
+          : "It works in the same folder and can do everything the main chat can. "
+            + "Close it with ⌘W and it is kept.")
       )
       .font(.nod(size: 13))
       .lineSpacing(4)

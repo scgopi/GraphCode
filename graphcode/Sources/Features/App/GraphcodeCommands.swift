@@ -111,9 +111,11 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandMenu("Terminal") {
-      Button("New Tab") { store.send(.openLoop(.newTabButtonTapped)) }
-        .keyboardShortcut("t", modifiers: .command)
-        .disabled(!hasWorkspace)
+      Button(store.openLoop?.newTabTitle ?? "New Tab") {
+        store.send(.openLoop(.newTabButtonTapped))
+      }
+      .keyboardShortcut("t", modifiers: .command)
+      .disabled(!hasWorkspace)
       // ⌘W closes what the keyboard is in: the focused pane of a split, and the pane
       // that *is* the tab when it isn't split — Ghostty's own `close_split` binding,
       // which is the terminal these panes are. Through the reducer, closing the
