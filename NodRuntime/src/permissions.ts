@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { decideAutomatically, isPlainRead, isProtected, knownRead, type AutoJudge, type AutoVerdict } from "./autoDecider";
+import { decideAutomatically, isPlainRead, isProtected, knownByRule, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { Approvals, ProviderReview } from "./engine";
 import type { EventLog } from "./eventLog";
 import { onlySendsMessages } from "./graphcodeLine";
@@ -62,7 +62,7 @@ export interface GateOptions {
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
   readsFreely?: () => boolean;
-  /** Whether Nod's own rules let a plain read run, for a provider whose Auto is not to be had. */
+  /** Whether Nod's own rules let plain reads and everyday work run, for a provider whose Auto is not to be had. */
   readsByRule?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
@@ -175,7 +175,7 @@ export class PermissionGate {
       const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
-      const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownRead(subject, { ...this.options, ...shell }) : undefined;
+      const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, ...shell }) : undefined;
       if (read) {
         this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
         return { verdict: "allow" };

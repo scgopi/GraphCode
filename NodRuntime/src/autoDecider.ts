@@ -5,7 +5,7 @@ import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
 import { isInstalledGraphcode } from "./graphcodeLine";
 import type { NodPermissionKind } from "./protocol";
-import { routineRead, type ReadContext } from "./routineReads";
+import { routineRead, routineWork, type ReadContext } from "./routineReads";
 
 export interface AutoRequest {
   kind: NodPermissionKind;
@@ -53,8 +53,9 @@ export async function decideAutomatically(
     needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
-  const read = request.kind === "shell" ? knownRead(request.subject, request) : undefined;
-  if (read) return { decision: "allow", reason: read };
+  const isCommand = request.kind === "shell" || (request.kind === "network" && !request.isAddress);
+  const known = isCommand ? knownByRule(request.subject, request) : undefined;
+  if (known) return { decision: "allow", reason: known };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const answer = await Promise.race([
@@ -71,11 +72,13 @@ export async function decideAutomatically(
   }
 }
 
-/** Why a command runs by rule, or undefined when it is not known to only read. */
-export function knownRead(command: string, at: ReadContext): string | undefined {
+/** Why a command runs by rule, or undefined when it is not known to only read, or to be everyday work. */
+export function knownByRule(command: string, at: ReadContext): string | undefined {
   if (needsHuman("shell", command, at)) return undefined;
   const read = routineRead(command, at);
   if (read) return `By rule, it only reads: ${read}.`;
+  const work = routineWork(command, at);
+  if (work) return `By rule, it is everyday work here: ${work}.`;
   return at.projectPath && isOwnMailRead(command, at.projectPath) ? "Reads this project's GraphCode mail." : undefined;
 }
 

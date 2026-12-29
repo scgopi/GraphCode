@@ -184,7 +184,7 @@ export interface Engine {
   setApprovals?(approvals: Approvals): Promise<string | undefined>;
   /** In Auto the provider lets steps through that Nod never hears of. */
   readonly decidesAlone?: boolean;
-  /** Its Auto is not to be had yet, so with Auto switched on Nod's own rules let plain reads run. */
+  /** Its Auto is not to be had yet, so with Auto switched on Nod's own rules let plain reads and everyday work run. */
   readonly readsByRule?: boolean;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;

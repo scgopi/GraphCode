@@ -584,7 +584,7 @@ const MAY_STILL_RUN =
 const REFUSALS =
   'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
 const IN_ASK = { mode: "ask" } as const;
-const NO_AUTO = "Antigravity's own Auto does not work in GraphCode yet, so this chat stays on Ask. Commands that only read still run without a question.";
+const NO_AUTO = "Antigravity's own Auto does not work in GraphCode yet, so this chat stays on Ask. Commands that only read, and everyday work with git, still run without a question.";
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>
@@ -664,7 +664,7 @@ function intentOf(tool: string, args: Params, cwd: string): ToolRequest["intent"
     case "ask_question":
       return undefined;
     case "run_command":
-      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd) };
+      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd), cwd };
     case "manage_task":
       return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
   }
