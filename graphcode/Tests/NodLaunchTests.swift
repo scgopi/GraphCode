@@ -195,9 +195,9 @@ struct NodSessionLogTests {
     }
     data.append(Data(#"{"v":1,"seq":3,"at":"2026-"#.utf8))
     try data.write(to: url)
-    let read = NodSessionLog.records(inLogAt: url)
-    #expect(read.map(\.seq) == [1, 2])
-    #expect(NodSessionFold(records: read).presence == .busy)
+    let fold = NodSessionLog.fold(ofLogAt: url)
+    #expect(fold.lastSeq == 2)
+    #expect(fold.presence == .busy)
   }
 
   @Test

@@ -3801,6 +3801,7 @@ public actor GraphStore {
     Task {
       await TranscriptFreshness.shared.forget(deletedID)
       await TranscriptFreshness.titles.forget(deletedID)
+      NodSessionLog.forget(deletedID)
     }
     onRemoveSessionTitle?(deletedID)
     for targetID in downstream {
