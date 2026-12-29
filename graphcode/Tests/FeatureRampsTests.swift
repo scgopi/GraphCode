@@ -126,7 +126,12 @@ struct NodRampTests {
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
     // 0.1.94-beta3 would use the sign-in of the person's own Codex.
     #expect(configuration.features["nodCodex"] == ["beta": 0, "stable": 0])
-    #expect(configuration.features["nodCodexPlan"] == ["beta": 0, "stable": 0])
+    for channel in ["beta", "stable"] {
+      #expect(
+        !FeatureRamps.isEnabled(
+          .nodCodexPlan, configuration: configuration, channel: channel,
+          installID: UUID().uuidString))
+    }
     #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
   }
 

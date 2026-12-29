@@ -107,7 +107,7 @@ const version = program ? await readVersion(program) : undefined;
 const fits = program !== undefined && versionFit(version, programs.codex) === "tested";
 
 describe.skipIf(!fits)("the real Codex on the plan", () => {
-  async function codex(steps: (Step | (() => Step | Promise<Step>))[]) {
+  async function codex(steps: (Step | (() => Step | Promise<Step>))[], isSwitchedOn = () => true) {
     const model = scriptedModel((_, index) => {
       const step = steps[index] ?? { say: "done" };
       return typeof step === "function" ? step() : step;
@@ -115,7 +115,7 @@ describe.skipIf(!fits)("the real Codex on the plan", () => {
     closing.push(model.stop);
     const d = await daemon(passFor(model.url));
     const home = folder("ch-");
-    const at = { isSwitchedOn: () => true, find: () => program, version: async () => version };
+    const at = { isSwitchedOn, find: () => program, version: async () => version };
     const c = chat(new CodexEngine({ at, home, signIn: new PlanSignIn("chat-1", d.path) }), {}, { model: "gpt-5.6-luna" });
     closing.push(() => c.runtime.close());
     return { ...c, d, home, model };
@@ -151,6 +151,30 @@ describe.skipIf(!fits)("the real Codex on the plan", () => {
     expect(c.of("turnEnded").at(-1)?.summary).toBe("back");
     expect(JSON.stringify(c.model.requests.at(-1))).toContain("one");
   }, 90_000);
+
+  test.each(["between two messages", "in the middle of a turn"])("a chat that is open ends with the switch, turned off %s", async (when) => {
+    let isOn = true;
+    const isWorking = when === "in the middle of a turn";
+    const c = await codex([{ say: "one" }, () => (isWorking ? new Promise<Step>(() => {}) : { say: "two" })], () => isOn);
+    await c.runtime.start("hi");
+    await c.runtime.whenIdle();
+    if (isWorking) {
+      c.runtime.send("second", "queue");
+      await until(() => c.model.requests.length === 2, 20_000);
+    }
+    const sent = c.model.requests.length;
+    // The app takes the flag away, and graphcoded then closes its door.
+    isOn = false;
+    c.d.stop();
+    await c.runtime.whenIdle();
+    await c.d.start();
+    await Bun.sleep(300);
+    expect((c.runtime as any).options.engine.isReady).toBe(false);
+    await c.say("go on");
+    expect(c.of("failure").at(-1)).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining("Codex is turned off") });
+    expect(c.model.requests).toHaveLength(sent);
+    expect(c.d.heard.filter(({ chat }) => chat)).toHaveLength(1);
+  }, 60_000);
 
   test("graphcoded's reason is said in place of Codex's", async () => {
     const c = await codex([

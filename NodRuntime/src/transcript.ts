@@ -5,6 +5,7 @@ const engineNames: Record<NodEngineKind, string> = {
   copilot: "GitHub Copilot SDK",
   codex: "Codex",
   opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /**
