@@ -428,6 +428,7 @@ describe("stopping one command", () => {
   test.each([
     ["answers late", 'said=$(/bin/ps "$@"); sleep 3; echo "$said"'],
     ["starts late", 'sleep 3; exec /bin/ps "$@"'],
+    ["first gives the newest an age of a million years", `if [ ! -e "$0.asked" ]; then touch "$0.asked"; /bin/ps "$@" | sed 's/ 00:0[01]$/ 441077234-00:18:40/'; else exec /bin/ps "$@"; fi`],
   ])("ends the command and nothing older when ps %s", async (_, script) => {
     const folder = mkdtempSync(join(tmpdir(), "nod-ps-"));
     writeFileSync(join(folder, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
@@ -445,6 +446,32 @@ describe("stopping one command", () => {
       process.env.PATH = path;
     }
     await until(() => command.exitCode !== null || command.signalCode !== null);
+    expect(older.exitCode ?? older.signalCode).toBeNull();
+  }, 20_000);
+
+  test.each([
+    ["ps gives every process an age of a million years", 0, `/bin/ps "$@" | sed 's/[^ ]*$/441077234-00:18:40/'`],
+    ["the clock was set an hour forward meanwhile", 3_600_000, 'exec /bin/ps "$@"'],
+    ["the clock was set an hour back meanwhile", -3_600_000, 'exec /bin/ps "$@"'],
+  ])("ends nothing older when %s", async (_, step, script) => {
+    const folder = mkdtempSync(join(tmpdir(), "nod-ps-"));
+    writeFileSync(join(folder, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const older = spawn("sleep", ["30"]);
+    started.push(older);
+    await tick(2600);
+    const since = Date.now();
+    started.push(spawn("sleep", ["30"]));
+    const path = process.env.PATH;
+    const { now } = Date;
+    process.env.PATH = `${folder}:${path}`;
+    Date.now = () => now() + step;
+    try {
+      await stopProcessesSince(since);
+    } finally {
+      Date.now = now;
+      process.env.PATH = path;
+    }
+    await tick(300);
     expect(older.exitCode ?? older.signalCode).toBeNull();
   }, 20_000);
 

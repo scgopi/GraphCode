@@ -162,6 +162,7 @@ export interface InstalledEngineOptions {
  * as the person has put that right.
  */
 export abstract class InstalledEngine implements Engine {
+  onProblem?: (message: string) => void;
   abstract readonly kind: InstalledKind;
   abstract readonly canFork: boolean;
   readonly reportsHelpers: boolean = false;

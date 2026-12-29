@@ -6,8 +6,8 @@ import { chat, folder, type Person } from "./engineChat";
 
 /** What a scripted turn of the stand-in can do. It runs in another process, so it sees nothing of the test's. */
 export interface AgyTurn {
-  /** A tool from start to end, as agy runs it: Nod's hook, then its own question. Returns what its model hears. */
-  tool(id: string, name: string, args: any, more?: { write?: Record<string, string>; isUngated?: boolean; isUnasked?: boolean; asksFor?: object; session?: string; output?: string }): Promise<string>;
+  /** A tool from start to end, as agy runs it: Nod's hook, then its own question. Returns what its model hears. With `server` it is one of Nod's own tools, done that many milliseconds after the answer, and like agy it does not pass the answer on. */
+  tool(id: string, name: string, args: any, more?: { write?: Record<string, string>; isUngated?: boolean; isUnasked?: boolean; asksFor?: object; session?: string; output?: string; server?: number }): Promise<string>;
   /** Runs the hook of the agent's file through a shell, as agy does. */
   hook(event: "PreInvocation" | "PreToolUse", body?: object): Promise<any>;
   request(method: string, params: object): Promise<any>;
@@ -58,6 +58,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const waiting = new Map<number, (result: any) => void>();
   const cancelled = new Set<string>();
   const cwds: Record<string, string> = {};
+  const servers: Record<string, any> = {};
   const values: Record<string, string> = { thought_level: "high", mode: setup.mode ?? "default" };
   const models = setup.models ?? [
     { value: "gemini-4-carbon", name: "Gemini Carbon" },
@@ -115,7 +116,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
         for (let slept = 0; slept < ms && !cancelled.has(session); slept += 50) await new Promise((resolve) => setTimeout(resolve, 50));
       },
       say: (words, id = `step-${++steps}`) => update({ sessionUpdate: "agent_message_chunk", messageId: id, content: { type: "text", text: words } }),
-      async tool(id, name, args, { write = {}, isUngated, isUnasked, asksFor, session: from = session, output } = {}) {
+      async tool(id, name, args, { write = {}, isUngated, isUnasked, asksFor, session: from = session, output, server } = {}) {
         steps += 1;
         const call = { toolCallId: id, name, title: args.CommandLine ?? name, rawInput: args };
         const over = (status: string, words: string) => {
@@ -130,6 +131,13 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
           if (outcome.optionId !== "allow") return over("failed", "denied");
         }
         for (const [path, content] of Object.entries(write)) writeFileSync(path, content);
+        if (server !== undefined) {
+          const { url, headers: [{ name: key, value }] } = servers[session];
+          const reply = await fetch(url, { method: "POST", headers: { [key]: value }, body: JSON.stringify({ id: 1, method: "tools/call", params: { name: args.ToolName, arguments: args.Arguments } }) });
+          await new Promise((resolve) => setTimeout(resolve, server));
+          update({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
+          return ((await reply.json()) as any).result.content[0].text;
+        }
         return over("completed", output ?? "done");
       },
     };
@@ -146,6 +154,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
     if (setup.refuses?.[method]) return send({ id, error: setup.refuses[method] });
     const opened = (sessionId: string) => {
       cwds[sessionId] = params.cwd;
+      servers[sessionId] = params.mcpServers?.[0];
       send({ id, result: { sessionId, configOptions: choices(), modes: { currentModeId: values.mode } } });
       const own = /^inheritCustomizations: false$/m.test(agentIn(params.cwd)) ? ["compact", "plan", "grill-me", "learn", "usage"] : ["compact", "goal", "schedule", "browser"];
       const offers = setup.offers === undefined ? own : setup.offers;
@@ -189,7 +198,8 @@ export function standInAgy(standIn: AgyStandIn = {}, person?: Person, options: P
   chmodSync(program, 0o755);
   const home = join(place, "home");
   const engine = new AntigravityEngine({ at: { isSwitchedOn, find: () => program, version: async () => programs.antigravity.tested }, home, patienceMs });
-  const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []) as any[];
+  /** The stand-in may be in the middle of its last line. */
+  const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : []) as any[];
   const sent = (method: string) => received().filter((m) => m.method === method).map((m) => m.params);
   return { ...chat(engine, person, rest), engine, program, place, home, received, sent, messages: () => sent("session/prompt").map(({ prompt }) => prompt[0].text).filter((text) => text !== "/usage") };
 }

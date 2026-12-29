@@ -114,6 +114,7 @@ export function standInCodex(standIn: StandIn = {}, person?: Person, options: Pa
     home: join(place, "home"),
     signIn: new LinkedCodexSignIn(join(place, "person")),
   });
-  const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []) as any[];
+  /** The stand-in may be in the middle of its last line. */
+  const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : []) as any[];
   return { ...chat(engine, person, options), engine, program, place, received, sent: (method: string) => received().filter((m) => m.method === method).map((m) => m.params) };
 }
