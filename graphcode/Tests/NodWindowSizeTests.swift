@@ -68,6 +68,8 @@ struct NodWindowSizeTests {
       $0.sideChatClient = SideChatClient(
         start: { _ in }, stop: { _ in }, finish: { _ in }, isRunning: { _ in false },
         discard: { _ in })
+      $0.sideFileClient = .liveValue
+      $0.sideDiffClient = SideDiffClient { _, _ in Self.longDiff }
       $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: root)
       $0.orchestratorClient.send = { _ in }
       $0.continuousClock = ContinuousClock()
@@ -90,6 +92,18 @@ struct NodWindowSizeTests {
     try FileManager.default.createDirectory(
       at: root.appendingPathComponent(Self.deep), withIntermediateDirectories: true)
     return root
+  }
+
+  private nonisolated static var longDiff: [SideDiffFile] {
+    SideDiffParser.files(
+      from: """
+        diff --git a/changed.md b/changed.md
+        --- a/changed.md
+        +++ b/changed.md
+        @@ -1,1 +1,1 @@
+        -\(String(repeating: "old ", count: 900))
+        +\(String(repeating: "new ", count: 900))
+        """)
   }
 
   private static let deep = (1...9).map { "a-rather-long-folder-name-\($0)" }
@@ -267,12 +281,17 @@ struct NodWindowSizeTests {
         bench.store.layout.side.isVisible ? bench.store.layout.side.selectedTab?.kind : nil
       switch target {
       case .outside, .missing, .picture: #expect(shown == (beside.hasPanel ? .diff : nil))
-      case .changed: #expect(shown == .diff)
+      case .changed:
+        #expect(shown == .diff)
+        #expect(bench.store.sideDiff?.files.count == 1)
       case .web: #expect(shown == .browser)
       case .folder: #expect(shown == .files)
       default:
         #expect(shown == .files, "\(target)")
-        #expect(bench.store.sideFiles?.page?.content != nil, "\(target) was read")
+        guard case .text? = bench.store.sideFiles?.page?.content else {
+          Issue.record("\(target) was not read")
+          break
+        }
       }
       if beside == .nothing { try save(bench, "link-\(target)") }
       bench.window.close()
