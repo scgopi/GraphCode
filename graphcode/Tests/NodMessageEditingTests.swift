@@ -379,6 +379,38 @@ extension NodMessageEditingTests {
   }
 
   @Test
+  func aLongMessageFromALoopFoldsUntilItIsOpenedOrSearched() async throws {
+    let lines = (1...20).map { "Line \($0)" }.joined(separator: "\n")
+    let mail = try #require(
+      NodInboundMail.classify(
+        NodInboundMailTests.message("[graphcode] BillingUI: \(lines)"),
+        nodeID: NodGraphVerbTests.me.id, in: NodGraphVerbTests.graph))
+    func height(isOpen: Bool, marks: NodMarks = NodMarks()) async throws -> CGFloat {
+      let host = NSHostingView(
+        rootView: NodInlineMailCard(
+          mail: mail, draft: nil, onSendReply: { _, _ in }, onAnswerMyself: { _ in },
+          onOpenTranscript: { _ in }
+        )
+        .environment(\.nodIsOpen, .constant(isOpen))
+        .environment(\.nodMarks, marks)
+        .frame(width: 600))
+      host.frame = NSRect(x: 0, y: 0, width: 600, height: 900)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      return host.fittingSize.height
+    }
+    let line = NodTokens.Typography.cardText.lineHeight
+    let folded = try await height(isOpen: false)
+    let opened = try await height(isOpen: true)
+    let searched = try await height(isOpen: false, marks: NodMarks(query: "Line 15", current: 0))
+    #expect(abs(opened - folded - 14 * line) < line)
+    #expect(searched > opened - 2 * line)
+    #expect(searched < opened)
+  }
+
+  @Test
   func theTextSizeStaysInItsRangeAndIsKept() throws {
     let name = "dev.graphcode.tests.nod-text-size"
     let defaults = try #require(UserDefaults(suiteName: name))

@@ -1,6 +1,18 @@
 import GraphcodeKit
 import SwiftUI
 
+private struct NodIsOpenKey: EnvironmentKey {
+  static var defaultValue: Binding<Bool> { .constant(false) }
+}
+
+extension EnvironmentValues {
+  /// Whether a long message is shown whole. The list keeps it, as a row away from the screen is gone.
+  var nodIsOpen: Binding<Bool> {
+    get { self[NodIsOpenKey.self] }
+    set { self[NodIsOpenKey.self] = newValue }
+  }
+}
+
 /// A message from another loop, where it arrived, under its sender's name, so it is never
 /// taken for the person's words or for Nod's. A reply Nod drafted waits below it.
 struct NodInlineMailCard: View {
@@ -25,11 +37,11 @@ struct NodInlineMailCard: View {
 
   @State private var composing = Composing.none
   @State private var text = ""
-  @State private var isOpen = false
   @State private var height: CGFloat = 0
 
   @Environment(\.nodMarkdownStyle) private var chatStyle
   @Environment(\.nodMarks) private var marks
+  @Environment(\.nodIsOpen) private var isOpen
 
   private var style: NodMarkdownStyle {
     var style = chatStyle
@@ -44,7 +56,7 @@ struct NodInlineMailCard: View {
 
   private var isLong: Bool { Self.folds(height: height, line: style.body.lineHeight) }
   /// What a search found must be on screen.
-  private var isFolded: Bool { isLong && !isOpen && marks.current == nil }
+  private var isFolded: Bool { isLong && !isOpen.wrappedValue && marks.current == nil }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -63,8 +75,8 @@ struct NodInlineMailCard: View {
           )
           .clipped()
           .padding(.top, 5)
-        if isLong {
-          Button(isFolded ? "Show all" : "Show less") { isOpen = isFolded }
+        if isLong, marks.current == nil {
+          Button(isOpen.wrappedValue ? "Show less" : "Show all") { isOpen.wrappedValue.toggle() }
             .buttonStyle(NodLinkButtonStyle())
             .padding(.top, 5)
         }
