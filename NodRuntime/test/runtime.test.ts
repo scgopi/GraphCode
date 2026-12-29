@@ -638,6 +638,16 @@ describe("an engine whose provider decides", () => {
     expect(engine.turns).toHaveLength(3);
   });
 
+  test("is told Ask while it plans", async () => {
+    const { engine, told } = provided([]);
+    const c = chat(engine, {}, { settings: { editsInWorktree: "auto" } });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("two");
+    expect(told).toEqual(["auto", "ask"]);
+  });
+
   test("changed in the middle of a turn, it is told at the next step, and what it answers is said once", async () => {
     const settings = { ...defaultSettings, editsInWorktree: "reviewHunks" as "auto" | "reviewHunks" };
     const missing = async () => "No Auto here.";
@@ -653,6 +663,48 @@ describe("an engine whose provider decides", () => {
     expect(told).toEqual(["ask", "auto"]);
     await c.say("two");
     expect(c.of("failure").map(({ message }) => message)).toEqual(["No Auto here."]);
+  });
+
+  test("where going back to Ask fails, the chat is on Ask all the same", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "auto" as "auto" | "reviewHunks" };
+    const { engine } = provided([async () => undefined, async () => { throw new Error("broken"); }]);
+    const c = chat(engine, { permission: () => undefined }, { currentSettings: () => settings });
+    const step = { intent: { kind: "shell" as const, command: "rm a" }, provider: { verdict: { decision: "allow" as const } } };
+    engine.queueTurn(async (callbacks) => {
+      expect(await callbacks.authorize(step)).toEqual({ allow: true });
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    settings.editsInWorktree = "reviewHunks";
+    engine.queueTurn(async (callbacks) => {
+      settings.editsInWorktree = "auto";
+      void callbacks.authorize(step);
+      await tick();
+      return { lastMessage: "ok" };
+    });
+    await c.say("two");
+    expect(c.of("permissionDecided")).toHaveLength(1);
+  });
+
+  test("until the provider confirms a change, the chat is on Ask", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "auto" as "auto" | "reviewHunks" };
+    const silent = () => new Promise<undefined>(() => {});
+    const { engine } = provided([async () => undefined, silent, silent]);
+    const c = chat(engine, { permission: () => undefined }, { currentSettings: () => settings });
+    const step = { intent: { kind: "shell" as const, command: "rm a" }, provider: { verdict: { decision: "allow" as const } } };
+    engine.queueTurn(async (callbacks) => {
+      await callbacks.authorize(step);
+      for (const mode of ["reviewHunks", "auto"] as const) {
+        settings.editsInWorktree = mode;
+        void callbacks.authorize(step);
+        await tick();
+      }
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    expect([c.of("permissionDecided").length, c.of("permissionAsked").length]).toEqual([1, 2]);
   });
 
   test("an engine that never answers does not hold up the turn", async () => {

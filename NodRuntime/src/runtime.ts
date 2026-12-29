@@ -185,6 +185,8 @@ export class NodRuntime {
   private readonly sendingDrafts = new Map<string, Promise<void>>();
   private mode: NodMode = "work";
   private approvals?: Approvals;
+  /** The provider took Auto and still has it. */
+  private providerIsAuto = false;
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
   private level?: NodEffort;
@@ -222,6 +224,7 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
+      ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -979,7 +982,7 @@ export class NodRuntime {
         this.fail({ kind: "permissionUnavailable", message: verdict.message });
         return { allow: false, message: verdict.message, interrupt: true };
       case "stage": {
-        const auto = this.settings().editsInWorktree === "auto";
+        const auto = this.isAuto;
         if (!request.edit) {
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.
@@ -992,17 +995,24 @@ export class NodRuntime {
     }
   }
 
+  /** Edits land at once. Where the provider does not offer its Auto, the chat is on Ask whatever the switch says. */
+  private get isAuto(): boolean {
+    return this.settings().editsInWorktree === "auto" && (!this.options.engine.setApprovals || this.providerIsAuto);
+  }
+
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
   private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
     const { engine } = this.options;
-    const wanted = this.settings().editsInWorktree === "auto" ? "auto" : "ask";
+    const wanted = this.settings().editsInWorktree === "auto" && this.mode !== "plan" ? "auto" : "ask";
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
     this.approvals = wanted;
+    this.providerIsAuto = false;
     const tooLong = Promise.withResolvers<string>();
     const timer = setTimeout(() => tooLong.resolve("Auto could not be switched on or off in time, so Nod asks you."), this.options.approvalsMs ?? APPROVALS_MS);
     const problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
       .catch((error) => `Auto could not be switched ${wanted === "auto" ? "on" : "off"}: ${errorMessage(error)}`)
       .finally(() => clearTimeout(timer));
+    if (this.approvals === wanted) this.providerIsAuto = wanted === "auto" && !problem;
     const isNews = problem !== this.toldAboutApprovals;
     this.toldAboutApprovals = problem;
     if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
@@ -1030,7 +1040,7 @@ export class NodRuntime {
     if (new Set(edits.map((edit) => realPath(edit.path))).size < edits.length) {
       return { allow: false, message: "This edit names one file twice, so it cannot be reviewed. Make one edit for each file." };
     }
-    const auto = this.settings().editsInWorktree === "auto";
+    const auto = this.isAuto;
     const unseen = edits.find((edit) => (edit.after ?? "") === readOr(edit.path));
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
@@ -1227,7 +1237,7 @@ export class NodRuntime {
     const other = otherChat(holder, this.options.nodeID);
     const again = `${name} may have changed since you read it. Read it again, then make your edit again.`;
     let decision: NodConflictDecision = "wait";
-    const asks = !this.unattended && !(other === "loop" && this.settings().editsInWorktree === "auto");
+    const asks = !this.unattended && !(other === "loop" && this.isAuto);
     if (asks) {
       const askID = this.nextAskID("c");
       this.options.log.append({

@@ -294,7 +294,7 @@ export class CopilotEngine implements Engine {
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
     // The SDK calls this before it passes on the event with Copilot's verdict.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" } } });
+    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) } });
     if (authorization.allow) {
       if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
       return { kind: "approve-once" } as PermissionRequestResult;
@@ -417,8 +417,11 @@ export class CopilotEngine implements Engine {
 /** Only a clear yes counts. A judge that failed, or an organisation that wants a person, is a question. */
 export function verdictOf({ permissionRequest, promptRequest }: { permissionRequest: object; promptRequest?: object }): ProviderVerdict {
   const said = (promptRequest as { assistedApproval?: { recommendation?: string; reason?: string } } | undefined)?.assistedApproval;
-  const needsPerson = (permissionRequest as { managedApprovalRequired?: boolean }).managedApprovalRequired;
-  return { decision: said?.recommendation === "approve" && !needsPerson ? "allow" : "ask", reason: said?.reason };
+  return { decision: said?.recommendation === "approve" && !needsPerson(permissionRequest) ? "allow" : "ask", reason: said?.reason };
+}
+
+function needsPerson(request: object): boolean {
+  return (request as { managedApprovalRequired?: boolean }).managedApprovalRequired === true;
 }
 
 function summaryOf(intent: ToolIntent): string {

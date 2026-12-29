@@ -274,17 +274,89 @@ describe("an engine whose provider decides", () => {
     expect(g.openAsks).toBe(2);
   });
 
-  test("where the card has no \"always\", one from an older app counts once", async () => {
+  test("an \"always\" for a tool is for every use of this one tool of this one server", async () => {
     const { gate: g, asked, records } = gate({ editsInWorktree: "auto" });
-    const tool = { kind: "mcp" as const, server: "tracker", tool: "delete" };
-    const verdict = g.check(tool, no);
+    const tool = (server: string, name: string) => ({ kind: "mcp" as const, server, tool: name });
+    const verdict = g.check(tool("tracker", "issues/create"), no);
+    await Bun.sleep(0);
+    expect(records.findLast((r) => r.type === "permissionAsked")).toMatchObject({ subject: "tracker/issues/create", always: "chat" });
+    g.resolve(asked(), "alwaysAllow");
+    expect((await verdict).verdict).toBe("allow");
+    expect(await g.check(tool("tracker", "issues/create"), no)).toEqual({ verdict: "allow" });
+    for (const [server, name] of [["tracker", "issues/delete"], ["other", "issues/create"], ["tracker/issues", "create"]] as const) void g.check(tool(server, name), no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(3);
+    g.forget("mcpTool", "tracker/issues/create");
+    void g.check(tool("tracker", "issues/create"), no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(4);
+  });
+
+  test("where the card has no \"always\", one from an older app counts once", async () => {
+    const { gate: g, asked, records } = gate({ editsInWorktree: "auto", editsOutsideWorktree: "ask" });
+    const edit = { kind: "edit" as const, path: "/elsewhere/x" };
+    const verdict = g.check(edit, no);
     await Bun.sleep(0);
     g.resolve(asked(), "alwaysAllow");
     expect((await verdict).verdict).toBe("allow");
-    void g.check(tool, no);
+    void g.check(edit, no);
     await Bun.sleep(0);
     expect(g.openAsks).toBe(1);
     expect(records.findLast((r) => r.type === "permissionAsked")).toMatchObject({ always: "never" });
+  });
+
+  test("when an organisation wants a person, nothing else answers", async () => {
+    const managed = { verdict: { decision: "allow" as const }, needsPerson: true };
+    const { gate: g, asked, records } = gate({ editsInWorktree: "auto", shell: "always", network: "always", editsOutsideWorktree: "always" });
+    const steps = [run, { kind: "fetch" as const, url: "https://a.b" }, { kind: "edit" as const, path: "/elsewhere/x" }, { kind: "read" as const, path: "/x" }, { kind: "mcp" as const, server: "tracker", tool: "create" }, { kind: "mcp" as const, server: "graphcode", tool: "ask" }];
+    for (const step of steps) {
+      for (const _ of [1, 2]) {
+        const verdict = g.check(step, managed);
+        await Bun.sleep(0);
+        expect(g.openAsks).toBe(1);
+        expect(records.findLast((r) => r.type === "permissionAsked")).toMatchObject({ always: "never", reason: expect.stringContaining("organisation") });
+        g.resolve(asked(), "alwaysAllow");
+        expect(await verdict).toEqual({ verdict: "allow", byPerson: true });
+      }
+    }
+    expect((await gate({ shell: "never" }).gate.check(run, managed)).verdict).toBe("deny");
+    const { gate: later } = gate({ editsInWorktree: "auto" });
+    for (const [provider, openAsks] of [[no, 0], [managed, 1]] as const) {
+      const verdict = later.check(run, provider);
+      await Bun.sleep(0);
+      if (openAsks === 0) for (const id of [...(later as any).asks.keys()]) later.resolve(id, "alwaysAllow");
+      if (openAsks === 0) await verdict;
+      expect(later.openAsks).toBe(openAsks);
+    }
+  });
+
+  test("an \"always\" from an older app about an organisation's step counts for no other", async () => {
+    const { gate: g, asked } = gate({ editsInWorktree: "auto" });
+    const verdict = g.check(run, { ...no, needsPerson: true });
+    await Bun.sleep(0);
+    g.resolve(asked(), "alwaysAllow");
+    await verdict;
+    void g.check(run, no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(1);
+  });
+
+  test("while planning, neither an \"always\" for a tool nor the provider's yes counts", async () => {
+    let isPlanning = false;
+    const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-gate-")), "events.jsonl"));
+    const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: "/work/loop", unattended: false, log, planning: () => isPlanning });
+    let asks = 0;
+    log.onRecord((r) => {
+      if (r.type !== "permissionAsked") return;
+      asks += 1;
+      queueMicrotask(() => g.resolve(r.askID, "alwaysAllow"));
+    });
+    const tool = { kind: "mcp" as const, server: "tracker", tool: "create" };
+    expect((await g.check(tool, {})).verdict).toBe("allow");
+    expect(asks).toBe(1);
+    isPlanning = true;
+    expect((await g.check(tool, yes)).verdict).toBe("allow");
+    expect(asks).toBe(2);
   });
 
   test("without anybody there, a question ends the run", async () => {

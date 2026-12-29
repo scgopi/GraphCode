@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, type Person } from "./engineChat";
@@ -39,6 +40,14 @@ describe("what Copilot says about a request", () => {
       expect(verdictOf({ permissionRequest: {}, promptRequest: { assistedApproval: { recommendation } } }).decision).toBe("ask");
     }
     expect(verdictOf({ permissionRequest: {} }).decision).toBe("ask");
+  });
+
+  test("an organisation's wish reaches the gate, also in Ask", async () => {
+    const engine = new CopilotEngine({});
+    const asked: unknown[] = [];
+    Object.assign(engine, { start_: { cwd: "/x" }, turn: { callbacks: { authorize: async (request: { provider: unknown }) => (asked.push(request.provider), { allow: true }) } } });
+    for (const managedApprovalRequired of [true, undefined]) await (engine as any).onPermission({ kind: "shell", fullCommandText: "ls", commands: [], managedApprovalRequired });
+    expect(asked).toEqual([{ verdict: { decision: "ask" }, needsPerson: true }, { verdict: { decision: "ask" }, needsPerson: false }]);
   });
 
   test("something to remember is not shown as a file", () => {
@@ -103,6 +112,65 @@ describe("the real Copilot in Auto", () => {
     await go(c);
     expect(c.of("permissionAsked").map((ask) => ask.subject)).toEqual(["touch two.txt"]);
     expect([c.has("one.txt"), c.has("two.txt")]).toEqual([true, false]);
+  });
+});
+
+describe("the real Copilot where Auto is not offered", () => {
+  function withoutAuto(calls: (Call | string)[], options: Parameters<typeof chat>[2], isOffered = () => false) {
+    const model = scriptedCopilot(calls);
+    const engine = model.make();
+    const start = engine.start.bind(engine);
+    engine.start = async (options) => {
+      const session = await start(options);
+      const { permissions } = (engine as any).session.rpc;
+      const setMode = permissions.setMode.bind(permissions);
+      permissions.setMode = (wanted: { mode: string }) => (isOffered() ? setMode(wanted) : Promise.resolve({ mode: "manual" }));
+      return session;
+    };
+    const c = chat(engine, { permission: () => "allowOnce", hunk: (h) => (h.autoAccepted ? undefined : "accept") }, { model: "fake", settings: auto, ...options });
+    closing.push(model.stop, () => c.runtime.close());
+    return { ...c, model };
+  }
+  const steps = (cwd: string): Call[] => [
+    ["grep", { pattern: "needle", path: cwd }],
+    ["view", { path: join(cwd, "n.txt") }],
+    ["create", { path: join(cwd, "new.txt"), file_text: "x" }],
+  ];
+  const place = () => {
+    const cwd = folder();
+    writeFileSync(join(cwd, "n.txt"), "needle\n");
+    return cwd;
+  };
+
+  test("the chat works as in Ask, and says so once", async () => {
+    const cwd = place();
+    const c = withoutAuto([...steps(cwd), "done", "done"], { cwd });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    await c.say("again");
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([false]);
+    expect(c.has("new.txt")).toBe(true);
+    expect(c.of("failure").map((f) => f.message)).toEqual([expect.stringContaining("so Nod asks you")]);
+  });
+
+  test("a loop nobody watches still reads", async () => {
+    const cwd = place();
+    const c = withoutAuto(steps(cwd).slice(0, 2), { cwd, unattended: true });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("toolResult").map((r) => r.status)).toEqual(["ok", "ok"]);
+  });
+
+  test("a later message has Auto once it is offered", async () => {
+    const cwd = place();
+    let isOffered = false;
+    const c = withoutAuto(["done", ...steps(cwd)], { cwd }, () => isOffered);
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    isOffered = true;
+    await c.say("again");
+    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
   });
 });
 

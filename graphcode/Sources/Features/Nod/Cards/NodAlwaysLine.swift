@@ -59,13 +59,18 @@ extension NodAlwaysRule {
 enum NodAlwaysWords {
   static let untilRestart = "Allow until Nod restarts"
 
+  /// The button, where Nod keeps the answer in memory only.
+  static func title(_ ask: NodEvent.PermissionAsked) -> String {
+    ask.kind == .mcpTool && ask.always == "chat" ? "Always this tool, in this chat" : untilRestart
+  }
+
   /// What "Always" covers, said before anybody agrees. `nil` when there is something to choose.
   static func coverage(_ ask: NodEvent.PermissionAsked, project: String?) -> String? {
     guard ask.offersAlways else { return nil }
     let rules = NodAlwaysRule.rules(for: ask)
     guard rules.count < 2 else { return nil }
     guard let rule = rules.first else {
-      return "\(untilRestart) covers \(unlisted(ask)), in this chat only."
+      return "\(title(ask)) covers \(unlisted(ask)), in this chat only."
     }
     let joined =
       rule.isPartOfOthers ? ", alone or joined with other commands you allow," : ","

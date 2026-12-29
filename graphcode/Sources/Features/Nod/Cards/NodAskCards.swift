@@ -60,7 +60,7 @@ struct NodPermissionCard: View {
   }
 
   private var always: String {
-    if NodAlwaysRule.rules(for: ask).isEmpty { return NodAlwaysWords.untilRestart }
+    if NodAlwaysRule.rules(for: ask).isEmpty { return NodAlwaysWords.title(ask) }
     return store.projectPath == nil ? "Always allow" : "Always in \(projectName)"
   }
 

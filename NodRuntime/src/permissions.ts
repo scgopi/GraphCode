@@ -30,6 +30,8 @@ export interface ProviderVerdict {
 export interface ProviderStep {
   /** Missing outside Auto, and when none came: then the person decides. */
   verdict?: ProviderVerdict;
+  /** An organisation wants a person for this step, each time. */
+  needsPerson?: boolean;
 }
 
 export type GateVerdict =
@@ -52,6 +54,8 @@ export interface GateOptions {
   onAwaiting?: (awaiting: boolean) => void;
   /** Plan mode: whatever would change something is refused, and nobody is asked. */
   planning?: () => boolean;
+  /** Whether the provider's Auto is really on, which can differ from the setting. */
+  providerIsAuto?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -61,6 +65,8 @@ type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddr
 /** What makes the same words mean another program in the next command. */
 const changesShell =
   /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
+
+const ORGANISATION = "Your organisation wants a person to decide this each time.";
 
 interface OpenAsk {
   kind: NodPermissionKind;
@@ -139,25 +145,30 @@ export class PermissionGate {
 
   /**
    * Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. An "always"
-   * is the person's, for exactly this command. The provider hears of it as one yes after the
+   * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
-    const isAuto = settings.editsInWorktree === "auto";
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+    const isPlanning = this.options.planning?.() ?? false;
+    const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && !isPlanning;
     const answer = isAuto ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
-      if (policy === "always") return { verdict: "allow" };
       if (policy === "never") return deny(kind, subject);
-      if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
-      const canKeep = intent.kind === "shell" || intent.kind === "fetch";
+      if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
+      if (policy === "always") return { verdict: "allow" };
+      // A slash in the server's name could make its tool look like one of another server.
+      const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      // What a tool does is not known, so while planning each use is asked about.
+      const isKept = canKeep && !(isPlanning && kind === "mcpTool") && this.sessionAllowed.has(key(kind, subject));
+      if (isKept) return { verdict: "allow" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };
     };
     switch (intent.kind) {
       case "read":
-        if (answer?.decision !== "ask") return { verdict: "allow" };
-        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, answer.reason ?? "", "never");
+        if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
+        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
@@ -173,7 +184,7 @@ export class PermissionGate {
       case "fetch":
         return decide(settings.network, "network", intent.url, "Fetches a URL.");
       case "mcp":
-        if (intent.server === serverName) return { verdict: "allow" };
+        if (intent.server === serverName && !needsPerson) return { verdict: "allow" };
         return decide("ask", "mcpTool", `${intent.server}/${intent.tool}`, "Calls a tool on one of this project's MCP servers.");
       case "messageLoop":
         return this.check(intent);

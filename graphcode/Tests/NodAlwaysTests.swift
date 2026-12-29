@@ -118,12 +118,14 @@ private func asking(_ subject: String, kind: String = "shell") -> NodLog {
 private let forget = NodCommand.forgetPermission(.init(kind: .shell, subject: "make bundle"))
 private let always = NodCommand.resolvePermission(.init(askID: "p1", decision: .alwaysAllow))
 
-private func provided(_ always: String) -> NodLog {
+private func provided(
+  _ always: String, kind: String = "shell", subject: String = "make bundle"
+) -> NodLog {
   var log = NodLog.working
   log.add(
     "permissionAsked",
     [
-      "askID": "p1", "kind": "shell", "subject": "make bundle", "reason": "",
+      "askID": "p1", "kind": kind, "subject": subject, "reason": "",
       "answerableFromCard": false, "always": always,
     ])
   return log
@@ -545,5 +547,19 @@ extension NodAlwaysTests {
       await rig.sent.commands == [
         .resolvePermission(.init(askID: "p1", decision: .allowOnce))
       ])
+  }
+
+  @Test
+  func anAlwaysForAToolSaysWhatItCovers() async throws {
+    let rig = Rig(provided("chat", kind: "mcpTool", subject: "tracker/create_issue"))
+    let ask = try #require(rig.card("p1")?.ask)
+    #expect(NodAlwaysWords.title(ask) == "Always this tool, in this chat")
+    #expect(
+      NodAlwaysWords.coverage(ask, project: "a")
+        == "Always this tool, in this chat covers every use of this tool, "
+        + "whatever Nod gives it, in this chat only.")
+    await rig.press("2")
+    #expect(await rig.sent.commands == [always])
+    #expect(rig.settings.value.projectAllowlists.isEmpty)
   }
 }
