@@ -431,7 +431,7 @@ describe("a question without a chat", () => {
 
   test("lists the models a person may choose, and the efforts Nod knows", async () => {
     const c = codex();
-    expect(await c.engine.listModels()).toEqual([{ id: "model-a", name: "A" }, { id: "model-b", name: "B" }]);
+    expect(await c.engine.listModels()).toEqual([{ id: "model-a", name: "A", levels: ["low"] }, { id: "model-b", name: "B", levels: [] }]);
     await said(c);
     expect(await c.engine.efforts()).toEqual(["low"]);
     await c.engine.setModel("default");

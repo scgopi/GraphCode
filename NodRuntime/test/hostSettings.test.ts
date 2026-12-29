@@ -32,7 +32,13 @@ test("what the Mac did not say, or says in words nobody knows, is strict", () =>
   const own = { shell: "always", network: "always", editsInWorktree: "auto", editsOutsideWorktree: "always", messagesOtherLoops: "send" };
   expect(loadSettings(machine({ own }))).toMatchObject(strict);
   expect(loadSettings(machine({ own, sent: {} }))).toMatchObject(strict);
-  expect(loadSettings(machine({ own, sent: { nod: { shell: "sometimes", network: 1, editsInWorktree: "x" } } }))).toMatchObject(strict);
+  expect(loadSettings(machine({ own, sent: { nod: { shell: "sometimes", network: 1, editsInWorktree: "x", messagesOtherLoops: "sometimes" } } }))).toMatchObject(strict);
+});
+
+test("messages go out on a host whose Mac has no rule for them", () => {
+  expect(loadSettings(machine({ sent: { nod: {} } })).messagesOtherLoops).toBe("send");
+  expect(loadSettings(machine({ sent: { nod: { messagesOtherLoops: "draftForMe" } } })).messagesOtherLoops).toBe("draftForMe");
+  expect(loadSettings(machine({ sent: { nod: { messagesOtherLoops: "never" } } })).messagesOtherLoops).toBe("never");
 });
 
 test("a running chat keeps its rules while the Mac's file cannot be read", () => {
@@ -75,13 +81,13 @@ test("a host uses Copilot only, and no token from its environment", async () => 
       expect(chosenEngine(directory)).toBeUndefined();
       writeFileSync(join(directory, "conversation.json"), JSON.stringify({ engine: kind }));
       expect(conversationEngine(directory)).toBeUndefined();
-      // A fork made on the Mac is launched with the engine and model of its chat.
-      expect(asked({ engine: kind, model: "m" }, defaultSettings)).toEqual({ engine: "copilot" });
+      // A fork made on the Mac is launched with the engine, model and level of its chat.
+      expect(asked({ engine: kind, model: "m", level: "high" }, defaultSettings)).toEqual({ engine: "copilot" });
       expect(loadSettings(machine({ own: { engineID: kind, loopEngineID: kind }, sent: { nod: { engineID: kind } } }))).toMatchObject({ engine: "copilot", loopEngine: "copilot" });
       expect(await answered(["-p", "hello", "--engine", kind, "--model", "m"])).toEqual(["copilot", "hello", undefined]);
     }
     expect(await printed(["--engines"])).toBe('{"engines":[]}\n');
-    expect(asked({ engine: "copilot", model: "gpt-5.5" }, defaultSettings)).toEqual({ engine: "copilot", model: "gpt-5.5" });
+    expect(asked({ engine: "copilot", model: "gpt-5.5", level: "low" }, defaultSettings)).toEqual({ engine: "copilot", model: "gpt-5.5", level: "low" });
   } finally {
     if (before === undefined) delete process.env.GRAPHCODE_SUPPORT_DIR;
     else process.env.GRAPHCODE_SUPPORT_DIR = before;

@@ -243,7 +243,7 @@ struct NodRowView: View {
       slot(draft)
     } else {
       NodMailDraftCardView(
-        draft: draft, canSend: !store.unavailableCommands.contains("sendDraft")
+        draft: draft, isSent: store.sentDrafts[draft.draftID] != nil
       ) {
         store.send(.sendDraftTapped(draftID: draft.draftID, text: draft.text))
       }
@@ -287,11 +287,24 @@ struct NodRowView: View {
       planView(card)
     case .mailDraft(let draft):
       draftView(draft)
+    case .mailSent(let sent):
+      sentLine(sent)
     }
   }
 }
 
 extension NodRowView {
+  private func sentLine(_ sent: NodTranscript.SentMail) -> some View {
+    let id = "sent:\(sent.mail.messageID)"
+    return NodSentLine(
+      sent: sent,
+      title: list.slots.loopTitle(sent.mail.toNodeID) ?? sent.mail.to ?? "another loop",
+      isOpen: list.opened.contains(id)
+    ) {
+      if list.opened.remove(id) == nil { list.opened.insert(id) }
+    }
+  }
+
   private func sideMark(_ mark: NodSideMark) -> some View {
     HStack(spacing: 9) {
       Image(systemName: "bubble.left").font(.nod(size: 12))

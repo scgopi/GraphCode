@@ -21,24 +21,6 @@ enum NodChatPresentation {
     return String(format: "$%.2f", transcript.totalCostUSD)
   }
 
-  /// What is left of the person's plan, one line for each limit.
-  static func planLeft(
-    for transcript: NodTranscript, now: Date = Date(), calendar: Calendar = .current,
-    locale: Locale = .current
-  ) -> [String] {
-    let names = ["fiveHours": "five-hour", "week": "weekly"]
-    return (transcript.usage?.planLeft ?? []).compactMap { limit in
-      guard let name = names[limit.window] else { return nil }
-      let share = Int((min(max(limit.left, 0), 1) * 100).rounded())
-      let words = "\(share)% of your \(name) limit left"
-      guard let resets = limit.resetsAt, resets > now else { return words }
-      var style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-        .hour().minute()
-      if !calendar.isDate(resets, inSameDayAs: now) { style = style.weekday(.abbreviated) }
-      return words + ", resets \(resets.formatted(style))"
-    }
-  }
-
   /// The catalog's name for a model this engine offers, else the family read off the id.
   static func modelLabel(_ model: String?, engine: NodEngine) -> String {
     guard let model else { return "Model" }

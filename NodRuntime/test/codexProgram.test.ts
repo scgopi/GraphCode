@@ -5,7 +5,7 @@ import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
 import { LinkedCodexSignIn } from "./linkedSignIn";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
-import { chat, folder, type Person } from "./engineChat";
+import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedModel, type Step } from "./scriptedModel";
 
@@ -64,6 +64,18 @@ describe.skipIf(!fits)("the real Codex", () => {
     const told = c.model.requests[0].input.flatMap(({ content }: any) => (content ?? []).map(({ text }: any) => text ?? "")).join("\n");
     expect(told.split(ANSWER_FORMAT)).toHaveLength(2);
     expect(told.indexOf("Words of the project.")).toBeGreaterThan(told.indexOf(ANSWER_FORMAT));
+  });
+
+  test("a message to another loop goes out without a click", async () => {
+    const graph = besidePricing();
+    const c = codex([run('text(await tools.mcp__graphcode__ask({ to: "Pricing", text: "free tier?" }))')], undefined, graph.options);
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(graph.commands).toEqual(graph.wentOut("free tier?"));
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("mailDraft")).toEqual([]);
+    expect(c.of("mailSent")).toMatchObject([{ to: "Pricing", text: "free tier?" }]);
+    expect(c.outputs()[1]).toContain("Sent to Pricing.");
   });
 
   test("a denied command does nothing, and the model hears why", async () => {

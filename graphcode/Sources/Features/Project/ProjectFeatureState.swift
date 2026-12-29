@@ -68,6 +68,7 @@ extension ProjectFeature.State {
         : nil,
       backend: draftBackend,
       modelTier: draftModelTier,
+      nodPick: draftNodPick,
       // Only an *existing* worktree can be bound here; a new one has to be created on
       // disk first, which is `.createNodeConfirmed`'s job.
       worktree: {

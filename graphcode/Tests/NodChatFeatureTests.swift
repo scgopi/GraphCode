@@ -315,7 +315,8 @@ struct NodChatFeatureTests {
   func aChosenModelShowsOnceTheRuntimeTakesIt() async {
     let store = makeStore(log: .monetization)
     #expect(store.state.model == "claude-sonnet-4-5")
-    await store.send(.modelChosen("opus"))
+    await store.send(
+      .modelMenu(.picked(NodModelChoice(engine: store.state.engine, model: "opus"))))
     await store.receive(\.commandFinished)
     #expect(store.state.model == "opus")
   }
@@ -323,12 +324,37 @@ struct NodChatFeatureTests {
   @Test
   func aGatedCommandTheRuntimeRefusesIsDisabledNotAnError() async {
     let store = makeStore(log: .monetization) { command in
-      if command.type == "sendDraft" { throw NodControlError.rejected("not available yet") }
+      if command.type == "runPlan" { throw NodControlError.rejected("not available yet") }
+    }
+    let step = NodPlanStep(id: "1", text: "Move /export")
+    await store.send(.runPlanTapped(planID: "p1", mode: .here, steps: [step]))
+    await store.receive(\.commandFinished)
+    #expect(store.state.unavailableCommands.contains("runPlan"))
+    #expect(store.state.sendError == nil)
+  }
+
+  @Test
+  func aDraftIsSentOnceHoweverOftenItIsPressed() async {
+    let sink = CommandSink()
+    let store = makeStore(log: .monetization, sink: sink)
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    #expect(store.state.sentDrafts["d1"] != nil)
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    await store.receive(\.commandFinished)
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    await store.finish()
+    #expect(await sink.commands == [.sendDraft(.init(draftID: "d1", text: "hello"))])
+  }
+
+  @Test
+  func aDraftThatDidNotGoOutSaysSoAndCanBeSentAgain() async {
+    let store = makeStore(log: .monetization) { command in
+      if command.type == "sendDraft" { throw NodControlError.rejected("no such loop") }
     }
     await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
     await store.receive(\.commandFinished)
-    #expect(store.state.unavailableCommands.contains("sendDraft"))
-    #expect(store.state.sendError == nil)
+    #expect(store.state.sentDrafts.isEmpty)
+    #expect(store.state.sendError != nil)
   }
 
   @Test

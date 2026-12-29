@@ -1,0 +1,137 @@
+import AppKit
+import ComposableArchitecture
+import GraphcodeKit
+import SwiftUI
+import Testing
+
+@testable import graphcode
+
+/// A pane that wants more room because the window grew makes it grow again, and AppKit ends
+/// the app after a few hundred rounds.
+@MainActor
+@Suite(.serialized)
+struct NodWindowSettlesTests {
+  final class CountingWindow: NSWindow {
+    static let most = 40
+    var passes = 0
+    var resizes = 0
+
+    override func updateConstraintsIfNeeded() {
+      passes += 1
+      super.updateConstraintsIfNeeded()
+    }
+
+    /// Past `most` the window stays as it is, so that a fault is a failed test and not the end
+    /// of the test host.
+    override func setFrame(_ frame: NSRect, display: Bool) {
+      if frame.size != self.frame.size { resizes += 1 }
+      if resizes <= Self.most { super.setFrame(frame, display: display) }
+    }
+  }
+
+  @MainActor
+  @Observable
+  final class Choice {
+    var loop: StoreOf<LoopWorkspaceFeature>?
+  }
+
+  private struct Root: View {
+    let choice: Choice
+
+    var body: some View {
+      NavigationSplitView {
+        List { Text("Notes") }.navigationSplitViewColumnWidth(248)
+      } detail: {
+        if let loop = choice.loop { LoopWorkspaceView(store: loop) } else { Text("Choose a loop") }
+      }
+      .toolbar {
+        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
+      }
+      .environment(\.colorScheme, .dark)
+    }
+  }
+
+  private func loop(_ root: URL, signedIn: Bool) -> StoreOf<LoopWorkspaceFeature> {
+    let node = LoopNode(title: "Notes", loopType: .turnBased, checkDescription: "", backend: .nod)
+    var state = LoopWorkspaceFeature.State(
+      node: node, layout: .defaultLayout(forNode: node.id), projectPath: root.path,
+      projectName: "billing")
+    var log = NodLog(startingAt: Date().addingTimeInterval(-90))
+    log.session()
+    log.user("Hello", id: "u1")
+    log.turn(1)
+    if signedIn {
+      log.say("Read [the notes](notes.md).", turn: 1, id: "a1")
+    } else {
+      log.failure("signInExpired", "You are not signed in.")
+    }
+    log.endTurn(1)
+    var chat = NodChatFeature.State(
+      nodeID: node.id, stateDirectory: root, loopTitle: node.title, loopType: .turnBased)
+    chat.transcript = log.transcript
+    chat.directory = root.path
+    state.nodChat = chat
+    return Store(initialState: state) {
+      LoopWorkspaceFeature()
+    } withDependencies: {
+      $0.nodClient = NodClient(events: { _ in AsyncStream { $0.finish() } }, send: { _, _ in })
+      $0.sideChatClient = SideChatClient(
+        start: { _ in }, stop: { _ in }, finish: { _ in }, isRunning: { _ in false },
+        discard: { _ in })
+      $0.sideFileClient = .liveValue
+      $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: root)
+      $0.orchestratorClient.send = { _ in }
+      $0.continuousClock = ContinuousClock()
+      $0.date = .init { Date() }
+    }
+  }
+
+  @Test(arguments: [640.0, 900, 1300, 1900], [true, false])
+  func choosingALoopAndOpeningSomethingBesideItSettles(_ width: Double, _ signedIn: Bool)
+    async throws
+  {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("window-settles-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let notes = root.appendingPathComponent("notes.md")
+    try Data(NodDesignFixtures.everything.utf8).write(to: notes)
+    let choice = Choice()
+    let size = CGSize(width: width, height: 420)
+    let window = CountingWindow(
+      contentViewController: NSHostingController(rootView: Root(choice: choice)))
+    window.isReleasedWhenClosed = false
+    window.styleMask.insert(.fullSizeContentView)
+    window.titlebarAppearsTransparent = true
+    window.alphaValue = 0
+    window.setFrame(NSRect(origin: .zero, size: size), display: false)
+    // Only a window on the screen goes through AppKit's own rounds.
+    window.orderBack(nil)
+    defer { window.close() }
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(window.frame.size == size)
+
+    let store = loop(root, signedIn: signedIn)
+    let web = try #require(URL(string: "http://127.0.0.1:9/"))
+    let steps: [(String, () -> Void)] = [
+      ("the loop", { choice.loop = store }),
+      ("a web page", { store.send(.side(.linkOpened(.page(web)))) }),
+      (
+        "a file",
+        { store.send(.side(.linkOpened(.file(path: notes.path, lines: nil, section: nil)))) }
+      ),
+      ("the wide panel", { store.send(.side(.widened)) }),
+      ("no panel", { store.send(.side(.toggled)) }),
+      ("a side chat", { store.send(.side(.latestChatOpened)) }),
+    ]
+    for (name, step) in steps {
+      window.resizes = 0
+      withAnimation(.easeOut(duration: 0.2)) { step() }
+      try await Task.sleep(for: .milliseconds(900))
+      #expect(window.resizes == 0, "\(name): resized \(window.resizes) times")
+      #expect(window.frame.size == size, "\(name)")
+      window.passes = 0
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(window.passes <= 10, "\(name): \(window.passes) passes at rest")
+    }
+  }
+}

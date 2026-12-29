@@ -247,8 +247,10 @@ final class NodSetupModel {
   }
 
   private func showChatGPT(_ page: URL) {
-    guard chatGPTPhase == .opening else { return }
-    chatGPTPhase = .waiting(page)
+    switch chatGPTPhase {
+    case .opening, .waiting: chatGPTPhase = .waiting(page)
+    case .idle, .failed: return
+    }
     openURL(page)
   }
 

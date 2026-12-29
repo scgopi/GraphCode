@@ -51,6 +51,16 @@ function settingsFrom(nod: object) {
   return loadSettings(path);
 }
 
+test("messages go out by themselves until a person chooses otherwise", () => {
+  const policy = (nod: object) => settingsFrom(nod).messagesOtherLoops;
+  expect(defaultSettings.messagesOtherLoops).toBe("send");
+  expect(policy({})).toBe("send");
+  expect(policy({ messagesOtherLoops: "draftForMe" })).toBe("send");
+  expect(policy({ messagesOtherLoops: "draftForMe", messagesSendByDefault: true })).toBe("draftForMe");
+  expect(policy({ messagesOtherLoops: "never" })).toBe("never");
+  expect(policy({ messagesOtherLoops: "from-the-future" })).toBe("draftForMe");
+});
+
 const perEngine = {
   engine: "claude",
   modelsByLoopType: { goalBased: "opus", "copilot/goalBased": "gpt-6-sol", "copilot/goalEvaluator": "gpt-6-luna", "later/goalBased": "x", broken: 3 },

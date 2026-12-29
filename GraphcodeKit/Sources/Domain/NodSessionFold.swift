@@ -108,7 +108,8 @@ public struct NodSessionFold: Equatable, Sendable {
     case .goalCheck(let check):
       goalCheck = check
       goalCheckAt = record.at
-    case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .compacted, .rewound,
+    case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .mailSent,
+      .compacted, .rewound,
       .permissionDecided, .thinking, .checklist, .helper, .helperText, .queueChanged, .unknown:
       break
     }

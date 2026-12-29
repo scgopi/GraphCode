@@ -83,11 +83,11 @@ export class FakeEngine implements Engine {
     return { lastMessage: "" };
   }
 
-  async efforts(): Promise<NodEffort[]> {
+  async efforts(): Promise<NodEffort[] | undefined> {
     return this.offeredEfforts;
   }
 
-  async setEffort(effort: NodEffort): Promise<void> {
+  async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
   }
 

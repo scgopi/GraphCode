@@ -26,13 +26,17 @@ import SwiftUI
 /// whose fields are load-bearing would drift.
 struct NodeDraftForm: View {
   @Bindable var store: StoreOf<ProjectFeature>
+  @Environment(\.handoverAccess) private var handover
   @State private var nodSignedIn: Bool?
   var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
   private var nodSettings: NodSettings {
     isRemoteProject ? HostNodSettings(readNodSettings()).onAHost : readNodSettings()
   }
   private var nodStart: NodStart {
-    nodSettings.start(for: store.draftLoopType, tier: store.draftModelTier)
+    let (type, tier, picked) = (store.draftLoopType, store.draftModelTier, store.draftNodPick)
+    return nodSettings.start(
+      for: type, tier: tier,
+      picked: isRemoteProject && picked?.engine != .copilotSDK ? nil : picked)
   }
 
   /// Whether this graph's repository lives on another machine — see
@@ -73,6 +77,7 @@ struct NodeDraftForm: View {
     .frame(minWidth: 520, idealWidth: 520, maxWidth: .infinity)
     .frame(minHeight: 560, idealHeight: 760, maxHeight: .infinity)
     .background(Theme.sheet)
+    .modifier(HandoverSheetInForm())
     // Save-as-template's sheet: the dialog is already a sheet, and one prompt plus a
     // name and a destination is all the ceremony a save needs.
     .sheet(item: $store.templates.pendingSave) { _ in
@@ -152,12 +157,16 @@ struct NodeDraftForm: View {
           label: "Agent", fromTemplate: store.templateSetFields.contains(.backend)
         ) {
           RunsAsAgentMenu(
-            backend: $store.draftBackend, modelTier: $store.draftModelTier,
-            loopType: store.draftLoopType, projectPath: store.graph.project.path,
-            nodSettings: nodSettings, nodSignedIn: nodSignedIn)
+            backend: $store.draftBackend, loopType: store.draftLoopType,
+            projectPath: store.graph.project.path, nodStart: nodStart, nodSignedIn: nodSignedIn)
         }
-        // Nod's model is chosen in the agent menu, where its per-type default is named.
-        if store.draftBackend != .nod {
+        if store.draftBackend == .nod {
+          DraftField(label: "Model") {
+            NodDraftModelField(
+              pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
+              loopType: store.draftLoopType, isOnHost: isRemoteProject)
+          }
+        } else {
           DraftField(label: "Model") {
             Picker(
               "",
@@ -203,6 +212,9 @@ struct NodeDraftForm: View {
       // The capability logic stays exactly where it was — this only shows what it says.
       if let refusal = store.nodRefusal {
         DraftWarningNote(text: refusal.sentence + ". Choose another agent.")
+        if refusal == .overSSH, let move = handover.open(store.graph.project.path) {
+          Button("Hand Over to Its Host…", action: move)
+        }
       } else if !store.draftBackend.canHost(store.draftLoopType) {
         DraftWarningNote(
           text: BackendPicker.unsupportedReason(

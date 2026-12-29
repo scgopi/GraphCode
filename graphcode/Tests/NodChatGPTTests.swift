@@ -17,6 +17,7 @@ struct NodChatGPTTests {
     var reads = 0
     /// The person has not finished in the browser yet.
     var isWaiting = false
+    var pages = ["https://auth.openai.com/x"]
     var isRevoked = true
 
     var client: ChatGPTClient {
@@ -27,7 +28,7 @@ struct NodChatGPTTests {
         },
         signIn: { asNew, open in
           self.asked.append(asNew ? "new" : "same")
-          await open(URL(string: "https://auth.openai.com/x")!)
+          for page in self.pages { await open(URL(string: page)!) }
           while self.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
           self.account = try self.answer.get()
           return try self.answer.get()
@@ -72,6 +73,25 @@ struct NodChatGPTTests {
         return
       }
       #expect(words.contains("did not confirm"))
+    }
+  }
+
+  @Test
+  func aSecondPageIsOpenedTooAndNoneAfterCancel() async throws {
+    try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let chatGPT = StandIn()
+      chatGPT.pages = ["https://auth.openai.com/1", "https://auth.openai.com/2"]
+      chatGPT.isWaiting = true
+      let opened = LockIsolated<[String]>([])
+      let model = Self.setup(
+        .notSignedIn, box: .init(), chatGPT: chatGPT,
+        open: { url in opened.withValue { $0.append(url.lastPathComponent) } })
+      model.startChatGPTSignIn()
+      while opened.value.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+      #expect(model.chatGPTPhase == .waiting(URL(string: "https://auth.openai.com/2")!))
+      model.cancelChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      #expect(opened.value == ["1", "2"] && model.chatGPTPhase == .idle)
     }
   }
 

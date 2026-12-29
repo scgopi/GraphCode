@@ -259,8 +259,6 @@ struct NodWorkRenderTests {
     let store = Store(initialState: state) { NodChatFeature() }
     let menus = HStack(alignment: .top, spacing: 20) {
       NodModeMenu(store: store, onDone: {})
-      NodModelMenu(store: store, showsEffort: true, onDone: {})
-      NodEffortMenu(store: store, onDone: {})
     }
     .padding(20)
     .frame(maxHeight: .infinity, alignment: .top)

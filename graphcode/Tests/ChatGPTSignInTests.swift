@@ -162,6 +162,7 @@ private struct Rig {
   let item = Box<Data?>(nil)
   let isFull = Box(false)
   let clock = Box(Date())
+  let notes = Box<[String]>([])
   let vault: ChatGPTVault
 
   init() {
@@ -178,9 +179,10 @@ private struct Rig {
 
   /// Each is as another GraphCode process with the same Keychain.
   func session() -> ChatGPTSession {
-    let (openAI, clock) = (openAI, clock)
+    let (openAI, clock, notes) = (openAI, clock, notes)
     return ChatGPTSession(
-      vault: vault, send: { try await openAI.answer($0) }, now: { clock.value }, pause: { _ in })
+      vault: vault, send: { try await openAI.answer($0) }, now: { clock.value }, pause: { _ in },
+      note: { notes.value.append($0.map { "\($0)=\($1)" }.joined(separator: " ")) })
   }
 
   @discardableResult
@@ -240,6 +242,104 @@ private struct Rig {
     try await rig.signIn(rig.session())
     let last = try #require(await rig.openAI.pages.last)
     #expect(last["client_id"] == "oaiapp_1" && last["id_token_hint"] == nil)
+  }
+
+  private static let refused = (
+    path: "/token", status: 400, body: #"{"error":"invalid_grant","error_description":"s3cret"}"#
+  )
+
+  @Test func aRefusedFirstCodeIsTriedAgainWithTheIssuedClient() async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.troubles = [Self.refused] }
+    try await rig.signIn(rig.session())
+    let pages = await rig.openAI.pages
+    #expect(pages.map { $0["client_id"] } == ["dynamic_agent_client", "oaiapp_1"])
+    #expect(pages[1]["agent_name_hint"] == nil && pages[1]["id_token_hint"] == nil)
+    #expect(pages[1]["ext_agent_host_id"] == pages[0]["ext_agent_host_id"])
+    for name in ["state", "nonce", "code_challenge"] { #expect(pages[1][name] != pages[0][name]) }
+    #expect(rig.record?.registration?.clientID == "oaiapp_1")
+    #expect(rig.record?.pendingClientID == nil)
+    #expect(
+      rig.notes.value == [
+        "signin=started client=new", "signin=failed step=exchange code=invalid_grant",
+        "signin=started client=issued", "signin=done plan=yes",
+      ])
+  }
+
+  @Test func aSecondRefusalStopsWithTheReason() async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.troubles = [Self.refused, Self.refused, Self.refused] }
+    await #expect(throws: ChatGPTError.refused("invalid_grant")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(await rig.openAI.pages.count == 2)
+    #expect(rig.record?.pendingClientID == nil && rig.record?.session == nil)
+    let host = try #require(rig.record?.hostID)
+    await rig.openAI.set { $0.troubles = [] }
+    try await rig.signIn(rig.session())
+    let last = try #require(await rig.openAI.pages.last)
+    #expect(last["client_id"] == "dynamic_agent_client" && last["ext_agent_host_id"] == host)
+  }
+
+  @Test func anotherRefusalIsNotTriedAgainByItself() async throws {
+    let rig = Rig()
+    await rig.openAI.set {
+      $0.troubles = [("/token", 400, #"{"error":{"code":null,"type":"invalid_request_error"}}"#)]
+    }
+    await #expect(throws: ChatGPTError.refused("invalid_request_error")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(await rig.openAI.pages.count == 1)
+    #expect(rig.record?.pendingClientID == "oaiapp_1")
+    // A no in the browser says nothing against the client.
+    await rig.openAI.set {
+      $0.callback = { $0 = ["error": "access_denied", "state": $0["state"]!] }
+    }
+    await #expect(throws: ChatGPTError.declined) { try await rig.signIn(rig.session()) }
+    #expect(rig.record?.pendingClientID == "oaiapp_1")
+    await rig.openAI.set { $0.callback = { _ in } }
+    try await rig.signIn(rig.session())
+    #expect(await rig.openAI.pages.last?["client_id"] == "oaiapp_1")
+  }
+
+  @Test func aFailedSignInToAnotherAccountKeepsTheOneBefore() async throws {
+    let rig = Rig()
+    try await rig.signIn(rig.session())
+    let before = rig.record
+    await rig.openAI.set { $0.troubles = [Self.refused, Self.refused] }
+    await #expect(throws: ChatGPTError.refused("invalid_grant")) {
+      try await rig.signIn(rig.session(), asNew: true)
+    }
+    #expect(rig.record == before)
+    #expect(try await rig.session().accessToken().value == "access-1")
+  }
+
+  @Test func theLogNamesTheStepAndNoValue() async throws {
+    let rig = Rig()
+    await rig.openAI.set {
+      $0.callback = { $0 = ["error": "access_denied", "state": $0["state"]!] }
+    }
+    await #expect(throws: ChatGPTError.declined) { try await rig.signIn(rig.session()) }
+    await rig.openAI.set {
+      $0.callback = { _ in }
+      $0.isForged = true
+    }
+    await #expect(throws: ChatGPTError.refused("signature")) {
+      try await rig.signIn(rig.session())
+    }
+    await rig.openAI.set { $0.isForged = false }
+    rig.isFull.value = true
+    await #expect(throws: ChatGPTError.keychain(-1)) { try await rig.signIn(rig.session()) }
+    #expect(
+      rig.notes.value.filter { $0.contains("failed") } == [
+        "signin=failed step=callback code=declined",
+        "signin=failed step=identity code=signature",
+        "signin=failed step=keychain code=keychain -1",
+      ])
+    let log = rig.notes.value.joined()
+    for value in ["oaiapp", "c0de", "access-", "refresh-", "example.com", "http", "urn:"] {
+      #expect(!log.contains(value), "\(value)")
+    }
   }
 
   @Test func anotherAccountIsTakenOnlyWhenAskedFor() async throws {
@@ -303,7 +403,7 @@ private struct Rig {
     }
     await #expect(throws: ChatGPTError.declined) { try await rig.signIn(rig.session()) }
     #expect(await rig.openAI.exchanges.isEmpty)
-    #expect(rig.record == nil)
+    #expect(rig.record?.session == nil && rig.record?.registration == nil)
   }
 
   @Test func anAnswerThatIsNotForUsIsNotHeard() async throws {
@@ -354,7 +454,7 @@ private struct Rig {
       let rig = Rig()
       await rig.openAI.set(change)
       await #expect(throws: ChatGPTError.refused(reason)) { try await rig.signIn(rig.session()) }
-      #expect(rig.record == nil)
+      #expect(rig.record?.session == nil && rig.record?.registration == nil)
     }
   }
 
@@ -783,7 +883,7 @@ private struct Rig {
       try await Task.sleep(for: .milliseconds(10))
       do { try await openAI.browse(opened.value!) } catch { break }
     }
-    #expect(rig.record == nil)
+    #expect(rig.record?.session == nil && rig.record?.registration == nil)
     await #expect(throws: URLError.self) { try await openAI.browse(opened.value!) }
   }
 

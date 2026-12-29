@@ -163,13 +163,17 @@ struct NodHostedChatTests {
       Issue.record("this Mac's services were looked for")
       return AsyncStream { $0.finish() }
     }
-    await store.send(.message(.enginesWanted))
+    await store.send(.modelMenu(.opened))
     let offers = [NodEngine.codex, .openCode].map {
       NodEngineOffer(engine: $0, status: .signedIn, models: [])
     }
-    await store.send(.message(.enginesRead(offers)))
+    await store.send(.modelMenu(.offersRead(offers)))
     await store.finish()
     #expect(store.state.engineOffers.isEmpty)
+    let picker = NodModelPicker(facts: store.state.pickerFacts)
+    #expect(picker.tabs == [.favorites, .provider(.copilotSDK)])
+    #expect(!picker.rows.isEmpty)
+    #expect(picker.foot.newLoops == nil)
     state.hosted = nil
     #expect(state.canChangeEngine)
   }
@@ -180,16 +184,16 @@ struct NodHostedChatTests {
     state.defaults = NodSettings()
     state.engineOffers = [NodEngineOffer(engine: .copilotSDK, status: .signedIn, models: [])]
     state.defaultModel = "gpt-5.5"
-    #expect(state.newChatChoice == nil)
     let store = store(state, client: .testValue)
-    store.dependencies.nodSettings.rememberPick = { _, _ in Issue.record("remembered the pick") }
-    store.dependencies.nodSettings.setDefault = { _, _, _ in Issue.record("changed the default") }
+    store.dependencies.nodSettings.rememberPick = { _ in Issue.record("remembered the pick") }
+    store.dependencies.nodSettings.setDefault = { _, _, _, _ in Issue.record("changed the default")
+    }
     await store.send(.commandFinished(.sent(.setModel(.init(model: "gpt-5.5")))))
-    await store.send(.message(.useForNewChatsTapped))
+    await store.send(.commandFinished(.sent(.setEffort(.init(effort: .low)))))
+    let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
+    await store.send(.modelMenu(.useForNewLoops(choice, .low)))
     await store.finish()
     #expect(store.state.chosenModel == "gpt-5.5")
-    state.hosted = nil
-    #expect(state.newChatChoice?.model.id == "gpt-5.5")
   }
 
   @Test func aHostsChatShowsWhatTheHostStartsIt() {

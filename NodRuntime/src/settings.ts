@@ -48,7 +48,7 @@ export const defaultSettings: NodSettings = {
   network: "ask",
   editsInWorktree: "auto",
   editsOutsideWorktree: "never",
-  messagesOtherLoops: "draftForMe",
+  messagesOtherLoops: "send",
   shellAllowlist: [],
   projectAllowlists: {},
   spendCapUSD: 0,
@@ -70,10 +70,10 @@ export function isHost(directory = supportDirectory()): boolean {
 
 /**
  * On a host: what its Mac allows, over the host's own lists of commands and servers. Something
- * missing or unknown counts as the strictest that can still be answered. `HostNodSettings.applied`
- * in GraphcodeKit does the same.
+ * missing or unknown counts as the strictest that can still be answered, but a missing rule for
+ * messages as the default. `HostNodSettings.applied` in GraphcodeKit does the same.
  */
-function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSettings {
+function hostNodSettings(own: NodSettings, sent: Record<string, unknown> = { messagesOtherLoops: "draftForMe" }): NodSettings {
   const oneOf = <T extends string>(key: string, values: T[], strictest: T): T =>
     values.includes(sent[key] as T) ? (sent[key] as T) : strictest;
   const text = (key: string) => (typeof sent[key] === "string" ? (sent[key] as string) : undefined);
@@ -90,7 +90,7 @@ function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSe
     network: oneOf<Ask>("network", ["always", "ask", "never"], "ask"),
     editsInWorktree: oneOf("editsInWorktree", ["auto", "reviewHunks"], "reviewHunks"),
     editsOutsideWorktree: oneOf<Ask>("editsOutsideWorktree", ["always", "ask", "never"], "never"),
-    messagesOtherLoops: oneOf("messagesOtherLoops", ["draftForMe", "send", "never"], "draftForMe"),
+    messagesOtherLoops: sent.messagesOtherLoops === undefined ? defaultSettings.messagesOtherLoops : oneOf("messagesOtherLoops", ["draftForMe", "send", "never"], "draftForMe"),
     spendCapUSD: typeof sent.spendCapUSD === "number" && sent.spendCapUSD >= 0 ? sent.spendCapUSD : own.spendCapUSD,
   };
 }
@@ -123,6 +123,12 @@ function readChoices(nod: Record<string, unknown>, plainEngine: NodEngineKind): 
   return choices;
 }
 
+/** `NodSettings.messagePolicy` in GraphcodeKit: a draft rule without the mark is the old default, which nobody chose. */
+function messagePolicy({ messagesOtherLoops: stored, messagesSendByDefault }: Record<string, unknown>): NodSettings["messagesOtherLoops"] {
+  if (typeof stored !== "string" || (stored === "draftForMe" && messagesSendByDefault !== true)) return defaultSettings.messagesOtherLoops;
+  return stored === "send" || stored === "never" ? stored : "draftForMe";
+}
+
 /** Falls back field by field, like the Swift decoder, so a partial or missing file still works. */
 export function loadSettings(
   path = join(supportDirectory(), "settings.json"),
@@ -134,9 +140,9 @@ export function loadSettings(
   if (isHost(directory)) {
     try {
       const sent = JSON.parse(readFileSync(join(directory, "settings-from-mac.json"), "utf8")) as { nod?: Record<string, unknown> };
-      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), sent.nod ?? {});
+      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), sent.nod);
     } catch {
-      return unreadable === defaultSettings ? hostNodSettings(defaultSettings, {}) : { ...unreadable };
+      return unreadable === defaultSettings ? hostNodSettings(defaultSettings) : { ...unreadable };
     }
   }
   return ownSettings(path, unreadable, projectPath);
@@ -172,7 +178,7 @@ function ownSettings(path: string, unreadable: NodSettings, projectPath: string 
     // A policy from a newer build may be stricter than any here, so it reads as the strict one.
     editsInWorktree: nod.editsInWorktree == null || nod.editsInWorktree === "auto" ? "auto" : "reviewHunks",
     editsOutsideWorktree: pick("editsOutsideWorktree", oneOf("always", "ask", "never")),
-    messagesOtherLoops: pick("messagesOtherLoops", oneOf("draftForMe", "send", "never")),
+    messagesOtherLoops: messagePolicy(nod),
     shellAllowlist: [...pick<string[]>("shellAllowlist", isList), ...forProject],
     projectAllowlists,
     spendCapUSD: pick("spendCapUSD", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),

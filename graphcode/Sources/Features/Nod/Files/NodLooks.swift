@@ -150,7 +150,7 @@ struct NodLinkQuestionCard: View {
         .font(.nod(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 3)
-      HStack(spacing: 8) {
+      NodFlowRow(spacing: 8) {
         Button(refusal) { onAnswer(false) }.buttonStyle(NodButtonStyle(weight: .secondary))
         Button(acceptance) { onAnswer(true) }.buttonStyle(NodButtonStyle(weight: .plain))
         if case .misleading(_, let url) = question {

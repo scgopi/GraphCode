@@ -22,8 +22,8 @@ test("the Copilot engine lists the account's models, without ones its policy swi
   const models = await engine.listModels();
 
   expect(models).toEqual([
-    { id: "claude-sonnet-5", name: "Claude Sonnet 5", multiplier: 1 },
-    { id: "auto", name: "Auto" },
+    { id: "claude-sonnet-5", name: "Claude Sonnet 5", multiplier: 1, levels: [] },
+    { id: "auto", name: "Auto", levels: [] },
   ]);
   expect(stopped).toBe(true);
 });

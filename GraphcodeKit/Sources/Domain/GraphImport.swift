@@ -227,6 +227,7 @@ public enum GraphImportPlanner {
       goal: node.goal,
       backend: node.backend,
       modelTier: node.modelTier,
+      nodPick: node.nodPick,
       // A worktree binding names paths on the exporting machine; carrying it over
       // would point the imported loop at a checkout that isn't there.
       worktreeBinding: nil,
