@@ -6,6 +6,7 @@ import { openTemporaryFolder, temporaryEnvironment } from "../src/temporaryFolde
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "nod-temporary-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+const own = (path: string) => (chmodSync(path, 0o700), path);
 const folder = (name: string) => {
   mkdirSync(join(root, name), { recursive: true });
   return join(root, name);
@@ -28,7 +29,8 @@ test("one that the system cleared is made again", () => {
 });
 
 test.each([
-  ["another place", () => folder("elsewhere/nod-abcdef")],
+  ["another place", () => own(folder("elsewhere/nod-abcdef"))],
+  ["a file", () => (writeFileSync(join(folder("parent"), "nod-a_file"), ""), own(join(root, "parent/nod-a_file")))],
   ["a link", () => (symlinkSync(folder("target"), join(folder("parent"), "nod-linked")), join(root, "parent/nod-linked"))],
   ["one that others can open", () => (chmodSync(folder("parent/nod-opened"), 0o755), join(root, "parent/nod-opened"))],
   ["nothing it knows", () => "/"],

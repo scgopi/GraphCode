@@ -352,7 +352,7 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.outputs().join()).not.toContain("couldn't create cache file");
     expect(c.of("permissionAsked")).toEqual([]);
     expect(c.of("failure")).toEqual([]);
-  });
+  }, 30_000);
 
   test("in Ask a command writes in the temporary folder only after a yes", async () => {
     const c = await go(codex([shell("echo x > $TMPDIR/x.txt")], { permission: () => "deny" }));
