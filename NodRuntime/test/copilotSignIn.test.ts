@@ -49,7 +49,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
   }, 30_000);
 
   test("a later chat uses the sign-in that was kept, and renews it", async () => {
-    const { server, model } = setUp(["hi", peek, "done", peek, "done"]);
+    const { server, model } = setUp(["hi", "hi", peek, "done", "hi", peek, "done"]);
     const first = start(model.makeKeeping(), server.url);
     await first.go();
     await first.signIn();
@@ -57,8 +57,9 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     for (const grants of [["authorization_code"], ["authorization_code", "refresh_token"]]) {
       const c = start(model.makeKeeping(), server.url);
       await c.go();
-      expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
       await Bun.sleep(3500);
+      await c.say("use it");
+      expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
       expect([c.of("failure"), server.grants]).toEqual([[], grants]);
       for (const token of server.authorized) expect(readFileSync(join(c.stateDir, "events.jsonl"), "utf8")).not.toContain(token.replace("Bearer ", ""));
       await c.runtime.close();
@@ -67,7 +68,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
   }, 60_000);
 
   test("a chat that was open during the sign-in has it after a restart", async () => {
-    const { server, model } = setUp(["hi", "hi", peek, "done"]);
+    const { server, model } = setUp(["hi", "hi", "hi", peek, "done"]);
     const open = start(model.makeKeeping(), server.url);
     await open.go();
     const elsewhere = start(model.makeKeeping(), server.url);
@@ -77,6 +78,8 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     await open.runtime.close();
     const again = start(model.makeKeeping(), server.url, { cwd: open.cwd, stateDir: open.stateDir, resume: open.of("sessionStarted")[0]!.conversationID });
     await again.runtime.start();
+    await again.say("hi");
+    await Bun.sleep(1000);
     await again.say("use it");
     expect(again.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
   }, 60_000);
