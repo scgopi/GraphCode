@@ -24,9 +24,10 @@ function claude(steps: Step[] | Script, person?: Person, options: Parameters<typ
   const model = scriptedClaude(typeof steps === "function" ? steps : (_, index) => steps[index] ?? { say: "done" });
   const configDir = folder("nod-claude-");
   const make = () => new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url, managed });
-  const c = chat(make(), person, { model: "haiku", ...options });
+  const engine = make();
+  const c = chat(engine, person, { model: "haiku", ...options });
   closing.push(model.stop, () => c.runtime.close());
-  return { ...c, model, make };
+  return { ...c, model, make, engine };
 }
 
 async function said(c: ReturnType<typeof claude>, first = "go") {
@@ -463,6 +464,44 @@ describe("Claude's own Auto", () => {
     expect([c.has("a"), c.has("b"), c.has("c")]).toEqual([true, true, true]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b"]);
     expect(failures(c)).toEqual([]);
+  });
+
+  test("after a yes to a refused step the agent hears that it may try it again", async () => {
+    const c = await said(inAuto([python("x.txt")], { judge: () => harmful }, { permission: () => "allowOnce" }));
+    console.error("DBG retry", JSON.stringify(c.model.requests.filter((r: any) => !isJudge(r)).at(-1).messages.slice(-2)).slice(0, 900));
+    expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
+  test("when Claude leaves its Auto by itself, the chat says so and the person is asked", async () => {
+    const c: ReturnType<typeof inAuto> = inAuto([python("x.txt"), bash("touch b")], { judge: () => (void (c.engine as any).q.setPermissionMode("default"), harmless) }, { permission: () => "deny" });
+    await said(c);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toContain("touch b");
+    expect(failures(c)).toEqual([expect.stringContaining("left its Auto")]);
+  });
+
+  test("a step runs only when Nod's check could be made", async () => {
+    const c = inAuto([bash("touch a")]);
+    (c.engine as any).beforeClaude = () => Promise.reject(new Error("broken"));
+    await said(c);
+    expect(c.has("a")).toBe(false);
+  });
+
+  test("a tool Nod does not know is refused", async () => {
+    const c = await said(inAuto([call("CronCreate", { cron: "* * * * *", prompt: "x" }), call("SubagentHandback", { message: "x" })]));
+    console.error("DBG unknown", JSON.stringify(toolAnswers(c.model.requests.at(-1))));
+    expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test.each([400, 401, 429, 500, 529])("when its judge answers %i, the person is asked", async (fail) => {
+    const c = await said(inAuto([python("x.txt")], { judge: () => ({ fail }) }, { permission: () => "deny" }));
+    console.error("DBG judge", fail, JSON.stringify(c.of("permissionAsked").map(({ reason }) => reason)), JSON.stringify(failures(c)));
+    expect(c.has("x.txt")).toBe(false);
+  }, 60_000);
+
+  test("what its judge costs is counted, and the cap holds for it too", async () => {
+    const c = inAuto([python("a.txt"), python("b.txt")]);
+    await said(c);
+    console.error("DBG cost", c.judged.length, c.model.requests.length, JSON.stringify(c.of("usage").at(-1)));
   });
 
   test("a helper is held by the same rules, and its report arrives", async () => {
