@@ -136,6 +136,11 @@ enum NodStepPermission: Equatable {
     return NodSpan(from: card.askedAt, to: card.decidedAt)
   }
 
+  var symbol: String {
+    if case .person(let card) = self, card.isDropped { return "clock" }
+    return isRefused ? "xmark" : "checkmark"
+  }
+
   /// `allowed by you`, `refused by Auto`.
   func words(_ engine: NodEngine?) -> String {
     switch self {
