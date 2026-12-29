@@ -5,7 +5,7 @@ import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
 import { isInstalledGraphcode } from "./graphcodeLine";
 import type { NodPermissionKind } from "./protocol";
-import { routineRead, type ReadContext } from "./routineReads";
+import { routineRead, routineWork, type ReadContext } from "./routineReads";
 
 export interface AutoRequest {
   kind: NodPermissionKind;
@@ -17,6 +17,8 @@ export interface AutoRequest {
   cwd?: string;
   isAstray?: boolean;
   isChanged?: boolean;
+  /** The worktrees this chat made by rule. */
+  made?: Map<string, string>;
   /** `subject` is a web address and not a command. */
   isAddress?: boolean;
   /** What the human asked for, so the judge can tell on-task work from drift. */
@@ -53,8 +55,12 @@ export async function decideAutomatically(
     needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
-  const read = request.kind === "shell" ? routineRead(request.subject, request) : undefined;
-  if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
+  if (request.kind === "shell" || (request.kind === "network" && !request.isAddress)) {
+    const read = routineRead(request.subject, request);
+    if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
+    const work = routineWork(request.subject, request);
+    if (work) return { decision: "allow", reason: `By rule, it is everyday work here: ${work}.` };
+  }
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
     return { decision: "allow", reason: "Reads this project's GraphCode mail." };
   }

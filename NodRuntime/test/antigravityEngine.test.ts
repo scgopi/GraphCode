@@ -965,6 +965,18 @@ describe("only the person starts a turn", () => {
     expect(c.messages()).toEqual(["go"]);
   });
 
+  test("each command starts anew, so what one did to its shell says nothing about the next", async () => {
+    const turn: AgyStandIn["turn"] = async ({ tool, say, cwd }) => {
+      await tool("c1", "run_command", { CommandLine: "cd .. && export PATH=/x && alias ls=rm; touch a" });
+      await tool("c2", "run_command", { CommandLine: `ls ${cwd}` });
+      await tool("c3", "run_command", { CommandLine: "ls" });
+      say("done");
+    };
+    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual([`ls ${c.cwd}`, "ls"]);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
   test("no judge of Nod's may use it", async () => {
     await expect(agy().engine.ask()).rejects.toThrow("only what you ask it");
   });
