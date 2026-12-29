@@ -638,6 +638,23 @@ describe("an engine whose provider decides", () => {
     expect(engine.turns).toHaveLength(3);
   });
 
+  test("changed in the middle of a turn, it is told at the next step, and what it answers is said once", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "reviewHunks" as "auto" | "reviewHunks" };
+    const missing = async () => "No Auto here.";
+    const { engine, told } = provided([async () => undefined, missing, missing]);
+    const c = chat(engine, {}, { currentSettings: () => settings });
+    engine.queueTurn(async (callbacks) => {
+      settings.editsInWorktree = "auto";
+      await callbacks.authorize({ intent: { kind: "read" }, provider: {} });
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    expect(told).toEqual(["ask", "auto"]);
+    await c.say("two");
+    expect(c.of("failure").map(({ message }) => message)).toEqual(["No Auto here."]);
+  });
+
   test("an engine that never answers does not hold up the turn", async () => {
     const { engine } = provided([() => new Promise(() => {})]);
     const c = chat(engine, {}, { approvalsMs: 20 });

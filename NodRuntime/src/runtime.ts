@@ -401,9 +401,7 @@ export class NodRuntime {
         this.gate.resolve(command.askID, command.decision);
         return;
       case "forgetPermission":
-        await this.options.engine.forgetApprovals?.();
         this.gate.forget(command.kind, command.subject);
-        this.gate.forgetKept();
         return;
       case "runPlan":
         this.runPlan(command);
@@ -974,7 +972,7 @@ export class NodRuntime {
     const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
     switch (verdict.verdict) {
       case "allow":
-        return { allow: true, ...(verdict.byPerson ? { byPerson: true } : {}), ...(verdict.remember ? { remember: true } : {}) };
+        return { allow: true, ...(verdict.byPerson ? { byPerson: true } : {}) };
       case "deny":
         return { allow: false, message: verdict.message };
       case "fail":
@@ -1007,6 +1005,7 @@ export class NodRuntime {
       .finally(() => clearTimeout(timer));
     const isNews = problem !== this.toldAboutApprovals;
     this.toldAboutApprovals = problem;
+    if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
     return isNews ? problem : undefined;
   }
 

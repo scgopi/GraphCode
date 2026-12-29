@@ -229,10 +229,6 @@ export class CopilotEngine implements Engine {
     return "Copilot does not offer its assisted permissions here, so Nod asks you.";
   }
 
-  async forgetApprovals(): Promise<void> {
-    await this.session?.rpc.permissions.resetSessionApprovals({});
-  }
-
   async stopHelpers(): Promise<void> {}
 
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
@@ -298,11 +294,10 @@ export class CopilotEngine implements Engine {
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
     // The SDK calls this before it passes on the event with Copilot's verdict.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const exactly = onlyThis(request);
-    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request), remembers: exactly !== undefined } });
+    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" } } });
     if (authorization.allow) {
       if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
-      return (authorization.remember && exactly ? { kind: "approve-for-session", approval: exactly } : { kind: "approve-once" }) as PermissionRequestResult;
+      return { kind: "approve-once" } as PermissionRequestResult;
     }
     if (authorization.interrupt) {
       turn.interrupted = true;
@@ -426,21 +421,13 @@ export function verdictOf({ permissionRequest, promptRequest }: { permissionRequ
   return { decision: said?.recommendation === "approve" && !needsPerson ? "allow" : "ask", reason: said?.reason };
 }
 
-/** What Copilot would keep for an "always", when that is this command or this tool and nothing wider. */
-export function onlyThis(request: PermissionRequest): object | undefined {
-  if (request.kind === "mcp") return { kind: "mcp", serverName: request.serverName, toolName: request.toolName };
-  if (request.kind !== "shell") return undefined;
-  const names = request.commands.map(({ identifier }) => identifier);
-  return names.length === 1 && names[0] === request.fullCommandText ? { kind: "commands", commandIdentifiers: names } : undefined;
-}
-
 function summaryOf(intent: ToolIntent): string {
   switch (intent.kind) {
     case "shell": return intent.command;
     case "fetch": return intent.url;
     case "edit": return `edit ${intent.path}`;
     case "mcp": return `${intent.server}/${intent.tool}`;
-    case "read": return `read ${intent.path ?? "a file"}`;
+    case "read": return intent.what ?? `read ${intent.path ?? "a file"}`;
     case "messageLoop": return intent.subject;
   }
 }
@@ -469,7 +456,7 @@ export function toolRequest(request: PermissionRequest, cwd: string): ToolReques
     case "read":
       return { intent: { kind: "read", path: abs(str("path")) } };
     case "memory":
-      return { intent: { kind: "read" } };
+      return { intent: { kind: "read", what: `Remember: ${str("fact") || str("subject")}` } };
   }
   return undefined;
 }

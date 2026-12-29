@@ -236,9 +236,9 @@ describe("loadSettings", () => {
 });
 
 describe("an engine whose provider decides", () => {
-  const yes = { verdict: { decision: "allow" as const, reason: "fine" }, remembers: true };
-  const no = { verdict: { decision: "ask" as const, reason: "it deletes" }, remembers: true };
-  const none = { remembers: false };
+  const yes = { verdict: { decision: "allow" as const, reason: "fine" } };
+  const no = { verdict: { decision: "ask" as const, reason: "it deletes" } };
+  const none = {};
   const run = { kind: "shell" as const, command: "rm a" };
 
   test("its yes counts in Auto only", async () => {
@@ -257,16 +257,34 @@ describe("an engine whose provider decides", () => {
     expect(g.openAsks).toBe(1);
   });
 
-  test("Nod keeps no \"always\" itself", async () => {
-    const { gate: g, records } = gate({ editsInWorktree: "auto" });
-    const asks = () => records.filter((r) => r.type === "permissionAsked");
-    for (const [step, remember] of [[no, true], [none, undefined]] as const) {
-      const verdict = g.check(run, step);
+  test("an \"always\" is for exactly this command, and can be taken back alone", async () => {
+    const { gate: g, asked } = gate({ editsInWorktree: "auto" });
+    const commands = ["rm a", "rm b"].map((command) => ({ kind: "shell" as const, command }));
+    for (const command of commands) {
+      const verdict = g.check(command, no);
       await Bun.sleep(0);
-      g.resolve(asks().at(-1)!.askID, "alwaysAllow");
-      expect(await verdict).toEqual({ verdict: "allow", byPerson: true, ...(remember ? { remember } : {}) });
+      g.resolve(asked(), "alwaysAllow");
+      expect(await verdict).toEqual({ verdict: "allow", byPerson: true });
+      expect(await g.check(command, no)).toEqual({ verdict: "allow" });
     }
-    expect(asks().map((ask) => ask.always)).toEqual(["chat", "never"]);
+    void g.check({ kind: "shell", command: "rm a c" }, no);
+    g.forget("shell", "rm a");
+    void g.check(commands[0]!, no);
+    expect(await g.check(commands[1]!, no)).toEqual({ verdict: "allow" });
+    expect(g.openAsks).toBe(2);
+  });
+
+  test("where the card has no \"always\", one from an older app counts once", async () => {
+    const { gate: g, asked, records } = gate({ editsInWorktree: "auto" });
+    const tool = { kind: "mcp" as const, server: "tracker", tool: "delete" };
+    const verdict = g.check(tool, no);
+    await Bun.sleep(0);
+    g.resolve(asked(), "alwaysAllow");
+    expect((await verdict).verdict).toBe("allow");
+    void g.check(tool, no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(1);
+    expect(records.findLast((r) => r.type === "permissionAsked")).toMatchObject({ always: "never" });
   });
 
   test("without anybody there, a question ends the run", async () => {

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { CopilotEngine, onlyThis, verdictOf } from "../src/copilotEngine";
+import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
+import { until } from "./fakeEngine";
 import { scriptedCopilot, type Call, type Verdict } from "./scriptedCopilot";
 
 const closing: (() => unknown)[] = [];
@@ -40,12 +41,8 @@ describe("what Copilot says about a request", () => {
     expect(verdictOf({ permissionRequest: {} }).decision).toBe("ask");
   });
 
-  test("nothing wider than the command itself is kept", () => {
-    const request = (fullCommandText: string, ...names: string[]) => ({ kind: "shell", fullCommandText, commands: names.map((identifier) => ({ identifier, readOnly: false })) }) as never;
-    expect(onlyThis(request("mkdir a", "mkdir a"))).toEqual({ kind: "commands", commandIdentifiers: ["mkdir a"] });
-    expect(onlyThis(request("mkdir a", "mkdir"))).toBeUndefined();
-    expect(onlyThis(request("mkdir a", "mkdir a", "touch b"))).toBeUndefined();
-    expect(onlyThis({ kind: "write", fileName: "a" } as never)).toBeUndefined();
+  test("something to remember is not shown as a file", () => {
+    expect(toolRequest({ kind: "memory", fact: "Tabs, not spaces" } as never, "/x")?.intent).toEqual({ kind: "read", what: "Remember: Tabs, not spaces" });
   });
 
   test("a mode it refuses is said, and one it cannot leave is an error", async () => {
@@ -120,16 +117,49 @@ describe("the real Copilot in Ask", () => {
     expect(c.has("x.txt")).toBe(true);
   });
 
-  test("Copilot keeps an \"always\" for exactly this command, until they are all taken back", async () => {
-    let answer: "alwaysAllow" | "deny" = "alwaysAllow";
-    const calls = [shell("mkdir -p a"), shell("mkdir -p a"), shell("mkdir -p b"), "done", shell("mkdir -p a"), shell("mkdir -p b")];
-    const c = copilot(calls, undefined, { permission: () => answer }, ask);
+  const always = (calls: Parameters<typeof copilot>[0], current?: () => NodSettings) => {
+    let answers = 0;
+    const permission = () => (answers++ === 0 ? "alwaysAllow" : "deny") as "alwaysAllow" | "deny";
+    return copilot(calls, undefined, { permission }, { ...ask, ...(current ? { currentSettings: current } : {}) });
+  };
+
+  test("an \"always\" is for exactly this command, until it is taken back", async () => {
+    const c = always([shell("mkdir -p a"), shell("mkdir -p a"), shell("mkdir -p b"), "done", shell("mkdir -p a")]);
     await go(c);
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b"]);
-    answer = "deny";
     await c.runtime.handle({ type: "forgetPermission", kind: "shell", subject: "mkdir -p a" });
-    expect(c.of("permissionForgotten").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b"]);
     await c.say("again");
-    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b", "mkdir -p a", "mkdir -p b"]);
+    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b", "mkdir -p a"]);
+  });
+
+  test("plan mode wins over an \"always\"", async () => {
+    const c = always([shell("echo x >> p.txt"), "done", shell("echo x >> p.txt")]);
+    await go(c);
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("again");
+    expect(c.read("p.txt")).toBe("x\n");
+  });
+
+  test("\"never\" wins over an \"always\", also in the middle of a turn", async () => {
+    const settings: NodSettings = { ...defaultSettings, editsInWorktree: "reviewHunks" };
+    const c = always([shell("echo x >> p.txt"), shell("sleep 1"), shell("echo x >> p.txt"), "done", shell("echo x >> p.txt")], () => settings);
+    void c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 2);
+    settings.shell = "never";
+    await c.runtime.whenIdle();
+    await c.say("again");
+    expect(c.read("p.txt")).toBe("x\n");
+  });
+
+  test("what was allowed in a turn that was stopped is not told in the next", async () => {
+    const model = scriptedCopilot([shell("mkdir a")]);
+    const engine = model.make();
+    const c = chat(engine, allow, { model: "fake", ...ask });
+    closing.push(model.stop, () => c.runtime.close());
+    Object.assign(engine, { answered: ["LEFT FROM BEFORE"] });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.has("a")).toBe(true);
+    expect(JSON.stringify(model.requests)).not.toContain("LEFT FROM BEFORE");
   });
 });

@@ -13,7 +13,7 @@ import type { Ask, NodSettings } from "./settings";
 
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
-  | { kind: "read"; path?: string }
+  | { kind: "read"; path?: string; /** Words for the person when it is no file. */ what?: string }
   /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
   | { kind: "shell"; command: string; cwd?: string }
   | { kind: "fetch"; url: string }
@@ -30,12 +30,10 @@ export interface ProviderVerdict {
 export interface ProviderStep {
   /** Missing outside Auto, and when none came: then the person decides. */
   verdict?: ProviderVerdict;
-  /** The provider can keep an "always" for exactly this, until the chat is opened again. */
-  remembers: boolean;
 }
 
 export type GateVerdict =
-  | { verdict: "allow"; byPerson?: boolean; remember?: boolean }
+  | { verdict: "allow"; byPerson?: boolean }
   /** An edit inside the worktree: allowed, but through the hunk stager. */
   | { verdict: "stage" }
   | { verdict: "deny"; message: string }
@@ -67,6 +65,8 @@ const changesShell =
 interface OpenAsk {
   kind: NodPermissionKind;
   subject: string;
+  /** Whether an "always" may be kept, in memory, until this chat starts again. */
+  canKeep: boolean;
   resolve: (decision: NodPermissionDecision) => void;
 }
 
@@ -77,7 +77,6 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
-  private keptByProvider = new Map<string, { kind: NodPermissionKind; subject: string }>();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
@@ -138,21 +137,27 @@ export class PermissionGate {
     }
   }
 
-  /** Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. */
-  private async followProvider(intent: ToolIntent, { verdict, remembers }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+  /**
+   * Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. An "always"
+   * is the person's, for exactly this command. The provider hears of it as one yes after the
+   * other, so that plan mode and "never" still count.
+   */
+  private async followProvider(intent: ToolIntent, { verdict }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
     const isAuto = settings.editsInWorktree === "auto";
     const answer = isAuto ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "always") return { verdict: "allow" };
       if (policy === "never") return deny(kind, subject);
-      if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, remembers ? "chat" : "never");
+      if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
+      const canKeep = intent.kind === "shell" || intent.kind === "fetch";
+      if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };
     };
     switch (intent.kind) {
       case "read":
         if (answer?.decision !== "ask") return { verdict: "allow" };
-        return this.askPerson("shell", `Read ${intent.path ?? "a file"}`, answer.reason ?? "", "never");
+        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, answer.reason ?? "", "never");
       case "edit": {
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
@@ -216,7 +221,7 @@ export class PermissionGate {
     const ask = this.asks.get(askID);
     if (!ask) throw new Error(`no open ask ${askID}`);
     this.asks.delete(askID);
-    if (decision === "alwaysAllow") this.sessionAllowed.add(key(ask.kind, ask.subject));
+    if (decision === "alwaysAllow" && ask.canKeep) this.sessionAllowed.add(key(ask.kind, ask.subject));
     this.options.log.append({ type: "permissionResolved", askID, decision });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
@@ -225,13 +230,7 @@ export class PermissionGate {
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
   forget(kind: NodPermissionKind, subject: string): void {
     this.sessionAllowed.delete(key(kind, subject));
-    this.keptByProvider.delete(key(kind, subject));
     this.options.log.append({ type: "permissionForgotten", kind, subject });
-  }
-
-  /** A provider can only forget all it was told to keep, so each of them is said. */
-  forgetKept(): void {
-    for (const { kind, subject } of [...this.keptByProvider.values()]) this.forget(kind, subject);
   }
 
   /** A stopped turn takes its open asks with it. */
@@ -272,7 +271,7 @@ export class PermissionGate {
     }
     const askID = this.nextID("p");
     const decision = await new Promise<NodPermissionDecision>((resolve) => {
-      this.asks.set(askID, { kind, subject, resolve });
+      this.asks.set(askID, { kind, subject, canKeep: always !== "never", resolve });
       this.options.log.append({
         type: "permissionAsked",
         askID,
@@ -284,14 +283,13 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
-    if (always === "chat" && decision === "alwaysAllow") this.keptByProvider.set(key(kind, subject), { kind, subject });
     if (decision !== "deny") {
       this.declinedInARow = 0;
       this.declinedInAll = 0;
     }
     return decision === "deny"
       ? { verdict: "deny", message: `The human denied this: ${describe(kind)} \`${subject}\`.` }
-      : { verdict: "allow", ...(always ? { byPerson: true } : {}), ...(always === "chat" && decision === "alwaysAllow" ? { remember: true } : {}) };
+      : { verdict: "allow", ...(always ? { byPerson: true } : {}) };
   }
 }
 

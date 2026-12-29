@@ -62,8 +62,7 @@ export interface FileEdit {
 }
 
 export type Authorization =
-  /** `remember`: the provider shall not ask about the same thing again in this chat. */
-  | { allow: true; byPerson?: boolean; remember?: boolean }
+  | { allow: true; byPerson?: boolean }
   /** `interrupt` ends the turn too — an unattended loop that hit a question it can't ask. */
   | { allow: false; message: string; interrupt?: boolean };
 
@@ -165,8 +164,6 @@ export interface Engine {
   setModel(model: string): Promise<void>;
   /** Engines whose provider decides in Auto. Returns why it stays on Ask, in words for the person. */
   setApprovals?(approvals: Approvals): Promise<string | undefined>;
-  /** Everything the provider was told to remember in this chat is asked about again. */
-  forgetApprovals?(): Promise<void>;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */

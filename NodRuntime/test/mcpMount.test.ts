@@ -284,8 +284,8 @@ describe("Copilot engine mounts", () => {
     await config().onPermissionRequest!({ kind: "custom-tool", toolName: "graphcode_ask", toolDescription: "" } as never, { sessionId: "s1" } as never);
     await config().onPermissionRequest!({ kind: "mcp", serverName: "linear", toolName: "list_issues", readOnly: true } as never, { sessionId: "s1" } as never);
     expect(asked).toEqual([
-      { intent: { kind: "mcp", server: "graphcode", tool: "ask" }, provider: { verdict: undefined, remembers: false } },
-      { intent: { kind: "mcp", server: "linear", tool: "list_issues" }, provider: { verdict: undefined, remembers: true } },
+      { intent: { kind: "mcp", server: "graphcode", tool: "ask" }, provider: { verdict: { decision: "ask" } } },
+      { intent: { kind: "mcp", server: "linear", tool: "list_issues" }, provider: { verdict: { decision: "ask" } } },
     ]);
   });
 });
