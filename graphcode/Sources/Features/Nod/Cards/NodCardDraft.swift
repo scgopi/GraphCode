@@ -123,7 +123,7 @@ struct NodAlwaysRule: Equatable {
 
   /// No rule means the runtime only remembers the answer until it starts again.
   static func rules(for ask: NodEvent.PermissionAsked) -> [NodAlwaysRule] {
-    guard ask.kind == .shell || ask.kind == .network else { return [] }
+    guard ask.always == nil, ask.kind == .shell || ask.kind == .network else { return [] }
     let command = ask.subject.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !command.isEmpty else { return [] }
     if ask.kind == .network, command.hasPrefix("http") {
@@ -233,7 +233,9 @@ extension NodChatFeature.State {
     switch open {
     case .permission(let ask):
       let rules = NodAlwaysRule.rules(for: ask).count
-      guard draft.rule != nil else { return key.number.map { (1...3).contains($0) } == true }
+      guard draft.rule != nil else {
+        return key.number.map { (1...3).contains($0) && ($0 != 2 || ask.offersAlways) } == true
+      }
       return key == .escape || key == .up || key == .down
         || key.number.map { $0 >= 1 && $0 <= rules } == true
     case .conflict:
@@ -250,6 +252,10 @@ extension NodChatFeature.State {
       return key == .commandEnter && draft.changes == nil
     }
   }
+}
+
+extension NodEvent.PermissionAsked {
+  var offersAlways: Bool { always != "never" }
 }
 
 extension NodCardDraft {

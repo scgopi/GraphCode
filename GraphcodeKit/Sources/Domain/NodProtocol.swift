@@ -448,6 +448,9 @@ public enum NodEvent: Equatable, Sendable {
     /// Allowlisted or read-only asks may be answered from the canvas card; anything else
     /// opens the chat so the human sees what led to it.
     public var answerableFromCard: Bool
+    /// "chat" or "never": what "always" can mean when the engine's provider keeps it. `nil`
+    /// where Nod does. A word, so that one this app does not know is no reason to lose the ask.
+    public var always: String?
   }
 
   /// "Always" was taken back for this.
@@ -472,6 +475,8 @@ public enum NodEvent: Equatable, Sendable {
     public var subject: String
     public var decision: Decision
     public var reason: String
+    /// "provider" when the engine's own Auto decided. `nil` where Nod did.
+    public var by: String?
   }
 
   public struct GoalCheck: Codable, Equatable, Sendable {

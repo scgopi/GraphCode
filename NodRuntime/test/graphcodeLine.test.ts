@@ -95,6 +95,22 @@ describe("messages to loops of this graph, sent from a shell", () => {
     }
   });
 
+  test("go out whatever the provider thinks, but not when an organisation wants a person", async () => {
+    for (const isPlanning of [false, true]) {
+      const { g, asked } = gate({ editsInWorktree: "auto" }, isPlanning);
+      expect(await g.check({ kind: "shell", command: line }, { verdict: { decision: "ask" } })).toEqual({ verdict: "allow" });
+      expect(asked).toEqual([]);
+    }
+    const { g, asked } = gate({ editsInWorktree: "auto" });
+    const managed = { verdict: { decision: "allow" as const }, needsPerson: true };
+    const verdict = g.check({ kind: "shell", command: line }, managed);
+    await Bun.sleep(0);
+    expect(asked).toMatchObject([{ kind: "shell", subject: line, always: "never" }]);
+    g.denyAll();
+    expect((await verdict).verdict).toBe("deny");
+    expect((await gate({ messagesOtherLoops: "never" }).g.check({ kind: "shell", command: line }, managed)).verdict).toBe("deny");
+  });
+
   test("are asked about when the text would run something", async () => {
     const { g, check, asked } = gate();
     const verdict = check(send('"$(cat notes)"'));

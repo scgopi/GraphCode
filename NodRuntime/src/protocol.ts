@@ -118,6 +118,8 @@ export type NodEvent =
       subject: string;
       reason: string;
       answerableFromCard: boolean;
+      /** What "always" can mean here, when the provider keeps it. Missing where Nod does. */
+      always?: "chat" | "never";
     }
   | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
   /** An "always" was taken back: the next one like it is asked about again. */
@@ -128,6 +130,7 @@ export type NodEvent =
       subject: string;
       decision: "allow" | "deny";
       reason: string;
+      by?: "provider";
     }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
   | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; cut?: boolean; mark?: string; endMark?: string }
