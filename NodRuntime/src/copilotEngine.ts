@@ -84,7 +84,8 @@ export class CopilotEngine implements Engine {
       streaming: true,
       // A project's hook files run commands before anyone is asked.
       enableFileHooks: false,
-      systemMessage: start.systemAppend ? { mode: "append", content: start.systemAppend } : undefined,
+      // Appended, it would stand after the project's instructions and count for more.
+      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: "prepend", content: `${start.systemAppend}\n\n` } } } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
       onUserInputRequest: async ({ question, choices }) => {
         const reply = await this.turn?.callbacks.askQuestions([

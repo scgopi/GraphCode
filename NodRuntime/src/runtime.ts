@@ -18,11 +18,12 @@ import {
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
+import { ANSWER_FORMAT } from "./answerFormat";
 import { eachRecord } from "./logLines";
 import { readPast, readWords, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
-import { type NodEvent,
+import {
   ADDED_COMMANDS,
   efforts,
   type NodAnswer,
@@ -31,6 +32,7 @@ import { type NodEvent,
   type NodConflictDecision,
   type NodDelivery,
   type NodEffort,
+  type NodEvent,
   type NodMode,
   type NodPlanStep,
   type NodQueued,
@@ -253,6 +255,7 @@ export class NodRuntime {
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
+        ANSWER_FORMAT,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
@@ -264,7 +267,7 @@ export class NodRuntime {
         ...(resume ? { resumeMark: past.endMark } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
-        systemAppend: notes.length ? notes.join("\n\n") : undefined,
+        systemAppend: notes.join("\n\n"),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
       });
     };
