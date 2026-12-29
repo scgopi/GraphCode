@@ -7,7 +7,7 @@ import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, T
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
 import { supportDirectory } from "./settings";
 
-export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode">;
+export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode" | "antigravity">;
 
 /** A program the person installed and keeps up to date. Nod only starts it. */
 export interface Program {
@@ -19,6 +19,8 @@ export interface Program {
   tested: string;
   install: string;
   signIn: string;
+  /** Not for loops of any kind, also not one a person watches. */
+  onlyChats?: boolean;
 }
 
 export const programs: Record<InstalledKind, Program> = {
@@ -37,6 +39,15 @@ export const programs: Record<InstalledKind, Program> = {
     tested: "1.18.33",
     install: "Install it from opencode.ai, then send your message again.",
     signIn: "opencode auth login",
+  },
+  antigravity: {
+    name: "Antigravity",
+    command: "agy",
+    oldest: "1.6.4",
+    tested: "1.6.4",
+    install: "Install its command line, agy, from antigravity.google, then send your message again.",
+    signIn: "agy acp --login",
+    onlyChats: true,
   },
 };
 
@@ -110,10 +121,12 @@ export const surroundings: Surroundings = { isSwitchedOn, find: findProgram, ver
 
 export type Readiness = { program: string; version: string; failure?: undefined } | { failure: EngineFailure; version?: string; program?: string };
 
+export const turnedOff = (kind: InstalledKind): string => `${programs[kind].name} is turned off in this version of GraphCode. Choose another model for this chat.`;
+
 export async function readiness(kind: InstalledKind, unattended: boolean, at: Surroundings = surroundings): Promise<Readiness> {
   const { name, command, oldest, install } = programs[kind];
   const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineUnavailable", message } });
-  if (!at.isSwitchedOn(kind)) return refuse(`${name} is turned off in this version of GraphCode. Choose another model for this chat.`);
+  if (!at.isSwitchedOn(kind)) return refuse(turnedOff(kind));
   if (unattended) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
   const program = at.find(command);
   if (!program) return refuse(`${name} is not installed on this Mac. ${install}`);

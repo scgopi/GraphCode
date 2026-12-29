@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { claudeExecutable, copilotRuntime } from "./agentRuntimes";
+import { AntigravityEngine } from "./antigravityEngine";
 import { ClaudeEngine } from "./claudeEngine";
 import { ControlSocket } from "./controlSocket";
 import { CodexEngine } from "./codexEngine";
@@ -20,11 +21,11 @@ import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
 import { Transcript } from "./transcript";
 
-const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode] [--model <id>]
+const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode|antigravity] [--model <id>]
               [--loop-type main|goal|timed|turn|composite] [--goal-file <path>]
               [--briefing <path>] [--resume <conversation-id>] [--inherit <brief.json>] [--side-chat <brief.json>]
               [--prompt <text>] [--unattended]
-graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode] [--model <id>]   # - reads the prompt from the input
+graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode|antigravity] [--model <id>]   # - reads the prompt from the input
 graphcode-nod --list-models [--engine copilot]     # JSON: the models this account may use
 graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
 
@@ -39,6 +40,7 @@ function claudeConfigDirectory(): string {
 /** The installed programs this build can run. */
 const installed: Partial<Record<InstalledKind, (options: InstalledEngineOptions) => InstalledEngine>> = {
   codex: (options) => new CodexEngine(options),
+  antigravity: (options) => new AntigravityEngine(options),
 };
 
 /** The engine the person chose for this one chat, which the app leaves in its state directory. */
@@ -132,7 +134,8 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   }
   const settings = loadSettings();
   let latestSettings = settings;
-  const engineKind = (isHost() ? "copilot" : (values.engine ?? settings.engine)) as NodEngineKind;
+  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
+  const engineKind = (isHost() ? "copilot" : values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : settings.engine)) as NodEngineKind;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
   if (values.engines) {
@@ -183,7 +186,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
   const { engine: chosen, model } = chatStart(stateDir, { engine: engineKind, model: values.model }, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
-  const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
+  const engine = makeEngine(chosen, { unattended: values.unattended ?? (loopType === "timed" || (isInstalledKind(chosen) && programs[chosen].onlyChats && loopType !== "main")) });
   const runtime = new NodRuntime({
     nodeID,
     cwd,

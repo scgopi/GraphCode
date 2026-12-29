@@ -295,6 +295,10 @@ export class NodRuntime {
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
     this.queue.push(...first);
     this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
+    if (engine.waitsForPerson) {
+      for (const { text } of this.queue.filter(({ text, fromNodeID }) => isFromOthers(text, fromNodeID))) this.keepForPerson(text);
+      this.queue = this.queue.filter(({ text, fromNodeID }) => !isFromOthers(text, fromNodeID));
+    }
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
     this.writeConversation();
@@ -351,7 +355,7 @@ export class NodRuntime {
     this.note = [this.note, cut.note].filter(Boolean).join("\n\n") || undefined;
     this.runCostBaseline = cut.costBaseline - past.costUSD;
     if (cut.turn > past.lastTurn) this.queue.unshift(cut.message);
-    else if (isSameConversation && !this.options.sideChat && !cut.message.carriesOn) {
+    else if (isSameConversation && !this.options.sideChat && !this.options.engine.waitsForPerson && !cut.message.carriesOn) {
       const { text, attachments } = cut.message;
       this.queue.unshift({ text: carryOnText(text), attachments, origin: "steer", carriesOn: true });
     } else this.paused = !this.unattended;
@@ -543,7 +547,7 @@ export class NodRuntime {
         if (result.interrupted) throw new Error("You stopped it.");
         if (result.failure || !summary) throw new Error(result.failure?.message ?? "It came back empty.");
         const session = await engine.restart();
-        this.note = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
+        this.note = [`[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`, this.note].filter(Boolean).join("\n\n");
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -607,12 +611,19 @@ export class NodRuntime {
     const { log } = this.options;
     const { insteadOf } = place;
     const id = randomUUID();
+    if (this.options.engine.waitsForPerson && isFromOthers(text, fromNodeID)) {
+      this.keepForPerson(text);
+      this.writeConversation();
+      log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
+      log.append({ type: "activity", line: "A message came in · the agent gets it with your next one" });
+      return;
+    }
     const steers = delivery === "steer" && this.busy;
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
-    const isAnswer = this.paused && !fromNodeID && !isMail(text);
+    const isAnswer = this.paused && !isFromOthers(text, fromNodeID);
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
     if (steers) this.steerBuffer.push({ text, attachments });
     else {
@@ -635,6 +646,10 @@ export class NodRuntime {
     if (steers) return;
     if (isNext && others.length > 0) log.append({ type: "queueChanged", items: this.queueItems() });
     this.pump();
+  }
+
+  private keepForPerson(text: string): void {
+    this.note = [this.note, text].filter(Boolean).join("\n\n");
   }
 
   /** A note for the agent at its next tool boundary, without a user-message echo. */
@@ -739,7 +754,7 @@ export class NodRuntime {
     if (result.failure && !isCut) this.fail(result.failure);
     if (!isSent && !isCut) {
       const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when the human sent this, so you have not seen it:\n${pending.text}`;
-      this.note = [note, unseen].filter(Boolean).join("\n\n") || undefined;
+      this.note = [note, unseen, this.note].filter(Boolean).join("\n\n") || undefined;
     }
 
     const tally = this.stager.tally(turn);
@@ -1273,6 +1288,10 @@ export class NodRuntime {
     };
     saveConversation(this.options.stateDir, conversation);
   }
+}
+
+function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
+  return fromNodeID !== undefined || isMail(text);
 }
 
 function approvedPlan(steps: NodPlanStep[]): string {

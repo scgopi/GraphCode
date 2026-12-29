@@ -63,6 +63,7 @@ graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]   # one-shot 
 | `runtime.ts` | the turn queue, steer, stop, goal checks, spend cap, failures, presence |
 | `engine.ts` | the one interface both engines implement; nothing above it branches on the engine |
 | `claudeEngine.ts` · `copilotEngine.ts` | the Claude Agent SDK and GitHub Copilot SDK adapters |
+| `antigravityEngine.ts` · `antigravityHome.ts` · `antigravityGate.ts` · `antigravityEdits.ts` | `agy acp` as an engine, the closed-off folder it runs in, the hook every tool waits at, and the edits its file tools plan |
 | `eventLog.ts` · `controlSocket.ts` · `protocol.ts` | `events.jsonl`, `control.sock`, and the wire types mirroring `NodProtocol.swift` |
 | `hunks.ts` · `diff.ts` | staged edits: Myers diff, git-style hunks, apply/reverse anywhere the context now sits |
 | `permissions.ts` · `settings.ts` | the gate over `NodSettings` (read from `settings.json`'s `nod` key) and the shell allowlist |

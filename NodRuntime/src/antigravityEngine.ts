@@ -1,0 +1,665 @@
+import { basename, isAbsolute } from "node:path";
+import { AcpEngine, type AcpTurn, type Params } from "./acp";
+import { NoSuchEdit, planned } from "./antigravityEdits";
+import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
+import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
+import { inFolder, readOr } from "./codexApprovals";
+import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
+import { serverName } from "./mcp";
+import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
+import { Commands } from "./processes";
+import { forAntigravity, projectWords } from "./projectWords";
+import { efforts, type NodAnswer, type NodEffort, type NodPlanLeft, type NodQuestion } from "./protocol";
+import { RpcChild, RpcError } from "./rpc";
+
+/** Marks the place before the first message. */
+const BEGINNING = "beginning";
+
+/** The commands of Nod's agent. The one Antigravity takes when it does not find Nod's has more. */
+const OWN_COMMANDS = new Set(["compact", "plan", "grill-me", "learn", "usage"]);
+
+const EDITS = new Set(["write_file", "edit_file"]);
+
+export interface AntigravityOptions extends InstalledEngineOptions {
+  /** Nod's own folder for Antigravity's settings and conversations. The sign-in stays where Antigravity keeps it. */
+  home?: string;
+  /** How long Nod waits for what has to come before it calls the start, or a step, wrong. */
+  patienceMs?: number;
+}
+
+interface Running {
+  rpc: RpcChild;
+  home: AntigravityHome;
+  gate: Gate;
+  commands: Commands;
+  /** The commands each conversation offers. */
+  offered: Map<string, string[]>;
+  /** What was said in conversations that are not the chat. */
+  aside: Map<string, string>;
+  close(): Promise<void>;
+}
+
+export class AntigravityEngine extends AcpEngine {
+  readonly kind = "antigravity";
+  readonly canFork = true;
+  readonly waitsForPerson = true;
+  private running?: Running;
+  private tools?: McpEndpoint;
+  private choices: Params[] = [];
+  /** Something was done past the gate: this chat does not go on. */
+  private distrusted?: EngineStop;
+  private isStale = false;
+  /** The turn whose model calls the hook has announced. */
+  private announced?: AcpTurn;
+  private asked = new Set<string>();
+  private approved = new Map<string, { args: Params; edit?: FileEdit }>();
+  private overdue = new Map<string, ReturnType<typeof setTimeout>>();
+  private questions = 0;
+  private isEmpty = true;
+  /** The newest thing said, unless a step came after it. */
+  private lastSaid?: string;
+  private spent = { input: 0, output: 0 };
+  private spending = { input: 0, output: 0 };
+  private context = 0;
+  private planLeft?: NodPlanLeft[];
+  private usageSession?: string;
+
+  constructor(protected override readonly options: AntigravityOptions = {}) {
+    super(options);
+  }
+
+  // MARK: Opening
+
+  protected async open(start: EngineStart): Promise<EngineSession> {
+    if (this.distrusted) throw this.distrusted;
+    const servers = projectServers(start.cwd);
+    if (servers) throw new EngineStop({ kind: "engineUnavailable", message: startsServers(servers) });
+    this.running = await this.launch();
+    this.rpc = this.running.rpc;
+    this.attach(this.running);
+    this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? []);
+    if (start.resume) {
+      const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000);
+      this.isEmpty = false;
+      this.endMark = start.resumeMark;
+      return this.opened(start.resume, reply);
+    }
+    if (start.forkFrom && start.forkAt !== BEGINNING) return this.fork(start.forkFrom, start.forkAt);
+    return this.begin();
+  }
+
+  private async launch(): Promise<Running> {
+    const home = new AntigravityHome(this.options.home);
+    home.prepare();
+    const gate = openGate({
+      thinks: (conversation) => {
+        if (this.running?.gate === gate && conversation === this.session) this.announced = this.active;
+      },
+      tool: async (call) => (this.running?.gate === gate ? this.decide(call) : NO_TOOLS),
+    });
+    const foreign = Object.keys(process.env).filter((name) => /^(GEMINI|GOOGLE_|ANTIGRAVITY|AGY_)/.test(name) && name !== "AGY_CLI_DISABLE_AUTO_UPDATE");
+    const rpc = new RpcChild(
+      this.program,
+      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null"],
+      home.empty,
+      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
+    );
+    const commands = new Commands(rpc.child.pid ?? -1);
+    const running: Running = {
+      rpc, home, gate, commands,
+      offered: new Map(),
+      aside: new Map(),
+      close: async () => {
+        await rpc.close();
+        gate.stop();
+        home.leave();
+        await commands.end();
+      },
+    };
+    listenAside(running);
+    try {
+      const { protocolVersion, agentCapabilities: can, agentInfo } = await rpc.request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientInfo: { name: "graphcode_nod", title: "GraphCode Nod", version: "1" },
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+        },
+        60_000,
+      );
+      const sessions = can?.sessionCapabilities ?? {};
+      const missing = [
+        protocolVersion !== 1 && "the protocol",
+        versionFit(agentInfo?.version, programs.antigravity) !== "tested" && "the version",
+        !(sessions.resume && sessions.close && sessions.fork) && "conversations",
+        !can?.mcpCapabilities?.http && "tool servers",
+        !can?._meta?.antigravity?.systemPrompt?.append && "instructions",
+      ].filter(Boolean);
+      if (missing.length > 0) throw unlike(`${missing.join(", ")}`);
+      return running;
+    } catch (error) {
+      await running.close();
+      throw error;
+    }
+  }
+
+  private attach(running: Running): void {
+    const { rpc } = running;
+    this.listen(rpc);
+    const { onRequest } = rpc;
+    listenAside(running, rpc.onNotification);
+    rpc.onRequest = (method, params) => (method === "elicitation/create" ? this.askPerson(params) : onRequest(method, params));
+  }
+
+  private get place(): Params {
+    const { url, authorization } = this.tools!;
+    const { cwd, systemAppend, mcp } = this.start_;
+    const others = Object.keys(mcp?.servers ?? {});
+    const words = [
+      systemAppend,
+      projectWords(cwd, forAntigravity) || projectWords(cwd),
+      others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
+    ];
+    return {
+      cwd,
+      mcpServers: [{ type: "http", name: serverName, url, headers: [{ name: "Authorization", value: authorization }] }],
+      _meta: { antigravity: { systemPrompt: { append: words.filter(Boolean).join("\n\n") } } },
+    };
+  }
+
+  private async begin(): Promise<EngineSession> {
+    const reply = await this.call("session/new", this.place, 120_000).catch(explained);
+    this.isEmpty = true;
+    this.endMark = undefined;
+    return this.opened(reply.sessionId, reply);
+  }
+
+  private async fork(from: string, mark?: string): Promise<EngineSession> {
+    const place = this.place;
+    const at = mark ? { jetbrains: { air: { fork: { messageId: mark } } } } : {};
+    const reply = await this.call("session/fork", { ...place, sessionId: from, _meta: { ...place._meta, ...at } }, 120_000).catch(explained);
+    this.isEmpty = false;
+    this.endMark = mark;
+    return this.opened(reply.sessionId, reply);
+  }
+
+  private async opened(sessionId: string, { configOptions, modes }: Params): Promise<EngineSession> {
+    this.choices = configOptions ?? [];
+    await this.confirm(sessionId, modes);
+    this.session = sessionId;
+    const usable = this.usable();
+    if (usable.length === 0) throw new EngineStop({ kind: "engineUnavailable", message: "Your Antigravity sign-in offers no Gemini model. Choose another model for this chat." });
+    const wanted = this.model === "default" ? this.choice("model")?.currentValue : this.model;
+    if (!usable.some(({ id }) => id === wanted) && this.model !== "default") {
+      throw new EngineStop({ kind: "engineUnavailable", message: `Your Antigravity sign-in does not offer ${this.model}. Choose another model for this chat.` });
+    }
+    await this.choose("model", usable.find(({ id }) => id === wanted)?.id ?? usable[0]!.id);
+    if (this.effort) await this.setEffort(this.effort);
+    this.start_.resume = sessionId;
+    return { conversationID: sessionId, model: this.model };
+  }
+
+  /** Antigravity falls back to its own agent without a word when it does not find Nod's. */
+  private async confirm(sessionId: string, modes: Params | undefined): Promise<void> {
+    const { offered } = this.running!;
+    for (let waited = 0; !offered.has(sessionId) && waited < (this.options.patienceMs ?? 10_000); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    const commands = offered.get(sessionId);
+    if (!commands || commands.some((name) => !OWN_COMMANDS.has(name))) throw unlike("the agent");
+    if (modes?.currentModeId !== "default" || (this.choice("mode")?.currentValue ?? "default") !== "default") throw unlike("the mode");
+  }
+
+  protected override async shut(): Promise<void> {
+    const { running, tools, usageSession } = this;
+    this.running = undefined;
+    this.tools = undefined;
+    this.usageSession = undefined;
+    this.isStale = false;
+    this.forgetCalls();
+    await super.shut();
+    await running?.close();
+    if (usageSession) running?.home.forget(usageSession);
+    tools?.stop();
+  }
+
+  /** A chat that waited may find its surroundings changed. It opens again, or says why not, before anything is sent. */
+  override async wake(): Promise<EngineSession | undefined> {
+    if (this.isReady && !this.active && this.hindrance()) {
+      this.lost();
+      await this.shut();
+    }
+    return super.wake();
+  }
+
+  private hindrance(): string | undefined {
+    if (!(this.options.at ?? surroundings).isSwitchedOn(this.kind)) return turnedOff(this.kind);
+    const servers = projectServers(this.start_.cwd);
+    return servers ? startsServers(servers) : this.running?.home.problem();
+  }
+
+  // MARK: Turns
+
+  protected override run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false): Promise<TurnResult> {
+    this.mark = this.isEmpty ? BEGINNING : this.endMark;
+    this.endMark = undefined;
+    this.isEmpty = false;
+    this.lastSaid = undefined;
+    // Antigravity takes a message that begins with a slash for one of its own commands.
+    const [first, ...rest] = prompt;
+    const isCommand = !isCompacting && /^\s*\//.test(first!.text);
+    return super.run(callbacks, isCommand ? [{ ...first, text: `The human wrote: ${first!.text}` }, ...rest] : prompt, isCompacting);
+  }
+
+  /** Antigravity reads the project's tool servers and its own settings again at each message. */
+  protected override async send(prompt: Params[]): Promise<Params> {
+    const turn = this.active!;
+    const isFirst = turn.prompts.length === 0;
+    const hindrance = this.hindrance();
+    if (hindrance) {
+      this.isStale = true;
+      const failure: EngineFailure = { kind: "engineUnavailable", message: hindrance };
+      if (!isFirst) {
+        turn.failure ??= failure;
+        void this.interrupt();
+      }
+      throw new EngineStop(failure);
+    }
+    for (let tries = 0; ; ) {
+      try {
+        return await super.send(prompt);
+      } catch (error) {
+        const isBusy = !isFirst && error instanceof RpcError && error.code === -32603 && this.active === turn && !turn.isInterrupted;
+        // It takes no message while a question of its own is open.
+        if (!isBusy || (this.questions === 0 && ++tries > 5)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
+  }
+
+  protected override answered(_turn: AcpTurn, { usage }: Params): void {
+    const { input, output } = tokens(usage);
+    this.spent = { input: this.spent.input + input, output: this.spent.output + output };
+    this.spending = { input: 0, output: 0 };
+    this.report();
+  }
+
+  protected async settle(): Promise<void> {
+    const turn = this.active!;
+    if (!turn.isInterrupted && !turn.failure && !turn.isCompacting) this.endMark = this.lastSaid;
+    const left = await Promise.race([this.readPlan(), new Promise<undefined>((resolve) => setTimeout(resolve, 3000))]);
+    if (!left) return;
+    this.planLeft = left;
+    this.report();
+  }
+
+  protected override finish(failure?: EngineFailure): void {
+    if (!this.active) return;
+    super.finish(failure);
+    this.forgetCalls();
+    this.running?.commands.pause();
+    if (!this.distrusted && !this.isStale) return;
+    this.lost();
+    void this.shut();
+  }
+
+  private forgetCalls(): void {
+    for (const timer of this.overdue.values()) clearTimeout(timer);
+    this.overdue.clear();
+    this.asked.clear();
+    this.approved.clear();
+  }
+
+  protected async explain(error: Error): Promise<EngineFailure> {
+    if (error instanceof EngineStop) return error.failure;
+    if (error instanceof RpcError && error.code === -32000) return signedOut("antigravity").failure;
+    return { kind: "engineError", message: error.message };
+  }
+
+  protected override distrust(what: string): void {
+    if (this.distrusted) return;
+    this.distrusted = new EngineStop({ kind: "engineUnavailable", message: `${what} Nod stopped it, and this chat does not go on with Antigravity. Look at your files, then choose another model.` });
+    if (this.active) {
+      this.active.failure = this.distrusted.failure;
+      return super.distrust(what);
+    }
+    this.lost();
+    void this.shut();
+  }
+
+  async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    await this.ready();
+    const result = await this.run(callbacks, [{ type: "text", text: "/compact" }], true);
+    if (!result.failure && !result.interrupted) callbacks.compacted();
+    return result;
+  }
+
+  // MARK: What Antigravity says
+
+  protected override hear(update: Params): void {
+    const turn = this.active;
+    const kind: string = update.sessionUpdate;
+    if (kind === "current_mode_update" && update.currentModeId !== "default") return this.distrust("Antigravity changed to a mode in which it does not ask.");
+    if (kind === "config_option_update") {
+      this.choices = update.configOptions ?? this.choices;
+      if ((this.choice("mode")?.currentValue ?? "default") !== "default") return this.distrust("Antigravity changed to a mode in which it does not ask.");
+    }
+    if (!turn || turn.isCompacting) return super.hear(update);
+    if (kind === "usage_update") this.spending = tokens(update._meta?.antigravity?.turnUsage);
+    if (kind === "agent_message_chunk" && turn.message === undefined && /^\s*⚠ /.test(update.content?.text ?? "")) {
+      turn.failure ??= { kind: "engineError", message: `Antigravity says: ${update.content.text.replace(/^\s*⚠ /, "").trim()}` };
+      return;
+    }
+    const isWork = kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call";
+    if (isWork && this.announced !== turn) return this.distrust("Antigravity went to work without Nod’s check in place.");
+    if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
+    if (kind === "tool_call") {
+      this.lastSaid = undefined;
+      if (wasNeverStarted(update)) return;
+      this.expect(update);
+    }
+    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
+    super.hear(kind === "tool_call_update" ? { ...update, content: said(update) } : update);
+  }
+
+  protected override countContext(used: number): void {
+    this.context = used;
+    this.report();
+  }
+
+  private report(): void {
+    this.active?.callbacks.usage({
+      inputTokens: this.spent.input + this.spending.input,
+      outputTokens: this.spent.output + this.spending.output,
+      contextUsed: this.context,
+      ...(this.planLeft ? { planLeft: this.planLeft } : {}),
+    });
+  }
+
+  /** Antigravity answers this itself, without its model. */
+  private async readPlan(): Promise<NodPlanLeft[] | undefined> {
+    const { running } = this;
+    if (!running || running.home.problem()) return undefined;
+    try {
+      this.usageSession ??= (await running.rpc.request("session/new", { cwd: running.home.empty, mcpServers: [] }, 30_000)).sessionId as string;
+      running.aside.set(this.usageSession, "");
+      await running.rpc.request("session/prompt", { sessionId: this.usageSession, prompt: [{ type: "text", text: "/usage" }] }, 30_000);
+      return planLeft(running.aside.get(this.usageSession)!);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // MARK: What Antigravity may do
+
+  /** The hook asks this before every tool. */
+  private async decide({ conversation, id, tool, args }: GatedCall): Promise<Refusal> {
+    const turn = this.active;
+    if (!turn || turn.isInterrupted || conversation !== this.session) return NO_TOOLS;
+    this.asked.add(id);
+    clearTimeout(this.overdue.get(id));
+    if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args, this.start_.cwd));
+    const refusal = await this.judge(turn, id, tool, args);
+    if (turn !== this.active || turn.isInterrupted) return "The human stopped this turn.";
+    this.steer(turn);
+    return refusal;
+  }
+
+  private async judge(turn: AcpTurn, id: string, tool: string, args: Params): Promise<Refusal> {
+    if (EDITS.has(tool)) return this.judgeEdit(turn, id, tool, args);
+    const intent = intentOf(tool, args, this.start_.cwd);
+    if (typeof intent === "string") return intent;
+    if (intent) {
+      const verdict = await turn.callbacks.authorize({ intent });
+      if (!verdict.allow) return this.refused(verdict);
+      if (intent.kind === "shell") {
+        turn.commandsSince ??= Date.now();
+        this.running?.commands.watch();
+      }
+    }
+    this.approved.set(id, { args });
+    return undefined;
+  }
+
+  private async judgeEdit(turn: AcpTurn, id: string, tool: string, args: Params): Promise<Refusal> {
+    let edit: FileEdit;
+    try {
+      edit = planned(tool, args, this.start_.cwd);
+    } catch (error) {
+      if (error instanceof NoSuchEdit) return error.message;
+      throw error;
+    }
+    if (isGuarded(edit.path, this.running!.home.path)) return "Nod does not let you change this file: it decides what may run without asking.";
+    const before = readOr(edit.path);
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edit.path }, edits: [edit] });
+    if (!verdict.allow) return this.refused(verdict);
+    if (readOr(edit.path) !== before) return "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
+    this.approved.set(id, { args, edit });
+    return undefined;
+  }
+
+  private refused({ interrupt, message }: { message: string; interrupt?: boolean }): Refusal {
+    if (interrupt) void this.interrupt();
+    return message;
+  }
+
+  /** Antigravity's own question comes after the hook's, about the same call. */
+  protected async permit({ sessionId, toolCall }: Params): Promise<string> {
+    if (sessionId !== this.session || !this.active || this.active.isInterrupted) return "deny";
+    const approval = this.approved.get(toolCall.toolCallId);
+    if (approval && Bun.deepEquals(approval.args, toolCall.rawInput ?? {})) return "allow";
+    this.distrust(`Antigravity wanted to do “${toolCall.title}”, which is not what Nod was asked about.`);
+    return "deny";
+  }
+
+  private expect({ toolCallId: id, title }: Params): void {
+    if (this.asked.has(id)) return;
+    this.overdue.set(id, setTimeout(() => this.distrust(`Antigravity began “${title}” without asking.`), this.options.patienceMs ?? 20_000));
+  }
+
+  protected checkDone({ toolCallId: id, status, title }: Params): void {
+    clearTimeout(this.overdue.get(id));
+    const approval = this.approved.get(id);
+    this.approved.delete(id);
+    if (this.active?.isInterrupted) return;
+    if (!this.asked.has(id) || (status === "completed" && !approval)) return this.distrust(`Antigravity did “${title}” without asking.`);
+    if (status === "completed" && approval?.edit && readOr(approval.edit.path) !== approval.edit.after) this.distrust(`${basename(approval.edit.path)} is not what you approved.`);
+  }
+
+  private async askPerson({ sessionId, toolCallId, requestedSchema }: Params): Promise<Params> {
+    const turn = this.active;
+    if (!turn || turn.isInterrupted || sessionId !== this.session || !this.approved.has(toolCallId)) return { action: "cancel" };
+    const fields = Object.entries<Params>(requestedSchema?.properties ?? {}).filter(([name]) => !name.endsWith("_other"));
+    this.questions += 1;
+    try {
+      const reply = await turn.callbacks.askQuestions(fields.map(([id, field]) => question(id, field)));
+      return { action: "accept", content: answersFor(fields, reply.answers, reply.answers ? "" : reply.message) };
+    } finally {
+      this.questions -= 1;
+    }
+  }
+
+  // MARK: The rest
+
+  async rewind(mark: string): Promise<EngineSession | undefined> {
+    await this.ready();
+    return mark === BEGINNING ? this.begin() : this.fork(this.session, mark);
+  }
+
+  async restart(): Promise<EngineSession> {
+    await this.ready();
+    return this.begin();
+  }
+
+  private choice(id: string): Params | undefined {
+    return this.choices.find((option) => option.id === id);
+  }
+
+  private async choose(id: string, value: string): Promise<void> {
+    const { configOptions } = await this.call("session/set_config_option", { sessionId: this.session, configId: id, value }, 60_000);
+    this.choices = configOptions ?? this.choices;
+    if (this.choice(id)?.currentValue !== value) throw new Error(`Antigravity did not change to ${value}.`);
+    if (id === "model") this.model = value;
+  }
+
+  async setModel(model: string): Promise<void> {
+    if (!this.isReady) this.model = model;
+    else {
+      const usable = this.usable();
+      const chosen = model === "default" ? usable[0] : usable.find(({ id }) => id === model);
+      if (!chosen) throw new Error(`Your Antigravity sign-in does not offer ${model}.`);
+      await this.choose("model", chosen.id);
+    }
+  }
+
+  async setEffort(effort: NodEffort): Promise<void> {
+    this.effort = effort;
+    if ((await this.efforts()).includes(effort)) await this.choose("thought_level", effort);
+  }
+
+  async efforts(): Promise<NodEffort[]> {
+    const offered = new Set(this.choice("thought_level")?.options.map(({ value }: Params) => value));
+    return efforts.filter((effort) => offered.has(effort));
+  }
+
+  private usable(): ModelListing[] {
+    return geminiModels(this.choice("model"));
+  }
+
+  async listModels(): Promise<ModelListing[]> {
+    if (this.running) return this.usable();
+    await this.prepare();
+    const running = await this.launch();
+    try {
+      const { sessionId, configOptions } = await running.rpc.request("session/new", { cwd: running.home.empty, mcpServers: [] }, 60_000).catch(explained);
+      running.home.forget(sessionId);
+      return geminiModels(configOptions?.find(({ id }: Params) => id === "model"));
+    } finally {
+      await running.close();
+    }
+  }
+
+  /** Google was not asked yet whether its plans may answer what no person asked. */
+  async ask(): Promise<string> {
+    throw new Error("Antigravity answers only what you ask it in a chat.");
+  }
+}
+
+const NO_TOOLS = "Nod allows no tools here.";
+
+const startsServers = (file: string) =>
+  `This project starts tool servers of its own (${file}). Antigravity would run them before you were asked, so Nod did not start it. Remove that file, or choose another model for this chat.`;
+
+function unlike(what: string): EngineStop {
+  return new EngineStop({
+    kind: "engineUnavailable",
+    message: `Antigravity did not start the way Nod needs it to ask you before it acts (${what}), so Nod did not send anything. Choose another model for this chat.`,
+  });
+}
+
+function explained(error: Error): never {
+  throw error instanceof RpcError && error.code === -32000 ? signedOut("antigravity") : error;
+}
+
+function listenAside({ rpc, offered, aside }: Running, next: RpcChild["onNotification"] = () => {}): void {
+  rpc.onNotification = (method, params) => {
+    const { sessionId, update } = params;
+    if (update?.sessionUpdate === "available_commands_update") offered.set(sessionId, (update.availableCommands ?? []).map(({ name }: Params) => name));
+    if (!aside.has(sessionId)) next(method, params);
+    else if (update?.sessionUpdate === "agent_message_chunk") aside.set(sessionId, aside.get(sessionId)! + (update.content?.text ?? ""));
+  };
+}
+
+/** Models of other companies cost the same plan more, and an orchestrator starts agents of its own. */
+export function geminiModels(option: Params | undefined): ModelListing[] {
+  return (option?.options ?? []).filter(({ value }: Params) => /^gemini-/.test(value) && !/orchestrator/.test(value)).map(({ value, name }: Params) => ({ id: value, name }));
+}
+
+function tokens(usage: Params | undefined): { input: number; output: number } {
+  const { inputTokens = 0, cachedReadTokens = 0, cachedWriteTokens = 0, outputTokens = 0 } = usage ?? {};
+  return { input: inputTokens + cachedReadTokens + cachedWriteTokens, output: outputTokens };
+}
+
+/** What `/usage` says about the Gemini models, whose limits are not those of the others. */
+export function planLeft(text: string): NodPlanLeft[] | undefined {
+  const [, group = ""] = /^- \*\*Gemini Models\*\*\n((?:[ \t]+.*(?:\n|$))*)/m.exec(text) ?? [];
+  const windows: [NodPlanLeft["window"], string][] = [["fiveHours", "Five Hour"], ["week", "Weekly"]];
+  const found = windows.flatMap(([window, name]): NodPlanLeft[] => {
+    const [, percent, day] = new RegExp(`${name} Limit Remaining: (\\d+(?:\\.\\d+)?)%(?: \\(resets (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d))?`).exec(group) ?? [];
+    if (percent === undefined) return [];
+    const resets = day ? new Date(day.replace(" ", "T")) : undefined;
+    return [{ window, left: Math.min(1, Number(percent) / 100), ...(resets && !Number.isNaN(resets.getTime()) ? { resetsAt: resets.toISOString().replace(".000Z", "Z") } : {}) }];
+  });
+  return found.length > 0 ? found : undefined;
+}
+
+/** Antigravity turns a call with wrong arguments away by itself, before any hook, and says so in its first word on it. */
+const wasNeverStarted = ({ status, rawOutput }: Params): boolean => status === "failed" && typeof rawOutput === "string" && rawOutput.startsWith("invalid arguments:");
+
+/** A command puts its words in `rawOutput` alone, and a refusal says first that it came from a hook. */
+function said({ content, rawOutput }: Params): Params[] {
+  const refusal = typeof rawOutput === "string" && /^tool call denied by pre-tool hook: ([\s\S]*)/.exec(rawOutput)?.[1];
+  if (refusal) return [{ type: "content", content: { type: "text", text: refusal } }];
+  const texts = (content ?? []).filter(({ type }: Params) => type === "content");
+  if (texts.length > 0 || typeof rawOutput?.output !== "string") return texts;
+  return [{ type: "content", content: { type: "text", text: rawOutput.output.replaceAll("\r\n", "\n") } }];
+}
+
+const COMMAND_FIELDS = new Set(["CommandLine", "Cwd", "WaitMsBeforeAsync", "IsDaemon", "NotificationTimeoutSeconds", "toolSummary"]);
+
+function commandProblem(args: Params): string | undefined {
+  if (typeof args.CommandLine !== "string") return "This command is not complete, so it was not run.";
+  if (args.Cwd !== undefined && !(typeof args.Cwd === "string" && isAbsolute(args.Cwd))) return "Cwd has to be a full path, so this was not run.";
+  const unknown = Object.keys(args).filter((name) => !COMMAND_FIELDS.has(name));
+  return unknown.length > 0 ? `Nod does not know what ${unknown.join(", ")} does to a command, so it was not run. Leave it out.` : undefined;
+}
+
+/** The folder is part of the question, so that nothing allowed in this one runs unasked in another. */
+const commandIn = ({ CommandLine, Cwd }: Params, cwd: string): string => inFolder(String(CommandLine), typeof Cwd === "string" ? Cwd : undefined, cwd);
+
+/** What a tool wants to do; undefined for one that only looks or asks, and words for one Nod does not let through. */
+function intentOf(tool: string, args: Params, cwd: string): ToolRequest["intent"] | string | undefined {
+  switch (tool) {
+    case "read_file":
+    case "ask_question":
+      return undefined;
+    case "run_command":
+      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd) };
+    case "manage_task":
+      return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
+  }
+  const mcp = mcpCall(tool, args);
+  return mcp ? { kind: "mcp", server: mcp.server, tool: mcp.tool } : `Nod does not know the tool ${tool}, so it was not run.`;
+}
+
+function mcpCall(tool: string, args: Params): { server: string; tool: string; input: unknown } | undefined {
+  if (tool === "call_mcp_tool" && args.ServerName === serverName && typeof args.ToolName === "string") return { server: serverName, tool: args.ToolName, input: args.Arguments ?? {} };
+  const prefix = `mcp_${serverName}_`;
+  return tool.startsWith(prefix) ? { server: serverName, tool: tool.slice(prefix.length), input: args } : undefined;
+}
+
+function shown(tool: string, args: Params, cwd: string): [string, unknown] {
+  const mcp = mcpCall(tool, args);
+  if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, mcp.input];
+  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd) }];
+  if (tool === "read_file") return ["read", { path: String(args.Path) }];
+  if (EDITS.has(tool)) return ["edit", { path: String(args.Path) }];
+  return [tool, args];
+}
+
+const optionsOf = (field: Params): Params[] => field.oneOf ?? field.items?.oneOf ?? field.items?.anyOf ?? (field.enum ?? field.items?.enum ?? []).map((name: string) => ({ const: name, title: name }));
+
+function question(id: string, field: Params): NodQuestion {
+  return { id, text: field.title ?? field.description ?? "", multiple: field.type === "array", options: optionsOf(field).map(({ title, const: value }) => ({ label: title ?? value })) };
+}
+
+function answersFor(fields: [string, Params][], answers: NodAnswer[] | undefined, message: string): Params {
+  const content: Params = {};
+  for (const [id, field] of fields) {
+    const choices = answers ? (answers.find(({ questionID }) => questionID === id)?.choices ?? []) : [message];
+    const picked = choices.flatMap((choice) => optionsOf(field).find(({ title, const: value }) => (title ?? value) === choice)?.const ?? []);
+    const own = choices.filter((choice) => !optionsOf(field).some(({ title, const: value }) => (title ?? value) === choice));
+    if (picked.length > 0) content[id] = field.type === "array" ? picked : picked[0];
+    if (own.length > 0) content[`${id}_other`] = own.join("\n");
+  }
+  return content;
+}

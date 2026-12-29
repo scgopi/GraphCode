@@ -13,7 +13,7 @@ misread.
 graphcode starts `graphcode-nod` inside the node's zmx session:
 
 ```
-graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode --loop-type main|goal|timed|turn|composite
+graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode|antigravity --loop-type main|goal|timed|turn|composite
               [--model <id>] [--goal-file <path>] [--inherit <path>] [--unattended]
               [--briefing <path>] [--prompt <text>] [--resume <conversation-id>]
 ```
@@ -34,7 +34,7 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
 - In `settings.json`, `nod.modelsByLoopType` holds the models of `nod.engine` under plain loop
   types, and those of every other engine as `copilot/goalBased`, `copilot/compositeChild` and
   `copilot/goalEvaluator`. Releases up to 0.1.94-beta2 write such keys back untouched.
-- `codex` and `opencode` run a program the person installed and signed in to. Each needs its
+- `codex`, `opencode` and `antigravity` run a program the person installed and signed in to. Each needs its
   own switch, `<support-dir>/nod/<engine>.on`, a version that is neither older nor newer than
   the tested range, and a person present. Without one of these the chat starts, sends nothing, and
   every message answers with `engineUnavailable` (or `signInExpired`) until it is put right.
@@ -45,6 +45,25 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   person's own Codex folder. Nod's own sign-in takes their place before Codex is turned on.
   Nod sends nothing unless Codex confirms that it asks about everything (`untrusted`, a
   person as reviewer, a read-only sandbox) and reports no settings but Nod's.
+- Antigravity works only in a chat the person is present in: `--loop-type main`, and no `-p`. When it is the default, titles come from the engine chosen before it (`loopEngineID` in the settings).
+  Its program, `agy`, runs in `<support-dir>/nod/antigravity`, a home of Nod's own without the
+  person's settings, rules, plugins and chats, and with paid AI credits off. The sign-in stays
+  in the keychain, where only `agy` reads it. Only its Gemini models are offered.
+- Every tool of Antigravity waits at a hook of Nod's, which asks the one gate in
+  `permissions.ts`. The hook refuses when Nod does not answer. Nod sends nothing unless its own
+  agent, mode, settings and hook are in place, and looks again before each message. A step the
+  hook has not seen ends the chat with the reason, and that chat does not go on. A command in
+  another folder is asked about as `cd '<folder>' && …`, and a command with a field Nod does not
+  know is refused. The commands it runs inherit the key of the hook's address: with it they can
+  ask Nod, which then asks the person, and can say that a turn begins, but nothing more.
+- Commands Antigravity keeps in the background end with the chat, also when `agy` crashes. One that
+  detaches itself (`nohup`, `&`) goes on, as in a terminal.
+- A call whose first word is `failed` with `invalid arguments:` does not end the chat, though the
+  hook did not see it: here Nod relies on `agy` that such a call never ran.
+- Antigravity starts the tool servers a project names in `.agents`, `.agent`, `_agents` or
+  `_agent`, from the chat's folder up to the root of the repository, before anyone is asked. Nod
+  does not start it in such a project. Servers from `.mcp.json` are not mounted either: the agent
+  is told that they are not available.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
@@ -64,7 +83,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode`), `model`, `conversationID`, `resumed` | first line of every run |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed` | first line of every run |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`) | |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
@@ -77,7 +96,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
 | `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
-| `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1) | running totals for the run, so the newest one is the answer |
+| `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1), `planLeft?` | running totals for the run, so the newest one is the answer. `planLeft` is a list of `{window: "fiveHours"\|"week", left (0…1), resetsAt?}`: what is left of the plan the person signed in with |
 | `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
 | `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
 | `thinking` | `turn`, `thinkingID`, `delta`, `final`, `durationMs?` | streamed like `assistantText`; the texts may be empty when the engine hides them. `durationMs` comes with `final` |
@@ -154,6 +173,8 @@ On `--resume`:
   person opens them again to ask something. Both wait for the person.
 - A goal is checked when the turn that carries on ends, as after every turn. Only a goal that was
   being judged at the restart is judged again at once, and then no turn is carried on.
+- On an engine that needs the person (Antigravity) nothing is carried on and no mail starts a turn.
+  A turn that was cut waits for the person's next message, and mail and handoffs are told with it.
 - Open questions and permission requests are gone. The agent asks again if it still needs an answer.
 
 The runtime answers each command line with `{"ok":true}` or `{"ok":false,"error":"…"}`.

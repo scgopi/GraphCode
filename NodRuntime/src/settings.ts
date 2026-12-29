@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { NodEngineKind } from "./protocol";
 
-export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode"];
+export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode", "antigravity"];
 export const isEngineKind = (value: unknown): value is NodEngineKind => engineKinds.includes(value as NodEngineKind);
 
 export type Ask = "always" | "ask" | "never";
@@ -18,6 +18,8 @@ export interface ModelChoices {
 /** `NodSettings` in GraphcodeKit, read from the same `settings.json` the app writes. */
 export interface NodSettings {
   engine: NodEngineKind;
+  /** The one chosen before `engine`, for what an engine that needs the person cannot do. */
+  loopEngine: NodEngineKind;
   modelsByLoopType: Record<string, string>;
   compositeChildModel?: string;
   goalEvaluatorModel?: string;
@@ -40,6 +42,7 @@ export interface NodSettings {
 
 export const defaultSettings: NodSettings = {
   engine: "claude",
+  loopEngine: "claude",
   modelsByLoopType: {},
   shell: "ask",
   network: "ask",
@@ -78,6 +81,7 @@ function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSe
   return {
     ...own,
     engine: "copilot",
+    loopEngine: "copilot",
     choicesByEngine: undefined,
     modelsByLoopType: models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, string>) : {},
     compositeChildModel: text("compositeChildModel"),
@@ -160,6 +164,7 @@ function ownSettings(path: string, unreadable: NodSettings, projectPath: string 
   const choicesByEngine = readChoices(nod, plainEngine);
   return {
     engine,
+    loopEngine: isEngineKind(nod.loopEngineID) ? nod.loopEngineID : plainEngine,
     ...(choicesByEngine[engine] ?? { modelsByLoopType: {} }),
     choicesByEngine,
     shell: pick("shell", oneOf("always", "ask", "never")),
