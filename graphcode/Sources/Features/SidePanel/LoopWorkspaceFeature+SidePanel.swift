@@ -567,7 +567,9 @@ extension LoopWorkspaceFeature {
     case .terminal:
       terminalSurfaceClient.retire([id])
       terminalSurfaceClient.killSessions([id], state.projectPath)
-    case .diff, .files, .loop, .helper:
+    case .files:
+      if state.sideFiles?.page?.livePage != nil { effect = .send(.sideFiles(.pageClosed)) }
+    case .diff, .loop, .helper:
       break
     case .chat:
       effect = keepChat(tab, in: &state)

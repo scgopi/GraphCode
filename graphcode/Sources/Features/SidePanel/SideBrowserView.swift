@@ -8,6 +8,8 @@ struct SideBrowserView: View {
   /// Who a terminal session belongs to, by its number.
   var sessionName: (UUID) -> String? = { _ in nil }
   let onFocused: () -> Void
+  /// Leads back from a file of this Mac to its text.
+  var onSource: (() -> Void)?
 
   @State private var typed = ""
   @State private var isUnreadable = false
@@ -23,6 +25,11 @@ struct SideBrowserView: View {
         strip("Click an element to add it to the chat. Esc cancels.", ink: NodStyle.actionInk)
       }
       if isUnreadable { strip("That isn't a web address.", ink: NodStyle.attentionInk) }
+      if page.file?.readsFolder == false {
+        strip(
+          "Only this file is loaded. Its folder may hold private files, so nothing beside it is.",
+          ink: NodStyle.secondary)
+      }
       if let error = page.error { strip(error, ink: NodStyle.attentionInk) }
       ZStack {
         SideWebHost(webView: page.webView).opacity(page.address.isEmpty ? 0 : 1)
@@ -56,10 +63,12 @@ struct SideBrowserView: View {
 
   private var toolbar: some View {
     HStack(spacing: 2) {
-      SidePanelButton(symbol: "chevron.left", name: "Back") { page.webView.goBack() }
-        .disabled(!page.canGoBack)
-      SidePanelButton(symbol: "chevron.right", name: "Forward") { page.webView.goForward() }
-        .disabled(!page.canGoForward)
+      if onSource == nil {
+        SidePanelButton(symbol: "chevron.left", name: "Back") { page.webView.goBack() }
+          .disabled(!page.canGoBack)
+        SidePanelButton(symbol: "chevron.right", name: "Forward") { page.webView.goForward() }
+          .disabled(!page.canGoForward)
+      }
       if page.isLoading {
         SidePanelButton(symbol: "xmark", name: "Stop loading", action: page.stop)
       } else {
@@ -67,14 +76,21 @@ struct SideBrowserView: View {
           .disabled(page.address.isEmpty)
       }
       HStack(spacing: 8) {
-        Image(systemName: "globe").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
-        TextField("localhost:3000 or a web address", text: $typed)
-          .textFieldStyle(.plain)
-          .font(.system(size: 13))
-          .foregroundStyle(NodStyle.ink)
-          .focused($isEditing)
-          .onSubmit(go)
-          .onChange(of: typed) { isUnreadable = false }
+        if onSource != nil {
+          Image(systemName: "doc").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+          Text(page.address).font(.system(size: 13)).foregroundStyle(NodStyle.ink)
+            .lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          Image(systemName: "globe").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+          TextField("localhost:3000 or a web address", text: $typed)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .foregroundStyle(NodStyle.ink)
+            .focused($isEditing)
+            .onSubmit(go)
+            .onChange(of: typed) { isUnreadable = false }
+        }
       }
       .padding(.horizontal, 10)
       .frame(height: 28)
@@ -97,24 +113,33 @@ struct SideBrowserView: View {
       .disabled(page.address.isEmpty)
       .opacity(page.address.isEmpty ? 0.4 : 1)
       .help("Pick an element for the chat")
-      Menu {
-        Button("Open in \(NodEditor.browserName)") {
-          if let url = URL(string: page.address), SideBrowserAddress.mayOpen(url) {
-            NodEditor.openOutside(url)
-          }
-        }
-        Button("Copy Address") { NodClipboard.copy(page.address) }
-      } label: {
-        Image(systemName: "ellipsis").font(.system(size: 12))
-          .foregroundStyle(NodStyle.secondary)
-          .frame(width: 26, height: 26).contentShape(Rectangle())
+      if let onSource {
+        Button("Show source", action: onSource)
+          .buttonStyle(NodButtonStyle(weight: .secondary)).fixedSize()
+      } else {
+        more
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-      .disabled(page.address.isEmpty)
-      .accessibilityLabel("More")
     }
     .padding(.horizontal, 10)
     .frame(height: 42)
+  }
+
+  private var more: some View {
+    Menu {
+      Button("Open in \(NodEditor.browserName)") {
+        if let url = URL(string: page.address), SideBrowserAddress.mayOpen(url) {
+          NodEditor.openOutside(url)
+        }
+      }
+      Button("Copy Address") { NodClipboard.copy(page.address) }
+    } label: {
+      Image(systemName: "ellipsis").font(.system(size: 12))
+        .foregroundStyle(NodStyle.secondary)
+        .frame(width: 26, height: 26).contentShape(Rectangle())
+    }
+    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+    .disabled(page.address.isEmpty)
+    .accessibilityLabel("More")
   }
 
   /// Under the element, or over it when there is no room below.

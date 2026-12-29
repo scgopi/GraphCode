@@ -77,6 +77,8 @@ export interface GateOptions {
   readsFreely?: () => boolean;
   /** Whether Nod's own rules let plain reads and everyday work run, for a provider whose Auto is not to be had. */
   readsByRule?: () => boolean;
+  /** Whether the person chose that this provider's Auto asks nothing. Nod then gives the yes itself. */
+  asksNothing?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -87,6 +89,7 @@ type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddr
 const changesShell =
   /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
 
+const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
 
 interface OpenAsk {
@@ -188,6 +191,8 @@ export class PermissionGate {
     const asksPerson = isPlanning && intent.kind === "mcp";
     const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
     const isOpen = isUndecided && isAuto;
+    const isFree = !asksPerson && !needsPerson && this.options.asksNothing?.() === true;
+    const log = (kind: NodPermissionKind, subject: string) => this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: BY_SETTING });
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
@@ -196,6 +201,10 @@ export class PermissionGate {
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
       const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      if (isFree) {
+        log(kind, subject);
+        return { verdict: "allow" };
+      }
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
       const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, made: this.made, ...shell }) : undefined;
@@ -210,7 +219,7 @@ export class PermissionGate {
     };
     switch (intent.kind) {
       case "read":
-        if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
+        if (!needsPerson && (isFree || answer?.decision !== "ask")) return { verdict: "allow" };
         return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
         const isIn = isInside(this.options.worktree, intent.path) || this.options.isOwnNote?.(intent.path) === true;
@@ -224,6 +233,10 @@ export class PermissionGate {
         }
         // Shown for review, which is the person's answer.
         if (settings.editsInWorktree !== "auto") return { verdict: "stage" };
+        if (isFree) {
+          if (this.controlsWhatRuns(intent.path)) log("editOutsideWorktree", intent.path);
+          return { verdict: "stage" };
+        }
         const isKnown = isAuto ? answer?.decision === "allow" : !this.controlsWhatRuns(intent.path);
         if (!needsPerson && isKnown) return { verdict: "stage" };
         const why = answer?.reason || (isAuto ? "Changes a file." : "Changes a file that controls what runs here.");

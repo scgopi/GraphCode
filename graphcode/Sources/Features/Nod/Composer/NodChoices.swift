@@ -94,13 +94,17 @@ struct NodChoiceLabel: View {
 
 struct NodModeMenu: View {
   let store: StoreOf<NodChatFeature>
+  var copilotAsksNothing = SettingsModel.shared.settings.copilotAsksNothingInNod
   let onDone: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(store.state.modes) { mode in
         NodChoiceRow(
-          title: mode.rawValue, detail: mode.detail(on: store.state.engine),
+          title: mode.rawValue,
+          detail: mode.detail(
+            on: store.state.engine, copilotAsksNothing: copilotAsksNothing),
+          detailLines: 2,
           isOn: mode == store.state.mode
         ) {
           store.send(.card(.modeChosen(mode)))
