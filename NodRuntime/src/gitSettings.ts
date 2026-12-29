@@ -135,6 +135,16 @@ function foldersOf(root: string, parent: string | undefined): { own: string; com
   return { own, common: resolve(own, common) };
 }
 
+/** Whether both are worktrees of one repository, which has to name each of them itself. */
+export function isSameRepository(one: string, other: string): boolean {
+  try {
+    const [first, second] = [one, other].map((root) => foldersOf(root, undefined)?.common);
+    return first !== undefined && second !== undefined && real(first) === real(second);
+  } catch {
+    return false;
+  }
+}
+
 /** The person's own choices, and none that would lead git to other settings or another repository. */
 const harmlessInEnvironment = /^GIT_(AUTHOR|COMMITTER)_|^GIT_(PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|SSH|SSH_COMMAND|TERMINAL_PROMPT|OPTIONAL_LOCKS|MERGE_AUTOEDIT|LFS_SKIP_SMUDGE)$/;
 

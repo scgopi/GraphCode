@@ -53,7 +53,7 @@ export async function decideAutomatically(
     needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
-  const read = request.kind === "shell" ? routineRead(request.subject, request) : undefined;
+  const read = request.kind === "shell" || (request.kind === "network" && !request.isAddress) ? routineRead(request.subject, request) : undefined;
   if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
     return { decision: "allow", reason: "Reads this project's GraphCode mail." };

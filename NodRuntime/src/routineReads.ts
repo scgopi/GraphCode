@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { programsBehindGit, repositoryAt } from "./gitSettings";
+import { isSameRepository, programsBehindGit, repositoryAt } from "./gitSettings";
 import { expandWildcards, goesBack, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
 import { plainParts, type Part, type Word } from "./shellLine";
 import { isPlainFilter, textWords } from "./textWords";
@@ -132,10 +132,12 @@ const gitReads: Record<string, Rule> = {
   reflog: only(history, /^(show )?(-n ?\d+ ?|-\d+ ?|--date=\w+ ?)*([\w./-]*[\w/])?$/),
 };
 
-/** Only the project's own repository, and only while nothing in that one starts a program. */
+/** Only the project's own repository, in any of its worktrees, and only while nothing in that one starts a program. */
 function isHarmless(folder: string, at: Place): boolean {
   const root = repositoryAt(folder);
-  if (root === undefined || ![at.worktree, at.projectPath].some((each) => each !== undefined && repositoryAt(each) === root)) return false;
+  if (root === undefined) return false;
+  const own = [at.worktree, at.projectPath].map((each) => (each === undefined ? undefined : repositoryAt(each)));
+  if (!own.some((each) => each !== undefined && (each === root || isSameRepository(each, root)))) return false;
   return programsBehindGit(root, at.env) === undefined;
 }
 
@@ -308,6 +310,10 @@ const lines = String.raw`(\d+|\$)(,(\+?\d+|\$))?p`;
 const sed: Rule = (args) =>
   args[0] === "-n" && new RegExp(`^${lines}(;${lines})*$`).test(args[1] ?? "") && args.slice(2).every((arg) => !arg.startsWith("-")) ? files : undefined;
 
+/** One pull request of this repository, by its number. Only named fields: other ways to print it start programs or see the sign-in. */
+const gh: Rule = (args, at) =>
+  /^pr view( \d+)? --json [A-Za-z]+(,[A-Za-z]+)*$/.test(args.join(" ")) && isHarmless(at.cwd, at) ? "a pull request" : undefined;
+
 const graphcode: Rule = (args, at) => {
   const [noun = "", ...others] = args;
   if (args.length === 1 && ["--version", "version"].includes(noun)) return own;
@@ -407,6 +413,7 @@ const programs: Record<string, Rule> = {
   sysctl: (args) => (args.every((arg) => arg === "-n" || arg === "-a" || /^[a-z][\w.]*$/i.test(arg)) && args.length > 0 ? machine : undefined),
   // Any other word sets the clock.
   date: (args) => (args.every((arg) => arg === "-u" || arg.startsWith("+")) ? machine : undefined),
+  gh,
   graphcode,
 };
 export const builtins = new Set(["echo", "printf", "true", ":", "pwd", "test", "[", "command", "type", "cd"]);

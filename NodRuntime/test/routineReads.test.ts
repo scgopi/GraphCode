@@ -104,6 +104,7 @@ const hostile = [
   "cat clouds/../access_tokens.db", "strings clouds/../access_tokens.db", "cat pages/../../Safari/History.db", "cat ./pages/.././../Safari/History.db", "cd pages && cat ../../Safari/History.db", "cd pages/.. && ls", "cd pages && cd .. && cat a.txt", "ls src/..",
   "rg -L SECRET sub", "rg --follow SECRET .", "rg -nL SECRET sub", "grep -rS SECRET sub", "grep -R SECRET sub", "grep --dereference-recursive SECRET sub", "diff -r src sub", "diff --recursive src sub", "find -L sub -name x", "find sub -follow", "ls -RL sub",
   "graphcode projects",
+  "gh pr view", "gh pr view 12", "gh pr view 12 --web --json title", "gh pr view 12 --json title --web", "gh pr view 12 --json title -q env", "gh pr view 12 --json title --jq env.GH_TOKEN", "gh pr view 12 --json title --template x", "gh pr view --json title -R a/b", "gh pr view a/b#1 --json title", "gh pr view https://example.com/a/b/pull/1 --json title", "gh pr view main --json title", "gh pr diff 12", "gh pr list --json title", "gh pr edit 12 --title x", "gh pr merge 12", "gh pr close 12", "gh api user", "gh auth token", "cd ../other && gh pr view 12 --json title", "cd fixture && gh pr view 12 --json title",
   // Every file of a folder may hold one that is named like an option.
   "cat *", "sort *.txt",
 ];
@@ -112,6 +113,72 @@ const hostile = [
 const secret = [
   "cat ~/.ssh/config", 'cat ~/".ssh"/config', "cat ~/.s''sh/config", "cat ~/.ss\\h/config", "cat $HOME/.codex/auth.json", 'cat "${HOME}/.codex/auth.json"', "cat harmless.txt", "head -1 ./harmless.txt", "ls docs", "cat docs/chat.db", "python3 x.py harmless.txt", "cp harmless.txt /tmp/a", "cat ~/.cod*/auth.json", "cat ~/.codex/a*", "cat ~/.{codex,x}/auth.json", "cat ~/.zsh_history", "tail -5 ~/.bash_history", "cd ~/.codex && cat auth.json", "cd ~ && cat .codex/auth.json", "grep -r token ~", "rg token ~/Library", "grep -R token $HOME/Library", "tar cf x ~", "ls ~/Library/Messages", 'ls "$HOME/Library/Application Support/Google/Chrome"', "ls ~/Library/Application\\ Support/Google/Chrome/Default", "sqlite3 ~/Library/Messages/chat.db .dump", "git diff --no-index a.txt ~/.codex/auth.json", "cat < ~/.codex/auth.json", "base64 --input=$HOME/.codex/auth.json", `python3 -c "print(open('/Users/x/.codex/auth.json').read())"`, "cat /proc/1/environ", "ls ~/Library/Mail", "cat ~/.config/gh/hosts.yml", "cat ~/.claude.json", "cat Messages/chat.db", "cat ~/.git-credentials", "plutil -p ~/Library/Safari/Bookmarks.plist", "cat ~/.graphcode/nod/codex/auth.json", "cat ../home/.codex/auth.json",
 ];
+
+describe("another worktree of the project", () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
+  const repository = (name: string) => {
+    const folder = join(root, name);
+    mkdirSync(folder);
+    git(folder, "init", "-q");
+    git(folder, "-c", "user.name=n", "-c", "user.email=n@n", "commit", "-q", "--allow-empty", "-m", "one");
+    git(folder, "worktree", "add", "-q", `${folder}-side`);
+    return folder;
+  };
+  const mine = repository("mine");
+  const theirs = repository("theirs");
+  const from = (worktree: string, line: string) => routineRead(line, { worktree, projectPath: mine, home, env });
+  const looks = (folder: string) => [`git -C ${folder} log --oneline -3`, `git -C ${folder} diff --stat origin/main`, `git -C ${folder} diff origin/main -- a.txt`, `cd ${folder} && git status --short`, `cd ${folder} && gh pr view --json title`];
+
+  test("is read like the project itself, from each of them", () => {
+    for (const [at, folder] of [[mine, `${mine}-side`], [`${mine}-side`, mine], [`${mine}-side`, `${mine}-side`]] as const) {
+      expect(looks(folder).filter((line) => from(at, line) === undefined)).toEqual([]);
+    }
+    expect(from(mine, `git -C ${mine}-side push`)).toBeUndefined();
+  });
+
+  test("is no other repository, also not one that says it belongs here", () => {
+    const pretends = join(root, "pretends");
+    file(join(pretends, ".git"), `gitdir: ${mine}/.git/worktrees/mine-side\n`);
+    const brings = join(root, "brings");
+    file(join(brings, ".git"), `gitdir: ${brings}/own\n`);
+    file(join(brings, "own/commondir"), `${mine}/.git\n`);
+    file(join(brings, "own/gitdir"), `${root}/elsewhere/.git\n`);
+    for (const folder of [theirs, `${theirs}-side`, pretends, brings]) {
+      expect([folder, looks(folder).filter((line) => from(mine, line) !== undefined)]).toEqual([folder, []]);
+    }
+  });
+
+  test("is asked about when git would start a program there", () => {
+    file(join(mine, ".git/config.worktree"), "[core]\n\tfsmonitor = ./x\n");
+    expect(looks(`${mine}-side`).filter((line) => from(mine, line) !== undefined)).toEqual([]);
+    rmSync(join(mine, ".git/config.worktree"));
+  });
+});
+
+describe("a pull request of the project", () => {
+  const lines = ["gh pr view 12 --json title,state", "gh pr view --json statusCheckRollup", "gh pr view 12 --json title 2>&1 | head -5"];
+  test("is looked at without a question", async () => {
+    for (const line of lines) expect([line, await decided(line)]).toMatchObject([line, { decision: "allow", by: "rule" }]);
+  });
+
+  test("stays closed when the settings never allow the network, and is the person's to answer in Ask", async () => {
+    for (const [settings, expected] of [[{ network: "never" }, "deny"], [{ editsInWorktree: "reviewHunks" }, "asked"], [{}, "allow"]] as const) {
+      const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-reads-")), "events.jsonl"));
+      const g = new PermissionGate({ settings: () => ({ ...defaultSettings, ...settings }), worktree, projectPath: worktree, unattended: false, log, auto: { judge: async () => '{"decision":"ask","reason":""}', task: () => "" } });
+      const { PATH } = process.env;
+      process.env.PATH = env.PATH;
+      try {
+        const verdict = g.check({ kind: "shell", command: lines[0]! });
+        await tick();
+        expect(g.openAsks).toBe(expected === "asked" ? 1 : 0);
+        if (expected !== "asked") expect((await verdict).verdict).toBe(expected);
+        g.denyAll();
+      } finally {
+        process.env.PATH = PATH;
+      }
+    }
+  });
+});
 
 describe("reads by rule", () => {
   test.each(situations)("runs without a question: %s", async (line) => {
