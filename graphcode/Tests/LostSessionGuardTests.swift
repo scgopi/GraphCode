@@ -30,6 +30,17 @@ struct LostSessionGuardTests {
     #expect(rig.log.contains("\(Self.name) ensure lost-ended"))
   }
 
+  /// Linux's `ps` takes macOS's column for the terminal and prints a dash for every process.
+  @Test
+  func aSessionIsFoundWithTheProcessListOfLinux() throws {
+    let rig = try LostSessionRig()
+    try rig.write("", to: "linux")
+    try ensure(rig)
+    #expect(!rig.isAlive)
+    #expect(rig.starts == 1)
+    #expect(rig.wasAliveAtStart == false)
+  }
+
   @Test
   func aSessionThatWasOnlySlowIsLeftAlone() throws {
     let rig = try LostSessionRig()
@@ -377,6 +388,7 @@ private final class LostSessionRig {
     try write("n\(directory.path)/z\n", to: "lsof.out")
     try tool("lsof", "cat \"$d/lsof.out\"")
     try tool("python3", "exit 0")
+    try tool("uname", "if [ -e \"$d/linux\" ]; then echo Linux; else exec /usr/bin/uname; fi")
     try tool("sleep", "exec /bin/sleep 0.01")
     let row =
       isDaemon
@@ -387,7 +399,9 @@ private final class LostSessionRig {
       """
       case "$*" in *lstart*) exec /bin/ps "$@";; esac
       [ -e "$d/ps.fails" ] && exit 1
-      echo '1 0 1 ?? init init'; \(row); cat "$d/extra"
+      { echo '1 0 1 ?? init init'; \(row); cat "$d/extra"; } | if [ -e "$d/linux" ]; then
+        case "$*" in *tdev*) sed -E 's/^([0-9]+ [0-9]+ [0-9]+) [^ ]+/\\1 -/';; *) sed 's/??/?/';; esac
+      else cat; fi
       """)
     try tool(
       "zmx",

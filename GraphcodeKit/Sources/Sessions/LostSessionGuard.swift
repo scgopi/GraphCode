@@ -59,15 +59,15 @@ public enum LostSessionGuard {
   /// An agent can outlive its daemon, and then nothing names the loop any more. So what is
   /// about to end is written down first, with its start time, and counts until it is gone.
   ///
-  /// `tdev`, which only macOS knows, because `tty` makes its `ps` more than twice as slow.
+  /// `tdev` on macOS, whose `ps` is more than twice as slow with `tty`. Linux takes `tdev` too,
+  /// but prints a dash for every process.
   static let script = #"""
     PATH="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"; mode=$1; name=$2; zmx=$3
     kept="${HOME:-/nonexistent}/.graphcode/lost"
     say() { echo "$1"; exit 0; }
     processes() {
-      for t in tdev tty; do
-        ps -A -ww -o pid= -o ppid= -o pgid= -o $t= -o ucomm= -o args= 2>/dev/null && return 0
-      done
+      t=tty; [ "$(uname)" != Darwin ] || t=tdev
+      ps -A -ww -o pid= -o ppid= -o pgid= -o $t= -o ucomm= -o args= 2>/dev/null && return 0
       [ -r /proc/self/stat ] || return 1
       for f in /proc/[0-9]*/stat; do
         s=$(cat "$f" 2>/dev/null) || continue
