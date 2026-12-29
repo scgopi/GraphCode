@@ -178,6 +178,24 @@ struct NodPromptOfTurnTests {
     #expect(log.transcript.forPerson.map(\.id) == ["loop1"])
   }
 
+  @Test
+  func whatWaitedOnAnotherProviderIsShownOnce() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user(Self.mail, id: "loop1")
+    log.user(Self.mail, id: "loop2")
+    log.session(engine: "claude")
+    let waiting = ["loop1", "loop2"].map {
+      ["id": $0, "text": Self.mail, "attachments": [], "held": false] as [String: Any]
+    }
+    log.add("queueChanged", ["items": waiting])
+    #expect(log.transcript.queued.map(\.id) == ["loop1", "loop2"])
+    #expect(log.transcript.forPerson.isEmpty)
+    log.add("turnStarted", ["turn": 1, "origin": "mail", "messageID": "loop1"])
+    #expect(log.transcript.turns[0].prompt?.id == "loop1")
+    #expect(log.transcript.turns[0].items.isEmpty)
+  }
+
   /// A record that is missing must not move every later message by one.
   @Test(arguments: ["claude", "copilot", "codex"])
   func aTurnThatNamesItsMessageTakesThatOne(engine: String) {

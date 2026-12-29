@@ -277,6 +277,9 @@ public struct NodSettings: Codable, Equatable, Sendable {
     guard engine.isInstalledProgram else { return self }
     var settings = self
     settings.engine = olderEngine
+    settings.savedStarts = savedStarts.filter {
+      savedStart($0.key)?.engine.isInstalledProgram == false
+    }
     return settings
   }
 
@@ -354,6 +357,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
       return setDefault(model, level: start.level, on: start.engine, for: loopType)
     }
     modelsByLoopType[loopType.rawValue] = nil
+    if loopType == .timeBased {
+      var used = choices(for: olderEngine)
+      used.byLoopType[loopType.rawValue] = nil
+      setChoices(used, for: olderEngine)
+    }
     save(nil, loopType.rawValue)
   }
 

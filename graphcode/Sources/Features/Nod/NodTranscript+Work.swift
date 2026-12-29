@@ -134,6 +134,9 @@ extension NodTranscript {
         }
       }
       forPerson = Self.messages(waiting, known: known)
+    } else {
+      // Another provider took over, and starts turns with what waited.
+      forPerson.removeAll { message in changed.items.contains { $0.id == message.id } }
     }
     queued = Self.messages(changed.items, known: known)
   }

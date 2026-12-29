@@ -712,10 +712,10 @@ describe("only the person starts a turn", () => {
     (now.engine as any).keepsMail = false;
     await now.runtime.start();
     await now.runtime.whenIdle();
-    expect(now.messages()).toEqual(["[graphcode] kept"]);
+    expect(now.messages()).toEqual([signed("[graphcode] kept", true)]);
     now.runtime.send(mail, "queue");
     await now.runtime.whenIdle();
-    expect(now.messages()).toEqual(["[graphcode] kept", mail]);
+    expect(now.messages()).toEqual([signed("[graphcode] kept", true), signed(mail, true)]);
     expect(now.of("turnStarted").map(({ messageID }) => messageID)).toEqual(["m0", now.of("userMessage")[0]!.id]);
   });
 
@@ -742,6 +742,23 @@ describe("only the person starts a turn", () => {
     c.runtime.send(mail, "queue");
     c.runtime.send("go", "queue");
     await until(() => c.messages().length === 1, 5000);
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    await c.runtime.close();
+    for (const [path, content] of left) writeFileSync(path, content);
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await again.say("next");
+    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, before a restart:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
+  });
+
+  test("mail handed over in a turn that a restart cut is told again too", async () => {
+    const c = agy({ turn: async ({ tool, sleep }) => { await sleep(300); await tool("c1", "read_file", { Path: "x" }); await sleep(5000); } });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    c.runtime.send("faster", "steer");
+    await until(() => c.messages().length === 2, 5000);
     const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
     await c.runtime.close();
     for (const [path, content] of left) writeFileSync(path, content);

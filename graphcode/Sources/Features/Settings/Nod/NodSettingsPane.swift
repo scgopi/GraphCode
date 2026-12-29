@@ -296,7 +296,7 @@ struct NodSettingsPane: View {
 
   private func startBinding(for loopType: LoopType) -> Binding<NodPick?> {
     Binding(
-      get: { settings.saved(for: loopType) },
+      get: { settings.offering(loopType).saved(for: loopType) },
       set: { settings.setSaved($0, for: loopType) })
   }
 

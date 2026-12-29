@@ -11,6 +11,8 @@ export interface Pending {
   fromNodeID?: string;
   /** Written by the person, though it names the loop that theirs was copied from. */
   isPersons?: boolean;
+  /** Holds messages that each say who sent them. */
+  isSigned?: boolean;
   /** Being changed by the person: it keeps its place and does not start. */
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
@@ -31,6 +33,8 @@ export interface Current {
   message: Pending;
   /** The note that went ahead of the message. */
   note?: string;
+  /** What was handed over while it ran; for an engine that waits for the person, only the mail in it. */
+  heard?: string;
   /** What this process had spent when the run began, so a run keeps its cap over a restart. */
   costBaseline: number;
 }
@@ -93,10 +97,17 @@ export function signed(text: string, fromOthers: boolean): string {
 
 export const holdsSigned = (text: string | undefined): boolean => text?.includes(`<message from="${OTHERS}">`) ?? false;
 
+interface Said {
+  text: string;
+  fromOthers?: boolean;
+}
+
+export const needNames = (messages: Said[]): boolean => messages.some(({ text, fromOthers }) => text && fromOthers);
+
 /** Only the human's own words may stand without a name. */
-export function together(messages: { text: string; fromOthers?: boolean }[]): string {
+export function together(messages: Said[]): string {
   const said = messages.filter(({ text }) => text);
-  const needsNames = said.some(({ fromOthers }) => fromOthers);
+  const needsNames = needNames(said);
   return said.map(({ text, fromOthers = false }) => (needsNames ? signed(text, fromOthers) : text)).join("\n\n");
 }
 

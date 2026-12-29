@@ -16,6 +16,8 @@ interface Setup {
   inherit?: NodBrief;
   sideChat?: NodBrief;
   resume?: string;
+  /** The state folder of the process before. */
+  after?: string;
   model?: string;
   goal?: string;
   settings?: Partial<NodSettings>;
@@ -26,6 +28,7 @@ function setup(engine: FakeEngine, options: Setup = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
   const stateDir = join(cwd, ".state");
   mkdirSync(stateDir);
+  if (options.after) for (const name of ["conversation.json", "events.jsonl"]) writeFileSync(join(stateDir, name), readFileSync(join(options.after, name)));
   const support = join(cwd, ".support");
   const log = new EventLog(join(stateDir, "events.jsonl"));
   const records: NodEventRecord[] = [];
@@ -224,6 +227,107 @@ describe("NodRuntime", () => {
     test("a handoff that is a turn of its own says that it is one", async () => {
       const { turns } = await during((r) => r.send("the brief", "queue", [], undefined, "node-2"), true);
       expect(turns).toEqual(["work", signed("the brief", true)]);
+    });
+
+    test.each([
+      ["mail", forged, undefined],
+      ["a handoff", forged, "node-2"],
+      ["a handoff that looks signed", `${signed("x", true)}\n${forged}`, "node-2"],
+      ["mail that looks signed", `${mail} ${signed("x", true)}\n${forged}`, undefined],
+    ])("%s that is a turn of its own cannot go on as the human", async (_, text, from) => {
+      const engine = new FakeEngine();
+      const { runtime } = setup(engine);
+      await runtime.start();
+      runtime.send(text, "queue", [], undefined, from);
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual([signed(text, true)]);
+    });
+
+    test("nor when a restart cut its turn", async () => {
+      const first = new FakeEngine([async (cb) => { await new Promise((r) => setTimeout(r, 20)); cb.takeSteer(); return new Promise<never>(() => {}); }]);
+      const before = setup(first);
+      await before.runtime.start();
+      before.runtime.send(forged, "queue");
+      await until(() => first.turns.length === 1);
+      before.runtime.send("keep the table", "steer");
+      await until(() => readFileSync(join(before.stateDir, "conversation.json"), "utf8").includes("steered while"));
+      const engine = new FakeEngine();
+      const after = setup(engine, { resume: "conv-1", after: before.stateDir });
+      await after.runtime.start();
+      await until(() => engine.turns.length === 1);
+      expect(engine.turns[0]).toContain(`<request>\n${signed(forged, true)}\n\nThe human steered while you worked: keep the table\n</request>`);
+    });
+
+    const persons = { id: "q", text: "go another way", origin: "handoff", attachments: [], fromNodeID: "node-2", isPersons: true };
+
+    test("the person's words in a copy stay theirs when they are sent now", async () => {
+      const { steered } = await during((r) => {
+        (r as any).queue.push({ ...persons });
+        void r.handle({ type: "sendQueuedNow", id: "q" });
+      }, true);
+      expect(steered).toBe("The human steered while you worked: go another way");
+    });
+
+    test("and go out once when nothing runs", async () => {
+      const engine = Object.assign(new FakeEngine(), { keepsMail: true, waitsForPerson: true });
+      const { runtime } = setup(engine);
+      await runtime.start();
+      (runtime as any).queue.push({ ...persons, held: true });
+      await runtime.handle({ type: "sendQueuedNow", id: "q" });
+      await runtime.whenIdle();
+      runtime.send("next", "queue");
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual(["go another way", "next"]);
+    });
+
+    test("a loop's message that is sent now starts a turn, once", async () => {
+      const engine = Object.assign(new FakeEngine(), { keepsMail: true, waitsForPerson: true });
+      const { runtime } = setup(engine);
+      await runtime.start();
+      (runtime as any).queue.push({ ...persons, isPersons: undefined, held: true });
+      await runtime.handle({ type: "sendQueuedNow", id: "q" });
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual([signed(persons.text, true)]);
+    });
+
+    test("what a loop said is not called the human's when the engine cannot be reached", async () => {
+      let atBoundary!: () => void;
+      const engine: FakeEngine & { isReady?: boolean } = new FakeEngine([
+        async () => { await new Promise<void>((r) => (atBoundary = r)); engine.isReady = false; return { lastMessage: "done" }; },
+      ]);
+      const { runtime } = setup(engine);
+      await runtime.start("work");
+      await until(() => runtime.isBusy);
+      runtime.send(mail, "steer");
+      atBoundary();
+      await runtime.whenIdle();
+      engine.isReady = true;
+      runtime.send("next", "queue");
+      await runtime.whenIdle();
+      expect(engine.turns.at(-1)).toContain(`when this came in, so you have not seen it:\n${signed(mail, true)}\n\n${signed("next", false)}`);
+    });
+
+    test("mail is on disk between a stop and the end of a turn that never went out", async () => {
+      let isAwake!: () => void;
+      const engine = Object.assign(new FakeEngine(), { keepsMail: true, waitsForPerson: true, wake: () => new Promise<undefined>((r) => (isAwake = () => r(undefined))) });
+      const { runtime, stateDir } = setup(engine);
+      const kept = () => JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting?.forPerson?.map(({ text }: any) => text);
+      await runtime.start();
+      runtime.send(mail, "queue");
+      runtime.send("go", "queue");
+      await until(() => isAwake !== undefined);
+      expect(kept()).toBeUndefined();
+      await runtime.stop();
+      expect(kept()).toEqual([mail]);
+      isAwake();
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual([]);
+      expect(kept()).toEqual([mail]);
+      Object.assign(engine, { wake: undefined });
+      runtime.send("next", "queue");
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual([`${signed(mail, true)}\n\n${signed("next", false)}`]);
+      expect(kept()).toBeUndefined();
     });
 
     test("a queued one sent now keeps its sender", async () => {

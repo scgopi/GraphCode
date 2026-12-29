@@ -112,7 +112,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.start({ resume: true });
     await nod.until("four turns", () => nod.received().length === 4);
     await nod.quiet();
-    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one", "two", "[graphcode] Pricing: three"]);
+    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one", "two", signed("[graphcode] Pricing: three", true)]);
     expect(nod.received().map((r) => r.attachments.map((a) => a.reference))).toEqual([["a.txt"], ["a.txt"], ["b.txt"], []]);
     expect(nod.all("turnStarted").map((t) => [t.turn, t.origin])).toEqual([[1, "user"], [2, "steer"], [3, "queue"], [4, "queue"]]);
     const cut = nod.all("turnEnded").find((t) => t.turn === 1);
@@ -190,7 +190,7 @@ describe.each(signals)("ended by %s", (signal) => {
     expect(nod.received().length).toBe(2);
     await nod.send("Continue");
     await nod.until("all of them", () => nod.received().length === 5);
-    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["Continue", "two", "[graphcode] Pricing: hello"]);
+    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["Continue", "two", signed("[graphcode] Pricing: hello", true)]);
     // The app gives a turn the first message it knows of.
     expect(nod.all("queueChanged").at(-1)!.items.map((i) => i.text)).toEqual(["Continue", "two", "[graphcode] Pricing: hello"]);
   });

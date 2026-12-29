@@ -488,6 +488,30 @@ struct NodNobodyThereTests {
   }
 
   @Test
+  func theRowOfTimedLoopsSaysWhatRunsAndCanClearIt() throws {
+    try withEveryEngine {
+      let models = NodModelCatalog.models(for: .copilotSDK).map(\.id)
+      let model = try #require(
+        models.first { $0 != NodSettings(engine: .copilotSDK).start(for: .timeBased).model.id })
+      var nod = NodSettings(engine: .copilotSDK)
+      nod.setSaved(NodPick(engine: .copilotSDK, model: model), for: .timeBased)
+      nod.engine = .codex
+      let codex = try #require(NodModelCatalog.models(for: .codex).first).id
+      for isChosen in [false, true] {
+        if isChosen { nod.setDefault(codex, level: .high, on: .codex, for: .timeBased) }
+        #expect(nod.start(for: .timeBased).model.id == model)
+        #expect(nod.offering(.timeBased).saved(for: .timeBased)?.model == model)
+      }
+      nod.setSaved(nil, for: .timeBased)
+      #expect(nod.offering(.timeBased).saved(for: .timeBased) == nil)
+      #expect(nod.start(for: .timeBased).model.id != model)
+      nod.setSaved(NodPick(engine: .copilotSDK, model: model), for: .timeBased)
+      #expect(nod.offering(.timeBased).saved(for: .timeBased)?.model == model)
+      #expect(nod.start(for: .timeBased).model.id == model)
+    }
+  }
+
+  @Test
   func settingsSayWhatRunsWithNobodyThere() {
     withEveryEngine {
       var nod = NodSettings(engine: .copilotSDK)

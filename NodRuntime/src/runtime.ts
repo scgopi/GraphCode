@@ -43,7 +43,7 @@ import {
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
-import { carryOnText, type Current, holdsSigned, isMail, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
+import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
@@ -132,6 +132,8 @@ export class NodRuntime {
   private steerBuffer: Steer[] = [];
   /** Mail that starts no turn and goes along with the next one. */
   private forPerson: Pending[] = [];
+  /** Mail of a turn that has not reached the engine. */
+  private onItsWay: Pending[] = [];
   private turn = 0;
   /** Where the conversation stood before each turn it can still go back to. */
   private marks = new Map<number, string>();
@@ -371,12 +373,14 @@ export class NodRuntime {
     this.queueLeftoverSteers();
     if (!cut) return;
     const isKnown = cut.turn <= past.lastTurn && this.options.engine.waitsForPerson;
-    this.note = [this.note, cut.note && isKnown ? `[graphcode] You may have seen this already, before a restart:\n${cut.note}` : cut.note].filter(Boolean).join("\n\n") || undefined;
+    const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
+    this.note = [this.note, told && isKnown ? `[graphcode] You may have seen this already, before a restart:\n${told}` : told].filter(Boolean).join("\n\n") || undefined;
     this.runCostBaseline = cut.costBaseline - past.costUSD;
     if (cut.turn > past.lastTurn) this.queue.unshift(cut.message);
     else if (isSameConversation && !this.options.sideChat && !this.options.engine.waitsForPerson && !cut.message.carriesOn) {
       const { text, attachments } = cut.message;
-      this.queue.unshift({ text: carryOnText(text), attachments, origin: "steer", carriesOn: true });
+      const asked = [isOthers(cut.message) ? signed(text, true) : text, cut.heard].filter(Boolean).join("\n\n");
+      this.queue.unshift({ text: carryOnText(asked), attachments, origin: "steer", carriesOn: true });
     } else this.paused = !this.unattended;
   }
 
@@ -644,8 +648,9 @@ export class NodRuntime {
     const { insteadOf } = place;
     const id = randomUUID();
     const { waitsForPerson, keepsMail } = this.options.engine;
-    const isMessageFromOthers = isFromOthers(text, fromNodeID);
-    if (isMessageFromOthers && keepsMail && !this.busy) {
+    const isPersons = insteadOf?.isPersons;
+    const isMessageFromOthers = !isPersons && isFromOthers(text, fromNodeID);
+    if (isMessageFromOthers && keepsMail && !this.busy && !insteadOf) {
       this.forPerson.push({ id, text, attachments, origin: "mail", ...(fromNodeID ? { fromNodeID } : {}) });
       try {
         this.writeConversation();
@@ -667,7 +672,7 @@ export class NodRuntime {
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
     if (steers) this.steerBuffer.push({ id, text, attachments, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
-      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}) };
+      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}), ...(isPersons ? { isPersons } : {}) };
       if (isNext) this.queue.unshift(pending);
       else this.queue.push(pending);
       if (isNext) this.paused = false;
@@ -711,6 +716,7 @@ export class NodRuntime {
     if (leftover.length === 0) return;
     this.queue.unshift({
       text: together(leftover),
+      ...(needNames(leftover) ? { isSigned: true } : {}),
       attachments: leftover.flatMap((s) => s.attachments),
       origin: "steer",
     });
@@ -784,6 +790,7 @@ export class NodRuntime {
     this.undoable = undefined;
     const ownNote = this.note;
     const mail = this.forPerson.splice(0);
+    this.onItsWay = mail;
     const note = [ownNote, ...mail.map(({ text, attachments }) => signed(steerText({ text, attachments }, this.options.cwd), true))].filter(Boolean).join("\n\n") || undefined;
     this.current = { turn, message: { ...pending }, note, costBaseline: this.runCostBaseline };
     this.note = undefined;
@@ -792,9 +799,10 @@ export class NodRuntime {
     if (this.closed) return;
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
-    const isHuman = !isOthers(pending);
+    if (isSent) this.onItsWay = [];
+    const isHuman = !isOthers(pending) && !pending.isSigned;
     const isNods = pending.origin === "goalCheck" || pending.carriesOn;
-    const needsName = !isNods && pending.text !== "" && !holdsSigned(pending.text) && (isHuman ? holdsSigned(note) : note !== undefined || !isMail(pending.text));
+    const needsName = !isNods && !pending.isSigned && pending.text !== "" && (!isHuman || holdsSigned(note));
     const message = needsName ? signed(pending.text, !isHuman) : pending.text;
     const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, message].filter(Boolean).join("\n\n");
     this.writeConversation();
@@ -812,9 +820,10 @@ export class NodRuntime {
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
     if (result.failure && !isCut) this.fail(result.failure);
     if (!isSent && !isCut) {
-      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${isHuman ? message : signed(pending.text, true)}`;
+      const unseen = this.stopRequested ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
       this.note = [ownNote, unseen, this.note].filter(Boolean).join("\n\n") || undefined;
       this.forPerson.unshift(...mail);
+      this.onItsWay = [];
       if (mail.length > 0) this.sayQueue();
     }
 
@@ -982,7 +991,8 @@ export class NodRuntime {
         if (!text) return undefined;
         const said = `${isHuman ? "The human steered while you worked: " : "This came in while you worked:\n\n"}${text}`;
         if (this.current) {
-          this.current.message.text += `\n\n${said}`;
+          const heard = this.options.engine.waitsForPerson ? together(steers.filter(({ fromOthers }) => fromOthers)) : said;
+          this.current.heard = [this.current.heard, heard].filter(Boolean).join("\n\n") || undefined;
           this.writeConversation();
         }
         return said;
@@ -1372,10 +1382,11 @@ export class NodRuntime {
   }
 
   private writeConversation(): void {
+    const forPerson = this.current ? this.forPerson : [...this.onItsWay, ...this.forPerson];
     const waiting: Waiting = {
       ...(this.queue.length > 0 ? { queue: this.queue } : {}),
       ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
-      ...(this.forPerson.length > 0 ? { forPerson: this.forPerson } : {}),
+      ...(forPerson.length > 0 ? { forPerson } : {}),
       ...(this.current ? { current: this.current } : {}),
       ...(this.checking ? { checking: true } : {}),
       ...(this.paused ? { paused: true } : {}),
