@@ -174,6 +174,15 @@ describe("the real Copilot where Auto is not offered", () => {
   });
 });
 
+test("planning in Auto, the real Copilot looks around without a question and changes nothing", async () => {
+  const c = copilot([shell("ls"), shell("git status"), shell("touch t.txt"), shell("some-tool --look")], undefined, allow);
+  await c.runtime.handle({ type: "setMode", mode: "plan" });
+  await go(c);
+  expect(c.of("permissionAsked")).toEqual([]);
+  expect(c.of("permissionDecided").map((d) => [d.subject, d.by])).toEqual([["ls", "provider"], ["git status", "provider"]]);
+  expect(c.has("t.txt")).toBe(false);
+});
+
 describe("the real Copilot in Ask", () => {
   const ask = { settings: { editsInWorktree: "reviewHunks" as const } };
 

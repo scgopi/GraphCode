@@ -187,6 +187,7 @@ export class NodRuntime {
   private approvals?: Approvals;
   /** The provider took Auto and still has it. */
   private providerIsAuto = false;
+  private approvalsChange = 0;
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
   private level?: NodEffort;
@@ -1003,16 +1004,17 @@ export class NodRuntime {
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
   private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
     const { engine } = this.options;
-    const wanted = this.settings().editsInWorktree === "auto" && this.mode !== "plan" ? "auto" : "ask";
+    const wanted = this.settings().editsInWorktree === "auto" ? "auto" : "ask";
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
     this.approvals = wanted;
     this.providerIsAuto = false;
+    const change = ++this.approvalsChange;
     const tooLong = Promise.withResolvers<string>();
     const timer = setTimeout(() => tooLong.resolve("Auto could not be switched on or off in time, so Nod asks you."), this.options.approvalsMs ?? APPROVALS_MS);
     const problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
       .catch((error) => `Auto could not be switched ${wanted === "auto" ? "on" : "off"}: ${errorMessage(error)}`)
       .finally(() => clearTimeout(timer));
-    if (this.approvals === wanted) this.providerIsAuto = wanted === "auto" && !problem;
+    if (this.approvalsChange === change) this.providerIsAuto = wanted === "auto" && !problem;
     const isNews = problem !== this.toldAboutApprovals;
     this.toldAboutApprovals = problem;
     if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });

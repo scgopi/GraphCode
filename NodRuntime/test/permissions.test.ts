@@ -341,7 +341,7 @@ describe("an engine whose provider decides", () => {
     expect(g.openAsks).toBe(1);
   });
 
-  test("while planning, neither an \"always\" for a tool nor the provider's yes counts", async () => {
+  test("while planning, neither an \"always\" for a tool nor the provider's yes to it counts", async () => {
     let isPlanning = false;
     const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-gate-")), "events.jsonl"));
     const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: "/work/loop", unattended: false, log, planning: () => isPlanning });
@@ -357,6 +357,26 @@ describe("an engine whose provider decides", () => {
     isPlanning = true;
     expect((await g.check(tool, yes)).verdict).toBe("allow");
     expect(asks).toBe(2);
+  });
+
+  test("while planning, the provider's yes counts for what Nod knows to be reading only", async () => {
+    const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-gate-")), "events.jsonl"));
+    const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: "/work/loop", unattended: false, log, planning: () => true });
+    const steps = ["ls", "git status"].map((command) => ({ kind: "shell" as const, command }));
+    for (const step of [...steps, { kind: "fetch" as const, url: "https://a.b" }]) {
+      expect((await g.check(step, yes)).verdict).toBe("allow");
+      for (const unclear of [no, none, {}]) {
+        const verdict = g.check(step, unclear);
+        await Bun.sleep(0);
+        expect(g.openAsks).toBe(1);
+        g.denyAll();
+        expect((await verdict).verdict).toBe("deny");
+      }
+    }
+    for (const command of ["touch x", "ls > x", "ls; rm x", "some-tool --look", "curl a.b"]) {
+      expect(await g.check({ kind: "shell", command }, yes)).toMatchObject({ verdict: "deny", message: expect.stringContaining("Plan mode") });
+    }
+    expect((await g.check({ kind: "edit", path: "x" }, yes)).verdict).toBe("deny");
   });
 
   test("without anybody there, a question ends the run", async () => {

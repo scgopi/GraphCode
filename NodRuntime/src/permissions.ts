@@ -150,16 +150,17 @@ export class PermissionGate {
    */
   private async followProvider(intent: ToolIntent, { verdict, needsPerson }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
-    const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && !isPlanning;
-    const answer = isAuto ? verdict : undefined;
+    const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true);
+    // What a tool does is not known, so while planning only the person answers for it.
+    const asksPerson = isPlanning && intent.kind === "mcp";
+    const answer = isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
       const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
-      // What a tool does is not known, so while planning each use is asked about.
-      const isKept = canKeep && !(isPlanning && kind === "mcpTool") && this.sessionAllowed.has(key(kind, subject));
+      const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });

@@ -638,14 +638,38 @@ describe("an engine whose provider decides", () => {
     expect(engine.turns).toHaveLength(3);
   });
 
-  test("is told Ask while it plans", async () => {
+  test("stays in Auto while it plans", async () => {
     const { engine, told } = provided([]);
     const c = chat(engine, {}, { settings: { editsInWorktree: "auto" } });
     await c.runtime.start("one");
     await c.runtime.whenIdle();
     await c.runtime.handle({ type: "setMode", mode: "plan" });
     await c.say("two");
-    expect(told).toEqual(["auto", "ask"]);
+    expect(told).toEqual(["auto", "auto"]);
+  });
+
+  test("a late answer to an earlier change does not count for the newest", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "reviewHunks" as "auto" | "reviewHunks" };
+    const first = Promise.withResolvers<undefined>();
+    const { engine, told } = provided([async () => undefined, () => first.promise, async () => undefined, () => new Promise(() => {})]);
+    const c = chat(engine, { permission: () => undefined }, { currentSettings: () => settings });
+    engine.queueTurn(async (callbacks) => {
+      const step = () => void callbacks.authorize({ intent: { kind: "shell", command: "rm a" }, provider: { verdict: { decision: "allow" } } });
+      for (const mode of ["auto", "reviewHunks", "auto"] as const) {
+        settings.editsInWorktree = mode;
+        step();
+        await tick();
+      }
+      first.resolve(undefined);
+      await tick();
+      step();
+      await tick();
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    expect(told).toEqual(["ask", "auto", "ask", "auto"]);
+    expect(c.of("permissionDecided")).toEqual([]);
   });
 
   test("changed in the middle of a turn, it is told at the next step, and what it answers is said once", async () => {
