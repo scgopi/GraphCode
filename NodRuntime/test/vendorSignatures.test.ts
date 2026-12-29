@@ -1,7 +1,6 @@
-import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, constants, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 setDefaultTimeout(60_000);
@@ -24,11 +23,12 @@ describe.skipIf(process.platform !== "darwin")("the vendors' signatures in a pac
   };
 
   beforeEach(() => {
-    folder = mkdtempSync(join(tmpdir(), "nod-vendors-"));
+    // On the disk of the programs, where a copy of 300 MB takes no room.
+    folder = mkdtempSync(join(root, "node_modules", ".vendors-"));
     writeFileSync(at("graphcode-nod"), "ours");
     for (const [name, from] of Object.entries(shipped)) copyFileSync(join(root, from), at(name), constants.COPYFILE_FICLONE);
-    return () => rmSync(folder, { recursive: true, force: true });
   });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
   test("pass as the vendors ship them", () => {
     expect(check()).toEqual({ passed: true, said: "" });
