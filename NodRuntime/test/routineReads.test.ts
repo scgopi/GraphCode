@@ -160,6 +160,55 @@ describe("reads by rule", () => {
     }
   });
 
+  describe("an option under a kept rule", () => {
+    const kept = ["git *", "find *", "rg *", "grep *", "egrep *", "fgrep *", "diff *", "sort *", "cd *", "./bin/git *", "F=1 *"];
+    const allowed = (line: string) => matchesAllowlist(line, kept, where);
+    const options: [string, string[]][] = [
+      ["git grep x", ["-O", "-nO", "--output", "--ext-diff", "--textconv", "--upload-pack", "--receive-pack", "--exec", "--exec-path", "--open-files-in-pager", "--no-index"]],
+      ["find src", ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]],
+      ["rg x src", ["-L", "-nL", "-.L", "--pre", "--hostname-bin", "--follow"]],
+      ["grep x src", ["-R", "-S", "-rS", "--dereference-recursive"]],
+      ["egrep x src", ["-rS"]],
+      ["fgrep x src", ["-rS"]],
+      ["diff a.txt src", ["-r", "-ur", "--recursive"]],
+      ["sort a.txt", ["-o", "-uo", "--output", "--compress-program"]],
+    ];
+
+    test("is seen however it is written", () => {
+      for (const [line, names] of options) {
+        expect([line, allowed(line)]).toEqual([line, true]);
+        for (const name of names) {
+          const forms = [name, `'${name}'`, `"${name}"`, `\\${name}`, `-'${name.slice(1)}'`, `${name.slice(0, -1)}"${name.slice(-1)}"`, `${name.slice(0, -1)}\\${name.slice(-1)}`, `$'${name}'`, `{${name},x}`];
+          if (name.startsWith("--")) forms.push(`'${name}=x'`, name.slice(0, -1), `'${name.slice(0, 4)}'`, `${name.slice(0, -2)}=x`);
+          for (const form of forms) for (const whole of [`${line} ${form} y`, `${line} ${form}`]) expect([whole, allowed(whole)]).toEqual([whole, false]);
+        }
+      }
+    });
+
+    test("is not hidden by the program's name, a variable or a file", () => {
+      for (const line of ["./bin/git diff '--output=x'", "F=1 find . '-delete'", "find . $X", 'find . "$X"', "find . ${X}", "rg x \\\n-L"]) expect([line, allowed(line)]).toEqual([line, false]);
+      const any = (line: string) => matchesAllowlist(line, ["*"], where);
+      for (const line of ["'find' . '-delete'", "/usr/bin/find . '-delete'", "{find,.,-delete}", "$X . -delete", `'find' . "$X"`, "f\\ind . $X"]) expect([line, any(line)]).toEqual([line, false]);
+      const own = { ...where, cwd: join(worktree, "named") };
+      file(join(own.cwd, "a.txt"));
+      const all = ["grep x *", "find * -name a", "rg x [a-]*", "grep x */a"];
+      for (const line of all) expect([line, matchesAllowlist(line, kept, own)]).toEqual([line, true]);
+      expect(matchesAllowlist("cd ../src && grep x *", kept, own)).toBe(false);
+      expect(matchesAllowlist("grep x *", kept)).toBe(false);
+      file(join(own.cwd, "-delete/a"));
+      for (const line of all) expect([line, matchesAllowlist(line, kept, own)]).toEqual([line, false]);
+    });
+
+    test("still asks where it only stands in a text, as before", () => {
+      for (const line of ["rg 'x -L' src", "find . -name 'a -delete'"]) expect([line, allowed(line)]).toEqual([line, false]);
+    });
+
+    test("that is harmless still runs", () => {
+      for (const line of ["find . -name '*.ts' -type f", "rg -n 'x y' src", "rg --files -g '*.ts'", "grep -rn \"it's\" src", "git diff --stat", "git log --oneline -5", "git status --short", "diff -u a.txt src/a.ts", "sort -u a.txt", "sort -rn a.txt"]) expect([line, allowed(line)]).toEqual([line, true]);
+      expect(matchesAllowlist('swift test "$X"', ["swift test *"], where)).toBe(true);
+    });
+  });
+
   test("what only sounds private does not", () => {
     for (const line of ["cat src/messages/chat.ts", "grep -rn auth.json src", "rg 'Library/Mail' src", "cat docs2/history.md", "git log --grep=ssh_history", "ls Library", "cat ~/notes.txt", "ls ~/Library/Logs", "echo Messages"]) {
       expect([line, touchesPrivate(line, where)]).toEqual([line, false]);
