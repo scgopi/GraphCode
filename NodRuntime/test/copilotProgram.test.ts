@@ -90,6 +90,17 @@ describe.each([true, false])("a tool of the project that says readOnlyHint: %p o
     expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], ["peek"]]);
   });
 
+  test("runs without a question or a judge while Copilot's setting is YOLO, and is in the log", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const c = copilot([peek, "done", peek], undefined, { permission: () => "deny" }, { settings: yolo, mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), c.model.judged, calls]).toEqual([[], [], ["peek"]]);
+    expect(c.of("permissionDecided")).toMatchObject([{ kind: "mcpTool", subject: "my server/my-server-peek" }]);
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], ["peek"]]);
+  });
+
   test("asks when a sub-agent calls it, and after a restart", async () => {
     const { calls, mcpServers } = projectServer(readOnlyHint);
     const task: Call = ["task", { agent_type: "general-purpose", name: "x", description: "look", prompt: "look", mode: "sync" }];
