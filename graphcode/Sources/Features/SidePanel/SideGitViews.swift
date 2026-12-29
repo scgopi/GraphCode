@@ -99,9 +99,13 @@ struct NodGitNoteLine: View {
       case .pullRequest:
         Text(note.isDraft ? "Draft pull request created:" : "Pull request created:")
         if let url = note.url.flatMap(URL.init(string:)), SideBrowserAddress.mayOpen(url) {
-          Button(note.title) { onOpen(url) }
-            .buttonStyle(NodLinkButtonStyle())
-            .help(url.absoluteString)
+          Button {
+            onOpen(url)
+          } label: {
+            Text(note.title).underline()
+          }
+          .buttonStyle(NodLinkButtonStyle())
+          .help(url.absoluteString)
         } else {
           Text(note.title)
         }
@@ -220,7 +224,7 @@ private struct SideCommitForm: View {
                 .font(.system(size: 13, design: .monospaced)).foregroundStyle(NodStyle.body)
                 .lineLimit(1).truncationMode(.middle)
             }
-            .toggleStyle(.checkbox)
+            .nodCheckbox()
             .help(file.path)
             Spacer(minLength: 4)
             if !file.isBinary { NodChangeCount(added: file.added, removed: file.removed) }
@@ -273,14 +277,14 @@ private struct SidePullRequestForm: View {
       isOn: Binding(
         get: { form.request.isDraft }, set: { _ in store.send(.git(.draftToggled)) })
     )
-    .toggleStyle(.checkbox)
+    .nodCheckbox()
     if !form.files.isEmpty {
       Toggle(
         "Commit \(form.files.count) changed file\(form.files.count == 1 ? "" : "s") first",
         isOn: Binding(
           get: { form.takesFiles }, set: { _ in store.send(.git(.filesToggled)) })
       )
-      .toggleStyle(.checkbox)
+      .nodCheckbox()
       .help(form.files.map(\.path).joined(separator: "\n"))
     }
     Text(place)
