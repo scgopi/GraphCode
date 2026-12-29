@@ -84,7 +84,7 @@ describe("before Antigravity is told anything", () => {
     const [{ cwd, mcpServers, _meta }] = c.sent("session/new");
     expect(cwd).toBe(c.cwd);
     expect(mcpServers.map(({ name }: { name: string }) => name)).toEqual(["graphcode"]);
-    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*PROJECT WORDS[^]*theirs/);
+    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*do not mention a hook[^]*PROJECT WORDS[^]*theirs/);
     expect(c.sent("session/set_config_option")[0]).toMatchObject({ configId: "model", value: "gemini-4-hydrogen" });
   });
 
@@ -513,6 +513,24 @@ describe("a turn", () => {
     await c.runtime.whenIdle();
     const heard = c.of("assistantText").filter((t) => t.delta).map((t) => JSON.parse(t.delta));
     expect(heard).toEqual([{ action: "accept", content: { q1: "2", q2: ["1"], q2_other: "my own" } }, { action: "cancel" }]);
+  });
+
+  test("the chat shows what Nod's own tools answered, each its own", async () => {
+    const c = agy({ turn: async ({ tool, say }) => {
+      const call = (id: string, ToolName: string, server: number) => tool(id, "call_mcp_tool", { ServerName: "graphcode", ToolName, Arguments: {} }, { server });
+      const heard = await Promise.all([call("c1", "one", 900), call("c2", "two", 600), call("c3", "three", 300)]);
+      await tool("c4", "run_command", { CommandLine: "x" }, { output: "" });
+      say(heard.join("|"));
+    } }, allow);
+    await said(c);
+    const outputs = Object.fromEntries(c.of("toolResult").map(({ callID, output }) => [callID, output]));
+    expect(outputs).toEqual({ c1: "There is no tool one.", c2: "There is no tool two.", c3: "There is no tool three.", c4: "" });
+  });
+
+  test("on Auto the question says that Auto cannot judge with Antigravity", async () => {
+    const c = agy({ turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch a" }) }, allow, { settings: { editsInWorktree: "auto" } });
+    await said(c);
+    expect(c.of("permissionAsked")[0]?.reason).toBe("With Antigravity, Auto asks you about everything that no fixed rule settles.");
   });
 
   test("a stop ends the program's commands, also when the program is gone", async () => {

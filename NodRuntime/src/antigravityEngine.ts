@@ -3,6 +3,7 @@ import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
 import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
+import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
@@ -54,6 +55,8 @@ export class AntigravityEngine extends AcpEngine {
   private announced?: AcpTurn;
   private asked = new Set<string>();
   private approved = new Map<string, { args: Params; edit?: FileEdit }>();
+  /** What Nod's own tools answered, until Antigravity says that the call is done. */
+  private answers: { tool: string; input: unknown; text: string }[] = [];
   private overdue = new Map<string, ReturnType<typeof setTimeout>>();
   private questions = 0;
   private isEmpty = true;
@@ -80,7 +83,7 @@ export class AntigravityEngine extends AcpEngine {
     this.running = await this.launch();
     this.rpc = this.running.rpc;
     this.attach(this.running);
-    this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? []);
+    this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? [], (tool, input, text) => this.answers.push({ tool, input, text }));
     if (start.resume) {
       const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000);
       this.isEmpty = false;
@@ -160,6 +163,7 @@ export class AntigravityEngine extends AcpEngine {
     const others = Object.keys(mcp?.servers ?? {});
     const words = [
       systemAppend,
+      REFUSALS,
       projectWords(cwd, forAntigravity) || projectWords(cwd),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
@@ -310,6 +314,7 @@ export class AntigravityEngine extends AcpEngine {
     this.overdue.clear();
     this.asked.clear();
     this.approved.clear();
+    this.answers = [];
   }
 
   protected async explain(error: Error): Promise<EngineFailure> {
@@ -367,7 +372,16 @@ export class AntigravityEngine extends AcpEngine {
       this.expect(update);
     }
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
-    super.hear(kind === "tool_call_update" ? { ...update, content: said(update) } : update);
+    super.hear(kind === "tool_call_update" ? { ...update, content: this.output(update) } : update);
+  }
+
+  /** Antigravity says that one of Nod's own tools is done, but not what it answered. */
+  private output(update: Params): Params[] {
+    const mcp = update.status === "completed" || update.status === "failed" ? mcpCall(update.name ?? "", update.rawInput ?? {}) : undefined;
+    const at = mcp ? this.answers.findIndex(({ tool, input }) => tool === mcp.tool && Bun.deepEquals(input, mcp.input)) : -1;
+    const [answer] = at < 0 ? [] : this.answers.splice(at, 1);
+    const texts = said(update);
+    return texts.length > 0 || !answer ? texts : [{ type: "content", content: { type: "text", text: answer.text } }];
   }
 
   protected override countContext(used: number): void {
@@ -549,10 +563,12 @@ export class AntigravityEngine extends AcpEngine {
 
   /** Google was not asked yet whether its plans may answer what no person asked. */
   async ask(): Promise<string> {
-    throw new Error("Antigravity answers only what you ask it in a chat.");
+    throw new NoJudge("Antigravity answers only what you ask it in a chat.", "With Antigravity, Auto asks you about everything that no fixed rule settles.");
   }
 }
 
+const REFUSALS =
+  'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>
