@@ -198,7 +198,9 @@ export class CopilotEngine implements Engine {
     await this.session?.setModel(model, effort ? { reasoningEffort: effort } : undefined);
   }
 
+  /** A level goes to Copilot together with a model's name, which would make its own pick a choice. */
   async efforts(): Promise<NodEffort[] | undefined> {
+    if (this.isModelOpen) return undefined;
     const models = (await this.client?.listModels().catch(() => [])) ?? [];
     const model = models.find((m) => m.id === this.model);
     return model && levelsOf(model);
@@ -206,7 +208,7 @@ export class CopilotEngine implements Engine {
 
   async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
-    await this.session?.setModel(this.model, effort ? { reasoningEffort: effort } : undefined);
+    if (!this.isModelOpen) await this.session?.setModel(this.model, effort ? { reasoningEffort: effort } : undefined);
   }
 
   async stopHelpers(): Promise<void> {}

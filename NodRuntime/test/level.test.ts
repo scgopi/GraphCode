@@ -291,6 +291,32 @@ describe("Copilot", () => {
     expect((await listed(premium({}))).planLeft).toEqual([{ window: "month", left: 0.71 }]);
   });
 
+  test("is never sent a level for a model it picked itself, which would pin that model", async () => {
+    const calls: unknown[][] = [];
+    const session = {
+      sessionId: "s",
+      on: () => {},
+      getEvents: async () => [{ type: "session.model_change", data: { newModel: "a" } }],
+      setModel: async (...call: unknown[]) => void calls.push(call),
+    };
+    const client = {
+      start: async () => {},
+      listModels: async () => [{ id: "a", name: "A", capabilities: {}, supportedReasoningEfforts: [...efforts] }],
+      resumeSession: async () => session,
+    } as unknown as CopilotClient;
+    const levelsOn = async (model?: string) => {
+      const engine = new CopilotEngine({ client: () => client });
+      await engine.start({ cwd: tmpdir(), resume: "s", model } as any);
+      const levels = await engine.efforts();
+      await engine.setEffort("medium");
+      return levels;
+    };
+    expect(await levelsOn()).toBeUndefined();
+    expect(calls).toEqual([]);
+    expect(await levelsOn("a")).toEqual(efforts);
+    expect(calls).toEqual([["a", { reasoningEffort: "medium" }]]);
+  });
+
   test("a plan is used up only when GitHub allows no more", async () => {
     const left = async (values: object) => (await listed(premium({ remainingPercentage: 0, ...values }))).planLeft;
     expect(await left({})).toEqual([{ window: "month", left: 0, isUsedUp: true }]);
