@@ -44,6 +44,9 @@ function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<
   return { ...c, engine, model, home, make, outputs: () => model.requests.map((r) => JSON.stringify(r.input.at(-1)?.output ?? "")) };
 }
 
+/** Codex may ask its model once more before a note reaches it. */
+const heard = ({ model }: { model: { requests: any[] } }, words: string): boolean => model.requests.some((request) => humanWords(request).join("\n").includes(words));
+
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
 
@@ -88,7 +91,7 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.runtime.whenIdle();
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch no.txt"]);
     expect(c.has("no.txt")).toBe(false);
-    expect(humanWords(c.model.requests[1]).at(-1)).toContain("The human denied this");
+    expect(heard(c, "The human denied this")).toBe(true);
   });
 
   test("a command knows the workspace and the loop it belongs to", async () => {
@@ -391,7 +394,7 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     await c.runtime.whenIdle();
     expect(c.of("turnEnded")).toHaveLength(1);
     expect(c.has("x.txt")).toBe(true);
-    expect(humanWords(c.model.requests[2]).at(-1)).toContain("allowed it: touch x.txt");
+    expect(heard(c, "allowed it: touch x.txt")).toBe(true);
     expect(JSON.stringify(c.model.reviews[1].input)).toMatch(/approved|approval/i);
   });
 
@@ -622,7 +625,7 @@ describe.skipIf(!fits)("the real Codex in Ask", () => {
     await c.runtime.whenIdle();
     expect(c.of("failure")).toEqual([]);
     expect(c.of("permissionAsked").map(({ subject, always }) => [subject, always])).toEqual([["touch x.txt", "chat"], ["touch y.txt", "chat"]]);
-    expect(humanWords(c.model.requests[1]).at(-1)).toContain("was asked about this and allowed it: touch x.txt");
+    expect(heard(c, "was asked about this and allowed it: touch x.txt")).toBe(true);
     answer = "deny";
     await c.runtime.handle({ type: "forgetPermission", kind: "shell", subject: "touch x.txt" });
     await c.say("again");
