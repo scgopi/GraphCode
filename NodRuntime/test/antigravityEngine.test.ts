@@ -290,16 +290,43 @@ describe("what it may do", () => {
     expect(c.of("failure")[0]?.message).toContain("began “sleep 9” without asking");
   });
 
+  test.each<[string, object, boolean]>([
+    ["was turned away for its arguments", { status: "failed", rawOutput: "invalid arguments:\n- missing property 'toolSummary'" }, true],
+    ["failed for another reason", { status: "failed", rawOutput: "exit status 1" }, false],
+    ["says so and still runs", { status: "in_progress", rawOutput: "invalid arguments:" }, false],
+    ["is done", { status: "completed", rawOutput: "invalid arguments:" }, false],
+  ])("a step the hook did not see that %s: %j, goes on: %p", async (_, call, goesOn) => {
+    const turn = new Function(`return async ({ update, sleep, say }) => { update(${JSON.stringify({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", ...call })}); await sleep(600); say("over"); }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow, { patienceMs: 100 }));
+    expect(c.of("failure").length === 0).toBe(goesOn);
+  });
+
   test.each<[string, object, string]>([
     ["browser_open", { Url: "x" }, "does not know the tool browser_open"],
     ["call_mcp_tool", { ServerName: "theirs", ToolName: "x" }, "does not know the tool call_mcp_tool"],
     ["manage_task", { Action: "send_input", TaskId: "1", Input: "rm" }, "does not let you type into a running command"],
     ["run_command", {}, "not complete"],
+    ["run_command", { CommandLine: "ls", Cwd: 7 }, "has to be a full path"],
+    ["run_command", { CommandLine: "ls", Cwd: "sub" }, "has to be a full path"],
+    ["run_command", { CommandLine: "ls", Shell: "zsh" }, "does not know what Shell does"],
   ])("%s %j is refused without a question", async (tool, args, words) => {
     const turn = new Function(`return async ({ tool, say }) => say(await tool("c1", ${JSON.stringify(tool)}, ${JSON.stringify(args)}))`)() as AgyStandIn["turn"];
     const c = await said(agy({ turn }, allow));
     expect(c.of("assistantText").map((t) => t.delta).join("")).toContain(words);
     expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test("a command in another folder is asked about with that folder, also one that is allowed here", async () => {
+    const other = folder("it's other ");
+    const turn = new Function(`return async ({ tool, say, cwd }) => {
+      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd });
+      await tool("c2", "run_command", { CommandLine: "npm test", Cwd: ${JSON.stringify(other)} });
+      say("done");
+    }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow, { settings: { shellAllowlist: ["npm test"] } }));
+    const asked = `cd '${other.replaceAll("'", `'\\''`)}' && npm test`;
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([asked]);
+    expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", expect.stringContaining("cd '")]);
   });
 
   test("a call of another conversation gets nothing", async () => {

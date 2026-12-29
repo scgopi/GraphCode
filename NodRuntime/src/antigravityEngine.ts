@@ -1,9 +1,9 @@
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
 import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
-import { readOr } from "./codexApprovals";
+import { inFolder, readOr } from "./codexApprovals";
 import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions } from "./installedEngine";
 import { serverName } from "./mcp";
@@ -353,6 +353,7 @@ export class AntigravityEngine extends AcpEngine {
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
     if (kind === "tool_call") {
       this.lastSaid = undefined;
+      if (wasNeverStarted(update)) return;
       this.expect(update);
     }
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
@@ -395,7 +396,7 @@ export class AntigravityEngine extends AcpEngine {
     if (!turn || turn.isInterrupted || conversation !== this.session) return NO_TOOLS;
     this.asked.add(id);
     clearTimeout(this.overdue.get(id));
-    if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args));
+    if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args, this.start_.cwd));
     const refusal = await this.judge(turn, id, tool, args);
     if (turn !== this.active || turn.isInterrupted) return "The human stopped this turn.";
     this.steer(turn);
@@ -404,7 +405,7 @@ export class AntigravityEngine extends AcpEngine {
 
   private async judge(turn: AcpTurn, id: string, tool: string, args: Params): Promise<Refusal> {
     if (EDITS.has(tool)) return this.judgeEdit(turn, id, tool, args);
-    const intent = intentOf(tool, args);
+    const intent = intentOf(tool, args, this.start_.cwd);
     if (typeof intent === "string") return intent;
     if (intent) {
       const verdict = await turn.callbacks.authorize({ intent });
@@ -590,6 +591,9 @@ export function planLeft(text: string): NodPlanLeft[] | undefined {
   return found.length > 0 ? found : undefined;
 }
 
+/** Antigravity turns a call with wrong arguments away by itself, before any hook, and says so in its first word on it. */
+const wasNeverStarted = ({ status, rawOutput }: Params): boolean => status === "failed" && typeof rawOutput === "string" && rawOutput.startsWith("invalid arguments:");
+
 /** A command puts its words in `rawOutput` alone, and a refusal says first that it came from a hook. */
 function said({ content, rawOutput }: Params): Params[] {
   const refusal = typeof rawOutput === "string" && /^tool call denied by pre-tool hook: ([\s\S]*)/.exec(rawOutput)?.[1];
@@ -599,14 +603,26 @@ function said({ content, rawOutput }: Params): Params[] {
   return [{ type: "content", content: { type: "text", text: rawOutput.output.replaceAll("\r\n", "\n") } }];
 }
 
+const COMMAND_FIELDS = new Set(["CommandLine", "Cwd", "WaitMsBeforeAsync", "IsDaemon", "NotificationTimeoutSeconds", "toolSummary"]);
+
+function commandProblem(args: Params): string | undefined {
+  if (typeof args.CommandLine !== "string") return "This command is not complete, so it was not run.";
+  if (args.Cwd !== undefined && !(typeof args.Cwd === "string" && isAbsolute(args.Cwd))) return "Cwd has to be a full path, so this was not run.";
+  const unknown = Object.keys(args).filter((name) => !COMMAND_FIELDS.has(name));
+  return unknown.length > 0 ? `Nod does not know what ${unknown.join(", ")} does to a command, so it was not run. Leave it out.` : undefined;
+}
+
+/** The folder is part of the question, so that nothing allowed in this one runs unasked in another. */
+const commandIn = ({ CommandLine, Cwd }: Params, cwd: string): string => inFolder(String(CommandLine), typeof Cwd === "string" ? Cwd : undefined, cwd);
+
 /** What a tool wants to do; undefined for one that only looks or asks, and words for one Nod does not let through. */
-function intentOf(tool: string, args: Params): ToolRequest["intent"] | string | undefined {
+function intentOf(tool: string, args: Params, cwd: string): ToolRequest["intent"] | string | undefined {
   switch (tool) {
     case "read_file":
     case "ask_question":
       return undefined;
     case "run_command":
-      return typeof args.CommandLine === "string" ? { kind: "shell", command: args.CommandLine } : "This command is not complete, so it was not run.";
+      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd) };
     case "manage_task":
       return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
   }
@@ -620,10 +636,10 @@ function mcpCall(tool: string, args: Params): { server: string; tool: string; in
   return tool.startsWith(prefix) ? { server: serverName, tool: tool.slice(prefix.length), input: args } : undefined;
 }
 
-function shown(tool: string, args: Params): [string, unknown] {
+function shown(tool: string, args: Params, cwd: string): [string, unknown] {
   const mcp = mcpCall(tool, args);
   if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, mcp.input];
-  if (tool === "run_command") return ["bash", { command: String(args.CommandLine) }];
+  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd) }];
   if (tool === "read_file") return ["read", { path: String(args.Path) }];
   if (EDITS.has(tool)) return ["edit", { path: String(args.Path) }];
   return [tool, args];

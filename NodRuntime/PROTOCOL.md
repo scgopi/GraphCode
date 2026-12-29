@@ -52,7 +52,14 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
 - Every tool of Antigravity waits at a hook of Nod's, which asks the one gate in
   `permissions.ts`. The hook refuses when Nod does not answer. Nod sends nothing unless its own
   agent, mode, settings and hook are in place, and looks again before each message. A step the
-  hook has not seen ends the chat with the reason, and that chat does not go on.
+  hook has not seen ends the chat with the reason, and that chat does not go on. A command in
+  another folder is asked about as `cd '<folder>' && …`, and a command with a field Nod does not
+  know is refused. The commands it runs inherit the key of the hook's address: with it they can
+  ask Nod, which then asks the person, and can say that a turn begins, but nothing more.
+- Commands Antigravity keeps in the background end with the chat, also when `agy` crashes. One that
+  detaches itself (`nohup`, `&`) goes on, as in a terminal.
+- A call whose first word is `failed` with `invalid arguments:` does not end the chat, though the
+  hook did not see it: here Nod relies on `agy` that such a call never ran.
 - Antigravity starts the tool servers a project names in `.agents`, `.agent`, `_agents` or
   `_agent`, from the chat's folder up to the root of the repository, before anyone is asked. Nod
   does not start it in such a project. Servers from `.mcp.json` are not mounted either: the agent
