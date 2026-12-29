@@ -142,9 +142,12 @@ struct RemoteCLIShimTests {
     #expect(GraphcodeCommand.restartNote(node.id, before: before, after: before) == nil)
     let run = try runShim(["node", "restart", Self.project, node.id.uuidString], graph: before)
     #expect(run.status == 0)
-    #expect(note?.contains("is starting again") ?? (backend == .nod) == (backend == .nod))
-    #expect(run.stdout.contains(backend == .nod ? "is starting" : "has ended") == (note != nil))
-    if let note { #expect(run.stdout.hasSuffix(note + "\n")) }
+    if let note {
+      #expect(note.contains("is starting again") == (backend == .nod))
+      #expect(run.stdout.hasSuffix(note + "\n"))
+    } else {
+      #expect(!run.stdout.contains("is starting again") && !run.stdout.contains("has ended"))
+    }
   }
 
   // MARK: - Harness

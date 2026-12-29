@@ -155,23 +155,19 @@ struct SessionRestartTests {
   @Test
   func restartingEverySessionStartsNoChatThatWasNotRunning() async {
     let restarted = LockIsolated<[UUID]>([])
-    let awake = LockIsolated<Set<UUID>>([])
+    let loops = [
+      ("Awake", CLISessionBackendKind.nod), ("Asleep", .nod), ("Terminal", .claudeCode),
+    ].map { title, backend in LoopNode(title: title, loopType: .sketch, backend: backend) }
+    let ids = loops.map(\.id)
     let store = GraphStore(
+      graph: LoopGraph(
+        project: ProjectRef(path: "/tmp/project", name: "project"),
+        nodes: IdentifiedArray(uniqueElements: loops)),
       onRestartSession: { node, _ in
         restarted.withValue { $0.append(node.id) }
         return true
       },
-      onSessionAlive: { node, _ in awake.value.contains(node.id) })
-    for (title, backend) in [
-      ("Awake", CLISessionBackendKind.nod), ("Asleep", .nod), ("Terminal", .claudeCode),
-    ] {
-      var chat = NodeDraft(title: title, loopType: .sketch)
-      chat.backend = backend
-      await store.handle(.createNode(chat))
-    }
-    let ids = await store.graph.nodes.map(\.id)
-    #expect(ids.count == 3)
-    awake.setValue([ids[0]])
+      onSessionAlive: { node, _ in node.id == ids[0] })
 
     await store.handle(.restartSessions)
     #expect(Set(restarted.value) == [ids[0], ids[2]])
