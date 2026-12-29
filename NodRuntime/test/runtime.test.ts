@@ -239,7 +239,8 @@ describe("NodRuntime", () => {
     await until(() => records.some((r) => r.type === "hunkStaged"));
     await presence.flush();
     expect(labels.at(-1)).toEqual(["set", "graphcode-node-1", "presence=awaitingInput", "activity=waiting_20for_20review"]);
-    await runtime.handle({ type: "resolveHunk", hunkID: "h1", decision: "accept" });
+    const { hunkID } = records.find((r) => r.type === "hunkStaged")!;
+    await runtime.handle({ type: "resolveHunk", hunkID, decision: "accept" });
     await runtime.whenIdle();
     expect(authorization).toEqual({ allow: true });
   });
