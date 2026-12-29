@@ -4032,11 +4032,16 @@ function Get-CapAdvisoryOlderExclusion {
     $parentSnapshot = Read-CapProcessSnapshot -Process $Parent.Process -Role $Parent.Role `
         -CallSite 'Get-CapOwnedDescendants.AdvisoryParentSnapshot' -ExpectedPid $Parent.Pid
     $Context.ParentNativeSnapshot = $parentSnapshot
+    # Windows names no image for a process that has exited. Its held creation time still proves it.
+    $parentImageDiffers = if ([string]::IsNullOrWhiteSpace($parentSnapshot.ImagePath)) {
+        -not $parentSnapshot.IsExited
+    } else {
+        (ConvertTo-CapImagePath $parentSnapshot.ImagePath) -ine (ConvertTo-CapImagePath $Parent.ExpectedImagePath)
+    }
     if ($Context.ParentCreationFileTimeUtc -isnot [long] -or $Context.ParentCreationFileTimeUtc -le 0 -or
         $parentSnapshot.CreationFileTimeUtc -le 0 -or
         $parentSnapshot.CreationFileTimeUtc -ne $Context.ParentCreationFileTimeUtc -or
-        [string]::IsNullOrWhiteSpace($parentSnapshot.ImagePath) -or
-        (ConvertTo-CapImagePath $parentSnapshot.ImagePath) -ine (ConvertTo-CapImagePath $Parent.ExpectedImagePath)) {
+        $parentImageDiffers) {
         throw "Advisory exclusion requires the saved held parent native generation for PID $($Parent.Pid); refusing."
     }
     $value = $Context.RawRow.CreationDate

@@ -626,7 +626,7 @@ extension RemoteRestartTests {
     #expect(dials().allSatisfy(isGuarded))
   }
 
-  @Test
+  @Test(.timeLimit(.minutes(1)))
   func aRestartedForwarderStartsOnlyAfterTheOldOneIsGone() async throws {
     let host = try Host()
     let log = RemoteProjectLocation.shellQuoted(host.home.appendingPathComponent("log").path)
