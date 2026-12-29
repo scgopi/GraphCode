@@ -535,7 +535,8 @@ export class CodexEngine extends InstalledEngine {
   private checkDone(item: Params): void {
     const approval = this.approved.get(item.id);
     if (this.begunInAuto.has(item.id) && approval === undefined) {
-      if (item.type === "fileChange" && item.status === "completed") this.active?.callbacks.edited(madeBy(item.changes, this.start_.cwd));
+      const note = item.type === "fileChange" && item.status === "completed" && this.active?.callbacks.edited(madeBy(item.changes, this.start_.cwd));
+      if (note) this.answered.push(note);
       return;
     }
     if (item.type === "commandExecution" && item.source !== "unifiedExecInteraction" && typeof item.exitCode === "number" && approval === undefined) {

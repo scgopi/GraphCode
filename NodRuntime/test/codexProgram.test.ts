@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
 import { LinkedCodexSignIn } from "./linkedSignIn";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
+import { EditClaims } from "../src/editClaims";
 import { RpcError } from "../src/rpc";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
-import { humanWords, review, scriptedModel, type Step } from "./scriptedModel";
+import { humanWords, inOrder, review, scriptedModel, type Step } from "./scriptedModel";
 
 /** The real Codex, when this Mac has it, against a scripted model: no account and no cost. */
 const program = findProgram("codex");
@@ -314,7 +315,7 @@ describe.skipIf(!fits)("the real Codex", () => {
 describe.skipIf(!fits)("the real Codex in Auto", () => {
   const auto = { editsInWorktree: "auto" as const };
   const quiet: Person = { hunk: () => undefined };
-  const inAuto = (steps: Step[], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(steps, person, { settings: auto, ...options });
+  const inAuto = (steps: Step[], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(inOrder(steps), person, { settings: auto, ...options });
   async function go(c: ReturnType<typeof codex>) {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
@@ -535,6 +536,42 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("permissionDecided")).toEqual([]);
     const alone = await go(inAuto([shell(line, outside)], { ...options, loopType: "goal", unattended: true } as never));
     expect(alone.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "deny", reason: "It is odd.", by: "provider" });
+  });
+
+  test.each(["auto", "reviewHunks", "plan"] as const)("the summary of a fresh start does nothing else, after %s", async (then) => {
+    const { settings, options } = switching("auto");
+    const c = inAuto([{ say: "one" }, shell("touch x.txt"), patch("*** Add File: y.txt\n+hello"), { say: "the summary" }], options);
+    await go(c);
+    if (then === "plan") await c.runtime.handle({ type: "setMode", mode: "plan" });
+    else settings.editsInWorktree = then;
+    await c.runtime.handle({ type: "startFresh" });
+    await until(() => c.of("compacted").length + c.of("failure").length > 0);
+    await c.runtime.whenIdle();
+    expect([c.has("x.txt"), c.has("y.txt")]).toEqual([false, false]);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  test.each([["never", "never allow messages"], ["draftForMe", "show you messages"]] as const)("with messages set to %s, it stays on Ask and says why", async (messagesOtherLoops, why) => {
+    const graph = besidePricing();
+    // No such command is installed, so nothing is sent.
+    const line = `~/.graphcode-nod-test/bin/graphcode node send ${graph.options.projectPath} 0F8FAD5B-D9CB-469F-A165-70867728950E "done"`;
+    const c = await go(inAuto([shell(line, outside)], { ...graph.options, settings: { ...auto, messagesOtherLoops }, judge: () => review("allow") }, { permission: () => "deny" }));
+    expect(c.model.reviews).toEqual([]);
+    expect(c.of("permissionAsked")).toHaveLength(messagesOtherLoops === "never" ? 0 : 1);
+    expect(c.outputs().join()).not.toContain("no such file");
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining(why)]);
+  });
+
+  test("a file that another loop is changing: both the agent and the person hear of it, once", async () => {
+    const c = inAuto([patch("*** Add File: a.txt\n+one"), patch("*** Update File: a.txt\n@@\n-one\n+two"), patch("*** Add File: b.txt\n+one")]);
+    const other = new EditClaims(join(dirname(c.stateDir), "other"), c.cwd, "node-2", false);
+    expect(other.take(c.path("a.txt"))).toBeUndefined();
+    await go(c);
+    expect(c.read("a.txt")).toBe("two\n");
+    expect(c.of("activity").filter(({ line }) => line.includes("while")).map(({ line }) => line)).toEqual([expect.stringMatching(/^Changed a\.txt while .*loop was changing it too/)]);
+    expect(humanWords(c.model.requests.at(-1)).filter((text) => text.includes("You changed a.txt while"))).toHaveLength(1);
+    expect(other.holder(c.path("a.txt"))).toBeUndefined();
+    other.release();
   });
 
   test("a message to another loop needs no reviewer", async () => {

@@ -8,7 +8,7 @@ import { PresenceReporter } from "../src/presence";
 import type { NodEventRecord } from "../src/protocol";
 import { NodRuntime, type LoopType } from "../src/runtime";
 import { defaultSettings, type NodSettings } from "../src/settings";
-import { chat } from "./engineChat";
+import { chat, folder } from "./engineChat";
 import { FakeEngine, tick, until } from "./fakeEngine";
 
 interface Setup {
@@ -660,6 +660,38 @@ describe("an engine whose provider decides", () => {
     await c.runtime.start("one");
     await c.runtime.whenIdle();
     expect(c.of("permissionAsked")).toMatchObject([{ subject: path, reason: "Not here.", always: "never" }]);
+  });
+
+  test("stays on Ask in a project that holds GraphCode's own folder, and says why", async () => {
+    const cwd = folder();
+    const { engine, told } = provided([]);
+    const c = chat(engine, { permission: () => "deny" }, { cwd, stateDir: join(cwd, "own", "main"), settings: { editsInWorktree: "auto" } });
+    engine.queueTurn(async (callbacks) => {
+      expect(await callbacks.authorize({ intent: { kind: "shell", command: "touch a" }, provider: { verdict: { decision: "allow" } } })).toMatchObject({ allow: false });
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.say("two");
+    expect(told).toEqual(["ask", "ask"]);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("GraphCode's own folder")]);
+  });
+
+  test("goes to Ask before it writes a summary, and writes none where that fails", async () => {
+    const { engine, told } = provided([async () => undefined, async () => undefined, async () => undefined, async () => "It stays in Auto."]);
+    const c = chat(engine, {}, { settings: { editsInWorktree: "auto" } });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.runtime.handle({ type: "startFresh" });
+    await until(() => c.of("compacted").length === 1);
+    await c.runtime.whenIdle();
+    await c.say("two");
+    expect(told).toEqual(["auto", "ask", "auto"]);
+    const turns = engine.turns.length;
+    await c.runtime.handle({ type: "startFresh" });
+    await until(() => c.of("failure").length === 1);
+    expect(c.of("failure")[0]!.message).toContain("It stays in Auto.");
+    expect(engine.turns).toHaveLength(turns);
   });
 
   test("a late answer to an earlier change does not count for the newest", async () => {

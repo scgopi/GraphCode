@@ -105,8 +105,8 @@ export interface TurnCallbacks {
   compacted(isTurnKept?: boolean): void;
   /** Called before a gated tool runs; may wait on a human. */
   authorize(request: ToolRequest): Promise<Authorization>;
-  /** Edits the provider's Auto let through, already on disk. */
-  edited(files: EditedFile[]): void;
+  /** Edits the provider's Auto let through, already on disk. Returns what the agent has to know about them. */
+  edited(files: EditedFile[]): string | void;
   /** Resolves to true when the provider refused a step and the person allows it after all. */
   reviewed(review: ProviderReview): Promise<boolean>;
   /** Steer text waiting for the next tool boundary, consumed by the call. */

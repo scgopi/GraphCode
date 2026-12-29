@@ -4,6 +4,18 @@ export type Step = { say: string } | { run: string } | { fail: number };
 /** What Codex's reviewer answers. */
 export const review = (outcome: "allow" | "deny", rationale = `It says ${outcome}.`): Step => ({ say: JSON.stringify({ outcome, risk_level: outcome === "deny" ? "high" : "low", user_authorization: "medium", rationale }) });
 
+/** One step after the other. Codex drops an answer when a note comes while it is written, and asks anew: that step comes again. */
+export function inOrder(steps: Step[]) {
+  let next = 0;
+  let last: { index: number; isCall: boolean } | undefined;
+  return (request: any, index: number): Step => {
+    if (last?.isCall && !request.input.some(({ call_id }: any) => call_id === `call${last!.index}`)) next--;
+    const step = steps[next++] ?? { say: "done" };
+    last = { index, isCall: "run" in step };
+    return step;
+  };
+}
+
 /** An OpenAI Responses endpoint on loopback, so that the real Codex runs with no account and no cost. */
 export function scriptedModel(script: (request: any, index: number) => Step | Promise<Step>, judge?: (request: any, index: number) => Step) {
   const requests: any[] = [];

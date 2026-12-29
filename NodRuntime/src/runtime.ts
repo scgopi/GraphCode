@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
 import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
@@ -19,6 +19,7 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
+import { holdsOneOf, ownFolders } from "./ownFolders";
 import { PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
@@ -33,6 +34,7 @@ import {
   type NodAttachment,
   type NodCommand,
   type NodConflictDecision,
+  type NodLines,
   type NodDelivery,
   type NodEffort,
   type NodEvent,
@@ -189,6 +191,7 @@ export class NodRuntime {
   /** The provider took Auto and still has it. */
   private providerIsAuto = false;
   private approvalsChange = 0;
+  private knownToHoldOwnFolder?: boolean;
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
   private level?: NodEffort;
@@ -227,7 +230,7 @@ export class NodRuntime {
       worktree: cwd,
       planning: () => this.mode === "plan",
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
-      readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.isAutoTooFree,
+      readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -554,6 +557,9 @@ export class NodRuntime {
         void presence.presence("busy", "writing a summary");
         log.append({ type: "activity", line: "Writing a summary of this chat" });
         const nothing = () => {};
+        // Nod answers no step of this turn, so none may run without asking.
+        const problem = engine.setApprovals && (await this.switchApprovals("ask"));
+        if (problem) throw new Error(problem);
         const result = await engine.runTurn(SUMMARY_REQUEST, [], {
           ...this.callbacks(this.turn),
           text: nothing,
@@ -965,8 +971,9 @@ export class NodRuntime {
       },
       authorize: (request) => this.authorize(request, turn),
       edited: (files) => {
-        for (const { path, before, after } of files) this.claims.take(path, changedLines(before ?? "", after ?? ""));
+        const notes = files.flatMap(({ path, before, after }) => this.alsoChangedBy(path, changedLines(before ?? "", after ?? ""), turn));
         this.stager.recordEdits(files, turn);
+        return notes.join("\n") || undefined;
       },
       reviewed: (review) => this.gate.heard(review),
       takeSteer: () => {
@@ -1012,10 +1019,21 @@ export class NodRuntime {
     return this.settings().editsInWorktree === "auto" && (!this.options.engine.setApprovals || this.providerIsAuto);
   }
 
-  /** An Auto that runs commands without a word to Nod cannot hold to what Nod always refuses. */
-  private get isAutoTooFree(): boolean {
-    const { shell, network } = this.settings();
-    return this.options.engine.decidesAlone === true && (shell === "never" || network === "never");
+  /** Looked at once in each turn. */
+  private get holdsOwnFolder(): boolean {
+    return (this.knownToHoldOwnFolder ??= holdsOneOf([...ownFolders(), dirname(this.options.stateDir)], this.options.cwd));
+  }
+
+  /** Why this chat stays on Ask with Auto switched on, planning aside. */
+  private get whyNoAuto(): string | undefined {
+    const { shell, network, messagesOtherLoops } = this.settings();
+    if (this.holdsOwnFolder) return "This project folder holds GraphCode's own folder, where its settings are. Auto could change them, so Nod asks you.";
+    // Such an Auto runs commands without a word to Nod, so what Nod always refuses or shows first needs Ask.
+    if (!this.options.engine.decidesAlone) return undefined;
+    if (shell === "never" || network === "never") return "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you.";
+    if (messagesOtherLoops === "never") return "Your settings never allow messages to other loops. Auto here could not hold to that, so Nod asks you.";
+    if (messagesOtherLoops !== "send") return "Your settings show you messages to other loops first. Auto here could not hold to that, so Nod asks you.";
+    return undefined;
   }
 
   /** A turn begun in Ask stays in Ask, whatever was switched since. */
@@ -1026,30 +1044,30 @@ export class NodRuntime {
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
   private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
     const { engine } = this.options;
-    const { editsInWorktree } = this.settings();
-    const refuses = this.isAutoTooFree;
-    const isPlanning = engine.decidesAlone && this.mode === "plan";
-    const wanted = editsInWorktree === "auto" && !refuses && !isPlanning ? "auto" : "ask";
-    const kept =
-      editsInWorktree !== "auto" ? undefined
-      : refuses ? "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you."
-      : isPlanning ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans."
-      : undefined;
+    const isOn = this.settings().editsInWorktree === "auto";
+    if (isNewTurn) this.knownToHoldOwnFolder = undefined;
+    const kept = !isOn ? undefined : (this.whyNoAuto ?? (engine.decidesAlone && this.mode === "plan" ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans." : undefined));
+    const wanted = isOn && !kept ? "auto" : "ask";
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
+    const problem = (await this.switchApprovals(wanted)) ?? kept;
+    const isNews = problem !== this.toldAboutApprovals;
+    this.toldAboutApprovals = problem;
+    if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
+    return isNews ? problem : undefined;
+  }
+
+  /** Says why it did not work, in words for the person. */
+  private async switchApprovals(wanted: Approvals): Promise<string | undefined> {
     this.approvals = wanted;
     this.providerIsAuto = false;
     const change = ++this.approvalsChange;
     const tooLong = Promise.withResolvers<string>();
     const timer = setTimeout(() => tooLong.resolve("Auto could not be switched on or off in time, so Nod asks you."), this.options.approvalsMs ?? APPROVALS_MS);
-    let problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
+    const problem = await Promise.race([this.options.engine.setApprovals?.(wanted), tooLong.promise])
       .catch((error) => `Auto could not be switched ${wanted === "auto" ? "on" : "off"}: ${errorMessage(error)}`)
       .finally(() => clearTimeout(timer));
     if (this.approvalsChange === change) this.providerIsAuto = wanted === "auto" && !problem;
-    problem ??= kept;
-    const isNews = problem !== this.toldAboutApprovals;
-    this.toldAboutApprovals = problem;
-    if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
-    return isNews ? problem : undefined;
+    return problem;
   }
 
   private async stage(edits: FileEdit[], turn: number, auto: boolean): Promise<Authorization> {
@@ -1302,6 +1320,17 @@ export class NodRuntime {
     }
     if (this.claims.take(edit.path, lines)) return { allow: false, message: again };
     return readOr(edit.path) === before ? undefined : { allow: false, message: again };
+  }
+
+  /** For an edit that landed before Nod heard of it: too late to wait, so both are told. */
+  private alsoChangedBy(path: string, lines: NodLines | undefined, turn: number): string[] {
+    const holder = this.claims.take(path, lines);
+    if (!holder || this.shared.has(path)) return [];
+    this.shared.add(path);
+    const other = otherName(otherChat(holder, this.options.nodeID));
+    const name = basename(path);
+    this.options.log.append({ type: "activity", line: `Changed ${name} while ${other} was changing it too · turn ${turn}` });
+    return [`[graphcode] You changed ${name} while ${other} was changing it too. Read it again and make sure that nothing of either was lost.`];
   }
 
   /** "Check again": the goal is judged now, and Nod goes on if it does not hold yet. */
