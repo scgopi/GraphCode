@@ -170,6 +170,8 @@ struct NodAlwaysLine: View {
   let card: NodTranscript.PermissionCard
   let store: StoreOf<NodChatFeature>
   @Binding var isOpen: Bool
+  /// The command stands above it already.
+  var isInStep = false
 
   private var line: NodAlwaysWords.Line {
     NodAlwaysWords.line(card, store.keptAlways[card.key])
@@ -178,7 +180,7 @@ struct NodAlwaysLine: View {
   var body: some View {
     let line = line
     let command = card.ask.subject
-    let isCut = line.code.map { $0.count > Self.longest } ?? true
+    let isCut = !isInStep && (line.code.map { $0.count > Self.longest } ?? true)
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         NodSettledLine(card.isForgotten ? "arrow.uturn.backward" : "checkmark", words(line))
@@ -202,7 +204,7 @@ struct NodAlwaysLine: View {
 
   private func words(_ line: NodAlwaysWords.Line) -> Text {
     var text = Text(line.words)
-    if let code = line.code {
+    if let code = line.code, !isInStep || code != card.ask.subject {
       let short = NSAttributedString.shortened(code, limit: Self.longest)
       text = Text("\(text) \(Text.nodCode(short))")
     }

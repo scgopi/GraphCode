@@ -286,7 +286,13 @@ struct NodStatesRenderTests {
       NodHandedOnLine(handedOn: NodHandedOn(targets: ["Loops Article"], at: Date()))
       ForEach([false, true], id: \.self) { isOpen in
         if let sent = sent(to: from.id, isUnconfirmed: isOpen) {
-          NodSentLine(sent: sent, title: "Loops Article", isOpen: isOpen, onToggle: {})
+          NodStepRow(
+            step: NodStep(id: "sent", kind: .sent(sent)), isOpen: isOpen, place: NodFramePlace(),
+            store: Store(
+              initialState: NodChatFeature.State(
+                nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased)
+            ) { NodChatFeature() },
+            recipient: "Loops Article", showsAll: .constant(false), onToggle: {})
         }
       }
       if let draft {

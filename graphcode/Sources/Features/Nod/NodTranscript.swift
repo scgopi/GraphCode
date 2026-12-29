@@ -99,6 +99,8 @@ struct NodTranscript: Equatable {
   struct HunkCard: Equatable {
     var staged: NodEvent.HunkStaged
     var resolution: NodEvent.HunkResolved?
+    var stagedAt: Date?
+    var resolvedAt: Date?
 
     var decision: NodHunkDecision? {
       resolution?.decision ?? (staged.autoAccepted ? .accept : nil)
@@ -108,6 +110,7 @@ struct NodTranscript: Equatable {
   struct PermissionCard: Equatable {
     var ask: NodEvent.PermissionAsked
     var decision: NodPermissionDecision?
+    var askedAt: Date?
     var decidedAt: Date?
     /// The turn ended before anybody answered.
     var isDropped = false
@@ -125,6 +128,7 @@ struct NodTranscript: Equatable {
     /// The record's own number: the same command can be decided twice in one turn.
     var seq: Int
     var decided: NodEvent.PermissionDecided
+    var at: Date?
   }
 
   struct SentMail: Equatable {
@@ -247,20 +251,22 @@ struct NodTranscript: Equatable {
     case .assistantText(let text): appendText(text)
     case .toolCall(let call):
       append(.tool(ToolCard(call: call, startedAt: lastAt)), toTurn: call.turn)
-    case .hunkStaged(let staged): append(.hunk(HunkCard(staged: staged)), toTurn: staged.turn)
+    case .hunkStaged(let staged):
+      append(.hunk(HunkCard(staged: staged, stagedAt: lastAt)), toTurn: staged.turn)
     case .permissionAsked(let ask):
-      append(.permission(PermissionCard(ask: ask, run: runs)), toTurn: openTurn)
+      append(.permission(PermissionCard(ask: ask, askedAt: lastAt, run: runs)), toTurn: openTurn)
     case .permissionDecided(let decided):
-      append(.autoDecision(AutoDecision(seq: lastSeq, decided: decided)), toTurn: openTurn)
+      append(
+        .autoDecision(AutoDecision(seq: lastSeq, decided: decided, at: lastAt)), toTurn: openTurn)
     case .goalCheck(let check): recordGoalCheck(check)
     case .planProposed(let plan): propose(plan, inTurn: openTurn)
     case .thinking(let thinking): appendThought(thinking)
     case .checklist(let list): updateChecklist(list)
     case .helper(let helper): updateHelper(helper)
     case .questionAsked(let asked):
-      append(.question(QuestionCard(asked: asked)), toTurn: asked.turn)
+      append(.question(QuestionCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
     case .conflictAsked(let asked):
-      append(.conflict(ConflictCard(asked: asked)), toTurn: asked.turn)
+      append(.conflict(ConflictCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)
     case .mailSent(let mail): recordSent(SentMail(mail: mail, at: lastAt), inTurn: openTurn)
     default: break
@@ -355,11 +361,13 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func resolveHunk(_ resolved: NodEvent.HunkResolved) {
+    let resolvedAt = lastAt
     updateItems { item in
       guard case .hunk(var card) = item, card.staged.hunkID == resolved.hunkID else {
         return false
       }
       card.resolution = resolved
+      card.resolvedAt = resolvedAt
       item = .hunk(card)
       return true
     }

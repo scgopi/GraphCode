@@ -57,21 +57,19 @@ struct NodRowView: View {
     case .note(let text):
       quiet(text)
     case .activity(let activity, let isOpen):
-      NodActivityLine(activity: activity, isOpen: isOpen) {
-        store.send(.foldChanged(id: row.id, isOpen: !isOpen))
-      }
-    case .step(let step, let isOpen):
-      NodStepRow(
-        step: step, isOpen: isOpen, showsAll: opened(row.id),
+      NodActivityLine(
+        activity: activity, isOpen: isOpen,
         onToggle: { store.send(.foldChanged(id: row.id, isOpen: !isOpen)) },
-        onOpenInTerminal: { store.send(.openInShellTabTapped(command: $0)) },
+        onStop: store.state.offers("stopCommand")
+          ? { store.send(.message(.stopCommandTapped(callID: $0))) } : nil)
+    case .step(let step, let isOpen, let place):
+      NodStepRow(
+        step: step, isOpen: isOpen, place: place, store: store, recipient: recipient(step),
+        showsAll: opened(row.id),
+        onToggle: { store.send(.foldChanged(id: row.id, isOpen: !isOpen)) },
         onUndo: undo(step))
     case .item(let item):
       itemView(item)
-    case .thinking(let thinking, let isOpen):
-      NodThinkingView(thinking: thinking, isOpen: isOpen) {
-        store.send(.foldChanged(id: row.id, isOpen: !isOpen))
-      }
     case .checklist(let checklist, let isFinished, let isOpen):
       NodChecklistView(list: checklist, isFinished: isFinished, isOpen: isOpen) {
         store.send(.foldChanged(id: row.id, isOpen: !isOpen))
@@ -108,13 +106,8 @@ struct NodRowView: View {
       }
       .font(NodTokens.Typography.activity.scaledFont)
       .foregroundStyle(NodStyle.secondary)
-    case .status(let line, let since, let callID):
-      NodStatusLine(
-        text: line.isEmpty ? "Working" : line, since: since,
-        onStop: callID.flatMap { id in
-          store.state.offers("stopCommand")
-            ? { store.send(.message(.stopCommandTapped(callID: id))) } : nil
-        })
+    case .status(let line, let since):
+      NodStatusLine(text: line.isEmpty ? "Working" : line, since: since)
     case .sources(let sources, let isOpen):
       NodSourcesView(sources: sources, isOpen: isOpen) {
         store.send(.foldChanged(id: row.id, isOpen: !isOpen))
@@ -198,8 +191,9 @@ struct NodRowView: View {
 
   /// The runtime can take an edit back until the turn that made it is over.
   private func undo(_ step: NodStep) -> (() -> Void)? {
-    guard !step.edits.isEmpty, store.transcript.currentTurn?.number == row.turn else { return nil }
-    let ids = step.edits.map(\.staged.hunkID)
+    let edits = step.edits.filter { $0.staged.autoAccepted && $0.resolution == nil }
+    guard !edits.isEmpty, store.transcript.currentTurn?.number == row.turn else { return nil }
+    let ids = edits.map(\.staged.hunkID)
     return { store.send(.card(.undoTapped(ids))) }
   }
 
@@ -219,8 +213,6 @@ struct NodRowView: View {
       NodPermissionCard(
         ask: card.ask, store: store, isActive: hasKeys(card.ask.askID),
         projectName: projectName)
-    case .permission(let card) where card.decision == .alwaysAllow && !card.isDropped:
-      NodAlwaysLine(card: card, store: store, isOpen: opened(row.id))
     case .question(let card) where card.isOpen && !card.asked.questions.isEmpty:
       NodQuestionCardView(asked: card.asked, store: store, isActive: hasKeys(card.asked.askID))
     case .conflict(let card) where card.isOpen:
@@ -268,10 +260,6 @@ struct NodRowView: View {
       } else {
         steerRow(message)
       }
-    case .tool:
-      EmptyView()
-    case .hunk(let card):
-      NodReviewedLine(card: card)
     case .permission, .question, .conflict:
       askView(item)
     case .helpers(let group):
@@ -282,10 +270,8 @@ struct NodRowView: View {
         }, onStop: store.state.offers("stopHelpers") ? stopHelpers : nil,
         onOpenBeside: store.side == nil
           ? { store.send(.delegate(.helperOpened($0.id, title: $0.title))) } : nil)
-    case .thought, .checklist:
+    case .tool, .hunk, .thought, .checklist, .autoDecision, .mailSent:
       EmptyView()
-    case .autoDecision(let decision):
-      NodAutoDecisionRow(decided: decision.decided)
     case .goalCheck(let check):
       VStack(alignment: .leading, spacing: 10) {
         NodGoalCheckLine(check: check) {
@@ -297,22 +283,14 @@ struct NodRowView: View {
       planView(card)
     case .mailDraft(let draft):
       draftView(draft)
-    case .mailSent(let sent):
-      sentLine(sent)
     }
   }
 }
 
 extension NodRowView {
-  private func sentLine(_ sent: NodTranscript.SentMail) -> some View {
-    let id = "sent:\(sent.mail.messageID)"
-    return NodSentLine(
-      sent: sent,
-      title: list.slots.loopTitle(sent.mail.toNodeID) ?? sent.mail.to ?? "another loop",
-      isOpen: list.opened.contains(id)
-    ) {
-      if list.opened.remove(id) == nil { list.opened.insert(id) }
-    }
+  private func recipient(_ step: NodStep) -> String? {
+    guard case .sent(let sent) = step.kind else { return nil }
+    return list.slots.loopTitle(sent.mail.toNodeID)
   }
 
   private func sideMark(_ mark: NodSideMark) -> some View {
@@ -402,35 +380,19 @@ extension NodRowView {
   }
 }
 
-/// While Nod works: what it is doing, and for how long.
+/// While Nod works and has done nothing yet: what it is doing, and for how long.
 struct NodStatusLine: View {
-  /// A step that goes on this long can be stopped by itself.
+  /// A command that goes on this long can be stopped by itself.
   static let stopAfter = 30
 
   let text: String
   let since: Date
-  var onStop: (() -> Void)?
 
   var body: some View {
-    HStack(spacing: 9) {
-      NodWorkingDot()
+    HStack(spacing: NodTokens.Space.s) {
+      NodWorkingDot().frame(width: 10)
       Text(text).foregroundStyle(NodStyle.secondary).lineLimit(1)
-      TimelineView(.periodic(from: since, by: 1)) { context in
-        let seconds = Int(context.date.timeIntervalSince(since))
-        if since > .distantPast, (0..<86_400).contains(seconds) {
-          HStack(spacing: 9) {
-            Text(NodChatPresentation.elapsed(seconds: seconds))
-              .monospacedDigit()
-              .foregroundStyle(NodStyle.muted)
-            if let onStop, seconds >= Self.stopAfter {
-              Button("Stop", action: onStop)
-                .buttonStyle(NodLinkButtonStyle())
-                .help("Stops this command. Nod goes on without it.")
-                .accessibilityLabel("Stop this command")
-            }
-          }
-        }
-      }
+      NodRunningTime(since: since)
       Spacer(minLength: 0)
     }
     .font(NodTokens.Typography.activity.scaledFont)

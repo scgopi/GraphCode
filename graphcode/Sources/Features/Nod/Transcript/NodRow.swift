@@ -65,16 +65,15 @@ struct NodRow: Equatable, Identifiable {
     case divider(String, isStrong: Bool)
     case note(String)
     case activity(NodActivity, isOpen: Bool)
-    case step(NodStep, isOpen: Bool)
+    case step(NodStep, isOpen: Bool, NodFramePlace)
     case item(NodTranscript.Item)
-    case thinking(NodThinking, isOpen: Bool)
     case review([NodTranscript.HunkCard])
     case checklist(NodEvent.Checklist, isFinished: Bool, isOpen: Bool)
     case answerActions(NodAnswer)
     case changedFiles(NodTurnChanges)
     case document(NodDocument)
     case stopped(String, canContinue: Bool, canUndo: Bool)
-    case status(String, since: Date, callID: String?)
+    case status(String, since: Date)
     case sources([NodSource], isOpen: Bool)
     case forked(NodForkMark)
     case compacted(NodShortened)
@@ -372,6 +371,9 @@ extension NodRowBuilder {
   private struct TurnRows {
     let turn: NodTranscript.Turn
     var rows: [NodRow] = []
+    /// The line of the steps says what Nod does now.
+    var saysNow = false
+    var isAfterText = false
 
     var prefix: String { "\(turn.number)." }
 
@@ -426,6 +428,7 @@ extension NodRowBuilder {
       switch block {
       case .activity(let activity):
         made.rows += self.rows(for: activity, in: turn, gap: last == nil ? 10 : NodTokens.Space.m)
+        made.saysNow = activity.now != nil
         last = nil
       case .item(.text(let message)):
         guard !message.text.allSatisfy(\.isWhitespace) else { continue }
@@ -438,12 +441,6 @@ extension NodRowBuilder {
           made.add("\(message.id).\(index)", gap: gap, indent: part.indent, content(part.content))
           last = part.last
         }
-      case .thinking(let thinking):
-        let isOpen = isOpened(made.prefix + thinking.id)
-        made.add(
-          thinking.id, gap: last == nil ? 10 : NodTokens.Space.m,
-          .thinking(thinking, isOpen: isOpen))
-        last = nil
       case .review(let hunks):
         made.add(block.id, gap: NodTokens.Space.m, .review(hunks))
         last = nil
@@ -459,6 +456,7 @@ extension NodRowBuilder {
         last = nil
       }
     }
+    made.isAfterText = last != nil
   }
 
   private func addEnd(
@@ -467,13 +465,12 @@ extension NodRowBuilder {
   ) {
     let turn = made.turn
     let isNewest = place.isNewest
-    if let activity, !turn.items.contains(where: Self.isRunningTool), !turn.isWaiting {
+    if let activity, !made.saysNow, !turn.isWaiting {
       let thought = turn.runningThought
       made.add(
-        "status", gap: NodTokens.Space.m,
+        "status", gap: made.isAfterText ? NodTokens.Space.m : 10,
         .status(
-          thought == nil ? activity : "Thinking", since: thought?.startedAt ?? turn.startedAt,
-          callID: nil))
+          thought == nil ? activity : "Thinking", since: thought?.startedAt ?? turn.startedAt))
     }
     let isStopped = turn.wasStopped || turn.wasInterrupted
     if !sources.isEmpty {
@@ -534,43 +531,27 @@ extension NodRowBuilder {
     }
   }
 
-  /// The line, the steps under it when it is open, and the ones that never fold: a failure
-  /// and whatever is running now.
+  /// The line, and every step under it once the person opened it.
   private func rows(for activity: NodActivity, in turn: NodTranscript.Turn, gap: CGFloat)
     -> [NodRow]
   {
     let prefix = "\(turn.number)."
-    let id = prefix + activity.id
-    let isOpen = opensEverything || folds[id] ?? activity.isLatest
-    var rows: [NodRow] = []
-    func add(_ id: String, indent: CGFloat = 0, _ content: NodRow.Content) {
+    let isOpen = isOpened(prefix + activity.id)
+    var rows = [
+      NodRow(
+        id: prefix + activity.id, turn: turn.number, gap: gap, isDimmed: turn.isCompacted,
+        content: .activity(activity, isOpen: isOpen))
+    ]
+    guard isOpen, activity.canOpen else { return rows }
+    for (index, step) in activity.steps.enumerated() {
+      let id = prefix + step.id
       rows.append(
         NodRow(
-          id: id, turn: turn.number, gap: rows.isEmpty ? gap : 0, indent: indent,
-          isDimmed: turn.isCompacted, content: content))
-    }
-    if !activity.finished.isEmpty || !turn.isRunning {
-      add(id, .activity(activity, isOpen: isOpen))
-    }
-    for step in activity.steps {
-      if step.isRunning, turn.isRunning { continue }
-      guard isOpen || step.isFailed else { continue }
-      let stepID = prefix + step.id
-      add(stepID, indent: 20, .step(step, isOpen: folds[stepID] ?? step.isFailed))
-    }
-    if turn.isRunning {
-      for step in activity.steps where step.isRunning {
-        guard let card = step.tool else { continue }
-        let text = NodStepText(card.call)
-        rows.append(
-          NodRow(
-            id: prefix + step.id + ".now", turn: turn.number,
-            gap: rows.isEmpty ? gap : NodTokens.Space.s,
-            content: .status(
-              [text.running, text.subject].filter { !$0.isEmpty }.joined(separator: " "),
-              since: card.startedAt ?? turn.startedAt,
-              callID: NodToolVerb(card.call) == .shell ? card.call.callID : nil)))
-      }
+          id: id, turn: turn.number, gap: index == 0 ? NodTokens.Space.s : 0,
+          isDimmed: turn.isCompacted,
+          content: .step(
+            step, isOpen: isOpened(id),
+            NodFramePlace(isFirst: index == 0, isLast: index == activity.steps.count - 1))))
     }
     return rows
   }
@@ -592,15 +573,10 @@ extension NodRowBuilder {
     Set(
       rows.compactMap { row in
         switch row.content {
-        case .activity, .step, .thinking, .checklist, .sources: return row.id
+        case .activity, .step, .checklist, .sources: return row.id
         default: return nil
         }
       })
-  }
-
-  private static func isRunningTool(_ item: NodTranscript.Item) -> Bool {
-    if case .tool(let card) = item { return card.status == .running }
-    return false
   }
 
   private static func answer(of turn: NodTranscript.Turn) -> NodTranscript.Message? {

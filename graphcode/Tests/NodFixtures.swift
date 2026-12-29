@@ -36,6 +36,8 @@ struct NodLog {
     return record
   }
 
+  mutating func pass(_ seconds: TimeInterval) { clock += seconds }
+
   var jsonLines: Data {
     let encoder = NodProtocol.makeEncoder()
     return records.reduce(into: Data()) { data, record in
