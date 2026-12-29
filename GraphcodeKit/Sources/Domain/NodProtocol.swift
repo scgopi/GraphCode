@@ -342,6 +342,8 @@ public enum NodEvent: Equatable, Sendable {
     /// The engine's own conversation id — what `--resume` takes.
     public var conversationID: String
     public var resumed: Bool
+    /// Another conversation in the process that was running already.
+    public var sameRun: Bool?
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {
@@ -423,6 +425,12 @@ public enum NodEvent: Equatable, Sendable {
     /// Allowlisted or read-only asks may be answered from the canvas card; anything else
     /// opens the chat so the human sees what led to it.
     public var answerableFromCard: Bool
+  }
+
+  /// "Always" was taken back for this.
+  public struct PermissionForgotten: Codable, Equatable, Sendable {
+    public var kind: NodPermissionKind
+    public var subject: String
   }
 
   public struct PermissionResolved: Codable, Equatable, Sendable {
@@ -623,6 +631,7 @@ public enum NodEvent: Equatable, Sendable {
   case hunkResolved(HunkResolved)
   case permissionAsked(PermissionAsked)
   case permissionResolved(PermissionResolved)
+  case permissionForgotten(PermissionForgotten)
   case permissionDecided(PermissionDecided)
   case goalCheck(GoalCheck)
   case turnEnded(TurnEnded)
@@ -696,6 +705,16 @@ public enum NodCommand: Equatable, Sendable {
     public init(askID: String, decision: NodPermissionDecision) {
       self.askID = askID
       self.decision = decision
+    }
+  }
+
+  public struct ForgetPermission: Codable, Equatable, Sendable {
+    public var kind: NodPermissionKind
+    public var subject: String
+
+    public init(kind: NodPermissionKind, subject: String) {
+      self.kind = kind
+      self.subject = subject
     }
   }
 
@@ -839,6 +858,7 @@ public enum NodCommand: Equatable, Sendable {
   case stop
   case resolveHunk(ResolveHunk)
   case resolvePermission(ResolvePermission)
+  case forgetPermission(ForgetPermission)
   case runPlan(RunPlan)
   case fork(Fork)
   case sendDraft(SendDraft)

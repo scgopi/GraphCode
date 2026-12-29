@@ -76,9 +76,65 @@ struct NodWorkRenderTests {
     var unlisted = NodLog.working
     unlisted.ask("a1", kind: "mcpTool", subject: "tracker.create_issue", reason: "")
     try await render("permission-until-restart", width: 940, height: 520, pane(unlisted))
+  }
+
+  private static let script =
+    "python3 - <<'PY'\nfrom pathlib import Path\nfor path in Path('.').glob('*.log'):\n"
+    + "  lines = path.read_text().splitlines()\n  print(path.name, len(lines))\nPY"
+
+  @Test
+  func whatAlwaysLeavesBehind() async throws {
+    var asked = NodLog.working
+    asked.ask("p1", subject: Self.script, reason: "Reads files outside this folder.")
     try await render(
-      "permission-until-restart-open", width: 940, height: 520,
-      pane(unlisted) { $0.card = NodCardDraft(id: "a1", rule: 0) })
+      "always-1-card", width: 940, height: 560, pane(asked) { $0.projectPath = "/work/graphcode" })
+    try await render(
+      "always-1-card-narrow", width: 420, height: 620,
+      pane(asked) { $0.projectPath = "/work/graphcode" })
+    var two = NodLog.working
+    two.ask("p1", subject: "cd app\nswift test --filter Relay", reason: "")
+    try await render(
+      "always-2-rules-script", width: 940, height: 520,
+      pane(two) { $0.card = NodCardDraft(id: "p1", rule: 0, showsCommand: true) })
+
+    var folded = NodLog.working
+    var kept: [String: NodKeptAlways] = [:]
+    let long = "rsync -a --delete --exclude node_modules build/output/ staging/releases/current/"
+    for (id, kind, subject) in [
+      ("p1", "shell", Self.script), ("p2", "shell", "make bundle"), ("p3", "shell", long),
+      ("p4", "shell", "swift test --filter Relay"), ("p5", "mcpTool", "tracker/create_issue"),
+      ("p6", "shell", "make lint"), ("p7", "shell", "make clean"),
+    ] {
+      folded.ask(id, kind: kind, subject: subject, reason: "")
+      folded.add("permissionResolved", ["askID": id, "decision": "alwaysAllow"])
+      let ask = try #require(folded.transcript.ask(id: id))
+      let receipt = NodRuleReceipt(pattern: subject)
+      kept["1:\(id)"] = NodKeptAlways(
+        rule: NodAlwaysRule.rules(for: ask).last, receipts: id == "p6" ? [] : [receipt])
+    }
+    folded.add("permissionForgotten", ["kind": "shell", "subject": "make clean"])
+    for (name, width) in [("always-folded", 940.0), ("always-folded-narrow", 420.0)] {
+      try await render(
+        name, width: width, height: 620, pane(folded) { $0.keptAlways = kept })
+    }
+    let card = try #require(folded.transcript.permission { $0.ask.askID == "p1" })
+    var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased)
+    state.transcript = folded.transcript
+    state.keptAlways = kept
+    try await render(
+      "always-folded-open", width: 700, height: 200,
+      NodAlwaysLine(
+        card: card, store: Store(initialState: state) { NodChatFeature() }, isOpen: .constant(true)
+      )
+      .padding(20).background(NodStyle.paneBackground))
+    try await render(
+      "always-settings", width: 560, height: 150,
+      Form {
+        NodAllowedRow(pattern: "= " + Self.script, project: "/work/graphcode") {}
+        NodAllowedRow(pattern: "swift test *", project: "/work/graphcode") {}
+        NodAllowedRow(pattern: "= swift build && make") {}
+      }
+      .formStyle(.grouped))
   }
 
   @Test

@@ -13,7 +13,7 @@ private actor CommandSink {
 extension NodLog {
   static let allCommands = [
     "checkGoal", "stopHelpers", "answerQuestion", "resolveConflict", "setMode", "setEffort",
-    "editQueued", "holdQueued", "removeQueued", "sendQueuedNow",
+    "editQueued", "holdQueued", "removeQueued", "sendQueuedNow", "forgetPermission",
   ]
 
   mutating func options(
@@ -307,7 +307,11 @@ struct NodWorkCardTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodClient.send = { _, command in await sink.append(command) }
-      $0.nodSettings.addAllowlistPattern = { rule, _ in rules.withValue { $0.append(rule) } }
+      $0.date.now = Date()
+      $0.nodSettings.addAllowlistPattern = { rule, project in
+        rules.withValue { $0.append(rule) }
+        return NodRuleReceipt(pattern: rule, project: project)
+      }
     }
     store.exhaustivity = .off
     return store

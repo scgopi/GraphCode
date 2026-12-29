@@ -175,8 +175,11 @@ extension DependencyValues {
 struct NodSettingsClient: Sendable {
   var current: @Sendable () -> NodSettings
   /// "Always in <project>": the runtime keeps it for the session only; the shell allowlist
-  /// is what makes it outlive the run.
-  var addAllowlistPattern: @Sendable (_ pattern: String, _ project: String?) async -> Void
+  /// is what makes it outlive the run. `nil` when it was on the list already.
+  var addAllowlistPattern:
+    @Sendable (_ pattern: String, _ project: String?) async -> NodRuleReceipt?
+  /// Whether the entry is off the list. It stays when somebody else added it too.
+  var takeBackPattern: @Sendable (NodRuleReceipt) async -> Bool = { _ in true }
   /// The composer's edit-policy chip, kept for every Nod loop after this one.
   var setEditPolicy: @Sendable (NodSettings.EditPolicy) async -> Void
   /// Whether this engine has a key or a login to use.
@@ -213,9 +216,10 @@ extension NodSettingsClient: DependencyKey {
   static let liveValue = NodSettingsClient(
     current: { GraphcodeSettingsStore.load().nod },
     addAllowlistPattern: { pattern, project in
-      await MainActor.run {
-        _ = SettingsModel.shared.settings.nod.addAllowlistPattern(pattern, project: project)
-      }
+      await MainActor.run { SettingsModel.shared.allowInNod(pattern, project: project) }
+    },
+    takeBackPattern: { receipt in
+      await MainActor.run { SettingsModel.shared.takeBackInNod(receipt) }
     },
     setEditPolicy: { policy in
       await MainActor.run { SettingsModel.shared.settings.nod.editsInWorktree = policy }
@@ -235,7 +239,7 @@ extension NodSettingsClient: DependencyKey {
     })
 
   static let testValue = NodSettingsClient(
-    current: { NodSettings() }, addAllowlistPattern: { _, _ in }, setEditPolicy: { _ in },
+    current: { NodSettings() }, addAllowlistPattern: { _, _ in nil }, setEditPolicy: { _ in },
     openNodSettings: {})
 }
 

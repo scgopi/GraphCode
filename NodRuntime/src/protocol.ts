@@ -86,7 +86,7 @@ export interface NodQueued {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean }
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin }
   | {
       type: "userMessage";
@@ -127,6 +127,8 @@ export type NodEvent =
       answerableFromCard: boolean;
     }
   | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  /** An "always" was taken back: the next one like it is asked about again. */
+  | { type: "permissionForgotten"; kind: NodPermissionKind; subject: string }
   | {
       type: "permissionDecided";
       kind: NodPermissionKind;
@@ -188,6 +190,7 @@ export type NodCommand =
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
+  | { type: "forgetPermission"; kind: NodPermissionKind; subject: string }
   /** `composite` only notes that the app made loops of the plan, `nodeID` being the one that holds them. */
   | { type: "runPlan"; planID: string; steps: NodPlanStep[]; mode: "here" | "composite"; loops?: number; nodeID?: string }
   | { type: "fork"; messageID: string }
@@ -217,7 +220,7 @@ export type NodCommand =
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh",
+  "startFresh", "forgetPermission",
 ];
 
 /**
@@ -230,6 +233,7 @@ export function wireDate(date: Date): string {
 
 const deliveries = new Set(["queue", "steer"]);
 const hunkDecisions = new Set(["accept", "reject", "comment"]);
+const permissionKinds = new Set(["shell", "network", "editOutsideWorktree", "messageLoop", "mcpTool"]);
 const permissionDecisions = new Set(["allowOnce", "alwaysAllow", "deny"]);
 const conflictDecisions = new Set(["wait", "change", "cancel"]);
 const modes = new Set(["work", "plan"]);
@@ -326,6 +330,8 @@ export function parseCommand(line: string): NodCommand {
         askID: str("askID"),
         decision: oneOf<NodPermissionDecision>("decision", permissionDecisions),
       };
+    case "forgetPermission":
+      return { type: "forgetPermission", kind: oneOf<NodPermissionKind>("kind", permissionKinds), subject: str("subject") };
     case "runPlan": {
       if (!Array.isArray(o.steps)) throw new Error("runPlan: missing steps");
       const mode = str("mode");

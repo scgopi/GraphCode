@@ -170,6 +170,12 @@ export class PermissionGate {
     ask.resolve(decision);
   }
 
+  /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
+  forget(kind: NodPermissionKind, subject: string): void {
+    this.sessionAllowed.delete(key(kind, subject));
+    this.options.log.append({ type: "permissionForgotten", kind, subject });
+  }
+
   /** A stopped turn takes its open asks with it. */
   denyAll(): void {
     this.stops += 1;

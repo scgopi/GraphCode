@@ -33,7 +33,9 @@ struct NodPermissionCard: View {
       NodCardButton(title: "Allow once", key: "1", weight: .primary) {
         store.send(.permissionDecided(askID: ask.askID, .allowOnce))
       }
-      NodCardButton(title: always, key: "2") { store.send(.card(.alwaysTapped)) }
+      NodCardButton(title: always, key: "2", hint: coverage ?? "") {
+        store.send(.card(.alwaysTapped))
+      }
       NodCardButton(title: "Deny", key: "3", weight: .plain) {
         store.send(.permissionDecided(askID: ask.askID, .deny))
       }
@@ -43,29 +45,24 @@ struct NodPermissionCard: View {
       }
     }
     .padding(.top, 14)
+    if let coverage {
+      // The button already says it as its hint.
+      NodCardHint(text: coverage, lines: nil).fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 8)
+        .accessibilityHidden(true)
+    }
   }
 
-  private static let untilRestart = "Allow until Nod restarts"
+  private var coverage: String? {
+    NodAlwaysWords.coverage(ask, project: store.projectPath == nil ? nil : projectName)
+  }
 
   private var always: String {
-    if NodAlwaysRule.rules(for: ask).isEmpty { return Self.untilRestart }
+    if NodAlwaysRule.rules(for: ask).isEmpty { return NodAlwaysWords.untilRestart }
     return store.projectPath == nil ? "Always allow" : "Always in \(projectName)"
   }
 
-  private var subject: some View {
-    Text(ask.subject)
-      .font(.nod(size: 13, design: .monospaced))
-      .lineSpacing(4)
-      .foregroundStyle(NodStyle.ink)
-      .textSelection(.enabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .background(
-        RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-          .fill(NodTokens.Palette.surfaceGround))
-  }
+  private var subject: some View { NodCommandText(text: ask.subject) }
 
   private var reason: String {
     store.editPolicy == .auto ? "Auto asks: \(ask.reason)" : ask.reason
@@ -85,29 +82,32 @@ struct NodPermissionCard: View {
   @ViewBuilder
   private func always(_ chosen: Int) -> some View {
     let rules = NodAlwaysRule.rules(for: ask)
-    NodNeedsYou(text: rules.isEmpty ? Self.untilRestart : "Always allow")
+    NodNeedsYou(text: "Always allow")
     NodCardTitle(text: "What may run without asking?")
-    if rules.isEmpty {
-      subject.padding(.top, 12)
-      NodCardWords("Nod will ask again after a restart.").padding(.top, 10)
-    } else {
-      VStack(alignment: .leading, spacing: 8) {
-        ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
-          NodRadioRow(isOn: index == chosen, title: rule.title, code: rule.command) {
+    VStack(alignment: .leading, spacing: 8) {
+      ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
+        HStack(spacing: 4) {
+          NodRadioRow(isOn: index == chosen, title: rule.title, code: rule.code) {
             store.send(.card(.ruleChosen(index)))
+          }
+          if rule.code == nil {
+            NodCardLink(title: draft.showsCommand ? "Hide" : "Show") {
+              store.send(.card(.commandToggled))
+            }
           }
         }
       }
-      .padding(.top, 12)
-      NodCardWords(
-        store.projectPath == nil
-          ? "For every Nod loop on this Mac. You can undo it in Settings."
-          : "For every Nod loop in \(projectName). You can undo it in Settings."
-      )
-      .padding(.top, 10)
     }
+    .padding(.top, 12)
+    if draft.showsCommand { subject.padding(.top, 10) }
+    NodCardWords(
+      store.projectPath == nil
+        ? "For every Nod loop on this Mac. You can undo it in Settings."
+        : "For every Nod loop in \(projectName). You can undo it in Settings."
+    )
+    .padding(.top, 10)
     HStack(spacing: 8) {
-      NodCardButton(title: rules.isEmpty ? "Allow" : "Allow and remember", weight: .primary) {
+      NodCardButton(title: "Allow and remember", weight: .primary) {
         store.send(.card(.ruleAccepted))
       }
       NodCardButton(title: "Back", weight: .plain) { store.send(.card(.ruleCancelled)) }
@@ -131,7 +131,7 @@ struct NodPermissionCard: View {
 struct NodRadioRow: View {
   let isOn: Bool
   let title: String
-  let code: String
+  let code: String?
   let action: () -> Void
 
   var body: some View {
@@ -143,18 +143,20 @@ struct NodRadioRow: View {
         }
         .frame(width: 13, height: 13)
         Text(title).font(.nod(size: 15)).foregroundStyle(NodStyle.body).fixedSize()
-        Text(code)
-          .font(.nod(size: 13, design: .monospaced))
-          .foregroundStyle(NodStyle.ink)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .padding(.horizontal, 5)
-          .padding(.vertical, 2)
-          .background(
-            RoundedRectangle(cornerRadius: NodTokens.Radius.chip)
-              .fill(NodTokens.Palette.surfaceMenu)
-          )
-          .help(code)
+        if let code {
+          Text(code)
+            .font(.nod(size: 13, design: .monospaced))
+            .foregroundStyle(NodStyle.ink)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+              RoundedRectangle(cornerRadius: NodTokens.Radius.chip)
+                .fill(NodTokens.Palette.surfaceMenu)
+            )
+            .help(code)
+        }
       }
       .contentShape(Rectangle())
     }
@@ -436,9 +438,6 @@ struct NodAnsweredLines: View {
     let time = card.decidedAt.map { ", " + NodMoment.time($0) } ?? ""
     switch card.decision {
     case .deny: return Text("You denied \(subject)\(time)")
-    case .alwaysAllow where NodAlwaysRule.rules(for: card.ask).isEmpty:
-      return Text("You allow \(subject) until Nod restarts\(time)")
-    case .alwaysAllow: return Text("You always allow \(subject)\(time)")
     default: return Text("You allowed \(subject) once\(time)")
     }
   }
