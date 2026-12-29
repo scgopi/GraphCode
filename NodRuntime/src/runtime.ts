@@ -955,9 +955,9 @@ export class NodRuntime {
           this.checklist.call(callID, tool, input);
           return;
         }
-        const { title, activity } = describeTool(tool, input);
+        const { title, activity, purpose, command } = describeTool(tool, input);
         this.toolStarts.set(callID, { tool, at: Date.now() });
-        log.append({ type: "toolCall", turn, callID, tool, title });
+        log.append({ type: "toolCall", turn, callID, tool, title, purpose, command });
         log.append({ type: "activity", line: `${capitalize(activity)} · turn ${turn}` });
         void presence.presence("busy", activity);
       },

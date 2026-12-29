@@ -74,6 +74,11 @@ struct NodLinkButtonStyle: ButtonStyle {
   }
 }
 
+extension View {
+  /// A tick box without the system's color.
+  func nodCheckbox() -> some View { toggleStyle(.checkbox).tint(NodStyle.focus) }
+}
+
 /// Marks a part of a picture or a page. Dark beside light, as what is under it can be either.
 struct NodPickFrame: View {
   let radius: CGFloat

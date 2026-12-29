@@ -354,7 +354,7 @@ describe("what it may do", () => {
   test("a command in another folder is asked about with that folder, also one that is allowed here", async () => {
     const other = folder("it's other ");
     const turn = new Function(`return async ({ tool, say, cwd }) => {
-      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd });
+      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd, toolSummary: "Check it" });
       await tool("c2", "run_command", { CommandLine: "npm test", Cwd: ${JSON.stringify(other)} });
       say("done");
     }`)() as AgyStandIn["turn"];
@@ -362,6 +362,7 @@ describe("what it may do", () => {
     const asked = `cd '${other.replaceAll("'", `'\\''`)}' && npm test`;
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([asked]);
     expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", expect.stringContaining("cd '")]);
+    expect(c.of("toolCall").map(({ purpose }) => purpose)).toEqual(["Check it", undefined]);
   });
 
   test("a call of another conversation gets nothing", async () => {

@@ -376,7 +376,7 @@ extension NodMessageEditingTests {
   @Test(arguments: [false, true])
   func aBubbleIsAsWideAsItsWordsAndKeepsItsDistance(isNarrow: Bool) throws {
     let style = NodMarkdownStyle(isNarrow: isNarrow)
-    let width: CGFloat = isNarrow ? 380 : 860
+    let width: CGFloat = isNarrow ? 380 : NodTokens.Width.block
     func bubble(_ text: String) throws -> NSRect {
       let prompt = NodEvent.UserMessage(
         id: "u", text: text, delivery: .queue, attachments: [], fromNodeID: nil)

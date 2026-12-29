@@ -676,7 +676,7 @@ function mcpCall(tool: string, args: Params): { server: string; tool: string; in
 function shown(tool: string, args: Params, cwd: string): [string, unknown] {
   const mcp = mcpCall(tool, args);
   if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, mcp.input];
-  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd) }];
+  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd), description: args.toolSummary }];
   if (tool === "read_file") return ["read", { path: String(args.Path) }];
   if (EDITS.has(tool)) return ["edit", { path: String(args.Path) }];
   return [tool, args];

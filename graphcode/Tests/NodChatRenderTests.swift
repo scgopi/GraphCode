@@ -161,7 +161,7 @@ struct NodChatRenderTests {
     let pane = NodChatPaneView(
       store: store(.monetization) {
         $0.isGoalExpanded = true
-        $0.folds = ["1.act:tool:c3": true, "1.tool:c3": true]
+        $0.folds = ["1.act:tool:c1": true, "1.tool:c3": true]
       }, projectName: "graphcode")
     try await render("2-goal-open-tool-open", width: 900, height: 1300, pane)
   }

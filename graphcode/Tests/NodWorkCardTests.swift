@@ -224,7 +224,7 @@ struct NodPromptOfTurnTests {
 @Suite
 struct NodWorkTranscriptTests {
   @Test
-  func thinkingBetweenTwoTextsIsOneLineBeforeItsSteps() throws {
+  func thinkingBetweenTwoTextsIsAmongTheSteps() throws {
     var log = NodLog.working
     log.think("t1", turn: 1, "First ", final: false)
     log.think("t1", turn: 1, "thought", ms: 3_000)
@@ -236,15 +236,14 @@ struct NodWorkTranscriptTests {
     log.endTurn(1)
     let turn = try #require(log.transcript.turns.last)
     let blocks = NodChatPresentation.blocks(for: turn)
-    guard case .thinking(let thinking) = blocks.first, case .activity(let activity) = blocks[1]
-    else {
-      Issue.record("thinking and one activity expected, got \(blocks.map(\.id))")
+    guard case .activity(let activity) = blocks.first else {
+      Issue.record("one line expected, got \(blocks.map(\.id))")
       return
     }
-    #expect(thinking.text == "First thought\n\nSecond")
-    #expect(thinking.seconds == 5)
-    #expect(activity.steps.count == 2)
-    #expect(blocks.count == 3)
+    #expect(
+      activity.steps.map(\.title) == ["First thought", "Read A.swift", "Second", "Read B.swift"])
+    #expect(activity.parts.first?.text == "Read 2 files")
+    #expect(blocks.count == 2)
   }
 
   @Test
