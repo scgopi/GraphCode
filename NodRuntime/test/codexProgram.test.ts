@@ -340,6 +340,25 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     return c;
   }
 
+  test("commands can write in the chat's own temporary folder, and in no other", async () => {
+    const saved = (c: ReturnType<typeof codex>) => readFileSync(join(c.stateDir, "temporary-folder"), "utf8").trim();
+    const other = `/tmp/nod-other-${process.pid}`;
+    const c = await go(inAuto([shell("mktemp; echo own > $TMPDIR/own.txt"), shell(`touch ${other}; touch $TMPDIR/../nod-beside-${process.pid}`), shell("/usr/bin/git --version"), { say: "done" }]));
+    const mine = saved(c);
+    expect(c.outputs().join()).toContain(`${mine}/tmp.`);
+    expect(readFileSync(join(mine, "own.txt"), "utf8")).toBe("own\n");
+    expect([existsSync(other), existsSync(join(mine, `../nod-beside-${process.pid}`))]).toEqual([false, false]);
+    expect(c.outputs().join()).not.toContain("couldn't create cache file");
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  test("in Ask a command writes in the temporary folder only after a yes", async () => {
+    const c = await go(codex([shell("echo x > $TMPDIR/x.txt")], { permission: () => "deny" }));
+    expect(existsSync(join(readFileSync(join(c.stateDir, "temporary-folder"), "utf8").trim(), "x.txt"))).toBe(false);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
   test("works in the project without asking, and shows each edit as it was made", async () => {
     const c = inAuto([shell("touch in.txt"), patch("*** Update File: a.txt\n@@\n line 1\n-line 2\n+two\n line 3\n*** Delete File: b.txt\n*** Update File: c.txt\n*** Move to: d/e.txt\n@@\n-line 30\n+end\n*** Add File: new.txt\n+hello")]);
     for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(c.path(name), lines);

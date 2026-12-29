@@ -11,12 +11,12 @@ type Params = Record<string, any>;
  * delete in the project; Codex's reviewer decides on all else. Only turns are told of Auto: a
  * conversation opened with leave to write makes Codex trust the project's own settings and rules.
  */
-export function approvalsOf(approvals: Approvals): Params {
+export function approvalsOf(approvals: Approvals, temporaryFolder?: string): Params {
   if (approvals === "ask") return { approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly", networkAccess: false } };
   return {
     approvalPolicy: "on-request",
     approvalsReviewer: "auto_review",
-    sandboxPolicy: { type: "workspaceWrite", networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: true, excludeSlashTmp: true },
+    sandboxPolicy: { type: "workspaceWrite", networkAccess: false, writableRoots: temporaryFolder ? [temporaryFolder] : [], excludeTmpdirEnvVar: true, excludeSlashTmp: true },
   };
 }
 

@@ -14,6 +14,7 @@ import { namesOf, realPath } from "./permissions";
 import { stopProcessesSince } from "./processes";
 import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
+import { temporaryEnvironment } from "./temporaryFolder";
 import { summarizeResult } from "./tools";
 
 type Params = Record<string, any>;
@@ -45,6 +46,7 @@ const BEGINNING = "beginning";
 
 const NOTES = `[graphcode] How commands and edits work here:
 - Commands run in a sandbox that cannot use the network. Unless approvals are reviewed automatically, it cannot write files either. For a command that has to do what the sandbox forbids, set sandbox_permissions to "require_escalated" from the start. A command that hides a failure (for example with "|| true") would otherwise do nothing and look as if it had worked.
+- When approvals are reviewed automatically, commands can write in the project and in this chat's own temporary folder, which TMPDIR names. They cannot write in /tmp.
 - The human approves commands and reviews edits, or has Codex's own reviewer do it. When the human was asked, a message says so. Change files with apply_patch, never with a shell command, so that they see the change.
 - When a command or an edit is declined, the reason follows as a message. An edit may have been accepted in part: read the file again before you go on.`;
 
@@ -83,6 +85,7 @@ export class CodexEngine extends InstalledEngine {
   private steering: Promise<void> = Promise.resolve();
   private plans = 0;
   private toldProblem?: string;
+  private temporaryFolder?: string;
   private approvals: Approvals = "ask";
   /** What the person was asked about and allowed, until the agent hears of it. */
   private answered: string[] = [];
@@ -112,7 +115,8 @@ export class CodexEngine extends InstalledEngine {
     const { home } = this;
     prepareCodexHome(home);
     await this.signIn.prepare(home);
-    const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...this.signIn.environment, CODEX_HOME: home });
+    this.temporaryFolder = this.start_?.temporaryFolder?.();
+    const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...temporaryEnvironment(this.temporaryFolder), ...this.signIn.environment, CODEX_HOME: home });
     rpc.onNotification = (method, params) => this.hear(method, params);
     rpc.onRequest = (method, params) => this.decide(method, params);
     rpc.onLost = (reason) => this.end(rpc, reason);
@@ -312,7 +316,7 @@ export class CodexEngine extends InstalledEngine {
         input: turnInput(text, attachments, this.start_.cwd),
         model: this.model === "default" ? undefined : this.model,
         ...(this.effort ? { effort: this.effort } : {}),
-        ...approvalsOf(approvals),
+        ...approvalsOf(approvals, this.temporaryFolder),
       });
       this.began(turn.id);
     };
