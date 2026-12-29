@@ -311,12 +311,10 @@ export class ClaudeEngine implements Engine {
   }
 
   /** What is left after shortening is otherwise only known with the next answer. */
-  private async recount({ callbacks }: ActiveTurn, fallback = 0): Promise<void> {
-    const before = this.contextTokens;
-    const left = (await this.askContext())?.total || fallback;
-    // An answer that came meanwhile has the newer number.
-    if (left <= 0 || this.contextTokens !== before) return;
-    this.contextTokens = left;
+  private async recount({ callbacks }: ActiveTurn): Promise<void> {
+    const { total = 0 } = (await this.askContext()) ?? {};
+    if (total <= 0) return;
+    this.contextTokens = total;
     callbacks.usage(this.usageReport());
   }
 
@@ -454,7 +452,7 @@ export class ClaudeEngine implements Engine {
         else if (message.subtype === "compact_boundary") {
           this.endMark = undefined;
           turn?.callbacks.compacted();
-          if (turn) this.recounting = this.recount(turn, message.compact_metadata?.post_tokens);
+          if (turn) this.recounting = this.recount(turn);
         }
         else if (message.subtype === "task_started" && message.task_type === "local_agent" && !message.skip_transcript) {
           this.helpers.set(message.task_id, message.tool_use_id ?? "");

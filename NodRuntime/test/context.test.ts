@@ -41,6 +41,16 @@ describe("how full a Claude chat is", () => {
     expect(Math.max(...used(second))).toBeCloseTo(0.25, 2);
   });
 
+  test("is measured against the window of a model that was just chosen", async () => {
+    const { c } = await claude("haiku", () => ({ say: "ok", tokens: { input: 150_000 } }));
+    await c.say("MAIN one");
+    expect(used(c).at(-1)).toBeCloseTo(0.75, 2);
+    await c.runtime.handle({ type: "setModel", model: "sonnet" });
+    const before = used(c).length;
+    await c.say("MAIN two");
+    expect(Math.max(...used(c).slice(before))).toBeCloseTo(0.15, 2);
+  });
+
   test("does not take the smaller window of a helper's model, which had it shortened at a quarter", async () => {
     let isStarted = false;
     const { c, summaries } = await claude("sonnet", (request) => {
