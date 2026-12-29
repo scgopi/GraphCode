@@ -113,10 +113,14 @@ export class AntigravityEngine extends AcpEngine {
       offered: new Map(),
       aside: new Map(),
       close: async () => {
-        await rpc.close();
-        gate.stop();
-        home.leave();
-        await commands.end();
+        try {
+          await rpc.close();
+          gate.stop();
+          home.leave();
+        } catch {
+          // A later start sweeps the folder; the commands have to end now.
+        }
+        if (!(await commands.end(this.options.patienceMs))) this.onProblem?.(MAY_STILL_RUN);
       },
     };
     listenAside(running);
@@ -553,6 +557,8 @@ export class AntigravityEngine extends AcpEngine {
   }
 }
 
+const MAY_STILL_RUN =
+  "Antigravity is gone, and Nod could not find out whether a command it started still runs. Nod ended none. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>
