@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { NodCommand, NodEvent, NodEventRecord } from "../src/protocol";
@@ -16,8 +16,12 @@ interface Launch {
 
 setDefaultTimeout(30_000);
 const started: Bun.Subprocess[] = [];
-afterEach(() => {
-  for (const child of started.splice(0)) child.kill("SIGKILL");
+const roots: string[] = [];
+afterEach(async () => {
+  const ended = started.splice(0);
+  for (const child of ended) child.kill("SIGKILL");
+  await Promise.all(ended.map((child) => child.exited));
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 const linesOf = <T>(path: string): T[] =>
@@ -27,6 +31,7 @@ const linesOf = <T>(path: string): T[] =>
 function loop() {
   // A socket's path has to stay short.
   const root = mkdtempSync("/tmp/nod-co-");
+  roots.push(root);
   const state = join(root, "s");
   const work = join(root, "w");
   mkdirSync(state);
@@ -430,7 +435,7 @@ describe("ended at every step", () => {
         JSON.stringify({ engine: "claude", model: "m", conversationID: "conv-1", waiting: { queue: texts.map((text) => ({ id: text, text, origin: "queue", attachments: [] })) } }),
       );
       await nod.start({ resume: true, die });
-      const ended = await Promise.race([nod.exited().then(() => true), nod.until("done or ended", () => nod.all("turnEnded").length === 3).then(() => false)]).catch(() => true);
+      const ended = await Promise.race([nod.exited().then(() => true), nod.until(`done or ended, ${die}`, () => nod.all("turnEnded").length === 3).then(() => false)]);
       const cutAt = nod.received().length;
       if (!ended) await nod.end(signal);
       await nod.exited();
