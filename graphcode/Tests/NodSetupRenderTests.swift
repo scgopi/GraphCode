@@ -15,7 +15,9 @@ import Testing
     .appending(path: ".build/nod-renders")
 
   final class Box: @unchecked Sendable {
-    var settings = NodSettings(shellAllowlist: ["swift test *", "make lint", "git status|diff|log"])
+    var settings = NodSettings(shellAllowlist: [
+      "swift test *", "make lint", "= ls *.log | head -5",
+    ])
   }
 
   static func setupModel(

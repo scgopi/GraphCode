@@ -115,6 +115,8 @@ export class ClaudeEngine implements Engine {
   private consumer?: Promise<void>;
   private effort?: NodEffort;
   private words = "";
+  /** Where the shell stood when a tool was about to run, by the tool's use. */
+  private shellFolders = new Map<string, string>();
   /** The helpers at work, each with the tool call that started it. */
   private helpers = new Map<string, string>();
   private thinkingBlocks = 0;
@@ -195,7 +197,7 @@ export class ClaudeEngine implements Engine {
       // Only what Nod mounts: the project's .mcp.json minus disabledMCPServers, read by the runtime.
       mcpServers: start.mcp ? claudeMcpServers(start.mcp) : {},
       strictMcpConfig: true,
-      canUseTool: (tool, input, { signal }) => this.canUseTool(tool, input, signal),
+      canUseTool: (tool, input, { signal, toolUseID }) => this.canUseTool(tool, input, toolUseID, signal),
       hooks: {
         PreToolUse: [{ hooks: [this.preToolUse] }],
         PostToolUse: [{ hooks: [this.postToolUse] }],
@@ -303,6 +305,7 @@ export class ClaudeEngine implements Engine {
       return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } };
     }
     if (FREE_TOOLS.has(input.tool_name)) return {};
+    if (input.cwd) this.shellFolders.set(input.tool_use_id, input.cwd);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -318,11 +321,14 @@ export class ClaudeEngine implements Engine {
     return steer ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steer } } : {};
   };
 
-  private async canUseTool(tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<PermissionResult> {
+  private async canUseTool(tool: string, input: Record<string, unknown>, id: string, signal: AbortSignal): Promise<PermissionResult> {
     const turn = this.turn;
     if (!turn) return { behavior: "deny", message: "No turn is running." };
     if (tool === "AskUserQuestion") return askQuestions(input, turn.callbacks);
     const request = toolRequest(tool, input, this.start_!.cwd);
+    const cwd = this.shellFolders.get(id);
+    this.shellFolders.delete(id);
+    if (cwd !== undefined && request?.intent.kind === "shell") request.intent.cwd = cwd;
     if (!request) return { behavior: "deny", message: `Nod does not know the tool ${tool}, so it was not run.` };
     const aborted = new Promise<PermissionResult>((resolve) =>
       signal.addEventListener("abort", () => resolve({ behavior: "deny", message: "The turn was stopped." }), { once: true }),

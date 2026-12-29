@@ -491,7 +491,7 @@ export class CodexEngine extends InstalledEngine {
     const shown = shownCommand(command, cwd, this.start_.cwd);
     // An approved command runs in the sandbox first. When that stops it, Codex asks once more to leave it.
     if (String(approvalId ?? "").startsWith("sandbox-retry:") && this.approved.get(itemId) === shown) return "accept";
-    const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown) });
+    const verdict = await turn.callbacks.authorize({ intent: commandIntent(shown, this.start_.cwd) });
     if (verdict.allow) {
       this.approved.set(itemId, shown);
       turn.commandsSince ??= Date.now();

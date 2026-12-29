@@ -2,6 +2,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
+import { sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
+import { routineRead, type ReadContext } from "./routineReads";
 import { planToolName, serverName } from "./mcp";
 import type { NodPermissionDecision, NodPermissionKind } from "./protocol";
 import type { Ask, NodSettings } from "./settings";
@@ -9,7 +11,8 @@ import type { Ask, NodSettings } from "./settings";
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
   | { kind: "read" }
-  | { kind: "shell"; command: string }
+  /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
+  | { kind: "shell"; command: string; cwd?: string }
   | { kind: "fetch"; url: string }
   | { kind: "edit"; path: string }
   | { kind: "mcp"; server: string; tool: string }
@@ -39,6 +42,12 @@ export interface GateOptions {
   auto?: { judge: AutoJudge; task: () => string };
 }
 
+type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged">;
+
+/** What makes the same words mean another program in the next command. */
+const changesShell =
+  /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=/;
+
 interface OpenAsk {
   kind: NodPermissionKind;
   subject: string;
@@ -52,6 +61,8 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
+  /** What an earlier command may have left behind in a shell that goes on. */
+  private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private nextID = 1;
   private stops = 0;
   private declinedInARow = 0;
@@ -65,7 +76,8 @@ export class PermissionGate {
 
   async check(intent: ToolIntent): Promise<GateVerdict> {
     const settings = this.options.settings();
-    if (this.options.planning?.() && changesSomething(intent)) {
+    const shell = this.shellFor(intent);
+    if (this.options.planning?.() && changesSomething(intent, { ...this.options, ...shell })) {
       return {
         verdict: "deny",
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
@@ -85,16 +97,17 @@ export class PermissionGate {
         return this.byPolicy(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path,
           "Edits a file outside this loop's worktree.");
       case "shell": {
-        if (matchesAllowlist(intent.command, settings.shellAllowlist)) return { verdict: "allow" };
+        if (matchesAllowlist(intent.command, settings.shellAllowlist, { ...this.options, ...shell })) return { verdict: "allow" };
         const network = usesNetwork(intent.command);
         if (network) {
           if (settings.shell === "never") return deny("shell", intent.command);
           return this.byPolicy(settings.network, "network", intent.command,
-            "Reaches the network. Not in this project's allowlist.");
+            "Reaches the network. Not in this project's allowlist.", shell);
         }
-        return this.byPolicy(settings.shell, "shell", intent.command, "Not in this project's allowlist.");
+        return this.byPolicy(settings.shell, "shell", intent.command, "Not in this project's allowlist.", shell);
       }
       case "fetch":
+        if (settings.network !== "never" && settings.shellAllowlist.includes(exactly(intent.url))) return { verdict: "allow" };
         return this.byPolicy(settings.network, "network", intent.url, "Fetches a URL.");
       case "mcp":
         // graphcode's own tools apply messagesOtherLoops themselves, as drafts or refusals.
@@ -107,6 +120,15 @@ export class PermissionGate {
     }
   }
 
+  private shellFor(intent: ToolIntent): ShellState {
+    if (intent.kind !== "shell") return {};
+    if (intent.cwd !== undefined) return { cwd: intent.cwd };
+    const before = this.shell;
+    if (changesShell.test(intent.command)) this.shell = "changed";
+    else if (before === "asStarted" && /\b(cd|pushd|popd|chdir)\b/.test(intent.command)) this.shell = "elsewhere";
+    return { isAstray: before === "elsewhere", isChanged: before === "changed" };
+  }
+
   /** Whether auto mode sends this itself; anything it is unsure of stays a draft for the human. */
   async allowsMessage(to: string, text: string): Promise<boolean> {
     const stops = this.stops;
@@ -117,10 +139,10 @@ export class PermissionGate {
   }
 
   /** Undefined when auto mode is off, so the human answers as they always have. */
-  private async decide(kind: NodPermissionKind, subject: string, message?: string): Promise<AutoVerdict | undefined> {
+  private async decide(kind: NodPermissionKind, subject: string, message?: string, shell: ShellState = {}): Promise<AutoVerdict | undefined> {
     const { auto, worktree, projectPath } = this.options;
     if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
-    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message }, auto.judge);
+    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message, ...shell }, auto.judge);
     // Claude Code's own limits: past them the agent is arguing with the judge, not working.
     if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
       return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };
@@ -151,16 +173,16 @@ export class PermissionGate {
     for (const askID of [...this.asks.keys()]) this.resolve(askID, "deny");
   }
 
-  private byPolicy(policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict {
+  private byPolicy(policy: Ask, kind: NodPermissionKind, subject: string, reason: string, shell?: ShellState): Promise<GateVerdict> | GateVerdict {
     if (policy === "always") return { verdict: "allow" };
     if (policy === "never") return deny(kind, subject);
-    return this.ask(kind, subject, reason);
+    return this.ask(kind, subject, reason, shell);
   }
 
-  private async ask(kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> {
+  private async ask(kind: NodPermissionKind, subject: string, reason: string, shell?: ShellState): Promise<GateVerdict> {
     if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
     const stops = this.stops;
-    const verdict = await this.decide(kind, subject);
+    const verdict = await this.decide(kind, subject, undefined, shell);
     if (stops !== this.stops) return { verdict: "deny", message: "The turn was stopped." };
     if (verdict) {
       if (verdict.decision !== "ask") {
@@ -201,13 +223,13 @@ export class PermissionGate {
 }
 
 /** Messages go to other loops, and what a project's own server does cannot be known. */
-function changesSomething(intent: ToolIntent): boolean {
+function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
   switch (intent.kind) {
     case "read":
     case "fetch":
       return false;
     case "shell":
-      return !isPlainRead(intent.command);
+      return !isPlainRead(intent.command) && routineRead(intent.command, where) === undefined;
     case "mcp":
       return intent.server === serverName && (intent.tool === "ask" || intent.tool === "handoff");
     case "edit":
@@ -250,19 +272,39 @@ export function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
+/** An entry that stands for one line, letter by letter. No older release matches anything with it. */
+export const exactly = (line: string): string => `= ${line.trim()}`;
+
+const quoted = /'[^']*'|"(?:[^"\\]|\\.)*"|\\./gs;
+const toNowhere = /(?:[12]?>>?|&>>?)\s*\/dev\/null\b|[12]?>&[12]\b/g;
+const startsOther =
+  /^git\b.*\s(--(output|ext-diff|textconv|upload-pack|receive-pack|exec|open-files-in-pager|no-index)\b|-O)|^find\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|^rg\b.*\s--(pre|hostname-bin)\b|^sort\b.*\s(-\w*o|--(output|compress-program)\b)/s;
+
+/** What nobody meant to allow with a `*`: a second command, a file written, another program, a private place. */
+function reachesFurther(command: string, where?: Where): boolean {
+  const bare = command.replace(quoted, "").replace(toNowhere, "").replaceAll("&&", "");
+  return /[<>&]/.test(bare) || (where ? touchesPrivate(command, where) : sensitivePath.test(command));
+}
+
 /**
  * Allowlist patterns are words: `*` alone matches any number of further words (`swift test
  * *`), `*` inside a word is a wildcard, and `a|b|c` is one word of alternatives
  * (`git status|diff|log`). A compound command is allowed only if every part is, and a
  * command with substitutions never is — its real argv isn't known until it runs.
  */
-export function matchesAllowlist(command: string, patterns: string[]): boolean {
+export function matchesAllowlist(command: string, patterns: string[], where?: Where): boolean {
   if (patterns.length === 0) return false;
+  if (patterns.includes(exactly(command))) return true;
   if (/`|\$\(|<\(|>\(/.test(command)) return false;
   const parts = command.split(/&&|\|\||;|\||\n/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return false;
-  const regexes = patterns.map(patternRegex);
-  return parts.every((part) => regexes.some((re) => re.test(part)));
+  const matching = (each: string[]) => each.map(patternRegex);
+  const exact = matching(patterns.filter((pattern) => !pattern.includes("*") && !pattern.startsWith("= ")));
+  const open = matching(patterns.filter((pattern) => pattern.includes("*") && !pattern.startsWith("= ")));
+  const others = parts.filter((part) => !exact.some((re) => re.test(part)));
+  if (others.length === 0) return true;
+  if (reachesFurther(command, where)) return false;
+  return others.every((part) => !startsOther.test(part) && open.some((re) => re.test(part)));
 }
 
 function patternRegex(pattern: string): RegExp {

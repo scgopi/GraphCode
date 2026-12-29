@@ -45,9 +45,11 @@ struct NodPermissionCard: View {
     .padding(.top, 14)
   }
 
+  private static let untilRestart = "Allow until Nod restarts"
+
   private var always: String {
-    let isListed = store.projectPath != nil && !NodAlwaysRule.rules(for: ask).isEmpty
-    return isListed ? "Always in \(projectName)" : "Always allow"
+    if NodAlwaysRule.rules(for: ask).isEmpty { return Self.untilRestart }
+    return store.projectPath == nil ? "Always allow" : "Always in \(projectName)"
   }
 
   private var subject: some View {
@@ -73,8 +75,8 @@ struct NodPermissionCard: View {
     HStack(alignment: .firstTextBaseline, spacing: 4) {
       NodCardWords(
         store.editPolicy == .auto
-          ? "In Auto, Nod works on its own and asks before a step that leaves this folder, uses "
-            + "the network, or is hard to undo."
+          ? "In Auto, Nod works on its own and asks before a step that changes something "
+            + "outside this folder, sends something, reads a private place, or is hard to undo."
           : "In Ask, Nod shows every edit and every command that is not on your list.")
       NodCardLink(title: "Commands that never ask") { store.send(.settingsTapped) }
     }
@@ -83,10 +85,11 @@ struct NodPermissionCard: View {
   @ViewBuilder
   private func always(_ chosen: Int) -> some View {
     let rules = NodAlwaysRule.rules(for: ask)
-    NodNeedsYou(text: "Always allow")
+    NodNeedsYou(text: rules.isEmpty ? Self.untilRestart : "Always allow")
     NodCardTitle(text: "What may run without asking?")
     if rules.isEmpty {
-      NodCardWords("Exactly this, until this chat is started again.").padding(.top, 10)
+      NodCardWords("Exactly this, until Nod restarts. No list in Settings can keep it.")
+        .padding(.top, 10)
     } else {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
@@ -104,7 +107,7 @@ struct NodPermissionCard: View {
       .padding(.top, 10)
     }
     HStack(spacing: 8) {
-      NodCardButton(title: "Allow and remember", weight: .primary) {
+      NodCardButton(title: rules.isEmpty ? "Allow" : "Allow and remember", weight: .primary) {
         store.send(.card(.ruleAccepted))
       }
       NodCardButton(title: "Back", weight: .plain) { store.send(.card(.ruleCancelled)) }
@@ -433,6 +436,8 @@ struct NodAnsweredLines: View {
     let time = card.decidedAt.map { ", " + NodMoment.time($0) } ?? ""
     switch card.decision {
     case .deny: return Text("You denied \(subject)\(time)")
+    case .alwaysAllow where NodAlwaysRule.rules(for: card.ask).isEmpty:
+      return Text("You allow \(subject) until Nod restarts\(time)")
     case .alwaysAllow: return Text("You always allow \(subject)\(time)")
     default: return Text("You allowed \(subject) once\(time)")
     }
