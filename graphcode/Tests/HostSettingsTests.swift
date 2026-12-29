@@ -13,7 +13,7 @@ struct HostSettingsTests {
   ]
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
-    "disabledMCPServers", "unrecognizedEngine", "lastPicked",
+    "disabledMCPServers", "unrecognizedEngine", "lastPicked", "loopEngine",
   ]
   private static let nodSent: Set<String> = Set(nodModels).union([
     "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",

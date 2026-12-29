@@ -120,6 +120,7 @@ extension NodChatFeature {
       state.defaults = settings
       return .none
     case .engineChosen(let engine, let model):
+      guard state.allows(engine) else { return .none }
       state.signInModel = model
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
@@ -226,6 +227,13 @@ extension NodChatFeature.State {
     else { return false }
     return NodModelCatalog.model(id: stored, engine: engine)?.displayName
       == NodChatPresentation.modelLabel(model, engine: engine)
+  }
+
+  /// An engine that needs a person present is only for a Main chat.
+  func allows(_ engine: NodEngine) -> Bool { loopType == .sketch || !engine.isOnlyForChats }
+
+  var otherEngines: [NodEngineOffer] {
+    engineOffers.filter { $0.engine != engine && allows($0.engine) }
   }
 
   /// Only a message the engine can go back to, while nothing else is under way.

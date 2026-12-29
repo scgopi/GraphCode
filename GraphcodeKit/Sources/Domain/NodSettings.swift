@@ -54,10 +54,13 @@ public struct NodSettings: Codable, Equatable, Sendable {
     didSet {
       unrecognizedEngine = nil
       if !engine.isInstalledProgram { olderEngine = engine }
+      if !engine.isOnlyForChats { loopEngine = engine }
     }
   }
   /// What a release without `engine` runs instead.
   private var olderEngine: NodEngine
+  /// What runs every loop but a Main chat while `engine` is only for chats.
+  private var loopEngine: NodEngine
   /// An engine only a newer build has, kept so that saving here doesn't lose the choice.
   /// Releases up to 0.1.93 reset every setting on an unknown `engine`, so a new engine is
   /// written under this key, with `engine` left at one they know.
@@ -90,7 +93,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     case editsInWorktree, editsOutsideWorktree, messagesOtherLoops, shellAllowlist
     case projectAllowlists
     case spendCapUSD, tokenCap, disabledMCPServers
-    case engineID, lastPicked
+    case engineID, loopEngineID, lastPicked
   }
 
   private static let compositeChildKey = "compositeChild"
@@ -114,6 +117,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
   ) {
     self.engine = engine
     self.olderEngine = engine.isInstalledProgram ? .claudeAgentSDK : engine
+    self.loopEngine = engine.isOnlyForChats ? .claudeAgentSDK : engine
     self.shell = shell
     self.network = network
     self.editsInWorktree = editsInWorktree
@@ -144,6 +148,11 @@ public struct NodSettings: Codable, Equatable, Sendable {
     olderEngine =
       named.lazy.compactMap(NodEngine.init(rawValue:)).first { !$0.isInstalledProgram }
       ?? defaults.engine
+    let loopEngineID = value(.loopEngineID, "")
+    loopEngine =
+      engine.isOnlyForChats
+      ? NodEngine(rawValue: loopEngineID).flatMap { $0.isOnlyForChats ? nil : $0 } ?? olderEngine
+      : engine
     unrecognizedEngine = named.first.flatMap { NodEngine(rawValue: $0) == nil ? $0 : nil }
     lastPicked = value(.lastPicked, nil)
     shell = value(.shell, defaults.shell)
@@ -202,6 +211,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(olderEngine, forKey: .engine)
     try container.encodeIfPresent(
       engine.isInstalledProgram ? engine.rawValue : unrecognizedEngine, forKey: .engineID)
+    if engine.isOnlyForChats { try container.encode(loopEngine, forKey: .loopEngineID) }
     let older = choices(for: olderEngine)
     try container.encode(storedModels, forKey: .modelsByLoopType)
     try container.encodeIfPresent(older.compositeChild, forKey: .compositeChildModel)
@@ -217,6 +227,15 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(spendCapUSD, forKey: .spendCapUSD)
     try container.encode(tokenCap, forKey: .tokenCap)
     try container.encode(disabledMCPServers, forKey: .disabledMCPServers)
+  }
+
+  /// A loop that goes on without the person runs on the engine chosen before, if the chosen
+  /// one is only for chats.
+  public var withoutAPerson: NodSettings {
+    guard engine.isOnlyForChats else { return self }
+    var settings = self
+    settings.engine = loopEngine
+    return settings
   }
 
   public func choices(for engine: NodEngine) -> NodModelChoices {

@@ -9,6 +9,8 @@ struct NodSignInView: View {
   let isEngineFixed: Bool
   /// Whether new chats begin with what is chosen here.
   let setsDefault: Bool
+  /// Whether the person is there for every turn, which some engines need.
+  let isMainChat: Bool
   let onSignedIn: () -> Void
   let onLater: () -> Void
 
@@ -17,13 +19,14 @@ struct NodSignInView: View {
 
   init(
     model: @autoclosure @escaping () -> NodSetupModel, engine: NodEngine,
-    isEngineFixed: Bool = false, setsDefault: Bool = true, onSignedIn: @escaping () -> Void,
-    onLater: @escaping () -> Void
+    isEngineFixed: Bool = false, setsDefault: Bool = true, isMainChat: Bool = true,
+    onSignedIn: @escaping () -> Void, onLater: @escaping () -> Void
   ) {
     _model = State(wrappedValue: model())
     _engine = State(wrappedValue: engine)
     self.isEngineFixed = isEngineFixed
     self.setsDefault = setsDefault
+    self.isMainChat = isMainChat
     self.onSignedIn = onSignedIn
     self.onLater = onLater
   }
@@ -57,7 +60,7 @@ struct NodSignInView: View {
         switch engine {
         case .copilotSDK: copilot
         case .claudeAgentSDK: anthropic
-        case .codex, .openCode: program
+        case .codex, .openCode, .antigravity: program
         }
       }
       .padding(.top, 20)
@@ -82,7 +85,8 @@ struct NodSignInView: View {
   }
 
   private var offered: [NodEngine] {
-    isEngineFixed ? [engine] : NodEngine.offered
+    isEngineFixed
+      ? [engine] : NodEngine.offered.filter { isMainChat || !$0.isOnlyForChats }
   }
 
   @ViewBuilder

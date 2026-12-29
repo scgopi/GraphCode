@@ -183,7 +183,7 @@ extension NodEngine {
     switch self {
     case .claudeAgentSDK: return "Claude"
     case .copilotSDK: return "GitHub Copilot"
-    case .codex, .openCode: return displayName
+    case .codex, .openCode, .antigravity: return displayName
     }
   }
 
@@ -194,6 +194,7 @@ extension NodEngine {
     case .claudeAgentSDK, .codex: return ""
     case .copilotSDK: return "copilot login"
     case .openCode: return "opencode auth login"
+    case .antigravity: return "agy acp --login"
     }
   }
 
@@ -202,6 +203,7 @@ extension NodEngine {
     case .claudeAgentSDK, .copilotSDK: return nil
     case .codex: return URL(string: "https://developers.openai.com/codex")
     case .openCode: return URL(string: "https://opencode.ai")
+    case .antigravity: return URL(string: "https://antigravity.google")
     }
   }
 }
