@@ -132,9 +132,12 @@ actor HostSupplier {
   private func noteNod() {
     let isWanted = (try? source.settings().nod) != nil
     note(
-      isWanted && !understood.contains(ClientCapability.nodV1.rawValue)
-        ? "GraphCode on \(host) is too old for GraphCode Nod; update GraphCode there" : nil,
-      about: .nod)
+      isWanted && !understood.contains(ClientCapability.nodChatV1.rawValue)
+        ? Self.tooOldForNod(host) : nil, about: .nod)
+  }
+
+  static func tooOldForNod(_ host: String) -> String {
+    "GraphCode on \(host) is too old for GraphCode Nod; update GraphCode there"
   }
 
   private func supplySettings() async {

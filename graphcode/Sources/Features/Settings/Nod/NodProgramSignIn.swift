@@ -12,7 +12,7 @@ struct NodProgramSignIn<Other: View>: View {
   @Environment(\.openURL) private var openURL
 
   var body: some View {
-    let status = model.programs[engine] ?? .unknown
+    let status = model.programs[engine] ?? .loading
     VStack(alignment: .leading, spacing: 12) {
       Text(words(status))
         .font(.nod(size: 14))
@@ -128,7 +128,13 @@ struct NodProgramSignIn<Other: View>: View {
     case .notSignedIn: return "\(name) is not signed in. Run this in a terminal, then check again."
     case .notInstalled: return "\(name) is not installed on this Mac."
     case .unusable(let problem): return problem
-    case .unknown: return "Looking for \(name) on this Mac."
+    case .tooOld(let version, let oldest):
+      return "\(name) \(version) is too old for Nod. Update it to \(oldest) or later."
+    case .tooNew(let version, let tested):
+      return "\(name) \(version) is newer than \(tested), the last version Nod was tested with. An "
+        + "update of GraphCode will bring it."
+    case .loading: return "Looking for \(name) on this Mac."
+    case .failed: return "Nod could not find out about \(name). Check again."
     }
   }
 }

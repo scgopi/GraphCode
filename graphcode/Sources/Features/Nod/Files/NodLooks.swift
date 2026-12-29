@@ -56,7 +56,7 @@ struct NodFileLook: View {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(excerpt.lines) { line in
           HStack(spacing: 0) {
-            Text("\(line.id)").foregroundStyle(NodStyle.muted)
+            Text("\(line.id)").foregroundStyle(line.isNamed ? NodStyle.body : NodStyle.muted)
               .frame(width: 34, alignment: .leading)
             Text(line.text.isEmpty ? " " : line.text)
               .foregroundStyle(line.isNamed ? NodStyle.ink : NodStyle.body)
@@ -150,7 +150,7 @@ struct NodLinkQuestionCard: View {
         .font(.nod(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 3)
-      HStack(spacing: 8) {
+      NodFlowRow(spacing: 8) {
         Button(refusal) { onAnswer(false) }.buttonStyle(NodButtonStyle(weight: .secondary))
         Button(acceptance) { onAnswer(true) }.buttonStyle(NodButtonStyle(weight: .plain))
         if case .misleading(_, let url) = question {

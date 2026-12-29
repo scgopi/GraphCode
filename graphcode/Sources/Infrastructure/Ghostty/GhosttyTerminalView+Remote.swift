@@ -291,6 +291,8 @@ extension GhosttyTerminalView {
     var script =
       preparation + "{ " + ZmxSessionLauncher.remotePaneClaimFragment(sessionName: sessionName)
       + joinLive
+      + LostSessionGuard.paneFragment(
+        zmxPath: "zmx", sessionName: sessionName, dial: dial, exitCode: 255)
     let nodeID = SurfaceRef.nodeID(fromZmxSessionName: sessionName)
     let resumeLaunch = resumeCommand(
       settings: settings, briefingPath: remoteBriefingPath(settings: settings),

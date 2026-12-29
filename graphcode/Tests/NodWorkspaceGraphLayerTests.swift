@@ -350,6 +350,40 @@ struct NodWorkspaceSlotsTests {
   }
 
   @Test
+  func whatNodSentIsALineWithItsWordsAndAnswersTheMail() throws {
+    var log = Fixture.log
+    let sender = Fixture.billing.id
+    #expect(log.transcript.repliedAt("u1", from: sender) == nil)
+    log.add(
+      "mailSent",
+      ["messageID": "d1", "toNodeID": sender.uuidString, "inReplyTo": "u1", "text": "402"])
+    let first = try #require(log.transcript.turns.first)
+    guard case .mailSent(let sent) = first.items.last else {
+      Issue.record("the draft did not become the line")
+      return
+    }
+    #expect(sent.mail.text == "402")
+    #expect(log.transcript.mailDraft(inReplyTo: "u1") == nil)
+    #expect(log.transcript.repliedAt("u1", from: nil) == sent.at)
+    #expect(log.transcript.turns.last?.items.contains(.mailSent(sent)) == false)
+  }
+
+  @Test
+  func aMessageToTheSenderInTheSameTurnAnswersTheMail() throws {
+    var log = NodLog()
+    log.session()
+    log.user("[graphcode] Billing UI: Free?", id: "u1")
+    log.turn(1, origin: "mail")
+    log.add(
+      "mailSent", ["messageID": "s0", "toNodeID": Fixture.notes.id.uuidString, "text": "Hello"])
+    let sender = Fixture.billing.id
+    #expect(log.transcript.repliedAt("u1", from: sender) == nil)
+    log.add("mailSent", ["messageID": "s1", "toNodeID": sender.uuidString, "text": "Yes"])
+    #expect(log.transcript.repliedAt("u1", from: sender) != nil)
+    #expect(log.transcript.turns.first?.items.map(\.id) == ["sent:s0", "sent:s1"])
+  }
+
+  @Test
   func theHandoffIsOfferedUnderTheNewestHeldCheckUntilSettled() throws {
     let transcript = Fixture.log.transcript
     let check = try #require(transcript.lastGoalCheck)

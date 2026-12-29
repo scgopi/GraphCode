@@ -205,11 +205,9 @@ private struct AgentMenuMock: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(
-        "Agent: \(AgentMenuSection.label(backend: .nod, tier: nil, loopType: loopType, nod: NodSettings())) ▾"
-      )
-      .font(.system(size: 12, weight: .semibold))
-      .padding(.bottom, 6)
+      Text("Agent: \(CLISessionBackendKind.nod.displayName) ▾")
+        .font(.system(size: 12, weight: .semibold))
+        .padding(.bottom, 6)
       ForEach(AgentMenuSection.sections(for: loopType), id: \.surface) { section in
         Text(section.title).font(.system(size: 10.5, weight: .bold)).foregroundStyle(.secondary)
           .padding(.top, 4)

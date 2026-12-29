@@ -34,6 +34,7 @@ struct AppView: View {
     }
     .onReceive(CanvasClock.tick) { now = $0 }
     .modifier(OpensRequestedSettings())
+    .background(WindowFitter(loop: store.openLoop?.id))
     // The titlebar is hidden, but the title still names the window in Mission Control
     // and the Window menu — which is where two workspaces on two screens are told apart.
     .navigationTitle(windowTitle)
@@ -189,6 +190,7 @@ struct AppView: View {
     // there is exactly one thing to type, and it has to be able to open over a terminal
     // as readily as over a canvas.
     .modifier(HandoverSheetHost(store: store))
+    .environment(\.handoverAccess, HandoverAccess(store: store))
     .alert(
       "Rename “\(store.pendingLoopRename?.node.title ?? "")”",
       isPresented: Binding(

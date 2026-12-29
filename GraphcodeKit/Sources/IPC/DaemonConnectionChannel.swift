@@ -469,6 +469,7 @@ public final class DaemonReplayStore: @unchecked Sendable {
 /// either the deployed v1 event shape or a v2 envelope.
 public actor DaemonConnectionChannel {
   public let connection: any DaemonConnection
+  private(set) lazy var isFromApp = connection.isFromApp
   nonisolated public let mode: DaemonProtocolMode
   public let clientID: UUID
   public let replayStore: DaemonReplayStore
@@ -691,7 +692,7 @@ public actor DaemonConnectionChannel {
     case .recentProjectsListed:
       return true
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover,
-      .hostsChanged, .reply:
+      .hostsChanged, .reply, .nod:
       return true
     case .errorOccurred:
       return true

@@ -112,7 +112,7 @@ struct NodGraphActionsTests {
       source, in: NodForkTests.graph([source]), at: NodForkPlace(messageID: "m3", mark: "k"),
       conversationID: "c",
       origin: NodFork.Origin(
-        engine: engine, model: model, effort: .high, history: "Person: cap it"),
+        engine: engine, model: model, level: .max, history: "Person: cap it"),
       settings: settings, isSignedIn: { _ in isSignedIn },
       briefDirectory: directory, enabled: true,
       createWorktree: { request in
@@ -144,7 +144,7 @@ struct NodGraphActionsTests {
     settings.rememberPick("gpt-6-sol", on: .copilotSDK)
     let claude = try await fork(.sketch, on: .claudeAgentSDK, "haiku", settings: settings)
     #expect(claude.launch == "claude haiku")
-    #expect(claude.brief.fork?.effort == .high)
+    #expect(claude.brief.fork?.level == .max && claude.brief.fork?.effort == .high)
     #expect(claude.brief.fork?.conversationID == "c" && claude.brief.fork?.history == nil)
     let auto = try await fork(.goalBased, on: .copilotSDK, "auto", settings: settings)
     #expect(auto.launch == "copilot auto")

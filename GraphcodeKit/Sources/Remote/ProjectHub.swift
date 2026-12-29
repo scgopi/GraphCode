@@ -412,14 +412,14 @@ actor ProjectHub {
 
   /// Sends one command that cannot wait, and returns what the host answered.
   func ask(
-    _ command: DaemonCommand, about path: String, limit: Duration
+    _ command: DaemonCommand, about path: String, limit: Duration, catchesUp: Bool = true
   ) async -> Result<DaemonEvent?, Failure> {
     guard let location = RemoteProjectLocation.parse(projectPath: path),
       case let name = DelegatedProjects.host(of: location), let host = hosts[name]
     else { return .failure(Failure(reason: "\(path) cannot be reached")) }
     do {
       let answer = try await host.link.send(command, limit: limit)
-      await catchUp(with: name)
+      if catchesUp { await catchUp(with: name) }
       return .success(answer)
     } catch let error as HostLink.LinkError {
       switch error {

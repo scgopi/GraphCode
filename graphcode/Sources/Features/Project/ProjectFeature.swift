@@ -94,6 +94,8 @@ struct ProjectFeature {
     var draftAttachments = DraftAttachments()
     var draftBackend: CLISessionBackendKind = .claudeCode
     var draftModelTier: ModelTier?
+    /// Picked in Nod's model menu for this loop alone.
+    var draftNodPick: NodPick?
     var draftWorktree: WorktreeSelection = .none
     var draftBranch = ""
     /// A composite draft's carried sub-graph — empty for a hand-made composite,
@@ -417,7 +419,7 @@ struct ProjectFeature {
           // and folds a delta into the snapshot it holds before routing it here.
           break
         case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-          .handover, .hostsChanged, .reply:
+          .handover, .hostsChanged, .reply, .nod:
           break  // Quick chats belong to no project — AppFeature owns them.
         }
         return .none

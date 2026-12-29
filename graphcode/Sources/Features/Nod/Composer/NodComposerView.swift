@@ -18,6 +18,8 @@ struct NodComposerView: View {
   /// Something else in the chat has the keys, and the one blue ring.
   var isRingElsewhere = false
   var isCardKey: (NodCardKey) -> Bool = { _ in false }
+  /// A menu closed by key: the box takes the keyboard back.
+  var onMenuDone: () -> Void = {}
   /// The keyboard went into the box or out of it.
   var onEditing: (Bool) -> Void = { _ in }
 
@@ -27,6 +29,7 @@ struct NodComposerView: View {
   @State private var selectedAttachment: Int?
   @State private var isAttachMenuOpen = false
   @State private var pictureFailed = false
+  @State private var modelPanel = NodPickerPanel()
 
   private var isNarrow: Bool { pane.width < NodTokens.Width.narrowPaneBelow }
 
@@ -93,7 +96,9 @@ struct NodComposerView: View {
           hasRing
             ? NodStyle.action
             : isDocked ? NodTokens.Palette.lineQuiet : NodTokens.Palette.lineStrong,
-          lineWidth: hasRing ? 2 : 1))
+          lineWidth: hasRing ? 2 : 1)
+    )
+    .background(NodPickerAnchor(panel: modelPanel))
   }
 
   private var hasRing: Bool { isEditing && !isRingElsewhere }
@@ -167,6 +172,8 @@ struct NodComposerView: View {
         ForEach(Array(store.attachments.enumerated()), id: \.offset) { index, attachment in
           NodAttachmentCard(
             attachment: attachment, isSelected: selectedAttachment == index,
+            isOnThisMac: store.hosted == nil
+              || store.filesAddedHere.contains(attachment.reference),
             onSelect: { selectedAttachment = selectedAttachment == index ? nil : index },
             onRemove: { store.send(.attachmentRemoved(index)) })
         }
@@ -211,10 +218,9 @@ struct NodComposerView: View {
         store.send(.mentionsWanted)
         isAttachMenuOpen = true
       } label: {
-        Image(systemName: "plus").font(.nod(size: 14)).frame(width: 26, height: 26)
-          .contentShape(Rectangle())
+        Image(systemName: "paperclip").font(.nod(size: 14)).frame(width: 28, height: 28)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(NodPickerFill(radius: 6))
       .foregroundStyle(NodStyle.secondary)
       .help("Attach")
       .accessibilityLabel("Attach")
@@ -224,7 +230,7 @@ struct NodComposerView: View {
           choose(choice)
         }
       }
-      NodChoices(store: store, isCompact: pane.width < NodTokens.Width.compactPaneBelow)
+      NodChoices(store: store, paneWidth: pane.width, panel: modelPanel, onDone: onMenuDone)
       Spacer(minLength: 8)
       if let hint, !isNarrow {
         Text(hint)
@@ -368,7 +374,7 @@ struct NodPictureFailedLine: View {
   }
 }
 
-/// The + menu, for people who would rather press a button than drag.
+/// The paperclip's menu, for people who would rather press a button than drag.
 struct NodAttachMenu: View {
   enum Choice: Equatable {
     case file, image, window

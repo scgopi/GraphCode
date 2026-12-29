@@ -18,6 +18,8 @@ struct NodClient: Sendable {
 struct NodEventTail: Equatable {
   private(set) var offset: UInt64 = 0
   private var partial = Data()
+  /// Bytes of a record whose end has not come yet.
+  var held: Int { partial.count }
 
   /// The file was replaced or truncated under the tail (a fresh run's log): start over.
   mutating func reset() {
@@ -173,36 +175,43 @@ extension DependencyValues {
 struct NodSettingsClient: Sendable {
   var current: @Sendable () -> NodSettings
   /// "Always in <project>": the runtime keeps it for the session only; the shell allowlist
-  /// is what makes it outlive the run.
-  var addAllowlistPattern: @Sendable (_ pattern: String, _ project: String?) async -> Void
+  /// is what makes it outlive the run. `nil` when it was on the list already.
+  var addAllowlistPattern:
+    @Sendable (_ pattern: String, _ project: String?) async -> NodRuleReceipt?
+  /// Whether the entry is off the list. It stays when somebody else added it too.
+  var takeBackPattern: @Sendable (NodRuleReceipt) async -> Bool = { _ in true }
   /// The composer's edit-policy chip, kept for every Nod loop after this one.
   var setEditPolicy: @Sendable (NodSettings.EditPolicy) async -> Void
   /// Whether this engine has a key or a login to use.
   var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// The service one chat goes on with, whatever Settings says for the others.
   var chooseEngine:
-    @Sendable (_ engine: NodEngine, _ model: String?, _ stateDirectory: URL) async throws -> Void =
-      {
-        engine, model, directory in
+    @Sendable (_ engine: NodEngine, _ model: String?, _ level: NodEffort?, _ stateDirectory: URL)
+      async throws -> Void = {
+        engine, model, level, directory in
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(engine.rawValue.utf8)
           .write(to: directory.appendingPathComponent("engine"), options: .atomic)
-        let chosen = directory.appendingPathComponent("engine-model")
-        if let model {
-          try Data(model.utf8).write(to: chosen, options: .atomic)
-        } else {
-          try? FileManager.default.removeItem(at: chosen)
+        for (name, words) in [("engine-model", model), ("engine-level", level?.rawValue)] {
+          let chosen = directory.appendingPathComponent(name)
+          if let words {
+            try Data(words.utf8).write(to: chosen, options: .atomic)
+          } else {
+            try? FileManager.default.removeItem(at: chosen)
+          }
         }
       }
   /// A pick starts later loops only while nobody chose a default (`NodSettings.start`).
-  var rememberPick: @Sendable (_ engine: NodEngine, _ model: String?) async -> Void = { _, _ in }
+  var rememberPick: @Sendable (NodPick) async -> Void = { _ in }
   /// "Use for new chats".
   var setDefault:
-    @Sendable (_ engine: NodEngine, _ model: String, _ loopType: LoopType) async -> Void = {
-      _, _, _ in
-    }
+    @Sendable (_ engine: NodEngine, _ model: String, _ level: NodEffort?, _ loopType: LoopType)
+      async -> Void = { _, _, _, _ in }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
+  var favorites: @Sendable () -> [NodModelChoice] = { [] }
+  var setFavorites: @Sendable ([NodModelChoice]) async -> Void = { _ in }
+  var lookForUpdate: @Sendable () async -> Void = {}
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.
   var openNodSettings: @Sendable () async -> Void
 }
@@ -211,29 +220,37 @@ extension NodSettingsClient: DependencyKey {
   static let liveValue = NodSettingsClient(
     current: { GraphcodeSettingsStore.load().nod },
     addAllowlistPattern: { pattern, project in
-      await MainActor.run {
-        _ = SettingsModel.shared.settings.nod.addAllowlistPattern(pattern, project: project)
-      }
+      await MainActor.run { SettingsModel.shared.allowInNod(pattern, project: project) }
+    },
+    takeBackPattern: { receipt in
+      await MainActor.run { SettingsModel.shared.takeBackInNod(receipt) }
     },
     setEditPolicy: { policy in
       await MainActor.run { SettingsModel.shared.settings.nod.editsInWorktree = policy }
     },
     isSignedIn: { engine in await NodEngineOffers.isSignedIn(engine) },
-    rememberPick: { engine, model in
-      await MainActor.run { SettingsModel.shared.settings.nod.rememberPick(model, on: engine) }
-    },
-    setDefault: { engine, model, loopType in
+    rememberPick: { pick in
       await MainActor.run {
-        SettingsModel.shared.settings.nod.setDefault(model, on: engine, for: loopType)
+        SettingsModel.shared.settings.nod.rememberPick(
+          pick.model, level: pick.level, on: pick.engine)
+      }
+    },
+    setDefault: { engine, model, level, loopType in
+      await MainActor.run {
+        SettingsModel.shared.settings.nod.setDefault(
+          model, level: level, on: engine, for: loopType)
       }
     },
     engineOffers: { NodEngineOffers.all() },
+    favorites: { NodFavorites.load() },
+    setFavorites: { NodFavorites.save($0) },
+    lookForUpdate: { await MainActor.run { _ = GraphcodeApp.store.send(.checkForUpdatesTapped) } },
     openNodSettings: {
       await MainActor.run { SettingsModel.shared.requestedPane = .agent(.nod) }
     })
 
   static let testValue = NodSettingsClient(
-    current: { NodSettings() }, addAllowlistPattern: { _, _ in }, setEditPolicy: { _ in },
+    current: { NodSettings() }, addAllowlistPattern: { _, _ in nil }, setEditPolicy: { _ in },
     openNodSettings: {})
 }
 

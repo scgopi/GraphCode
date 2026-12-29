@@ -57,26 +57,55 @@ struct NodGoalCheckLine: View {
   }
 }
 
+/// A message Nod sent to another loop. It opens to what was written.
+struct NodSentLine: View {
+  let sent: NodTranscript.SentMail
+  let title: String
+  let isOpen: Bool
+  let onToggle: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      NodFoldLine(
+        text: "Sent to \(title), \(NodMoment.time(sent.at))"
+          + (sent.mail.isUnconfirmed == true ? ". Not confirmed, it may not have arrived" : ""),
+        isOpen: isOpen, onToggle: onToggle)
+      if isOpen {
+        Text(sent.mail.text)
+          .font(.nod(size: 14))
+          .lineSpacing(4)
+          .foregroundStyle(NodStyle.secondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: NodTokens.Width.paragraph, alignment: .leading)
+          .padding(.leading, 20)
+          .padding(.vertical, 4)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
 /// The pane's own draft card, until the graph layer's inline mail replaces it through
 /// `NodGraphSlots.mailDraft`.
 struct NodMailDraftCardView: View {
   let draft: NodEvent.MailDraft
-  var canSend = true
+  var isSent = false
   let onSend: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Nod's draft reply").font(.nod(size: 11.5)).foregroundStyle(NodStyle.muted)
+      Text(isSent ? "Sent" : "Nod's draft").font(.nod(size: 11.5)).foregroundStyle(NodStyle.muted)
       Text(draft.text).font(.nod(size: 12.5)).foregroundStyle(NodStyle.body)
         .textSelection(.enabled)
-      HStack {
-        Spacer()
-        Button("Send reply", action: onSend).buttonStyle(NodButtonStyle(weight: .primary))
-          .disabled(!canSend)
-          .opacity(canSend ? 1 : 0.5)
-          .help(canSend ? "" : "Not available in this version of Nod yet.")
+      if !isSent {
+        HStack {
+          Spacer()
+          Button("Send", action: onSend).buttonStyle(NodButtonStyle(weight: .primary))
+        }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .padding(12)
     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.03)))
     .overlay(RoundedRectangle(cornerRadius: 10).stroke(NodStyle.hairline, lineWidth: 1))

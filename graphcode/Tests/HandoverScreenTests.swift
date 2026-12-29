@@ -103,6 +103,51 @@ struct HandoverScreenTests {
     }
   }
 
+  @Test func theButtonBesideNodsReasonOpensTheWindowAndMovesNothing() async throws {
+    let store = store()
+    let access = HandoverAccess(store: store)
+    #expect(access.open(Self.codespace) == nil && access.open(Self.local) == nil)
+    #expect(HandoverAccess().open(Self.path) == nil)
+    #expect(HandoverAccess(store: self.store(isAvailable: false)).open(Self.path) == nil)
+    let open = try #require(access.open(Self.path))
+    #expect(sent.all.isEmpty)
+    open()
+    #expect(sheet(store)?.stage == .asking)
+    await arrival(of: .preview(projectPath: Self.path))
+    #expect(sent.all == [.preview(projectPath: Self.path)])
+  }
+
+  @Test(arguments: [true, false])
+  func theReasonIsDrawnWithAndWithoutTheButton(canMove: Bool) throws {
+    let store = store()
+    let refusal =
+      canMove
+      ? NodAvailability.Refusal.overSSH
+      : .notMovable(
+        "GraphCode Nod can't run on build-box. It runs Darwin. "
+          + "GraphCode can set up its daemon only on Linux")
+    let name = canMove ? "move" : "no-move"
+    try NodSetupRenderTests.render(
+      NodUnavailablePane(refusal: refusal, projectPath: Self.path)
+        .environment(\.handoverAccess, HandoverAccess(store: store)),
+      "nod-pane-\(name)", size: CGSize(width: 720, height: 420))
+  }
+
+  @Test func theFormOffersTheMoveToo() async throws {
+    let store = store()
+    try await NodAvailabilityTests().withNod {
+      var state = ProjectFeature.State(
+        graph: LoopGraph(project: ProjectRef(path: Self.path, name: "app")))
+      state.showingNewNodeForm = true
+      state.draftBackend = .nod
+      #expect(state.nodRefusal == .overSSH)
+      try NodSetupRenderTests.render(
+        NodeDraftForm(store: Store(initialState: state) { EmptyReducer() })
+          .environment(\.handoverAccess, HandoverAccess(store: store)),
+        "nod-form-move", size: CGSize(width: 560, height: 820))
+    }
+  }
+
   @Test func onlyAProjectOverSSHThatThisMacRunsCanBeHandedOver() {
     let store = store()
     #expect(store.withState { $0.mayHandOver(Self.path) })

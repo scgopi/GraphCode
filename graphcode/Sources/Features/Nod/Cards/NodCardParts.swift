@@ -62,6 +62,7 @@ struct NodCardButton: View {
   let title: String
   var key = ""
   var weight = NodButtonStyle.Weight.secondary
+  var hint = ""
   let action: () -> Void
 
   @Environment(\.isEnabled) private var isEnabled
@@ -87,6 +88,8 @@ struct NodCardButton: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .help(hint)
+    .accessibilityHint(hint)
   }
 
   private var ink: Color {
@@ -131,9 +134,10 @@ struct NodCardFooter<Buttons: View, End: View>: View {
 
 struct NodCardHint: View {
   let text: String
+  var lines: Int? = 1
 
   var body: some View {
-    Text(text).font(.nod(size: 12)).foregroundStyle(NodStyle.muted).lineLimit(1)
+    Text(text).font(.nod(size: 12)).foregroundStyle(NodStyle.muted).lineLimit(lines)
   }
 }
 

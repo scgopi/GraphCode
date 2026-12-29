@@ -431,6 +431,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let zmx = ZmxLocator.binaryURL.path
     let fresh = ZmxSessionLauncher.quotedCommand([zmx, "attach", sessionName] + agentLaunch)
     let settings = GraphcodeSettingsStore.load()
+    let notLost = LostSessionGuard.paneFragment(
+      zmxPath: zmx, sessionName: sessionName, dial: "open", exitCode: 1)
     guard SessionIDStore.load(forNodeID: nodeID) != nil,
       let resumeLaunch = resumeCommand(
         settings: settings, briefingPath: briefingFile(settings: settings)?.path,
@@ -461,7 +463,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
       }
       return [
         "/bin/sh", "-c",
-        ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName) + log("fresh")
+        ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName) + notLost + log("fresh")
           + "exec \(fresh)",
       ]
     }
@@ -486,7 +488,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
       "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; "
       + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 1)
       + claim + joined + "rm -f \(idFile); fi; "
-    let script = joined + claim + joined + read + attempt + verdict + log("fresh") + "exec \(fresh)"
+    let script =
+      joined + claim + joined + notLost + read + attempt + verdict + log("fresh") + "exec \(fresh)"
     return ["/bin/sh", "-c", script]
   }
 }

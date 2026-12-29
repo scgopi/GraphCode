@@ -81,12 +81,17 @@ struct HandoverMark: View {
 
 struct HandoverSheetHost: ViewModifier {
   let store: StoreOf<AppFeature>
+  var isInForm = false
+
+  private var isShownHere: Bool {
+    store.projects.contains(where: \.showingNewNodeForm) == isInForm
+  }
 
   func body(content: Content) -> some View {
     content.sheet(
       item: Binding(
-        get: { store.handover.sheet },
-        set: { if $0 == nil { store.send(.handover(.closed)) } })
+        get: { isShownHere ? store.handover.sheet : nil },
+        set: { if $0 == nil, isShownHere { store.send(.handover(.closed)) } })
     ) { sheet in
       HandoverSheet(sheet: sheet, callOff: store.handover.callOffs[sheet.path]) {
         store.send(.handover($0))

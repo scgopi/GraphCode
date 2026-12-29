@@ -174,7 +174,6 @@ struct LoopWorkspaceFeature {
     case nodHandoffDismissed(turn: Int)
     /// Answer myself: the human's reply to a sibling's mail, sent as this loop.
     case nodMailAnswered(NodInboundMail, text: String)
-    case nodDraftSent(draftID: String, text: String, mailID: String)
     case nodGoalDraftChanged(String?)
     case nodGoalSaved
     case nodGraphActionFailed(String)
@@ -445,7 +444,7 @@ struct LoopWorkspaceFeature {
       case .nodChat, .sideChats, .sideDiff, .sideFiles:
         return .none
 
-      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered, .nodDraftSent,
+      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
         .nodGoalDraftChanged, .nodGoalSaved, .nodGraphActionFailed:
         return nodGraphLayer(&state, action)
 
@@ -512,11 +511,14 @@ extension LoopWorkspaceFeature {
       var chat = NodChatFeature.State(
         nodeID: node.id, loopTitle: node.title, loopType: node.loopType,
         branch: node.worktreeBinding?.branch, goal: node.goal?.summary)
-      let start = settings.start(for: node)
+      chat.hosted = NodHostedLoop(projectPath: state.projectPath, nodeID: node.id)
+      let start =
+        chat.hosted == nil
+        ? settings.start(for: node) : HostNodSettings(settings).start(for: node)
       chat.defaultEngine = start.engine
       chat.defaultModel = start.model.id
       chat.editPolicy = settings.editsInWorktree
-      chat.directory = state.workingDirectory
+      if chat.hosted == nil { chat.directory = state.workingDirectory }
       chat.projectPath = state.allowlistProject
       state.nodChat = chat
     } else {

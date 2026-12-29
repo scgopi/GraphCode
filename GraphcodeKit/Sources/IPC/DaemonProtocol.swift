@@ -94,6 +94,9 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// The Mac's own templates that loops of one project follow, all of them each time. Sent by
   /// the Mac to a host that listed `ClientCapability.templatesV1`.
   case followedTemplates(FollowedTemplates)
+  /// About one Nod loop of a project another machine owns: from the app to the Mac's daemon,
+  /// and from there to a host that listed `ClientCapability.nodChatV1`. Protocol v2 only.
+  case nod(projectPath: String, nodeID: UUID, request: NodHostRequest)
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
@@ -113,6 +116,8 @@ public enum ClientCapability: String, Sendable {
   case templatesV1 = "templates.v1"
   /// Takes `HostSettings.nod`, and can run GraphCode Nod. Listed by a host's daemon only.
   case nodV1 = "nod.v1"
+  /// Takes `DaemonCommand.nod`. Listed by a host's daemon only.
+  case nodChatV1 = "nodChat.v1"
   /// Never announced: `DaemonEvent.reply` goes to whoever sent a `replyID`, frame by frame.
   case replyV1 = "reply.v1"
 }
@@ -135,6 +140,7 @@ extension DaemonEvent {
     case .handover: return .handoverV1
     case .hostsChanged: return .hostsV1
     case .reply: return .replyV1
+    case .nod: return .nodChatV1
     }
   }
 }
@@ -363,4 +369,6 @@ public enum DaemonEvent: Codable, Sendable, Equatable {
   case hostsChanged([HostStatus])
   /// To the one connection that sent a frame with this `replyID` (`CommandFrame`).
   case reply(id: UUID, OwnReply)
+  /// The answer to `DaemonCommand.nod`, and never sent by itself.
+  case nod(NodHostAnswer)
 }

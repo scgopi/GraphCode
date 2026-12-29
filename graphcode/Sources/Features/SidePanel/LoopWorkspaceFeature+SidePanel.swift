@@ -58,7 +58,11 @@ extension LoopWorkspaceFeature.State {
     layout.side.isVisible && layout.side.selectedTab?.kind == .loop
   }
 
-  var hasSidePanel: Bool { node.backend.surface == .chat && nodRefusal == nil }
+  /// The panel's files, changes and browser are this Mac's.
+  var hasSidePanel: Bool {
+    node.backend.surface == .chat && nodRefusal == nil
+      && RemoteProjectLocation.parse(projectPath: projectPath) == nil
+  }
 
   /// Why this loop's chat can never open.
   var nodRefusal: NodAvailability.Refusal? {

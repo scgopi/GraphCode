@@ -38,7 +38,7 @@ export interface NodPlanStep {
   editedByHuman: boolean;
 }
 
-export type NodEffort = "low" | "medium" | "high";
+export type NodEffort = "low" | "medium" | "high" | "xhigh" | "max";
 /** `plan` reads only, and proposes steps to approve. */
 export type NodMode = "work" | "plan";
 export type NodConflictDecision = "wait" | "change" | "cancel";
@@ -64,14 +64,6 @@ export interface NodAnswer {
   choices: string[];
 }
 
-/** What is left of the plan the person signed in with, over one stretch of time. */
-export interface NodPlanLeft {
-  window: "fiveHours" | "week";
-  /** 0…1. */
-  left: number;
-  resetsAt?: string;
-}
-
 export interface NodLines {
   first: number;
   last: number;
@@ -86,7 +78,7 @@ export interface NodQueued {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean }
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin }
   | {
       type: "userMessage";
@@ -127,6 +119,8 @@ export type NodEvent =
       answerableFromCard: boolean;
     }
   | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  /** An "always" was taken back: the next one like it is asked about again. */
+  | { type: "permissionForgotten"; kind: NodPermissionKind; subject: string }
   | {
       type: "permissionDecided";
       kind: NodPermissionKind;
@@ -175,11 +169,37 @@ export type NodEvent =
     }
   | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
   | { type: "queueChanged"; items: NodQueued[] }
-  | { type: "options"; model?: string; mode: NodMode; effort?: NodEffort; efforts: NodEffort[]; commands: string[] }
+  | {
+      type: "options";
+      model?: string;
+      mode: NodMode;
+      /** For apps up to 0.1.94-beta4, which know three levels: see `olderLevel`. */
+      effort?: NodEffort;
+      efforts: NodEffort[];
+      /** What the model thinks on now. */
+      level?: NodEffort;
+      /** Missing or empty when there is nothing to pick from. */
+      levels?: NodEffort[];
+      /** What somebody picked or saved, which this model may not offer. */
+      pickedLevel?: NodEffort;
+      commands: string[];
+    }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
+  | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string; isUnconfirmed?: true }
   | { type: "compacted"; fromTurn: number; throughTurn: number }
   | { type: "activity"; line: string }
-  | { type: "failure"; kind: NodFailureKind; message: string };
+  /** `usedUp`: the person's plan has nothing left, until `until` when the provider says. */
+  | { type: "failure"; kind: NodFailureKind; message: string; usedUp?: boolean; until?: string };
+
+/** What is left of the plan the person signed in with, over one stretch of time. */
+export interface NodPlanLeft {
+  window: "fiveHours" | "week" | "month";
+  /** 0…1. */
+  left: number;
+  resetsAt?: string;
+  /** Nothing is left, and the provider allows no more. */
+  isUsedUp?: boolean;
+}
 
 export type NodEventRecord = NodEvent & { v: number; seq: number; at: string };
 
@@ -188,6 +208,7 @@ export type NodCommand =
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
+  | { type: "forgetPermission"; kind: NodPermissionKind; subject: string }
   /** `composite` only notes that the app made loops of the plan, `nodeID` being the one that holds them. */
   | { type: "runPlan"; planID: string; steps: NodPlanStep[]; mode: "here" | "composite"; loops?: number; nodeID?: string }
   | { type: "fork"; messageID: string }
@@ -217,7 +238,7 @@ export type NodCommand =
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh",
+  "startFresh", "forgetPermission",
 ];
 
 /**
@@ -230,10 +251,12 @@ export function wireDate(date: Date): string {
 
 const deliveries = new Set(["queue", "steer"]);
 const hunkDecisions = new Set(["accept", "reject", "comment"]);
+const permissionKinds = new Set(["shell", "network", "editOutsideWorktree", "messageLoop", "mcpTool"]);
 const permissionDecisions = new Set(["allowOnce", "alwaysAllow", "deny"]);
 const conflictDecisions = new Set(["wait", "change", "cancel"]);
 const modes = new Set(["work", "plan"]);
-export const efforts: NodEffort[] = ["low", "medium", "high"];
+/** From the least to the most. */
+export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
 
 /**
@@ -326,6 +349,8 @@ export function parseCommand(line: string): NodCommand {
         askID: str("askID"),
         decision: oneOf<NodPermissionDecision>("decision", permissionDecisions),
       };
+    case "forgetPermission":
+      return { type: "forgetPermission", kind: oneOf<NodPermissionKind>("kind", permissionKinds), subject: str("subject") };
     case "runPlan": {
       if (!Array.isArray(o.steps)) throw new Error("runPlan: missing steps");
       const mode = str("mode");

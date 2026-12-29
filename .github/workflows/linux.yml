@@ -411,6 +411,12 @@ jobs:
           bin_dir="$(swift build --show-bin-path)"
           python3 scripts/host-socket-probe.py "$bin_dir/graphcoded"
 
+      - name: Run a Nod loop on a host daemon and its chat over the link
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          python3 scripts/nod-host-e2e.py "$bin_dir" .build/linux-zmx/x86_64/zmx
+
       - name: Send many messages at once and expect every accepted one in the files
         shell: bash
         run: |

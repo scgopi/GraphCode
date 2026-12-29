@@ -83,8 +83,9 @@ struct NodModelDefaultsTests {
     codex.setDefault("gpt-5.6-sol", on: .codex, for: .goalBased)
     let written = try stored(codex)
     let models = try #require(written["modelsByLoopType"] as? [String: String])
-    #expect(written["engine"] as? String == "copilot" && written["engineID"] as? String == "codex")
+    #expect(written["engine"] as? String == "copilot" && written["engineID"] == nil)
     #expect(models["goalBased"] == "gpt-6-sol" && models["codex/goalBased"] == "gpt-5.6-sol")
+    #expect(models["start/goalBased"] == "codex - gpt-5.6-sol")
     let again = try JSONDecoder().decode(NodSettings.self, from: JSONEncoder().encode(codex))
     #expect(again == codex)
   }
@@ -204,11 +205,14 @@ struct NodModelDefaultsTests {
   func theDaemonKnowsTheModelsTheAppFound() throws {
     let copilot = NodModelCatalog.discoveredCopilotModels
     let programs = NodModelCatalog.discoveredProgramModels
+    let isOn = NodModelCatalog.isOn
+    NodModelCatalog.isOn = { _ in true }
     let folder = FileManager.default.temporaryDirectory
       .appendingPathComponent("nod-lists-\(UUID().uuidString)")
     defer {
       NodModelCatalog.discoveredCopilotModels = copilot
       NodModelCatalog.discoveredProgramModels = programs
+      NodModelCatalog.isOn = isOn
       try? FileManager.default.removeItem(at: folder)
     }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -254,11 +258,11 @@ struct NodModelDefaultsTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.current = { settings.value }
-      $0.nodSettings.rememberPick = { engine, model in
-        settings.withValue { $0.rememberPick(model, on: engine) }
+      $0.nodSettings.rememberPick = { pick in
+        settings.withValue { $0.rememberPick(pick.model, level: pick.level, on: pick.engine) }
       }
-      $0.nodSettings.setDefault = { engine, model, type in
-        settings.withValue { $0.setDefault(model, on: engine, for: type) }
+      $0.nodSettings.setDefault = { engine, model, level, type in
+        settings.withValue { $0.setDefault(model, level: level, on: engine, for: type) }
       }
     }
     store.exhaustivity = .off
@@ -267,28 +271,31 @@ struct NodModelDefaultsTests {
     #expect(settings.value.lastPicked == NodPick(engine: .copilotSDK, model: "gpt-5.5"))
     #expect(settings.value.modelsByLoopType.isEmpty && settings.value.engine == .claudeAgentSDK)
 
-    await store.send(.message(.enginesWanted))
-    #expect(store.state.newChatChoice?.model.id == "gpt-5.5")
-    await store.send(.message(.useForNewChatsTapped))
+    let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
+    await store.send(.modelMenu(.useForNewLoops(choice, .high)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(settings.value.engine == .copilotSDK)
-    #expect(settings.value.modelsByLoopType == ["goalBased": "gpt-5.5"])
-    #expect(store.state.newChatChoice == nil && store.state.isOnDefaultModel)
+    #expect(
+      settings.value.saved(for: .goalBased)
+        == NodPick(engine: .copilotSDK, model: "gpt-5.5", level: .high))
+    #expect(settings.value.engine == .claudeAgentSDK && settings.value.saved(for: .sketch) == nil)
+    #expect(store.state.defaults == settings.value)
   }
 
   @Test
   func whereUseForNewChatsIsNotOffered() {
+    func offered(_ state: NodChatFeature.State) -> Bool {
+      NodModelPicker(facts: state.pickerFacts).foot.newLoops != nil
+    }
     let state = chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings())
-    #expect(state.newChatChoice != nil)
+    #expect(offered(state))
     var side = state
     side.side = NodSideContext(knowsUpTo: nil)
-    #expect(side.newChatChoice == nil && !side.isOnDefaultModel)
-    let out = chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings(), status: .notSignedIn)
-    #expect(out.newChatChoice == nil)
+    #expect(!offered(side))
+    #expect(!offered(chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings(), status: .notSignedIn)))
     var off = state
     off.engineOffers.removeAll { $0.engine == .copilotSDK }
-    #expect(off.newChatChoice == nil)
+    #expect(!offered(off))
   }
 
   @Test
@@ -299,7 +306,7 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: side) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.rememberPick = { _, model in picks.withValue { $0.append(model ?? "-") } }
+      $0.nodSettings.rememberPick = { pick in picks.withValue { $0.append(pick.model ?? "-") } }
     }
     store.exhaustivity = .off
     await store.send(.commandFinished(.sent(.setModel(.init(model: "opus")))))
@@ -313,9 +320,9 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: chat(.claudeAgentSDK, "sonnet", defaults: nil)) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.chooseEngine = { _, _, _ in }
-      $0.nodSettings.rememberPick = { engine, model in
-        picks.withValue { $0.append("\(engine.rawValue) \(model ?? "-")") }
+      $0.nodSettings.chooseEngine = { _, _, _, _ in }
+      $0.nodSettings.rememberPick = { pick in
+        picks.withValue { $0.append("\(pick.engine.rawValue) \(pick.model ?? "-")") }
       }
     }
     store.exhaustivity = .off
@@ -357,15 +364,10 @@ extension NodModelDefaultsTests {
     ]
     let menus = HStack(alignment: .top, spacing: 20) {
       ForEach(states, id: \.nodeID) { state in
-        NodModelMenu(
-          store: Store(initialState: state) {
-            NodChatFeature()
-          } withDependencies: {
-            $0.nodSettings.current = { state.defaults ?? NodSettings() }
-          }, showsEffort: true, onDone: {})
+        NodModelPickerView(model: NodPickerModel(facts: state.pickerFacts), isNarrow: true)
       }
     }
-    try await draw("menu", CGSize(width: 1060, height: 640), menus.padding(20))
+    try await draw("menu", CGSize(width: 1130, height: 500), menus.padding(20))
   }
 
   @Test

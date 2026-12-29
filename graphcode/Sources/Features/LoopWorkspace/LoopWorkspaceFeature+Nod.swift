@@ -10,6 +10,9 @@ extension LoopWorkspaceFeature {
   {
     let node = state.node
     let graph = state.graph
+    if let hosted = state.nodChat?.hosted, let effect = answerThere(&state, delegate, hosted.host) {
+      return effect
+    }
     switch delegate {
     case .openInShellTab(let command):
       return openInShellTab(&state, command: command)
@@ -20,7 +23,7 @@ extension LoopWorkspaceFeature {
       }
       let conversationID = chat.transcript.session?.conversationID
       let origin = NodFork.Origin(
-        engine: chat.engine, model: chat.model, effort: chat.transcript.options?.effort,
+        engine: chat.engine, model: chat.model, level: chat.transcript.options?.pickedLevel,
         history: chat.transcript.upTo(place).history(goal: nil))
       let settings = nodSettings.current()
       return nodGraphEffect(state) { send in
@@ -63,6 +66,39 @@ extension LoopWorkspaceFeature {
       .runtimeNeeded:
       return nodChatRequest(state, delegate)
     }
+  }
+
+  /// What a chat on another machine does not do yet, said plainly. `nil` for what it does.
+  private func answerThere(
+    _ state: inout State, _ delegate: NodChatFeature.Action.Delegate, _ host: String
+  ) -> Effect<Action>? {
+    switch delegate {
+    case .openInShellTab(let command):
+      // A line break would run what is only meant to be typed.
+      guard command.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+      else {
+        state.nodChat?.sendError = "This has several lines. Copy it and paste it in a shell tab."
+        return Effect.none
+      }
+      return nil
+    case .show(.page(let url)):
+      return .run { _ in await MainActor.run { NodEditor.openOutside(url) } }
+    case .show:
+      state.nodChat?.sendError = "This is on \(host) and cannot be shown here yet."
+    case .helperOpened:
+      state.nodChat?.sendError = "A helper's own page cannot be shown for \(host) yet."
+    case .sideChat, .sideChatReopened, .addToMainChat:
+      state.nodChat?.sendError = "Side chats do not work on \(host) yet."
+    case .forkAsSibling:
+      state.nodChat?.sendError = "Forks do not work on \(host) yet."
+    case .runPlanAsComposite(let planID):
+      state.nodChat?.sendError =
+        "Plans cannot become loops on \(host) yet. Nod can carry it out in this chat."
+      return .send(.nodChat(.card(.planFailed(planID: planID))))
+    default:
+      return nil
+    }
+    return Effect.none
   }
 
   private func nodChatRequest(_ state: State, _ delegate: NodChatFeature.Action.Delegate)
@@ -157,10 +193,6 @@ extension LoopWorkspaceFeature {
       }
       state.nodRepliedMail[mail.messageID] = now
       return nodGraphEffect(state) { send in try await send(command) }
-
-    case .nodDraftSent(let draftID, let text, let mailID):
-      state.nodRepliedMail[mailID] = now
-      return .send(.nodChat(.sendDraftTapped(draftID: draftID, text: text)))
 
     case .nodGoalDraftChanged(let draft):
       state.nodGoalDraft = draft

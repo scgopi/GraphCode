@@ -13,6 +13,7 @@
     private let send: Send
     private let now: @Sendable () -> Date
     private let pause: @Sendable (Duration) async throws -> Void
+    private let note: @Sendable ([(String, String)]) -> Void
     private struct Unsaved {
       var record: ChatGPTRecord
       /// What the Keychain still holds. With anything else there, someone signed out or in.
@@ -31,12 +32,18 @@
 
     init(
       vault: ChatGPTVault, send: @escaping Send, now: @escaping @Sendable () -> Date = Date.init,
-      pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+      pause: @escaping @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+      },
+      note: @escaping @Sendable ([(String, String)]) -> Void = {
+        DaemonLog.shared.record("plan", $0)
+      }
     ) {
       self.vault = vault
       self.send = send
       self.now = now
       self.pause = pause
+      self.note = note
     }
 
     public func account() throws -> ChatGPTAccount? {
@@ -48,26 +55,84 @@
 
     // MARK: Signing in
 
-    /// `open` shows OpenAI's page in the person's browser. `asNew` signs in to another account
-    /// than the last one.
+    private enum Client {
+      case new
+      case issued(String)
+      case known(ChatGPTRecord.Registration, idToken: ChatGPTSecret?)
+
+      var id: String? {
+        switch self {
+        case .new: return nil
+        case .issued(let id): return id
+        case .known(let registration, _): return registration.clientID
+        }
+      }
+    }
+
+    /// `open` shows OpenAI's page in the person's browser, a second time if OpenAI refuses the
+    /// first code of a new client. `asNew` signs in to another account than the last one.
     public func signIn(
       asNew: Bool = false, within patience: Duration = .seconds(600),
       open: @Sendable (URL) async throws -> Void
     ) async throws -> ChatGPTAccount {
       let before = try current()
-      let known = asNew ? nil : before?.registration
+      let client: Client
+      if asNew {
+        client = .new
+      } else if let known = before?.registration {
+        client = .known(known, idToken: before?.session?.idToken)
+      } else {
+        client = before?.pendingClientID.map(Client.issued) ?? .new
+      }
+      do {
+        return try await signIn(with: client, within: patience, open: open)
+      } catch ChatGPTError.refused("invalid_grant") {
+        guard case .new = client, let issued = try current()?.pendingClientID else {
+          throw ChatGPTError.refused("invalid_grant")
+        }
+        return try await signIn(with: .issued(issued), within: patience, open: open)
+      }
+    }
+
+    private func signIn(
+      with client: Client, within patience: Duration, open: @Sendable (URL) async throws -> Void
+    ) async throws -> ChatGPTAccount {
+      var step = "start"
+      note([("signin", "started"), ("client", client.id == nil ? "new" : "issued")])
+      do {
+        let account = try await signIn(with: client, within: patience, step: &step, open: open)
+        note([("signin", "done"), ("plan", account.canUsePlan ? "yes" : "no")])
+        return account
+      } catch {
+        note([("signin", "failed"), ("step", step), ("code", Self.logged(error))])
+        if case .issued = client, case .refused = error as? ChatGPTError {
+          try? await vault.locked { try await self.setPending(nil) }
+        }
+        throw error
+      }
+    }
+
+    private func signIn(
+      with client: Client, within patience: Duration, step: inout String,
+      open: @Sendable (URL) async throws -> Void
+    ) async throws -> ChatGPTAccount {
+      let before = try current()
       let hostID = before?.hostID ?? "urn:uuid:\(UUID().uuidString.lowercased())"
+      if before == nil {
+        step = "keychain"
+        try await vault.locked { try await self.begin(hostID) }
+      }
       let (state, nonce, verifier) = (Self.random(), Self.random(), Self.random())
+      step = "listen"
       let callback = try await ChatGPTCallback.listen(state: state)
       defer { callback.close() }
 
       var page = URLComponents(url: ChatGPTService.authorize, resolvingAgainstBaseURL: false)!
       page.queryItems = [
-        .init(name: "client_id", value: known?.clientID ?? ChatGPTService.newClient),
-        known == nil ? .init(name: "agent_name_hint", value: ChatGPTService.appName) : nil,
+        .init(name: "client_id", value: client.id ?? ChatGPTService.newClient),
+        client.id == nil ? .init(name: "agent_name_hint", value: ChatGPTService.appName) : nil,
         .init(name: "ext_agent_host_id", value: hostID),
-        known != nil
-          ? before?.session.map { .init(name: "id_token_hint", value: $0.idToken.value) } : nil,
+        Self.hint(client).map { .init(name: "id_token_hint", value: $0.value) },
         .init(name: "response_type", value: "code"),
         .init(name: "redirect_uri", value: callback.redirectURI),
         .init(name: "scope", value: ChatGPTService.scopes),
@@ -79,16 +144,23 @@
           name: "code_challenge",
           value: Data(SHA256.hash(data: Data(verifier.utf8))).base64URL),
       ].compactMap { $0 }
+      step = "browser"
       try await open(page.url!)
 
       let answer = try await callback.answer(within: patience)
+      step = "callback"
       if let error = answer["error"] {
         throw error == "access_denied" ? ChatGPTError.declined : .refused(Self.code(error))
       }
-      guard let clientID = answer["client_id"] ?? known?.clientID,
-        clientID != ChatGPTService.newClient, known == nil || clientID == known?.clientID
+      guard let clientID = answer["client_id"] ?? client.id,
+        clientID != ChatGPTService.newClient, client.id == nil || clientID == client.id
       else { throw ChatGPTError.refused("client") }
+      if client.id == nil {
+        step = "keychain"
+        try await vault.locked { try await self.setPending(clientID) }
+      }
 
+      step = "exchange"
       let reply = try await token([
         "grant_type": "authorization_code", "client_id": clientID, "code": answer["code"] ?? "",
         "code_verifier": verifier, "redirect_uri": callback.redirectURI,
@@ -97,10 +169,11 @@
       guard let refreshToken = reply.refreshToken, let idToken = reply.idToken else {
         throw ChatGPTError.refused("incomplete answer")
       }
+      step = "identity"
       let (keys, _) = try await fetch(URLRequest(url: ChatGPTService.keys))
       let identity = try ChatGPTIDToken.verify(
         idToken, keys: keys, clientID: clientID, nonce: nonce, now: now())
-      guard known == nil || identity.subject == known?.subject else {
+      if case .known(let known, _) = client, identity.subject != known.subject {
         throw ChatGPTError.anotherAccount
       }
       let record = ChatGPTRecord(
@@ -110,12 +183,39 @@
           accessToken: .init(reply.accessToken), refreshToken: .init(refreshToken),
           idToken: .init(idToken), expiresAt: now().addingTimeInterval(reply.expiresIn),
           scopes: reply.scopes ?? []))
+      step = "keychain"
       try await vault.locked { try await self.keep(record) }
-      if let old = before?.session, let client = before?.registration?.clientID, client != clientID
-      {
-        _ = await revoke(old, clientID: client)
+      if let old = before?.session, let oldID = before?.registration?.clientID, oldID != clientID {
+        _ = await revoke(old, clientID: oldID)
       }
       return try account() ?? ChatGPTAccount(email: identity.email, canUsePlan: false)
+    }
+
+    private static func hint(_ client: Client) -> ChatGPTSecret? {
+      if case .known(_, let idToken) = client { return idToken }
+      return nil
+    }
+
+    private func begin(_ hostID: String) throws {
+      guard try current() == nil else { return }
+      try vault.save(ChatGPTRecord(hostID: hostID), isNew: true)
+    }
+
+    private func setPending(_ clientID: String?) throws {
+      guard var record = try current(), record.pendingClientID != clientID else { return }
+      record.pendingClientID = clientID
+      try vault.save(record)
+      unsaved = nil
+    }
+
+    /// Which reason, and nothing that came with it.
+    private static func logged(_ error: any Error) -> String {
+      switch error as? ChatGPTError {
+      case .refused(let reason): return reason
+      case .keychain(let status): return "keychain \(status)"
+      case let other?: return "\(other)"
+      case nil: return error is CancellationError ? "cancelled" : "other"
+      }
     }
 
     private func keep(_ record: ChatGPTRecord) throws {
@@ -163,7 +263,7 @@
           "grant_type": "refresh_token", "client_id": registration.clientID,
           "refresh_token": session.refreshToken.value, "resource": ChatGPTService.resource,
         ])
-      } catch ChatGPTError.ended {
+      } catch ChatGPTError.refused(let code) where Self.endings.contains(code) {
         try forget(record)
         throw ChatGPTError.ended
       }
@@ -329,9 +429,7 @@
       switch response.statusCode {
       case 200: return (data, response)
       case 429, 500...: throw ChatGPTError.unreachable
-      default:
-        let code = Self.errorCode(in: data)
-        throw Self.endings.contains(code) ? ChatGPTError.ended : .refused(code)
+      default: throw ChatGPTError.refused(Self.errorCode(in: data))
       }
     }
 
@@ -339,7 +437,8 @@
     private static func errorCode(in data: Data) -> String {
       let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
       let inner = body?["error"] as? [String: Any]
-      return code(body?["error"] as? String ?? inner?["code"] as? String ?? "")
+      let given = [body?["error"], inner?["code"], inner?["type"]].compactMap { $0 as? String }
+      return code(given.first ?? "")
     }
 
     /// A code is shown and logged, so nothing else that came along may be in it.
