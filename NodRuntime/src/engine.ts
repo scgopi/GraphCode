@@ -61,6 +61,20 @@ export interface FileEdit {
   after: string | undefined;
 }
 
+/** A file the engine changed without asking first, as it was and as it is. */
+export interface EditedFile extends FileEdit {
+  before: string | undefined;
+}
+
+/** What the provider's own reviewer decided about a step. */
+export interface ProviderReview {
+  /** Its name, for the person. */
+  by: string;
+  intent: ToolIntent;
+  allow: boolean;
+  reason: string;
+}
+
 export type Authorization =
   | { allow: true; byPerson?: boolean }
   /** `interrupt` ends the turn too — an unattended loop that hit a question it can't ask. */
@@ -91,6 +105,10 @@ export interface TurnCallbacks {
   compacted(isTurnKept?: boolean): void;
   /** Called before a gated tool runs; may wait on a human. */
   authorize(request: ToolRequest): Promise<Authorization>;
+  /** Edits the provider's Auto let through, already on disk. Returns what the agent has to know about them. */
+  edited(files: EditedFile[]): string | void;
+  /** Resolves to true when the provider refused a step and the person allows it after all. */
+  reviewed(review: ProviderReview): Promise<boolean>;
   /** Steer text waiting for the next tool boundary, consumed by the call. */
   takeSteer(): string | undefined;
 }
@@ -166,6 +184,8 @@ export interface Engine {
   setModel(model: string): Promise<void>;
   /** Engines whose provider decides in Auto. Returns why it stays on Ask, in words for the person. */
   setApprovals?(approvals: Approvals): Promise<string | undefined>;
+  /** In Auto the provider lets steps through that Nod never hears of. */
+  readonly decidesAlone?: boolean;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */

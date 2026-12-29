@@ -5,6 +5,7 @@ interface Row {
   parent: number;
   /** Undefined when `ps` cannot say. */
   seconds?: number;
+  name: string;
 }
 
 interface Look {
@@ -47,21 +48,25 @@ async function look(): Promise<Look | undefined> {
 function rows(): Promise<Row[]> {
   looking += 1;
   return new Promise((resolve) => {
-    const ps = execFile("ps", ["-axo", "pid=,ppid=,etime="], { timeout: 10_000 }, (error, out) => {
+    const ps = execFile("ps", ["-axo", "pid=,ppid=,ucomm=,etime="], { timeout: 10_000 }, (error, out) => {
       const own = new Set(ownLooks);
       looking -= 1;
       if (looking === 0) ownLooks.clear();
       if (error) return resolve([]);
       resolve(
         out.split("\n").flatMap((line) => {
-          const [pid, parent, etime] = line.trim().split(/\s+/);
-          return pid && parent && etime && !own.has(Number(pid)) ? [{ pid: Number(pid), parent: Number(parent), seconds: ageOf(etime) }] : [];
+          const [pid, parent, ...rest] = line.trim().split(/\s+/);
+          const etime = rest.pop();
+          return pid && parent && etime && !own.has(Number(pid)) ? [{ pid: Number(pid), parent: Number(parent), seconds: ageOf(etime), name: rest.join(" ") }] : [];
         }),
       );
     });
     ownLooks.add(ps.pid);
   });
 }
+
+/** A part of Codex that runs its tools. `ps` cuts the name after 15 letters. */
+const helper = /^codex-code-mode/;
 
 /** What this process started, directly or not, no earlier than `since`. */
 async function startedSince(since: number, root: number): Promise<number[]> {
@@ -75,7 +80,7 @@ async function startedSince(since: number, root: number): Promise<number[]> {
     for (const row of all) {
       if (row.parent !== parent) continue;
       visit(row.pid);
-      if (row.seconds !== undefined && row.seconds <= oldest) found.push(row.pid);
+      if (row.seconds !== undefined && row.seconds <= oldest && !helper.test(row.name)) found.push(row.pid);
     }
   };
   visit(root);

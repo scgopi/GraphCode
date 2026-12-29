@@ -85,6 +85,8 @@ function recordingCallbacks() {
     usage() {},
     compacted() {},
     authorize: async (request) => (asked.push(request), { allow: true }),
+    edited(): void {},
+    reviewed: async () => false,
     takeSteer: () => undefined,
   };
   return { asked, callbacks };

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
+import type { Approvals, ProviderReview } from "./engine";
 import type { EventLog } from "./eventLog";
 import { onlySendsMessages } from "./graphcodeLine";
 import { expandWildcards, sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
@@ -33,6 +34,8 @@ export interface ProviderStep {
   verdict?: ProviderVerdict;
   /** An organisation wants a person for this step, each time. */
   needsPerson?: boolean;
+  /** What the turn this step belongs to was begun in, where that lasts until it ends. */
+  mode?: Approvals;
 }
 
 export type GateVerdict =
@@ -55,8 +58,12 @@ export interface GateOptions {
   onAwaiting?: (awaiting: boolean) => void;
   /** Plan mode: whatever would change something is refused, and nobody is asked. */
   planning?: () => boolean;
+  /** Files that hold GraphCode's own settings. */
+  isOwnFile?: (path: string) => boolean;
   /** Whether the provider's Auto is really on, which can differ from the setting. */
   providerIsAuto?: () => boolean;
+  /** While planning: this provider's Auto would run a command that only reads without a check. */
+  readsFreely?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -118,7 +125,7 @@ export class PermissionGate {
         return { verdict: "allow" };
       case "edit":
         if (isInside(this.options.worktree, intent.path)) {
-          if (settings.editsInWorktree !== "auto" || !isProtected(relative(this.options.worktree, resolve(this.options.worktree, intent.path)))) {
+          if (settings.editsInWorktree !== "auto" || !this.controlsWhatRuns(intent.path)) {
             return { verdict: "stage" };
           }
           const verdict = await this.ask("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.");
@@ -150,17 +157,24 @@ export class PermissionGate {
     }
   }
 
+  private controlsWhatRuns(path: string): boolean {
+    const { worktree, isOwnFile } = this.options;
+    const named = resolve(worktree, path);
+    return isProtected(relative(worktree, named)) || isProtected(relative(realPath(worktree), realPath(named))) || (isOwnFile?.(named) ?? false);
+  }
+
   /**
    * Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. An "always"
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
-    const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true);
+    const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
     const asksPerson = isPlanning && intent.kind === "mcp";
-    const answer = isAuto && !asksPerson ? verdict : undefined;
+    const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
+    const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
@@ -181,8 +195,12 @@ export class PermissionGate {
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
-        if (!isAuto || (!needsPerson && answer?.decision === "allow")) return { verdict: "stage" };
-        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : answer?.reason || "Changes a file.", "never");
+        // Shown for review, which is the person's answer.
+        if (settings.editsInWorktree !== "auto") return { verdict: "stage" };
+        const isKnown = isAuto ? answer?.decision === "allow" : !this.controlsWhatRuns(intent.path);
+        if (!needsPerson && isKnown) return { verdict: "stage" };
+        const why = answer?.reason || (isAuto ? "Changes a file." : "Changes a file that controls what runs here.");
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : why, "never");
         return asked.verdict === "allow" ? { verdict: "stage" } : asked;
       }
       case "shell":
@@ -288,6 +306,16 @@ export class PermissionGate {
     return this.askPerson(kind, subject, reason);
   }
 
+  /** A review the provider made by itself. After a refusal the person may allow the step. */
+  async heard({ by, intent, allow, reason }: ProviderReview): Promise<boolean> {
+    const [kind, subject] = namesOf(intent);
+    if (allow || this.options.unattended) {
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: allow ? "allow" : "deny", reason, by: "provider" });
+      return false;
+    }
+    return (await this.askPerson(kind, subject, `${by} refused this: ${reason} Allow it anyway?`, "never")).verdict === "allow";
+  }
+
   private async askPerson(kind: NodPermissionKind, subject: string, reason: string, always?: "chat" | "never"): Promise<GateVerdict> {
     if (this.options.unattended) {
       return {
@@ -332,6 +360,24 @@ function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
       return false;
     case "edit":
       return true;
+  }
+}
+
+/** How the person reads a step: what kind it is, and its words. */
+export function namesOf(intent: ToolIntent): [NodPermissionKind, string] {
+  switch (intent.kind) {
+    case "read":
+      return ["shell", `Read ${intent.path ?? "a file"}`];
+    case "edit":
+      return ["editOutsideWorktree", intent.path];
+    case "shell":
+      return [usesNetwork(intent.command) ? "network" : "shell", intent.command];
+    case "fetch":
+      return ["network", intent.url];
+    case "mcp":
+      return ["mcpTool", `${intent.server}/${intent.tool}`];
+    case "messageLoop":
+      return ["messageLoop", intent.subject];
   }
 }
 
