@@ -403,7 +403,7 @@ export class NodRuntime {
   async handle(command: NodCommand): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments);
+        this.send(command.text, command.delivery, command.attachments, undefined, undefined, { isTyped: true });
         return;
       case "stop":
         await this.stop();
@@ -484,7 +484,7 @@ export class NodRuntime {
         queued.text = command.text;
         queued.attachments = command.attachments;
         queued.held = false;
-        for (const each of this.said) if (each.id === command.id) each.text = command.text;
+        for (const each of this.said) if (each.id === command.id) Object.assign(each, { text: command.text, isTyped: true });
         this.sayQueue();
         this.pump();
         return;
@@ -497,7 +497,7 @@ export class NodRuntime {
         return;
       case "sendQueuedNow": {
         const queued = this.queued(command.id);
-        this.send(queued.text, "steer", queued.attachments, undefined, undefined, { insteadOf: queued });
+        this.send(queued.text, "steer", queued.attachments, undefined, undefined, { insteadOf: queued, isTyped: this.said.find(({ id }) => id === queued.id)?.isTyped });
         return;
       }
       case "checkGoal":
@@ -547,7 +547,7 @@ export class NodRuntime {
       this.pump();
       throw error;
     }
-    this.send(text, "queue", attachments, "user", undefined, { isNext: true });
+    this.send(text, "queue", attachments, "user", undefined, { isNext: true, isTyped: true });
   }
 
   /** Answers at once: writing the summary takes longer than anybody waits for a command. */
@@ -656,7 +656,7 @@ export class NodRuntime {
     attachments: NodAttachment[] = [],
     origin?: NodTurnOrigin,
     fromNodeID?: string,
-    place: { isNext?: boolean; insteadOf?: Pending } = {},
+    place: { isNext?: boolean; insteadOf?: Pending; isTyped?: boolean } = {},
   ): void {
     const { log } = this.options;
     const { insteadOf } = place;
@@ -684,7 +684,7 @@ export class NodRuntime {
     }
     if (!isFromOthers(text, fromNodeID)) {
       this.lastRequest = text;
-      this.said = [...this.said.filter((each) => each.id !== insteadOf?.id), { id, text }];
+      this.said = [...this.said.filter((each) => each.id !== insteadOf?.id), { id, text, ...(place.isTyped ? { isTyped: true } : {}) }];
     }
     this.goalContinuations = 0;
     try {

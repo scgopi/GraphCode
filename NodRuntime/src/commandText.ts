@@ -22,7 +22,7 @@ const ownWords = new Set(
 /** Programs that start nothing they are given, though they write, and their options that name no other place. */
 const writers: Record<string, RegExp> = { mkdir: /^-[pv]+$/, touch: /^-[acm]+$/, cp: /^-[aRrpfnv]+$/, mv: /^-[fnv]+$/, ln: /^-[sfnv]+$/, chmod: /^-[Rv]+$/ };
 /** What may run words that it reads from a file, a list or a history. */
-const startsWords = /(^|[\s/=!'"])((ba|z|da|k|fi|c|tc)?sh|xargs|parallel|env|eval|exec|python[\d.]*|perl|ruby|node|deno|bun|php|lua|tclsh|osascript|swift|busybox|vim?|ed|ex)(?=$|[\s'";])/;
+const startsWords = /(^|[\s/=!'"])((ba|z|da|k|fi|c|tc|a|mk|pw)?sh|[gmn]?awk|xargs|parallel|env|eval|exec|python[\d.]*|perl|ruby|node|deno|bun|php|lua|tclsh|osascript|swift|busybox|vim?|ed|ex|expect|gdb|lldb|m4|Rscript|uvx?|go|p?npx|bunx|screen|tmux|script|at|batch|crontab)(?=$|[\s'";])/;
 
 /**
  * `git commit -m "$(cat <<'EOF' …)"`: a quoted heredoc is text. Old versions of bash read quotes
@@ -71,7 +71,7 @@ export function withoutText(line: string, context: ReadContext): Quiet {
   const isFedOn = (i: number): boolean => parts[i + 1]?.after === "|" && (!known[i + 1]?.startsNothing || isFedOn(i + 1));
   // A commit, a file's name or a comment stays, and another part of the line can read it back.
   const keeps = parts.some((_, i) => known[i] && reads[i] === undefined);
-  if (keeps && parts.some(({ words }, i) => (parts[i + 1]?.after === "|" && isFedOn(i)) || (!known[i] && words.some(({ text }) => startsWords.test(text))))) return whole;
+  if (keeps && parts.some(({ words }, i) => (parts[i + 1]?.after === "|" && isFedOn(i)) || (!known[i] && (words.some(({ text }) => startsWords.test(text)) || isGitRunner(words))))) return whole;
   const texts = new Set<Word>();
   const stills = new Set<Word>();
   known.forEach((part, i) => {
@@ -94,6 +94,9 @@ export function withoutText(line: string, context: ReadContext): Quiet {
   }
   return { places: without(texts), programs: without(new Set([...texts, ...stills])), pipelines };
 }
+
+/** `git rebase --exec` and `git bisect run`. */
+const isGitRunner = (words: Word[]) => words.some(({ text }) => /^(rebase|bisect)$/.test(text)) && words.some(({ text }) => /^(run|-\w*x.*|--exec.*)$/.test(text));
 
 /** In the project (outside it the way there begins with `..`), and not where its settings and hooks are: what is written elsewhere may be a program others start. */
 function isOrdinary({ text, isOpen }: Word, at: ReadContext): boolean {

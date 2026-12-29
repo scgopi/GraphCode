@@ -1,9 +1,14 @@
-/** One message the person typed in this chat. */
+/** One message of the person in this chat. */
 export interface Said {
   id: string;
   text: string;
   /** The turn that took it. None while it waits. */
   turn?: number;
+  /**
+   * Sent from the chat. A first prompt, a line in the terminal and what an old log tells may come
+   * from another loop or a timer: they can set limits, and allow nothing.
+   */
+  isTyped?: boolean;
   /** Older words are gone, because there were too many. */
   isCut?: boolean;
 }
@@ -61,5 +66,5 @@ export function limitsOf(said: Said[]): Limits {
  */
 export function mayCreateLoops(said: Said[]): boolean {
   const { sentences: limits, isCut } = limitsOf(said);
-  return !limits.some((each) => setsLimit(each.replace(describes, ""))) && !isCut && said.some(({ text }) => text.length <= 1500 && sentences(text).some((each) => allowsNodes.test(each)));
+  return !limits.some((each) => setsLimit(each.replace(describes, ""))) && !isCut && said.some(({ text, isTyped }) => isTyped && text.length <= 1500 && sentences(text).some((each) => allowsNodes.test(each)));
 }
