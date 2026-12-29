@@ -162,7 +162,7 @@ struct NodMarkdownTests {
   @Test
   func tablesCopyAsMarkdownCSVAndTabs() throws {
     let table = try table(parse("| a | n |\n|---|---|\n| x, y | 2 |\n| `p\\|q` | 10 |"))
-    #expect(table.markdown() == "| a | n |\n| --- | ---: |\n| x, y | 2 |\n| p\\|q | 10 |")
+    #expect(table.markdown() == "| a | n |\n| --- | ---: |\n| x, y | 2 |\n| `p\\|q` | 10 |")
     #expect(table.csv() == "a,n\n\"x, y\",2\np|q,10")
     #expect(table.tabSeparated() == "a\tn\nx, y\t2\np|q\t10")
     #expect(cells(table.sorted(by: 1, ascending: false)).map(\.[1]) == ["10", "2"])

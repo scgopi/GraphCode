@@ -27,11 +27,14 @@ struct NodTable: Equatable {
     text.nodPlainText.replacingOccurrences(of: "\u{2028}", with: "\n")
   }
 
-  func markdown() -> String {
-    let escape = { (text: String) in
-      text.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: "<br>")
+  /// `isPlain` leaves out the marks of links, weights and code in the cells.
+  func markdown(isPlain: Bool = false) -> String {
+    let line = { (cells: [NSAttributedString]) in
+      let words = cells.map {
+        isPlain ? NodCellSource.escapingBars(plain($0)) : $0.nodCellMarkdown
+      }
+      return "| " + words.joined(separator: " | ") + " |"
     }
-    let line = { (cells: [String]) in "| " + cells.map(escape).joined(separator: " | ") + " |" }
     let rule = columns.map { column -> String in
       switch column.alignment {
       case .right: return "---:"
@@ -40,8 +43,8 @@ struct NodTable: Equatable {
       }
     }
     return
-      ([line(columns.map { plain($0.title) }), "| " + rule.joined(separator: " | ") + " |"]
-      + rows.map { line($0.map(plain)) }).joined(separator: "\n")
+      ([line(columns.map(\.title)), "| " + rule.joined(separator: " | ") + " |"]
+      + rows.map(line)).joined(separator: "\n")
   }
 
   func csv() -> String {

@@ -181,7 +181,9 @@ struct NodStepRow: View {
         )
         .accessibilityLabel("Command output")
       HStack(spacing: 2) {
-        NodCopyButton(title: "Copy output") { step.tool?.result?.output ?? output.text }
+        NodCopyButton(title: "Copy output") {
+          NodCopy(step.tool?.result?.output ?? output.text)
+        }
         if let command {
           NodToolButton(title: "Open in Terminal", symbol: "terminal") { onOpenInTerminal(command) }
         }

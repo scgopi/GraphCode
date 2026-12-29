@@ -88,6 +88,7 @@ struct NodTableCommands: View {
     }
     Button("Open wide") { actions.openWide(state.sorted(table)) }
     Divider()
+    Button("Copy table") { NodClipboard.copy(NodCopy(state.sorted(table))) }
     Button("Copy table as Markdown") { NodClipboard.copy(state.sorted(table).markdown()) }
     Button("Copy table as CSV") { NodClipboard.copy(state.sorted(table).csv()) }
     Button("Copy table as tab-separated") { NodClipboard.copy(state.sorted(table).tabSeparated()) }
@@ -165,7 +166,7 @@ struct NodWideTableView: View {
         .background(
           RoundedRectangle(cornerRadius: NodTokens.Radius.button)
             .fill(NodTokens.Palette.surfaceRaised))
-        NodCopyButton { shown.markdown() }
+        NodCopyButton { NodCopy(shown) }
         Text("Esc closes").font(NodTokens.Typography.hint.scaledFont).foregroundStyle(
           NodStyle.muted)
       }

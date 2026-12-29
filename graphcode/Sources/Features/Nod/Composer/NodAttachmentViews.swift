@@ -25,16 +25,35 @@ extension NodAttachment {
 /// Files and pictures on the pasteboard. A picture that is not a file yet becomes one, since
 /// Nod is given paths.
 enum NodPastedFiles {
-  static func read(_ pasteboard: NSPasteboard, savingImagesIn directory: URL?) -> [URL] {
-    let files =
-      pasteboard.readObjects(
-        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-    if !files.isEmpty { return files }
+  enum Content: Equatable {
+    case files, picture
+  }
+
+  /// Asked each time a menu opens, so it looks at the types and reads no picture.
+  static func content(of pasteboard: NSPasteboard) -> Content? {
+    if pasteboard.canReadObject(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    {
+      return .files
+    }
     // A spreadsheet and a browser put a picture beside the text; the text is what was copied.
-    guard pasteboard.string(forType: .string) == nil, let directory,
-      let image = NSImage(pasteboard: pasteboard), let saved = save(image, in: directory)
-    else { return [] }
-    return [saved]
+    guard pasteboard.string(forType: .string)?.isEmpty != false,
+      NSImage.canInit(with: pasteboard)
+    else { return nil }
+    return .picture
+  }
+
+  /// Empty when the picture could not be read or saved.
+  static func read(
+    _ content: Content, on pasteboard: NSPasteboard, savingImagesIn directory: URL
+  ) -> [URL] {
+    switch content {
+    case .files:
+      return pasteboard.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    case .picture:
+      return NSImage(pasteboard: pasteboard).flatMap { save($0, in: directory) }.map { [$0] } ?? []
+    }
   }
 
   static func save(_ image: NSImage, in directory: URL) -> URL? {

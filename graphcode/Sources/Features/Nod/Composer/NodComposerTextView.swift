@@ -21,8 +21,10 @@ struct NodComposerTextView: NSViewRepresentable {
   var onCardKey: (NodCardKey) -> Bool = { _ in false }
   /// Files and images pasted into the box.
   var onAttach: ([URL]) -> Void = { _ in }
+  var onAttachFailed: () -> Void = {}
   /// Delete, with nothing before the caret to delete.
   var onDeleteAttachment: () -> Bool = { false }
+  /// Where a pasted picture is kept. Without one the box takes words only.
   var imageDirectory: URL?
   var style = NodTokens.Typography.body
   /// The box grows with what is typed up to this height, then scrolls.
@@ -237,6 +239,7 @@ struct NodComposerTextView: NSViewRepresentable {
 
   final class ComposerTextView: NSTextView {
     weak var coordinator: Coordinator?
+    var board = NSPasteboard.general
     var placeholder = ""
     var style: NodTokens.TextStyle?
 
@@ -292,6 +295,11 @@ struct NodComposerTextView: NSViewRepresentable {
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
       if item.action == #selector(NSText.copy(_:)), string.isEmpty { return true }
+      // A view for plain text refuses a picture before `paste` is ever asked.
+      if item.action == #selector(NSText.paste(_:)) {
+        let words: [NSPasteboard.PasteboardType] = [.string, .rtf, .rtfd, .html, .URL]
+        return isEditable && (pastedFiles != nil || board.availableType(from: words) != nil)
+      }
       return super.validateUserInterfaceItem(item)
     }
 
@@ -336,14 +344,25 @@ struct NodComposerTextView: NSViewRepresentable {
       }
     }
 
+    private var pastedFiles: (content: NodPastedFiles.Content, directory: URL)? {
+      guard let directory = coordinator?.parent.imageDirectory,
+        let content = NodPastedFiles.content(of: board)
+      else { return nil }
+      return (content, directory)
+    }
+
     override func paste(_ sender: Any?) {
-      let urls = NodPastedFiles.read(.general, savingImagesIn: coordinator?.parent.imageDirectory)
-      if urls.isEmpty, let table = NodPastedTable.markdown(.general) {
+      if let (content, directory) = pastedFiles {
+        let urls = NodPastedFiles.read(content, on: board, savingImagesIn: directory)
+        if urls.isEmpty {
+          coordinator?.parent.onAttachFailed()
+        } else {
+          coordinator?.parent.onAttach(urls)
+        }
+      } else if let table = NodPastedTable.markdown(board) {
         insertText(table, replacementRange: selectedRange())
-      } else if urls.isEmpty {
-        pasteAsPlainText(sender)
       } else {
-        coordinator?.parent.onAttach(urls)
+        readSelection(from: board)
       }
     }
 
