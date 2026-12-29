@@ -48,6 +48,7 @@ struct NodStep: Equatable, Identifiable {
   var command: String? {
     if let call = tool?.call {
       guard NodToolVerb(call) == .shell else { return nil }
+      if let whole = call.command { return whole }
       let asked = permissions.map(\.subject).first { NodStepPermission.names($0, call) }
       return asked ?? call.title
     }
@@ -152,6 +153,7 @@ enum NodStepPermission: Equatable {
     func oneLine(_ text: String) -> String {
       text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
+    if let whole = call.command { return oneLine(subject) == oneLine(whole) }
     let title = oneLine(call.title)
     if title.hasSuffix("…") { return oneLine(subject).hasPrefix(title.dropLast()) }
     return oneLine(subject) == title

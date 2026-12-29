@@ -369,6 +369,9 @@ extension NodStep {
   func words(_ recipient: String? = nil) -> (verb: String, subject: String, isCode: Bool) {
     switch kind {
     case .tool(let card):
+      if let purpose = card.call.purpose {
+        return (isRefused ? "Did not run: " : "", purpose, false)
+      }
       let text = NodStepText(card.call)
       let verb =
         card.result == nil || card.status == .running
@@ -397,7 +400,7 @@ extension NodStep {
     switch kind {
     case .thought(let thought): return !thought.isSilent
     case .sent: return true
-    default: return command != nil
+    default: return command != nil && tool?.call.purpose == nil
     }
   }
 
@@ -412,7 +415,7 @@ extension NodStep {
       let output =
         isWithOutput
         ? NodStepOutput(tool?.result?.output, isFailed: isFailed, showsAll: true)?.text : nil
-      return [command ?? title, output].compactMap(\.self)
+      return [repeatsItsLine ? nil : title, command, output].compactMap(\.self)
     }
   }
 }

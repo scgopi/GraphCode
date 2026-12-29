@@ -334,7 +334,9 @@ struct NodWorkRenderTests {
     log.add(
       "mailSent",
       ["messageID": "x", "toNodeID": UUID().uuidString, "to": "Release", "text": "Ready."])
-    log.tool("l", turn: 1, tool: "Bash", title: "make lint", status: nil)
+    log.tool(
+      "l", turn: 1, tool: "Bash", title: "make lint", status: nil,
+      purpose: "Final format check before the push")
     guard isOver else { return log }
     log.pass(3)
     log.add(

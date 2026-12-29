@@ -94,6 +94,12 @@ struct NodActivity: Equatable, Identifiable {
       counts[verb, default: 0] += 1
       if let file { files[verb, default: []].insert(file) }
     }
+    let commands = finished.filter { step in
+      if case .thought = step.kind { return false } else { return true }
+    }
+    if commands.count == 1, !kinds.isEmpty, let purpose = commands[0].tool?.call.purpose {
+      return [purpose]
+    }
     return kinds.map { verb in
       verb.counted(
         verb == .read || verb == .edit

@@ -236,6 +236,52 @@ struct NodActivityTests {
     #expect(try activity(log).parts.first?.text == "1 refused")
   }
 
+  @Test
+  func theLineSpeaksInTheAgentsOwnWords() throws {
+    var log = begun()
+    let command = "make format\ngit commit -s"
+    log.tool(
+      "a", turn: 1, tool: "Bash", title: "make format git commit -s", status: nil,
+      purpose: "Final format check", command: command)
+    #expect(try activity(log).line == "Final format check")
+    log.ask("p1", subject: command, reason: "")
+    guard case .permission(let ask) = log.transcript.openCard else {
+      Issue.record("expected a question")
+      return
+    }
+    #expect(ask.subject == command)
+    #expect(try activity(log).line == "Waiting for your answer")
+    log.add("permissionResolved", ["askID": "p1", "decision": "allowOnce"])
+    log.add("toolResult", ["callID": "a", "status": "ok", "summary": "exit 0"])
+    log.think("t", turn: 1, "Good", ms: 1_000)
+    var one = log
+    one.say("Done.", turn: 1, id: "m1")
+    let single = try activity(one)
+    #expect(single.parts.first?.text == "Final format check")
+    #expect(single.steps[0].title == "Final format check" && single.steps[0].command == command)
+    #expect(single.steps[0].permissions.count == 1)
+    #expect(single.steps[0].searchTexts() == ["Final format check", command])
+    log.tool("b", turn: 1, tool: "Bash", title: "ls", purpose: "Look around")
+    log.say("Done.", turn: 1, id: "m1")
+    #expect(try activity(log).parts.first?.text == "Ran 2 commands")
+  }
+
+  @Test
+  func anOpenedStepHasItsWholeCommandAndOnlyItsOwnQuestion() throws {
+    let start = "echo " + String(repeating: "x", count: 80)
+    var log = begun()
+    for id in ["a", "b"] {
+      log.tool(
+        id, turn: 1, tool: "Bash", title: String(start.prefix(79)) + "…", status: nil,
+        command: "\(start)\n\(id)")
+    }
+    log.ask("p1", subject: "\(start)\nb", reason: "")
+    log.add("permissionResolved", ["askID": "p1", "decision": "allowOnce"])
+    let steps = try activity(log).steps
+    #expect(steps.map(\.command) == ["\(start)\na", "\(start)\nb"])
+    #expect(steps.map(\.permissions.count) == [0, 1])
+  }
+
   @MainActor
   @Test
   func theLineIsAsHighWhileNodWorksAsAfterIt() throws {

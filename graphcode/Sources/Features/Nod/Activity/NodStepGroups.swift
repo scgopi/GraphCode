@@ -108,7 +108,8 @@ private struct NodStepGroup {
     if let last = running.last {
       let more = running.count > 1 ? " and \(running.count - 1) more" : ""
       return NodActivity.Now(
-        text: NodStepText(last.call).now + more, since: since ?? last.startedAt,
+        text: (last.call.purpose ?? NodStepText(last.call).now) + more,
+        since: since ?? last.startedAt,
         call: NodToolVerb(last.call) == .shell ? last : nil)
     }
     if turn.isWaiting { return NodActivity.Now(text: "Waiting for your answer") }
