@@ -76,13 +76,16 @@ const git: Record<string, Shape> = {
   "rev-list": log,
 };
 
+/** On GitHub a bot takes these for an order, and it may merge or delete. */
+const ordersBot = /@\w|^[\s>*_`-]*(\/|!|(bors|homu|mergify|dependabot|renovate|jenkins|prow|r[+-])(?![\w-]))/im;
+
 const gh: Shape = {
   flags: "dvi",
   valued: "asbtTlmrpLBHASRqjXF",
   long: "web log log-failed verbose exit-status comments draft fill fill-first fill-verbose paginate slurp include silent name-only patch required edit-last",
   longValued: "repo jq json title body template body-file limit state search author assignee label milestone base head reviewer project job attempt branch user event status commit method field raw-field header input hostname cache sort order language owner notes notes-file",
   text: "q b t jq title body notes",
-  isFine: (text, option) => !/^(q|jq)$/.test(option ?? "") || isPlainFilter(text),
+  isFine: (text, option) => (/^(q|jq)$/.test(option ?? "") ? isPlainFilter(text) : !ordersBot.test(text)),
 };
 const ghCommands: Record<string, string> = {
   run: "view list",
