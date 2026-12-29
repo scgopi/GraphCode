@@ -5,6 +5,8 @@ import GraphcodeKit
 /// model came out.
 struct NodNewModels: Codable, Equatable {
   static let stretch: TimeInterval = 30 * 24 * 60 * 60
+  /// More at once come with another account or plan, and not from a release.
+  static let mostAtOnce = 5
 
   static var file: URL {
     NodRuntimeLocator.copilotModelsFile.deletingLastPathComponent()
@@ -18,7 +20,8 @@ struct NodNewModels: Codable, Equatable {
   init(first ids: Set<String>) { known = ids }
 
   mutating func add(_ ids: Set<String>, at now: Date) {
-    for id in ids.subtracting(known) { since[id] = now }
+    let added = ids.subtracting(known)
+    if added.count <= Self.mostAtOnce { for id in added { since[id] = now } }
     known.formUnion(ids)
   }
 

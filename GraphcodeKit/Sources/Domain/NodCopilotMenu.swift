@@ -1,6 +1,7 @@
 import Foundation
 
 /// Copilot's models as the model menu shows them: Auto, the newest of each line, then the rest.
+/// A line that did not come along to its maker's highest main number is with the rest.
 ///
 /// Only for looking at. Which model a loop starts on comes from `NodModelCatalog.models(for:)`,
 /// whose order this leaves alone.
@@ -23,12 +24,19 @@ public struct NodCopilotMenu: Equatable, Sendable {
       }
     }
     // `sorted` does not promise to keep equal ones in place, so the place is compared too.
-    let sorted = lines.map { $0.sorted { $0.isNewer(than: $1) }.map(\.model) }
+    let sorted = lines.map { $0.sorted { $0.isNewer(than: $1) } }
       .enumerated().sorted {
-        ($0.element[0].menuRank, $0.offset) < ($1.element[0].menuRank, $1.offset)
+        ($0.element[0].model.menuRank, $0.offset) < ($1.element[0].model.menuRank, $1.offset)
       }.map(\.element)
-    newest = sorted.map { $0[0] }
-    older = sorted.flatMap { $0.dropFirst() }
+    let highest = Dictionary(
+      sorted.compactMap { line in line[0].version.first.map { (line[0].maker, $0) } },
+      uniquingKeysWith: max)
+    for line in sorted {
+      let number = line[0].version.first
+      let isNewest = number != nil && number == highest[line[0].maker]
+      if isNewest { newest.append(line[0].model) }
+      older += line.dropFirst(isNewest ? 1 : 0).map(\.model)
+    }
   }
 
   /// `claude-opus-4.8-fast` is 4.8 of the line "claude opus". An id that says nothing of the kind
@@ -41,6 +49,9 @@ public struct NodCopilotMenu: Equatable, Sendable {
     private(set) var isVariant = false
     /// A date or a build after the version.
     private var build: [Int] = []
+
+    /// "gpt" of "gpt sol".
+    var maker: Substring { line.prefix { $0 != " " } }
 
     init(_ model: NodModel) {
       self.model = model

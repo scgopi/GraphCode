@@ -41,16 +41,23 @@ struct NodCopilotMenuTests {
     #expect(
       menu.newest.map(\.id) == [
         "claude-opus-5.5", "claude-fable-5.1", "gpt-6-sol", "claude-sonnet-5", "gpt-6-astra",
-        "gpt-5.6-terra", "gpt-5.5", "gpt-5.3-codex", "grok-4.5", "kimi-k3", "kimi-k2.7-code",
-        "gpt-6-luna", "gemini-3.8-flash", "claude-haiku-4.5", "gpt-5.4-mini",
-        "mai-code-1.1-flash",
+        "grok-4.5", "kimi-k3", "gpt-6-luna", "gemini-3.8-flash", "mai-code-1.1-flash",
       ])
     #expect(
       menu.older.map(\.id) == [
         "claude-opus-5", "claude-opus-4.8", "claude-opus-4.8-fast", "claude-opus-4.7",
-        "claude-fable-5", "gpt-5.6-sol", "claude-sonnet-4.6", "gpt-5.4", "gpt-5.6-luna",
-        "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gpt-5-mini",
+        "claude-fable-5", "gpt-5.6-sol", "claude-sonnet-4.6", "gpt-5.6-terra", "gpt-5.5",
+        "gpt-5.4", "gpt-5.3-codex", "kimi-k2.7-code", "gpt-5.6-luna", "gemini-3.7-flash",
+        "gemini-3.6-flash", "gemini-3.5-flash", "claude-haiku-4.5", "gpt-5.4-mini", "gpt-5-mini",
       ])
+  }
+
+  @Test
+  func aLineBehindItsMakersNewestNumberIsOlder() {
+    let makers = menu("gpt-5.9", "gpt-5.3-codex", "gpt-10-sol", "gpt-9-luna", "grok-4", "nova")
+    #expect(makers.newest.map(\.id) == ["gpt-10-sol", "grok-4"])
+    #expect(makers.older.map(\.id) == ["gpt-5.9", "gpt-5.3-codex", "nova", "gpt-9-luna"])
+    #expect(menu("gpt-5.5", "gpt-5.3-codex").older.isEmpty, "one main number, whatever follows")
   }
 
   @Test
@@ -159,7 +166,26 @@ struct NodCopilotMenuTests {
     #expect(NodModelCatalog.account(Self.models(["auto", "gpt-6-sol"])) == ["auto", "gpt-6-sol"])
   }
 
+  @Test
+  func namesWithoutNumbersNeedNoHeading() {
+    let picker = picker(offer(["nova", "auto"]))
+    #expect(picker.sections.map(\.title) == [nil])
+    #expect(ids(picker) == ["auto", "nova"])
+  }
+
   // MARK: New
+
+  @Test
+  func manyAtOnceAreAnotherAccountAndNotNew() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var seen = NodNewModels(first: ["a"])
+    seen.add(["a", "b", "c", "d", "e", "f", "g"], at: now)
+    #expect(seen.new(at: now).isEmpty)
+    seen.add(["b", "h"], at: now)
+    #expect(seen.new(at: now) == ["h"], "the six are known from then on")
+    seen.add(["1", "2", "3", "4", "5"], at: now)
+    #expect(seen.new(at: now) == ["h", "1", "2", "3", "4", "5"])
+  }
 
   @Test
   func aModelIsNewForThirtyDays() {

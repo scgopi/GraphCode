@@ -254,7 +254,9 @@ struct NodModelPicker: Equatable {
     }
     let menu = NodCopilotMenu(models)
     func rows(_ models: [NodModel]) -> [Row] { models.map { row($0, of: offer) } }
-    guard !menu.older.isEmpty else { return [Section(rows: rows(menu.auto + menu.newest))] }
+    guard !menu.newest.isEmpty, !menu.older.isEmpty else {
+      return [Section(rows: rows(menu.auto + menu.newest + menu.older))]
+    }
     return [
       Section(rows: rows(menu.auto)), Section(title: "Newest", rows: rows(menu.newest)),
       Section(title: "Older", rows: rows(menu.older)),
