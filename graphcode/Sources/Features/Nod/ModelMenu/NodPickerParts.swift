@@ -179,7 +179,7 @@ struct NodPickerSearchField: NSViewRepresentable {
 
   func updateNSView(_ field: NSTextField, context: Context) {
     context.coordinator.parent = self
-    let font = NSFont.systemFont(ofSize: 13 * NodTextSize.shared.scale)
+    let font = NSFont.systemFont(ofSize: NodTextSize.shared.scaled(13))
     field.font = font
     field.textColor = NSColor(NodStyle.ink)
     field.placeholderAttributedString = NSAttributedString(

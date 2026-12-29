@@ -388,7 +388,8 @@ extension NodMarkdownBuilder {
   static func chip(
     _ text: String, base: [NSAttributedString.Key: Any], size: CGFloat, isBold: Bool = false
   ) -> NSAttributedString {
-    let codeSize = max(12, size * NodTokens.Typography.inlineCodeScale)
+    let codeSize = max(
+      NodTokens.Typography.smallest, size * NodTokens.Typography.inlineCodeScale)
     var attributes = base
     attributes[.font] = NSFont.monospacedSystemFont(
       ofSize: codeSize, weight: isBold ? .semibold : .regular)

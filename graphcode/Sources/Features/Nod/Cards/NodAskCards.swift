@@ -144,7 +144,7 @@ struct NodRadioRow: View {
           if isOn { Circle().fill(NodStyle.action).padding(3) }
         }
         .frame(width: 13, height: 13)
-        Text(title).font(.nod(size: 15)).foregroundStyle(NodStyle.body).fixedSize()
+        Text(title).font(.nod(size: 14)).foregroundStyle(NodStyle.body).fixedSize()
         if let code {
           Text(code)
             .font(.nod(size: 13, design: .monospaced))
@@ -298,7 +298,7 @@ struct NodQuestionCardView: View {
         tile(index)
         VStack(alignment: .leading, spacing: 0) {
           Text(option.label)
-            .font(.nod(size: 15, weight: isOn ? .semibold : .medium))
+            .font(.nod(size: 14, weight: isOn ? .semibold : .medium))
             .foregroundStyle(NodStyle.ink)
             .frame(minHeight: 22)
           if let detail = option.detail, !detail.isEmpty {
@@ -346,7 +346,7 @@ struct NodQuestionCardView: View {
       text: Binding(get: { draft.other }, set: { store.send(.card(.otherChanged($0))) })
     )
     .textFieldStyle(.plain)
-    .font(.nod(size: 15))
+    .font(.nod(size: 14))
     .foregroundStyle(NodStyle.ink)
     .focused($isWriting)
     .onSubmit { store.send(.card(.answerSent)) }
@@ -368,7 +368,7 @@ struct NodQuestionCardView: View {
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             box(isOn)
-            Text(option.label).font(.nod(size: 15)).foregroundStyle(NodStyle.body)
+            Text(option.label).font(.nod(size: 14)).foregroundStyle(NodStyle.body)
             if let detail = option.detail, !detail.isEmpty {
               Text(detail).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
             }

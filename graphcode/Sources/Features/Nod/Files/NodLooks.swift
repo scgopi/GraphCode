@@ -145,9 +145,9 @@ struct NodLinkQuestionCard: View {
 
   var body: some View {
     NodCard {
-      Text(title).font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+      Text(title).font(.nod(size: 14, weight: .semibold)).foregroundStyle(NodStyle.ink)
       Text(message)
-        .font(.nod(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
+        .font(.nod(size: 13)).lineSpacing(4).foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 3)
       NodFlowRow(spacing: 8) {

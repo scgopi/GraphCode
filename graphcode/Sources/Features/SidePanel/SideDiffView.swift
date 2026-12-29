@@ -90,8 +90,8 @@ struct SideDiffView: View {
 
   private func notice(_ title: String, _ text: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
-      Text(text).font(.system(size: 14)).foregroundStyle(NodStyle.secondary)
+      Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(NodStyle.ink)
+      Text(text).font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
     }
     .padding(24)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -168,7 +168,7 @@ struct SideDiffView: View {
           ? "This project runs this file through a program of its own, so it isn't shown."
           : "Too large or not text, so it isn't shown."
       )
-      .font(.system(size: 11.5)).foregroundStyle(NodStyle.muted).padding(12)
+      .font(.system(size: 12)).foregroundStyle(NodStyle.muted).padding(12)
     } else {
       // One lazy stack holds every row of every file, so a row's name says which file it is of.
       ForEach(SideDiffRow.rows(of: file, limit: Self.lineLimit)) { row in
@@ -188,7 +188,7 @@ struct SideDiffView: View {
       }
       if let last = file.hunks.last?.lines.last?.id, last >= Self.lineLimit {
         Text("\(last + 1 - Self.lineLimit) more lines not shown.")
-          .font(.system(size: 11.5)).foregroundStyle(NodStyle.muted).padding(12)
+          .font(.system(size: 12)).foregroundStyle(NodStyle.muted).padding(12)
       }
     }
   }
@@ -203,7 +203,7 @@ struct SideDiffView: View {
       editor
     } else if let comment = store.comments.first(where: { $0.id == key }) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(comment.text).font(.system(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.ink)
+        Text(comment.text).font(.system(size: 13)).lineSpacing(4).foregroundStyle(NodStyle.ink)
         HStack(spacing: 12) {
           Text("Line \(line.new ?? line.old ?? 0)")
             .font(.system(size: 12)).foregroundStyle(NodStyle.muted)
@@ -226,7 +226,7 @@ struct SideDiffView: View {
         axis: .vertical
       )
       .textFieldStyle(.plain)
-      .font(.system(size: 14))
+      .font(.system(size: 13))
       .foregroundStyle(NodStyle.ink)
       .focused($isCommenting)
       .onAppear { isCommenting = true }

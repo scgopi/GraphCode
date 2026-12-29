@@ -89,7 +89,7 @@ struct NodPicturesView: View {
           showsAll = true
         } label: {
           Text("\(pictures.count - 3) more")
-            .font(.nod(size: 15, weight: .semibold))
+            .font(.nod(size: 14, weight: .semibold))
             .foregroundStyle(NodStyle.ink)
             .frame(maxWidth: .infinity)
             .frame(height: Self.stripHeight)

@@ -620,12 +620,12 @@ extension NodMessageListController {
     let width = max(contentWidth(row), 100)
     switch row.content {
     case .prose(let text):
-      return CGFloat(1 + text.length * 8 / Int(width)) * 26
-    case .code(let code): return CGFloat(code.source.utf8.count { $0 == 10 } + 1) * 21 + 52
+      return CGFloat(1 + text.length * 7 / Int(width)) * 22
+    case .code(let code): return CGFloat(code.source.utf8.count { $0 == 10 } + 1) * 19 + 52
     case .table(let table):
       return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
     case .prompt(let message, _, _, _, _):
-      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.barHeight
+      return CGFloat(1 + message.text.count * 7 / Int(width)) * 22 + 22 + NodPromptBand.barHeight
     case .rule: return 1
     case .activity, .note, .stopped, .status, .divider, .sources: return 22
     case .changedFiles(let changes):
