@@ -51,6 +51,9 @@ private struct NodStepGroup {
   private var id: String?
   private var startedAt: Date?
 
+  /// Older compilers would make their own one private, because of `id` and `startedAt`.
+  init(isTurnOver: Bool) { self.isTurnOver = isTurnOver }
+
   mutating func add(_ item: NodTranscript.Item) -> Bool {
     switch item {
     case .tool(let card):
