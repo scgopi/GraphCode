@@ -14,10 +14,11 @@ struct HostSettingsTests {
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
     "disabledMCPServers", "unrecognizedEngine", "lastPicked", "loopEngine",
+    "savedStarts",
   ]
   private static let nodSent: Set<String> = Set(nodModels).union([
     "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",
-    "spendCapUSD",
+    "spendCapUSD", "levelsByLoopType",
   ])
   /// Those of GitHub Copilot, out of `choicesByEngine`.
   private static let nodModels = ["modelsByLoopType", "compositeChildModel", "goalEvaluatorModel"]
@@ -76,7 +77,8 @@ struct HostSettingsTests {
     #expect(Self.sent.subtracting(all) == ["namesSessions"])
     #expect(
       fields(of: NodSettings()).subtracting(["choicesByEngine"])
-        == Self.nodStaysOnTheMac.union(Self.nodSent).subtracting(Self.nodModels))
+        == Self.nodStaysOnTheMac.union(Self.nodSent)
+        .subtracting(Self.nodModels + ["levelsByLoopType"]))
     #expect(fields(of: HostNodSettings(NodSettings())) == Self.nodSent)
     #expect(fields(of: HostSettings()) == Self.sent.union(["misread"]))
   }

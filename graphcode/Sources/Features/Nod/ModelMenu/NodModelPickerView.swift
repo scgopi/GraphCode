@@ -194,7 +194,9 @@ struct NodModelPickerView: View {
     return ScrollViewReader { proxy in
       ScrollView { rows }
         .scrollBounceBehavior(.basedOnSize)
-        .onAppear { if let marked = picker.marked { proxy.scrollTo(row(beyond: marked, from: nil)) } }
+        .onAppear {
+          if let marked = picker.marked { proxy.scrollTo(row(beyond: marked, from: nil)) }
+        }
         .onChange(of: picker.marked) { before, marked in
           if let marked { proxy.scrollTo(row(beyond: marked, from: before)) }
         }

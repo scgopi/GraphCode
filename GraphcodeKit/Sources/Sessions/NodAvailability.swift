@@ -33,7 +33,7 @@ public enum NodAvailability {
   /// Wins over the host's mark, for tests only.
   @TaskLocal static var hostOverride: Bool?
 
-  private static var isHost: Bool {
+  static var isHost: Bool {
     hostOverride ?? RemoteDaemons.isHost(directory: SupportDirectory.url)
   }
 

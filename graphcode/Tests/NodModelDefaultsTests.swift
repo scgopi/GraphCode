@@ -205,11 +205,14 @@ struct NodModelDefaultsTests {
   func theDaemonKnowsTheModelsTheAppFound() throws {
     let copilot = NodModelCatalog.discoveredCopilotModels
     let programs = NodModelCatalog.discoveredProgramModels
+    let isOn = NodModelCatalog.isOn
+    NodModelCatalog.isOn = { _ in true }
     let folder = FileManager.default.temporaryDirectory
       .appendingPathComponent("nod-lists-\(UUID().uuidString)")
     defer {
       NodModelCatalog.discoveredCopilotModels = copilot
       NodModelCatalog.discoveredProgramModels = programs
+      NodModelCatalog.isOn = isOn
       try? FileManager.default.removeItem(at: folder)
     }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

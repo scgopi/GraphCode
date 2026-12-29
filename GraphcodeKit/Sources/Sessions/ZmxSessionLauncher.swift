@@ -1851,7 +1851,8 @@ public enum ZmxSessionLauncher {
     if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
     return node.backend.nodArguments(
       nodeID: node.id, loopType: node.loopType, settings: settings,
-      start: settings.nod.start(for: node),
+      start: NodAvailability.isHost
+        ? settings.nod.startOnHost(for: node) : settings.nod.start(for: node),
       workingDirectory: workingDirectory(forNode: node, projectPath: projectPath),
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,

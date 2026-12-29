@@ -36,22 +36,37 @@ enum NodModelDiscovery {
 
   /// Claude Code ships with the runtime, so its models change only when that does.
   static func refreshClaude() async {
-    let file = NodRuntimeLocator.claudeModelsFile
-    guard let binary = NodRuntimeLocator.binaryURL(),
-      isOlder(file, than: binary), let data = await listing(of: .claudeAgentSDK)
+    guard let binary = NodRuntimeLocator.binaryURL() else { return }
+    await refreshClaude(from: binary, into: NodRuntimeLocator.claudeModelsFile) {
+      await listing(of: .claudeAgentSDK)
+    }
+  }
+
+  static func refreshClaude(
+    from binary: URL, into file: URL, ask: () async -> Data?
+  ) async {
+    let writer = file.appendingPathExtension("runtime")
+    guard let runtime = stamp(of: binary),
+      !FileManager.default.fileExists(atPath: file.path)
+        || (try? String(contentsOf: writer, encoding: .utf8)) != runtime,
+      let data = await ask()
     else { return }
     let found = models(from: data)
     guard !found.isEmpty else { return }
     save(data, to: file)
+    save(Data(runtime.utf8), to: writer)
     await MainActor.run { NodModelCatalog.discoveredClaudeModels = found }
   }
 
-  static func isOlder(_ file: URL, than other: URL) -> Bool {
-    func changed(_ url: URL) -> Date? {
-      try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
-    }
-    guard let written = changed(file) else { return true }
-    return changed(other).map { written < $0 } ?? false
+  /// Which runtime wrote a list. Its age alone says nothing: an update can bring a runtime that
+  /// was built before the list was written.
+  private static func stamp(of binary: URL) -> String? {
+    guard
+      let attributes = try? FileManager.default.attributesOfItem(
+        atPath: binary.resolvingSymlinksInPath().path),
+      let size = attributes[.size] as? Int, let built = attributes[.modificationDate] as? Date
+    else { return nil }
+    return "\(size) \(built.timeIntervalSince1970)"
   }
 
   private static func listing(of engine: NodEngine) async -> Data? {

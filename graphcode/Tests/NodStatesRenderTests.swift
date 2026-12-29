@@ -137,6 +137,9 @@ struct NodStatesRenderTests {
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
     try await render("box", width: 940, height: 800, column)
+    try await render(
+      "box-narrow", width: 380, height: 160,
+      NodComposerView(store: store(log()), pane: CGSize(width: 380, height: 600)).padding(8))
   }
 
   @Test

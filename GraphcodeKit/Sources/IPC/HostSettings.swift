@@ -149,3 +149,22 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     return result
   }
 }
+
+/// A host runs GitHub Copilot only, whatever was picked: a pick of another provider counts as none.
+extension NodSettings {
+  private var onHost: NodSettings { HostNodSettings(self).applied(to: self) }
+
+  public func startOnHost(
+    for loopType: LoopType, tier: ModelTier? = nil, picked: NodPick? = nil
+  ) -> NodStart {
+    onHost.start(
+      for: loopType, tier: tier, picked: picked?.engine == .copilotSDK ? picked : nil)
+  }
+
+  public func startOnHost(for node: LoopNode) -> NodStart {
+    var node = node
+    if node.nodPick?.engine != .copilotSDK { node.nodPick = nil }
+    if node.lineage?.startsOn?.engine != .copilotSDK { node.lineage?.startsOn = nil }
+    return onHost.start(for: node)
+  }
+}

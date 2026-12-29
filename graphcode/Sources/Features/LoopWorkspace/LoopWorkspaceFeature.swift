@@ -512,7 +512,8 @@ extension LoopWorkspaceFeature {
       var chat = NodChatFeature.State(
         nodeID: node.id, loopTitle: node.title, loopType: node.loopType,
         branch: node.worktreeBinding?.branch, goal: node.goal?.summary)
-      let start = settings.start(for: node)
+      let isOnHost = RemoteProjectLocation.parse(projectPath: state.projectPath) != nil
+      let start = isOnHost ? settings.startOnHost(for: node) : settings.start(for: node)
       chat.defaultEngine = start.engine
       chat.defaultModel = start.model.id
       chat.editPolicy = settings.editsInWorktree

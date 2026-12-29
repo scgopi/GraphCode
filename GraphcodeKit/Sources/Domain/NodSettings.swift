@@ -11,7 +11,7 @@ public struct NodModelChoices: Equatable, Sendable {
 }
 
 /// What a person picked last in a chat. Without a model, the provider's own default counts.
-public struct NodPick: Codable, Equatable, Sendable {
+public struct NodPick: Codable, Hashable, Sendable {
   public var engine: NodEngine
   public var model: String?
   public var level: NodEffort?
@@ -318,6 +318,15 @@ public struct NodSettings: Codable, Equatable, Sendable {
   public func saved(for loopType: LoopType) -> NodPick? {
     savedStart(loopType.rawValue)
       ?? model(for: loopType).map { NodPick(engine: engine, model: $0) }
+  }
+
+  /// What the row of a loop type in Settings says from now on. `nil` is nothing chosen.
+  public mutating func setSaved(_ start: NodPick?, for loopType: LoopType) {
+    if let start, let model = start.model {
+      return setDefault(model, level: start.level, on: start.engine, for: loopType)
+    }
+    modelsByLoopType[loopType.rawValue] = nil
+    save(nil, loopType.rawValue)
   }
 
   func savedLevels(on engine: NodEngine) -> [String: String] {

@@ -137,7 +137,7 @@ struct NodPickerFavorites: View {
         }
         .offset(y: dragged == row.choice ? distance : 0)
         .zIndex(dragged == row.choice ? 1 : 0)
-        .simultaneousGesture(
+        .highPriorityGesture(
           DragGesture(minimumDistance: 6)
             .onChanged {
               dragged = row.choice

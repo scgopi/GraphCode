@@ -315,7 +315,8 @@ struct NodChatFeatureTests {
   func aChosenModelShowsOnceTheRuntimeTakesIt() async {
     let store = makeStore(log: .monetization)
     #expect(store.state.model == "claude-sonnet-4-5")
-    await store.send(.modelChosen("opus"))
+    await store.send(
+      .modelMenu(.picked(NodModelChoice(engine: store.state.engine, model: "opus"))))
     await store.receive(\.commandFinished)
     #expect(store.state.model == "opus")
   }

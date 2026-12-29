@@ -174,7 +174,6 @@ struct NodChatFeature {
     case attachmentAdded(NodAttachment)
     case attachmentRemoved(Int)
     case quoteRemoved(Int)
-    case modelChosen(String)
     case modelMenu(NodModelMenuAction)
 
     case foldChanged(id: String, isOpen: Bool)
@@ -210,10 +209,6 @@ struct NodChatFeature {
     case commandFinished(NodCommandOutcome)
     case delegate(Delegate)
   }
-
-  /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
-  /// one of these greys its action out instead of showing an error.
-  static let gatedCommands: Set<String> = ["fork", "sendDraft", "runPlan"]
 
   private enum CancelID { case events }
 
@@ -355,9 +350,6 @@ struct NodChatFeature {
 
       case .modelMenu(let action):
         return modelMenuAction(&state, action)
-
-      case .modelChosen(let model):
-        return command(.setModel(.init(model: model)), state)
 
       case .foldChanged(let id, let isOpen):
         state.folds[id] = isOpen
@@ -526,6 +518,10 @@ extension NodChatFeature.State {
 }
 
 extension NodChatFeature {
+  /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
+  /// one of these greys its action out instead of showing an error.
+  static let gatedCommands: Set<String> = ["fork", "sendDraft", "runPlan"]
+
   static let continueText = "Continue from where you stopped."
 
   /// A list of files is read again once it is this old, when `@` is typed.

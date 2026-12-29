@@ -16,6 +16,15 @@ final class NodPickerPanel {
   @ObservationIgnored private var window: Window?
   @ObservationIgnored private var onClose: (_ byKey: Bool) -> Void = { _ in }
   @ObservationIgnored private var closingClick: Int?
+  @ObservationIgnored private let reducesMotion: () -> Bool
+
+  init(
+    reducesMotion: @escaping () -> Bool = {
+      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+  ) {
+    self.reducesMotion = reducesMotion
+  }
 
   var isOpen: Bool { model != nil }
 
@@ -58,14 +67,16 @@ final class NodPickerPanel {
       self?.closingClick = event?.type == .leftMouseDown ? event?.eventNumber : nil
       self?.close(byKey: false)
     }
-    window.contentView = NSHostingView(
+    let host = NSHostingView(
       rootView: NodModelPickerView(model: model, isNarrow: isNarrow, height: frame.height)
         .environment(\.colorScheme, .dark))
+    host.sizingOptions = []
+    window.contentView = host
     self.window = window
     closingClick = nil
     parent.addChildWindow(window, ordered: .above)
     appear(window, at: frame)
-    window.makeKeyAndOrderFront(nil)
+    if parent.isVisible { window.makeKeyAndOrderFront(nil) }
   }
 
   func close(byKey: Bool = true) {
@@ -74,6 +85,7 @@ final class NodPickerPanel {
     let window = window
     self.window = nil
     window?.onResign = {}
+    window?.onCommand = { _ in }
     let parent = window?.parent
     if let window { disappear(window, from: parent) }
     if byKey { parent?.makeKey() }
@@ -98,10 +110,8 @@ final class NodPickerPanel {
     return CGRect(x: x.rounded(), y: y.rounded(), width: size.width, height: height)
   }
 
-  private var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-
   private func appear(_ window: NSWindow, at frame: CGRect) {
-    guard !reducesMotion else { return }
+    guard !reducesMotion() else { return }
     window.alphaValue = 0
     window.setFrame(frame.offsetBy(dx: 0, dy: -4), display: false)
     NSAnimationContext.runAnimationGroup { context in
@@ -117,7 +127,7 @@ final class NodPickerPanel {
       parent?.removeChildWindow(window)
       window.orderOut(nil)
     }
-    guard !reducesMotion else { return end() }
+    guard !reducesMotion() else { return end() }
     window.ignoresMouseEvents = true
     NSAnimationContext.runAnimationGroup { context in
       context.duration = 0.1

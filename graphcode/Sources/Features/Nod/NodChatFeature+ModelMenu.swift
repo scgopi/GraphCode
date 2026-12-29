@@ -36,7 +36,8 @@ extension NodChatFeature {
     case .picked(let choice):
       guard choice.engine != state.engine else {
         state.pendingPick = nil
-        return choice == state.ownChoice ? .none : .send(.modelChosen(choice.model))
+        return choice == state.ownChoice
+          ? .none : command(.setModel(.init(model: choice.model)), state)
       }
       guard state.canChangeEngine else { return .none }
       state.pendingPick = NodPick(
@@ -108,7 +109,8 @@ extension NodChatFeature.State {
   }
 
   var shownModelName: String {
-    NodChatPresentation.modelLabel(pendingPick?.model ?? model, engine: shownChoice.engine)
+    pendingModel?.displayName
+      ?? NodChatPresentation.modelLabel(pendingPick?.model ?? model, engine: shownChoice.engine)
   }
 
   /// A level a person picked, which goes along to the next model.
@@ -116,8 +118,13 @@ extension NodChatFeature.State {
 
   var shownLevel: NodEffort? {
     guard let pendingPick else { return efforts.isEmpty ? nil : level }
-    return NodModelCatalog.model(id: pendingPick.model ?? "", engine: pendingPick.engine)?
-      .level(for: pendingPick.level)
+    return pendingModel?.level(for: pendingPick.level)
+  }
+
+  private var pendingModel: NodModel? {
+    guard let pendingPick, let id = pendingPick.model else { return nil }
+    return engineOffers.first { $0.engine == pendingPick.engine }?.models.first { $0.id == id }
+      ?? NodModelCatalog.model(id: id, engine: pendingPick.engine)
   }
 
   /// Providers whose plan has nothing left, with the time when it goes on.

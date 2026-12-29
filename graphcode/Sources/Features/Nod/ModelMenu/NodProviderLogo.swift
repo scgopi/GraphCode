@@ -8,7 +8,7 @@ struct NodProviderLogo: View {
   var size: CGFloat = 16
 
   var body: some View {
-    Image(engine.logo)
+    (engine.logo.map { Image($0) } ?? Image(systemName: "terminal"))
       .resizable()
       .scaledToFit()
       .foregroundStyle(NodStyle.ink)
@@ -18,7 +18,8 @@ struct NodProviderLogo: View {
 }
 
 extension NodEngine {
-  var logo: String { "Logo-\(rawValue)" }
+  /// OpenCode is not offered, so its mark does not ship.
+  var logo: String? { self == .openCode ? nil : "Logo-\(rawValue)" }
 
   /// The name on a tab.
   var tabName: String { self == .copilotSDK ? "Copilot" : title }

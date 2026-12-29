@@ -30,8 +30,10 @@ struct NodeDraftForm: View {
   var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
   private var nodSettings: NodSettings { readNodSettings() }
   private var nodStart: NodStart {
-    nodSettings.start(
-      for: store.draftLoopType, tier: store.draftModelTier, picked: store.draftNodPick)
+    let (type, tier, picked) = (store.draftLoopType, store.draftModelTier, store.draftNodPick)
+    return isRemoteProject
+      ? nodSettings.startOnHost(for: type, tier: tier, picked: picked)
+      : nodSettings.start(for: type, tier: tier, picked: picked)
   }
 
   /// Whether this graph's repository lives on another machine — see
@@ -158,7 +160,7 @@ struct NodeDraftForm: View {
           DraftField(label: "Model") {
             NodDraftModelField(
               pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
-              loopType: store.draftLoopType)
+              loopType: store.draftLoopType, isOnHost: isRemoteProject)
           }
         } else {
           DraftField(label: "Model") {
