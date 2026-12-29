@@ -88,7 +88,7 @@ export class CodexEngine extends InstalledEngine {
     const home = this.options.home ?? nodCodexHome();
     prepareCodexHome(home);
     await this.signIn.prepare(home);
-    const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...this.start_.environment, ...this.signIn.environment, CODEX_HOME: home });
+    const rpc = new RpcChild(this.program, ["app-server", ...(this.signIn.args ?? []), ...(this.options.args ?? [])], cwd, { ...this.start_?.environment, ...this.signIn.environment, CODEX_HOME: home });
     rpc.onNotification = (method, params) => this.hear(method, params);
     rpc.onRequest = (method, params) => this.decide(method, params);
     rpc.onLost = (reason) => this.end(rpc, reason);
