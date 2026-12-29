@@ -30,10 +30,10 @@ struct NodNoticeCard: View {
   var body: some View {
     NodCard {
       Text(notice.title)
-        .font(.nod(size: 15, weight: .semibold))
+        .font(.nod(size: 14, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
       Text(notice.message)
-        .font(.nod(size: 14))
+        .font(.nod(size: 13))
         .lineSpacing(4)
         .foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
@@ -172,8 +172,8 @@ struct NodNewChat: View {
         .font(NodTokens.Typography.heading2.scaledFont)
         .foregroundStyle(NodStyle.ink)
       place
-        .font(NodTokens.Typography.bodyNarrow.scaledFont)
-        .lineSpacing(NodTokens.Typography.bodyNarrow.scaledLineSpacing)
+        .font(NodTokens.Typography.body.scaledFont)
+        .lineSpacing(NodTokens.Typography.body.scaledLineSpacing)
         .foregroundStyle(NodStyle.body)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 470, alignment: .leading)

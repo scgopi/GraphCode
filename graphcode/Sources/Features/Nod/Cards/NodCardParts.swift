@@ -49,7 +49,7 @@ struct NodCardWords: View {
 
   var body: some View {
     Text(text)
-      .font(.nod(size: 14))
+      .font(.nod(size: 13))
       .lineSpacing(4)
       .foregroundStyle(NodStyle.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -201,7 +201,7 @@ struct NodCardField: View {
   var body: some View {
     TextField(placeholder, text: $text, axis: .vertical)
       .textFieldStyle(.plain)
-      .font(.nod(size: 15))
+      .font(.nod(size: 14))
       .lineLimit(1...8)
       .foregroundStyle(NodStyle.ink)
       .focused($isFocused)

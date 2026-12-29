@@ -138,7 +138,7 @@ struct SideBrowserView: View {
 
   private func strip(_ text: String, ink: Color) -> some View {
     Text(text)
-      .font(.system(size: 11.5))
+      .font(.system(size: 12))
       .foregroundStyle(ink)
       .padding(.horizontal, 12)
       .padding(.vertical, 6)
@@ -151,7 +151,7 @@ struct SideBrowserView: View {
       VStack(alignment: .leading, spacing: 8) {
         if !shownServers.isEmpty {
           Text("Running on this Mac")
-            .font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+            .font(.system(size: 14, weight: .semibold)).foregroundStyle(NodStyle.ink)
             .padding(.bottom, 4)
           ForEach(shownServers) { server in
             SideServerRow(server: server, note: note(server)) {
@@ -159,10 +159,10 @@ struct SideBrowserView: View {
             }
           }
           Text("Or type an address above.")
-            .font(.system(size: 14)).foregroundStyle(NodStyle.secondary).padding(.top, 8)
+            .font(.system(size: 13)).foregroundStyle(NodStyle.secondary).padding(.top, 8)
         } else {
           Text("Type an address above.")
-            .font(.system(size: 14)).foregroundStyle(NodStyle.secondary)
+            .font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,7 +206,7 @@ private struct SideServerRow: View {
         Image(systemName: "globe").font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
         VStack(alignment: .leading, spacing: 2) {
           Text(verbatim: "localhost:\(server.port)")
-            .font(.system(size: 14)).foregroundStyle(NodStyle.ink)
+            .font(.system(size: 13)).foregroundStyle(NodStyle.ink)
           Text(note).font(.system(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
         }
         Spacer(minLength: 8)
@@ -237,7 +237,7 @@ struct SidePickCard: View {
       HStack(spacing: 8) {
         TextField("What should change here?", text: $note)
           .textFieldStyle(.plain)
-          .font(.system(size: 14))
+          .font(.system(size: 13))
           .foregroundStyle(NodStyle.ink)
           .focused($isFocused)
           .onSubmit { onAdd(note) }

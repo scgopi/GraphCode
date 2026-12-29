@@ -63,18 +63,19 @@ enum NodTokens {
   }
 
   enum Typography {
-    static let heading1 = TextStyle(size: 27, lineHeight: 34, weight: .semibold)
-    static let heading2 = TextStyle(size: 21, lineHeight: 28, weight: .semibold)
-    static let heading3 = TextStyle(size: 16, lineHeight: 26, weight: .semibold)
-    static let body = TextStyle(size: 16, lineHeight: 26)
-    static let bodyNarrow = TextStyle(size: 15, lineHeight: 24)
-    static let cardQuestion = TextStyle(size: 17, lineHeight: 25, weight: .semibold)
-    static let tableCell = TextStyle(size: 14, lineHeight: 21)
-    static let tableHeader = TextStyle(size: 13, lineHeight: 21, weight: .semibold)
-    static let activity = TextStyle(size: 13, lineHeight: 22)
+    /// No words are drawn under this, however small the person sets the text.
+    static let smallest: CGFloat = 12
+    static let heading1 = TextStyle(size: 22, lineHeight: 28, weight: .semibold)
+    static let heading2 = TextStyle(size: 18, lineHeight: 25, weight: .semibold)
+    static let heading3 = TextStyle(size: 15, lineHeight: 23, weight: .semibold)
+    static let body = TextStyle(size: 14, lineHeight: 22)
+    static let cardQuestion = TextStyle(size: 15, lineHeight: 22, weight: .semibold)
+    static let tableCell = TextStyle(size: 13, lineHeight: 20)
+    static let tableHeader = TextStyle(size: 12, lineHeight: 20, weight: .semibold)
+    static let activity = TextStyle(size: 13, lineHeight: 20)
     static let hint = TextStyle(size: 12, lineHeight: 18)
-    static let code = TextStyle(size: 13.5, lineHeight: 21, design: .monospaced)
-    /// Inline code is this share of the text around it, and never under 12 points.
+    static let code = TextStyle(size: 12.5, lineHeight: 19, design: .monospaced)
+    /// Inline code is this share of the text around it, and never under `smallest`.
     static let inlineCodeScale: CGFloat = 0.875
   }
 

@@ -191,7 +191,7 @@ struct NodPictureViewer: View {
     HStack(spacing: 8) {
       TextField("Ask about this area", text: $question)
         .textFieldStyle(.plain)
-        .font(.nod(size: 14))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.ink)
         .focused($isAsking)
         .onSubmit(ask)

@@ -234,15 +234,15 @@ struct NodOutputText: View {
   }
 
   private static func attributed(_ text: String) -> NSAttributedString {
-    let scale = NodTextSize.shared.scale
+    let size = NodTextSize.shared.scaled(12)
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = (20 * scale).rounded()
+    paragraph.minimumLineHeight = (size * 20 / 12).rounded()
     paragraph.maximumLineHeight = paragraph.minimumLineHeight
     paragraph.lineBreakMode = .byCharWrapping
     return NSAttributedString(
       string: text,
       attributes: [
-        .font: NSFont.monospacedSystemFont(ofSize: 12 * scale, weight: .regular),
+        .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular),
         .foregroundColor: NodInk.body, .paragraphStyle: paragraph,
       ])
   }

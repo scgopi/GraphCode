@@ -116,7 +116,7 @@ struct NodGoalLine: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         Text(chat.goal ?? "This loop has no goal.")
-          .font(.nod(size: 15, weight: .semibold))
+          .font(.nod(size: 14, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .textSelection(.enabled)
           .lineLimit(6)
@@ -196,7 +196,7 @@ struct NodGoalClauses: View {
             .foregroundStyle(clause.met ? NodStyle.ink : NodStyle.secondary)
             .frame(width: 16)
           VStack(alignment: .leading, spacing: 2) {
-            Text(clause.text).font(.nod(size: 15)).foregroundStyle(NodStyle.ink)
+            Text(clause.text).font(.nod(size: 14)).foregroundStyle(NodStyle.ink)
             if let evidence = clause.evidence {
               Text(Self.marked(evidence)).font(.nod(size: 13)).foregroundStyle(
                 NodStyle.secondary)
