@@ -345,7 +345,7 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
         if (method === "tools/call") calls.push(params.name);
         const result =
           method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "mine", version: "1" } }
-          : method === "tools/list" ? { tools: [{ name: "peek", description: "looks", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }] }
+          : method === "tools/list" ? { tools: [{ name: "peek", description: "looks", inputSchema: { type: "object", properties: {} } }] }
           : { content: [{ type: "text", text: "seen" }] };
         return Response.json({ jsonrpc: "2.0", id, result });
       },
