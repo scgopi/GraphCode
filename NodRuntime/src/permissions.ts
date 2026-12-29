@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
@@ -431,10 +431,28 @@ export function isInside(root: string, path: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-export function realPath(path: string): string {
-  if (existsSync(path)) return realpathSync(path);
+/** Where writing to `path` would land. A link to something that is not there yet leads there as well. */
+export function realPath(path: string, linksLeft = 40): string {
   const parent = dirname(path);
-  return parent === path ? path : join(realPath(parent), basename(path));
+  // The system follows a link before it goes back, `realpathSync` after.
+  if (path.split("/").includes("..")) {
+    const folder = realPath(parent, linksLeft);
+    return basename(path) === ".." ? dirname(folder) : realPath(join(folder, basename(path)), linksLeft);
+  }
+  if (existsSync(path)) return realpathSync(path);
+  if (parent === path) return path;
+  const folder = realPath(parent, linksLeft);
+  const named = join(folder, basename(path));
+  const target = linksLeft > 0 ? linkTarget(named) : undefined;
+  return target === undefined ? named : realPath(isAbsolute(target) ? target : `${folder}/${target}`, linksLeft - 1);
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /** An entry that stands for one line, letter by letter. No older release matches anything with it. */
