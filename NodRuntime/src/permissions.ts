@@ -69,6 +69,8 @@ export interface GateOptions {
   planning?: () => boolean;
   /** Files that hold GraphCode's own settings. */
   isOwnFile?: (path: string) => boolean;
+  /** Whether the agent may write there as it does in the project. */
+  isOwnNote?: (path: string) => boolean;
   /** Whether the provider's Auto is really on, which can differ from the setting. */
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
@@ -220,7 +222,7 @@ export class PermissionGate {
         if (!needsPerson && (isFree || answer?.decision !== "ask")) return { verdict: "allow" };
         return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
-        const isIn = isInside(this.options.worktree, intent.path);
+        const isIn = isInside(this.options.worktree, intent.path) || this.options.isOwnNote?.(intent.path) === true;
         if (isOpen && (isIn || settings.editsOutsideWorktree !== "never") && this.controlsWhatRuns(intent.path)) {
           const asked = await this.askPerson("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.", "never");
           return asked.verdict === "allow" ? { verdict: "stage" } : asked;

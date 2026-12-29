@@ -92,6 +92,8 @@ export class CodexEngine extends InstalledEngine {
   private plans = 0;
   private toldProblem?: string;
   private temporaryFolder?: string;
+  /** The model the agent was last told it is. Missing after an opening or a compaction, which may have lost it. */
+  private toldModel?: string;
   private approvals: Approvals = "ask";
   /** What the person was asked about and allowed, until the agent hears of it. */
   private answered: string[] = [];
@@ -239,6 +241,7 @@ export class CodexEngine extends InstalledEngine {
     this.checkHeld(reply);
     this.threadID = reply.thread.id;
     this.model = reply.model;
+    this.toldModel = undefined;
     this.start_.resume = this.threadID;
     return { conversationID: this.threadID, model: this.model };
   }
@@ -298,6 +301,15 @@ export class CodexEngine extends InstalledEngine {
     return this.run(callbacks, () => this.say([...this.answered.splice(0), ...this.unsent.splice(0), text].join("\n\n"), attachments));
   }
 
+  /** Codex tells its agent at the beginning only which family it is of. It names the model itself after a change, and by then the first note is wrong. */
+  private modelNote(): Params[] {
+    if (this.model === "default" || this.model === this.toldModel) return [];
+    const isChange = this.toldModel !== undefined;
+    this.toldModel = this.model;
+    const text = `[graphcode] ${isChange ? "The model of this chat was changed. You are now" : "The model of this chat is"} ${this.model}. That is the answer when you are asked which model you are.`;
+    return [{ type: "text", text }];
+  }
+
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
     return this.run(callbacks, async () => {
       await this.ready();
@@ -308,18 +320,22 @@ export class CodexEngine extends InstalledEngine {
   private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
     return new Promise((resolve) => {
       this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), notes: [], resolve };
-      begin().catch((error) => this.finish(turnFailure({ message: error.message })));
+      begin().catch((error) => {
+        this.toldModel = undefined;
+        this.finish(turnFailure({ message: error.message }));
+      });
     });
   }
 
   private async say(text: string, attachments: NodAttachment[] = []): Promise<void> {
     const { active } = this;
     if (!active) return;
+    const input = [...this.modelNote(), ...turnInput(text, attachments, this.start_.cwd)];
     const begin = async (approvals: Approvals) => {
       active.approvals = approvals;
       const { turn } = await this.call("turn/start", {
         threadId: this.threadID,
-        input: turnInput(text, attachments, this.start_.cwd),
+        input,
         model: this.model === "default" ? undefined : this.model,
         ...(this.effort ? { effort: this.effort } : {}),
         ...approvalsOf(approvals, this.temporaryFolder),
@@ -580,6 +596,7 @@ export class CodexEngine extends InstalledEngine {
         if (turn.streamed.has(item.id)) turn.callbacks.thinking(item.id, "", true);
         return;
       case "contextCompaction":
+        this.toldModel = undefined;
         turn.callbacks.compacted();
         return;
     }
