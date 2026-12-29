@@ -739,8 +739,19 @@ private struct Rig {
       try JSONDecoder().decode(ChatGPTSecret.self, from: JSONEncoder().encode(secret)) == secret)
   }
 
-  /// An item that any program can read is left there first, as a program could do it.
+  /// macOS sometimes does not hand out the access list of an item, whoever made it and however
+  /// often it is asked. A new item then gets a look of its own; a list that was read always counts.
   @Test func theKeychainItemIsOursAlone() throws {
+    for _ in 0..<10 {
+      do { return try lookAtAnItemOfOurs() } catch is NoAccessList { continue }
+    }
+    Issue.record("macOS handed out no access list for ten items")
+  }
+
+  private struct NoAccessList: Error {}
+
+  /// An item that any program can read is left there first, as a program could do it.
+  private func lookAtAnItemOfOurs() throws {
     let service = "app.graphcode.nod.test-\(UUID())"
     let vault = ChatGPTVault.keychain(service: service, lockFile: URL(filePath: "/dev/null"))
     let query: [CFString: Any] = [
@@ -753,18 +764,21 @@ private struct Rig {
     try planted.run()
     planted.waitUntilExit()
     try #require(planted.terminationStatus == 0)
-    #expect(try isOpenToAll(query, "planted"))
+    let isPlantedOpen = try isOpenToAll(query)
+    #expect(isPlantedOpen)
 
     let record = ChatGPTRecord(hostID: "urn:uuid:1")
     try vault.save(record, isNew: true)
-    #expect(try !isOpenToAll(query, "ours"))
+    let isOursOpen = try isOpenToAll(query)
+    #expect(!isOursOpen)
     #expect(try vault.record() == record)
     try vault.save(ChatGPTRecord(hostID: "urn:uuid:2"))
     #expect(try vault.record()?.hostID == "urn:uuid:2")
-    #expect(try !isOpenToAll(query, "written again"))
+    let isOursOpenLater = try isOpenToAll(query)
+    #expect(!isOursOpenLater)
   }
 
-  private func isOpenToAll(_ query: [CFString: Any], _ item: Comment) throws -> Bool {
+  private func isOpenToAll(_ query: [CFString: Any]) throws -> Bool {
     var search = query
     search[kSecReturnRef] = true
     var found: CFTypeRef?
@@ -772,7 +786,8 @@ private struct Rig {
     let reference = unsafeDowncast(try #require(found), to: SecKeychainItem.self)
     var access: SecAccess?
     let copied = SecKeychainItemCopyAccess(reference, &access)
-    try #require(copied == errSecSuccess, item)
+    if copied == errSecNoAccessForItem { throw NoAccessList() }
+    try #require(copied == errSecSuccess)
     let lists =
       SecAccessCopyMatchingACLList(try #require(access), kSecACLAuthorizationDecrypt) as? [SecACL]
     return try #require(lists).contains { list in
