@@ -17,6 +17,8 @@ export interface AutoRequest {
   cwd?: string;
   isAstray?: boolean;
   isChanged?: boolean;
+  /** The worktrees this chat made by rule. */
+  made?: Map<string, string>;
   /** `subject` is a web address and not a command. */
   isAddress?: boolean;
   /** What the human asked for, so the judge can tell on-task work from drift. */

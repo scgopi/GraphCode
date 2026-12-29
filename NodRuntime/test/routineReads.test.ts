@@ -142,7 +142,8 @@ describe("another worktree of the project", () => {
     const brings = join(root, "brings");
     file(join(brings, ".git"), `gitdir: ${brings}/own\n`);
     file(join(brings, "own/commondir"), `${mine}/.git\n`);
-    file(join(brings, "own/gitdir"), `${root}/elsewhere/.git\n`);
+    file(join(brings, "own/gitdir"), `${brings}/.git\n`);
+    file(join(brings, "own/HEAD"), "ref: refs/heads/main\n");
     for (const folder of [theirs, `${theirs}-side`, pretends, brings]) {
       expect([folder, looks(folder).filter((line) => from(mine, line) !== undefined)]).toEqual([folder, []]);
     }
@@ -167,7 +168,8 @@ describe("everyday work in the project", () => {
   file(join(folderOf, "a.ts"));
   symlinkSync(home, join(folderOf, "out"));
   const gitEnv = { PATH: "/usr/bin:/bin", HOME: home };
-  const does = (line: string, worktree = folderOf, more = {}) => routineWork(line, { worktree, projectPath: folderOf, home, env: gitEnv, ...more });
+  const branch = git(side, "branch", "--show-current").toString().trim();
+  const does = (line: string, worktree = folderOf, more = {}) => routineWork(line, { worktree, projectPath: folderOf, home, env: gitEnv, made: new Map([[side, branch]]), ...more });
 
   const fine = [
     `git -C ${side} add src/a.ts`, `git -C ${side} add -- src/a.ts src/gone.ts`, `git -C ${side} add \\\n  src/a.ts \\\n  src/b.ts && \\\ngit -C ${side} diff --cached --stat`,
@@ -199,13 +201,63 @@ describe("everyday work in the project", () => {
     expect(does(`git -C ${folderOf} commit -m x`, side)).toBeUndefined();
   });
 
+  test("stays out of a worktree that another loop or the person made", () => {
+    for (const made of [new Map(), new Map([[side, "another"]]), new Map([[`${side}2`, branch]])]) {
+      expect(fine.filter((line) => !line.includes("worktree add") && does(line, folderOf, { made }) !== undefined)).toEqual([]);
+    }
+    expect(does("git add src/a.ts", side, { made: new Map() })).toBeDefined();
+  });
+
+  test("goes on in a worktree the chat made by rule, and in none that it only asked for", () => {
+    const made = new Map<string, string>();
+    const own = join(folderOf, "worktrees/own");
+    const add = `git -C ${folderOf} worktree add -q -b feat/own ${own}`.replace(" -q", "");
+    expect(does(`${add} && rm x`, folderOf, { made })).toBeUndefined();
+    expect(made.size).toBe(0);
+    expect(does(add, folderOf, { made })).toBeDefined();
+    git(folderOf, "worktree", "add", "-q", "-b", "feat/own", own);
+    expect(does(`git -C ${own} commit -m x`, folderOf, { made })).toBeDefined();
+    git(own, "checkout", "-q", "-b", "elsewhere");
+    expect(does(`git -C ${own} commit -m x`, folderOf, { made })).toBeUndefined();
+    git(folderOf, "worktree", "remove", own);
+  });
+
+  test("a chat remembers what it made from one command to the next", async () => {
+    const log = new EventLog(join(mkdtempSync(join(tmpdir(), "nod-reads-")), "events.jsonl"));
+    const g = new PermissionGate({ settings: () => ({ ...defaultSettings, editsInWorktree: "auto" }), worktree: folderOf, projectPath: folderOf, unattended: false, log, auto: { judge: async () => '{"decision":"ask","reason":""}', task: () => "" } });
+    const own = join(folderOf, "worktrees/kept");
+    const HOME = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      expect(await g.check({ kind: "shell", command: `git -C ${folderOf} worktree add -b feat/kept ${own}` })).toMatchObject({ verdict: "allow" });
+      git(folderOf, "worktree", "add", "-q", "-b", "feat/kept", own);
+      expect(await Promise.race([g.check({ kind: "shell", command: `git -C ${own} commit -m x` }), tick().then(() => "asked")])).toMatchObject({ verdict: "allow" });
+    } finally {
+      process.env.HOME = HOME;
+      g.denyAll();
+    }
+  });
+
+  test("a folder in the chat's worktree that says it belongs to the repository cannot move its branches", () => {
+    const docs = join(side, "docs");
+    file(join(docs, ".git"), `gitdir: ${docs}/own\n`);
+    file(join(docs, "own/commondir"), `${folderOf}/.git\n`);
+    file(join(docs, "own/gitdir"), `${docs}/.git\n`);
+    file(join(docs, "own/HEAD"), "ref: refs/heads/main\n");
+    const lines = [`git -C ${docs} add n.txt`, `git -C ${docs} commit -m x`, `git -C ${docs} log`, `cd ${docs} && git status`];
+    expect(lines.filter((line) => does(line, side, { made: new Map([[docs, "main"]]) }) !== undefined)).toEqual([]);
+    rmSync(docs, { recursive: true });
+  });
+
   test("a hook is asked about, wherever it lies", () => {
     file(join(folderOf, ".git/hooks/pre-commit"), "x");
     expect(fine.filter((line) => does(line) !== undefined)).toEqual([]);
     rmSync(join(folderOf, ".git/hooks/pre-commit"));
     const other = join(root, "home-with-hooks");
-    file(join(other, ".gitconfig"), "[core]\n\thooksPath = .githooks\n");
-    expect(fine.filter((line) => does(line, folderOf, { env: { ...gitEnv, HOME: other } }) !== undefined)).toEqual([]);
+    for (const settings of ["[core]\n\thooksPath = .githooks\n", '[hook "x"]\n\tevent = pre-commit\n\tcommand = ./x\n']) {
+      file(join(other, ".gitconfig"), settings);
+      expect(fine.filter((line) => does(line, folderOf, { env: { ...gitEnv, HOME: other } }) !== undefined)).toEqual([]);
+    }
     expect(fine.filter((line) => does(line) === undefined)).toEqual([]);
   });
 });
@@ -243,6 +295,12 @@ describe("a pull request of the project", () => {
       }
     }
   });
+});
+
+test.each(["GH_REPO", "GH_HOST"])("with %s set, gh looks at another place and is asked about", (name) => {
+  const at = { worktree, projectPath: worktree, home, env };
+  expect(routineRead("gh pr view 12 --json title", at)).toBeDefined();
+  expect(routineRead("gh pr view 12 --json title", { ...at, env: { ...env, [name]: "other/place" } })).toBeUndefined();
 });
 
 describe("reads by rule", () => {
