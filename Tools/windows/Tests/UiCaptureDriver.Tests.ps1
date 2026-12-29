@@ -1813,6 +1813,14 @@ function Invoke-CapAdvisoryOlderContract {
         $candidate = [CapNative]::Snapshot($run.Identity.Process.Handle, $run.Identity.Pid)
         Assert-CapTest (-not $candidate.IsExited -and [CapProcessJob]::Contains($jobHandle, $run.Identity.Process.Handle)) `
             'Advisory fault injection requires a live held fixture inside its owned job.'
+        # Windows names no image for a process that has exited, only its held creation time.
+        $gone = Start-CapManagedProcess -FilePath (Join-Path $PSHOME 'pwsh.exe') `
+            -ArgumentList @('-NoProfile','-NonInteractive','-Command','[void][Console]::In.ReadLine()') `
+            -WorkingDirectory $caseRoot -Role 'graphcode-app-before-normal' -HoldStdin `
+            -Environment @{ TEMP = $caseRoot; TMP = $caseRoot }
+        [CapProcessJob]::Assign($jobHandle, $gone.Identity.Process.Handle)
+        $gone.Identity.Process.StandardInput.Close()
+        Assert-CapTest ($gone.Identity.Process.WaitForExit(15000)) 'Advisory parent fixture did not exit.'
         $parentTime = [DateTime]::FromFileTimeUtc($parent.CreationFileTimeUtc)
         $row = [pscustomobject]@{ ProcessId = $run.Identity.Pid; ParentProcessId = $parent.Pid
             SessionId = 0; CreationDate = $parentTime.AddSeconds(-1); ExecutablePath = $null; CommandLine = $null }
@@ -1910,14 +1918,6 @@ function Invoke-CapAdvisoryOlderContract {
         $detail.exclusionIsolation = @{ missingOwnMatches = 0; duplicateOwnMatches = 2; foreignHistoryRetained = $true }
         $detail.subcases += @{ name = 'identical excluded observation deduplicated' }
 
-        # Windows names no image for a process that has exited, only its held creation time.
-        $gone = Start-CapManagedProcess -FilePath (Join-Path $PSHOME 'pwsh.exe') `
-            -ArgumentList @('-NoProfile','-NonInteractive','-Command','[void][Console]::In.ReadLine()') `
-            -WorkingDirectory $caseRoot -Role 'graphcode-app-before-normal' -HoldStdin `
-            -Environment @{ TEMP = $caseRoot; TMP = $caseRoot }
-        [CapProcessJob]::Assign($jobHandle, $gone.Identity.Process.Handle)
-        $gone.Identity.Process.StandardInput.Close()
-        Assert-CapTest ($gone.Identity.Process.WaitForExit(15000)) 'Advisory parent fixture did not exit.'
         $row.ParentProcessId = $gone.Identity.Pid
         $row.CreationDate = [DateTime]::FromFileTimeUtc($gone.Identity.CreationFileTimeUtc).AddSeconds(-1)
         $found = @(Get-CapOwnedDescendants -Roots @($gone.Identity) @arguments)
