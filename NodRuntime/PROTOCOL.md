@@ -171,7 +171,9 @@ A side chat runs beside a loop's main chat, in the same folder, as a child proce
 app. It gets the loop's `--node`, but its own `$NOD_STATE`. The brief has `kind: sideChat`,
 and nothing is sent from it: `fork.conversationID` is the main conversation to copy, and
 `text` is what was said in it, which goes into the system prompt on an engine that cannot
-copy. The app passes the flag on every start, also with `--resume`. Standard input carries
+copy. A copy made by Claude or Codex keeps the main chat's system prompt, so there the runtime
+puts the words that make it a side chat in front of its first message, for the engine only.
+The app passes the flag on every start, also with `--resume`. Standard input carries
 no messages; when it closes, the runtime ends.
 
 ## Two chats, one file

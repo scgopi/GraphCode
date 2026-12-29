@@ -11,6 +11,7 @@ export class FakeEngine implements Engine {
   interrupted = 0;
   model = "fake-model";
   canFork = true;
+  keepsInstructions = false;
   reportsHelpers = true;
   offeredEfforts: NodEffort[] = [];
   effort?: NodEffort;

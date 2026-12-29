@@ -274,6 +274,7 @@ export class NodRuntime {
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.conversationID = session.conversationID;
     this.model = session.model;
+    if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
     this.queue.push(...first);
@@ -480,6 +481,7 @@ export class NodRuntime {
       const session = await this.alone(() => engine.rewind(mark));
       log.append({ type: "rewound", fromTurn: turn, throughTurn: this.turn });
       for (const later of [...this.marks.keys()]) if (later >= turn) this.marks.delete(later);
+      if (turn === 1) this.tellSideChat();
       if (session) this.adopt(session, true);
       if (this.goalMetAt >= turn) this.goalMet = false;
       this.undoable = undefined;
@@ -546,6 +548,12 @@ export class NodRuntime {
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
+  }
+
+  /** A copy still has the main chat's instructions, so what it is goes along with its first message. */
+  private tellSideChat(): void {
+    const { engine, sideChat } = this.options;
+    if (sideChat && this.isCopy && engine.keepsInstructions) this.note = `[graphcode] ${sideChatNote(sideChat, true)}`;
   }
 
   private addNote(note: string): void {
