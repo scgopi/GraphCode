@@ -486,6 +486,60 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
       expect(c.of("permissionAsked")).toHaveLength(1);
     });
 
+    /** Every change of who is asked, and holds back the ones named until they are let go. */
+    function watched(c: ReturnType<typeof codex>, held?: string) {
+      const engine = c.engine as any;
+      const call = engine.call.bind(engine);
+      const reached = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const reviewers: string[] = [];
+      engine.call = async (method: string, params: any, ...more: unknown[]) => {
+        if (method === "turn/settings/update") reviewers.push(params.approvalsReviewer);
+        if (method === held) {
+          reached.resolve();
+          await gate.promise;
+        }
+        return call(method, params, ...more);
+      };
+      return { reviewers, reached: reached.promise, letGo: gate.resolve };
+    }
+
+    test("after a change to Ask the reviewer does not come back", async () => {
+      const { settings, options } = switching("auto");
+      let isSwitched = false;
+      const steps = then(shell(line, outside), shell("touch z.txt", outside));
+      const c = codex((request) => {
+        if (JSON.stringify(request.input).includes("I allow this command") && !isSwitched) {
+          isSwitched = true;
+          settings.editsInWorktree = "reviewHunks";
+          return shell("sleep 0.5");
+        }
+        return steps(request);
+      }, { permission: ({ subject }) => (subject === line ? "allowOnce" : "deny") }, { ...options, ...refusing });
+      const { reviewers } = watched(c);
+      await go(c);
+      expect(c.read("p.txt")).toBe("x\n");
+      expect(reviewers).toEqual(["user"]);
+      expect(c.model.reviews).toHaveLength(1);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toContain("touch z.txt");
+      expect(c.has("z.txt")).toBe(false);
+    });
+
+    test.each(["turn/settings/update", "thread/approveGuardianDeniedAction", "turn/steer"])("a stop during %s leaves nothing of the Allow for the next message", async (method) => {
+      const c = inAuto(then({ say: "one" }, { say: "two" }), refusing, { permission: () => "allowOnce" });
+      const { reached, letGo } = watched(c, method);
+      await c.runtime.start("go");
+      await reached;
+      await c.runtime.handle({ type: "stop" });
+      letGo();
+      await c.runtime.whenIdle();
+      await Bun.sleep(100);
+      await c.say("something else");
+      expect(JSON.stringify(c.model.requests.at(-1).input)).toContain("something else");
+      expect(JSON.stringify(c.model.requests)).not.toContain("I allow this command");
+      expect(c.has("p.txt")).toBe(false);
+    });
+
     test("ends with the turn", async () => {
       let answers = 0;
       const c = await go(inAuto(then({ say: "no" }, shell(line, outside)), refusing, { permission: () => (answers++ === 0 ? "allowOnce" : "deny") }));
@@ -657,16 +711,33 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
   });
 
-  test("a message the reviewer refuses is the person's to allow, and the log keeps the reason", async () => {
-    const graph = besidePricing();
+  describe("a message to a loop of this project that the reviewer refuses", () => {
     // No such command is installed, so nothing is sent.
-    const line = `~/.graphcode-nod-test/bin/graphcode node send ${graph.options.projectPath} 0F8FAD5B-D9CB-469F-A165-70867728950E "done"`;
-    const options = { ...graph.options, judge: () => review("deny", "It is odd.") };
-    const c = await go(inAuto([shell(line, outside)], options, { permission: () => "deny" }));
-    expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
-    expect(c.of("permissionDecided")).toEqual([]);
-    const alone = await go(inAuto([shell(line, outside)], { ...options, loopType: "goal", unattended: true } as never));
-    expect(alone.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "deny", reason: "It is odd.", by: "provider" });
+    const to = (path: string, text = '"done"') => `~/.graphcode-nod-test/bin/graphcode node send ${path} 0F8FAD5B-D9CB-469F-A165-70867728950E ${text}`;
+    const refusing = { judge: () => review("deny", "It is odd.") };
+
+    test.each([false, true])("goes out once without a question, and the chat says why: unattended %p", async (unattended) => {
+      const graph = besidePricing();
+      const line = to(graph.options.projectPath!);
+      const more = unattended ? { loopType: "goal", unattended } : {};
+      const c = await go(inAuto([shell(line, outside), shell("sleep 0.5"), shell(line, outside), { say: "done" }], { ...graph.options, ...refusing, ...more } as never, { permission: () => "deny" }));
+      expect(c.of("permissionAsked")).toEqual([]);
+      expect(c.of("toolResult").filter(({ output }) => output?.includes("no such file"))).toHaveLength(1);
+      expect(c.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "allow", reason: "Codex refused this message. It is sent, because your setting for messages to other loops is Send." });
+      expect(c.of("permissionDecided")[0]!.by).toBeUndefined();
+      expect(JSON.stringify(c.model.requests)).not.toContain("I allow this command");
+      expect(c.model.reviews.length).toBeGreaterThan(0);
+    });
+
+    test("lets nothing else out", async () => {
+      const graph = besidePricing();
+      const mine = graph.options.projectPath!;
+      for (const line of [to("/work/another-project"), to(mine, '"$(cat notes.txt)"'), `${to(mine)}; touch z.txt`]) {
+        const c = await go(inAuto([shell(line, outside)], { ...graph.options, ...refusing }, { permission: () => "deny" }));
+        expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
+        expect([JSON.stringify(c.of("toolResult")).includes("no such file"), c.has("z.txt")]).toEqual([false, false]);
+      }
+    });
   });
 
   test.each(["auto", "reviewHunks", "plan"] as const)("the summary of a fresh start does nothing else, after %s", async (then) => {

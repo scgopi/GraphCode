@@ -41,6 +41,8 @@ interface Turn {
   allowed: Map<string, number>;
   /** Refused commands the person has not answered yet. Codex may try one again meanwhile. */
   waiting: Map<string, Promise<unknown>>;
+  /** What the person allowed, for the next part of this turn. It is gone when the turn is. */
+  notes: string[];
   resolve(result: TurnResult): void;
 }
 
@@ -301,7 +303,7 @@ export class CodexEngine extends InstalledEngine {
 
   private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
     return new Promise((resolve) => {
-      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), resolve };
+      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), notes: [], resolve };
       begin().catch((error) => this.finish(turnFailure({ message: error.message })));
     });
   }
@@ -392,15 +394,17 @@ export class CodexEngine extends InstalledEngine {
   }
 
   /** Words for the running turn, which Codex takes in before it next asks its model. */
-  private steer(note?: string): Promise<void> {
+  private steer(note?: string, allowance?: string): Promise<void> {
     const turn = this.active;
-    const text = [note, turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
+    const lasting = [note, turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
+    const text = [allowance, lasting].filter(Boolean).join("\n\n");
     if (!text) return Promise.resolve();
     this.steering = this.steering.then(async () => {
       try {
         await this.call("turn/steer", { threadId: this.threadID, expectedTurnId: turn?.id, input: turnInput(text) }, 5000);
       } catch {
-        this.unsent.push(text);
+        if (allowance) turn?.notes.push(allowance);
+        if (lasting) this.unsent.push(lasting);
       }
     });
     return this.steering;
@@ -426,8 +430,8 @@ export class CodexEngine extends InstalledEngine {
     } else if (status === "interrupted" && !isAllowed) {
       turn.isInterrupted = true;
     }
-    if (status !== "failed" && !turn.isInterrupted && !turn.failure && this.unsent.length > 0) {
-      await this.say(this.unsent.splice(0).join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
+    if (status !== "failed" && !turn.isInterrupted && !turn.failure && this.unsent.length + turn.notes.length > 0) {
+      await this.say([...this.unsent.splice(0), ...turn.notes.splice(0)].join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
       return;
     }
     this.finish(status === "failed" ? turnFailure(error ?? { message: "It failed." }) : undefined);
@@ -488,13 +492,14 @@ export class CodexEngine extends InstalledEngine {
     const review = reviewOf(params, this.start_.cwd);
     if (!review) return false;
     if (review.isCommand) return this.refusedCommand(turn, params, review);
-    if (!(await turn.callbacks.reviewed(review)) || turn.isInterrupted || turn !== this.active) return false;
+    if (!(await turn.callbacks.reviewed(review)) || !this.isGoing(turn)) return false;
     const isTold = await this.call("thread/approveGuardianDeniedAction", { threadId: this.threadID, event: deniedEvent(params) }).then(() => true, () => false);
+    if (!this.isGoing(turn)) return false;
     if (!isTold) {
       this.sayOnce("Codex did not take your answer, so it does not do this step.");
       return false;
     }
-    await this.steer(`I allow this step, which was refused: ${namesOf(review.intent)[1]}\nDo exactly this step again, then go on.`);
+    await this.steer(undefined, `I allow this step, which was refused: ${namesOf(review.intent)[1]}\nDo exactly this step again, then go on.`);
     return true;
   }
 
@@ -512,7 +517,7 @@ export class CodexEngine extends InstalledEngine {
       if (!isAllowed) return false;
       if (isAllowed === "bySetting") who = "My settings allow messages to the loops of this project, such as this one, which was refused.";
     }
-    if (turn.isInterrupted || turn !== this.active) return false;
+    if (!this.isGoing(turn)) return false;
     turn.allowed.set(command, (refusals ?? -1) + 1);
     if (turn.allowed.get(command)! > 2) {
       turn.allowed.delete(command);
@@ -520,12 +525,18 @@ export class CodexEngine extends InstalledEngine {
       return false;
     }
     const isNodAsked = await this.answerInstead(turn, true);
+    if (!this.isGoing(turn)) return false;
     await this.call("thread/approveGuardianDeniedAction", { threadId: this.threadID, event: deniedEvent(params) }).catch(() => {});
+    if (!this.isGoing(turn)) return false;
     const note = `${who} Run exactly this once more, in the same way, then go on:\n${command}`;
-    if (isNodAsked) await this.steer(note);
+    if (isNodAsked) await this.steer(undefined, note);
     // Its next turn starts with Nod as the one who is asked.
-    else if (!this.unsent.includes(note)) this.unsent.push(note);
+    else if (!turn.notes.includes(note)) turn.notes.push(note);
     return true;
+  }
+
+  private isGoing(turn: Turn): boolean {
+    return turn === this.active && !turn.isInterrupted;
   }
 
   /** Who is asked in the running turn: the person through Nod, or Codex's reviewer. A new turn is told when it starts. */
@@ -536,7 +547,8 @@ export class CodexEngine extends InstalledEngine {
   }
 
   private async commandDone(turn: Turn, command: string): Promise<void> {
-    if (turn.allowed.delete(command) && turn.allowed.size === 0) await this.answerInstead(turn, false);
+    const isLast = turn.allowed.delete(command) && turn.allowed.size === 0;
+    if (isLast && turn.approvals === "auto" && !turn.isRenewed) await this.answerInstead(turn, false);
   }
 
   private stepBegan(item: Params): void {
