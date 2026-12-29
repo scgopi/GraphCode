@@ -317,7 +317,7 @@ struct NodQuestionCardView: View {
       .padding(.vertical, 10)
       .background(
         RoundedRectangle(cornerRadius: 8)
-          .fill(isOn ? NodTokens.Palette.surfaceSelected.opacity(0.75) : .clear)
+          .fill(isOn ? NodTokens.Palette.surfaceTinted : .clear)
       )
       .contentShape(Rectangle())
     }

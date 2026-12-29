@@ -190,6 +190,68 @@ struct NodModelPickerTests {
     #expect(stored.map { $0["engine"] } == ["claude", "next"])
   }
 
+  // MARK: Providers that are switched off
+
+  /// The menu as beta5 gives it to people who used Codex and Antigravity before.
+  private func factsWithTwoSwitchedOff() -> NodPickerFacts {
+    let engines = NodEngine.allCases.filter { engine in
+      engine.ramp.map {
+        FeatureRamps.isEnabled($0, configuration: nil, channel: "beta", installID: "one")
+      } ?? true
+    }
+    var facts = facts(offers: NodEngineOffers.offers(engines, programs: [:]) { _ in true })
+    facts.favorites = [
+      choice(.codex, "gpt-6-sol"), choice(.claudeAgentSDK, "sonnet"),
+      choice(.antigravity, "gemini-3.8-flash"), choice(.claudeAgentSDK, "opus"),
+    ]
+    facts.usedUp[.copilotSDK] = .some(nil)
+    return facts
+  }
+
+  @Test
+  func nothingOfAProviderThatIsOffIsInTheMenu() {
+    var picker = NodModelPicker(facts: factsWithTwoSwitchedOff())
+    let on: Set<NodEngine> = [.claudeAgentSDK, .copilotSDK]
+    #expect(
+      picker.tabs == [
+        .favorites, .provider(.claudeAgentSDK), .provider(.copilotSDK), .connect,
+      ])
+
+    func look(_ place: String) {
+      #expect(Set(picker.rows.map(\.choice.engine)).isSubset(of: on), "\(place)")
+      let message = picker.message
+      var words = [message?.title, message?.text, picker.foot.line, picker.foot.detail]
+      words += message?.buttons.map(\.title) ?? []
+      words += picker.rows.map(\.provider) + picker.tabs.map { NodPickerWords.tab($0, in: picker) }
+      for word in words.compactMap(\.self) {
+        #expect(!word.contains("Codex") && !word.contains("Antigravity"), "\(place): \(word)")
+      }
+    }
+    for tab in picker.tabs {
+      picker.open(tab)
+      look("\(tab)")
+    }
+    for query in ["gpt", "gemini", "no such model"] {
+      picker.search(query)
+      look(query)
+    }
+    picker.open(.favorites)
+    #expect(picker.rows.map(\.name) == ["Sonnet", "Opus"])
+    #expect(picker.rows.map(\.number) == [1, 2])
+  }
+
+  @Test
+  func aFavoriteOfAProviderThatIsOffStaysSaved() {
+    let asked = Asked()
+    let menu = asked.menu(factsWithTwoSwitchedOff())
+    menu.open(.favorites)
+    menu.moveFavorite(choice(.claudeAgentSDK, "opus"), by: -1)
+    #expect(Set(asked.favorites) == Set(factsWithTwoSwitchedOff().favorites))
+    menu.star(choice(.claudeAgentSDK, "sonnet"))
+    #expect(asked.favorites.contains(choice(.codex, "gpt-6-sol")))
+    #expect(asked.favorites.contains(choice(.antigravity, "gemini-3.8-flash")))
+  }
+
   // MARK: For one new loop
 
   @Test
