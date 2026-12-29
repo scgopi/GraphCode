@@ -31,6 +31,8 @@ export interface AgyStandIn {
   /** Whether the hook does not run before the model is asked. */
   isSilent?: boolean;
   usage?: string;
+  /** With null only the turn itself reports how full the conversation is. */
+  usedAfter?: null;
   /** Errors by method. */
   refuses?: Record<string, { code: number; message: string }>;
   /** Whether it takes no further message while a question of its own is open. */
@@ -133,7 +135,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
     };
     if (!setup.isSilent) await hook("PreInvocation");
     await script?.(turn, turns++);
-    update({ sessionUpdate: "usage_update", used: 25, size: 100, _meta: { antigravity: { turnUsage: { inputTokens: 5, cachedReadTokens: 3, cachedWriteTokens: 1, outputTokens: 3 } } } });
+    if (setup.usedAfter !== null) update({ sessionUpdate: "usage_update", used: 25, size: 100, _meta: { antigravity: { turnUsage: { inputTokens: 5, cachedReadTokens: 3, cachedWriteTokens: 1, outputTokens: 3 } } } });
   };
 
   createInterface({ input: process.stdin }).on("line", (line) => {

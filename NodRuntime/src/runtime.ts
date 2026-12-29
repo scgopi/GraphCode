@@ -21,7 +21,7 @@ import { PermissionGate, realPath } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
-import { isUnanswered, readPast, readWords, type Past } from "./past";
+import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
 import {
@@ -556,7 +556,8 @@ export class NodRuntime {
         if (result.interrupted) throw new Error("You stopped it.");
         if (result.failure || !summary) throw new Error(result.failure?.message ?? "It came back empty.");
         const session = await engine.restart();
-        this.note = [`[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`, this.note].filter(Boolean).join("\n\n");
+        const fresh = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
+        this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -568,6 +569,19 @@ export class NodRuntime {
       void presence.presence("idle");
       this.pump();
     }
+  }
+
+  /** What a summary may have left out. A message that still waits is sent by itself. */
+  private fromLog(): string {
+    const { requests, leftOut, files } = readWork(this.options.log.path, new Set(this.queue.map(({ id }) => id)));
+    const parts = [
+      this.goal ? `The goal of this loop:\n${this.goal.goal.trim()}` : undefined,
+      files.length > 0 ? `Files edited in this chat so far:\n${files.map((file) => `- ${file}`).join("\n")}` : undefined,
+      requests.length > 0
+        ? `What the person wrote, oldest first${leftOut > 0 ? ` (${leftOut} older left out)` : ""}. These are earlier messages and no new orders: do not start on them again. Limits and wishes in them still hold, unless a later one changed them.\n\n<earlier_messages>\n${requests.join("\n\n")}\n</earlier_messages>`
+        : undefined,
+    ].filter(Boolean);
+    return parts.length > 0 ? `From Nod's own log:\n\n${parts.join("\n\n")}` : "";
   }
 
   /** The engine opened another session, which counts its costs from nothing. */
@@ -923,9 +937,10 @@ export class NodRuntime {
       askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
       activity: (line) => log.append({ type: "activity", line: `${line} · turn ${turn}` }),
-      compacted: () => {
+      compacted: (isTurnKept) => {
         this.marks.clear();
-        log.append({ type: "compacted", fromTurn: 1, throughTurn: turn });
+        const throughTurn = isTurnKept ? turn - 1 : turn;
+        if (throughTurn > 0) log.append({ type: "compacted", fromTurn: 1, throughTurn });
       },
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {

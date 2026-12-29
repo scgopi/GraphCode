@@ -138,6 +138,7 @@ export class ClaudeEngine implements Engine {
   private countsAgain = false;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
   private contextTokens = 0;
+  private recounting?: Promise<void>;
   private promptTokens = 0;
   private toolNames = new Map<string, string>();
   private consumer?: Promise<void>;
@@ -240,6 +241,7 @@ export class ClaudeEngine implements Engine {
     };
     this.q = (this.options.query ?? query)({ prompt: this.inbox, options });
     this.consumer = this.consume(this.q);
+    void this.readWindow();
     this.opened = conversation.resume ? this.readTotalsAtOpen(this.q) : Promise.resolve();
   }
 
@@ -283,6 +285,7 @@ export class ClaudeEngine implements Engine {
   async setModel(model: string): Promise<void> {
     this.model = model;
     await this.q?.setModel(model);
+    void this.readWindow();
   }
 
   async efforts(): Promise<NodEffort[] | undefined> {
@@ -322,8 +325,34 @@ export class ClaudeEngine implements Engine {
     await Promise.all([...this.helpers.keys()].map((id) => this.q?.stopTask(id).catch(() => {})));
   }
 
-  compact(callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.runTurn("/compact", [], callbacks);
+  async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    const result = await this.runTurn("/compact", [], callbacks);
+    await this.recounting;
+    return result;
+  }
+
+  private async readWindow(): Promise<void> {
+    const { window = 0 } = (await this.askContext()) ?? {};
+    if (window > 0) this.contextWindow = window;
+  }
+
+  /** What is left after shortening is otherwise only known with the next answer. */
+  private async recount({ callbacks }: ActiveTurn): Promise<void> {
+    const { total = 0 } = (await this.askContext()) ?? {};
+    if (total <= 0) return;
+    this.contextTokens = total;
+    callbacks.usage(this.usageReport());
+  }
+
+  /** Claude Code answers this itself, without a request to Anthropic. */
+  private async askContext(): Promise<{ total: number; window: number } | undefined> {
+    const { q } = this;
+    try {
+      const said = await this.within(Promise.resolve(q?.getContextUsage({ detail: "summary" })));
+      return said && q === this.q ? { total: said.totalTokens, window: said.rawMaxTokens } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async ask(prompt: string, model?: string): Promise<string> {
@@ -449,6 +478,7 @@ export class ClaudeEngine implements Engine {
         else if (message.subtype === "compact_boundary") {
           this.endMark = undefined;
           turn?.callbacks.compacted();
+          if (turn) this.recounting = this.recount(turn);
         }
         else if (message.subtype === "task_started" && message.task_type === "local_agent" && !message.skip_transcript) {
           this.helpers.set(message.task_id, message.tool_use_id ?? "");
@@ -553,9 +583,8 @@ export class ClaudeEngine implements Engine {
         return;
       }
       case "result": {
-        for (const usage of Object.values(message.modelUsage ?? {})) {
-          if (usage.contextWindow > 0) this.contextWindow = usage.contextWindow;
-        }
+        // Helpers may run on a smaller model, and are in this list as well.
+        this.contextWindow = message.modelUsage?.[this.model]?.contextWindow || this.contextWindow;
         this.takeTotals(totalsOf(message.total_cost_usd, message.modelUsage));
         turn?.callbacks.usage(this.usageReport());
         if (turn && message.subtype !== "success" && !turn.interrupted) {

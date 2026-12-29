@@ -82,7 +82,8 @@ export interface TurnCallbacks {
   usage(report: UsageReport): void;
   /** What keeps a turn waiting when no tool does. */
   activity?(line: string): void;
-  compacted(): void;
+  /** With `isTurnKept` the older turns were shortened and this one goes on, so it stays in view. */
+  compacted(isTurnKept?: boolean): void;
   /** Called before a gated tool runs; may wait on a human. */
   authorize(request: ToolRequest): Promise<Authorization>;
   /** Steer text waiting for the next tool boundary, consumed by the call. */
