@@ -48,7 +48,7 @@ struct NodRowView: View {
       Rectangle().fill(NodTokens.Palette.lineStrong).frame(height: 1)
     case .prompt(let message, let origin, let text, let sentAt, let version):
       if let inbound = list.slots.inboundMessage?(message, origin) {
-        inbound.padding(.top, 12)
+        inbound.padding(.top, 12).environment(\.nodIsOpen, opened(message.id))
       } else {
         prompt(message, origin, text, sentAt, version)
       }
@@ -256,7 +256,7 @@ struct NodRowView: View {
       EmptyView()
     case .steer(let message):
       if let inbound = list.slots.inboundMessage?(message, .mail) {
-        inbound
+        inbound.environment(\.nodIsOpen, opened(message.id))
       } else {
         steerRow(message)
       }
@@ -355,7 +355,7 @@ extension NodRowView {
           .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
       }
       if let inbound = list.slots.inboundMessage?(message, .mail) {
-        inbound
+        inbound.environment(\.nodIsOpen, opened(message.id))
       } else {
         Text(message.text).foregroundStyle(NodStyle.secondary)
           .font(NodTokens.Typography.activity.scaledFont)

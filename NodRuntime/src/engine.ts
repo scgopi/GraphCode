@@ -22,6 +22,8 @@ export interface EngineStart {
   systemAppend?: string;
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
+  /** Makes the chat's own temporary folder where it is missing, for an engine whose sandbox closes the usual one. */
+  temporaryFolder?: () => string | undefined;
 }
 
 export interface EngineSession {

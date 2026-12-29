@@ -26,13 +26,20 @@ export interface StandIn {
   /** Methods the program never answers. */
   silent?: string[];
   refuses?: Record<string, string>;
+  /** Whatever is said in one go also arrives in one go, so its answer to a request is no longer ahead. */
+  isAtOnce?: boolean;
   turn?: (turn: StandInTurn, index: number) => Promise<void> | void;
 }
 
 async function serve(setup: Omit<StandIn, "turn">, script: StandIn["turn"], logFile: string): Promise<void> {
   const { appendFileSync, writeFileSync } = await import("node:fs");
   const { createInterface } = await import("node:readline");
-  const send = (message: object) => process.stdout.write(JSON.stringify(message) + "\n");
+  let unsaid = "";
+  const send = (message: object) => {
+    if (!setup.isAtOnce) return void process.stdout.write(JSON.stringify(message) + "\n");
+    if (!unsaid) setImmediate(() => (process.stdout.write(unsaid), (unsaid = "")));
+    unsaid += JSON.stringify(message) + "\n";
+  };
   const waiting = new Map<number, (result: any) => void>();
   const thread = { approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, model: "model-a", ...setup.thread };
   const cwd = process.cwd();

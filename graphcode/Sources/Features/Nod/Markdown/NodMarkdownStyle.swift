@@ -5,6 +5,8 @@ import AppKit
 struct NodMarkdownStyle: Hashable, Sendable {
   var isNarrow = false
   var scale: CGFloat = 1
+  /// Inside a box, where words are quieter than Nod's own.
+  var isBoxed = false
 
   static let bodyRange: ClosedRange<CGFloat> = 12...24
 
@@ -12,7 +14,9 @@ struct NodMarkdownStyle: Hashable, Sendable {
     style.scaled(by: scale)
   }
 
-  var body: NodTokens.TextStyle { scaled(NodTokens.Typography.body) }
+  var body: NodTokens.TextStyle {
+    scaled(isBoxed ? NodTokens.Typography.cardText : NodTokens.Typography.body)
+  }
   var code: NodTokens.TextStyle { scaled(NodTokens.Typography.code) }
   var cell: NodTokens.TextStyle { scaled(NodTokens.Typography.tableCell) }
   var header: NodTokens.TextStyle { scaled(NodTokens.Typography.tableHeader) }
