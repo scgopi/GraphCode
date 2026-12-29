@@ -148,7 +148,7 @@ struct HostSupplierTests {
 
     let new = Host()
     let toNew = supplier(settings)
-    await toNew.connected(capabilities: Self.everything.union(["nod.v1"])) {
+    await toNew.connected(capabilities: Self.everything.union(["nod.v1", "nodChat.v1"])) {
       try await new.take($0)
     }
     #expect(await new.got == [.hostSettings(withNod)])

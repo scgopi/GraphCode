@@ -1413,6 +1413,12 @@ public actor ProjectRegistry {
         for store in stores.values { await store.recheckStrictReasons() }
       }
 
+    case .nod(let path, let nodeID, let request):
+      guard case .v2 = channel.mode else {
+        return ProjectRegistryCommandResult(error: DaemonWireProtocol.unrecognizedCommandMessage)
+      }
+      return await answer(request, about: nodeID, in: path, for: channel)
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1486,7 +1492,7 @@ public actor ProjectRegistry {
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
       .importProjectChecked, .relayedCommand, .nameProjects, .hostHandover, .hostSettings,
-      .followedTemplates,
+      .followedTemplates, .nod,
       .handover:
       return nil
     }
@@ -2056,6 +2062,8 @@ public actor ProjectRegistry {
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
   }
 
+  private lazy var nodDesk = NodHostDesk(directory: persistenceDirectory)
+
   private func read(
     _ query: MailboxQuery, in project: HostedProject, for connectionID: UUID,
     mode: DaemonProtocolMode
@@ -2071,6 +2079,58 @@ public actor ProjectRegistry {
       }
       if case .v1 = mode { await send(event, to: connectionID) }
       return ProjectRegistryCommandResult(response: event)
+    }
+  }
+
+  /// On the Mac this passes the request on, and on the host it is answered.
+  private func answer(
+    _ request: NodHostRequest, about nodeID: UUID, in path: String,
+    for channel: DaemonConnectionChannel
+  ) async -> ProjectRegistryCommandResult {
+    guard NodRuntimeLocator.isRampedOn else {
+      return ProjectRegistryCommandResult(error: NodAvailability.Refusal.notEnabled.sentence)
+    }
+    switch routing(for: path, isSidebar: false) {
+    case .refused(let reason): return ProjectRegistryCommandResult(error: reason)
+    case .project(let project):
+      switch await place(of: project) {
+      case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+      case .held(let reason):
+        return ProjectRegistryCommandResult(error: HandoverGate.Held(reason: reason).description)
+      case .hosted:
+        // A host reaches this Mac's daemon through `hub.sock`, and could answer for the person
+        // what a chat on another host asks.
+        guard await channel.isFromApp else {
+          return ProjectRegistryCommandResult(
+            error: "only GraphCode itself can use a chat on another machine; if it was just "
+              + "updated, relaunch it")
+        }
+        let answer = await hub.ask(
+          .nod(projectPath: project, nodeID: nodeID, request: request), about: project,
+          limit: .seconds(15), catchesUp: false)
+        switch answer {
+        case .success(.nod(let told)?): return ProjectRegistryCommandResult(response: .nod(told))
+        case .success: return ProjectRegistryCommandResult(error: "\(project) did not answer")
+        case .failure(let failure):
+          if failure.isUnknown, case .command = request {
+            return ProjectRegistryCommandResult(response: .nod(.command(.unknown)))
+          }
+          return ProjectRegistryCommandResult(error: failure.reason)
+        }
+      case .here:
+        guard RemoteDaemons.isHost(directory: persistenceDirectory),
+          let loop = await stores[project]?.graph.nodesAtAnyDepth.first(where: { $0.id == nodeID }),
+          loop.backend == .nod
+        else { return ProjectRegistryCommandResult(error: "there is no such Nod loop there") }
+        do {
+          return ProjectRegistryCommandResult(
+            response: .nod(try await nodDesk.answer(request, about: nodeID, in: project)))
+        } catch let refusal as NodHostDesk.Refusal {
+          return ProjectRegistryCommandResult(error: refusal.reason)
+        } catch {
+          return ProjectRegistryCommandResult(error: error.localizedDescription)
+        }
+      }
     }
   }
 

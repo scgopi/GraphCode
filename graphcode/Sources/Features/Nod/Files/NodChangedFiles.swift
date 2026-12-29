@@ -69,8 +69,10 @@ struct NodChangedFilesView: View {
         if changes.files.isEmpty {
           NodChangeCount(added: changes.added, removed: changes.removed).padding(.trailing, 8)
         }
-        NodToolButton(title: "Review all", symbol: "plus.forwardslash.minus") {
-          actions.links.show(.diff(nil))
+        if facts.host == nil {
+          NodToolButton(title: "Review all", symbol: "plus.forwardslash.minus") {
+            actions.links.show(.diff(nil))
+          }
         }
       }
       .frame(minHeight: 32)
@@ -109,7 +111,9 @@ struct NodChangedFilesView: View {
   private var line: some View { Rectangle().fill(NodStyle.hairline).frame(height: 1) }
 
   private func open(_ file: NodFileChange) {
-    if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+    if actions.links.facts.host == nil,
+      NSApp.currentEvent?.modifierFlags.contains(.command) == true
+    {
       NodEditor.open(url(file), line: nil)
     } else {
       actions.links.show(.diff(file.path))
@@ -123,14 +127,17 @@ struct NodChangedFilesView: View {
 
   @ViewBuilder
   private func menu(_ file: NodFileChange) -> some View {
-    Button("Show Changes") { actions.links.show(.diff(file.path)) }
-    Button("Open File") {
-      actions.links.show(.file(path: url(file).path, lines: nil, section: nil))
+    let isHere = actions.links.facts.host == nil
+    if isHere {
+      Button("Show Changes") { actions.links.show(.diff(file.path)) }
+      Button("Open File") {
+        actions.links.show(.file(path: url(file).path, lines: nil, section: nil))
+      }
+      Button("Open in Your Editor") { NodEditor.open(url(file), line: nil) }
+      Divider()
     }
-    Button("Open in Your Editor") { NodEditor.open(url(file), line: nil) }
-    Divider()
     Button("Copy Path") { NodClipboard.copy(file.path) }
-    Button("Reveal in Finder") { NodEditor.reveal(url(file)) }
+    if isHere { Button("Reveal in Finder") { NodEditor.reveal(url(file)) } }
     Divider()
     Button("Add to Message") { actions.addToMessage("`\(file.path)`") }
   }
@@ -190,11 +197,13 @@ struct NodSentAttachments: View {
   @Environment(\.nodContentActions) private var actions
 
   private var pictures: [NodPicture] {
-    attachments.filter { $0.kind == .image }.map { NodPicture(path: $0.reference) }
+    actions.links.facts.host == nil
+      ? attachments.filter { $0.kind == .image }.map { NodPicture(path: $0.reference) } : []
   }
 
   var body: some View {
-    let others = attachments.filter { $0.kind != .image }
+    let isHere = actions.links.facts.host == nil
+    let others = attachments.filter { $0.kind != .image || !isHere }
     let pictures = pictures
     if !pictures.isEmpty {
       NodFlowRow(spacing: 10) {
@@ -219,7 +228,7 @@ struct NodSentAttachments: View {
     if !others.isEmpty {
       NodFlowRow(spacing: 6) {
         ForEach(Array(others.enumerated()), id: \.offset) { _, attachment in
-          if attachment.kind == .loopTranscript {
+          if attachment.kind == .loopTranscript || !isHere {
             NodFileChip(name: attachment.name, symbol: attachment.symbol)
           } else {
             file(attachment.reference)

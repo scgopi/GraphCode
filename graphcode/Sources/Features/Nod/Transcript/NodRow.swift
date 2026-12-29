@@ -397,7 +397,9 @@ extension NodRowBuilder {
   private func addPrompt(_ place: Place, _ style: NodMarkdownStyle, to made: inout TurnRows) {
     let turn = made.turn
     if let prompt = turn.prompt {
-      let shown = NodPromptText.shown(prompt.text)
+      let shown =
+        files.host == nil
+        ? NodPromptText.shown(prompt.text) : NodPromptText.shown(prompt.text, read: { _ in nil })
       let text = markdown(
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
       made.add(

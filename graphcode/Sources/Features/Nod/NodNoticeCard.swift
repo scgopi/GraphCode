@@ -84,6 +84,11 @@ struct NodNoticeCard: View {
       .buttonStyle(NodButtonStyle(weight: .secondary))
       Button("Check again") { store.send(.signedIn) }
         .buttonStyle(NodButtonStyle(weight: .plain))
+    case .signInThere:
+      Button("Check again") { store.send(.signedIn) }
+        .buttonStyle(NodButtonStyle(weight: .primary))
+      Button("Not now") { store.send(.noticeDismissed) }
+        .buttonStyle(NodButtonStyle(weight: .plain))
     case .nearlyFull:
       Button("Shorten and continue") { store.send(.compactNowTapped) }
         .buttonStyle(NodButtonStyle(weight: .primary))

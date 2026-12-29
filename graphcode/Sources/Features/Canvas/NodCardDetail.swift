@@ -43,14 +43,27 @@ protocol NodPermissionAnswering {
 enum NodCardWiring {
   static var provider: any NodCardStateProviding = Unavailable()
   static var answerer: any NodPermissionAnswering = Unavailable()
+  static let hosted = NodHostedCards()
 
   private struct Unavailable: NodCardStateProviding, NodPermissionAnswering {
     func cardDetail(for node: LoopNode) -> NodCardDetail? { nil }
     func allowOnce(nodeID: UUID, askID: String) {}
   }
 
-  static func detail(for node: LoopNode) -> NodCardDetail? {
-    node.backend == .nod ? provider.cardDetail(for: node) : nil
+  static func detail(for node: LoopNode, in projectPath: String) -> NodCardDetail? {
+    guard node.backend == .nod else { return nil }
+    if let loop = NodHostedLoop(projectPath: projectPath, nodeID: node.id) {
+      return hosted.cardDetail(for: loop)
+    }
+    return provider.cardDetail(for: node)
+  }
+
+  static func allowOnce(_ askID: String, for node: LoopNode, in projectPath: String) {
+    if let loop = NodHostedLoop(projectPath: projectPath, nodeID: node.id) {
+      hosted.allowOnce(loop, askID: askID)
+    } else {
+      answerer.allowOnce(nodeID: node.id, askID: askID)
+    }
   }
 }
 

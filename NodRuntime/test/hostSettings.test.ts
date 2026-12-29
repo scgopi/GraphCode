@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine } from "../src/copilotEngine";
 import { hostCopilotEnvironment } from "../src/credentials";
-import { chosenEngine, engineFor } from "../src/main";
-import { defaultSettings, loadSettings } from "../src/settings";
+import type { Engine } from "../src/engine";
+import { asked, chosenEngine, conversationEngine, engineFor, main } from "../src/main";
+import { defaultSettings, engineKinds, loadSettings } from "../src/settings";
 
 function machine(files: { own?: unknown; sent?: unknown; isHost?: boolean }): string {
   const directory = mkdtempSync(join(tmpdir(), "nod-host-"));
@@ -39,23 +40,57 @@ test("a running chat keeps its rules while the Mac's file cannot be read", () =>
   expect(loadSettings(path, { ...defaultSettings, shell: "never" }).shell).toBe("never");
 });
 
+async function printed(argv: string[], makeEngine = engineFor): Promise<string> {
+  const write = process.stdout.write;
+  let said = "";
+  process.stdout.write = ((text: string) => Boolean((said += text))) as typeof write;
+  try {
+    await main(argv, makeEngine);
+  } finally {
+    process.stdout.write = write;
+  }
+  return said;
+}
+
+async function answered(argv: string[]): Promise<unknown[]> {
+  let got: unknown[] = [];
+  await printed(argv, (kind) => ({ ask: async (...said: unknown[]) => ((got = [kind, ...said]), ""), close: async () => {} }) as unknown as Engine);
+  return got;
+}
+
 test("the Mac's file means nothing on a machine that is no host", () => {
   expect(loadSettings(machine({ isHost: false, own: { shell: "always" }, sent: { nod: { shell: "never" } } })).shell).toBe("always");
 });
 
-test("a host uses Copilot only, and no token from its environment", () => {
+test("a host uses Copilot only, and no token from its environment", async () => {
   const directory = machine({}).replace(/settings\.json$/, "");
   const before = process.env.GRAPHCODE_SUPPORT_DIR;
   process.env.GRAPHCODE_SUPPORT_DIR = directory;
   try {
-    for (const kind of ["claude", "codex", "opencode"] as const) expect(engineFor(kind)).toBeInstanceOf(CopilotEngine);
-    writeFileSync(join(directory, "engine"), "opencode");
-    expect(chosenEngine(directory)).toBeUndefined();
+    mkdirSync(join(directory, "nod"));
+    for (const flag of ["codex-plan.on", "opencode.on", "antigravity.on"]) writeFileSync(join(directory, "nod", flag), "");
+    for (const kind of engineKinds.filter((kind) => kind !== "copilot")) {
+      expect(engineFor(kind)).toBeInstanceOf(CopilotEngine);
+      writeFileSync(join(directory, "engine"), kind);
+      expect(chosenEngine(directory)).toBeUndefined();
+      writeFileSync(join(directory, "conversation.json"), JSON.stringify({ engine: kind }));
+      expect(conversationEngine(directory)).toBeUndefined();
+      // A fork made on the Mac is launched with the engine and model of its chat.
+      expect(asked({ engine: kind, model: "m" }, defaultSettings)).toEqual({ engine: "copilot" });
+      expect(loadSettings(machine({ own: { engineID: kind, loopEngineID: kind }, sent: { nod: { engineID: kind } } }))).toMatchObject({ engine: "copilot", loopEngine: "copilot" });
+      expect(await answered(["-p", "hello", "--engine", kind, "--model", "m"])).toEqual(["copilot", "hello", undefined]);
+    }
+    expect(await printed(["--engines"])).toBe('{"engines":[]}\n');
+    expect(asked({ engine: "copilot", model: "gpt-5.5" }, defaultSettings)).toEqual({ engine: "copilot", model: "gpt-5.5" });
   } finally {
     if (before === undefined) delete process.env.GRAPHCODE_SUPPORT_DIR;
     else process.env.GRAPHCODE_SUPPORT_DIR = before;
   }
   expect(hostCopilotEnvironment({ PATH: "/bin", GH_TOKEN: "a", GITHUB_TOKEN: "b", COPILOT_GITHUB_TOKEN: "c" })).toEqual({ PATH: "/bin" });
+});
+
+test("elsewhere a chat gets the engine and model it was launched with", () => {
+  expect(asked({ engine: "claude", model: "opus" }, defaultSettings)).toEqual({ engine: "claude", model: "opus" });
 });
 
 test("a host's own choices of models give way to the Mac's", () => {

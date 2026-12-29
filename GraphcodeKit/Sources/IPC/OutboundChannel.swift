@@ -652,6 +652,14 @@ struct FileIdentity: Equatable {
     private var _isClosed = false
     private var isDescriptorClosed = false
 
+    public var isFromApp: Bool {
+      #if os(macOS)
+        return PlanPeer.isApp(fileDescriptor)
+      #else
+        return false
+      #endif
+    }
+
     public init(
       id: UUID = UUID(),
       fileDescriptor: Int32,

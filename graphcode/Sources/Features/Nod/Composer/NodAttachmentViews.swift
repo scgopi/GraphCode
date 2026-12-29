@@ -93,6 +93,8 @@ enum NodPastedFiles {
 struct NodAttachmentCard: View {
   let attachment: NodAttachment
   let isSelected: Bool
+  /// Only then is the file read, for its picture and size.
+  var isOnThisMac = true
   let onSelect: () -> Void
   let onRemove: () -> Void
 
@@ -156,7 +158,7 @@ struct NodAttachmentCard: View {
   }
 
   private func read() async {
-    guard attachment.kind != .loopTranscript else { return }
+    guard attachment.kind != .loopTranscript, isOnThisMac else { return }
     let path = attachment.reference
     let isImage = attachment.kind == .image
     let found = await Task.detached { () -> (CGImage?, Int?) in

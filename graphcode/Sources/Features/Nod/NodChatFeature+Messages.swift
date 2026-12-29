@@ -89,6 +89,7 @@ extension NodChatFeature {
 
     case .engineChosen, .engineChecked, .enginesWanted, .enginesRead, .useForNewChatsTapped,
       .defaultsRead:
+      guard state.hosted == nil else { return .none }
       return engineAction(&state, action)
 
     case .pullRequestsRead(let states):
@@ -166,7 +167,8 @@ extension NodChatFeature {
   func modelPicked(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
     guard case .setModel(let picked) = command else { return .none }
     state.chosenModel = picked.model
-    guard state.side == nil else { return .none }
+    // Another machine's loops start on what this Mac sends it, not on a pick.
+    guard state.side == nil, state.hosted == nil else { return .none }
     return .run { [engine = state.engine] _ in
       await nodSettings.rememberPick(engine, picked.model)
     }
@@ -192,6 +194,7 @@ extension NodChatFeature {
   /// Which of the pull requests that answers name are open, merged or closed. Asked of `gh`
   /// alone, after an answer, never of the page itself.
   func readPullRequests(_ state: State) -> Effect<Action> {
+    guard state.hosted == nil else { return .none }
     let settled: Set<String> = ["Merged", "Closed"]
     let wanted = NodPullRequests.named(in: state.transcript)
       .filter { !settled.contains(state.pullRequests[$0] ?? "") }
@@ -204,13 +207,36 @@ extension NodChatFeature {
 }
 
 extension NodChatFeature.State {
+  var menu: NodComposerMenu? {
+    guard let trigger else { return nil }
+    var menu = NodComposerMenu.make(
+      trigger, candidates: mentionCandidates, files: files, recentFiles: recentFiles)
+    menu?.index = menuIndex
+    return menu
+  }
+
+  /// The files Nod changed last, offered before anything is typed after `@`.
+  private var recentFiles: [String] {
+    var found: [String] = []
+    for turn in transcript.turns.reversed() {
+      for case .hunk(let card) in turn.items.reversed()
+      where !found.contains(card.staged.file) {
+        found.append(card.staged.file)
+        if found.count == 4 { return found }
+      }
+    }
+    return found
+  }
+
   /// Another engine takes over between turns, and only in the chat that is the loop's own.
-  var canChangeEngine: Bool { transcript.session != nil && !transcript.isRunning && side == nil }
+  var canChangeEngine: Bool {
+    transcript.session != nil && !transcript.isRunning && side == nil && hosted == nil
+  }
 
   /// What "Use for new chats" would make the default. Not in a side chat, and only for a
   /// provider that is on and signed in.
   var newChatChoice: NodStart? {
-    guard side == nil, let defaults,
+    guard side == nil, hosted == nil, let defaults,
       engineOffers.contains(where: { $0.engine == engine && $0.status == .signedIn }),
       let shown = NodModelCatalog.models(for: engine).first(where: {
         $0.displayName == NodChatPresentation.modelLabel(model, engine: engine)

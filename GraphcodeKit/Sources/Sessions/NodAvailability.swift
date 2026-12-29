@@ -45,24 +45,40 @@ public enum NodAvailability {
 
   /// The part of `refusal` that is about where the project's loops run.
   public static func placeRefusal(forProjectAt path: String?) -> Refusal? {
-    // Also with Nod on and its files here: no Mac can show a chat from here yet.
-    if isHost { return .remoteMachine }
-    guard let path, RemoteProjectLocation.parse(projectPath: path) != nil else { return nil }
-    return missing(forProjectAt: path) ?? .remoteMachine
+    if isHost { return refusalOnHost }
+    guard let path, let location = RemoteProjectLocation.parse(projectPath: path) else {
+      return nil
+    }
+    return refusal(at: location, projectPath: path)
   }
 
-  /// What this Mac's daemon wrote down about the host that owns the project at `path`.
-  static func missing(
-    forProjectAt path: String, in directory: URL = SupportDirectory.url
+  /// A host has neither an app nor a ramp of its own: its Mac says whether Nod is on, and puts
+  /// the files there.
+  private static var refusalOnHost: Refusal? {
+    guard NodRuntimeLocator.isRampedOn else { return .notEnabled }
+    return NodRuntimeLocator.binaryURL() == nil
+      ? .missingThere("\(CLISessionBackendKind.nod.fullName) has not arrived on this machine yet")
+      : nil
+  }
+
+  /// By what this Mac's daemon wrote down about the host that owns the project.
+  static func refusal(
+    at location: RemoteProjectLocation, projectPath: String,
+    in directory: URL = SupportDirectory.url
   ) -> Refusal? {
-    guard NodRuntimeLocator.isRampedOn,
-      DelegatedProjects(directory: directory).isRunByHost(path) == true,
-      let location = RemoteProjectLocation.parse(projectPath: path)
-    else { return nil }
+    guard DelegatedProjects(directory: directory).isRunByHost(projectPath) == true else {
+      return .remoteMachine
+    }
+    guard NodRuntimeLocator.isRampedOn else { return .notEnabled }
     let host = DelegatedProjects.host(of: location)
-    let problem =
-      HostSupplyProblems.read(in: directory).hosts[host]?.nod
-      ?? HostNodNotes.read(in: directory).hosts[host]?.problem
+    let problem: String?
+    if let tooOld = HostSupplyProblems.read(in: directory).hosts[host]?.nod {
+      problem = tooOld
+    } else if let note = HostNodNotes.read(in: directory).hosts[host] {
+      problem = note.problem
+    } else {
+      problem = "\(CLISessionBackendKind.nod.fullName) has not arrived on \(location.host) yet"
+    }
     return problem.map { .missingThere($0.hasSuffix(".") ? String($0.dropLast()) : $0) }
   }
 

@@ -368,6 +368,25 @@ struct NodStatesRenderTests {
 }
 
 extension NodStatesRenderTests {
+  @Test
+  func aChatOnAnotherMachine() async throws {
+    var signedOut = log()
+    signedOut.failure("signInExpired", "Not authenticated")
+    let hosted = NodHostedLoop(projectPath: "ssh://dev@build-box/srv/app", nodeID: UUID())
+    func draw(_ name: String, _ log: NodLog, away: String? = nil, said: String? = nil) async throws
+    {
+      let chat = store(log) {
+        $0.hosted = hosted
+        $0.hostAway = away
+        $0.sendError = said
+      }
+      try await render("host-\(name)", width: 900, height: 600, pane(chat))
+    }
+    try await draw("signed-out", signedOut)
+    try await draw("away", log(), away: "the connection to build-box was lost")
+    try await draw("not-there", log(), said: "Side chats do not work on build-box yet.")
+  }
+
   @Test(arguments: [
     ("bar-question", NodMessagePart(turn: 2, isPrompt: true)),
     ("bar-answer", NodMessagePart(turn: 2, isPrompt: false)),
