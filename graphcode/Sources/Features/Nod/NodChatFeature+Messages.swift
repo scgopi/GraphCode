@@ -24,17 +24,10 @@ enum NodMessageAction: Equatable {
   case stopCommandTapped(callID: String)
   case startFreshTapped
   /// This chat goes on with the other service. The others keep theirs.
-  case engineChosen(NodEngine, model: String? = nil)
+  case engineChosen(NodEngine, model: String? = nil, level: NodEffort? = nil)
   case engineChecked(NodEngine, isSignedIn: Bool)
-  /// The model menu opened.
-  case enginesWanted
-  case enginesRead([NodEngineOffer])
-  case useForNewChatsTapped
-  case defaultsRead(NodSettings)
   case pullRequestsRead([String: String])
 }
-
-private enum EngineOffersID { case offers }
 
 extension NodChatFeature {
   func messageAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
@@ -87,8 +80,7 @@ extension NodChatFeature {
       state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
-    case .engineChosen, .engineChecked, .enginesWanted, .enginesRead, .useForNewChatsTapped,
-      .defaultsRead:
+    case .engineChosen, .engineChecked:
       return engineAction(&state, action)
 
     case .pullRequestsRead(let states):
@@ -99,28 +91,10 @@ extension NodChatFeature {
 
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
-    case .enginesWanted:
-      state.defaults = nodSettings.current()
-      return .run { send in
-        for await offers in nodSettings.engineOffers() {
-          await send(.message(.enginesRead(offers)))
-        }
-      }
-      .cancellable(id: EngineOffersID.offers, cancelInFlight: true)
-    case .enginesRead(let offers):
-      state.engineOffers = offers
-      return .none
-    case .useForNewChatsTapped:
-      guard let choice = state.newChatChoice else { return .none }
-      return .run { [loopType = state.loopType] send in
-        await nodSettings.setDefault(choice.engine, choice.model.id, choice.level, loopType)
-        await send(.message(.defaultsRead(nodSettings.current())))
-      }
-    case .defaultsRead(let settings):
-      state.defaults = settings
-      return .none
-    case .engineChosen(let engine, let model):
+    case .engineChosen(let engine, let model, let level):
       state.signInModel = model
+      // The level a person picked goes along, and the next provider takes the nearest it has.
+      state.signInLevel = level ?? state.pickedLevel
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
         await send(.message(.engineChecked(engine, isSignedIn: isSignedIn)))
@@ -152,8 +126,8 @@ extension NodChatFeature {
     state.signInModel = nil
     state.defaultModel = model
     state.chosenModel = nil
-    // The level a person picked goes along, and the next provider takes the nearest it has.
-    let level = state.pickedLevel
+    let level = state.signInLevel
+    state.signInLevel = nil
     let directory = state.stateDirectory
     return .run { send in
       try await nodSettings.chooseEngine(engine, model, level, directory)
@@ -208,35 +182,9 @@ extension NodChatFeature {
 }
 
 extension NodChatFeature.State {
-  /// Another engine takes over between turns, and only in the chat that is the loop's own.
-  var canChangeEngine: Bool { transcript.session != nil && !transcript.isRunning && side == nil }
-
   /// What the model thinks on, and what a person picked, which it may not offer.
   var level: NodEffort? { transcript.options?.level }
   var pickedLevel: NodEffort? { transcript.options?.pickedLevel }
-
-  /// What "Use for new chats" would make the default. Not in a side chat, and only for a
-  /// provider that is on and signed in.
-  var newChatChoice: NodStart? {
-    guard side == nil, let defaults,
-      engineOffers.contains(where: { $0.engine == engine && $0.status == .signedIn }),
-      let shown = NodModelCatalog.models(for: engine).first(where: {
-        $0.displayName == NodChatPresentation.modelLabel(model, engine: engine)
-      }),
-      !defaults.isDefault(
-        shown.id, level: level, picked: pickedLevel, on: engine, for: loopType)
-    else { return nil }
-    return NodStart(engine: engine, model: shown, reason: .chosen, level: level)
-  }
-
-  /// The model shown is the one a person made the default for this type.
-  var isOnDefaultModel: Bool {
-    guard side == nil, let saved = defaults?.saved(for: loopType), saved.engine == engine,
-      let stored = saved.model
-    else { return false }
-    return NodModelCatalog.model(id: stored, engine: engine)?.displayName
-      == NodChatPresentation.modelLabel(model, engine: engine)
-  }
 
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {

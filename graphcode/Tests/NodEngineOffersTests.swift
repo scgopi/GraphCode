@@ -157,12 +157,9 @@ struct NodEngineOffersTests {
   private func menu(_ offers: [NodEngineOffer], opened: NodEngine?) -> some View {
     var state = state(finished())
     state.engineOffers = offers
-    let store = Store(initialState: state) {
-      NodChatFeature()
-    } withDependencies: {
-      $0.nodSettings.engineOffers = { AsyncStream { $0.finish() } }
-    }
-    return NodModelMenu(store: store, opened: opened, onDone: {})
+    let model = NodPickerModel(facts: state.pickerFacts)
+    if let opened { model.open(.provider(opened)) }
+    return NodModelPickerView(model: model, isNarrow: true)
   }
 
   private func draw(_ name: String, _ size: CGSize, _ view: some View) async throws {
@@ -194,7 +191,7 @@ struct NodEngineOffersTests {
         offers(codex: .unusable("Codex 0.90.0 is too old. Update it to 0.180.0 or later.")),
         opened: .codex)
     }
-    try await draw("menu", CGSize(width: 1400, height: 460), menus.padding(20))
+    try await draw("menu", CGSize(width: 1500, height: 500), menus.padding(20))
   }
 
   private func setup(_ status: NodEngineOffer.Status, box: NodSetupRenderTests.Box) -> NodSetupModel

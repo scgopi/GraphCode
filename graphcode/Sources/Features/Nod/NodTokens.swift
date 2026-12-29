@@ -29,7 +29,12 @@ enum NodTokens {
     static let lineStrong = Color(nodHex: 0x38403C)
     static let actionFill = Color(nodHex: 0x0A84FF)
     static let actionOnFill = Color(nodHex: 0x00172E)
+    static let actionFillHover = Color(nodHex: 0x3D9DFF)
+    static let actionFillPressed = Color(nodHex: 0x6FB8FF)
     static let attentionFill = Color(nodHex: 0xFF9F0A)
+    static let attentionOnFill = Color(nodHex: 0x241703)
+    static let surfacePressed = Color(nodHex: 0x2E3632)
+    static let surfaceQuietHover = Color(nodHex: 0x47514C)
   }
 
   struct TextStyle: Equatable {

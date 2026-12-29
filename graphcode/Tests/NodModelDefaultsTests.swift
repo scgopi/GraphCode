@@ -268,29 +268,31 @@ struct NodModelDefaultsTests {
     #expect(settings.value.lastPicked == NodPick(engine: .copilotSDK, model: "gpt-5.5"))
     #expect(settings.value.modelsByLoopType.isEmpty && settings.value.engine == .claudeAgentSDK)
 
-    await store.send(.message(.enginesWanted))
-    #expect(store.state.newChatChoice?.model.id == "gpt-5.5")
-    await store.send(.message(.useForNewChatsTapped))
+    let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
+    await store.send(.modelMenu(.useForNewLoops(choice, .high)))
     await store.finish()
     await store.skipReceivedActions()
     #expect(
-      settings.value.saved(for: .goalBased) == NodPick(engine: .copilotSDK, model: "gpt-5.5"))
+      settings.value.saved(for: .goalBased)
+        == NodPick(engine: .copilotSDK, model: "gpt-5.5", level: .high))
     #expect(settings.value.engine == .claudeAgentSDK && settings.value.saved(for: .sketch) == nil)
-    #expect(store.state.newChatChoice == nil && store.state.isOnDefaultModel)
+    #expect(store.state.defaults == settings.value)
   }
 
   @Test
   func whereUseForNewChatsIsNotOffered() {
+    func offered(_ state: NodChatFeature.State) -> Bool {
+      NodModelPicker(facts: state.pickerFacts).foot.newLoops != nil
+    }
     let state = chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings())
-    #expect(state.newChatChoice != nil)
+    #expect(offered(state))
     var side = state
     side.side = NodSideContext(knowsUpTo: nil)
-    #expect(side.newChatChoice == nil && !side.isOnDefaultModel)
-    let out = chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings(), status: .notSignedIn)
-    #expect(out.newChatChoice == nil)
+    #expect(!offered(side))
+    #expect(!offered(chat(.copilotSDK, "gpt-6-sol", defaults: NodSettings(), status: .notSignedIn)))
     var off = state
     off.engineOffers.removeAll { $0.engine == .copilotSDK }
-    #expect(off.newChatChoice == nil)
+    #expect(!offered(off))
   }
 
   @Test
@@ -359,15 +361,10 @@ extension NodModelDefaultsTests {
     ]
     let menus = HStack(alignment: .top, spacing: 20) {
       ForEach(states, id: \.nodeID) { state in
-        NodModelMenu(
-          store: Store(initialState: state) {
-            NodChatFeature()
-          } withDependencies: {
-            $0.nodSettings.current = { state.defaults ?? NodSettings() }
-          }, showsEffort: true, onDone: {})
+        NodModelPickerView(model: NodPickerModel(facts: state.pickerFacts), isNarrow: true)
       }
     }
-    try await draw("menu", CGSize(width: 1060, height: 640), menus.padding(20))
+    try await draw("menu", CGSize(width: 1130, height: 500), menus.padding(20))
   }
 
   @Test

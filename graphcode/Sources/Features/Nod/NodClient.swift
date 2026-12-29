@@ -204,6 +204,9 @@ struct NodSettingsClient: Sendable {
       async -> Void = { _, _, _, _ in }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
+  var favorites: @Sendable () -> [NodModelChoice] = { [] }
+  var setFavorites: @Sendable ([NodModelChoice]) async -> Void = { _ in }
+  var lookForUpdate: @Sendable () async -> Void = {}
   /// Sign in again, raise the spend cap: both live on Settings › Agents › Nod.
   var openNodSettings: @Sendable () async -> Void
 }
@@ -233,6 +236,9 @@ extension NodSettingsClient: DependencyKey {
       }
     },
     engineOffers: { NodEngineOffers.all() },
+    favorites: { NodFavorites.load() },
+    setFavorites: { NodFavorites.save($0) },
+    lookForUpdate: { await MainActor.run { _ = GraphcodeApp.store.send(.checkForUpdatesTapped) } },
     openNodSettings: {
       await MainActor.run { SettingsModel.shared.requestedPane = .agent(.nod) }
     })

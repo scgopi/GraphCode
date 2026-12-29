@@ -296,6 +296,7 @@ struct NodChatPaneView: View {
         store: store, projectName: projectName, pane: size, droppedCount: droppedCount,
         onMove: move, onLeave: leave, isRingElsewhere: isRingElsewhere,
         isCardKey: { list.keyRow == nil && store.state.takes($0) },
+        onMenuDone: { focusReturns += 1 },
         onEditing: { isBoxFocused = $0 }
       )
       .environment(\.nodPaneFocus, composerFocus)

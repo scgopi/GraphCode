@@ -73,6 +73,10 @@ struct NodChatFeature {
     var signInEngine: NodEngine?
     /// The model picked together with it.
     var signInModel: String?
+    var signInLevel: NodEffort?
+    /// Another provider's model, picked in the menu that is still open.
+    var pendingPick: NodPick?
+    var favorites: [NodModelChoice] = []
     var engineOffers: [NodEngineOffer] = []
     /// Settings as they were when the model menu opened.
     var defaults: NodSettings?
@@ -171,6 +175,7 @@ struct NodChatFeature {
     case attachmentRemoved(Int)
     case quoteRemoved(Int)
     case modelChosen(String)
+    case modelMenu(NodModelMenuAction)
 
     case foldChanged(id: String, isOpen: Bool)
     case compactedToggled
@@ -347,6 +352,9 @@ struct NodChatFeature {
         guard state.quotes.indices.contains(index) else { return .none }
         state.quotes.remove(at: index)
         return .none
+
+      case .modelMenu(let action):
+        return modelMenuAction(&state, action)
 
       case .modelChosen(let model):
         return command(.setModel(.init(model: model)), state)
