@@ -335,8 +335,8 @@ export class CodexEngine extends InstalledEngine {
 
   private began(id: string): void {
     const turn = this.active;
-    // Codex says this twice, in either order.
-    if (!turn || turn.id === id) return;
+    // Codex says this twice, in either order, and the second time may come after the turn's end.
+    if (!turn || turn.id === id || this.endMark === id) return;
     turn.id = id;
     if (turn.isInterrupted || turn.isRenewed) turn.stopping = this.stopTurn(turn);
   }
