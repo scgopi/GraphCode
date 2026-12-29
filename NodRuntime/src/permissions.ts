@@ -278,12 +278,12 @@ export const exactly = (line: string): string => `= ${line.trim()}`;
 const quoted = /'[^']*'|"(?:[^"\\]|\\.)*"|\\./gs;
 const toNowhere = /(?:[12]?>>?|&>>?)\s*\/dev\/null\b|[12]?>&[12]\b/g;
 const startsOther =
-  /^git\b.*\s(--(output|ext-diff|textconv|upload-pack|receive-pack|exec|open-files-in-pager|no-index)\b|-O)|^find\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|^rg\b.*\s--(pre|hostname-bin)\b|^sort\b.*\s(-\w*o|--(output|compress-program)\b)/s;
+  /^git\b.*\s(--(output|ext-diff|textconv|upload-pack|receive-pack|exec|open-files-in-pager|no-index)\b|-O)|^find\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|^rg\b.*\s(--(pre|hostname-bin|follow)\b|-\w*L)|^[ef]?grep\b.*\s(-\w*[RS]|--dereference-recursive\b)|^diff\b.*\s(-\w*r|--recursive\b)|^sort\b.*\s(-\w*o|--(output|compress-program)\b)/s;
 
 /** What nobody meant to allow with a `*`: a second command, a file written, another program, a private place. */
 function reachesFurther(command: string, where?: Where): boolean {
   const bare = command.replace(quoted, "").replace(toNowhere, "").replaceAll("&&", "");
-  return /[<>&]/.test(bare) || (where ? touchesPrivate(command, where) : sensitivePath.test(command));
+  return /[<>&]|\*\*/.test(bare) || (where ? touchesPrivate(command, where) : sensitivePath.test(command));
 }
 
 /**

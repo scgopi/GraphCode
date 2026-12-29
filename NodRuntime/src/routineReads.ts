@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, realpathSync, statSync } from "node:
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
-import { expandWildcards, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
+import { expandWildcards, goesBack, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
 import { plainParts, type Word } from "./shellLine";
 
 export interface ReadContext {
@@ -156,7 +156,7 @@ const git: Rule = (args, at) => {
 const findTests = new Set(
   "-name -iname -path -ipath -wholename -regex -iregex -type -size -mtime -mmin -ctime -cmin -atime -amin -newer -newermt -maxdepth -mindepth -user -group -perm -inum -links".split(" "),
 );
-const findWords = new Set("-print -print0 -ls -not ! -o -or -a -and ( ) -empty -prune -xdev -mount -follow -depth -d -quit -true -false -E -L -H -P -s -x".split(" "));
+const findWords = new Set("-print -print0 -ls -not ! -o -or -a -and ( ) -empty -prune -xdev -mount -depth -d -quit -true -false -E -P -s -x".split(" "));
 
 const find: Rule = (args, at) => {
   const folders: string[] = [];
@@ -170,7 +170,8 @@ const find: Rule = (args, at) => {
 };
 
 const grepOptions: Options = {
-  flags: "abcEFGHhIiLlnopqRrSsUVvwxyZ",
+  // Without `-R` and `-S`: those go through links, to wherever they lead.
+  flags: "abcEFGHhIiLlnopqrsUVvwxyZ",
   valued: "ABCmefd",
   number: true,
   long: "color colour recursive line-number ignore-case files-with-matches files-without-match count invert-match word-regexp line-regexp only-matching no-filename with-filename extended-regexp fixed-strings perl-regexp basic-regexp quiet silent no-messages null text line-buffered",
@@ -188,9 +189,9 @@ const grep: Rule = reads(files, grepOptions, (left, at, args) =>
 const rg: Rule = reads(
   files,
   {
-    flags: "aciFHhIlLnNoPqsSUvVwx.0up",
+    flags: "aciFHhIlnNoPqsSUvVwx.0up",
     valued: "ABCefgjmMrtTdE",
-    long: "hidden no-ignore no-ignore-vcs files files-with-matches files-without-match count count-matches ignore-case smart-case case-sensitive fixed-strings word-regexp line-regexp line-number no-line-number no-heading heading invert-match only-matching multiline multiline-dotall pcre2 json stats trim vimgrep column follow text null no-messages no-filename with-filename version type-list pretty sort-files no-config",
+    long: "hidden no-ignore no-ignore-vcs files files-with-matches files-without-match count count-matches ignore-case smart-case case-sensitive fixed-strings word-regexp line-regexp line-number no-line-number no-heading heading invert-match only-matching multiline multiline-dotall pcre2 json stats trim vimgrep column text null no-messages no-filename with-filename version type-list pretty sort-files no-config",
     longValued: "glob iglob type type-not max-count max-depth max-columns after-context before-context context color colors sort sortr replace regexp file threads encoding max-filesize ignore-file",
   },
   (left, at, args) => searches(args.includes("--files") ? left : targets(left, args), at),
@@ -308,7 +309,7 @@ const sed: Rule = (args) =>
 
 const graphcode: Rule = (args, at) => {
   const [noun = "", ...others] = args;
-  if (args.length === 1 && ["projects", "--version", "version"].includes(noun)) return own;
+  if (args.length === 1 && ["--version", "version"].includes(noun)) return own;
   const isOwn = (path: string | undefined) => path !== undefined && isAbsolute(path) && at.projectPath !== undefined && resolve(at.projectPath) === resolve(path);
   if (noun === "status" || noun === "usage") return others.length === 1 && isOwn(others[0]) ? own : undefined;
   const [verb = "", path, ...options] = others;
@@ -322,7 +323,7 @@ const knownTools = new Set(
 );
 
 const programs: Record<string, Rule> = {
-  ls: reads(files, { flags: "@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%", long: "all almost-all human-readable color recursive size full-time group-directories-first directory reverse inode", longValued: "time-style sort time" }, (left, at, args) => !args.some((arg) => /^(-\w*R|--recursive)/.test(arg)) || searches(left, at)),
+  ls: reads(files, { flags: "@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%", long: "all almost-all human-readable color recursive size full-time group-directories-first directory reverse inode", longValued: "time-style sort time" }, (left, at, args) => !args.some((arg) => /^(-\w*R|--recursive)/.test(arg)) || (!args.some((arg) => /^-\w*[LH]/.test(arg)) && searches(left, at))),
   cat: reads(files, { flags: "AbeEnstTuv" }),
   head: reads(files, { flags: "qvz", valued: "nc", number: true, long: "quiet verbose", longValued: "lines bytes" }),
   tail: reads(files, { flags: "fFqrvz", valued: "ncb", number: true, long: "quiet verbose follow", longValued: "lines bytes" }),
@@ -346,7 +347,7 @@ const programs: Record<string, Rule> = {
   rev: reads(files, {}),
   tac: reads(files, {}),
   column: reads(files, { flags: "tx", valued: "sc" }),
-  diff: reads(files, { flags: "abBcdeEiNpqrstTuwWy", valued: "UCxXILF", long: "unified brief recursive color ignore-all-space ignore-space-change ignore-blank-lines new-file side-by-side suppress-common-lines report-identical-files minimal text", longValued: "exclude label width" }, (left, at, args) => !args.some((arg) => /^(-\w*r|--recursive)/.test(arg)) || searches(left, at)),
+  diff: reads(files, { flags: "abBcdeEiNpqstTuwWy", valued: "UCxXILF", long: "unified brief color ignore-all-space ignore-space-change ignore-blank-lines new-file side-by-side suppress-common-lines report-identical-files minimal text", longValued: "exclude label width" }),
   cmp: reads(files, { flags: "bls" }),
   comm: reads(files, { flags: "123i" }),
   basename: reads(files, { flags: "a", valued: "s" }),
@@ -454,6 +455,7 @@ function ruleFor(words: Word[], at: Place): string | undefined {
   const name = program.slice(program.lastIndexOf("/") + 1);
   const args: string[] = [];
   for (const word of others) {
+    if (goesBack(word.text) || (word.text.split("/").includes("..") && realOr(at.cwd) !== at.cwd)) return undefined;
     if (word.isOpen && word.text !== "]") {
       const found = expandWildcards(resolve(at.cwd, word.text));
       // A file can be named like an option, and a wildcard would then hand it over as one.
@@ -484,7 +486,8 @@ export function routineRead(line: string, context: ReadContext): string | undefi
   for (const [index, { words, after }] of parts.entries()) {
     const [first, folder, ...more] = words;
     if (first!.text === "cd") {
-      if (more.length > 0 || !folder || folder.isOpen || folder.text.startsWith("-")) return undefined;
+      if (more.length > 0 || !folder || folder.isOpen || folder.text.startsWith("-") || goesBack(folder.text)) return undefined;
+      if (folder.text.split("/").includes("..") && realOr(at.cwd) !== at.cwd) return undefined;
       if (after === "|" || parts[index + 1]?.after !== "&&") return undefined;
       const next = resolve(at.cwd, folder.text);
       if (!existsSync(next) || !statSync(next).isDirectory() || isPrivatePath(next, at)) return undefined;

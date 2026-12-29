@@ -43,6 +43,12 @@ mkdirSync(join(root, "other/.git"), { recursive: true });
 for (const path of [".ssh/config", ".codex/auth.json", ".zsh_history", ".graphcode/graphcoded.log", ".graphcode/settings.json", "Library/Messages/chat.db", "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Logs/x.log", "notes.txt"]) file(join(home, path));
 symlinkSync(join(home, ".codex/auth.json"), join(worktree, "harmless.txt"));
 symlinkSync(join(home, "Library/Messages"), join(worktree, "docs"));
+// Each leads to a folder that is harmless by itself.
+for (const path of [".config/gcloud/configurations/a", ".config/gcloud/access_tokens.db", ".config/gh/hosts.yml", "Library/Notebook/pages/a", "Library/Notebook/../Safari/History.db"]) file(join(home, path));
+symlinkSync(join(home, ".config/gcloud/configurations"), join(worktree, "clouds"));
+symlinkSync(join(home, "Library/Notebook/pages"), join(worktree, "pages"));
+mkdirSync(join(worktree, "sub"));
+symlinkSync(join(home, ".config/gh"), join(worktree, "sub/assets"));
 symlinkSync(join(worktree, "bin/git"), join(tools, "linked"));
 
 const env = { PATH: `${tools}:/usr/bin:/bin` };
@@ -94,6 +100,10 @@ const hostile = [
   "ps e", "ps -E -o pid,comm", "ps aux", "ps -ef", "ps -A", "ps -o pid,args", "ps -o pid,command", "ps -o pid -o args", "ps -eo pid,comm=x,args", "ps eww -o pid", "ps -axo pid,ENV", "pgrep -fl node", "pgrep -a node",
   // Another program of the same name, or one that a project can choose.
   "./git status", "bin/git status", `${worktree}/bin/git status`, "/tmp/git status", "linked status", "nosuchprogram --version", "yarn --version", "cargo --version", "./bun --version", `${worktree}/bin/../bin/git status`, "PATH=.:$PATH git status", "GIT_EXTERNAL_DIFF=./x git diff", "FOO=1 ls", "env ls", "xargs ls", "sudo ls", "xcrun swift", "xcrun --sdk macosx swift", "bash -c ls", "sh a.sh", "python3 -c 1", "node a.ts", "osascript -e x", "command ls", "graphcode node send x y", "graphcode status /other",
+  // Through a link and out again, or down into one.
+  "cat clouds/../access_tokens.db", "strings clouds/../access_tokens.db", "cat pages/../../Safari/History.db", "cat ./pages/.././../Safari/History.db", "cd pages && cat ../../Safari/History.db", "cd pages/.. && ls", "cd pages && cd .. && cat a.txt", "ls src/..",
+  "rg -L SECRET sub", "rg --follow SECRET .", "rg -nL SECRET sub", "grep -rS SECRET sub", "grep -R SECRET sub", "grep --dereference-recursive SECRET sub", "diff -r src sub", "diff --recursive src sub", "find -L sub -name x", "find sub -follow", "ls -RL sub",
+  "graphcode projects",
   // Every file of a folder may hold one that is named like an option.
   "cat *", "sort *.txt",
 ];
@@ -124,6 +134,30 @@ describe("reads by rule", () => {
     const others: string[] = [];
     for (const line of secret) if ((await decided(line, '{"decision":"allow","reason":"Fine."}')).by !== "person") others.push(line);
     expect(others).toEqual([]);
+  });
+
+  test("the way through a link, a long line and doubled wildcards are private too", async () => {
+    const lines = [
+      "cat clouds/../access_tokens.db", "strings clouds/../access_tokens.db", "python3 x.py pages/../../Safari/History.db", "cd pages && python3 x.py ../../Safari/History.db", "git -C pages/../../Safari log",
+      `cat ${Array.from({ length: 4200 }, (_, i) => `w${i}`).join(" ")} ../home/.config/gh/hosts.yml`, "cat ../home/.conf**/gh/hosts.yml", "cat ~/.config/**/hosts.yml", "cat ../home/***/hosts.yml", "cat sub/*/hosts.yml", "cat sub/*/../x", "cat harm*",
+    ];
+    for (const line of lines) {
+      expect([line.slice(-60), touchesPrivate(line, where)]).toEqual([line.slice(-60), true]);
+      expect([line.slice(-60), matchesAllowlist(line, ["cat *", "strings *", "python3 *", "git *", "cd *"], where)]).toEqual([line.slice(-60), false]);
+    }
+    expect(touchesPrivate("cat ~/Library/App*/**/Bookmarks", { ...where, cwd: join(worktree, "src") })).toBe(true);
+    expect(touchesPrivate('cat "$HOME/Library/Application Support/"**/Bookmarks', { ...where, cwd: join(worktree, "src") })).toBe(true);
+    for (let i = 0; i < 2100; i++) file(join(worktree, "many", `${i}`));
+    expect(touchesPrivate("cat many/*", where)).toBe(true);
+  });
+
+  test("a kept rule does not search through links or all folders", () => {
+    for (const line of ["rg -L SECRET sub", "rg --follow SECRET .", "grep -rS SECRET sub", "grep -R SECRET sub", "diff -r src sub", "cat src/**"]) {
+      expect([line, matchesAllowlist(line, ["rg *", "grep *", "diff *", "cat *"], where)]).toEqual([line, false]);
+    }
+    for (const line of ["rg -n --glob 'src/**/*.ts' x src", "grep -rn x src", "diff -u a.txt src/a.ts", "cat src/*"]) {
+      expect([line, matchesAllowlist(line, ["rg *", "grep *", "diff *", "cat *"], where)]).toEqual([line, true]);
+    }
   });
 
   test("what only sounds private does not", () => {

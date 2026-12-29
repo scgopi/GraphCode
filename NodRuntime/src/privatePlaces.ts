@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 /** Names that are private wherever they stand in a line. */
 export const sensitivePath =
@@ -105,6 +105,43 @@ export function holdsPrivatePlaces(folder: string, where: Where): boolean {
   });
 }
 
+/** Whether a path goes out of a folder it went into, which leads elsewhere when that one is a link. */
+export function goesBack(path: string): boolean {
+  const parts = path.split("/").filter((part) => part !== "" && part !== ".");
+  return parts.some((part, i) => part === ".." && i > 0 && parts[i - 1] !== "..");
+}
+
+/** Where a program finds a path: each link is followed before the `..` behind it. */
+function followed(folder: string, path: string): string {
+  let at = isAbsolute(path) ? "/" : realOf(folder);
+  for (const part of path.split("/")) {
+    if (part === "..") at = dirname(at);
+    else if (part !== "" && part !== ".") at = realOf(join(at, part));
+  }
+  return at;
+}
+
+/** A path as the shell's `cd` takes it, by its words, and as a program does. */
+const bothWays = (folder: string, path: string) =>
+  path.split("/").includes("..") ? [resolve(folder, path), followed(folder, path)] : [resolve(folder, path)];
+
+/** Whether a name with wildcards may stand for a private place. In doubt it does. */
+function mayMatchPrivate(folder: string, word: string, where: Where): boolean {
+  const parts = word.split("/");
+  const first = parts.findIndex((part) => /[*?[]/.test(part));
+  const rest = parts.slice(first);
+  if (rest.includes("..") || word.includes("***")) return true;
+  const start = parts.slice(0, first).join("/") || (word.startsWith("/") ? "/" : ".");
+  return bothWays(folder, start).some((base) => {
+    // `**` as a whole name goes through all folders below; anywhere else it is one `*`.
+    if (rest.includes("**") && holdsPrivatePlaces(base, where)) return true;
+    const found = expandWildcards(join(base, rest.join("/").replaceAll("**", "*")));
+    // Only a name written with its dot finds files that begin with one, unless a shell was told otherwise.
+    const isBare = parts.length === 1 && !word.startsWith(".");
+    return !found || found.some((each) => !(isBare && basename(each).startsWith(".")) && isPrivatePath(each, where));
+  });
+}
+
 /** The files a name with wildcards may stand for. Undefined when that cannot be told. */
 export function expandWildcards(path: string): string[] | undefined {
   if (path.includes("**")) return undefined;
@@ -136,7 +173,7 @@ const readsBelow = /^(?:.*\/)?(rg|ag|ack|tar|zip|cp|ditto|rsync)$/;
 function searchesPrivate(words: string[], folders: string[], homely: (word: string) => string, where: Where): boolean {
   const isSearch = words.some((word) => readsBelow.test(word)) || (words.some((word) => /^(?:.*\/)?[ef]?grep$/.test(word)) && words.some((word) => /^(-\w*[rR]\w*|--(dereference-)?recursive|--directories=recurse)$/.test(word)));
   if (!isSearch) return false;
-  const named = words.filter((word) => /^[~/.$]/.test(word)).map((word) => resolve(folders.at(-1)!, homely(word)));
+  const named = words.filter((word) => /^[~/.$]/.test(word)).flatMap((word) => folders.flatMap((folder) => bothWays(folder, homely(word))));
   return [...folders.slice(1), ...named].some((folder) => existsSync(folder) && holdsPrivatePlaces(folder, where));
 }
 
@@ -182,9 +219,12 @@ export function touchesPrivate(line: string, where: Where): boolean {
   const words = looseWords(line);
   const pieces = new Set([...words, ...words.filter((word) => /\s/.test(word)).flatMap(looseWords), ...line.split(/[\s'"`(){}[\],;|&<>]+/)]);
   const homely = (word: string) => word.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
-  const folders = [where.cwd ?? where.worktree];
+  let here = [where.cwd ?? where.worktree];
+  const folders = [...here];
   words.forEach((word, i) => {
-    if (words[i - 1] === "cd" || words[i - 1] === "-C") folders.push(resolve(folders.at(-1)!, homely(word)));
+    if (words[i - 1] !== "cd" && words[i - 1] !== "-C") return;
+    here = [...new Set(here.flatMap((folder) => bothWays(folder, homely(word))))].slice(0, 16);
+    folders.push(...here);
   });
   if (searchesPrivate(words, folders, homely, where)) return true;
   let left = 4000;
@@ -192,13 +232,16 @@ export function touchesPrivate(line: string, where: Where): boolean {
     for (const part of [piece, ...(/[=:@]/.test(piece) ? piece.split(/[=:@]/).slice(1) : [])]) {
       for (const word of withoutBraces(part).map(homely)) {
         if (!word || word.length > 4096 || word.startsWith("-")) continue;
-        if (left-- <= 0) return false;
+        if (left-- <= 0) return true;
         for (const folder of folders) {
-          const path = resolve(folder, word);
           if (/[*?[]/.test(word)) {
-            if (word.includes("/") && expandWildcards(path)?.some((each) => isPrivatePath(each, where))) return true;
-          } else if ((word.includes("/") || existsSync(path)) && isPrivatePath(path, where)) return true;
-          else if (endOfOne.test(word) && !existsSync(path)) return true;
+            if (mayMatchPrivate(folder, word, where)) return true;
+            continue;
+          }
+          for (const path of bothWays(folder, word)) {
+            if ((word.includes("/") || existsSync(path)) && isPrivatePath(path, where)) return true;
+            if (endOfOne.test(word) && !existsSync(path)) return true;
+          }
         }
       }
     }
