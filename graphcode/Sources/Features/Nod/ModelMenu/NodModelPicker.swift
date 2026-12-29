@@ -178,7 +178,7 @@ struct NodModelPicker: Equatable {
   func isAllowed(_ engine: NodEngine) -> Bool {
     facts.engine == engine
       || facts.defaults.obstacle(
-        to: NodPick(engine: engine, model: nil), unattended: facts.loopType == .timeBased)
+        to: NodPick(engine: engine, model: nil), for: facts.loopType)
         != .needsAPerson
   }
 

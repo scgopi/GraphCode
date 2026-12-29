@@ -122,7 +122,7 @@ enum NodNotice: Equatable {
     switch engine {
     case .claudeAgentSDK: return "Anthropic"
     case .copilotSDK: return "GitHub Copilot"
-    case .codex, .openCode: return engine.displayName
+    case .codex, .openCode, .antigravity: return engine.displayName
     }
   }
 

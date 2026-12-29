@@ -62,7 +62,7 @@ enum NodPickerWords {
   }
 
   static func notHere(_ engine: NodEngine, _ loopType: LoopType) -> String {
-    "not for \(loops(loopType))"
+    engine.isOnlyForChats ? "only for main chats" : "not for \(loops(loopType))"
   }
 
   private static func models(_ count: Int) -> String { "\(count) model\(count == 1 ? "" : "s")" }
@@ -75,6 +75,7 @@ enum NodPickerWords {
     case .copilotSDK: return "Your Copilot plan"
     case .codex: return "Your ChatGPT plan"
     case .openCode: return "Your OpenCode sign-in"
+    case .antigravity: return "Your Google sign-in"
     }
   }
 
@@ -327,6 +328,10 @@ extension NodModelPicker {
       title = "Not signed in"
       text = "Sign in to \(engine.title) in a terminal, then come back."
       button = "Set up \(engine.title)"
+    case .antigravity:
+      title = "Not signed in"
+      text = "Sign in with your Google account in Antigravity, then come back."
+      button = "Open Antigravity"
     }
     return NodPickerMessage(
       title: title, text: text,

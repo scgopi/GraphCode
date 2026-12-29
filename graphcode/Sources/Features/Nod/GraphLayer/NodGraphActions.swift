@@ -88,7 +88,7 @@ enum NodGraphActions {
     -> String?
   {
     let type = source.loopType == .composite ? .sketch : source.loopType
-    guard let obstacle = settings.obstacle(to: pick, unattended: type == .timeBased) else {
+    guard let obstacle = settings.obstacle(to: pick, for: type) else {
       return nil
     }
     let start = settings.start(for: type, tier: source.modelTier)

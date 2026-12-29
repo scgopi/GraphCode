@@ -144,6 +144,12 @@ struct NodLog {
     add("usage", fields)
   }
 
+  mutating func planLeft(_ limits: [[String: Any]]) {
+    add(
+      "usage",
+      ["inputTokens": 1000, "outputTokens": 200, "contextUsed": 0.1, "planLeft": limits])
+  }
+
   mutating func failure(_ kind: String, _ message: String) {
     add("failure", ["kind": kind, "message": message])
   }

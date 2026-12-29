@@ -15,6 +15,9 @@ struct NodEngineOffersTests {
       {"engine":"codex","isInstalled":true,"isSignedIn":true,"version":"0.180.0","fit":"tested",
        "models":[{"id":"gpt-5.6-sol","name":"GPT-5.6 Sol"},{"id":"gpt-5.6-luna","name":"GPT-5.6 Luna"},
                  {"id":"gpt-5.6-luna","name":"again"}]},
+      {"engine":"antigravity","isInstalled":true,"isSignedIn":true,"version":"1.6.4","fit":"tested",
+       "models":[{"id":"gemini-3.8-flash-low","name":"Gemini 3.8 Flash (Low)"},
+                 {"id":"gemini-3.8-pro-high","name":"Gemini 3.8 Pro (High)"}]},
       {"engine":"later","isInstalled":true,"isSignedIn":true,"models":[]}]}
     """#
 
@@ -29,12 +32,12 @@ struct NodEngineOffersTests {
   @Test
   func whatTheRuntimePrintsBecomesOneGroupPerEngine() throws {
     let programs = NodEngineOffers.states(from: Data(Self.listing.utf8))
-    #expect(Set(programs.keys) == [.codex])
+    #expect(Set(programs.keys) == [.codex, .antigravity])
 
     let offers = NodEngineOffers.offers(
       NodEngine.allCases, programs: programs, isSignedIn: { $0 == .copilotSDK })
     #expect(offers.map(\.engine) == NodEngine.allCases)
-    #expect(offers.map(\.statusWords) == ["No API key", "Signed in", "Signed in", ""])
+    #expect(offers.map(\.statusWords) == ["No API key", "Signed in", "Signed in", "", "Signed in"])
     #expect(offers[2].models.map(\.id) == ["default", "gpt-5.6-sol", "gpt-5.6-luna"])
     #expect(NodEngineOffers.states(from: Data("zsh: hello".utf8)).isEmpty)
   }
@@ -114,6 +117,44 @@ struct NodEngineOffersTests {
   }
 
   @Test
+  func whatIsLeftOfThePlanComesFromTheChatThatRunsOnIt() {
+    var log = NodLog()
+    log.session(model: "gemini-3.8-flash", engine: "antigravity")
+    log.planLeft([["window": "fiveHours", "left": 0.954], ["window": "week", "left": 0.97]])
+    var state = state(log)
+    state.loopType = .sketch
+    state.engineOffers = offers(codex: .signedIn)
+    func words() -> String? {
+      NodPickerWords.costLine(.antigravity, in: NodModelPicker(facts: state.pickerFacts)).left
+    }
+    #expect(words() == "95% of five hours left")
+    log.session(model: "gpt-6-sol", engine: "copilot")
+    state.transcript = log.transcript
+    #expect(words() == nil)
+  }
+
+  @Test(arguments: LoopType.allCases)
+  func anEngineThatNeedsThePersonIsOfferedOnlyInAMainChat(loopType: LoopType) async {
+    let asked = LockIsolated(false)
+    var state = state(NodLog.working)
+    state.loopType = loopType
+    state.engineOffers = offers(codex: .signedIn)
+    #expect(state.allows(.antigravity) == (loopType == .sketch) && state.allows(.codex))
+    let store = TestStore(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.nodSettings.isSignedIn = { _ in
+        asked.setValue(true)
+        return false
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(.message(.engineChosen(.antigravity)))
+    await store.finish()
+    #expect(asked.value == (loopType == .sketch))
+  }
+
+  @Test
   func anEngineThatCannotRunSaysWhy() {
     var log = NodLog()
     log.session(model: "default", engine: "codex")
@@ -132,6 +173,10 @@ struct NodEngineOffersTests {
     #expect(NodNotice(state(log)) == .planUsedUp(words))
     log.failure("engineError", "The connection was lost.")
     #expect(NodNotice(state(log)) == .lostConnection("The connection was lost.", engine: .codex))
+
+    log.session(model: "default", engine: "antigravity")
+    log.failure("signInExpired", "x")
+    #expect(NodNotice(state(log))?.message.contains("agy acp --login") == true)
   }
 
   @Test
@@ -305,5 +350,76 @@ struct NodEngineOffersTests {
       }
     }
     try await draw("cards", CGSize(width: 760, height: 640), cards.padding(20))
+  }
+}
+
+extension NodEngineOffersTests {
+  @Test
+  func theMenuOfAnAntigravityChat() async throws {
+    var log = finished()
+    log.session(model: "gemini-3.8-flash-low", engine: "antigravity")
+    log.planLeft([
+      ["window": "fiveHours", "left": 0.95, "resetsAt": Self.later(hours: 2)],
+      ["window": "week", "left": 0.97, "resetsAt": Self.later(hours: 100)],
+    ])
+    let known = NodModelCatalog.discoveredProgramModels
+    defer { NodModelCatalog.discoveredProgramModels = known }
+    let all = offers(codex: .signedIn)
+    NodModelCatalog.discoveredProgramModels[.antigravity] = Array(all[4].models.dropFirst())
+    var chat = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .sketch)
+    chat.transcript = log.transcript
+    chat.engineOffers = all
+    var refused = finished()
+    refused.session(model: "gemini-3.8-flash-low", engine: "antigravity")
+    refused.failure(
+      "engineUnavailable",
+      "This project starts tool servers of its own (.agents/mcp_config.json). Antigravity would "
+        + "run them before you were asked, so Nod did not start it. Remove that file, or choose "
+        + "another model for this chat.")
+    var signedOut = finished()
+    signedOut.session(model: "gemini-3.8-flash-low", engine: "antigravity")
+    signedOut.failure("signInExpired", "x")
+    var other = chat
+    other.transcript = finished().transcript
+    let views = HStack(alignment: .top, spacing: 20) {
+      ForEach(Array([(chat, nil), (other, NodEngine.antigravity)].enumerated()), id: \.offset) {
+        _, entry in
+        let model = NodPickerModel(facts: entry.0.pickerFacts)
+        let _ = entry.1.map { model.open(.provider($0)) }
+        NodModelPickerView(model: model, isNarrow: true)
+      }
+      VStack(spacing: 20) {
+        ForEach(Array([refused, signedOut].enumerated()), id: \.offset) { _, log in
+          let state = state(log)
+          if let notice = NodNotice(state) {
+            NodNoticeCard(notice: notice, store: Store(initialState: state) { NodChatFeature() })
+          }
+        }
+      }
+      .frame(width: 620)
+    }
+    try await draw("antigravity", CGSize(width: 1360, height: 480), views.padding(20))
+  }
+
+  private static func later(hours: Double) -> String {
+    ISO8601DateFormatter().string(from: Date().addingTimeInterval(hours * 3600))
+  }
+
+  @Test
+  func theSettingsOfAnEngineOnlyForChats() async throws {
+    try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let box = NodSetupRenderTests.Box()
+      box.settings.engine = .copilotSDK
+      box.settings.engine = .antigravity
+      let model = NodChatGPTTests.setup(.signedIn, box: box)
+      await model.checkPrograms()
+      let pane = NodSettingsPane(
+        settings: Binding(get: { box.settings }, set: { box.settings = $0 }), setup: model,
+        mcpServers: [.graphcode])
+      try await draw("antigravity-settings", CGSize(width: 640, height: 900), pane)
+      try await draw(
+        "antigravity-sign-in", CGSize(width: 800, height: 640),
+        NodSignInView(model: model, engine: .antigravity, onSignedIn: {}, onLater: {}))
+    }
   }
 }

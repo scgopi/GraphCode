@@ -401,4 +401,32 @@ extension NodModelDefaultsTests {
     try await draw("settings-wide", CGSize(width: 780, height: 760), pane)
     try await draw("settings-narrow", CGSize(width: 460, height: 760), pane)
   }
+
+  @Test
+  func aPickThatNeedsThePersonStartsOnlyMainChats() {
+    let isOn = NodModelCatalog.isOn
+    defer { NodModelCatalog.isOn = isOn }
+    NodModelCatalog.isOn = { _ in true }
+    var nod = NodSettings(engine: .copilotSDK)
+    nod.rememberPick(nil, on: .antigravity)
+    #expect(nod.start(for: .sketch).engine == .antigravity)
+    for loopType in LoopType.allCases where loopType != .sketch {
+      let start = nod.start(for: loopType)
+      #expect(start.engine == .copilotSDK)
+      #expect(start.reason == .lastPickUnusable(.antigravity, .needsAPerson))
+    }
+  }
+
+  @Test(arguments: ["antigravity", "later"])
+  func aLoopEngineThatCannotRunLoopsCostsOnlyItself(named: String) throws {
+    let stored =
+      #"{"engine":"copilot","engineID":"antigravity","loopEngineID":"\#(named)","spendCapUSD":7}"#
+    let nod = try JSONDecoder().decode(NodSettings.self, from: Data(stored.utf8))
+    #expect(nod.engine == .antigravity && nod.spendCapUSD == 7)
+    // Required first: a start on an engine that is only for chats would never return.
+    try #require(nod.withoutAPerson.engine == .copilotSDK)
+    for loopType in LoopType.allCases where loopType != .sketch {
+      #expect(nod.start(for: loopType).engine == .copilotSDK)
+    }
+  }
 }

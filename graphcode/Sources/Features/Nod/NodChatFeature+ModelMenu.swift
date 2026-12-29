@@ -138,9 +138,22 @@ extension NodChatFeature.State {
     return found
   }
 
+  /// Some providers tell what is left of the plan only in a chat that runs on them.
+  private var offersWithPlan: [NodEngineOffer] {
+    guard let left = transcript.usage?.planLeft else { return engineOffers }
+    return engineOffers.map { offer in
+      guard offer.engine == engine, offer.plan.isEmpty else { return offer }
+      var offer = offer
+      offer.plan = left.map {
+        NodPlanLeft(window: $0.window, left: $0.left, resetsAt: $0.resetsAt)
+      }
+      return offer
+    }
+  }
+
   var pickerFacts: NodPickerFacts {
     var facts = NodPickerFacts(
-      offers: engineOffers, engine: shownChoice.engine, model: shownChoice.model,
+      offers: offersWithPlan, engine: shownChoice.engine, model: shownChoice.model,
       modelName: shownModelName, picked: wantedLevel)
     if pendingPick == nil {
       facts.level = shownLevel

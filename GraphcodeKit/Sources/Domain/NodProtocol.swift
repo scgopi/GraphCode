@@ -35,6 +35,7 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
   case copilotSDK = "copilot"
   case codex
   case openCode = "opencode"
+  case antigravity
 
   public var displayName: String {
     switch self {
@@ -42,11 +43,15 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
     case .copilotSDK: return "GitHub Copilot SDK"
     case .codex: return "Codex"
     case .openCode: return "OpenCode"
+    case .antigravity: return "Antigravity"
     }
   }
 
   /// Runs a program the person installed and signed in to, rather than one Nod ships.
-  public var isInstalledProgram: Bool { self == .codex || self == .openCode }
+  public var isInstalledProgram: Bool { [.codex, .openCode, .antigravity].contains(self) }
+
+  /// Works only while a person is present, so no loop that goes on by itself may use it.
+  public var isOnlyForChats: Bool { self == .antigravity }
 }
 
 /// Return queues (waits for the turn to end); ⌘Return steers (lands at the next tool
@@ -489,6 +494,16 @@ public enum NodEvent: Equatable, Sendable {
     public var premiumRequests: Int?
     /// 0…1 of the model's context window in use.
     public var contextUsed: Double
+    /// What is left of the person's plan, from an engine that tells.
+    public var planLeft: [PlanLeft]?
+  }
+
+  public struct PlanLeft: Codable, Equatable, Sendable {
+    /// A string, not an enum: a window a newer runtime adds must not cost the usage record.
+    public var window: String
+    /// 0…1.
+    public var left: Double
+    public var resetsAt: Date?
   }
 
   public struct PlanProposed: Codable, Equatable, Sendable {

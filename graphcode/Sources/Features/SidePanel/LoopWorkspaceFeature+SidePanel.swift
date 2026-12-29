@@ -595,13 +595,18 @@ extension LoopWorkspaceFeature {
       branch: state.node.worktreeBinding?.branch)
     let tab = state.layout.chats.first { $0.id == id }
     chat.side = NodSideContext(knowsUpTo: tab?.startedAt)
-    chat.defaultEngine = main?.engine ?? nodSettings.current().engine
+    chat.defaultEngine = main?.engine ?? defaultEngine(state)
     chat.defaultModel = main?.model
     chat.directory = state.workingDirectory
     chat.files = main?.files
     chat.projectPath = state.allowlistProject
     chat.editPolicy = main?.editPolicy ?? nodSettings.current().editsInWorktree
     return chat
+  }
+
+  private func defaultEngine(_ state: State) -> NodEngine {
+    let settings = nodSettings.current()
+    return (state.node.loopType == .sketch ? settings : settings.withoutAPerson).engine
   }
 
   private func startSideChat(_ id: UUID, _ state: inout State) -> Effect<Action> {
@@ -613,7 +618,7 @@ extension LoopWorkspaceFeature {
     let knowsMain = state.sideChats[id: id]?.side?.knowsUpTo != nil
     let launch = SideChatLaunch(
       id: id, parentID: state.node.id, workingDirectory: state.workingDirectory,
-      projectPath: state.projectPath, engine: main?.engine ?? nodSettings.current().engine,
+      projectPath: state.projectPath, engine: main?.engine ?? defaultEngine(state),
       model: main?.model,
       conversationID: knowsMain && main?.transcript.turns.isEmpty == false
         ? session?.conversationID : nil,

@@ -67,7 +67,7 @@ public enum NodModelCatalog {
       let builtIn = copilotModels.map { $0.withLevels(from: discoveredCopilotModels) }
       return builtIn
         + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
-    case .codex, .openCode:
+    case .codex, .openCode, .antigravity:
       return [ownChoice(of: engine)] + (discoveredProgramModels[engine] ?? [])
     }
   }
@@ -206,6 +206,8 @@ public enum NodModelCatalog {
       return "GPT"
     case .openCode:
       return "Models of many providers"
+    case .antigravity:
+      return "Gemini"
     }
   }
 
@@ -261,7 +263,7 @@ public enum NodModelCatalog {
         main: "sonnet", goal: "sonnet", timed: "sonnet", turn: "sonnet", composite: "sonnet",
         compositeChild: "sonnet", goalEvaluator: "haiku")
     case .copilotSDK: return .all("auto")
-    case .codex, .openCode: return .all("default")
+    case .codex, .openCode, .antigravity: return .all("default")
     }
   }
 }
@@ -327,13 +329,15 @@ extension NodSettings {
       return NodModelCatalog.model(id: id, engine: engine)
         ?? NodModelCatalog.models(for: engine)[0]
     }
-    let unattended = loopType == .timeBased || isCompositeChild
     if let picked, let id = picked.model,
       let model = NodModelCatalog.model(id: id, engine: picked.engine),
-      obstacle(to: NodPick(engine: picked.engine, model: id), unattended: unattended) == nil
+      obstacle(to: picked, for: loopType, isCompositeChild: isCompositeChild) == nil
     {
       return NodStart(
         engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
+    }
+    if engine.isOnlyForChats, isCompositeChild || loopType != .sketch {
+      return withoutAPerson.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
     }
     let chosen =
       isCompositeChild
@@ -343,7 +347,8 @@ extension NodSettings {
       // The default provider was never checked here; its chat says itself what is the matter.
       if chosen.engine != engine,
         let obstacle = obstacle(
-          to: NodPick(engine: chosen.engine, model: nil), unattended: unattended)
+          to: NodPick(engine: chosen.engine, model: nil), for: loopType,
+          isCompositeChild: isCompositeChild)
       {
         start.reason = .choiceUnusable(chosen.engine, obstacle)
       } else {
@@ -353,7 +358,7 @@ extension NodSettings {
           reason: model == nil ? .notOffered(id) : .chosen, level: chosen.level)
       }
     } else if let pick = lastPicked {
-      if let obstacle = obstacle(to: pick, unattended: unattended) {
+      if let obstacle = obstacle(to: pick, for: loopType, isCompositeChild: isCompositeChild) {
         start.reason = .lastPickUnusable(pick.engine, obstacle)
       } else {
         start = NodStart(
@@ -372,7 +377,9 @@ extension NodSettings {
   }
 
   public func start(for node: LoopNode) -> NodStart {
-    if node.lineage?.kind == .fork, let kept = node.lineage?.startsOn {
+    if node.lineage?.kind == .fork, let kept = node.lineage?.startsOn,
+      node.loopType == .sketch || !kept.engine.isOnlyForChats
+    {
       return NodStart(
         engine: kept.engine, model: NodModelCatalog.model(of: kept, for: node.loopType),
         reason: .keptByAFork)
@@ -382,10 +389,14 @@ extension NodSettings {
       isCompositeChild: node.lineage?.kind == .compositeChild)
   }
 
-  public func obstacle(to pick: NodPick, unattended: Bool) -> NodStart.Obstacle? {
+  public func obstacle(
+    to pick: NodPick, for loopType: LoopType, isCompositeChild: Bool = false
+  ) -> NodStart.Obstacle? {
+    let unattended = loopType == .timeBased || isCompositeChild
     if !NodModelCatalog.isOn(pick.engine) { return .off }
     if pick.isSignedOut == true { return .signedOut }
     if unattended, pick.engine.isInstalledProgram { return .needsAPerson }
+    if loopType != .sketch, pick.engine.isOnlyForChats { return .needsAPerson }
     if let model = pick.model, NodModelCatalog.model(id: model, engine: pick.engine) == nil {
       return .modelGone
     }
