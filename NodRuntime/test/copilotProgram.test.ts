@@ -357,7 +357,7 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
     await c.runtime.handle({ type: "setMode", mode: "plan" });
     await c.say("again");
     expect(calls).toEqual(["peek"]);
-    expect(c.of("permissionAsked")).toMatchObject([{ kind: "mcpTool", subject: "mine/peek" }]);
+    expect(c.of("permissionAsked")).toMatchObject([{ kind: "mcpTool", subject: "mine/mine-peek" }]);
   });
 
   test("what an organisation wants a person for is asked each time", async () => {
