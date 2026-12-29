@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import type { Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -72,6 +72,8 @@ export interface RuntimeOptions {
   sideChat?: NodBrief;
   /** Timed loops and composite children: nobody is there to answer an ask. */
   unattended?: boolean;
+  /** How long an engine may take to change between Ask and Auto. */
+  approvalsMs?: number;
   /** Consecutive "not yet" goal checks before Nod stops and waits for a human. */
   maxGoalContinuations?: number;
   /** `$NOD_PROJECT_PATH`: the graph the graphcode MCP server reads. */
@@ -110,6 +112,7 @@ interface Kept {
   beginning?: string;
 }
 
+const APPROVALS_MS = 10_000;
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
@@ -181,6 +184,11 @@ export class NodRuntime {
   /** Drafts on their way, by id: a second press waits for the first. */
   private readonly sendingDrafts = new Map<string, Promise<void>>();
   private mode: NodMode = "work";
+  private approvals?: Approvals;
+  /** The provider took Auto and still has it. */
+  private providerIsAuto = false;
+  private approvalsChange = 0;
+  private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
   private level?: NodEffort;
   /** Undefined until the engine says. */
@@ -217,6 +225,7 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
+      ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -767,12 +776,14 @@ export class NodRuntime {
     this.note = undefined;
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
     if (engine.wake) await this.wakeEngine();
+    const approvalProblem = await this.matchApprovals(true);
     if (this.closed) return;
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
     const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, pending.text].filter(Boolean).join("\n\n");
     this.writeConversation();
     log.append({ type: "turnStarted", turn, origin: pending.origin });
+    if (approvalProblem) log.append({ type: "failure", kind: "engineError", message: approvalProblem });
     void presence.presence("busy");
 
     let result: TurnResult;
@@ -959,19 +970,20 @@ export class NodRuntime {
   }
 
   private async authorize(request: ToolRequest, turn: number): Promise<Authorization> {
+    void this.matchApprovals();
     if (request.edits) return this.authorizeEdits(request.edits, turn);
     this.deciding += 1;
-    const verdict = await this.gate.check(request.intent).finally(() => (this.deciding -= 1));
+    const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
     switch (verdict.verdict) {
       case "allow":
-        return { allow: true };
+        return { allow: true, ...(verdict.byPerson ? { byPerson: true } : {}) };
       case "deny":
         return { allow: false, message: verdict.message };
       case "fail":
         this.fail({ kind: "permissionUnavailable", message: verdict.message });
         return { allow: false, message: verdict.message, interrupt: true };
       case "stage": {
-        const auto = this.settings().editsInWorktree === "auto";
+        const auto = this.isAuto;
         if (!request.edit) {
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.
@@ -982,6 +994,31 @@ export class NodRuntime {
         return this.stage([request.edit], turn, auto);
       }
     }
+  }
+
+  /** Edits land at once. Where the provider does not offer its Auto, the chat is on Ask whatever the switch says. */
+  private get isAuto(): boolean {
+    return this.settings().editsInWorktree === "auto" && (!this.options.engine.setApprovals || this.providerIsAuto);
+  }
+
+  /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
+  private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
+    const { engine } = this.options;
+    const wanted = this.settings().editsInWorktree === "auto" ? "auto" : "ask";
+    if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
+    this.approvals = wanted;
+    this.providerIsAuto = false;
+    const change = ++this.approvalsChange;
+    const tooLong = Promise.withResolvers<string>();
+    const timer = setTimeout(() => tooLong.resolve("Auto could not be switched on or off in time, so Nod asks you."), this.options.approvalsMs ?? APPROVALS_MS);
+    const problem = await Promise.race([engine.setApprovals(wanted), tooLong.promise])
+      .catch((error) => `Auto could not be switched ${wanted === "auto" ? "on" : "off"}: ${errorMessage(error)}`)
+      .finally(() => clearTimeout(timer));
+    if (this.approvalsChange === change) this.providerIsAuto = wanted === "auto" && !problem;
+    const isNews = problem !== this.toldAboutApprovals;
+    this.toldAboutApprovals = problem;
+    if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
+    return isNews ? problem : undefined;
   }
 
   private async stage(edits: FileEdit[], turn: number, auto: boolean): Promise<Authorization> {
@@ -1005,7 +1042,7 @@ export class NodRuntime {
     if (new Set(edits.map((edit) => realPath(edit.path))).size < edits.length) {
       return { allow: false, message: "This edit names one file twice, so it cannot be reviewed. Make one edit for each file." };
     }
-    const auto = this.settings().editsInWorktree === "auto";
+    const auto = this.isAuto;
     const unseen = edits.find((edit) => (edit.after ?? "") === readOr(edit.path));
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
@@ -1202,7 +1239,7 @@ export class NodRuntime {
     const other = otherChat(holder, this.options.nodeID);
     const again = `${name} may have changed since you read it. Read it again, then make your edit again.`;
     let decision: NodConflictDecision = "wait";
-    const asks = !this.unattended && !(other === "loop" && this.settings().editsInWorktree === "auto");
+    const asks = !this.unattended && !(other === "loop" && this.isAuto);
     if (asks) {
       const askID = this.nextAskID("c");
       this.options.log.append({

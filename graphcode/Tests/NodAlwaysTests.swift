@@ -118,6 +118,19 @@ private func asking(_ subject: String, kind: String = "shell") -> NodLog {
 private let forget = NodCommand.forgetPermission(.init(kind: .shell, subject: "make bundle"))
 private let always = NodCommand.resolvePermission(.init(askID: "p1", decision: .alwaysAllow))
 
+private func provided(
+  _ always: String, kind: String = "shell", subject: String = "make bundle"
+) -> NodLog {
+  var log = NodLog.working
+  log.add(
+    "permissionAsked",
+    [
+      "askID": "p1", "kind": kind, "subject": subject, "reason": "",
+      "answerableFromCard": false, "always": always,
+    ])
+  return log
+}
+
 @MainActor
 @Suite
 struct NodAlwaysTests {
@@ -524,5 +537,46 @@ extension NodAlwaysTests {
       #expect(await rig.sent.commands.isEmpty)
       #expect(!rig.line("p1").contains("on your list before"))
     }
+  }
+}
+
+extension NodAlwaysTests {
+  @Test
+  func anAlwaysTheProviderKeepsIsNotWrittenDown() async {
+    let rig = Rig(provided("chat"))
+    await rig.press("2")
+    await rig.answered("p1")
+    #expect(await rig.sent.commands == [always])
+    #expect(rig.settings.value.shellAllowlist.isEmpty)
+    #expect(rig.settings.value.projectAllowlists.isEmpty)
+    #expect(rig.line("p1") == "Allowed until Nod restarts: this exact command make bundle")
+  }
+
+  @Test
+  func whereTheProviderKeepsNoneThereIsNoAlways() async throws {
+    let rig = Rig(provided("never"))
+    let ask = try #require(rig.card("p1")?.ask)
+    #expect(NodAlwaysWords.coverage(ask, project: "a") == nil)
+    await rig.press("2")
+    #expect(await rig.sent.commands.isEmpty)
+    await rig.press("1")
+    #expect(
+      await rig.sent.commands == [
+        .resolvePermission(.init(askID: "p1", decision: .allowOnce))
+      ])
+  }
+
+  @Test
+  func anAlwaysForAToolSaysWhatItCovers() async throws {
+    let rig = Rig(provided("chat", kind: "mcpTool", subject: "tracker/create_issue"))
+    let ask = try #require(rig.card("p1")?.ask)
+    #expect(NodAlwaysWords.title(ask) == "Always this tool, in this chat")
+    #expect(
+      NodAlwaysWords.coverage(ask, project: "a")
+        == "Always covers every use of this tool, whatever Nod gives it, "
+        + "in this chat until Nod restarts.")
+    await rig.press("2")
+    #expect(await rig.sent.commands == [always])
+    #expect(rig.settings.value.projectAllowlists.isEmpty)
   }
 }

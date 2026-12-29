@@ -1,6 +1,6 @@
 import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
-import type { ToolIntent } from "./permissions";
+import type { ProviderStep, ToolIntent } from "./permissions";
 
 export interface EngineStart {
   cwd: string;
@@ -48,7 +48,12 @@ export interface ToolRequest {
   edit?: FileEdit;
   /** One approval that covers several files. Every file is shown, or the runtime refuses them all. */
   edits?: FileEdit[];
+  /** From an engine with `setApprovals`: its provider decides in Auto, and Nod only follows. */
+  provider?: ProviderStep;
 }
+
+/** Ask is the provider's own manual mode, Auto its own automatic one. */
+export type Approvals = "ask" | "auto";
 
 export interface FileEdit {
   path: string;
@@ -57,7 +62,7 @@ export interface FileEdit {
 }
 
 export type Authorization =
-  | { allow: true }
+  | { allow: true; byPerson?: boolean }
   /** `interrupt` ends the turn too — an unattended loop that hit a question it can't ask. */
   | { allow: false; message: string; interrupt?: boolean };
 
@@ -157,6 +162,8 @@ export interface Engine {
   restart(): Promise<EngineSession>;
   interrupt(): Promise<void>;
   setModel(model: string): Promise<void>;
+  /** Engines whose provider decides in Auto. Returns why it stays on Ask, in words for the person. */
+  setApprovals?(approvals: Approvals): Promise<string | undefined>;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */

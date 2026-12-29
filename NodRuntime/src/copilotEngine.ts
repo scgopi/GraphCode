@@ -13,6 +13,7 @@ import {
   type SessionEvent,
 } from "@github/copilot-sdk";
 import type {
+  Approvals,
   Engine,
   EngineFailure,
   EngineSession,
@@ -22,6 +23,7 @@ import type {
   TurnCallbacks,
   TurnResult,
 } from "./engine";
+import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft } from "./protocol";
@@ -71,6 +73,10 @@ export class CopilotEngine implements Engine {
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
   private injectedSteer?: string;
+  /** What the person allowed, for the agent, which otherwise takes it for something nobody was asked about. */
+  private answered: string[] = [];
+  /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
+  private verdicts = new WeakMap<object, ProviderVerdict>();
   private config: SessionConfig = {};
   mark?: string;
   planLeft?: NodPlanLeft[];
@@ -89,6 +95,8 @@ export class CopilotEngine implements Engine {
       streaming: true,
       // A project's hook files run commands before anyone is asked.
       enableFileHooks: false,
+      // This runtime offers its Assisted mode only with the flag.
+      featureFlags: { AUTO_APPROVAL: true },
       // Appended, it would stand after the project's instructions and count for more.
       systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: "prepend", content: `${start.systemAppend}\n\n` } } } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
@@ -105,7 +113,7 @@ export class CopilotEngine implements Engine {
       mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
       hooks: {
         onPostToolUse: () => {
-          const steer = this.turn?.callbacks.takeSteer();
+          const steer = [...this.answered.splice(0), this.turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
           if (!steer) return undefined;
           this.injectedSteer = steer;
           return { additionalContext: steer };
@@ -177,6 +185,7 @@ export class CopilotEngine implements Engine {
     const session = this.session;
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
     this.mark = undefined;
+    this.answered = [];
     return new Promise<TurnResult>((resolve) => {
       this.turn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
       session
@@ -209,6 +218,15 @@ export class CopilotEngine implements Engine {
   async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
     if (!this.isModelOpen) await this.session?.setModel(this.model, effort ? { reasoningEffort: effort } : undefined);
+  }
+
+  async setApprovals(approvals: Approvals): Promise<string | undefined> {
+    if (!this.session) return undefined;
+    const wanted = approvals === "auto" ? "assisted" : "manual";
+    const { mode } = await this.session.rpc.permissions.setMode({ mode: wanted });
+    if (mode === wanted) return undefined;
+    if (wanted === "manual") throw new Error("Copilot did not go back to asking.");
+    return "Copilot does not offer its assisted permissions here, so Nod asks you.";
   }
 
   async stopHelpers(): Promise<void> {}
@@ -274,8 +292,13 @@ export class CopilotEngine implements Engine {
     if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
     const asked = toolRequest(request, this.start_!.cwd);
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
-    const authorization = await turn.callbacks.authorize(asked);
-    if (authorization.allow) return { kind: "approve-once" } as PermissionRequestResult;
+    // The SDK calls this before it passes on the event with Copilot's verdict.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) } });
+    if (authorization.allow) {
+      if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
+      return { kind: "approve-once" } as PermissionRequestResult;
+    }
     if (authorization.interrupt) {
       turn.interrupted = true;
       void this.session?.abort().catch(() => {});
@@ -289,6 +312,9 @@ export class CopilotEngine implements Engine {
     // Sub-agent traffic stays inside its parent's card.
     if (typeof data?.parentToolCallId === "string") return;
     switch (event.type) {
+      case "permission.requested":
+        this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
+        return;
       case "user.message":
         if (turn) this.mark ??= event.id;
         return;
@@ -388,6 +414,27 @@ export class CopilotEngine implements Engine {
   }
 }
 
+/** Only a clear yes counts. A judge that failed, or an organisation that wants a person, is a question. */
+export function verdictOf({ permissionRequest, promptRequest }: { permissionRequest: object; promptRequest?: object }): ProviderVerdict {
+  const said = (promptRequest as { assistedApproval?: { recommendation?: string; reason?: string } } | undefined)?.assistedApproval;
+  return { decision: said?.recommendation === "approve" && !needsPerson(permissionRequest) ? "allow" : "ask", reason: said?.reason };
+}
+
+function needsPerson(request: object): boolean {
+  return (request as { managedApprovalRequired?: boolean }).managedApprovalRequired === true;
+}
+
+function summaryOf(intent: ToolIntent): string {
+  switch (intent.kind) {
+    case "shell": return intent.command;
+    case "fetch": return intent.url;
+    case "edit": return `edit ${intent.path}`;
+    case "mcp": return `${intent.server}/${intent.tool}`;
+    case "read": return intent.what ?? `read ${intent.path ?? "a file"}`;
+    case "messageLoop": return intent.subject;
+  }
+}
+
 export function toolRequest(request: PermissionRequest, cwd: string): ToolRequest | undefined {
   const r = request as unknown as Record<string, unknown> & { kind: string };
   const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : "");
@@ -410,8 +457,9 @@ export function toolRequest(request: PermissionRequest, cwd: string): ToolReques
       return undefined;
     }
     case "read":
+      return { intent: { kind: "read", path: abs(str("path")) } };
     case "memory":
-      return { intent: { kind: "read" } };
+      return { intent: { kind: "read", what: `Remember: ${str("fact") || str("subject")}` } };
   }
   return undefined;
 }

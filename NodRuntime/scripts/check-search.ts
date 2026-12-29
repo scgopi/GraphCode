@@ -34,18 +34,20 @@ const server = Bun.serve({
     const { pathname } = new URL(request.url);
     asked.push(`${request.method} ${pathname}`);
     if (pathname.endsWith("/models")) return Response.json({ object: "list", data: [model] });
-    if (pathname.endsWith("/chat/completions")) return completion((await request.json()) as { messages: { role: string }[]; stream?: boolean });
+    if (pathname.endsWith("/chat/completions")) return completion((await request.json()) as Parameters<typeof completion>[0]);
     if (pathname.endsWith("/user")) return Response.json({ login: "nobody", id: 1, copilot_plan: "individual", chat_enabled: true, endpoints: { api: address } });
     return Response.json({}, { status: 404 });
   },
 });
 const address = `http://127.0.0.1:${server.port}`;
 
-function completion(body: { messages: { role: string }[]; stream?: boolean }): Response {
-  const search = searches[body.messages.filter(({ role }) => role === "tool").length];
+function completion(body: { messages: { role: string }[]; tools?: unknown[]; stream?: boolean }): Response {
+  // Copilot's own judge asks with no tools whether a step may run.
+  const isJudge = !body.tools?.length;
+  const search = isJudge ? undefined : searches[body.messages.filter(({ role }) => role === "tool").length];
   const message = search
     ? { role: "assistant", content: "", tool_calls: [{ index: 0, id: `call-${search.name}`, type: "function", function: { name: search.name, arguments: JSON.stringify(search.arguments) } }] }
-    : { role: "assistant", content: "searched" };
+    : { role: "assistant", content: isJudge ? "ALLOW: it only reads" : "searched" };
   const reply = { id: "r", created: 1, model: model.id, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
   const finish_reason = search ? "tool_calls" : "stop";
   if (!body.stream) return Response.json({ ...reply, object: "chat.completion", choices: [{ index: 0, message, finish_reason }] });
