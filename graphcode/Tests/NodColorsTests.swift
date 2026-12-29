@@ -88,19 +88,58 @@ struct NodColorsTests {
     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: image)
 
-    func count(_ wanted: Color) throws -> Int {
-      let wanted = try parts(NSColor(wanted))
-      var found = 0
-      for y in stride(from: 0, to: image.pixelsHigh, by: 4) {
-        for x in 0..<image.pixelsWide {
-          guard let color = image.colorAt(x: x, y: y), color.alphaComponent > 0.99 else { continue }
-          if zip(try parts(color), wanted).allSatisfy({ abs($0 - $1) < 0.05 }) { found += 1 }
-        }
-      }
-      return found
-    }
-    let (letters, links) = (try count(Palette.textStrong), try count(Palette.textLink))
+    let letters = try count(NSColor(Palette.textStrong), in: image)
+    let links = try count(NSColor(Palette.textLink), in: image)
     #expect(letters > 100 && links == 0)
+  }
+
+  /// Also in one that is cut.
+  @Test(arguments: [0, 1])
+  func aLinkInATableCellHasTheLinkColour(lines: Int) throws {
+    let text = NSMutableAttributedString(
+      string: "IIIIIIIIII and more words than fit",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 40, weight: .black), .foregroundColor: NodInk.body,
+      ])
+    text.addAttributes(
+      [.link: "https://example.com", .foregroundColor: NodInk.link],
+      range: NSRange(location: 0, length: 10))
+    let cell = NodTextLayout(text, width: 300, lines: lines)
+    if lines > 0 { cell.cut() }
+    #expect(cell.isCut == (lines > 0))
+    #expect(cell.address(at: NSPoint(x: 20, y: 20)) == "https://example.com")
+
+    let view = CellView(frame: CGRect(x: 0, y: 0, width: 300, height: 60))
+    view.appearance = NSAppearance(named: .darkAqua)
+    view.cell = cell
+    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: image)
+    #expect(try count(NodInk.link, in: image) > 100)
+    #expect(try count(.linkColor, in: image, under: view.effectiveAppearance) == 0)
+  }
+
+  private func count(
+    _ wanted: NSColor, in image: NSBitmapImageRep, under appearance: NSAppearance? = nil
+  ) throws -> Int {
+    var shown = wanted
+    appearance?.performAsCurrentDrawingAppearance {
+      shown = NSColor(cgColor: wanted.cgColor) ?? wanted
+    }
+    let wanted = try parts(shown)
+    var found = 0
+    for y in stride(from: 0, to: image.pixelsHigh, by: 4) {
+      for x in 0..<image.pixelsWide {
+        guard let color = image.colorAt(x: x, y: y), color.alphaComponent > 0.99 else { continue }
+        if zip(try parts(color), wanted).allSatisfy({ abs($0 - $1) < 0.05 }) { found += 1 }
+      }
+    }
+    return found
+  }
+
+  private final class CellView: NSView {
+    var cell: NodTextLayout?
+    override var isFlipped: Bool { true }
+    override func draw(_ dirty: NSRect) { cell?.draw(at: .zero) }
   }
 
   /// Any other window draws the system's grey selection.

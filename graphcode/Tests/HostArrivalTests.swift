@@ -37,6 +37,13 @@ extension HostArrivalTesting {
     ).waiting
   }
 
+  func heldMessages(_ host: Host) throws -> URL {
+    let held = host.support.appendingPathComponent("handover/held")
+    try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
+    let name = GraphcodeSHA256.hex(Data(host.project.utf8))
+    return held.appendingPathComponent("outbox-\(name).log")
+  }
+
   /// Moves the start of the ownership, which is when its record was written.
   func written(_ host: Host, secondsAgo: TimeInterval) throws {
     let path = try #require(ProjectOwnership.realPath(host.project))
@@ -337,34 +344,6 @@ struct HostArrivalTests: HostArrivalTesting {
     }
   }
 
-  @Test
-  func moreMessagesThanFitAreRefusedAndTheRestIsKept() async throws {
-    try await serving { host in
-      _ = try arrived(host)
-      try host.own("host", 2)
-      let held = try RelayOutbox(
-        host: host.project, directory: host.support.appendingPathComponent("handover/held"))
-      for number in 1...RelayOutbox.maxItems {
-        try await held.save(
-          RelayedCommand(
-            origin: "handover", projectPath: host.project,
-            command: .mailroomPost(text: "\(number)", topic: nil, from: nil)))
-      }
-      let registry = await host.registry()
-      let loop = await client(registry, .v1)
-      await registry.handle(post("too many", in: macName), connectionID: loop.id)
-      #expect(await loop.errors.first?.contains("not sent: 1000 messages already wait") == true)
-      try written(host, secondsAgo: 61)
-      await registry.recoverSessions()
-      #expect(
-        await settles {
-          HandoverArrivals(supportDirectory: host.support).load(host.project)?.stage == .settled
-        })
-      await registry.handle(post("fits", in: macName), connectionID: loop.id)
-      #expect(await settles { posts(host).suffix(3) == ["999", "1000", "fits"] })
-    }
-  }
-
   /// Loops from before the handover use the Mac's name, and the Mac has not told it yet.
   @Test
   func theHostKnowsTheMacsNameFromTheMomentItOwnsTheProject() async throws {
@@ -451,5 +430,48 @@ struct HostArrivalTests: HostArrivalTesting {
     #expect(arrivals.owned(macName: macName) == nil)
     #expect(try call(.putBack, 7) == nil)
     #expect(arrivals.load(host.project) == nil)
+  }
+}
+
+extension HostArrivalTests {
+  @Test
+  func moreMessagesThanFitAreRefusedAndTheRestIsKept() async throws {
+    try await serving { host in
+      _ = try arrived(host)
+      try host.own("host", 2)
+      let numbers = 1...RelayOutbox.maxItems
+      let lines = try numbers.map { number in
+        try RelayOutbox.line(
+          saving: RelayedCommand(
+            origin: "handover", projectPath: host.project,
+            command: .mailroomPost(text: "\(number)", topic: nil, from: nil)))
+      }
+      try Data(lines.joined()).write(to: heldMessages(host))
+      let first = await host.registry()
+      let refused = await client(first, .v1)
+      await first.handle(post("too many", in: macName), connectionID: refused.id)
+      #expect(await refused.errors.first?.contains("not sent: 1000 messages already wait") == true)
+      let kept = RelayOutbox.waiting(in: try Data(contentsOf: heldMessages(host)))
+      let texts = kept.commands.map { command in
+        if case .mailroomPost(let text, _, _) = command.command { text } else { "?" }
+      }
+      #expect(texts == numbers.map(String.init))
+      #expect(kept.unreadable == 0)
+
+      // Each one handed on is flushed to the disk several times, so only the last few are.
+      let restarted = try host.killed()
+      try Data(lines.suffix(3).joined()).write(to: heldMessages(restarted))
+      try written(restarted, secondsAgo: 61)
+      let registry = await restarted.registry()
+      let loop = await client(registry, .v1)
+      await registry.recoverSessions()
+      #expect(
+        await settles {
+          HandoverArrivals(supportDirectory: restarted.support).load(host.project)?.stage
+            == .settled
+        })
+      await registry.handle(post("fits", in: macName), connectionID: loop.id)
+      #expect(await settles { posts(restarted) == ["998", "999", "1000", "fits"] })
+    }
   }
 }

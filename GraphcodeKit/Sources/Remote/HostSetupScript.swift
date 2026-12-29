@@ -226,10 +226,10 @@ enum HostSetupScript {
       listed=$(tar -tvzf "$t/archive" 2>/dev/null | awk '{ print substr($1, 1, 1), $NF }' \
         | sed 's,^\(.\) [^/]*/,\1 ,' | sort | tr '\n' ',')
       case $(uname -m) in x86_64|amd64) rg=ripgrep/bin/linux-x64;; *) rg=ripgrep/bin/linux-arm64;; esac
-      [ "$listed" = "- LICENSE-copilot.txt,- SHA256SUMS,- copilot-runtime,- graphcode-nod,- $rg/rg,- runtime.node,d ,d ripgrep/,d ripgrep/bin/,d $rg/," ] || give_up bad-archive "$listed"
+      [ "$listed" = "- LICENSE-bun.md,- LICENSE-copilot.txt,- SHA256SUMS,- copilot-runtime,- graphcode-nod,- $rg/rg,- runtime.node,d ,d ripgrep/,d ripgrep/bin/,d $rg/," ] || give_up bad-archive "$listed"
       tar -xzf "$t/archive" -C "$t/files" --strip-components=1 --no-same-owner 2>/dev/null || give_up bad-archive
       rm -f "$t/archive"
-      for f in graphcode-nod copilot-runtime runtime.node "$rg/rg" LICENSE-copilot.txt; do
+      for f in graphcode-nod copilot-runtime runtime.node "$rg/rg" LICENSE-copilot.txt LICENSE-bun.md; do
         grep -q "^[0-9a-f]\{64\}  $f\$" "$t/files/SHA256SUMS" || give_up bad-archive SHA256SUMS
       done
       verified "$t/files" || give_up bad-archive SHA256SUMS

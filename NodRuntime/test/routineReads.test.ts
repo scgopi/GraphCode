@@ -390,9 +390,16 @@ describe("git counts as a read only when the project's settings start no program
     const folder = repository();
     const prompt = () => judgePrompt({ kind: "shell", subject: "git status", worktree: folder, task: "t" });
     expect(repositoryAt(join(folder))).toBe(folder);
-    expect(prompt()).not.toContain("caution");
-    run(folder, "config", "core.fsmonitor", "./x");
-    expect(prompt()).toContain("its own settings have core.fsmonitor");
+    // The judge looks at the environment of Nod, and whoever runs the tests may have git settings there.
+    const mine = Object.entries(process.env).filter(([name]) => name.startsWith("GIT_"));
+    for (const [name] of mine) delete process.env[name];
+    try {
+      expect(prompt()).not.toContain("caution");
+      run(folder, "config", "core.fsmonitor", "./x");
+      expect(prompt()).toContain("its own settings have core.fsmonitor");
+    } finally {
+      Object.assign(process.env, Object.fromEntries(mine));
+    }
   });
 });
 

@@ -626,23 +626,22 @@ extension RemoteRestartTests {
     #expect(dials().allSatisfy(isGuarded))
   }
 
-  @Test
+  @Test(.timeLimit(.minutes(1)))
   func aRestartedForwarderStartsOnlyAfterTheOldOneIsGone() async throws {
     let host = try Host()
     let log = RemoteProjectLocation.shellQuoted(host.home.appendingPathComponent("log").path)
     let forwarder = try RemoteSocketForwarder(
       logHome: throwawayHome(host.home),
       script: { _ in
-        "echo start >>\(log); trap 'sleep 1; echo stop >>\(log); exit 0' TERM; "
+        // The trap first: "start" is what the test waits for before it ends this.
+        "trap 'sleep 1; echo stop >>\(log); exit 0' TERM; echo start >>\(log); "
           + "while :; do sleep 0.1; done"
       })
     let location = codespace()
     await forwarder.ensureForwarding(to: location)
     while host.read("log") == nil { try await Task.sleep(for: .milliseconds(50)) }
     await forwarder.restart(location)
-    for _ in 1...40 where host.read("log")?.hasSuffix("stop\n") == true {
-      try await Task.sleep(for: .milliseconds(50))
-    }
+    while host.read("log") == "start\nstop\n" { try await Task.sleep(for: .milliseconds(50)) }
     #expect(host.read("log") == "start\nstop\nstart\n")
     await forwarder.release(location)
   }

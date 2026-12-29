@@ -46,6 +46,8 @@ cp "node_modules/@github/copilot-sdk-$platform/$rg" "$stage/$name/$rg"
 cd - >/dev/null
 # GitHub's terms ask for this beside every copy, and the npm package has none.
 cp "$tools/licenses/copilot.txt" "$stage/$name/LICENSE-copilot.txt"
+# graphcode-nod is a Bun program.
+cp "$tools/licenses/bun.md" "$stage/$name/LICENSE-bun.md"
 
 files=(graphcode-nod copilot-runtime runtime.node "$rg")
 for file in "${files[@]}"; do
@@ -61,8 +63,8 @@ for file in "${files[@]}"; do
   fi
 done
 chmod 0755 "${files[@]/#/$stage/$name/}"
-chmod 0644 "$stage/$name/LICENSE-copilot.txt"
-(cd "$stage/$name" && sha256sum "${files[@]}" LICENSE-copilot.txt >SHA256SUMS)
+chmod 0644 "$stage/$name/LICENSE-copilot.txt" "$stage/$name/LICENSE-bun.md"
+(cd "$stage/$name" && sha256sum "${files[@]}" LICENSE-copilot.txt LICENSE-bun.md >SHA256SUMS)
 
 mkdir -p "$out_dir"
 tar -czf "$out_dir/$name.tar.gz" --owner=0 --group=0 -C "$stage" "$name"
