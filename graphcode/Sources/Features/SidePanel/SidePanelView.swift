@@ -251,11 +251,13 @@ private struct SidePanelMenuRow: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 10) {
-        Image(systemName: symbol).frame(width: 18).foregroundStyle(NodStyle.secondary)
+        Image(systemName: symbol).frame(width: 18)
+          .foregroundStyle(isChosen ? NodStyle.body : NodStyle.secondary)
         Text(title).foregroundStyle(NodStyle.ink).lineLimit(1)
         Spacer(minLength: 8)
         if let key {
-          Text(key).font(.system(size: 11, design: .monospaced)).foregroundStyle(NodStyle.muted)
+          Text(key).font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(isChosen ? NodStyle.body : NodStyle.muted)
         }
       }
       .font(.system(size: 13))

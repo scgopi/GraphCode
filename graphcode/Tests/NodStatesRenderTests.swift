@@ -137,6 +137,9 @@ struct NodStatesRenderTests {
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
     try await render("box", width: 940, height: 800, column)
+    try await render(
+      "box-narrow", width: 380, height: 160,
+      NodComposerView(store: store(log()), pane: CGSize(width: 380, height: 600)).padding(8))
   }
 
   @Test
@@ -281,12 +284,20 @@ struct NodStatesRenderTests {
         onAnswerMyself: { _ in }, onOpenTranscript: { _ in })
       NodHandoffOfferView(offer: offer, onHandOff: { _ in }, onDismiss: {})
       NodHandedOnLine(handedOn: NodHandedOn(targets: ["Loops Article"], at: Date()))
+      ForEach([false, true], id: \.self) { isOpen in
+        if let sent = sent(to: from.id, isUnconfirmed: isOpen) {
+          NodSentLine(sent: sent, title: "Loops Article", isOpen: isOpen, onToggle: {})
+        }
+      }
+      if let draft {
+        NodMailDraftCardView(draft: draft, onSend: {})
+        NodMailDraftCardView(draft: draft, isSent: true, onSend: {})
+      }
     }
-    .frame(width: 860)
-    .padding(40)
+    .frame(width: 860).padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
-    try await render("cards-loops", width: 940, height: 960, column)
+    try await render("cards-loops", width: 940, height: 1240, column)
   }
 
   @Test
@@ -368,6 +379,38 @@ struct NodStatesRenderTests {
 }
 
 extension NodStatesRenderTests {
+  private func sent(to loop: UUID, isUnconfirmed: Bool) -> NodTranscript.SentMail? {
+    var log = log()
+    log.add(
+      "mailSent",
+      [
+        "messageID": "s1", "toNodeID": loop.uuidString, "text": "Yes, it is free.",
+        "isUnconfirmed": isUnconfirmed,
+      ])
+    return log.transcript.turns.flatMap(\.items).lazy.compactMap { item in
+      if case .mailSent(let sent) = item { return sent } else { return nil }
+    }.first
+  }
+
+  @Test
+  func aChatOnAnotherMachine() async throws {
+    var signedOut = log()
+    signedOut.failure("signInExpired", "Not authenticated")
+    let hosted = NodHostedLoop(projectPath: "ssh://dev@build-box/srv/app", nodeID: UUID())
+    func draw(_ name: String, _ log: NodLog, away: String? = nil, said: String? = nil) async throws
+    {
+      let chat = store(log) {
+        $0.hosted = hosted
+        $0.hostAway = away
+        $0.sendError = said
+      }
+      try await render("host-\(name)", width: 900, height: 600, pane(chat))
+    }
+    try await draw("signed-out", signedOut)
+    try await draw("away", log(), away: "the connection to build-box was lost")
+    try await draw("not-there", log(), said: "Side chats do not work on build-box yet.")
+  }
+
   @Test(arguments: [
     ("bar-question", NodMessagePart(turn: 2, isPrompt: true)),
     ("bar-answer", NodMessagePart(turn: 2, isPrompt: false)),

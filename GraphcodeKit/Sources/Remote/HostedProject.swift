@@ -141,7 +141,7 @@ actor HostedProject {
         wholeGraph: .graphChanged(next))
     case .recentProjectsListed, .mailbox, .quickChatsListed, .quickChatChanged,
       .quickChatDeleted, .quickChatActivity, .errorOccurred, .handover,
-      .hostsChanged, .reply:
+      .hostsChanged, .reply, .nod:
       return
     }
   }

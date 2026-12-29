@@ -180,6 +180,12 @@ export class PermissionGate {
     ask.resolve(decision);
   }
 
+  /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
+  forget(kind: NodPermissionKind, subject: string): void {
+    this.sessionAllowed.delete(key(kind, subject));
+    this.options.log.append({ type: "permissionForgotten", kind, subject });
+  }
+
   /** A stopped turn takes its open asks with it. */
   denyAll(): void {
     this.stops += 1;
@@ -236,7 +242,7 @@ export class PermissionGate {
   }
 }
 
-/** Messages go to other loops, and what a project's own server does cannot be known. */
+/** A message changes nothing here, and what a project's own server does cannot be known. */
 function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
   switch (intent.kind) {
     case "read":
@@ -245,9 +251,9 @@ function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
     case "shell":
       return !isPlainRead(intent.command) && routineRead(intent.command, where) === undefined;
     case "mcp":
-      return intent.server === serverName && (intent.tool === "ask" || intent.tool === "handoff");
-    case "edit":
     case "messageLoop":
+      return false;
+    case "edit":
       return true;
   }
 }

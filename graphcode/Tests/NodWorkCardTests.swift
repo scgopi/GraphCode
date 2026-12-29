@@ -13,7 +13,7 @@ private actor CommandSink {
 extension NodLog {
   static let allCommands = [
     "checkGoal", "stopHelpers", "answerQuestion", "resolveConflict", "setMode", "setEffort",
-    "editQueued", "holdQueued", "removeQueued", "sendQueuedNow",
+    "editQueued", "holdQueued", "removeQueued", "sendQueuedNow", "forgetPermission",
   ]
 
   mutating func options(
@@ -307,7 +307,11 @@ struct NodWorkCardTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodClient.send = { _, command in await sink.append(command) }
-      $0.nodSettings.addAllowlistPattern = { rule, _ in rules.withValue { $0.append(rule) } }
+      $0.date.now = Date()
+      $0.nodSettings.addAllowlistPattern = { rule, project in
+        rules.withValue { $0.append(rule) }
+        return NodRuleReceipt(pattern: rule, project: project)
+      }
     }
     store.exhaustivity = .off
     return store
@@ -434,6 +438,15 @@ struct NodWorkCardTests {
     #expect(patterns("shell", "rm -rf build") == [["rm -rf build"]])
     for line in ["swift build && make", "cat $(ls)", "ls *.swift", "cat <<X\nrm y\nX", "a | b"] {
       #expect(patterns("shell", line) == [["= " + line]], "kept as this one line")
+    }
+    for line in [
+      #"touch "a b""#, "touch 'a b'", #"touch a\ b"#, "touch a  b", "touch a\tb", #"touch a" "b"#,
+      #"touch "x" "a b""#, #"touch "it's a" "b""#, #"touch '"' "a b" '"'"#, #"touch "a\"b c""#,
+    ] {
+      #expect(patterns("shell", line) == [["= " + line]], "its spaces are kept too")
+    }
+    for line in [#"make "bundle""#, "make 'a' 'b'", #"make --name="x""#] {
+      #expect(patterns("shell", line) == [[line]], "no space stands in the quotes")
     }
     #expect(patterns("network", "https://x.app/a?b=*") == [["= https://x.app/a?b=*"]])
     #expect(patterns("network", "git push origin topic") == [["git push origin topic"]])

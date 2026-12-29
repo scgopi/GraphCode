@@ -60,6 +60,8 @@ enum NodChatPhase: Equatable {
 /// What stands in Nod's way, as a card over the message box.
 enum NodNotice: Equatable {
   case signInRejected(NodEngine)
+  /// On the machine that runs the loop, which only a person can sign in on.
+  case signInThere(host: String)
   case nearlyFull(percent: Int)
   case spendCap(String?)
   /// OpenAI's words, with the time when it goes on, if they gave one.
@@ -72,7 +74,8 @@ enum NodNotice: Equatable {
     let transcript = state.transcript
     if let failure = transcript.failure, failure != state.dismissedFailure {
       switch failure.kind {
-      case .signInExpired: self = .signInRejected(state.engine)
+      case .signInExpired:
+        self = state.hosted.map { .signInThere(host: $0.host) } ?? .signInRejected(state.engine)
       case .spendCap:
         self = .spendCap(
           failure.message.firstMatch(of: /\$\d+(?:\.\d+)?|[\d,]+ tokens/).map { String($0.0) })
@@ -111,7 +114,7 @@ enum NodNotice: Equatable {
 
   var state: String {
     switch self {
-    case .signInRejected, .unavailable, .planUsedUp: return "Paused"
+    case .signInRejected, .signInThere, .unavailable, .planUsedUp: return "Paused"
     case .nearlyFull(let percent): return "\(percent)% full"
     case .spendCap(let limit): return limit.map { "Paused at \($0)" } ?? "Paused at its limit"
     case .lostConnection, .failed: return "Stopped by an error"
@@ -133,6 +136,7 @@ enum NodNotice: Equatable {
     case .signInRejected(.codex): return "Codex needs your ChatGPT sign-in"
     case .signInRejected(let engine): return "\(engine.displayName) is not signed in"
     case .planUsedUp: return "Your ChatGPT plan is used up for now"
+    case .signInThere(let host): return "GitHub Copilot is not signed in on \(host)"
     case .unavailable(_, let engine): return "\(engine.displayName) cannot run this chat"
     case .nearlyFull: return "This chat is nearly full"
     case .spendCap(let limit):
@@ -160,6 +164,9 @@ enum NodNotice: Equatable {
         (engine == .claudeAgentSDK
         ? "The key may be missing, removed or replaced. " : "The sign-in may have ended. ")
         + "Your chat is safe, and Nod will carry on from here."
+    case .signInThere(let host):
+      return "Run “copilot login” in a terminal on \(host), then check again. If that command is "
+        + "missing there, install GitHub Copilot CLI first. Your sign-in on this Mac is not copied."
     case .nearlyFull:
       return "Nod can shorten the older turns and keep the goal and the files it is working on. "
         + "You can still read the originals."

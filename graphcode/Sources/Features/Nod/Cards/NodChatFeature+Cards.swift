@@ -20,8 +20,11 @@ extension NodChatFeature {
       return cardKey(&state, key)
     case .optionChosen, .otherChanged, .answerSent, .leftToNod:
       return questionAction(&state, action)
-    case .alwaysTapped, .ruleChosen, .ruleAccepted, .ruleCancelled, .reasonToggled:
+    case .alwaysTapped, .ruleChosen, .ruleAccepted, .ruleCancelled, .reasonToggled,
+      .commandToggled:
       return permissionAction(&state, action)
+    case .alwaysKept, .alwaysUndoTapped, .alwaysTakenBack:
+      return keptAction(&state, action)
     case .conflictDecided(let decision):
       guard case .conflict(let ask) = state.transcript.openCard else { return .none }
       return command(.resolveConflict(.init(askID: ask.askID, decision: decision)), state)
@@ -60,6 +63,12 @@ extension NodChatFeature {
 
   private func cardKey(_ state: inout State, _ key: NodCardKey) -> Effect<Action> {
     guard state.takes(key), let open = state.transcript.openCard else { return .none }
+    if let last = state.answerKey, last.key == key, last.card != open.id,
+      now.timeIntervalSince(last.at) < NodAnswerKey.rest
+    {
+      state.answerKey?.at = now
+      return .none
+    }
     switch open {
     case .permission(let ask):
       if let rule = state.card.rule {
@@ -71,6 +80,9 @@ extension NodChatFeature {
         return .none
       }
       guard state.card.answered == nil else { return .none }
+      if key.number != 2 || NodAlwaysRule.rules(for: ask).count < 2 {
+        state.answerKey = NodAnswerKey(key: key, card: open.id, at: now)
+      }
       if key.number == 2 { return .send(.card(.alwaysTapped)) }
       state.card.answered = ask.askID
       switch key.number {
@@ -158,18 +170,76 @@ extension NodChatFeature {
   private func permissionAction(_ state: inout State, _ action: NodCardAction) -> Effect<Action> {
     guard case .permission(let ask) = state.transcript.openCard else { return .none }
     switch action {
-    case .alwaysTapped: state.card.rule = 0
+    case .alwaysTapped:
+      let rules = NodAlwaysRule.rules(for: ask)
+      if rules.count > 1 {
+        state.card.rule = 0
+        return .none
+      }
+      return always(&state, ask, rules.first)
     case .ruleChosen(let index): state.card.rule = index
     case .ruleCancelled: state.card.rule = nil
     case .reasonToggled: state.card.showsReason.toggle()
+    case .commandToggled: state.card.showsCommand.toggle()
     default:
       let rules = NodAlwaysRule.rules(for: ask)
-      if let index = state.card.rule, rules.indices.contains(index) {
-        state.rulesToKeep[ask.askID] = rules[index].patterns
-      }
-      return .send(.permissionDecided(askID: ask.askID, .alwaysAllow))
+      guard let index = state.card.rule, rules.indices.contains(index) else { return .none }
+      return always(&state, ask, rules[index])
     }
     return .none
+  }
+
+  /// Said once, however often it is pressed before the log has the answer.
+  private func always(
+    _ state: inout State, _ ask: NodEvent.PermissionAsked, _ rule: NodAlwaysRule?
+  ) -> Effect<Action> {
+    guard state.card.answered == nil else { return .none }
+    state.card.answered = ask.askID
+    state.rulesToKeep[ask.askID] = rule?.patterns ?? []
+    return .send(.permissionDecided(askID: ask.askID, .alwaysAllow))
+  }
+
+  private func keptAction(_ state: inout State, _ action: NodCardAction) -> Effect<Action> {
+    switch action {
+    case .alwaysKept(let key, let kept):
+      state.keptAlways[key] = kept
+      guard let card = state.transcript.permission(where: { $0.key == key }) else { return .none }
+      let words = NodAlwaysWords.line(card, kept).spoken
+      return .run { _ in await nodAnnouncer.say(.init(words: words, isUrgent: false)) }
+    case .alwaysUndoTapped(let key):
+      guard let card = state.transcript.permission(where: { $0.key == key }),
+        state.canUndoAlways(card), let kept = state.keptAlways[key]
+      else { return .none }
+      state.keptAlways[key]?.undo = .running
+      return takeBack(kept, card, state)
+    case .alwaysTakenBack(let key, let undo):
+      state.keptAlways[key]?.undo = undo
+      if undo == .possible { state.sendError = "Nod did not answer, so it still allows this." }
+    default: break
+    }
+    return .none
+  }
+
+  /// The list first, then the running Nod, which remembers the answer by itself. The log says
+  /// when it has forgotten. A Nod that is not running is not started for this.
+  private func takeBack(
+    _ kept: NodKeptAlways, _ card: NodTranscript.PermissionCard, _ state: State
+  ) -> Effect<Action> {
+    let directory = state.stateDirectory
+    return .run { send in
+      var isGone = true
+      for receipt in kept.receipts {
+        let isOff = await nodSettings.takeBackPattern(receipt)
+        isGone = isGone && isOff
+      }
+      guard isGone else { return await send(.card(.alwaysTakenBack(card.key, .stays))) }
+      do {
+        let command = NodCommand.ForgetPermission(kind: card.ask.kind, subject: card.ask.subject)
+        try await nodClient.send(directory, .forgetPermission(command))
+      } catch {
+        await send(.card(.alwaysTakenBack(card.key, kept.rule == nil ? .possible : .offList)))
+      }
+    }
   }
 
   // MARK: Edits

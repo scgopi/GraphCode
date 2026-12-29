@@ -64,7 +64,7 @@ export class AntigravityEngine extends AcpEngine {
   private context = 0;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
-  private planLeft?: NodPlanLeft[];
+  planLeft?: NodPlanLeft[];
   private usageSession?: string;
 
   constructor(protected override readonly options: AntigravityOptions = {}) {
@@ -520,9 +520,9 @@ export class AntigravityEngine extends AcpEngine {
     }
   }
 
-  async setEffort(effort: NodEffort): Promise<void> {
+  async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
-    if ((await this.efforts()).includes(effort)) await this.choose("thought_level", effort);
+    if (effort && (await this.efforts()).includes(effort)) await this.choose("thought_level", effort);
   }
 
   async efforts(): Promise<NodEffort[]> {

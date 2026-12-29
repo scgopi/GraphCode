@@ -83,7 +83,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed` | first line of every run |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?` | first line of every run. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`) | |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
@@ -93,6 +93,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
 | `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard`, `by?` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
 | `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`), `by?` | `by` is `person`, and absent when a stopped turn took the question with it |
+| `permissionForgotten` | `kind`, `subject` | an `alwaysAllow` for this was taken back |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason`, `by?` | auto mode answered instead of a human; nothing waits on it. `by` says who: `rule`, `savedApproval` or `judge`. In `permissionAsked` it says who sent the question to the person. `scripts/count-decisions.ts` counts them for one log. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
 | `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
@@ -108,12 +109,13 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
 | `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
-| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
-| `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
+| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
+| `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
+| `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
-| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
+| `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message`, `usedUp?` (nothing is left of the person's plan), `until?` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
 ## Commands — `control.sock`
 
@@ -123,6 +125,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `stop` | |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
+| `forgetPermission` | `kind`, `subject`; takes back an `alwaysAllow` that this process still remembers. The list of allowed commands is the app's to change, before it sends this |
 | `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`), `loops?`, `nodeID?`. `here` starts the work and leaves plan mode; `composite` only records that the loops were made |
 | `fork` | `messageID` |
 | `sendDraft` | `draftID`, `text` |
@@ -134,7 +137,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `resolveConflict` | `askID`, `decision` |
 | `stopHelpers` | ends the helpers, not the turn |
 | `setMode` | `mode`; applies from the next step |
-| `setEffort` | `effort`; applies from the next step |
+| `setEffort` | `effort`, any level of `options.levels`; applies from the next step |
 | `holdQueued` | `id`; the message keeps its place and does not start |
 | `editQueued` | `id`, `text`, `attachments[]`; also ends the hold |
 | `removeQueued` | `id` |
@@ -206,7 +209,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `fork?` | `{conversationID?, messageID, mark?, effort?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `effort` is the source's. `history` is what was said, sent instead of a copy when the fork runs on another engine |
+| `fork?` | `{conversationID?, messageID, mark?, effort?, level?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `level` is the source's, and `effort` the same for a runtime that knows three levels. `history` is what was said, sent instead of a copy when the fork runs on another engine |
 
 ### Side chats: `--side-chat <path>`
 
@@ -247,9 +250,9 @@ graph files. `ctx.projectPath` comes from `$NOD_PROJECT_PATH`.
 | `handoff` | send `Handoff: <brief>` downstream, or to a named loop |
 
 `ask` and `handoff` follow `NodSettings.messagesOtherLoops`, read on every call.
-`draftForMe` emits `mailDraft` and sends nothing. `send` sends `messageNode` as this loop.
+`send`, the default, sends `messageNode` as this loop and logs `mailSent`, in every mode. `draftForMe` emits `mailDraft` and sends nothing.
 `never` refuses.
-The runtime keeps each draft's addressee and answers `sendDraft` with `sendDraft(ctx, {toNodeID, text})`, the text as the human edited it.
+`sendDraft` sends the text as the human edited it to the loop the logged `mailDraft` names. A draft with a `mailSent` in the log is not sent again.
 Without `$NOD_PROJECT_PATH` the server stays mounted and its tools say the graph is out of reach.
 
 ### Mounting

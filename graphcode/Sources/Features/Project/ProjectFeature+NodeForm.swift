@@ -179,6 +179,7 @@ extension ProjectFeature {
     }
     let settings = GraphcodeSettingsStore.load()
     state.draftModelTier = settings.autoSelectsModel ? nil : settings.defaultModelTier
+    state.draftNodPick = nil
     state.draftWorktree = .none
     state.draftBranch = ""
     state.draftParentNodeID = parentNodeID

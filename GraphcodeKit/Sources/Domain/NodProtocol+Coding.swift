@@ -13,6 +13,7 @@ extension NodEvent: Codable {
     case .hunkResolved: return "hunkResolved"
     case .permissionAsked: return "permissionAsked"
     case .permissionResolved: return "permissionResolved"
+    case .permissionForgotten: return "permissionForgotten"
     case .permissionDecided: return "permissionDecided"
     case .goalCheck: return "goalCheck"
     case .turnEnded: return "turnEnded"
@@ -30,6 +31,7 @@ extension NodEvent: Codable {
     case .queueChanged: return "queueChanged"
     case .options: return "options"
     case .mailDraft: return "mailDraft"
+    case .mailSent: return "mailSent"
     case .compacted: return "compacted"
     case .rewound: return "rewound"
     case .activity: return "activity"
@@ -52,6 +54,7 @@ extension NodEvent: Codable {
     case "hunkResolved": self = .hunkResolved(try .init(from: decoder))
     case "permissionAsked": self = .permissionAsked(try .init(from: decoder))
     case "permissionResolved": self = .permissionResolved(try .init(from: decoder))
+    case "permissionForgotten": self = .permissionForgotten(try .init(from: decoder))
     case "permissionDecided": self = .permissionDecided(try .init(from: decoder))
     case "goalCheck": self = .goalCheck(try .init(from: decoder))
     case "turnEnded": self = .turnEnded(try .init(from: decoder))
@@ -69,6 +72,7 @@ extension NodEvent: Codable {
     case "queueChanged": self = .queueChanged(try .init(from: decoder))
     case "options": self = .options(try .init(from: decoder))
     case "mailDraft": self = .mailDraft(try .init(from: decoder))
+    case "mailSent": self = .mailSent(try .init(from: decoder))
     case "compacted": self = .compacted(try .init(from: decoder))
     case "rewound": self = .rewound(try .init(from: decoder))
     case "activity": self = .activity(try .init(from: decoder))
@@ -92,6 +96,7 @@ extension NodEvent: Codable {
     case .hunkResolved(let payload): try payload.encode(to: encoder)
     case .permissionAsked(let payload): try payload.encode(to: encoder)
     case .permissionResolved(let payload): try payload.encode(to: encoder)
+    case .permissionForgotten(let payload): try payload.encode(to: encoder)
     case .permissionDecided(let payload): try payload.encode(to: encoder)
     case .goalCheck(let payload): try payload.encode(to: encoder)
     case .turnEnded(let payload): try payload.encode(to: encoder)
@@ -109,6 +114,7 @@ extension NodEvent: Codable {
     case .queueChanged(let payload): try payload.encode(to: encoder)
     case .options(let payload): try payload.encode(to: encoder)
     case .mailDraft(let payload): try payload.encode(to: encoder)
+    case .mailSent(let payload): try payload.encode(to: encoder)
     case .compacted(let payload): try payload.encode(to: encoder)
     case .rewound(let payload): try payload.encode(to: encoder)
     case .activity(let payload): try payload.encode(to: encoder)
@@ -142,6 +148,7 @@ extension NodCommand: Codable {
     case .stop: return "stop"
     case .resolveHunk: return "resolveHunk"
     case .resolvePermission: return "resolvePermission"
+    case .forgetPermission: return "forgetPermission"
     case .runPlan: return "runPlan"
     case .fork: return "fork"
     case .sendDraft: return "sendDraft"
@@ -173,6 +180,7 @@ extension NodCommand: Codable {
     case "stop": self = .stop
     case "resolveHunk": self = .resolveHunk(try .init(from: decoder))
     case "resolvePermission": self = .resolvePermission(try .init(from: decoder))
+    case "forgetPermission": self = .forgetPermission(try .init(from: decoder))
     case "runPlan": self = .runPlan(try .init(from: decoder))
     case "fork": self = .fork(try .init(from: decoder))
     case "sendDraft": self = .sendDraft(try .init(from: decoder))
@@ -208,6 +216,7 @@ extension NodCommand: Codable {
     case .send(let payload): try payload.encode(to: encoder)
     case .resolveHunk(let payload): try payload.encode(to: encoder)
     case .resolvePermission(let payload): try payload.encode(to: encoder)
+    case .forgetPermission(let payload): try payload.encode(to: encoder)
     case .runPlan(let payload): try payload.encode(to: encoder)
     case .fork(let payload): try payload.encode(to: encoder)
     case .sendDraft(let payload): try payload.encode(to: encoder)

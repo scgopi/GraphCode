@@ -121,6 +121,8 @@ final class HostDaemon: @unchecked Sendable {
     let taken = Counter()
     let replayStore = DaemonReplayStore()
     let received = Counter()
+    // The listener's thread is no part of the test's task.
+    let (isNodOn, nod) = (NodRuntimeLocator.rampHere, NodRuntimeLocator.binaryHere)
     var policy = DaemonConnectionSession.Policy.unix
     policy.software = software
     policy.capabilities = capabilities
@@ -148,7 +150,9 @@ final class HostDaemon: @unchecked Sendable {
           try await operation()
         })
       let outcome = await RemoteDaemons.$servingOverride.withValue(isServing) {
-        await session.run()
+        await NodRuntimeLocator.$rampHere.withValue(isNodOn) {
+          await NodRuntimeLocator.$binaryHere.withValue(nod) { await session.run() }
+        }
       }
       await registry.removeConnection(connection.id)
       if outcome == .refused { await connection.flush(timeout: 2) }

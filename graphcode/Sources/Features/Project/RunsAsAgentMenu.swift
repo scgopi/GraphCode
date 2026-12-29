@@ -2,18 +2,18 @@ import GraphcodeKit
 import SwiftUI
 
 /// The new-loop form's agent menu (design 6a), grouped by what opens when the loop does:
-/// Chat (Nod, with its engine and model) or Terminal (the CLIs). A backend that can't host
+/// Chat (Nod) or Terminal (the CLIs). A backend that can't host
 /// the chosen loop type stays listed but greyed, with the missing capability beside it,
 /// because "why can't I use Pi for this?" is answered by the row, not by its absence.
 struct RunsAsAgentMenu: View {
   @Binding var backend: CLISessionBackendKind
-  @Binding var modelTier: ModelTier?
   let loopType: LoopType
   var projectPath: String?
-  var nodSettings: NodSettings
+  var nodStart: NodStart
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
-  var nodSignedIn: Bool
+  var nodSignedIn: Bool?
+  @Environment(\.handoverAccess) private var handover
 
   var body: some View {
     Menu {
@@ -39,36 +39,25 @@ struct RunsAsAgentMenu: View {
         }
       }
     } label: {
-      Text(
-        AgentMenuSection.label(
-          backend: backend, tier: modelTier, loopType: loopType, nod: nodSettings))
+      Text(backend.displayName)
     }
   }
 
   @ViewBuilder
   private func nodItems(_ entry: AgentMenuSection.Entry) -> some View {
-    let start = nodSettings.start(for: loopType)
     Button {
       backend = .nod
     } label: {
       Text(entry.label)
       Text(
         entry.note
-          ?? start.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
+          ?? nodStart.engine.displayName
+          + (nodSignedIn.map { $0 ? " ✓" : " · not signed in" } ?? ""))
     }
     .disabled(!entry.isEnabled)
-    Menu("Model") {
-      Picker("Model", selection: $modelTier) {
-        Text("Default · \(start.model.displayName)")
-          .tag(ModelTier?.none)
-        ForEach(ModelTier.allCases, id: \.self) { tier in
-          Text(NodModelCatalog.model(for: tier, engine: start.engine).displayName)
-            .tag(ModelTier?.some(tier))
-        }
-      }
-      .pickerStyle(.inline)
+    if entry.refusal == .overSSH, let projectPath, let move = handover.open(projectPath) {
+      Button("Hand Over to Its Host…", action: move)
     }
-    .disabled(!entry.isEnabled)
   }
 }
 
@@ -80,6 +69,8 @@ struct AgentMenuSection: Equatable {
     let isEnabled: Bool
     /// The capability that's missing for this loop type, e.g. "no sub-agents".
     let note: String?
+    /// Why it cannot run in this project, whatever the loop type.
+    var refusal: NodAvailability.Refusal?
 
     var label: String { backend.displayName }
   }
@@ -111,7 +102,8 @@ struct AgentMenuSection: Equatable {
             let isEnabled = refusal == nil && backend.canHost(loopType)
             return Entry(
               backend: backend, isEnabled: isEnabled,
-              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType))
+              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType),
+              refusal: refusal)
           })
     }
   }
@@ -124,14 +116,6 @@ struct AgentMenuSection: Equatable {
     case .composite: return "no sub-agents"
     case .sketch, .turnBased: return "can't host this type"
     }
-  }
-
-  /// "Nod · Sonnet" for Nod, whose model is part of the choice; the CLI's name otherwise.
-  static func label(
-    backend: CLISessionBackendKind, tier: ModelTier?, loopType: LoopType, nod: NodSettings
-  ) -> String {
-    guard backend == .nod else { return backend.displayName }
-    return "Nod · " + nod.start(for: loopType, tier: tier).model.displayName
   }
 }
 
@@ -151,6 +135,14 @@ extension NodStart {
       let missing = NodModelCatalog.copilotModel(id: id).displayName
       return String(
         localized: "Starts with \(start). Your default, \(missing), is not offered at the moment.")
+    case .choiceUnusable(let chosen, let obstacle):
+      let why =
+        obstacle == .off
+        ? String(localized: "is switched off")
+        : obstacle == .needsAPerson
+          ? String(localized: "works only while you are present")
+          : String(localized: "is not signed in")
+      return String(localized: "Starts with \(start). \(chosen.title), your default, \(why).")
     case .lastPickUnusable(let last, let obstacle):
       switch obstacle {
       case .off:

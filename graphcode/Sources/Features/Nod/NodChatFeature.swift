@@ -34,6 +34,13 @@ struct NodChatFeature {
     var quotes: [NodQuote] = []
     /// Set for a side chat.
     var side: NodSideContext?
+    /// Set when another machine runs this loop. No path in the chat is one of this Mac then.
+    var hosted: NodHostedLoop?
+    /// Why the machine that runs the loop cannot be asked right now.
+    var hostAway: String?
+    /// What a person added here. Only these files are ever sent to a host: its log names files
+    /// too, and must not be able to ask for one of this Mac.
+    var filesAddedHere: Set<String> = []
     /// Loops and files `@` can name, supplied by whoever knows the graph.
     var mentionCandidates: [NodMention] = []
     /// The folder this chat works in.
@@ -54,6 +61,8 @@ struct NodChatFeature {
     var commentingHunkID: String?
     var hunkComment = ""
     var sendError: String?
+    /// Drafts sent from here, by id, before the log says so.
+    var sentDrafts: [String: Date] = [:]
     var card = NodCardDraft()
     /// Plans as the person left them.
     var planEdits: [String: NodEditablePlan] = [:]
@@ -61,6 +70,10 @@ struct NodChatFeature {
     var startingPlans: Set<String> = []
     /// What "Always allow" was agreed to cover, by ask, until the runtime has taken it.
     var rulesToKeep: [String: [String]] = [:]
+    /// What "Always" has left behind, by `PermissionCard.key`.
+    var keptAlways: [String: NodKeptAlways] = [:]
+    /// The key that answered a permission last, and when it was last pressed.
+    var answerKey: NodAnswerKey?
     var editingQueued: NodQueuedEdit?
     var editingMessage: NodMessageEdit?
     /// Older versions that are shown, by the number of the first turn that had the message.
@@ -73,6 +86,10 @@ struct NodChatFeature {
     var signInEngine: NodEngine?
     /// The model picked together with it.
     var signInModel: String?
+    var signInLevel: NodEffort?
+    /// Another provider's model, picked in the menu that is still open.
+    var pendingPick: NodPick?
+    var favorites: [NodModelChoice] = []
     var engineOffers: [NodEngineOffer] = []
     /// Settings as they were when the model menu opened.
     var defaults: NodSettings?
@@ -107,27 +124,6 @@ struct NodChatFeature {
       self.goal = goal
     }
 
-    var menu: NodComposerMenu? {
-      guard let trigger else { return nil }
-      var menu = NodComposerMenu.make(
-        trigger, candidates: mentionCandidates, files: files, recentFiles: recentFiles)
-      menu?.index = menuIndex
-      return menu
-    }
-
-    /// The files Nod changed last, offered before anything is typed after `@`.
-    private var recentFiles: [String] {
-      var found: [String] = []
-      for turn in transcript.turns.reversed() {
-        for case .hunk(let card) in turn.items.reversed()
-        where !found.contains(card.staged.file) {
-          found.append(card.staged.file)
-          if found.count == 4 { return found }
-        }
-      }
-      return found
-    }
-
     /// Stopping the runtime now would lose something.
     var isBusy: Bool { isSending || transcript.hasWork }
     /// A message is on its way to the runtime, or taken and not in the log yet.
@@ -145,6 +141,7 @@ struct NodChatFeature {
   enum Action: Equatable {
     case task
     case eventsReceived([NodEventRecord])
+    case hostNews(NodHostNews)
 
     case draftChanged(String)
     /// ⏎ — waits for the running turn to end.
@@ -170,7 +167,7 @@ struct NodChatFeature {
     case attachmentAdded(NodAttachment)
     case attachmentRemoved(Int)
     case quoteRemoved(Int)
-    case modelChosen(String)
+    case modelMenu(NodModelMenuAction)
 
     case foldChanged(id: String, isOpen: Bool)
     case compactedToggled
@@ -206,13 +203,10 @@ struct NodChatFeature {
     case delegate(Delegate)
   }
 
-  /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
-  /// one of these greys its action out instead of showing an error.
-  static let gatedCommands: Set<String> = ["fork", "sendDraft", "runPlan"]
-
-  private enum CancelID { case events }
+  enum CancelID { case events }
 
   @Dependency(\.nodClient) var nodClient
+  @Dependency(\.nodHostClient) var nodHostClient
   @Dependency(\.nodSettings) var nodSettings
   @Dependency(\.nodFiles) var nodFiles
   @Dependency(\.nodAnnouncer) var nodAnnouncer
@@ -226,6 +220,17 @@ struct NodChatFeature {
   var body: some ReducerOf<Self> {
     Reduce { state, action in
       switch action {
+      case .task where state.hosted != nil:
+        return followHost(state)
+
+      case .hostNews(.away(let reason)):
+        state.hostAway = reason
+        return .none
+
+      case .hostNews(.records(let records, let isWhole)):
+        if isWhole { state.isReplaying = true }
+        return .send(.eventsReceived(records))
+
       case .task:
         let directory = state.stateDirectory
         state.isReplaying = true
@@ -256,6 +261,11 @@ struct NodChatFeature {
             before: state.transcript, after: transcript, records: records)
         if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
           state.isContextNoticeDismissed = false
+        }
+        // Asks are numbered from the start in each run, so nothing chosen for one may meet another.
+        if transcript.runs != state.transcript.runs {
+          state.card = NodCardDraft()
+          state.rulesToKeep = [:]
         }
         state.transcript = transcript
         state.followQueue()
@@ -336,6 +346,7 @@ struct NodChatFeature {
       case .attachmentAdded(let attachment):
         guard !state.attachments.contains(attachment) else { return .none }
         state.attachments.append(attachment)
+        if attachment.kind != .loopTranscript { state.filesAddedHere.insert(attachment.reference) }
         return .none
 
       case .attachmentRemoved(let index):
@@ -348,8 +359,8 @@ struct NodChatFeature {
         state.quotes.remove(at: index)
         return .none
 
-      case .modelChosen(let model):
-        return command(.setModel(.init(model: model)), state)
+      case .modelMenu(let action):
+        return modelMenuAction(&state, action)
 
       case .foldChanged(let id, let isOpen):
         state.folds[id] = isOpen
@@ -402,7 +413,7 @@ struct NodChatFeature {
         return command(.runPlan(.init(planID: planID, steps: steps, mode: .here)), state)
 
       case .sendDraftTapped(let draftID, let text):
-        return command(.sendDraft(.init(draftID: draftID, text: text)), state)
+        return sendDraft(&state, draftID, text)
 
       case .compactNowTapped:
         return command(.compact, state)
@@ -435,23 +446,7 @@ struct NodChatFeature {
         return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 
       case .commandFinished(.failed(let command, let error)):
-        state.isStartingRuntime = false
-        if case .rejected = error, Self.gatedCommands.contains(command.type) {
-          state.unavailableCommands.insert(command.type)
-          return .none
-        }
-        if case .send(let unsent) = command {
-          state.messagesExpected -= 1
-          restore(unsent, in: &state)
-        }
-        if case .editMessage = command {
-          state.messagesExpected -= 1
-          state.editingMessage?.isSending = false
-        }
-        if case .holdQueued = command { state.endQueuedEdit() }
-        state.card.answered = nil
-        state.sendError = error.localizedDescription
-        return .none
+        return commandFailed(command, error, &state)
 
       case .delegate:
         return .none
@@ -518,6 +513,10 @@ extension NodChatFeature.State {
 }
 
 extension NodChatFeature {
+  /// Commands the runtime refuses until the graph layer behind them ships. A refusal of
+  /// one of these greys its action out instead of showing an error.
+  static let gatedCommands: Set<String> = ["fork", "runPlan"]
+
   static let continueText = "Continue from where you stopped."
 
   /// A list of files is read again once it is this old, when `@` is typed.
@@ -554,7 +553,7 @@ extension NodChatFeature {
       return signedIn(&state)
 
     case .signInTapped:
-      state.isSigningIn = true
+      state.isSigningIn = state.hosted == nil
       return .none
 
     case .settingsTapped:
@@ -589,6 +588,7 @@ extension NodChatFeature {
 
     case .mentionsSupplied(let candidates, let directory):
       state.mentionCandidates = candidates
+      guard state.hosted == nil else { return .none }
       let isFresh =
         state.files?.directory == directory
         && state.filesReadAt.map { now.timeIntervalSince($0) < Self.filesAge } == true
@@ -614,11 +614,27 @@ extension NodChatFeature {
 
   func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
     let directory = state.stateDirectory
+    let (hosted, added) = (state.hosted, state.filesAddedHere)
+    let keep = hosted == nil ? [] : rulesToKeep(after: command, state)
     return .run { [clock] send in
+      var delivered = command
+      if let hosted {
+        do {
+          delivered = try await sendingFiles(of: command, addedHere: added, to: hosted)
+        } catch {
+          await send(
+            .commandFinished(.failed(command, .rejected(error.localizedDescription))))
+          return
+        }
+      }
       var lastError = NodControlError.unreachable("no reply")
       for attempt in 0..<Self.runtimeWaitAttempts {
         do {
-          try await nodClient.send(directory, command)
+          if let hosted {
+            try await nodHostClient.send(hosted, delivered, keep)
+          } else {
+            try await nodClient.send(directory, command)
+          }
           await send(.commandFinished(.sent(command)))
           return
         } catch let error as NodControlError {
@@ -648,10 +664,13 @@ extension NodChatFeature {
 extension NodTranscript {
   fileprivate var hasCompacted: Bool { turns.contains(where: \.isCompacted) }
 
-  func ask(id: String) -> NodEvent.PermissionAsked? {
+  func ask(id: String) -> NodEvent.PermissionAsked? { permission { $0.ask.askID == id }?.ask }
+
+  /// The newest one.
+  func permission(where matches: (PermissionCard) -> Bool) -> PermissionCard? {
     for turn in turns.reversed() {
       for item in turn.items.reversed() {
-        if case .permission(let card) = item, card.ask.askID == id { return card.ask }
+        if case .permission(let card) = item, matches(card) { return card }
       }
     }
     return nil

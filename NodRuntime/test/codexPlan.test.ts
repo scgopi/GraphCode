@@ -99,6 +99,7 @@ describe("the plan's sign-in", () => {
     expect(said("notEligible")).toContain("does not let this ChatGPT account");
     expect(said("refused", { code: "x_y" })).toContain("OpenAI's reason: x_y.");
     expect(failureFor({ problem: "noPlan" }).kind).toBe("signInExpired");
+    expect(failureFor({ problem: "usedUp", until: "2027-01-01T09:00:00Z" })).toMatchObject({ usedUp: true, until: "2027-01-01T09:00:00Z" });
   });
 });
 
@@ -186,7 +187,7 @@ describe.skipIf(!fits)("the real Codex on the plan", () => {
     ]);
     await c.runtime.start("hi");
     await c.runtime.whenIdle();
-    expect(c.of("failure").map((f) => f.message)).toEqual([failureFor({ problem: "usedUp" }).message]);
+    expect(c.of("failure").map((f) => [f.message, f.usedUp])).toEqual([[failureFor({ problem: "usedUp" }).message, true]]);
     expect(c.model.requests).toHaveLength(1);
     await c.say("again");
     expect(c.of("turnEnded").at(-1)?.summary).toBe("fine");

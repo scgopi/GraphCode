@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Engine } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { PresenceReporter } from "../src/presence";
+import type { Json } from "../src/mcp/daemon";
 import type { NodEventRecord, NodHunkDecision, NodPermissionDecision } from "../src/protocol";
 import { NodRuntime, type RuntimeOptions } from "../src/runtime";
 import { defaultSettings, type NodSettings } from "../src/settings";
@@ -67,4 +68,18 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
       await runtime.whenIdle();
     },
   };
+}
+
+/** Options for a chat whose project has a second loop, Pricing, and what the daemon was told. */
+export function besidePricing() {
+  const [me, pricing] = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"];
+  const loop = (id: string, title: string) => ({ id, title, loopType: "goalBased", state: { running: {} } });
+  const commands: Json[] = [];
+  const daemon = {
+    snapshot: async () => ({ nodes: [loop(me, "Monetization"), loop(pricing, "Pricing")], edges: [] }),
+    mailbox: async () => ({ posts: [] }),
+    graphCommand: async (_: string, command: Json) => void commands.push(command),
+  };
+  const wentOut = (text: string) => [{ messageNode: { _0: pricing, text, from: me, followUp: true } }];
+  return { commands, wentOut, options: { nodeID: me, projectPath: "/work/repo", daemon } };
 }

@@ -156,6 +156,9 @@ struct HandoverOnHost: HandoverHost {
     // The check is behind the ramp, and taking a project back must not be.
     let check =
       record.direction == .toHost ? try await setup(record) { try await $0.check() } : nil
+    if let check {
+      UnfitHosts.note(check.refusal, of: try location(record), in: supportDirectory)
+    }
     let answer =
       if let check { check.answer } else { try await setup(record) { try await $0.status() } }
     let (path, owner) = try await setup(record) { try await $0.record() }

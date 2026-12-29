@@ -51,6 +51,7 @@ struct NodTranscript: Equatable {
     case goalCheck(NodEvent.GoalCheck)
     case plan(PlanCard)
     case mailDraft(NodEvent.MailDraft)
+    case mailSent(SentMail)
     case thought(Thought)
     case checklist(NodEvent.Checklist)
     case helpers(HelperGroup)
@@ -73,6 +74,7 @@ struct NodTranscript: Equatable {
       case .question(let card): return "question:\(card.asked.askID)"
       case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
+      case .mailSent(let sent): return "sent:\(sent.mail.messageID)"
       }
     }
   }
@@ -107,6 +109,14 @@ struct NodTranscript: Equatable {
     var decidedAt: Date?
     /// The turn ended before anybody answered.
     var isDropped = false
+    /// Which run of the runtime asked. Each one counts its asks from the start.
+    var run = 0
+    /// "Always" was taken back.
+    var isForgotten = false
+    /// The run that kept the answer has ended.
+    var isOver = false
+
+    var key: String { "\(run):\(ask.askID)" }
   }
 
   struct AutoDecision: Equatable {
@@ -115,7 +125,13 @@ struct NodTranscript: Equatable {
     var decided: NodEvent.PermissionDecided
   }
 
+  struct SentMail: Equatable {
+    var mail: NodEvent.MailSent
+    var at: Date
+  }
+
   private(set) var session: Session?
+  private(set) var runs = 0
   var turns: [Turn] = []
   /// What the chat went back over, by the number of its first turn.
   private(set) var replaced: [Int: [Turn]] = [:]
@@ -171,6 +187,11 @@ struct NodTranscript: Equatable {
     if record.seq <= lastSeq {
       guard case .sessionStarted = record.event, record.at > lastAt else { return }
     }
+    // Another conversation in the same process: what was answered still holds.
+    if case .sessionStarted(let started) = record.event, started.sameRun != true {
+      runs += 1
+      endAnswers()
+    }
     lastSeq = record.seq
     lastAt = max(lastAt, record.at)
 
@@ -203,6 +224,7 @@ struct NodTranscript: Equatable {
     case .toolResult(let result): resolveTool(result)
     case .hunkResolved(let resolved): resolveHunk(resolved)
     case .permissionResolved(let resolved): resolvePermission(resolved)
+    case .permissionForgotten(let forgotten): forgetPermission(forgotten)
     case .planResolved, .questionResolved, .conflictResolved, .helperText: resolveCard(event)
     default: return false
     }
@@ -220,7 +242,8 @@ struct NodTranscript: Equatable {
     case .toolCall(let call):
       append(.tool(ToolCard(call: call, startedAt: lastAt)), toTurn: call.turn)
     case .hunkStaged(let staged): append(.hunk(HunkCard(staged: staged)), toTurn: staged.turn)
-    case .permissionAsked(let ask): append(.permission(PermissionCard(ask: ask)), toTurn: openTurn)
+    case .permissionAsked(let ask):
+      append(.permission(PermissionCard(ask: ask, run: runs)), toTurn: openTurn)
     case .permissionDecided(let decided):
       append(.autoDecision(AutoDecision(seq: lastSeq, decided: decided)), toTurn: openTurn)
     case .goalCheck(let check): recordGoalCheck(check)
@@ -233,6 +256,7 @@ struct NodTranscript: Equatable {
     case .conflictAsked(let asked):
       append(.conflict(ConflictCard(asked: asked)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)
+    case .mailSent(let mail): recordSent(SentMail(mail: mail, at: lastAt), inTurn: openTurn)
     default: break
     }
   }
@@ -327,19 +351,6 @@ struct NodTranscript: Equatable {
       }
       card.resolution = resolved
       item = .hunk(card)
-      return true
-    }
-  }
-
-  private mutating func resolvePermission(_ resolved: NodEvent.PermissionResolved) {
-    let decidedAt = lastAt
-    updateItems { item in
-      guard case .permission(var card) = item, card.ask.askID == resolved.askID else {
-        return false
-      }
-      card.decision = resolved.decision
-      card.decidedAt = decidedAt
-      item = .permission(card)
       return true
     }
   }

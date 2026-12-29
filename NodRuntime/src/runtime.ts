@@ -14,12 +14,14 @@ import {
   sendDraft,
   type GraphDaemon,
   type GraphcodeToolContext,
+  type MailDraftEvent,
   type MessagePolicy,
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
+import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
 import { firstTurnLeftOut, isUnanswered, personWords, readPast, readWords, readWork, type Past } from "./past";
 import { kept as keptWords, limitsOf, type Said } from "./personWords";
@@ -61,6 +63,8 @@ export interface RuntimeOptions {
   log: EventLog;
   presence: PresenceReporter;
   model?: string;
+  /** Saved or picked before the chat began. */
+  level?: NodEffort;
   goal?: string;
   briefing?: string;
   resume?: string;
@@ -98,7 +102,10 @@ interface Kept {
   model?: string;
   /** What the chat ran on without anyone choosing it there. */
   startedOn?: string;
-  effort?: NodEffort;
+  /** What somebody picked for this chat. */
+  pickedLevel?: NodEffort;
+  /** What the engine was last told, which it can be started with again. */
+  level?: NodEffort;
   mode?: NodMode;
   note?: string;
   isCopy?: boolean;
@@ -107,10 +114,13 @@ interface Kept {
 
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
-const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
+const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
+
+const MESSAGES_NOTE = "To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
 const CONTEXT_COMPACT_AT = 0.95;
 const ENGINE_END_MS = 300;
+const LEVEL_MS = 5000;
 
 /**
  * One Nod session: turns run one at a time off a queue, every engine report becomes an
@@ -174,11 +184,15 @@ export class NodRuntime {
   /** The chat's own temporary folder. */
   private scratch?: string;
   private readonly graph: GraphcodeToolContext;
-  /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
-  private drafts = new Map<string, string>();
+  /** Drafts on their way, by id: a second press waits for the first. */
+  private readonly sendingDrafts = new Map<string, Promise<void>>();
   private mode: NodMode = "work";
-  private effort?: NodEffort;
-  private efforts: NodEffort[] = [];
+  private pickedLevel?: NodEffort;
+  private level?: NodEffort;
+  /** Undefined until the engine says. */
+  private levels?: NodEffort[];
+  private settling?: Promise<void>;
+  private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
   private plans = 0;
   private openPlan?: Plan;
@@ -221,10 +235,7 @@ export class NodRuntime {
       daemon: projectPath ? (options.daemon ?? daemonClient()) : noProject,
       messagesOtherLoops: options.messagesOtherLoops ?? (() => settings.messagesOtherLoops),
       allowsMessage: (to, text) => this.gate.allowsMessage(to, text),
-      emit: (draft) => {
-        this.drafts.set(draft.draftID, draft.toNodeID);
-        log.append(draft);
-      },
+      emit: (event) => void log.append(event),
       ...(this.unattended ? {} : { propose: (plan: ProposedPlan) => this.propose(plan) }),
     };
     this.claims = new EditClaims(options.stateDir, cwd, options.nodeID, Boolean(options.sideChat));
@@ -270,7 +281,8 @@ export class NodRuntime {
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
     this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     this.chosenModel = kept.model;
-    this.effort = kept.effort ?? inherit?.fork?.effort;
+    this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
+    this.level = resume ? kept.level : inherit?.fork?.effort;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
@@ -281,14 +293,14 @@ export class NodRuntime {
       const notes = [
         ANSWER_FORMAT,
         this.scratch ? scratchNote(this.scratch) : undefined,
-        this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
+        this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
       return engine.start({
         cwd,
         // "default" is what an engine calls a model it was never given.
         model: this.isModelOpen ? undefined : model,
-        effort: this.effort,
+        effort: this.level,
         resume,
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
@@ -325,7 +337,7 @@ export class NodRuntime {
     });
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
-    void this.readEfforts();
+    void this.settleLevel();
     presence.sessionID(nodeID, session.conversationID, cwd);
     void presence.presence("idle");
     for (const { id, text, attachments, fromNodeID } of first) log.append({ type: "userMessage", id, text, delivery: "queue", attachments, fromNodeID });
@@ -414,17 +426,19 @@ export class NodRuntime {
       case "resolvePermission":
         this.gate.resolve(command.askID, command.decision, "person");
         return;
+      case "forgetPermission":
+        this.gate.forget(command.kind, command.subject);
+        return;
       case "runPlan":
         this.runPlan(command);
         return;
       case "fork":
         throw new Error("fork is not supported by this runtime yet");
       case "sendDraft": {
-        const toNodeID = this.drafts.get(command.draftID) ?? this.loggedDraftTarget(command.draftID);
-        if (!toNodeID) throw new Error(`no mail draft ${command.draftID}`);
-        await sendDraft(this.graph, { toNodeID, text: command.text });
-        this.drafts.delete(command.draftID);
-        return;
+        const { draftID, text } = command;
+        const sending = this.sendingDrafts.get(draftID) ?? this.sendOnce(draftID, text).finally(() => this.sendingDrafts.delete(draftID));
+        this.sendingDrafts.set(draftID, sending);
+        return sending;
       }
       case "compact":
         if (this.busy) this.compactRequested = true;
@@ -437,13 +451,10 @@ export class NodRuntime {
         this.isModelOpen = false;
         this.writeConversation();
         this.sayOptions();
-        await this.readEfforts();
+        await this.settleLevel();
         return;
       case "setEffort":
-        await this.options.engine.setEffort(command.effort);
-        this.effort = command.effort;
-        this.writeConversation();
-        this.sayOptions();
+        await this.pickLevel(command.effort);
         return;
       case "setMode":
         if (this.unattended && command.mode === "plan") throw new Error("nobody is here to approve a plan");
@@ -617,7 +628,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -749,6 +760,7 @@ export class NodRuntime {
   /** The process ends, which is no stop: the queue and the turn at work are there after a resume. */
   async close(): Promise<void> {
     this.closed = true;
+    this.closing.resolve();
     if (this.busy) await this.interruptTurn();
     await this.running;
     await this.options.engine.close();
@@ -760,6 +772,11 @@ export class NodRuntime {
     this.running = (async () => {
       // A message being changed keeps its place, so what is behind it waits too.
       while (this.queue.length > 0 && !this.queue[0]!.held && !this.closed) {
+        // The first message must not go out on another level than the one shown.
+        if (this.settling) {
+          await Promise.race([this.settling, this.closing.promise]);
+          continue;
+        }
         const next = this.queue.shift()!;
         await this.runTurn(next);
       }
@@ -865,6 +882,7 @@ export class NodRuntime {
     this.runCostBaseline -= this.costSoFar;
     if (this.current) this.current.costBaseline = this.runCostBaseline;
     this.adopt(opened, opened.conversationID === this.conversationID);
+    await this.settleLevel();
   }
 
   private async checkGoal(turn: number, lastMessage: string): Promise<void> {
@@ -1123,11 +1141,42 @@ export class NodRuntime {
     this.sayOptions();
   }
 
-  private async readEfforts(): Promise<void> {
-    const efforts = await this.options.engine.efforts().catch(() => []);
-    if (this.closed || efforts.join() === this.efforts.join()) return;
-    this.efforts = efforts;
+  private async pickLevel(picked: NodEffort): Promise<void> {
+    const before = this.pickedLevel;
+    this.pickedLevel = picked;
+    await this.settleLevel();
+    const isDone = this.level === (this.levels ? levelFor(picked, this.levels) : picked);
+    if (!isDone) this.pickedLevel = before;
+    this.writeConversation();
     this.sayOptions();
+    if (!isDone) throw new Error("The thinking level could not be changed. Try again.");
+  }
+
+  /** Puts the engine on the level this chat should have, one change at a time. */
+  private settleLevel(): Promise<void> {
+    const settling = (this.settling ?? Promise.resolve())
+      .then(() => this.settle())
+      .catch(() => {})
+      .finally(() => {
+        if (this.settling === settling) this.settling = undefined;
+      });
+    return (this.settling = settling);
+  }
+
+  private async settle(): Promise<void> {
+    const { engine } = this.options;
+    const levels = await within(engine.efforts(), LEVEL_MS);
+    if (this.closed) return;
+    const isNews = (levels ?? []).join() !== (this.levels ?? []).join();
+    this.levels = levels;
+    // What the engine cannot speak for is taken at the person's word.
+    const level = levels ? levelFor(this.pickedLevel, levels) : (this.pickedLevel ?? this.level);
+    const isChange = level !== this.level && (await within(engine.setEffort(level).then(() => true), LEVEL_MS)) === true;
+    if (isChange) {
+      this.level = level;
+      this.writeConversation();
+    }
+    if (!this.closed && (isNews || isChange)) this.sayOptions();
   }
 
   private sayOptions(): void {
@@ -1135,8 +1184,10 @@ export class NodRuntime {
       type: "options",
       model: this.model,
       mode: this.mode,
-      ...(this.effort ? { effort: this.effort } : {}),
-      efforts: this.efforts,
+      ...(this.level ? { effort: olderLevel(this.level), level: this.level } : {}),
+      efforts: olderLevels(this.levels ?? []),
+      ...(this.levels ? { levels: this.levels } : {}),
+      ...(this.pickedLevel ? { pickedLevel: this.pickedLevel } : {}),
       commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
         (c) => c !== "setMode" || !this.unattended,
       ),
@@ -1281,16 +1332,21 @@ export class NodRuntime {
     this.runFailed = true;
     this.current = undefined;
     this.writeConversation();
-    this.options.log.append({ type: "failure", kind: failure.kind, message: failure.message });
+    this.options.log.append({ type: "failure", ...failure });
   }
 
-  /** A draft from before a resume is only in the log. */
-  private loggedDraftTarget(draftID: string): string | undefined {
-    let target: string | undefined;
-    eachRecord<NodEvent>(this.options.log.path, new Set(["mailDraft"]), (event) => {
-      if (event.type === "mailDraft" && event.draftID === draftID) target ??= event.toNodeID;
+  private async sendOnce(draftID: string, text: string): Promise<void> {
+    let draft: MailDraftEvent | undefined;
+    let isSent = false;
+    eachRecord<NodEvent>(this.options.log.path, new Set(["mailDraft", "mailSent"]), (event) => {
+      if (event.type === "mailDraft" && event.draftID === draftID) draft ??= event;
+      if (event.type === "mailSent" && event.messageID === draftID) isSent = true;
     });
-    return target;
+    if (!draft) throw new Error(`no mail draft ${draftID}`);
+    if (isSent) return;
+    const { toNodeID, inReplyTo } = draft;
+    const isUnconfirmed = await sendDraft(this.graph, { toNodeID, text });
+    this.options.log.append({ type: "mailSent", messageID: draftID, toNodeID, inReplyTo, text, isUnconfirmed });
   }
 
   /** What was chosen in this chat before its process ended. */
@@ -1303,7 +1359,7 @@ export class NodRuntime {
       return {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
         ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
-        ...(efforts.includes(saved.effort as NodEffort) ? { effort: saved.effort as NodEffort } : {}),
+        ...keptLevels(saved),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
@@ -1340,7 +1396,9 @@ export class NodRuntime {
       isModelOpen: this.isModelOpen,
       conversationID: this.conversationID,
       ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
-      ...(this.effort ? { effort: this.effort } : {}),
+      ...(this.pickedLevel ? { effort: olderLevel(this.pickedLevel), pickedLevel: this.pickedLevel } : {}),
+      // Told apart from a file that never had one: this model does not take the picked level.
+      ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
@@ -1418,4 +1476,24 @@ function steerText({ text, attachments }: Steer, cwd: string): string {
       : `Attached ${a.kind}: ${resolve(cwd, a.reference)}`,
   );
   return [text, ...notes].filter(Boolean).join("\n");
+}
+
+/** Without `level` the file is from 0.1.94-beta4 or before, whose `effort` was picked and sent as it was. */
+function keptLevels(saved: Record<string, unknown>): Pick<Kept, "pickedLevel" | "level"> {
+  const named = (value: unknown) => efforts.find((level) => level === value);
+  const picked = named(saved.pickedLevel) ?? named(saved.effort);
+  return { pickedLevel: picked, level: saved.level === undefined ? picked : named(saved.level) };
+}
+
+/** Undefined when it fails or takes too long: a level is never worth holding a message for. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => void (timer = setTimeout(resolve, ms, undefined)));
+  try {
+    return await Promise.race([work, late]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }

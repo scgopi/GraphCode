@@ -19,7 +19,7 @@ public enum NodControlClient {
 
   /// Bounds both the write and the reply. A runtime wedged mid-turn must not hold the
   /// daemon's delivery, which falls back to typing the message instead.
-  static let timeout: TimeInterval = 2
+  public static let timeout: TimeInterval = 2
 
   public static func send(_ command: NodCommand, toNodeID nodeID: UUID) async -> Result<
     Void, Failure
@@ -27,15 +27,15 @@ public enum NodControlClient {
     await send(command, socketPath: NodRuntimeLocator.controlSocket(forNodeID: nodeID).path)
   }
 
-  public static func send(_ command: NodCommand, socketPath: String) async -> Result<
-    Void, Failure
-  > {
+  public static func send(
+    _ command: NodCommand, socketPath: String, timeout: TimeInterval = NodControlClient.timeout
+  ) async -> Result<Void, Failure> {
     guard var line = try? NodProtocol.makeEncoder().encode(command) else {
       return .failure(.malformedReply)
     }
     line.append(UInt8(ascii: "\n"))
     let request = line
-    return await Task.detached { exchange(request, socketPath: socketPath) }.value
+    return await Task.detached { exchange(request, socketPath: socketPath, timeout: timeout) }.value
   }
 
   static func parseReply(_ data: Data) -> Result<Void, Failure> {
@@ -46,7 +46,9 @@ public enum NodControlClient {
   }
 
   #if canImport(Darwin) || canImport(Glibc)
-    private static func exchange(_ request: Data, socketPath: String) -> Result<Void, Failure> {
+    private static func exchange(
+      _ request: Data, socketPath: String, timeout: TimeInterval
+    ) -> Result<Void, Failure> {
       guard FileManager.default.fileExists(atPath: socketPath) else {
         return .failure(.unreachable)
       }
@@ -116,7 +118,9 @@ public enum NodControlClient {
       return parseReply(Data(line))
     }
   #else
-    private static func exchange(_ request: Data, socketPath: String) -> Result<Void, Failure> {
+    private static func exchange(
+      _ request: Data, socketPath: String, timeout: TimeInterval
+    ) -> Result<Void, Failure> {
       .failure(.unreachable)
     }
   #endif

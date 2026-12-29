@@ -51,7 +51,10 @@ public struct DaemonConnectionSession: Sendable {
     /// For a daemon that owns projects for a Mac.
     public var forHost: Policy {
       var copy = self
-      copy.capabilities = (copy.capabilities ?? []) + [ClientCapability.nodV1.rawValue]
+      copy.capabilities =
+        (copy.capabilities ?? []) + [
+          ClientCapability.nodV1.rawValue, ClientCapability.nodChatV1.rawValue,
+        ]
       return copy
     }
   }

@@ -54,14 +54,86 @@ extension NodChatFeature {
   /// makes it outlive the run. What is no command has no list to land in.
   func persistAlwaysAllow(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
     guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
-      let ask = state.transcript.ask(id: resolved.askID)
+      let card = state.transcript.permission(where: { $0.ask.askID == resolved.askID })
     else { return .none }
-    let agreed = state.rulesToKeep.removeValue(forKey: resolved.askID)
-    let patterns =
-      agreed ?? (ask.kind == .shell ? NodAlwaysRule.rules(for: ask).first?.patterns ?? [] : [])
-    return .run { [project = state.projectPath] _ in
-      for pattern in patterns { await nodSettings.addAllowlistPattern(pattern, project) }
+    let patterns = rulesToKeep(after: command, state)
+    state.rulesToKeep.removeValue(forKey: resolved.askID)
+    // A host keeps its own list, and has been sent these with the command. What it added is not
+    // known here, so there is nothing to offer to undo.
+    guard state.hosted == nil else { return .none }
+    let rules = NodAlwaysRule.rules(for: card.ask)
+    var kept = NodKeptAlways(rule: rules.first { $0.patterns == patterns })
+    return .run { [project = state.projectPath] send in
+      for pattern in patterns {
+        if let receipt = await nodSettings.addAllowlistPattern(pattern, project) {
+          kept.receipts.append(receipt)
+        }
+      }
+      await send(.card(.alwaysKept(card.key, kept)))
     }
+  }
+
+  func commandFailed(_ command: NodCommand, _ error: NodControlError, _ state: inout State)
+    -> Effect<Action>
+  {
+    state.isStartingRuntime = false
+    if case .rejected = error, Self.gatedCommands.contains(command.type) {
+      state.unavailableCommands.insert(command.type)
+      return .none
+    }
+    if case .send(let unsent) = command {
+      state.messagesExpected -= 1
+      restore(unsent, in: &state)
+    }
+    if case .editMessage = command {
+      state.messagesExpected -= 1
+      state.editingMessage?.isSending = false
+    }
+    if case .holdQueued = command { state.endQueuedEdit() }
+    if case .sendDraft(let draft) = command { state.sentDrafts[draft.draftID] = nil }
+    if case .resolvePermission(let resolved) = command {
+      state.rulesToKeep[resolved.askID] = nil
+    }
+    state.card.answered = nil
+    state.sendError = error.localizedDescription
+    return .none
+  }
+
+  func rulesToKeep(after command: NodCommand, _ state: State) -> [String] {
+    guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
+      let ask = state.transcript.ask(id: resolved.askID)
+    else { return [] }
+    return state.rulesToKeep[resolved.askID]
+      ?? (ask.kind == .shell ? NodAlwaysRule.rules(for: ask).first?.patterns ?? [] : [])
+  }
+
+  func followHost(_ state: State) -> Effect<Action> {
+    guard let hosted = state.hosted else { return .none }
+    return .run { send in
+      for await news in nodHostClient.news(hosted) { await send(.hostNews(news)) }
+    }
+    .cancellable(id: CancelID.events, cancelInFlight: true)
+  }
+
+  /// `command` with the files it carries copied to the host, and named as they are there.
+  func sendingFiles(
+    of command: NodCommand, addedHere: Set<String>, to hosted: NodHostedLoop
+  ) async throws -> NodCommand {
+    var command = command
+    var attachments = command.attachments
+    guard attachments.contains(where: { addedHere.contains($0.reference) }) else { return command }
+    for index in attachments.indices where addedHere.contains(attachments[index].reference) {
+      attachments[index].reference = try await nodHostClient.put(
+        hosted, URL(fileURLWithPath: attachments[index].reference))
+    }
+    command.attachments = attachments
+    return command
+  }
+
+  func sendDraft(_ state: inout State, _ draftID: String, _ text: String) -> Effect<Action> {
+    guard state.sentDrafts[draftID] == nil else { return .none }
+    state.sentDrafts[draftID] = now
+    return command(.sendDraft(.init(draftID: draftID, text: text)), state)
   }
 
   /// A message that never arrived goes back ahead of whatever was typed since.

@@ -10,13 +10,13 @@ import { ClaudeEngine, toolRequest as claudeToolRequest } from "../src/claudeEng
 import { CopilotEngine, toolRequest as copilotToolRequest } from "../src/copilotEngine";
 import type { ToolRequest, TurnCallbacks } from "../src/engine";
 import { EventLog } from "../src/eventLog";
-import { createGraphcodeTools, type GraphDaemon, type MailDraftEvent, type MessagePolicy } from "../src/mcp";
+import { createGraphcodeTools, MayHaveArrived, type GraphDaemon, type MailDraftEvent, type MailSentEvent, type MessagePolicy } from "../src/mcp";
 import type { Json } from "../src/mcp/daemon";
 import { loadProjectMcpServers, type McpMount } from "../src/mcpServers";
 import { PermissionGate } from "../src/permissions";
 import { PresenceReporter } from "../src/presence";
 import type { NodEventRecord } from "../src/protocol";
-import { NodRuntime } from "../src/runtime";
+import { NodRuntime, type RuntimeOptions } from "../src/runtime";
 import { defaultSettings, loadSettings } from "../src/settings";
 import { FakeEngine, until } from "./fakeEngine";
 
@@ -58,16 +58,17 @@ const projectServers = {
 function mount(policy: MessagePolicy, disabled: string[] = []) {
   const daemon = new FakeDaemon();
   const drafts: MailDraftEvent[] = [];
+  const sent: MailSentEvent[] = [];
   const servers = loadProjectMcpServers(project(projectServers), disabled, { GH_TOKEN: "t", PATH_PART: "sse", LINEAR: "k" });
   const graphcode = createGraphcodeTools({
     nodeID: ME,
     projectPath: "/work/repo",
     daemon,
     messagesOtherLoops: () => policy,
-    emit: (draft) => drafts.push(draft),
+    emit: (event) => void (event.type === "mailDraft" ? drafts.push(event) : sent.push(event)),
     newID: () => "d1",
   });
-  return { mcp: { graphcode, servers } satisfies McpMount, daemon, drafts };
+  return { mcp: { graphcode, servers } satisfies McpMount, daemon, drafts, sent };
 }
 
 /** A turn's callbacks that record what the engine asks the gate. */
@@ -324,8 +325,7 @@ describe("the gate over MCP tools", () => {
 });
 
 describe("runtime", () => {
-  function runtime(engine: FakeEngine, projectPath: string | undefined, daemon: GraphDaemon) {
-    const cwd = mkdtempSync(join(tmpdir(), "nod-rtm-"));
+  function runtime(engine: FakeEngine, projectPath: string | undefined, daemon: GraphDaemon, more: Partial<RuntimeOptions> = {}, cwd = mkdtempSync(join(tmpdir(), "nod-rtm-"))) {
     const log = new EventLog(join(cwd, "events.jsonl"));
     const records: NodEventRecord[] = [];
     log.onRecord((r) => records.push(r));
@@ -341,14 +341,115 @@ describe("runtime", () => {
       projectPath,
       daemon,
       mcpServers: { github: { type: "stdio", command: "github-mcp" } },
+      ...more,
     });
-    return { rt, records };
+    return { rt, records, cwd };
   }
+
+  const drafting = { settings: { ...defaultSettings, messagesOtherLoops: "draftForMe" as const } };
+  const tool = (engine: FakeEngine, name: string) => engine.started!.mcp!.graphcode.find((t) => t.name === name)!;
+
+  test("a message goes out by itself in every mode, and the log says what was sent", async () => {
+    for (const editsInWorktree of ["reviewHunks", "auto"] as const) {
+      for (const mode of ["work", "plan"] as const) {
+        const engine = new FakeEngine();
+        const daemon = new FakeDaemon();
+        const { rt, records } = runtime(engine, "/work/repo", daemon, { settings: { ...defaultSettings, editsInWorktree } });
+        await rt.start();
+        await rt.handle({ type: "setMode", mode });
+        expect((await tool(engine, "ask").handler({ to: "Pricing", text: "free tier?" })).text).toBe("Sent to Pricing.");
+        expect(daemon.commands).toEqual([{ messageNode: { _0: PEER, text: "free tier?", from: ME, followUp: true } }]);
+        expect(records.filter((r) => r.type.startsWith("mail"))).toMatchObject([{ type: "mailSent", toNodeID: PEER, to: "Pricing", text: "free tier?" }]);
+        await rt.close();
+      }
+    }
+  });
+
+  test("a message that did not go out is not in the log as sent", async () => {
+    const engine = new FakeEngine();
+    const daemon = new FakeDaemon();
+    daemon.graphCommand = async () => {
+      throw new Error("no such loop");
+    };
+    const { rt, records } = runtime(engine, "/work/repo", daemon);
+    await rt.start();
+    expect(await tool(engine, "ask").handler({ to: "Pricing", text: "x" })).toEqual({ text: "Not sent to Pricing: no such loop.", isError: true });
+    expect(records.some((r) => r.type === "mailSent")).toBe(false);
+    await rt.close();
+  });
+
+  test("the briefing tells Nod to send with its tools and not to ask first", async () => {
+    const engine = new FakeEngine();
+    const { rt } = runtime(engine, "/work/repo", new FakeDaemon(), { briefing: "graphcode node send" });
+    await rt.start();
+    expect(engine.started!.systemAppend).toContain("They send at once, in every mode");
+    expect(engine.started!.systemAppend).toContain("Answer a message only when it asks something");
+    expect(tool(engine, "ask").description).toContain("sent at once");
+    expect(tool(engine, "handoff").description).toContain("Sent at once");
+    await rt.close();
+  });
+
+  test("a draft goes out once, however often it is pressed, also after a restart", async () => {
+    const engine = new FakeEngine();
+    const daemon = new FakeDaemon();
+    const { rt, records, cwd } = runtime(engine, "/work/repo", daemon, drafting);
+    await rt.start();
+    await tool(engine, "ask").handler({ to: "Pricing", text: "free tier?", inReplyTo: "u7" });
+    const { draftID } = records.find((r) => r.type === "mailDraft") as NodEventRecord & { draftID: string };
+    const press = { type: "sendDraft" as const, draftID, text: "free tier?" };
+    await Promise.all([rt.handle(press), rt.handle(press)]);
+    await rt.handle(press);
+    expect(daemon.commands).toHaveLength(1);
+    expect(records.filter((r) => r.type === "mailSent")).toMatchObject([{ messageID: draftID, toNodeID: PEER, inReplyTo: "u7", text: "free tier?" }]);
+    await rt.close();
+
+    const again = runtime(new FakeEngine(), "/work/repo", daemon, { ...drafting, resume: "c" }, cwd);
+    await again.rt.start();
+    await again.rt.handle(press);
+    expect(daemon.commands).toHaveLength(1);
+    await again.rt.close();
+  });
+
+  test("a message that may have arrived is not sent again", async () => {
+    const engine = new FakeEngine();
+    const daemon = new FakeDaemon();
+    let tries = 0;
+    daemon.graphCommand = async () => {
+      tries += 1;
+      throw new MayHaveArrived("graphcoded sent no graphChanged");
+    };
+    const { rt, records } = runtime(engine, "/work/repo", daemon, drafting);
+    await rt.start();
+    await tool(engine, "ask").handler({ to: "Pricing", text: "x" });
+    const { draftID } = records.find((r) => r.type === "mailDraft") as NodEventRecord & { draftID: string };
+    for (let press = 0; press < 2; press += 1) await rt.handle({ type: "sendDraft", draftID, text: "x" });
+    expect(tries).toBe(1);
+    expect(records.filter((r) => r.type === "mailSent")).toMatchObject([{ messageID: draftID, isUnconfirmed: true }]);
+    await rt.close();
+  });
+
+  test("a draft that could not be sent can be sent again", async () => {
+    const engine = new FakeEngine();
+    const daemon = new FakeDaemon();
+    const { rt, records } = runtime(engine, "/work/repo", daemon, drafting);
+    await rt.start();
+    await tool(engine, "ask").handler({ to: "Pricing", text: "x" });
+    const { draftID } = records.find((r) => r.type === "mailDraft") as NodEventRecord & { draftID: string };
+    const send = daemon.graphCommand;
+    daemon.graphCommand = async () => {
+      throw new Error("graphcoded is not reachable");
+    };
+    await expect(rt.handle({ type: "sendDraft", draftID, text: "x" })).rejects.toThrow("not reachable");
+    daemon.graphCommand = send;
+    await rt.handle({ type: "sendDraft", draftID, text: "x" });
+    expect(daemon.commands).toHaveLength(1);
+    await rt.close();
+  });
 
   test("hands the engine graphcode and the project's servers, and sends an approved draft as edited", async () => {
     const engine = new FakeEngine();
     const daemon = new FakeDaemon();
-    const { rt, records } = runtime(engine, "/work/repo", daemon);
+    const { rt, records } = runtime(engine, "/work/repo", daemon, drafting);
     await rt.start();
     expect(engine.started!.mcp!.servers).toEqual({ github: { type: "stdio", command: "github-mcp" } });
     const ask = engine.started!.mcp!.graphcode.find((t) => t.name === "ask")!;

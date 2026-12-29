@@ -120,7 +120,7 @@ describe("plan mode", () => {
     runtime.send("Move the prices", "queue");
     await runtime.whenIdle();
     await presence.flush();
-    expect(verdicts.map((v) => v.allow)).toEqual([false, false, true, false]);
+    expect(verdicts.map((v) => v.allow)).toEqual([false, false, true, true]);
     expect(engine.turns[0]).toContain("plan mode");
     expect(engine.turns[0]).toEndWith("Move the prices");
     expect(all("userMessage")[0]!.text).toBe("Move the prices");
@@ -197,7 +197,8 @@ describe("plan mode", () => {
       expect((await gate.check({ kind: "shell", command })).verdict).toBe("deny");
     }
     expect((await gate.check({ kind: "shell", command: "rg foo | head" })).verdict).toBe("allow");
-    expect((await gate.check({ kind: "messageLoop", subject: "x" })).verdict).toBe("deny");
+    expect((await gate.check({ kind: "messageLoop", subject: "x" })).verdict).toBe("allow");
+    for (const tool of ["ask", "handoff"]) expect((await gate.check({ kind: "mcp", server: "graphcode", tool })).verdict).toBe("allow");
     expect((await gate.check({ kind: "mcp", server: "graphcode", tool: "siblings" })).verdict).toBe("allow");
     expect(gate.openAsks).toBe(0);
   });
@@ -358,6 +359,7 @@ describe("the queue", () => {
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (finish = r)), { lastMessage: "" })]);
     const { runtime, all } = chat(engine);
     await runtime.start("first");
+    await until(() => runtime.isBusy);
     for (const text of ["two", "three", "four"]) runtime.send(text, "queue");
     const ids = all("userMessage").map((m) => m.id);
     await runtime.handle({ type: "holdQueued", id: ids[1]! });
@@ -382,6 +384,7 @@ describe("the queue", () => {
     ]);
     const { runtime, all } = chat(engine);
     await runtime.start("first");
+    await until(() => runtime.isBusy);
     runtime.send("two", "queue");
     runtime.send("three", "queue");
     await runtime.handle({ type: "sendQueuedNow", id: all("userMessage")[1]!.id });

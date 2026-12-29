@@ -344,9 +344,12 @@ struct SideSourceView: NSViewRepresentable {
       result.append(coloured.attributedSubstring(from: range))
       if lines?.contains(index + 1) == true {
         place = place ?? start
+        // Tinted, not selected: every colour of code is readable on it.
         result.addAttribute(
-          .nodLineFill, value: NSColor(NodTokens.Palette.surfaceSelected),
+          .nodLineFill, value: NSColor(NodTokens.Palette.surfaceTinted),
           range: NSRange(location: start, length: result.length - start))
+        result.addAttribute(
+          .foregroundColor, value: NodInk.body, range: NSRange(location: start, length: digits))
       }
     }
     return (result, place)

@@ -102,16 +102,24 @@ public enum NodRuntimeLocator {
   public static var copilotModelsFile: URL {
     SupportDirectory.url.appendingPathComponent("nod/copilot-models.json")
   }
+  public static var claudeModelsFile: URL {
+    SupportDirectory.url.appendingPathComponent("nod/claude-models.json")
+  }
   public static var programsFile: URL {
     SupportDirectory.url.appendingPathComponent("nod/engines.json")
   }
 
   /// Takes up the models the app last found, so that `graphcoded` knows which are offered.
   public static func loadModelLists(
-    copilot: URL = copilotModelsFile, programs: URL = programsFile
+    copilot: URL = copilotModelsFile, programs: URL = programsFile,
+    claude: URL = claudeModelsFile
   ) {
+    if let data = try? Data(contentsOf: claude) {
+      let models = NodModelCatalog.listedModels(from: data)
+      if !models.isEmpty { NodModelCatalog.discoveredClaudeModels = models }
+    }
     if let data = try? Data(contentsOf: copilot) {
-      let models = NodModelCatalog.copilotModels(from: data)
+      let models = NodModelCatalog.listedModels(from: data)
       if !models.isEmpty { NodModelCatalog.discoveredCopilotModels = models }
     }
     if let models = (try? Data(contentsOf: programs)).flatMap(NodModelCatalog.programModels) {

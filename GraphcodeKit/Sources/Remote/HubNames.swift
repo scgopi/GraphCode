@@ -51,7 +51,7 @@ extension DaemonCommand {
     case .openProject(let path), .readProjectGraph(let path), .projectSnapshot(let path, _),
       .validateProjectTransfer(let path, _, _), .importProjectChecked(let path, _, _, _),
       .closeProject(let path), .forgetProject(let path), .deleteProjectGraph(let path),
-      .graphCommand(let path, _), .mailbox(let path, _):
+      .graphCommand(let path, _), .mailbox(let path, _), .nod(let path, _, _):
       return path
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
