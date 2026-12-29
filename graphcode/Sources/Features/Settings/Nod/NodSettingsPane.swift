@@ -72,7 +72,8 @@ struct NodSettingsPane: View {
           ? "New Main chats use \(settings.engine.displayName). Every other loop goes on without "
             + "you, so it uses \(settings.start(for: .goalBased).engine.displayName). "
             + "Existing loops keep the engine they started on."
-          : "New loops use the selected engine. Existing loops keep the engine they started on."
+          : "New loops use the model chosen for them below, then the one used last, then the "
+            + "selected engine. Existing loops keep the engine they started on."
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
@@ -84,16 +85,17 @@ struct NodSettingsPane: View {
   private var modelsSection: some View {
     Section {
       ForEach(isOnlyForChats ? [.sketch] : LoopType.allCases, id: \.self) { loopType in
-        Picker(loopType.displayName, selection: modelBinding(for: loopType)) {
-          modelOptions(
-            stored: settings.model(for: loopType), otherwise: otherwise(for: loopType))
+        Picker(loopType.displayName, selection: startBinding(for: loopType)) {
+          ForEach(NodSavedStartOption.all(for: loopType, in: settings), id: \.start) {
+            Text($0.title).tag($0.start)
+          }
         }
       }
       if !isOnlyForChats {
         Picker("Composite children", selection: $settings.compositeChildModel) {
           modelOptions(
             stored: settings.compositeChildModel,
-            otherwise: otherwise(for: .goalBased, isCompositeChild: true))
+            otherwise: settings.wordsWithoutChoice(for: .goalBased, isCompositeChild: true))
         }
         Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
           modelOptions(
@@ -136,21 +138,6 @@ struct NodSettingsPane: View {
       )
       .tag(String?.some(stored))
     }
-  }
-
-  /// What starts a loop of this type while nothing is chosen for it.
-  private func otherwise(for loopType: LoopType, isCompositeChild: Bool = false) -> String {
-    var settings = settings
-    if isCompositeChild {
-      settings.compositeChildModel = nil
-    } else {
-      settings.modelsByLoopType[loopType.rawValue] = nil
-    }
-    let start = settings.start(for: loopType, isCompositeChild: isCompositeChild)
-    guard start.reason == .lastPicked else {
-      return String(localized: "Not chosen: \(start.model.displayName)")
-    }
-    return String(localized: "Last used")
   }
 
   private var permissionsSection: some View {
@@ -317,10 +304,10 @@ struct NodSettingsPane: View {
     if settings.addAllowlistPattern(newPattern) { newPattern = "" }
   }
 
-  private func modelBinding(for loopType: LoopType) -> Binding<String?> {
+  private func startBinding(for loopType: LoopType) -> Binding<NodPick?> {
     Binding(
-      get: { settings.model(for: loopType) },
-      set: { settings.modelsByLoopType[loopType.rawValue] = $0 })
+      get: { settings.saved(for: loopType) },
+      set: { settings.setSaved($0, for: loopType) })
   }
 
   private var spendBinding: Binding<Double> {
@@ -338,6 +325,51 @@ struct NodSettingsPane: View {
         settings.disabledMCPServers.removeAll { $0 == name }
         if !isOn { settings.disabledMCPServers.append(name) }
       })
+  }
+}
+
+/// One line in the menu of a loop type: a model of the selected engine, or what "Use for new
+/// chats" saved, which can be another engine's and has a level.
+struct NodSavedStartOption: Equatable {
+  var start: NodPick?
+  var title: String
+
+  static func all(for loopType: LoopType, in settings: NodSettings) -> [Self] {
+    let models = NodModelCatalog.models(for: settings.engine)
+    var options = [Self(start: nil, title: settings.wordsWithoutChoice(for: loopType))]
+    options += models.map {
+      Self(start: NodPick(engine: settings.engine, model: $0.id), title: $0.displayName)
+    }
+    if let saved = settings.saved(for: loopType), !options.contains(where: { $0.start == saved }) {
+      options.append(Self(start: saved, title: title(of: saved, in: settings)))
+    }
+    return options
+  }
+
+  private static func title(of saved: NodPick, in settings: NodSettings) -> String {
+    let id = saved.model ?? ""
+    let model = NodModelCatalog.model(id: id, engine: saved.engine)
+    var words = (model ?? NodModelCatalog.copilotModel(id: id)).displayName
+    if saved.engine != settings.engine { words = "\(saved.engine.title), \(words)" }
+    if let level = saved.level { words += ", \(level.title)" }
+    return model == nil ? "\(words), not offered at the moment" : words
+  }
+}
+
+extension NodSettings {
+  /// What starts a loop of this type while nothing is chosen for it.
+  func wordsWithoutChoice(for loopType: LoopType, isCompositeChild: Bool = false) -> String {
+    var settings = self
+    if isCompositeChild {
+      settings.compositeChildModel = nil
+    } else {
+      settings.setSaved(nil, for: loopType)
+    }
+    let start = settings.start(for: loopType, isCompositeChild: isCompositeChild)
+    guard start.reason == .lastPicked else {
+      return String(localized: "Not chosen: \(start.model.displayName)")
+    }
+    return String(localized: "Last used")
   }
 }
 

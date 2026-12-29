@@ -4197,6 +4197,7 @@ public actor GraphStore {
       goal: template.goal,
       backend: template.backend,
       modelTier: template.modelTier,
+      nodPick: template.nodPick,
       worktreeBinding: template.worktreeBinding,
       // `reIdentified()` rather than a plain copy: node ids are `zmx` session names, so
       // sharing them would have every instance driving the template's own terminals.
@@ -4243,6 +4244,7 @@ public actor GraphStore {
         goal: template.goal,
         backend: template.backend,
         modelTier: template.modelTier,
+        nodPick: template.nodPick,
         worktree: template.worktreeBinding,
         // The routine travels with the draft; without it the receiving project would
         // get an empty composite that looks right and does nothing.

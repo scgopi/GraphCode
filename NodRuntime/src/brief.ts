@@ -27,7 +27,7 @@ export function readBrief(path: string): NodBrief {
             messageID: fork.messageID,
             conversationID: typeof fork.conversationID === "string" ? fork.conversationID : undefined,
             mark: typeof fork.mark === "string" ? fork.mark : undefined,
-            effort: efforts.find((effort) => effort === fork.effort),
+            effort: efforts.find((effort) => effort === fork.level) ?? efforts.find((effort) => effort === fork.effort),
             history: typeof fork.history === "string" ? fork.history : undefined,
           }
         : undefined,

@@ -23,7 +23,7 @@ extension LoopWorkspaceFeature {
       }
       let conversationID = chat.transcript.session?.conversationID
       let origin = NodFork.Origin(
-        engine: chat.engine, model: chat.model, effort: chat.transcript.options?.effort,
+        engine: chat.engine, model: chat.model, level: chat.transcript.options?.pickedLevel,
         history: chat.transcript.upTo(place).history(goal: nil))
       let settings = nodSettings.current()
       return nodGraphEffect(state) { send in
@@ -193,10 +193,6 @@ extension LoopWorkspaceFeature {
       }
       state.nodRepliedMail[mail.messageID] = now
       return nodGraphEffect(state) { send in try await send(command) }
-
-    case .nodDraftSent(let draftID, let text, let mailID):
-      state.nodRepliedMail[mailID] = now
-      return .send(.nodChat(.sendDraftTapped(draftID: draftID, text: text)))
 
     case .nodGoalDraftChanged(let draft):
       state.nodGoalDraft = draft

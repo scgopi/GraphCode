@@ -14,10 +14,11 @@ struct HostSettingsTests {
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
     "disabledMCPServers", "unrecognizedEngine", "lastPicked", "loopEngine",
+    "savedStarts",
   ]
   private static let nodSent: Set<String> = Set(nodModels).union([
     "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",
-    "spendCapUSD",
+    "spendCapUSD", "levelsByLoopType",
   ])
   /// Those of GitHub Copilot, out of `choicesByEngine`.
   private static let nodModels = ["modelsByLoopType", "compositeChildModel", "goalEvaluatorModel"]
@@ -76,7 +77,8 @@ struct HostSettingsTests {
     #expect(Self.sent.subtracting(all) == ["namesSessions"])
     #expect(
       fields(of: NodSettings()).subtracting(["choicesByEngine"])
-        == Self.nodStaysOnTheMac.union(Self.nodSent).subtracting(Self.nodModels))
+        == Self.nodStaysOnTheMac.union(Self.nodSent)
+        .subtracting(Self.nodModels + ["levelsByLoopType"]))
     #expect(fields(of: HostNodSettings(NodSettings())) == Self.nodSent)
     #expect(fields(of: HostSettings()) == Self.sent.union(["misread"]))
   }
@@ -148,13 +150,21 @@ struct HostSettingsTests {
     var own = GraphcodeSettings()
     own.nod = NodSettings(
       shell: .always, network: .always, editsOutsideWorktree: .always, messagesOtherLoops: .send)
-    let json = #"{"nod":{"shell":"sometimes","network":3,"spendCapUSD":-1}}"#
+    let json = #"{"nod":{"shell":"sometimes","network":3,"messagesOtherLoops":"sometimes"}}"#
     let nod = try decode(json).applied(to: own).settings.nod
     #expect(nod.shell == .ask)
     #expect(nod.network == .ask)
     #expect(nod.editsInWorktree == .reviewHunks)
     #expect(nod.editsOutsideWorktree == .never)
     #expect(nod.messagesOtherLoops == .draftForMe)
+  }
+
+  @Test
+  func messagesGoOutOnAHostWhoseMacHasNoRuleForThem() throws {
+    var own = GraphcodeSettings()
+    own.nod.messagesOtherLoops = .never
+    let nod = try decode(#"{"nod":{"spendCapUSD":-1}}"#).applied(to: own).settings.nod
+    #expect(nod.messagesOtherLoops == .send)
     #expect(nod.spendCapUSD == 0)
   }
 

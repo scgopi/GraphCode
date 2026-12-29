@@ -131,7 +131,7 @@ export function failureFor({ problem, code, until }: Notice, now = new Date()): 
     case "notEligible":
       return { kind: "engineUnavailable", message: `OpenAI does not let this ChatGPT account use its plan in GraphCode. Choose another model for this chat.` };
     case "usedUp":
-      return { kind: "engineError", message: `Your ChatGPT plan is used up for now.${again(until, now)} ${other}` };
+      return { kind: "engineError", message: `Your ChatGPT plan is used up for now.${again(until, now)} ${other}`, usedUp: true, ...(until ? { until } : {}) };
     case "tokenLimit":
       return { kind: "spendCap", message: "This run reached your limit of tokens, so Nod stopped it." };
     case "unavailable":

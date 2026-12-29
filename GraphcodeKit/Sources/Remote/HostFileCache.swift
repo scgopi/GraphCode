@@ -27,6 +27,7 @@ public actor HostFileCache: HostFiles {
   private nonisolated let isRelease: Bool
   private let files: any HostFiles
   private let folder: HostFileFolder
+  private let supportDirectory: URL
   private let runner: any ProcessRunner
   private let settling: Duration
   private let now: @Sendable () -> Date
@@ -56,6 +57,7 @@ public actor HostFileCache: HostFiles {
     self.version = version
     isRelease = ReleaseHostFiles.url(of: "SHA256SUMS", version: version) != nil
     files = ReleaseHostFiles(version: version, runner: runner)
+    self.supportDirectory = supportDirectory
     folder = HostFileFolder(
       url: supportDirectory.appendingPathComponent("linux-files", isDirectory: true),
       version: version)
@@ -101,8 +103,15 @@ public actor HostFileCache: HostFiles {
     if case .runs(let machine)? = hosts[name] { fetchEarly(machine) }
   }
 
+  /// The same words as in `HostSetupScript`.
+  private static let glibc =
+    "echo gc:glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p'); "
+
   private func ask(_ location: RemoteProjectLocation) async throws -> Host {
-    let script = "echo gc:system=$(uname -s); echo gc:machine=$(uname -m); echo gc:done=yes"
+    let asksForNod = NodRuntimeLocator.isRampedOn
+    let script =
+      "echo gc:system=$(uname -s); echo gc:machine=$(uname -m); "
+      + (asksForNod ? Self.glibc : "") + "echo gc:done=yes"
     let argv = location.sshInvocation(
       remoteCommand: "exec /bin/sh -c " + RemoteProjectLocation.shellQuoted(script))
     RemoteProjectLocation.prepareControlSocketDirectory()
@@ -112,6 +121,9 @@ public actor HostFileCache: HostFiles {
         standardInput: Data()),
       timeout: .seconds(60))
     let answer = try HostSetup.answer(from: result)
+    if asksForNod {
+      UnfitHosts.note(HostCheck(answer).refusal, of: location, in: supportDirectory)
+    }
     guard answer["system"] == "Linux", let machine = HostCheck(answer).machine else {
       return .unsuitable
     }

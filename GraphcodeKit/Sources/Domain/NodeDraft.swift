@@ -53,6 +53,8 @@ public struct NodeDraft: Codable, Equatable, Sendable {
   public var backend: CLISessionBackendKind?
   /// `nil` leaves the tier to the orchestrator's routing policy for this loop type.
   public var modelTier: ModelTier?
+  /// Nod's exact model, which wins over the tier.
+  public var nodPick: NodPick?
   public var worktree: WorktreeRef?
   /// A `.composite` draft's sub-graph, when one is being carried across — a cross-graph
   /// `.spawn` of a composite has to bring the routine with it, or the receiving project
@@ -94,6 +96,7 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     goal: GoalSpec? = nil,
     backend: CLISessionBackendKind? = nil,
     modelTier: ModelTier? = nil,
+    nodPick: NodPick? = nil,
     worktree: WorktreeRef? = nil,
     subGraph: LoopGraph? = nil,
     createdBy: UUID? = nil,
@@ -114,6 +117,7 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     self.goal = goal
     self.backend = backend
     self.modelTier = modelTier
+    self.nodPick = nodPick
     self.worktree = worktree
     self.subGraph = subGraph
     self.createdBy = createdBy
@@ -219,6 +223,7 @@ public struct NodeDraft: Codable, Equatable, Sendable {
       goal: goal,
       backend: effectiveBackend,
       modelTier: modelTier,
+      nodPick: effectiveBackend == .nod ? nodPick : nil,
       worktreeBinding: worktree,
       // A composite always gets a sub-graph, empty to begin with — its own graph is what
       // it *is*, and a nil one would just be an unrepresentable state every call site
@@ -241,7 +246,7 @@ extension NodeDraft {
     case id, title, loopType, checkDescription, triggerPrompt, goal, backend, modelTier
     case worktree, subGraph, createdBy, firstInstruction, pausesBeforeWritesOnly
     case heartbeatIntervalSeconds, attachments
-    case createdFromTemplateID, templateFollow, lineage, awaitsSuggestedTitle
+    case createdFromTemplateID, templateFollow, lineage, awaitsSuggestedTitle, nodPick
   }
 
   /// `id` is `decodeIfPresent` because drafts also arrive over the wire from a CLI that
@@ -276,6 +281,7 @@ extension NodeDraft {
       try container.decodeIfPresent(UUID.self, forKey: .createdFromTemplateID)
     templateFollow =
       try container.decodeIfPresent(TemplateFollow.self, forKey: .templateFollow)
+    nodPick = try? container.decodeIfPresent(NodPick.self, forKey: .nodPick)
     lineage = try? container.decodeIfPresent(LoopLineage.self, forKey: .lineage)
     awaitsSuggestedTitle =
       try container.decodeIfPresent(Bool.self, forKey: .awaitsSuggestedTitle) ?? false

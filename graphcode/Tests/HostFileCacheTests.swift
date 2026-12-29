@@ -7,6 +7,7 @@ import Testing
 private final class FakeRunner: ProcessRunner, @unchecked Sendable {
   private let lock = NSLock()
   private var requests: [String] = []
+  private var scripts: [String] = []
   private var running = 0
   private var most = 0
   private var held: Set<String> = []
@@ -25,6 +26,8 @@ private final class FakeRunner: ProcessRunner, @unchecked Sendable {
 
   var asked: Int { lock.withLock { requests.filter { $0 == "ssh" }.count } }
   var all: [String] { lock.withLock { requests } }
+  /// What ssh was to run.
+  var commands: [String] { lock.withLock { scripts } }
   var mostAtOnce: Int { lock.withLock { most } }
   func downloads(_ name: String) -> Int { lock.withLock { requests.filter { $0 == name }.count } }
   func host(_ system: String, _ machine: String, exit: Int32 = 0) {
@@ -46,6 +49,7 @@ private final class FakeRunner: ProcessRunner, @unchecked Sendable {
     guard request.executable.lastPathComponent == "curl" else {
       return lock.withLock {
         requests.append("ssh")
+        scripts.append(request.arguments.last ?? "")
         return ProcessResult(
           exitCode: sshExit,
           standardOutput: Data(
@@ -161,6 +165,21 @@ private struct World {
   }
 
   // MARK: - When it begins
+
+  @Test(arguments: [true, false])
+  func aMachineThatCannotRunAProjectIsWrittenDownOnlyWithNodOn(isOn: Bool) async throws {
+    try await ramped { world in
+      world.runner.host("Darwin", "arm64")
+      await NodRuntimeLocator.$rampHere.withValue(isOn) {
+        await world.cache().prepare(for: world.location)
+      }
+      let host = DelegatedProjects.host(of: world.location)
+      let reason = UnfitHosts.read(in: world.support).reasons[host]
+      #expect((reason?.contains("Darwin") == true) == isOn)
+      #expect(world.runner.commands.count == 1)
+      #expect(world.runner.commands[0].contains("GNU_LIBC_VERSION") == isOn)
+    }
+  }
 
   private func registry(_ world: World, _ cache: HostFileCache) -> ProjectRegistry {
     ProjectRegistry(

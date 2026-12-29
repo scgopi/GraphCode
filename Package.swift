@@ -67,6 +67,7 @@ import PackageDescription
       "Sessions/RemoteSocketForwarder.swift",
       "Sessions/RemoteTranscriptProbe.swift",
       "Sessions/GoalVerdictReader.swift",
+      "Sessions/LostSessionGuard.swift",
       "Sessions/MermaidBoardParser.swift",
       "Sessions/NodControlClient.swift",
       "Sessions/NodAvailability.swift",

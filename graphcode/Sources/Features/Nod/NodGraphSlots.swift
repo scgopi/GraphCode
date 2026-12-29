@@ -20,6 +20,7 @@ struct NodGraphSlots {
   /// The loops a plan became. Without it a plan runs in this chat only.
   var loops: ((_ composite: UUID) -> [NodGraphContext.Neighbour])?
   var openLoop: (UUID) -> Void = { _ in }
+  var loopTitle: (UUID) -> String? = { _ in nil }
   /// A turn's opening message from another loop — mail, a handoff — drawn in place of the
   /// prompt bubble when this returns a view.
   var inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)?
@@ -38,6 +39,7 @@ struct NodGraphSlots {
     mailDraft: ((NodEvent.MailDraft) -> AnyView)? = nil,
     loops: ((UUID) -> [NodGraphContext.Neighbour])? = nil,
     openLoop: @escaping (UUID) -> Void = { _ in },
+    loopTitle: @escaping (UUID) -> String? = { _ in nil },
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
     sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = [], forks: [NodForkMark] = []
@@ -48,6 +50,7 @@ struct NodGraphSlots {
     self.mailDraft = mailDraft
     self.loops = loops
     self.openLoop = openLoop
+    self.loopTitle = loopTitle
     self.inboundMessage = inboundMessage
     self.afterGoalCheck = afterGoalCheck
     self.sideMarks = sideMarks

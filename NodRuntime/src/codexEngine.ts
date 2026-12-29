@@ -46,6 +46,11 @@ export interface CodexOptions extends InstalledEngineOptions {
   args?: string[];
 }
 
+const levelsOf = ({ supportedReasoningEfforts }: Params) => {
+  const offered = new Set((supportedReasoningEfforts ?? []).map(({ reasoningEffort }: Params) => reasoningEffort));
+  return efforts.filter((effort) => offered.has(effort));
+};
+
 export class CodexEngine extends InstalledEngine {
   readonly kind = "codex";
   readonly canFork = true;
@@ -575,15 +580,14 @@ export class CodexEngine extends InstalledEngine {
     this.model = byDefault ?? model;
   }
 
-  async setEffort(effort: NodEffort): Promise<void> {
+  async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
   }
 
-  async efforts(): Promise<NodEffort[]> {
-    if (!this.rpc) return [];
+  async efforts(): Promise<NodEffort[] | undefined> {
+    if (!this.rpc) return undefined;
     const model = (await this.models()).find(({ model }) => model === this.model);
-    const offered = new Set(model?.supportedReasoningEfforts.map(({ reasoningEffort }: Params) => reasoningEffort));
-    return efforts.filter((effort) => offered.has(effort));
+    return model && levelsOf(model);
   }
 
   private async models(rpc = this.rpc): Promise<Params[]> {
@@ -599,7 +603,7 @@ export class CodexEngine extends InstalledEngine {
   }
 
   async listModels(): Promise<ModelListing[]> {
-    const listed = await this.borrow(async (rpc) => (await this.models(rpc)).map(({ model, displayName }) => ({ id: model, name: displayName })));
+    const listed = await this.borrow(async (rpc) => (await this.models(rpc)).map((model) => ({ id: model.model, name: model.displayName, levels: levelsOf(model) })));
     return this.signIn.models?.(listed) ?? listed;
   }
 

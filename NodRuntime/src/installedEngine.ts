@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
 import { supportDirectory } from "./settings";
+import { withDefaultLevel } from "./level";
 
 export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode" | "antigravity">;
 
@@ -185,8 +186,8 @@ export abstract class InstalledEngine implements Engine {
   abstract restart(): Promise<EngineSession>;
   abstract interrupt(): Promise<void>;
   abstract setModel(model: string): Promise<void>;
-  abstract efforts(): Promise<NodEffort[]>;
-  abstract setEffort(effort: NodEffort): Promise<void>;
+  abstract efforts(): Promise<NodEffort[] | undefined>;
+  abstract setEffort(effort?: NodEffort): Promise<void>;
   abstract compact(callbacks: TurnCallbacks): Promise<TurnResult>;
   abstract ask(prompt: string, model?: string): Promise<string>;
   abstract listModels(): Promise<ModelListing[]>;
@@ -290,6 +291,8 @@ export interface EngineState {
   isSignedIn: boolean;
   version?: string;
   fit?: VersionFit;
+  oldest: string;
+  tested: string;
   /** Why it cannot be used, in words for the person. */
   problem?: string;
   models: ModelListing[];
@@ -301,13 +304,15 @@ export async function engineState(kind: InstalledKind, listModels: () => Promise
   const seen = {
     engine: kind,
     isInstalled: ready.program !== undefined,
+    oldest: programs[kind].oldest,
+    tested: programs[kind].tested,
     ...(ready.version ? { version: ready.version, fit: versionFit(ready.version, programs[kind]) } : {}),
   };
   if (ready.failure) return { ...seen, isSignedIn: false, problem: ready.failure.message, models: [] };
   try {
     const listed = await listModels();
     const leftOut = listed.filter((model) => model.leftOut);
-    return { ...seen, isSignedIn: true, models: listed.filter((model) => !model.leftOut), ...(leftOut.length > 0 ? { leftOut } : {}) };
+    return { ...seen, isSignedIn: true, models: listed.filter((model) => !model.leftOut).map(withDefaultLevel), ...(leftOut.length > 0 ? { leftOut } : {}) };
   } catch (error) {
     const failure = failureOf(error);
     return { ...seen, isSignedIn: failure.kind !== "signInExpired", problem: failure.message, models: [] };

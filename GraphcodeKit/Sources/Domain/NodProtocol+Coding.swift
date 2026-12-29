@@ -30,6 +30,7 @@ extension NodEvent: Codable {
     case .queueChanged: return "queueChanged"
     case .options: return "options"
     case .mailDraft: return "mailDraft"
+    case .mailSent: return "mailSent"
     case .compacted: return "compacted"
     case .rewound: return "rewound"
     case .activity: return "activity"
@@ -69,6 +70,7 @@ extension NodEvent: Codable {
     case "queueChanged": self = .queueChanged(try .init(from: decoder))
     case "options": self = .options(try .init(from: decoder))
     case "mailDraft": self = .mailDraft(try .init(from: decoder))
+    case "mailSent": self = .mailSent(try .init(from: decoder))
     case "compacted": self = .compacted(try .init(from: decoder))
     case "rewound": self = .rewound(try .init(from: decoder))
     case "activity": self = .activity(try .init(from: decoder))
@@ -109,6 +111,7 @@ extension NodEvent: Codable {
     case .queueChanged(let payload): try payload.encode(to: encoder)
     case .options(let payload): try payload.encode(to: encoder)
     case .mailDraft(let payload): try payload.encode(to: encoder)
+    case .mailSent(let payload): try payload.encode(to: encoder)
     case .compacted(let payload): try payload.encode(to: encoder)
     case .rewound(let payload): try payload.encode(to: encoder)
     case .activity(let payload): try payload.encode(to: encoder)

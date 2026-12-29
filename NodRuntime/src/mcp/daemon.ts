@@ -55,6 +55,9 @@ export class FrameReader {
 
 export class DaemonError extends Error {}
 
+/** The command went out and no verdict came back, so it may have been carried out. */
+export class MayHaveArrived extends DaemonError {}
+
 /** One conversation with the daemon: send a command, wait for an event it answers with. */
 export class DaemonConnection {
   private reader = new FrameReader();
@@ -167,8 +170,13 @@ export function daemonClient(path = socketPath(), timeoutMs = 10_000): GraphDaem
         await openProject(connection, projectPath);
         connection.send({ graphCommand: { projectPath, command } });
         // The daemon judges delivery before it broadcasts, so the first answer is the verdict.
-        const [key, value] = await connection.waitFor(["graphChanged", "errorOccurred"], timeoutMs);
-        if (key === "errorOccurred") throw new DaemonError(unlabelled(value));
+        const [key, value] = await connection.waitFor(["graphChanged", "errorOccurred"], timeoutMs).catch((error: Error) => {
+          throw new MayHaveArrived(error.message);
+        });
+        if (key !== "errorOccurred") return;
+        const reason = unlabelled(value);
+        // graphcoded says so itself when another machine did not answer it.
+        throw /may still have been applied/.test(reason) ? new MayHaveArrived(reason) : new DaemonError(reason);
       }),
   };
 }

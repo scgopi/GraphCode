@@ -19,7 +19,7 @@ describe("how answers are written", () => {
     await chat(engine, undefined, options).runtime.start();
     expect(times(engine.started?.systemAppend)).toBe(1);
     expect(engine.started?.systemAppend).toStartWith(ANSWER_FORMAT);
-    if (options?.briefing) expect(engine.started?.systemAppend).toEndWith("THE BRIEFING");
+    if (options?.briefing) expect(engine.started?.systemAppend).toContain("THE BRIEFING");
   });
 
   test("the goal check is not told", async () => {

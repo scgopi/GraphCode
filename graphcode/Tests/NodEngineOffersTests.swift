@@ -26,7 +26,7 @@ struct NodEngineOffersTests {
   ) -> NodProgramState {
     NodProgramState(
       engine: "codex", isInstalled: installed, isSignedIn: signedIn, version: "1", fit: fit,
-      problem: problem, models: [])
+      oldest: "2", tested: "0.9", problem: problem, models: [])
   }
 
   @Test
@@ -50,10 +50,10 @@ struct NodEngineOffersTests {
       NodEngineOffers.status(of: program(signedIn: false, problem: "sign in")) == .notSignedIn)
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "tooOld", problem: "Update it"))
-        == .unusable("Update it"))
+        == .tooOld(version: "1", oldest: "2"))
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "newer", problem: "Too new"))
-        == .unusable("Too new"))
+        == .tooNew(version: "1", tested: "0.9"))
     #expect(
       NodEngineOffers.status(of: program(signedIn: false, fit: "unknown", problem: "Which one?"))
         == .unusable("Which one?"))
@@ -68,10 +68,12 @@ struct NodEngineOffersTests {
     func read(_ name: String) -> String? {
       try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
     }
-    try await choose(.codex, "gpt-5.6-luna", directory)
+    try await choose(.codex, "gpt-5.6-luna", .max, directory)
     #expect(read("engine") == "codex" && read("engine-model") == "gpt-5.6-luna")
-    try await choose(.copilotSDK, nil, directory)
+    #expect(read("engine-level") == "max")
+    try await choose(.copilotSDK, nil, nil, directory)
     #expect(read("engine") == "copilot" && read("engine-model") == nil)
+    #expect(read("engine-level") == nil)
   }
 
   @Test
@@ -82,7 +84,7 @@ struct NodEngineOffersTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-      $0.nodSettings.chooseEngine = { engine, model, _ in
+      $0.nodSettings.chooseEngine = { engine, model, _, _ in
         chosen.withValue { $0.append("\(engine.rawValue) \(model ?? "-")") }
       }
     }
@@ -115,30 +117,20 @@ struct NodEngineOffersTests {
   }
 
   @Test
-  func whatIsLeftOfThePlanIsToldForEachLimit() throws {
+  func whatIsLeftOfThePlanComesFromTheChatThatRunsOnIt() {
     var log = NodLog()
-    log.session(model: "gemini-3.8-flash-low", engine: "antigravity")
-    log.planLeft([
-      ["window": "fiveHours", "left": 0.954, "resetsAt": "2026-12-28T17:20:00Z"],
-      ["window": "week", "left": 0.97, "resetsAt": "2027-01-02T09:00:00Z"],
-      ["window": "month", "left": 0.5],
-    ])
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-    let now = try #require(ISO8601DateFormatter().date(from: "2026-12-28T15:00:00Z"))
-    func words(_ now: Date) -> [String] {
-      NodChatPresentation.planLeft(
-        for: log.transcript, now: now, calendar: calendar, locale: Locale(identifier: "en_GB"))
+    log.session(model: "gemini-3.8-flash", engine: "antigravity")
+    log.planLeft([["window": "fiveHours", "left": 0.954], ["window": "week", "left": 0.97]])
+    var state = state(log)
+    state.loopType = .sketch
+    state.engineOffers = offers(codex: .signedIn)
+    func words() -> String? {
+      NodPickerWords.costLine(.antigravity, in: NodModelPicker(facts: state.pickerFacts)).left
     }
-    #expect(
-      words(now) == [
-        "95% of your five-hour limit left, resets 17:20",
-        "97% of your weekly limit left, resets Sat 09:00",
-      ])
-    #expect(words(now.addingTimeInterval(10_000)).first == "95% of your five-hour limit left")
-
+    #expect(words() == "95% of five hours left")
     log.session(model: "gpt-6-sol", engine: "copilot")
-    #expect(words(now).isEmpty)
+    state.transcript = log.transcript
+    #expect(words() == nil)
   }
 
   @Test(arguments: LoopType.allCases)
@@ -147,9 +139,7 @@ struct NodEngineOffersTests {
     var state = state(NodLog.working)
     state.loopType = loopType
     state.engineOffers = offers(codex: .signedIn)
-    #expect(
-      state.otherEngines.map(\.engine).contains(.antigravity) == (loopType == .sketch))
-    #expect(state.otherEngines.map(\.engine).contains(.codex))
+    #expect(state.allows(.antigravity) == (loopType == .sketch) && state.allows(.codex))
     let store = TestStore(initialState: state) {
       NodChatFeature()
     } withDependencies: {
@@ -235,12 +225,9 @@ struct NodEngineOffersTests {
   private func menu(_ offers: [NodEngineOffer], opened: NodEngine?) -> some View {
     var state = state(finished())
     state.engineOffers = offers
-    let store = Store(initialState: state) {
-      NodChatFeature()
-    } withDependencies: {
-      $0.nodSettings.engineOffers = { AsyncStream { $0.finish() } }
-    }
-    return NodModelMenu(store: store, opened: opened, onDone: {})
+    let model = NodPickerModel(facts: state.pickerFacts)
+    if let opened { model.open(.provider(opened)) }
+    return NodModelPickerView(model: model, isNarrow: true)
   }
 
   private func draw(_ name: String, _ size: CGSize, _ view: some View) async throws {
@@ -269,21 +256,10 @@ struct NodEngineOffersTests {
     log.usage(context: 0.1)
     var state = state(log)
     state.engineOffers = offers(codex: .signedIn)
-    state.engineOffers[2].leftOut = [
-      .init(id: "gpt-5.5", name: "GPT-5.5", leftOut: "OpenAI does not allow it for ChatGPT plans.")
-    ]
-    let store = Store(initialState: state) {
-      NodChatFeature()
-    } withDependencies: {
-      $0.nodSettings.engineOffers = { AsyncStream { $0.finish() } }
-    }
-    let account = ChatGPTAccount(email: "ada@example.com", canUsePlan: true)
+    let store = Store(initialState: state) { NodChatFeature() }
     let view = VStack(alignment: .leading, spacing: 20) {
-      NodChoices(store: store, isCompact: false)
-      HStack(alignment: .top, spacing: 20) {
-        NodModelMenu(store: store, onDone: {})
-        NodPlanMenu(store: store, readAccount: { account }, onDone: {})
-      }
+      NodChoices(store: store, paneWidth: 700, panel: NodPickerPanel())
+      NodModelPickerView(model: NodPickerModel(facts: state.pickerFacts), isNarrow: false)
     }
     try await draw("plan", CGSize(width: 700, height: 560), view.padding(20))
   }
@@ -298,7 +274,7 @@ struct NodEngineOffersTests {
         offers(codex: .unusable("Codex 0.90.0 is too old. Update it to 0.180.0 or later.")),
         opened: .codex)
     }
-    try await draw("menu", CGSize(width: 1400, height: 460), menus.padding(20))
+    try await draw("menu", CGSize(width: 1500, height: 500), menus.padding(20))
   }
 
   @Test
@@ -379,17 +355,6 @@ struct NodEngineOffersTests {
 
 extension NodEngineOffersTests {
   @Test
-  func onlyMainChatsArePromisedAnEngineThatNeedsThePerson() {
-    func detail(_ engine: NodEngine) -> String {
-      let start = NodStart(
-        engine: engine, model: NodModelCatalog.ownChoice(of: engine), reason: .chosen)
-      return NodModelMenu.newChatsDetail(start, "main", now: .claudeAgentSDK)
-    }
-    #expect(detail(.codex).hasSuffix("Other new loops will use Codex too."))
-    #expect(detail(.antigravity) == "New main loops will start with Antigravity's own choice.")
-  }
-
-  @Test
   func theMenuOfAnAntigravityChat() async throws {
     var log = finished()
     log.session(model: "gemini-3.8-flash-low", engine: "antigravity")
@@ -419,12 +384,9 @@ extension NodEngineOffersTests {
     let views = HStack(alignment: .top, spacing: 20) {
       ForEach(Array([(chat, nil), (other, NodEngine.antigravity)].enumerated()), id: \.offset) {
         _, entry in
-        NodModelMenu(
-          store: Store(initialState: entry.0) {
-            NodChatFeature()
-          } withDependencies: {
-            $0.nodSettings.engineOffers = { AsyncStream { $0.finish() } }
-          }, opened: entry.1, onDone: {})
+        let model = NodPickerModel(facts: entry.0.pickerFacts)
+        let _ = entry.1.map { model.open(.provider($0)) }
+        NodModelPickerView(model: model, isNarrow: true)
       }
       VStack(spacing: 20) {
         ForEach(Array([refused, signedOut].enumerated()), id: \.offset) { _, log in

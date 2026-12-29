@@ -225,7 +225,7 @@ export class PermissionGate {
   }
 }
 
-/** Messages go to other loops, and what a project's own server does cannot be known. */
+/** A message changes nothing here, and what a project's own server does cannot be known. */
 function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
   switch (intent.kind) {
     case "read":
@@ -234,9 +234,9 @@ function changesSomething(intent: ToolIntent, where: ReadContext): boolean {
     case "shell":
       return !isPlainRead(intent.command) && routineRead(intent.command, where) === undefined;
     case "mcp":
-      return intent.server === serverName && (intent.tool === "ask" || intent.tool === "handoff");
-    case "edit":
     case "messageLoop":
+      return false;
+    case "edit":
       return true;
   }
 }

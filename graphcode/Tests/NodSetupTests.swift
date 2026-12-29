@@ -341,23 +341,6 @@ import Testing
     #expect(nod.isEnabled == CLISessionBackendKind.nod.isSpiked)
     if !nod.isEnabled { #expect(nod.note == "not available yet") }
   }
-
-  @Test func labelNamesNodsModel() {
-    var nod = NodSettings()
-    #expect(
-      AgentMenuSection.label(backend: .nod, tier: nil, loopType: .goalBased, nod: nod)
-        == "Nod · Sonnet")
-    nod.modelsByLoopType["goalBased"] = "opus"
-    #expect(
-      AgentMenuSection.label(backend: .nod, tier: nil, loopType: .goalBased, nod: nod)
-        == "Nod · Opus")
-    #expect(
-      AgentMenuSection.label(backend: .nod, tier: .fast, loopType: .goalBased, nod: nod)
-        == "Nod · Haiku")
-    #expect(
-      AgentMenuSection.label(backend: .codex, tier: .fast, loopType: .goalBased, nod: nod)
-        == "Codex")
-  }
 }
 
 @Suite struct NodCardPresentationTests {

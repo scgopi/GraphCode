@@ -657,7 +657,7 @@ extension NodMessageListController {
       return 150 + CGFloat(first.options.count) * 58
     case .plan(let card): return card.isOpen ? 180 + CGFloat(card.plan.steps.count) * 60 : 22
     case .helpers(let group): return 60 + CGFloat(group.helpers.count) * 37
-    case .hunk, .goalCheck: return 22
+    case .hunk, .goalCheck, .mailSent: return 22
     default: return 60
     }
   }

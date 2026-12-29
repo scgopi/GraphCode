@@ -2,60 +2,74 @@ import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
 
-/// Under the message: what Nod may do, the model, and how long it thinks.
+/// Under the message: the model with how long it thinks, and what Nod may do.
 struct NodChoices: View {
   let store: StoreOf<NodChatFeature>
-  /// Model and effort share one button.
-  let isCompact: Bool
+  let paneWidth: CGFloat
+  let panel: NodPickerPanel
 
-  @State private var open: Menu?
-
-  private enum Menu: Hashable { case mode, model, effort, plan }
+  @Environment(\.openURL) private var openURL
+  @State private var isModeOpen = false
+  /// The message box takes the keyboard back.
+  var onDone: () -> Void = {}
 
   var body: some View {
-    let model = NodChatPresentation.modelLabel(store.model, engine: store.engine)
-    let effort = store.transcript.options?.effort
-    let hasEffort = !store.state.efforts.isEmpty
+    let state = store.state
     HStack(spacing: 2) {
-      if isCompact, hasEffort, let effort {
-        choice(.model, "\(model), \(effort.rawValue)", "Model and effort")
-      } else {
-        choice(.model, model, "Model")
-        if hasEffort {
-          choice(.effort, effort.map { "\($0.title) effort" } ?? "Effort", "How long it thinks")
-        }
+      NodModelButton(
+        choice: state.shownChoice, name: state.shownModelName, level: state.shownLevel,
+        problem: state.usedUp()[state.shownChoice.engine].map { NodPickerWords.usedUp(until: $0) },
+        isCompact: paneWidth < NodTokens.Width.compactPaneBelow, isOpen: panel.isOpen,
+        action: toggle
+      )
+      .onChange(of: panel.isOpen ? state.pickerFacts : nil) { _, facts in
+        if let facts { panel.model?.update(facts) }
       }
-      choice(.mode, store.state.mode.rawValue, "What Nod may do (⌥⌘P)")
-      if store.engine == .codex, !isCompact {
-        choice(.plan, "Using ChatGPT plan", "Whose plan Codex uses")
-      }
+      .onDisappear { panel.close(byKey: false) }
+      mode
     }
   }
 
-  private func choice(_ menu: Menu, _ title: String, _ help: String) -> some View {
+  private var mode: some View {
     Button {
-      open = open == menu ? nil : menu
+      isModeOpen.toggle()
     } label: {
-      NodChoiceLabel(title)
+      NodChoiceLabel(store.state.mode.rawValue)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(NodPickerFill(radius: 6))
     .fixedSize()
-    .help(help)
-    .accessibilityLabel("\(help): \(title)")
-    .popover(
-      isPresented: Binding(get: { open == menu }, set: { if !$0, open == menu { open = nil } }),
-      arrowEdge: .top
-    ) {
-      switch menu {
-      case .mode: NodModeMenu(store: store, onDone: close)
-      case .model: NodModelMenu(store: store, showsEffort: isCompact, onDone: close)
-      case .effort: NodEffortMenu(store: store, onDone: close)
-      case .plan: NodPlanMenu(store: store, onDone: close)
-      }
+    .help("What Nod may do (⌥⌘P)")
+    .accessibilityLabel("What Nod may do: \(store.state.mode.rawValue)")
+    .popover(isPresented: $isModeOpen, arrowEdge: .top) {
+      NodModeMenu(store: store) { isModeOpen = false }
     }
   }
 
-  private func close() { open = nil }
+  private func toggle() {
+    if panel.isOpen { return panel.close() }
+    if panel.isClosingClick(NSApp.currentEvent) { return }
+    store.send(.modelMenu(.opened))
+    let model = NodPickerModel(facts: store.state.pickerFacts, actions: actions)
+    let scale = max(NodTextSize.shared.scale, 1)
+    panel.open(model, side: .above, isNarrow: paneWidth < 512 * scale) { byKey in
+      store.send(.modelMenu(.closed))
+      if byKey { onDone() }
+    }
+  }
+
+  private var actions: NodPickerActions {
+    NodPickerActions(
+      pick: { store.send(.modelMenu(.picked($0))) },
+      pickLevel: { store.send(.modelMenu(.levelPicked($0, $1))) },
+      setFavorites: { store.send(.modelMenu(.favoritesChanged($0))) },
+      useForNewLoops: { store.send(.modelMenu(.useForNewLoops($0, $1))) },
+      signIn: { store.send(.message(.engineChosen($0))) },
+      changeAccount: { _ in store.send(.settingsTapped) },
+      openPage: { openURL($0) },
+      checkAgain: { store.send(.modelMenu(.opened)) },
+      lookForUpdate: { store.send(.modelMenu(.lookForUpdate)) },
+      close: { panel.close() })
+  }
 }
 
 /// A choice under the message: its value and a small arrow, no box.
@@ -72,8 +86,8 @@ struct NodChoiceLabel: View {
     }
     .font(.nod(size: 12.5))
     .foregroundStyle(NodStyle.secondary)
-    .padding(.horizontal, 7)
-    .frame(minHeight: 26)
+    .padding(.horizontal, 8)
+    .frame(minHeight: 28)
     .contentShape(Rectangle())
   }
 }
@@ -101,259 +115,6 @@ struct NodModeMenu: View {
     .padding(6)
     .frame(width: 360)
     .background(NodTokens.Palette.surfaceMenu)
-  }
-}
-
-/// Every model Nod can use, in one group per engine. The chat's own group is open.
-struct NodModelMenu: View {
-  let store: StoreOf<NodChatFeature>
-  var showsEffort = false
-  let onDone: () -> Void
-
-  @State private var opened: NodEngine?
-  @State private var listHeight: CGFloat = 0
-
-  init(
-    store: StoreOf<NodChatFeature>, showsEffort: Bool = false, opened: NodEngine? = nil,
-    onDone: @escaping () -> Void
-  ) {
-    self.store = store
-    self.showsEffort = showsEffort
-    self.onDone = onDone
-    _opened = State(initialValue: opened)
-  }
-
-  var body: some View {
-    let cost = NodChatPresentation.costLabel(for: store.transcript)
-    let planLeft = NodChatPresentation.planLeft(for: store.transcript)
-    VStack(alignment: .leading, spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          NodMenuHeader(title: title(of: store.engine))
-          ownModels
-          leftOut(store.engine)
-          if store.state.canChangeEngine {
-            ForEach(store.state.otherEngines) { offer in
-              NodMenuLine()
-              group(offer)
-            }
-          }
-        }
-        .onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: {
-          listHeight = $0
-        }
-      }
-      .frame(height: min(listHeight, 420))
-      .scrollBounceBehavior(.basedOnSize)
-      newChats
-      if showsEffort, !store.state.efforts.isEmpty {
-        NodMenuLine()
-        NodMenuHeader(title: "How long it thinks")
-        NodEffortRows(store: store, onDone: onDone)
-      }
-      if store.engine == .codex {
-        NodMenuLine()
-        NodPlanRows(store: store, onDone: onDone)
-      }
-      if cost != nil || !planLeft.isEmpty {
-        NodMenuLine()
-        VStack(alignment: .leading, spacing: 4) {
-          if let cost { Text("This chat has used \(cost)") }
-          ForEach(planLeft, id: \.self) { Text($0) }
-        }
-        .font(.nod(size: 12.5))
-        .foregroundStyle(NodStyle.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-      }
-    }
-    .padding(6)
-    .frame(width: 320)
-    .background(NodTokens.Palette.surfaceMenu)
-    .onAppear { store.send(.message(.enginesWanted)) }
-  }
-
-  @ViewBuilder private var newChats: some View {
-    let kind = store.loopType.displayName.lowercased()
-    if let choice = store.state.newChatChoice {
-      NodMenuLine()
-      NodChoiceRow(
-        title: String(localized: "Use for new chats"),
-        detail: Self.newChatsDetail(choice, kind, now: store.defaults?.engine),
-        detailLines: 4,
-        isOn: false
-      ) { store.send(.message(.useForNewChatsTapped)) }
-    } else if store.state.isOnDefaultModel {
-      NodMenuLine()
-      Text("New \(kind) loops start with this model")
-        .font(.nod(size: 12.5))
-        .foregroundStyle(NodStyle.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-    }
-  }
-
-  static func newChatsDetail(_ choice: NodStart, _ kind: String, now: NodEngine?) -> String {
-    let model = choice.model.displayName
-    guard choice.engine != now, !choice.engine.isOnlyForChats else {
-      return String(localized: "New \(kind) loops will start with \(model).")
-    }
-    let provider = choice.engine.title
-    return String(
-      localized:
-        "New \(kind) loops will start with \(model). Other new loops will use \(provider) too.")
-  }
-
-  private func title(of engine: NodEngine) -> String {
-    switch engine {
-    case .claudeAgentSDK: return "Claude, with your API key"
-    case .copilotSDK: return "GitHub Copilot"
-    case .codex: return "Codex, using ChatGPT plan"
-    case .openCode: return "OpenCode, with your own sign-in"
-    case .antigravity: return "Antigravity, with your own sign-in"
-    }
-  }
-
-  private var ownModels: some View {
-    let chosen = NodChatPresentation.modelLabel(store.model, engine: store.engine)
-    return ForEach(NodModelCatalog.models(for: store.engine)) { model in
-      NodChoiceRow(title: model.displayName, isOn: model.displayName == chosen) {
-        store.send(.modelChosen(model.id))
-        onDone()
-      }
-    }
-  }
-
-  @ViewBuilder
-  private func leftOut(_ engine: NodEngine) -> some View {
-    let models = store.engineOffers.first { $0.engine == engine }?.leftOut ?? []
-    ForEach(models, id: \.id) { model in
-      Text("Not here: \(model.name). \(model.leftOut)")
-        .font(.nod(size: 12.5))
-        .foregroundStyle(NodStyle.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(EdgeInsets(top: 4, leading: NodMenuMetrics.textInset, bottom: 6, trailing: 9))
-    }
-  }
-
-  @ViewBuilder
-  private func group(_ offer: NodEngineOffer) -> some View {
-    let isOpen = opened == offer.engine
-    NodMenuRow(
-      symbol: isOpen ? "chevron.down" : "chevron.right",
-      title: Text(offer.title).font(NodMenuMetrics.choiceFont),
-      hint: offer.statusWords
-    ) { opened = isOpen ? nil : offer.engine }
-    .accessibilityValue(isOpen ? "Open" : "Closed")
-    if isOpen {
-      if let help = offer.help {
-        Text(help)
-          .font(.nod(size: 12.5))
-          .foregroundStyle(NodStyle.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 4, leading: NodMenuMetrics.textInset, bottom: 6, trailing: 9))
-      }
-      switch offer.status {
-      case .signedIn:
-        ForEach(offer.models) { model in
-          NodChoiceRow(title: model.displayName, isOn: false) { choose(offer.engine, model.id) }
-        }
-        leftOut(offer.engine)
-      case .notSignedIn, .notInstalled:
-        NodChoiceRow(title: "Set up \(offer.title)", isOn: false) { choose(offer.engine, nil) }
-      case .unusable, .unknown: EmptyView()
-      }
-    }
-  }
-
-  private func choose(_ engine: NodEngine, _ model: String?) {
-    store.send(.message(.engineChosen(engine, model: model)))
-    onDone()
-  }
-}
-
-/// Whose ChatGPT plan is in use, and where its usage is.
-struct NodPlanRows: View {
-  let store: StoreOf<NodChatFeature>
-  let onDone: () -> Void
-
-  @Environment(\.openURL) private var openURL
-
-  var body: some View {
-    NodMenuRow(
-      symbol: "chart.bar", title: Text("Manage usage").font(NodMenuMetrics.choiceFont)
-    ) {
-      openURL(NodPlan.usagePage)
-      onDone()
-    }
-    NodMenuRow(
-      symbol: "person", title: Text("Change the account").font(NodMenuMetrics.choiceFont)
-    ) {
-      store.send(.settingsTapped)
-      onDone()
-    }
-  }
-}
-
-struct NodPlanMenu: View {
-  let store: StoreOf<NodChatFeature>
-  var readAccount: @Sendable () async -> ChatGPTAccount? = {
-    try? await ChatGPTClient.live.account()
-  }
-  let onDone: () -> Void
-
-  @State private var account: ChatGPTAccount?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      NodMenuHeader(title: "Using ChatGPT plan")
-      if let email = account?.email {
-        Text(email)
-          .font(.nod(size: 12.5))
-          .foregroundStyle(NodStyle.secondary)
-          .padding(.horizontal, 9)
-          .padding(.bottom, 6)
-      }
-      NodPlanRows(store: store, onDone: onDone)
-    }
-    .padding(6)
-    .frame(width: 280)
-    .background(NodTokens.Palette.surfaceMenu)
-    .task { account = await readAccount() }
-  }
-}
-
-struct NodEffortMenu: View {
-  let store: StoreOf<NodChatFeature>
-  let onDone: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      NodMenuHeader(title: "How long it thinks")
-      NodEffortRows(store: store, onDone: onDone)
-    }
-    .padding(6)
-    .frame(width: 300)
-    .background(NodTokens.Palette.surfaceMenu)
-  }
-}
-
-private struct NodEffortRows: View {
-  let store: StoreOf<NodChatFeature>
-  let onDone: () -> Void
-
-  var body: some View {
-    ForEach(store.state.efforts, id: \.self) { effort in
-      NodChoiceRow(
-        title: effort.title, detail: effort.detail,
-        isOn: effort == store.transcript.options?.effort
-      ) {
-        store.send(.card(.effortChosen(effort)))
-        onDone()
-      }
-    }
   }
 }
 
@@ -406,18 +167,6 @@ struct NodChoiceRow: View {
 extension NodEngine {
   /// What a rejected Claude key or Copilot sign-in can be swapped for.
   var other: NodEngine { self == .claudeAgentSDK ? .copilotSDK : .claudeAgentSDK }
-}
-
-extension NodEffort {
-  var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
-
-  var detail: String {
-    switch self {
-    case .low: return "Quick answers"
-    case .medium: return "Everyday work"
-    case .high: return "Hard problems"
-    }
-  }
 }
 
 /// What waits for the running turn to end, on top of the message box.

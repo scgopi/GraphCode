@@ -129,11 +129,14 @@ struct NodComposerTextView: NSViewRepresentable {
     guard let textView = nsView.documentView as? NSTextView else { return nil }
     let proposed = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     let width = proposed ?? max(nsView.frame.width, 1)
+    // The box's own width is only a guess for its height: given as the least width, it keeps
+    // the chat from making room for what opens beside it.
+    let taken = proposal.width == 0 ? 0 : width
     let height = Self.height(
       forUsedHeight: Self.usedHeight(of: textView.string, width: width, style: style),
       style: style, maximum: maximumHeight)
     // AppKit rounds the text view up to whole pixels and the box to the nearest one.
-    return CGSize(width: width, height: height.rounded(.up))
+    return CGSize(width: taken, height: height.rounded(.up))
   }
 
   /// Measured on a scratch layout, never the live one: SwiftUI asks for sizes it will not

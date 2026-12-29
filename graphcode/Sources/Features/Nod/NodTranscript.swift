@@ -51,6 +51,7 @@ struct NodTranscript: Equatable {
     case goalCheck(NodEvent.GoalCheck)
     case plan(PlanCard)
     case mailDraft(NodEvent.MailDraft)
+    case mailSent(SentMail)
     case thought(Thought)
     case checklist(NodEvent.Checklist)
     case helpers(HelperGroup)
@@ -73,6 +74,7 @@ struct NodTranscript: Equatable {
       case .question(let card): return "question:\(card.asked.askID)"
       case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
+      case .mailSent(let sent): return "sent:\(sent.mail.messageID)"
       }
     }
   }
@@ -113,6 +115,11 @@ struct NodTranscript: Equatable {
     /// The record's own number: the same command can be decided twice in one turn.
     var seq: Int
     var decided: NodEvent.PermissionDecided
+  }
+
+  struct SentMail: Equatable {
+    var mail: NodEvent.MailSent
+    var at: Date
   }
 
   private(set) var session: Session?
@@ -233,6 +240,7 @@ struct NodTranscript: Equatable {
     case .conflictAsked(let asked):
       append(.conflict(ConflictCard(asked: asked)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)
+    case .mailSent(let mail): recordSent(SentMail(mail: mail, at: lastAt), inTurn: openTurn)
     default: break
     }
   }

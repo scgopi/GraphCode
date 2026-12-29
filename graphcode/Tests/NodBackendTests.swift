@@ -112,6 +112,10 @@ struct NodProtocolTests {
           planID: "pl1", title: "Caps",
           steps: [.init(id: "1", text: "Move /export", files: ["Routes.swift"], size: .small)])),
       .mailDraft(.init(draftID: "d1", toNodeID: node, inReplyTo: "1174", text: "402")),
+      .mailSent(
+        .init(
+          messageID: "d1", toNodeID: node, to: "Pricing", inReplyTo: "1174", text: "402",
+          isUnconfirmed: true)),
       .compacted(.init(fromTurn: 1, throughTurn: 9)),
       .activity(.init(line: "Running swift test · turn 4")),
       .failure(.init(kind: .spendCap, message: "hit its $2.00 cap")),
@@ -185,7 +189,33 @@ struct NodSettingsTests {
     #expect(settings.nod.editsInWorktree == .auto)
     #expect(settings.nod.spendCapUSD == 0)
     #expect(settings.nod.editsOutsideWorktree == .never)
-    #expect(settings.nod.messagesOtherLoops == .draftForMe)
+    #expect(settings.nod.messagesOtherLoops == .send)
+  }
+
+  @Test(arguments: [
+    (#""messagesOtherLoops":"draftForMe""#, NodSettings.MessagePolicy.send),
+    (#""messagesOtherLoops":"never""#, .never),
+    (#""messagesOtherLoops":"from-the-future""#, .draftForMe),
+    (#""messagesOtherLoops":"draftForMe","messagesSendByDefault":true"#, .draftForMe),
+  ])
+  func theOldDefaultForMessagesBecomesSend(json: String, expected: NodSettings.MessagePolicy)
+    throws
+  {
+    let data = Data(#"{"nod":{\#(json)}}"#.utf8)
+    let settings = try JSONDecoder().decode(GraphcodeSettings.self, from: data)
+    #expect(settings.nod.messagesOtherLoops == expected)
+  }
+
+  @Test
+  func whoeverPicksDraftForMeKeepsIt() throws {
+    var nod = try JSONDecoder().decode(
+      NodSettings.self, from: Data(#"{"messagesOtherLoops":"draftForMe"}"#.utf8))
+    #expect(nod.messagesOtherLoops == .send)
+    nod.messagesOtherLoops = .draftForMe
+    for _ in 1...2 {
+      nod = try JSONDecoder().decode(NodSettings.self, from: JSONEncoder().encode(nod))
+      #expect(nod.messagesOtherLoops == .draftForMe)
+    }
   }
 
   @Test

@@ -24,17 +24,10 @@ enum NodMessageAction: Equatable {
   case stopCommandTapped(callID: String)
   case startFreshTapped
   /// This chat goes on with the other service. The others keep theirs.
-  case engineChosen(NodEngine, model: String? = nil)
+  case engineChosen(NodEngine, model: String? = nil, level: NodEffort? = nil)
   case engineChecked(NodEngine, isSignedIn: Bool)
-  /// The model menu opened.
-  case enginesWanted
-  case enginesRead([NodEngineOffer])
-  case useForNewChatsTapped
-  case defaultsRead(NodSettings)
   case pullRequestsRead([String: String])
 }
-
-private enum EngineOffersID { case offers }
 
 extension NodChatFeature {
   func messageAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
@@ -87,8 +80,7 @@ extension NodChatFeature {
       state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
-    case .engineChosen, .engineChecked, .enginesWanted, .enginesRead, .useForNewChatsTapped,
-      .defaultsRead:
+    case .engineChosen, .engineChecked:
       guard state.hosted == nil else { return .none }
       return engineAction(&state, action)
 
@@ -100,29 +92,11 @@ extension NodChatFeature {
 
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
-    case .enginesWanted:
-      state.defaults = nodSettings.current()
-      return .run { send in
-        for await offers in nodSettings.engineOffers() {
-          await send(.message(.enginesRead(offers)))
-        }
-      }
-      .cancellable(id: EngineOffersID.offers, cancelInFlight: true)
-    case .enginesRead(let offers):
-      state.engineOffers = offers
-      return .none
-    case .useForNewChatsTapped:
-      guard let choice = state.newChatChoice else { return .none }
-      return .run { [loopType = state.loopType] send in
-        await nodSettings.setDefault(choice.engine, choice.model.id, loopType)
-        await send(.message(.defaultsRead(nodSettings.current())))
-      }
-    case .defaultsRead(let settings):
-      state.defaults = settings
-      return .none
-    case .engineChosen(let engine, let model):
+    case .engineChosen(let engine, let model, let level):
       guard state.allows(engine) else { return .none }
       state.signInModel = model
+      // The level a person picked goes along, and the next provider takes the nearest it has.
+      state.signInLevel = level ?? state.pickedLevel
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
         await send(.message(.engineChecked(engine, isSignedIn: isSignedIn)))
@@ -154,10 +128,12 @@ extension NodChatFeature {
     state.signInModel = nil
     state.defaultModel = model
     state.chosenModel = nil
+    let level = state.signInLevel
+    state.signInLevel = nil
     let directory = state.stateDirectory
     return .run { send in
-      try await nodSettings.chooseEngine(engine, model, directory)
-      await nodSettings.rememberPick(engine, model)
+      try await nodSettings.chooseEngine(engine, model, level, directory)
+      await nodSettings.rememberPick(NodPick(engine: engine, model: model, level: level))
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))
@@ -165,13 +141,16 @@ extension NodChatFeature {
   }
 
   func modelPicked(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
-    guard case .setModel(let picked) = command else { return .none }
-    state.chosenModel = picked.model
+    var level = state.pickedLevel
+    switch command {
+    case .setModel(let picked): state.chosenModel = picked.model
+    case .setEffort(let picked): level = picked.effort
+    default: return .none
+    }
     // Another machine's loops start on what this Mac sends it, not on a pick.
     guard state.side == nil, state.hosted == nil else { return .none }
-    return .run { [engine = state.engine] _ in
-      await nodSettings.rememberPick(engine, picked.model)
-    }
+    let pick = NodPick(engine: state.engine, model: state.model, level: level)
+    return .run { _ in await nodSettings.rememberPick(pick) }
   }
 
   func planCommand(_ state: inout State, _ words: String) -> Effect<Action> {
@@ -228,39 +207,12 @@ extension NodChatFeature.State {
     return found
   }
 
-  /// Another engine takes over between turns, and only in the chat that is the loop's own.
-  var canChangeEngine: Bool {
-    transcript.session != nil && !transcript.isRunning && side == nil && hosted == nil
-  }
-
-  /// What "Use for new chats" would make the default. Not in a side chat, and only for a
-  /// provider that is on and signed in.
-  var newChatChoice: NodStart? {
-    guard side == nil, hosted == nil, let defaults,
-      engineOffers.contains(where: { $0.engine == engine && $0.status == .signedIn }),
-      let shown = NodModelCatalog.models(for: engine).first(where: {
-        $0.displayName == NodChatPresentation.modelLabel(model, engine: engine)
-      }),
-      !defaults.isDefault(shown.id, on: engine, for: loopType)
-    else { return nil }
-    return NodStart(engine: engine, model: shown, reason: .chosen)
-  }
-
-  /// The model shown is the one a person made the default for this type.
-  var isOnDefaultModel: Bool {
-    guard side == nil, let defaults, defaults.engine == engine,
-      let stored = defaults.model(for: loopType)
-    else { return false }
-    return NodModelCatalog.model(id: stored, engine: engine)?.displayName
-      == NodChatPresentation.modelLabel(model, engine: engine)
-  }
+  /// What the model thinks on, and what a person picked, which it may not offer.
+  var level: NodEffort? { transcript.options?.level }
+  var pickedLevel: NodEffort? { transcript.options?.pickedLevel }
 
   /// An engine that needs a person present is only for a Main chat.
   func allows(_ engine: NodEngine) -> Bool { loopType == .sketch || !engine.isOnlyForChats }
-
-  var otherEngines: [NodEngineOffer] {
-    engineOffers.filter { $0.engine != engine && allows($0.engine) }
-  }
 
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {
