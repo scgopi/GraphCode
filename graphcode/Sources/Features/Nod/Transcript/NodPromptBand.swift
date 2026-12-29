@@ -22,8 +22,10 @@ extension View {
 /// A person's message: a bubble at the right, set like the answer under it.
 struct NodPromptBand: View {
   static let foldAbove = 12
-  /// Kept free under the message for the buttons, its own and those of the answer.
+  /// Kept free under the message for the buttons of the answer.
   static let barHeight: CGFloat = 34
+  /// Between the message's own buttons and the bubble under them.
+  static let barInset: CGFloat = 6
 
   let message: NodEvent.UserMessage
   let origin: NodTurnOrigin

@@ -407,7 +407,7 @@ extension NodRowBuilder {
       let text = markdown(
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
       made.add(
-        "prompt", gap: NodTokens.Space.xl,
+        "prompt", gap: NodTokens.Space.xxxl,
         .prompt(prompt, origin: turn.origin, text: text, at: turn.startedAt, place.version))
     } else if turn.origin == .timer || turn.origin == .goalCheck {
       made.add(

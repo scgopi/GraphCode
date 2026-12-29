@@ -48,7 +48,7 @@ struct NodRowView: View {
       Rectangle().fill(NodTokens.Palette.lineStrong).frame(height: 1)
     case .prompt(let message, let origin, let text, let sentAt, let version):
       if let inbound = list.slots.inboundMessage?(message, origin) {
-        inbound.padding(.top, 24)
+        inbound.padding(.top, 12)
       } else {
         prompt(message, origin, text, sentAt, version)
       }
