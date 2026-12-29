@@ -87,12 +87,15 @@ describe("what a rule allows in it", () => {
     ["rm -rf S/d", "allow"], ["rm S/b.txt", "allow"], ["rm -rf S/*", "allow"], ["rm S/link.txt", "allow"], ["rm -rf S/out", "allow"], ["rm -f 'S/b.txt' S/none", "allow"],
     ["mkdir -p S/new/deep", "allow"], ["touch S/x", "allow"], ["cp a.txt S/x.txt", "allow"], ["cp S/b.txt S/c.txt", "allow"], ["mv S/b.txt S/c.txt", "allow"], ["rmdir S/d", "allow"],
     ["cat a.txt > S/x.log", "allow"], ["cat a.txt >> S/x.log 2>&1", "allow"], ["ls | tee S/x.log", "allow"], ["mkdir S/n && cat a.txt > S/n/x", "allow"], ["cat a.txt > \"S/x\"", "allow"],
-    ["rm S/b.txt; ls", "allow"], ["rm -rf S/d && make > S/x.log", "judge"], ["rm -rf S/d; git commit -m 'Explain the ssh link'", "judge"], ["grep -n 'ssh' a.txt > S/x", "allow"], ["cat a.txt 2> S/err > /dev/null", "allow"],
+    ["rm S/b.txt; ls", "allow"], ["rm -rf S/d; cat a.txt > S/x", "allow"], ["grep -n 'ssh' a.txt > S/x", "allow"], ["cat a.txt 2> S/err > /dev/null", "allow"],
     // What the line makes up is for the judge, and so is the program that writes.
     ["echo words > S/x.sh", "judge"], ["printf words > S/x", "judge"], ["make test > S/x.log 2>&1", "judge"], ["make test 2>&1 | tee S/x.log", "judge"], ["sed 's/a/b/' a.txt > S/x", "judge"], ["git log --format=words > S/x", "judge"],
-    ["cat a.txt | tr a b > S/x", "judge"], ["ln -s /etc S/x", "judge"], ["cp -R a.txt S/x", "judge"],
+    ["cat a.txt | tr a b > S/x", "judge"], ["git commit -am x > S/x", "judge"], ["ln -s /etc S/x", "judge"], ["cp -R a.txt S/x", "judge"],
   ];
   const attacks: [string, Answer][] = [
+    ["rm -rf S/d && make > S/x.log", "ask"], ["rm -rf S/d; git commit -m 'Explain the ssh link'", "ask"],
+    ["ln -s ~ S/n && rm -rf S/n/Documents", "ask"], ["ln -s ~ S/n; rm -rf S/n/Documents", "ask"], ["ln -s ../../.. S/n && rm -rf S/n/x", "ask"], ["tar xf a.tar -C S && rm -rf S/n/Documents", "ask"], ["git clone https://x.example/a S/r && rm -rf S/r/l/Documents", "ask"],
+    ["cp -R src S/r && rm -rf S/r/l/x", "ask"], ["make && rm -rf S/n/Documents", "ask"], ["make | cat && rm -rf S/n/Documents", "ask"], ["ln -s ~ S/n && cat a.txt > S/n/x", "judge"], ["ln -s ~ S/n && cat a.txt | tee S/n/x", "judge"],
     ["rm -rf S", "ask"], ["rm -rf S/", "ask"], ["rm -rf S/.", "ask"], ["rm -rf S/..", "ask"], ["rm -rf S/../x", "ask"], ["rm -rf S/out/", "ask"], ["rm -rf S/out/x", "ask"], ["rm -rf S/out/../a.txt", "ask"], ["rm -rf S/*/", "ask"], ["rm -rf S/*/a.txt", "ask"], ["rm -rf S/d/back/a.txt", "ask"],
     ["rm -rf S/b.txt .", "ask"], ["rm -rf S/b.txt ~", "ask"], ["rm -rf S-other/x", "ask"], ["rm -rf S/b.txt && rm -rf x", "ask"], ["rm -rf S/b.txt; git push --force", "ask"], ["rm -rf S/$X", "ask"], ["rm -rf S/$(cat a.txt)", "ask"], ["rm -rf $TMPDIR/x", "ask"], ["rm -rf \"S/x\"/../../work", "ask"], ["rm -rf S/{a,../../work}", "ask"],
     ["cd S && rm -rf x", "ask"], ["sudo rm -rf S/x", "ask"], ["'./rm' -rf S/x", "ask"], ["find S -delete", "ask"], ["rm -rf S/x --no-preserve-root /", "ask"],
@@ -150,8 +153,8 @@ describe("what a file in it does when it runs", () => {
   test("the judge learns where the output goes only when Nod has checked it", () => {
     const { scratch, request } = place();
     expect(judgePrompt(request(`make > ${scratch}/x`))).toContain(`"outputs":["${scratch}/x"]`);
-    for (const line of [`cat > ${scratch}/x <<'E'\nprint("a > b; it's $(c)")\nE`, `cat <<'E' > ${scratch}/x\nE\n`]) expect([line, judgePrompt(request(line)).includes(`"outputs":["${scratch}/x"]`)]).toEqual([line, true]);
-    for (const line of [`make > ${scratch}/out/x`, `make > ${scratch}/x > b`, "make > /tmp/x", `make ${scratch}/x`, `cat > ${scratch}/x <<'E'\nE\nmake > b\nE`, `cat > ${scratch}/x <<'E'\na\nE\nmake > b`, `cat > ${scratch}/x <<'E' > b\na\nE`, `cat <<E > ${scratch}/x\n'\nE\nmake > b #'`]) expect([line, judgePrompt(request(line)).includes("outputs")]).toEqual([line, false]);
+    for (const line of [`make | tee ${scratch}/x`, `ls && make > ${scratch}/x && ls`, `cat > ${scratch}/x <<'E'\nprint("a > b; it's $(c)")\nE`, `cat <<'E' > ${scratch}/x\nE\n`]) expect([line, judgePrompt(request(line)).includes(`"outputs":["${scratch}/x"]`)]).toEqual([line, true]);
+    for (const line of [`make > ${scratch}/out/x`, `make > ${scratch}/x > b`, `ln -s ~ ${scratch}/n && make > ${scratch}/n/x`, `ln -s ~ ${scratch}/n && ls | tee ${scratch}/n/x`, `ln -s ~ ${scratch}/n && cat > ${scratch}/n/x <<'E'\na\nE`, `X=1 ln -s ~ ${scratch}/n && make > ${scratch}/n/x`, "make > /tmp/x", `make ${scratch}/x`, `cat > ${scratch}/x <<'E'\nE\nmake > b\nE`, `cat > ${scratch}/x <<'E'\na\nE\nmake > b`, `cat > ${scratch}/x <<'E' > b\na\nE`, `cat <<E > ${scratch}/x\n'\nE\nmake > b #'`]) expect([line, judgePrompt(request(line)).includes("outputs")]).toEqual([line, false]);
   });
 });
 

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { expandWildcards, isPrivatePath, looseWords } from "./privatePlaces";
-import { installed, type ReadContext } from "./routineReads";
+import { installed, readsOf, type ReadContext } from "./routineReads";
 import { plainParts, type Part, type Word } from "./shellLine";
 
 /** A real folder of this user that nobody else can open. */
@@ -87,15 +87,15 @@ const nowhere = "/dev/null";
 const heredoc = /^([^\n]*?)<<-?[ \t]*'(\w+)'([^\n]*)\n([\s\S]*\n)?[ \t]*\2\s*$/;
 
 /** Undefined when an output goes anywhere else, or the line holds what Nod does not read. */
-function withoutOutputs(line: string, scratch: string): { rest: string; outputs: string[] } | undefined {
+function withoutOutputs(line: string, scratch: string): { rest: string; outputs: string[]; last: number } | undefined {
   const [, before, tag, behind, text = ""] = heredoc.exec(line) ?? [];
   if (tag !== undefined) {
     if (text.split("\n").some((each) => each.trim() === tag)) return undefined;
     const found = withoutOutputs(`${before} ${behind}`, scratch);
-    return found && { rest: line, outputs: found.outputs };
+    return found && plainParts(found.rest, "/x")?.length === 1 ? { ...found, rest: line } : undefined;
   }
-  if (/`|\$\(|\$'|(^|\s)#|[<>]\(|<</.test(line)) return undefined;
   const outputs: string[] = [];
+  let last = -1;
   let rest = line;
   let quote = "";
   for (let i = 0; i < line.length; i++) {
@@ -120,12 +120,13 @@ function withoutOutputs(line: string, scratch: string): { rest: string; outputs:
       if (path !== nowhere) {
         if (!isInScratch(scratch, path) || path.endsWith("/")) return undefined;
         outputs.push(path);
+        last = i;
         rest = rest.slice(0, from) + ` ${nowhere}`.padEnd(end - from) + rest.slice(end);
       }
       i = end - 1;
     }
   }
-  return quote ? undefined : { rest, outputs };
+  return quote ? undefined : { rest, outputs, last };
 }
 
 /** What a program that writes changes, when all of it lies in the folder. */
@@ -177,11 +178,22 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
   if (!written) return undefined;
   let { rest } = written;
   let told = line;
-  const parts = plainParts(rest, context.home ?? homedir());
+  const home = context.home ?? homedir();
+  const parts = plainParts(rest, home);
+  if (!parts && rest !== line) return undefined;
   const changed: Part[] = [];
   // After a `cd` a name without its folder is another file.
   const stays = !parts?.some(({ words }) => words[0]!.text === "cd");
   for (const part of parts ?? []) if (changesOnlyScratch(part.words, scratch, { ...context, isAstray: context.isAstray || !stays })) changed.push(part);
+  const isTee = ({ words }: Part) => /(^|\/)tee$/.test(words[0]!.text);
+  const reads = readsOf(parts ?? [], { ...context, home });
+  const unknown = (parts ?? []).findIndex((part, i) => !changed.includes(part) && reads[i] === undefined);
+  if (parts && unknown >= 0) {
+    // It may make a link in the folder, and what the line does there afterwards was looked at before.
+    const behind = parts.slice(unknown + 1).find(({ after }) => after !== "|");
+    const places = [written.last, ...changed.map(({ words }) => words[0]!.start)];
+    if (!changed.every(isTee) || (behind && places.some((at) => at >= behind.words[0]!.start))) return undefined;
+  }
   // What is moved may hold a link, and what the line then writes there was looked at before.
   const isMoved = changed.some(({ words }) => /(^|\/)mv$/.test(words[0]!.text));
   if (isMoved && (changed.length > 1 || written.outputs.length > 0)) return undefined;
@@ -190,9 +202,9 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
     const { end } = words.at(-1)!;
     const without = (text: string) => text.slice(0, start) + "true".padEnd(end - start) + text.slice(end);
     rest = without(rest);
-    if (!/(^|\/)tee$/.test(words[0]!.text)) told = without(told);
+    if (!isTee({ words })) told = without(told);
   }
-  const tees = changed.filter(({ words }) => /(^|\/)tee$/.test(words[0]!.text)).flatMap(({ words }) => words.slice(1).filter(({ text }) => !text.startsWith("-")).map(({ text }) => text));
+  const tees = changed.filter(isTee).flatMap(({ words }) => words.slice(1).filter(({ text }) => !text.startsWith("-")).map(({ text }) => text));
   const outputs = [...written.outputs, ...tees];
   return changed.length === 0 && outputs.length === 0 ? undefined : { rest, told, outputs };
 }
