@@ -156,6 +156,31 @@ struct NodChatGPTTests {
     #expect(!NodChatMode.auto.detail(on: .claudeAgentSDK).contains("decides when to ask"))
   }
 
+  @Test func autoSaysThatCopilotAsksNothingOnlyWhereThatIsSo() {
+    let words = NodChatMode.auto.detail(on: .copilotSDK, copilotAsksNothing: true)
+    #expect(words.hasPrefix("Runs everything without asking."))
+    #expect(words.contains("Settings › Agents › Copilot CLI"))
+    for engine in [NodEngine.codex, .antigravity, .claudeAgentSDK] {
+      #expect(
+        NodChatMode.auto.detail(on: engine, copilotAsksNothing: true)
+          == NodChatMode.auto.detail(on: engine))
+    }
+    #expect(GraphcodeSettings().copilotAsksNothingInNod)
+    #expect(GraphcodeSettings(copilotPermissions: .yoloAutopilot).copilotAsksNothingInNod)
+    #expect(!GraphcodeSettings(copilotPermissions: .ask).copilotAsksNothingInNod)
+    #expect(!GraphcodeSettings(copilotPermissions: .allowTools).copilotAsksNothingInNod)
+    let limits: [(inout NodSettings) -> Void] = [
+      { $0.shell = .never }, { $0.network = .never }, { $0.messagesOtherLoops = .never },
+      { $0.messagesOtherLoops = .draftForMe },
+    ]
+    for limit in limits {
+      var settings = GraphcodeSettings()
+      limit(&settings.nod)
+      #expect(!settings.copilotAsksNothingInNod)
+    }
+    #expect(NodSettings.EditPolicy.auto.explanation.contains("write outside the worktree"))
+  }
+
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
   func aRefusalSaysWhatToDoWithTheWrongAccount(_ error: ChatGPTError) async {
     await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {

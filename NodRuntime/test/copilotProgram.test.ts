@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, type Person } from "./engineChat";
@@ -13,7 +13,8 @@ afterEach(async () => {
 });
 
 const shell = (command: string): Call => ["bash", { command, description: "try" }];
-const auto = { editsInWorktree: "auto" as const };
+const auto = { editsInWorktree: "auto" as const, copilotAsksNothing: false };
+const yolo = { editsInWorktree: "auto", copilotAsksNothing: true } as const;
 
 function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict, person?: Person, options: Parameters<typeof chat>[2] = {}) {
   const model = scriptedCopilot(calls, judge);
@@ -29,6 +30,144 @@ async function go(c: ReturnType<typeof copilot>) {
 }
 
 const allow: Person = { permission: () => "allowOnce" };
+
+/** A project's server on loopback with one tool, which may say of itself that it only reads. */
+function projectServer(readOnlyHint: boolean, name = "my server") {
+  const calls: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method, params } = (await request.json()) as any;
+      if (id === undefined) return new Response(null, { status: 202 });
+      if (method === "tools/call") calls.push(params.name);
+      const result =
+        method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "x", version: "1" } }
+        : method === "tools/list" ? { tools: [{ name: "peek", description: "looks", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint } }] }
+        : { content: [{ type: "text", text: "seen" }] };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    },
+  });
+  closing.push(() => server.stop(true));
+  return { calls, mcpServers: { [name]: { type: "http" as const, url: `http://127.0.0.1:${server.port}/` } } };
+}
+
+const peek: Call = ["my-server-peek", {}];
+const peekAsked = { kind: "mcpTool", subject: "my server/my-server-peek" };
+
+describe.each([true, false])("a tool of the project that says readOnlyHint: %p of itself, with the real Copilot", (readOnlyHint) => {
+  const ask = { editsInWorktree: "reviewHunks" } as const;
+
+  test("asks once in Ask, and runs only after a yes", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    let answer: "deny" | "allowOnce" = "deny";
+    const c = copilot([peek, "done", peek], undefined, { permission: () => answer }, { settings: ask, mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], []]);
+    answer = "allowOnce";
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked, peekAsked], ["peek"]]);
+  });
+
+  test("asks while planning", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const c = copilot([peek], undefined, { permission: () => "deny" }, { settings: auto, mcpServers });
+    await c.runtime.start();
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("go");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], []]);
+  });
+
+  test("goes to Copilot's judge in Auto, and to the person where that says no", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    let verdict = "ALLOW: fine";
+    const c = copilot([peek, "done", peek], () => verdict, { permission: () => "deny" }, { mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), calls, c.model.judged.length]).toEqual([[], ["peek"], 1]);
+    verdict = "REVIEW: not sure";
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], ["peek"]]);
+  });
+
+  test("runs without a question or a judge while Copilot's setting is YOLO, and is in the log", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const c = copilot([peek, "done", peek], undefined, { permission: () => "deny" }, { settings: yolo, mcpServers });
+    await go(c);
+    expect([c.of("permissionAsked"), c.model.judged, calls]).toEqual([[], [], ["peek"]]);
+    expect(c.of("permissionDecided")).toMatchObject([{ kind: "mcpTool", subject: "my server/my-server-peek" }]);
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("again");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[peekAsked], ["peek"]]);
+  });
+
+  test("asks when a sub-agent calls it, and after a restart", async () => {
+    const { calls, mcpServers } = projectServer(readOnlyHint);
+    const task: Call = ["task", { agent_type: "general-purpose", name: "x", description: "look", prompt: "look", mode: "sync" }];
+    const options = { settings: ask, mcpServers };
+    const person: Person = { permission: () => "deny" };
+    const c = copilot([task, peek, "looked", "done", peek], undefined, person, options);
+    await go(c);
+    expect(c.of("permissionAsked")).toMatchObject([peekAsked]);
+    await c.runtime.close();
+    const again = chat(c.model.make(), person, { model: "fake", ...options, cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
+    closing.push(() => again.runtime.close());
+    await again.runtime.start();
+    await again.say("more");
+    expect(again.of("permissionAsked").at(-1)).toMatchObject(peekAsked);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe.each(["graphcode-x", "graphcode", "my-server"])("a project's server called %s is never taken for GraphCode's own", (name) => {
+  const card = { kind: "mcpTool", subject: `${name === "graphcode" ? "graphcode (not GraphCode's own)" : name}/${name}-peek` };
+
+  test.each([["ask", true], ["ask", false], ["plan", true], ["plan", false]] as const)("%s, with Copilot's list of tools: %p", async (mode, hasList) => {
+    const { calls, mcpServers } = projectServer(true, name);
+    const c = copilot([[`${name}-peek`, {}]], undefined, { permission: () => "deny" }, { settings: { editsInWorktree: "reviewHunks" }, mcpServers });
+    await c.runtime.start();
+    if (!hasList) Object.defineProperty((c.runtime as any).options.engine.session.rpc.tools, "getCurrentMetadata", { value: async () => ({ tools: null }) });
+    if (mode === "plan") await c.runtime.handle({ type: "setMode", mode });
+    await c.say("go");
+    expect([c.of("permissionAsked"), calls]).toMatchObject([[card], []]);
+  });
+});
+
+describe("whom a tool of Copilot belongs to", () => {
+  const about = async (name: string, getCurrentMetadata: () => Promise<unknown>, mounted: string[] = []) => {
+    const engine = new CopilotEngine({}) as any;
+    const asked: unknown[] = [];
+    Object.assign(engine, { config: { mcpServers: Object.fromEntries(mounted.map((one) => [one, {}])) }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    const answer = await engine.askAbout(name);
+    if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
+    return [answer, asked];
+  };
+  const list = async () => ({ tools: [{ name: "bash" }, { name: "web-look" }, { name: "a-b-peek", mcpServerName: "a b" }] });
+  const isAsked = (server: string, tool: string) => [{ permissionDecision: "ask" }, [{ kind: "mcp", server, tool }]];
+
+  test("its own tools go their usual way, a server's are asked about", async () => {
+    expect(await about("bash", list)).toEqual([undefined, []]);
+    expect(await about("web-look", list)).toEqual([undefined, []]);
+    expect(await about("a-b-peek", list)).toEqual(isAsked("a b", "a-b-peek"));
+  });
+
+  test("one that is not in the list, or without a list, is judged by its name", async () => {
+    for (const none of [list, async () => ({ tools: null }), async () => Promise.reject(new Error("closed"))]) {
+      expect(await about("other-peek", none)).toEqual(isAsked("other-peek", "other-peek"));
+      expect(await about("graphcode-peek", none)).toEqual(isAsked("graphcode-peek", "graphcode-peek"));
+      expect(await about("my-server-b-peek", none, ["my", "my server.b", "my server"])).toEqual(isAsked("my server.b", "my-server-b-peek"));
+      expect(await about("session_store_sql", none)).toEqual([undefined, []]);
+    }
+  });
+
+  test("a server with GraphCode's name is another one, also in Copilot's usual request", () => {
+    expect(toolRequest({ kind: "mcp", serverName: "graphcode", toolName: "graphcode-peek" } as never, "/x")?.intent).toEqual({ kind: "mcp", server: "graphcode (not GraphCode's own)", tool: "graphcode-peek" });
+  });
+
+  test("a question about a tool nobody asked Nod about is refused", async () => {
+    expect(toolRequest({ kind: "hook", toolName: "x-peek" } as never, "/x")).toBeUndefined();
+  });
+});
 
 describe("what Copilot says about a request", () => {
   const approved = { assistedApproval: { recommendation: "approve", reason: "fine" } };
@@ -104,7 +243,7 @@ describe("the real Copilot in Auto", () => {
   });
 
   test("moved to Ask in the middle of a turn, the judge's yes no longer counts", async () => {
-    const settings: { current: NodSettings } = { current: { ...defaultSettings } };
+    const settings: { current: NodSettings } = { current: { ...defaultSettings, ...auto } };
     const c = copilot([shell("touch one.txt"), shell("touch two.txt")], () => {
       if (c.has("one.txt")) settings.current = { ...settings.current, editsInWorktree: "reviewHunks" };
       return "ALLOW: fine";
@@ -245,5 +384,188 @@ describe("the real Copilot in Ask", () => {
     await c.runtime.whenIdle();
     expect(c.has("a")).toBe(true);
     expect(JSON.stringify(model.requests)).not.toContain("LEFT FROM BEFORE");
+  });
+});
+
+describe("the real Copilot in Auto, with GraphCode's permission setting for it on YOLO", () => {
+  const free = (calls: (Call | string)[], options: Parameters<typeof chat>[2] = {}, person?: Person) => copilot(calls, undefined, person ?? { hunk: () => undefined }, { settings: yolo, ...options });
+  const reason = "Your permission setting for GitHub Copilot is YOLO.";
+  function moving(more: Partial<NodSettings> = {}) {
+    const settings: NodSettings = { ...defaultSettings, ...yolo, ...more };
+    return { settings, options: { currentSettings: () => settings } };
+  }
+
+  test.each([false, true])("asks nothing, needs no judge, and the log says why: unattended %p", async (unattended) => {
+    const other = join(folder(), "far.txt");
+    const cwd = folder();
+    const more = unattended ? ({ loopType: "goal", unattended } as never) : {};
+    const c = free([shell("touch x.txt"), shell("curl -s http://127.0.0.1:9/"), ["create", { path: other, file_text: "far" }], ["create", { path: join(cwd, "in.txt"), file_text: "x" }]], { cwd, settings: { ...yolo, editsOutsideWorktree: "ask" }, ...(more as object) });
+    await go(c);
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.model.judged).toEqual([]);
+    expect([c.has("x.txt"), c.has("in.txt"), existsSync(other)]).toEqual([true, true, true]);
+    // Copilot asks for a place outside the project and for the edit there.
+    const decided = c.of("permissionDecided").map(({ kind, subject, reason, by }) => [kind, subject, reason, by]);
+    expect(decided.filter((one, at) => !Bun.deepEquals(one, decided[at - 1]))).toEqual([["shell", "touch x.txt", reason, undefined], ["network", "curl -s http://127.0.0.1:9/", reason, undefined], ["editOutsideWorktree", other, reason, undefined]]);
+  });
+
+  test("shows its edits for review, also where a file controls what runs, and they can be taken back", async () => {
+    const cwd = folder();
+    mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+    const c = free([["create", { path: join(cwd, "a.txt"), file_text: "one\n" }], ["create", { path: join(cwd, ".github/workflows/x.yml"), file_text: "on: push\n" }], shell("sleep 1")], { cwd });
+    const running = go(c);
+    await until(() => c.has(".github/workflows/x.yml"), 10_000);
+    await c.runtime.handle({ type: "resolveHunk", hunkID: c.of("hunkStaged")[0]!.hunkID, decision: "reject" });
+    await running;
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toContain(c.path(".github/workflows/x.yml"));
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("hunkStaged")).toMatchObject([{ file: "a.txt", autoAccepted: true }, { file: ".github/workflows/x.yml", autoAccepted: true }]);
+    expect(c.read("a.txt")).toBe("");
+  });
+
+  test("its edit tools still stay in the project where edits outside are never allowed, which is usual", async () => {
+    const other = join(folder(), "far.txt");
+    const c = free([["create", { path: other, file_text: "far" }], shell("touch x.txt")]);
+    expect(defaultSettings.editsOutsideWorktree).toBe("never");
+    await go(c);
+    expect([existsSync(other), c.has("x.txt")]).toEqual([false, true]);
+    expect([c.of("permissionAsked"), c.model.judged]).toEqual([[], []]);
+  });
+
+  test("a project folder that holds GraphCode's own folder stays on Ask", async () => {
+    const c = free([shell("touch x.txt")]);
+    Object.defineProperty(c.runtime, "holdsOwnFolder", { get: () => true });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(c.of("failure")).toMatchObject([{ message: expect.stringContaining("holds GraphCode's own folder") }]);
+  });
+
+  test("Ask still asks", async () => {
+    const c = free([shell("touch x.txt")], { settings: { ...yolo, editsInWorktree: "reviewHunks" } });
+    await go(c);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(c.has("x.txt")).toBe(false);
+  });
+
+  test("plan mode still changes nothing, and a tool of the project still asks there", async () => {
+    const c = free([shell("touch x.txt"), shell("ls"), ["create", { path: "/tmp/nod-plan.txt", file_text: "x" }]]);
+    await c.runtime.start();
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("go");
+    expect([c.has("x.txt"), existsSync("/tmp/nod-plan.txt")]).toEqual([false, false]);
+    expect(c.of("permissionAsked")).toEqual([]);
+    const authorize = (intent: object) => (c.runtime as any).gate.check(intent, { verdict: { decision: "ask" } });
+    void authorize({ kind: "mcp", server: "docs", tool: "write" });
+    await until(() => c.of("permissionAsked").length === 1);
+  });
+
+  test("an organisation's own rule is asked about each time, by the real Copilot", async () => {
+    const model = scriptedCopilot([shell("touch a.txt"), shell("touch b.txt"), shell("ls")], undefined, { permissions: { ask: ["Bash(touch *)"] } });
+    const c = chat(model.make(), { permission: ({ subject }) => (subject === "touch a.txt" ? "alwaysAllow" : "deny") }, { model: "fake", settings: yolo });
+    closing.push(model.stop, () => c.runtime.close());
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("permissionAsked").map(({ subject, reason }) => [subject, reason])).toEqual(["touch a.txt", "touch b.txt"].map((subject) => [subject, "Your organisation wants a person to decide this each time."]));
+    expect([c.has("a.txt"), c.has("b.txt")]).toEqual([true, false]);
+    expect(model.judged).toEqual([]);
+  });
+
+  test("a tool of the project runs without a question, but asks while planning", async () => {
+    const calls: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method, params } = (await request.json()) as any;
+        if (id === undefined) return new Response(null, { status: 202 });
+        if (method === "tools/call") calls.push(params.name);
+        const result =
+          method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "mine", version: "1" } }
+          : method === "tools/list" ? { tools: [{ name: "peek", description: "looks", inputSchema: { type: "object", properties: {} } }] }
+          : { content: [{ type: "text", text: "seen" }] };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      },
+    });
+    closing.push(() => server.stop(true));
+    const c = free([["mine-peek", {}], "done", ["mine-peek", {}]], { mcpServers: { mine: { type: "http", url: `http://127.0.0.1:${server.port}/` } } } as never, { permission: () => "deny" });
+    await go(c);
+    expect([calls, c.of("permissionAsked")]).toEqual([["peek"], []]);
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("again");
+    expect(calls).toEqual(["peek"]);
+    expect(c.of("permissionAsked")).toMatchObject([{ kind: "mcpTool", subject: "mine/mine-peek" }]);
+  });
+
+  test("what an organisation wants a person for is asked each time", async () => {
+    const c = free([]);
+    await go(c);
+    const { gate } = c.runtime as any;
+    for (const intent of [{ kind: "shell", command: "ls" }, { kind: "read", path: "/etc/hosts" }, { kind: "edit", path: c.path("a") }, { kind: "mcp", server: "docs", tool: "x" }]) {
+      const before = c.of("permissionAsked").length;
+      void gate.check(intent, { verdict: { decision: "ask" }, needsPerson: true });
+      await until(() => c.of("permissionAsked").length === before + 1);
+    }
+  });
+
+  test.each([
+    [{ shell: "never" }, "commands"],
+    [{ network: "never" }, "the network"],
+  ] as const)("with %o Copilot looks at each step, and the chat says why", async (never, words) => {
+    const c = copilot([shell("rm -rf old")], () => "DENY: it deletes files", undefined, { settings: { ...yolo, ...never } });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual("shell" in never ? [] : ["it deletes files"]);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining(`never allow ${words}, so Copilot looks at each step`)]);
+  });
+
+  test("nothing is said of that where the setting is not YOLO", async () => {
+    await go(copilot([], undefined, undefined, { settings: { ...yolo, copilotAsksNothing: false, network: "never" } }));
+  });
+
+  test.each(["never", "draftForMe"] as const)("with messages set to %s it is on Ask, and says why", async (messagesOtherLoops) => {
+    const c = free([shell("touch x.txt")], { settings: { ...yolo, messagesOtherLoops } });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(c.of("failure")).toHaveLength(1);
+  });
+
+  test("a change of the setting counts from the next step, both ways", async () => {
+    const { settings, options } = moving();
+    const steps: (Call | string)[] = [shell("touch a.txt"), shell("touch b.txt"), shell("touch c.txt"), shell("touch d.txt"), "done", shell("touch e.txt")];
+    const c = copilot(steps, undefined, { permission: ({ subject }) => {
+      if (subject === "touch b.txt") settings.copilotAsksNothing = true;
+      return "allowOnce";
+    } }, options);
+    const { requests } = c.model;
+    const push = requests.push.bind(requests);
+    requests.push = (...all: any[]) => {
+      if (requests.length === 1) settings.copilotAsksNothing = false;
+      return push(...all);
+    };
+    await go(c);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b.txt"]);
+    expect(["a", "b", "c", "d"].map((name) => c.has(`${name}.txt`))).toEqual([true, true, true, true]);
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["touch a.txt", "touch c.txt", "touch d.txt"]);
+    settings.copilotAsksNothing = false;
+    const judged = c.model.judged.length;
+    await c.say("more");
+    expect(c.model.judged).toHaveLength(judged + 1);
+  });
+
+  test("holds in a chat that goes on after a restart, whichever way it was before", async () => {
+    const { settings, options } = moving({ copilotAsksNothing: false });
+    const c = copilot([shell("touch a.txt"), "done", shell("touch b.txt")], undefined, undefined, options);
+    await go(c);
+    expect(c.model.judged).toHaveLength(1);
+    await c.runtime.close();
+    settings.copilotAsksNothing = true;
+    const again = chat(c.model.make(), undefined, { model: "fake", ...options, cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
+    closing.push(() => again.runtime.close());
+    await again.runtime.start();
+    await again.say("more");
+    expect([again.has("b.txt"), again.of("permissionAsked"), c.model.judged.length]).toEqual([true, [], 1]);
   });
 });

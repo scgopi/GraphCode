@@ -19,6 +19,14 @@ interface Where {
   home?: string;
 }
 
+/** How GraphCode names its own command to an agent. Only at the start of a line, where nothing before it can have changed the variable. */
+const byVariable = /^\s*(?:"\$(?:GRAPHCODE_SUPPORT_DIR|\{GRAPHCODE_SUPPORT_DIR\})\/bin\/graphcode"|\$(?:GRAPHCODE_SUPPORT_DIR|\{GRAPHCODE_SUPPORT_DIR\})\/bin\/graphcode)(?=\s)/;
+
+function withItsPath(command: string): string {
+  const path = join(supportDirectory(), "bin", "graphcode");
+  return process.env.GRAPHCODE_SUPPORT_DIR === supportDirectory() && !path.includes("'") ? command.replace(byVariable, () => `'${path}'`) : command;
+}
+
 const nodeID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
@@ -27,7 +35,7 @@ const nodeID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  */
 export function onlySendsMessages(command: string, where: Where): boolean {
   const { projectPath, home = homedir() } = where;
-  const parts = plainParts(command, home, true);
+  const parts = plainParts(withItsPath(command), home, true);
   if (!parts || parts.length === 0) return false;
   return parts.every(({ words }) => {
     const [program = "", noun, verb, path = "", id = "", ...text] = words.map((word) => word.text);

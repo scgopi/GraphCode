@@ -407,10 +407,12 @@ extension NodSettings.EditPolicy {
       "Edits are staged, not written. A hunk lands in the loop's worktree only when you "
         + "accept it."
     case .auto:
-      "Edits arrive already accepted and stay reviewable until the turn ends. Copilot, Codex and "
-        + "Antigravity decide themselves when to ask you about a command, and stay on Ask unless "
-        + "messages to other loops are set to Send. With Claude, Nod decides, and stops for you "
-        + "only when something is risky or unclear."
+      "Edits arrive already accepted and stay reviewable until the turn ends. Copilot asks "
+        + "nothing while its permissions in Settings › Agents › Copilot CLI are on YOLO, and a "
+        + "command can then write outside the worktree too. Otherwise, or with commands or the "
+        + "network on Never, Copilot decides itself when to ask you, as Codex and Antigravity do. "
+        + "All three stay on Ask unless messages to other loops are set to Send. With Claude, Nod "
+        + "decides, and stops for you only when something is risky or unclear."
     }
   }
 }

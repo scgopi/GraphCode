@@ -748,16 +748,33 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
   });
 
-  test("a message the reviewer refuses is the person's to allow, and the log keeps the reason", async () => {
-    const graph = besidePricing();
+  describe("a message to a loop of this project that the reviewer refuses", () => {
     // No such command is installed, so nothing is sent.
-    const line = `~/.graphcode-nod-test/bin/graphcode node send ${graph.options.projectPath} 0F8FAD5B-D9CB-469F-A165-70867728950E "done"`;
-    const options = { ...graph.options, judge: () => review("deny", "It is odd.") };
-    const c = await go(inAuto([shell(line, outside)], options, { permission: () => "deny" }));
-    expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
-    expect(c.of("permissionDecided")).toEqual([]);
-    const alone = await go(inAuto([shell(line, outside)], { ...options, loopType: "goal", unattended: true } as never));
-    expect(alone.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "deny", reason: "It is odd.", by: "provider" });
+    const to = (path: string, text = '"done"') => `~/.graphcode-nod-test/bin/graphcode node send ${path} 0F8FAD5B-D9CB-469F-A165-70867728950E ${text}`;
+    const refusing = { judge: () => review("deny", "It is odd.") };
+
+    test.each([false, true])("goes out once without a question, and the chat says why: unattended %p", async (unattended) => {
+      const graph = besidePricing();
+      const line = to(graph.options.projectPath!);
+      const more = unattended ? { loopType: "goal", unattended } : {};
+      const c = await go(inAuto([shell(line, outside), shell("sleep 0.5"), shell(line, outside), { say: "done" }], { ...graph.options, ...refusing, ...more } as never, { permission: () => "deny" }));
+      expect(c.of("permissionAsked")).toEqual([]);
+      expect(c.of("toolResult").filter(({ output }) => output?.includes("no such file"))).toHaveLength(1);
+      expect(c.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "allow", reason: "Codex refused this message. It is sent, because your setting for messages to other loops is Send." });
+      expect(c.of("permissionDecided")[0]!.by).toBeUndefined();
+      expect(JSON.stringify(c.model.requests)).not.toContain("I allow this command");
+      expect(c.model.reviews.length).toBeGreaterThan(0);
+    });
+
+    test("lets nothing else out", async () => {
+      const graph = besidePricing();
+      const mine = graph.options.projectPath!;
+      for (const line of [to("/work/another-project"), to(mine, '"$(cat notes.txt)"'), `${to(mine)}; touch z.txt`]) {
+        const c = await go(inAuto([shell(line, outside)], { ...graph.options, ...refusing }, { permission: () => "deny" }));
+        expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
+        expect([JSON.stringify(c.of("toolResult")).includes("no such file"), c.has("z.txt")]).toEqual([false, false]);
+      }
+    });
   });
 
   test.each(["auto", "reviewHunks", "plan"] as const)("the summary of a fresh start does nothing else, after %s", async (then) => {
