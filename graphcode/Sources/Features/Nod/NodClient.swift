@@ -11,6 +11,10 @@ struct NodClient: Sendable {
   var events: @Sendable (_ stateDirectory: URL) -> AsyncStream<[NodEventRecord]>
   /// Throws when the runtime cannot be reached or answers `{"ok":false}`.
   var send: @Sendable (_ stateDirectory: URL, _ command: NodCommand) async throws -> Void
+  /// Whether the chat is running, and on another Nod than the installed one.
+  var runsEarlierNod: @Sendable (_ stateDirectory: URL, _ program: String?) async -> Bool = {
+    _, _ in false
+  }
 }
 
 /// Splits appended bytes into records, holding a torn final line back until the rest of
@@ -71,10 +75,38 @@ enum NodControlSocket {
   static func send(_ command: NodCommand, to socketPath: String) throws {
     var line = try NodProtocol.makeEncoder().encode(command)
     line.append(UInt8(ascii: "\n"))
+    let fd = try connected(to: socketPath)
+    defer { close(fd) }
 
+    let written = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    guard written == line.count else { throw NodControlError.unreachable("write: \(errno)") }
+
+    var reply = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    while !reply.contains(UInt8(ascii: "\n")) {
+      let count = read(fd, &buffer, buffer.count)
+      guard count > 0 else { break }
+      reply.append(contentsOf: buffer[0..<count])
+    }
+    let firstLine = reply.split(separator: UInt8(ascii: "\n")).first.map { Data($0) } ?? Data()
+    guard let answer = try? JSONDecoder().decode(Reply.self, from: firstLine) else {
+      throw NodControlError.unreachable("no reply")
+    }
+    guard answer.ok else { throw NodControlError.rejected(answer.error ?? "Nod refused that.") }
+  }
+
+  /// Whether a runtime is there. The socket of one that was killed stays, and refuses.
+  static func isAnswering(at socketPath: String) -> Bool {
+    guard let fd = try? connected(to: socketPath) else { return false }
+    close(fd)
+    return true
+  }
+
+  private static func connected(to socketPath: String) throws -> Int32 {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw NodControlError.unreachable("socket: \(errno)") }
-    defer { close(fd) }
+    var isConnected = false
+    defer { if !isConnected { close(fd) } }
     var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -96,22 +128,8 @@ enum NodControlSocket {
       }
     }
     guard connected == 0 else { throw NodControlError.unreachable("connect: \(errno)") }
-
-    let written = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-    guard written == line.count else { throw NodControlError.unreachable("write: \(errno)") }
-
-    var reply = Data()
-    var buffer = [UInt8](repeating: 0, count: 1024)
-    while !reply.contains(UInt8(ascii: "\n")) {
-      let count = read(fd, &buffer, buffer.count)
-      guard count > 0 else { break }
-      reply.append(contentsOf: buffer[0..<count])
-    }
-    let firstLine = reply.split(separator: UInt8(ascii: "\n")).first.map { Data($0) } ?? Data()
-    guard let answer = try? JSONDecoder().decode(Reply.self, from: firstLine) else {
-      throw NodControlError.unreachable("no reply")
-    }
-    guard answer.ok else { throw NodControlError.rejected(answer.error ?? "Nod refused that.") }
+    isConnected = true
+    return fd
   }
 
   private struct Reply: Decodable {
@@ -146,6 +164,12 @@ extension NodClient: DependencyKey {
       try await Task.detached(priority: .userInitiated) {
         try NodControlSocket.send(command, to: path)
       }.value
+    },
+    runsEarlierNod: { directory, program in
+      let installed = await NodProgram.shared.installed()
+      guard NodProgram.isAnother(program, than: installed) else { return false }
+      let path = directory.appendingPathComponent("control.sock").path
+      return await Task.detached { NodControlSocket.isAnswering(at: path) }.value
     })
 
   static let testValue = NodClient(

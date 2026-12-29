@@ -525,6 +525,7 @@ extension LoopWorkspaceFeature {
       state.nodChat?.loopTitle = node.title
       state.nodChat?.goal = node.goal?.summary
     }
+    state.nodChat?.isFinished = node.isResolved
     resumeChatTabs(&state)
     let resumed = resumeClosedChats(&state)
     return .merge(requestNodSession(state), resumed)

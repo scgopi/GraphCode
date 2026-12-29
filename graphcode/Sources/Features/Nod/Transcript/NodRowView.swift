@@ -129,7 +129,11 @@ struct NodRowView: View {
           { store.send(.compactedToggled) }
         ))
     case .queued(let message, let turn):
-      queuedRow(message, turn)
+      if store.transcript.forPerson.contains(where: { $0.id == message.id }) {
+        waitingMail(message)
+      } else {
+        queuedRow(message, turn)
+      }
     case .sideMark(let mark):
       sideMark(mark)
     case .gitNote(let note):
@@ -259,7 +263,11 @@ struct NodRowView: View {
     case .text:
       EmptyView()
     case .steer(let message):
-      steerRow(message)
+      if let inbound = list.slots.inboundMessage?(message, .mail) {
+        inbound
+      } else {
+        steerRow(message)
+      }
     case .tool:
       EmptyView()
     case .hunk(let card):
@@ -358,6 +366,23 @@ extension NodRowView {
         .fill(NodTokens.Palette.surfaceRaised)
     )
     .nodOwnSide(isNarrow: style.isNarrow)
+  }
+
+  private func waitingMail(_ message: NodEvent.UserMessage) -> some View {
+    let sender = list.slots.senderTitle(message) ?? "GraphCode"
+    return VStack(alignment: .leading, spacing: NodTokens.Space.s) {
+      VStack(alignment: .leading, spacing: 2) {
+        NodNeedsYou(text: "A message from \(sender) waits for you")
+        Text("Nod gets it with whatever you write next.")
+          .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
+      }
+      if let inbound = list.slots.inboundMessage?(message, .mail) {
+        inbound
+      } else {
+        Text(message.text).foregroundStyle(NodStyle.secondary)
+          .font(NodTokens.Typography.activity.scaledFont)
+      }
+    }
   }
 
   private func queuedRow(_ message: NodEvent.UserMessage, _ turn: Int?) -> some View {

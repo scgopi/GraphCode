@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { signed } from "../src/carryOn";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { planned } from "../src/antigravityEdits";
@@ -100,6 +101,7 @@ describe("before Antigravity is told anything", () => {
       expect(started).toContain(`--gemini-dir=${c.home}`);
       expect(Object.keys(env).filter((name) => /^(GEMINI|GOOGLE)/.test(name))).toEqual([]);
       expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("1");
+      expect(c.sent("session/new")[0]._meta.antigravity.systemPrompt.append).toContain(`The project is ${c.cwd}. The folder ${cwd} in your list`);
       expect(settings).toMatchObject({ toolPermission: "strict", useG1Credits: false, permissions: { allow: [] } });
     } finally {
       for (const name of ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_CLI_DISABLE_AUTO_UPDATE"]) delete process.env[name];
@@ -624,7 +626,97 @@ describe("only the person starts a turn", () => {
     await again.runtime.whenIdle();
     expect(again.messages()).toEqual([]);
     await again.say("next");
-    expect(again.messages()).toEqual(["[graphcode] from another loop\n\na handoff\n\nnext"]);
+    expect(again.messages()).toEqual([
+      [signed("[graphcode] from another loop", true), signed("a handoff", true), signed("next", false)].join("\n\n"),
+    ]);
+  });
+
+  const mail = "[graphcode] Pricing: the tier changed";
+  const waits = (c: ReturnType<typeof agy>) => c.of("queueChanged").at(-1)?.forPerson?.map(({ text }) => text);
+  const nothingLeft = (c: ReturnType<typeof agy>) => {
+    const { waiting = {} } = JSON.parse(readFileSync(join(c.stateDir, "conversation.json"), "utf8"));
+    return [waiting.steers, waiting.forPerson, waiting.queue];
+  };
+
+  test("mail that comes while they are answered is handed over at the next step, once", async () => {
+    const c = agy({ turn: async ({ tool, sleep, say }, index) => { if (index === 0) { await sleep(300); await tool("c1", "read_file", { Path: "x" }); } say("ok"); } });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual(["go", `This came in while you worked:\n\n${signed(mail, true)}`]);
+    expect(c.of("turnStarted")).toHaveLength(1);
+    expect(waits(c)).toBeUndefined();
+    expect(nothingLeft(c)).toEqual([undefined, undefined, undefined]);
+    await c.say("next");
+    expect(c.messages().at(-1)).toBe("next");
+  });
+
+  test("mail that no step was left for waits, and goes along once", async () => {
+    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(300); say("ok"); } });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual(["go"]);
+    expect(c.of("turnStarted")).toHaveLength(1);
+    expect(waits(c)).toEqual([mail]);
+    await c.say("next");
+    await c.say("last");
+    expect(c.messages()).toEqual(["go", `${signed(mail, true)}\n\n${signed("next", false)}`, "last"]);
+    expect(nothingLeft(c)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("a stop does not lose mail, and does not start a turn for it", async () => {
+    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(1500); say("ok"); } });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    expect(c.of("turnStarted")).toHaveLength(1);
+    expect(waits(c)).toEqual([mail]);
+    await c.say("next");
+    expect(c.messages().at(-1)).toBe(`${signed(mail, true)}\n\n${signed("next", false)}`);
+  });
+
+  test("a turn names its message, whatever came in between", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("ok") }));
+    c.runtime.send(mail, "queue");
+    await c.say("mine");
+    c.runtime.send(mail, "queue");
+    await c.say("mine too");
+    const ids = c.of("userMessage").filter(({ text }) => text !== mail).map(({ id }) => id);
+    expect(c.of("turnStarted").map(({ messageID }) => messageID)).toEqual(ids);
+    expect(c.of("queueChanged").map(({ items }) => items)).toEqual([[], []]);
+  });
+
+  test("when Antigravity cannot be reached the mail still waits", async () => {
+    let isOn = true;
+    const c = await said(agy({ turn: ({ say }) => say("ok") }, undefined, { isSwitchedOn: () => isOn } as any));
+    c.runtime.send(mail, "queue");
+    isOn = false;
+    await c.say("next");
+    expect(waits(c)).toEqual([mail]);
+    isOn = true;
+    await c.say("again");
+    expect(c.messages().at(-1)!.split(mail)).toHaveLength(2);
+    expect(c.messages().at(-1)).toContain("next");
+  });
+
+  test("with keepsMail off mail starts a turn at once, also what was kept before", async () => {
+    const c = agy({ turn: ({ say }) => say("ok") });
+    writeFileSync(join(c.stateDir, "conversation.json"), JSON.stringify({ engine: "claude", conversationID: "old", waiting: { forPerson: [{ id: "m0", text: "[graphcode] kept", origin: "mail", attachments: [] }] } }));
+    const now = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "old" });
+    open.push(now);
+    (now.engine as any).keepsMail = false;
+    await now.runtime.start();
+    await now.runtime.whenIdle();
+    expect(now.messages()).toEqual([signed("[graphcode] kept", true)]);
+    now.runtime.send(mail, "queue");
+    await now.runtime.whenIdle();
+    expect(now.messages()).toEqual([signed("[graphcode] kept", true), signed(mail, true)]);
+    expect(now.of("turnStarted").map(({ messageID }) => messageID)).toEqual(["m0", now.of("userMessage")[0]!.id]);
   });
 
   test("a handoff that a chat begins with waits for them too", async () => {
@@ -634,7 +726,47 @@ describe("only the person starts a turn", () => {
     expect(c.messages()).toEqual([]);
     expect(c.of("userMessage").map(({ text }) => text)).toEqual(["the brief"]);
     await c.say("go");
-    expect(c.messages()).toEqual(["the brief\n\ngo"]);
+    expect(c.messages()).toEqual([`${signed("the brief", true)}\n\n${signed("go", false)}`]);
+  });
+
+  test("a copy begins with the person's own words, which start it", async () => {
+    const c = agy({ turn: ({ say }) => say("ok") }, undefined, { inherit: { kind: "fork", fromNodeID: "node-2", text: "go another way", attachments: [] } });
+    await c.runtime.start();
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual(["go another way"]);
+  });
+
+  test("mail in a turn that a restart cut is told again, and said to be so", async () => {
+    const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+    await c.runtime.start();
+    c.runtime.send(mail, "queue");
+    c.runtime.send("go", "queue");
+    await until(() => c.messages().length === 1, 5000);
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    await c.runtime.close();
+    for (const [path, content] of left) writeFileSync(path, content);
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await again.say("next");
+    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, before a restart:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
+  });
+
+  test("mail handed over in a turn that a restart cut is told again too", async () => {
+    const c = agy({ turn: async ({ tool, sleep }) => { await sleep(300); await tool("c1", "read_file", { Path: "x" }); await sleep(5000); } });
+    await c.runtime.start("go");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    c.runtime.send("faster", "steer");
+    await until(() => c.messages().length === 2, 5000);
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    await c.runtime.close();
+    for (const [path, content] of left) writeFileSync(path, content);
+    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await again.say("next");
+    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, before a restart:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
   });
 
   test("a turn that a restart cut is not taken up", async () => {
@@ -831,6 +963,18 @@ describe("only the person starts a turn", () => {
     expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch made.txt"]);
     expect(c.messages()).toEqual(["go"]);
+  });
+
+  test("each command starts anew, so what one did to its shell says nothing about the next", async () => {
+    const turn: AgyStandIn["turn"] = async ({ tool, say, cwd }) => {
+      await tool("c1", "run_command", { CommandLine: "cd .. && export PATH=/x && alias ls=rm; touch a" });
+      await tool("c2", "run_command", { CommandLine: `ls ${cwd}` });
+      await tool("c3", "run_command", { CommandLine: "ls" });
+      say("done");
+    };
+    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual([`ls ${c.cwd}`, "ls"]);
+    expect(c.of("permissionAsked")).toHaveLength(1);
   });
 
   test("no judge of Nod's may use it", async () => {

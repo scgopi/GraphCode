@@ -355,7 +355,7 @@ extension LoopWorkspaceFeature {
     _ state: inout State, id: UUID, _ delegate: NodChatFeature.Action.Delegate
   ) -> Effect<Action> {
     switch delegate {
-    case .runtimeNeeded, .restartNeeded:
+    case .runtimeNeeded, .restartNeeded, .newerNodWanted:
       return startSideChat(id, &state)
     case .mentionsNeeded:
       let loops = NodMention.loops(in: state.graph, besides: state.node.id)

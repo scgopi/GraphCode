@@ -316,9 +316,13 @@ final class NodRowBuilder {
   }
 
   private func queued(_ transcript: NodTranscript) -> [NodRow] {
+    var rows = transcript.forPerson.map { message in
+      NodRow(
+        id: "forPerson.\(message.id)", turn: .max, gap: NodTokens.Space.l,
+        content: .queued(message, afterTurn: nil))
+    }
     // While a turn runs, what waits is shown on top of the message box.
-    guard !transcript.isRunning, transcript.heldMessage == nil else { return [] }
-    var rows: [NodRow] = []
+    guard !transcript.isRunning, transcript.heldMessage == nil else { return rows }
     for (index, message) in transcript.queued.enumerated() {
       rows.append(
         NodRow(
