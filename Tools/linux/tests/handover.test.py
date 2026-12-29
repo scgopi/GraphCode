@@ -370,17 +370,6 @@ class Host:
         """Breaks every ssh connection to the host. False when there was none."""
         return run("sudo", "pkill", "-KILL", "-u", self.user, "-x", "sshd").returncode == 0
 
-    def was_unwritten(self, text, ended):
-        """See `Mac.was_unwritten`. Only for a project that was the host's own at the kill."""
-        answered = ended + time.time() - time.monotonic()
-        kept = next((folder for killed, folder in self.kills if killed >= answered - 0.05), None)
-        rooms = glob.glob(f"{kept}/projects/*.mailroom.json")
-        if not kept or not rooms or run("grep", "-rqF", '"owner":"host"', f"{kept}/ownership").returncode != 0:
-            return False
-        if run("grep", "-raqF", "-e", text, kept).returncode != 1:
-            return False
-        return all(os.stat(room).st_mtime < answered for room in rooms)
-
     def launches(self):
         return collections.Counter(line.split()[0] for line in self.read("launches").splitlines())
 
@@ -508,8 +497,6 @@ class Mac:
         for name in ("projects", "handover", "relay"):
             with contextlib.suppress(OSError, shutil.Error):
                 shutil.copytree(f"{self.support}/{name}", f"{kept}/{name}")
-        with open(f"{kept}.time", "w") as file:
-            file.write(repr(now))
         with open(f"{kept}.txt", "w") as file:
             file.write(f"killed in {step}\n")
             for folder, _, names in os.walk(kept):
@@ -518,19 +505,6 @@ class Mac:
                     file.write(f"{os.path.relpath(path, kept)}, written {(now - os.stat(path).st_mtime) * 1000:.0f} ms before\n")
             recent = [line for line in self.log(400).splitlines() if re.search(r"mailroomPost|persist|save|startup", line)]
             file.write("\n".join(recent[-25:]) + "\n")
-
-    def was_unwritten(self, text, ended):
-        """Whether the daemon died with `text` answered and not yet saved: at the next kill no file
-        has it, and the project's Mailroom was last written before the answer."""
-        number = next((n for n, kill in enumerate(self.kills, 1) if kill >= ended - 0.05), None)
-        rooms = glob.glob(f"{self.root}/kills/{number}/projects/*.mailroom.json")
-        if not number or not rooms:
-            return False
-        if run("grep", "-raqF", "-e", text, f"{self.root}/kills/{number}").returncode != 1:
-            return False
-        answered = self.kills[number - 1] - ended
-        at_kill = float(open(f"{self.root}/kills/{number}.time").read())
-        return all(at_kill - os.stat(room).st_mtime > answered for room in rooms)
 
     def at_kill(self, number):
         with contextlib.suppress(OSError), open(f"{self.root}/kills/{number}.txt") as file:
@@ -629,6 +603,25 @@ class Rig:
                     f"  UserKnownHostsFile {self.root}/known-{user}\n  LogLevel ERROR\n")
 
 
+def is_unfinished(path):
+    """Foundation and `DurableFile` write beside the file and rename, so such a file was not in use."""
+    name = os.path.basename(path)
+    return name.startswith(".dat.nosync") or name.endswith(".partial")
+
+
+def fate(text, kept):
+    """Where `text` was in the files of killed daemons, given as (which kill, folder)."""
+    whole, begun = [], []
+    for kill, folder in kept:
+        for path in run("grep", "-ralF", "-e", text, folder).stdout.splitlines():
+            (begun if is_unfinished(path) else whole).append(f"{os.path.relpath(path, folder)} at {kill}")
+    if whole:
+        return f"it was saved and lost later: in {', '.join(whole)}"
+    if begun:
+        return f"it was answered before it was saved: only in the unfinished {', '.join(begun)}"
+    return f"it is in no file of the {len(kept)} kills"
+
+
 class Sender:
     """Sends numbered messages one after another until it is stopped.
 
@@ -710,14 +703,8 @@ class Sender:
         until(lambda: set(self.sent) <= set(self.got()), 90, 1)
         got = self.got()
         lost = [t for t in self.sent if t not in got]
-        died = {
-            t: words for t, _, ended, _, _, words in self.calls
-            if t in lost and not words.startswith("saved")
-            and (self.world.mac.was_unwritten(t, ended) or self.world.host.was_unwritten(t, ended))}
-        for text, words in died.items():
-            self.world.say(f"NOT THE HANDOVER {self.world.name}: {text} is gone, the daemon was killed before it had written it: {words}")
         faults = {
-            "lost": runs(t for t in lost if t not in died),
+            "lost": runs(lost),
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
             "out of order": [] if got == sorted(got) else self.evidence(got)}
         faults = {name: found for name, found in faults.items() if found}
@@ -731,12 +718,17 @@ class Sender:
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
         for text, began, ended, _, step, words in self.calls:
             if text in self.sent and text not in got:
-                kills = self.world.mac.kills
-                if later := [n for n, kill in enumerate(kills, 1) if kill >= ended]:
+                for number, kill in enumerate(self.world.mac.kills, 1):
+                    # The client may return long after the daemon that answered it was killed.
+                    if kill < began:
+                        continue
                     self.world.say(
-                        f"     {self.world.name}: {text} was answered {(kills[later[0] - 1] - ended) * 1000:.0f} ms before kill "
-                        f"{later[0]}, sent {(ended - began) * 1000:.0f} ms before that")
-                    print(f"    the Mac at that kill: {self.world.mac.at_kill(later[0])}", flush=True)
+                        f"     {self.world.name}: kill {number} came {(kill - began) * 1000:.0f} ms after {text} was sent, "
+                        f"its sender returned after {(ended - began) * 1000:.0f} ms")
+                    print(f"    the Mac at that kill: {self.world.mac.at_kill(number)}", flush=True)
+                    if kill >= ended:
+                        break
+                self.world.say(f"     {self.world.name}: {text}: {fate(text, self.world.kept())}")
                 self.world.say(f"     {self.world.name}: {text} is gone, its sender was told in {step}: {words}\n        {self.beside(text)}")
                 print(self.world.on_disk(text), flush=True)
                 for side in (self.world.mac, self.world.host):
@@ -864,6 +856,10 @@ class World:
             found = json.loads(listed.stdout)
             return [post["body"] for post in found.get("posts", [])]
         return []
+
+    def kept(self):
+        return [(f"kill {n} of the Mac", f"{self.mac.root}/kills/{n}") for n in range(1, len(self.mac.kills) + 1)] + [
+            (f"kill {n} of the host", folder) for n, (_, folder) in enumerate(self.host.kills, 1)]
 
     def send_all_ways(self, title, ways=4):
         """The first `ways` of: Mac to project, loop to its project, loop to the Mac, Mac to a loop."""
@@ -1333,14 +1329,12 @@ def mac_killed_delivering(world):
         world.expect(f"killed in {place}, the return ends", outcome in ("finished", "over"), outcome)
         time.sleep(2)
         room = world.room(world.mac, world.path)
-        # All of them met the kill. See `was_unwritten`.
+        # All of them met the kill.
         sent = {f"held {number}-{n}": words for n, (words, code) in enumerate(told) if code == 0}
         saved = [text for text, words in sent.items() if words.startswith("saved")]
         world.expect(f"all {len(saved)} posts told as saved are there", set(saved) <= set(room), (told, room))
-        gone = [text for text in sent if text not in room]
-        world.expect("one that is gone was not written yet", all(world.mac.was_unwritten(t, world.mac.kills[-1]) for t in gone), gone)
-        if gone:
-            world.say(f"NOT THE HANDOVER {world.name}: gone with the daemon: {gone}")
+        gone = {text: fate(text, world.kept()) for text in sent if text not in room}
+        world.expect(f"all {len(sent) - len(saved)} posts told as posted are there", not gone, gone)
         world.expect(f"of {len(sent)} posts told as sent none is there twice", all(room.count(t) <= 1 for t in sent), room)
         world.check("mac", f"return {number}")
     world.expect(f"{waited} times it died in deliver with messages waiting", waited)

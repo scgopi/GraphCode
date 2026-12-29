@@ -250,13 +250,13 @@ extension LoopWorkspaceFeature {
 
     case .chatAsked(let question):
       let tab = newSideChat(state)
-      let open = openChat(tab, in: &state)
+      openChat(tab, in: &state)
       persist(state)
       let start = startSideChat(tab.id, &state)
-      guard !question.isEmpty else { return .merge(open, start) }
+      guard !question.isEmpty else { return start }
       state.sideChats[id: tab.id]?.draft = question
       return .merge(
-        open, start, .send(.sideChats(.element(id: tab.id, action: .returnPressed))))
+        start, .send(.sideChats(.element(id: tab.id, action: .returnPressed))))
 
     case .closedChatOpened(let id):
       guard let tab = state.layout.side.closedChats.first(where: { $0.id == id }) else {
@@ -305,9 +305,9 @@ extension LoopWorkspaceFeature {
   }
 
   private func opened(_ tab: SidePanelTab, _ state: inout State) -> Effect<Action> {
-    let effect = openChat(tab, in: &state)
+    openChat(tab, in: &state)
     persist(state)
-    return effect
+    return .none
   }
 
   /// A closed side chat goes on with what it was doing. Once that is done its runtime stops,
@@ -472,28 +472,24 @@ extension LoopWorkspaceFeature {
       fromTurn: state.nodChat?.transcript.turns.last?.number)
   }
 
-  /// Half the workspace is the side chat's while the panel is hidden. With the panel open it
-  /// is one of its tabs, so that there are never three columns.
-  private func openChat(_ tab: SidePanelTab, in state: inout State) -> Effect<Action> {
+  /// Half the workspace is the side chat's while the panel is hidden and it is the only one.
+  /// Otherwise it is one of the panel's tabs, so that there are never three columns.
+  private func openChat(_ tab: SidePanelTab, in state: inout State) {
     var tab = tab
     tab.usedAt = now
     tab.work = nil
     state.layout.side.closedChats.removeAll { $0.id == tab.id }
-    if state.selectedChatTab != nil { selectMainChat(&state) }
-    guard !state.layout.side.isVisible else {
+    let other = state.layout.side.splitChat.flatMap { $0.id == tab.id ? nil : $0 }
+    if state.selectedChatTab != nil || other != nil { selectMainChat(&state) }
+    guard !state.layout.side.isVisible, other == nil else {
       show(tab, in: &state)
-      return .none
-    }
-    var effect = Effect<Action>.none
-    if let other = state.layout.side.splitChat, other.id != tab.id {
-      effect = close(other.id, in: &state)
+      return
     }
     state.layout.side.tabs.removeAll { $0.id == tab.id }
     state.layout.side.splitChat = tab
     selectMainChat(&state)
     state.isSideFocused = true
     state.chatFocusRequests += 1
-    return effect
   }
 
   func joinSplitChat(_ state: inout State, selected: Bool) {
@@ -504,6 +500,9 @@ extension LoopWorkspaceFeature {
   }
 
   private func show(_ tab: SidePanelTab, in state: inout State) {
+    state.layout.side.isVisible = true
+    // The chat that was there first is the first tab.
+    if tab.kind == .chat { joinSplitChat(&state, selected: false) }
     if !state.layout.side.tabs.contains(where: { $0.id == tab.id }) {
       state.layout.side.tabs.append(tab)
     }
@@ -512,7 +511,6 @@ extension LoopWorkspaceFeature {
     }
     if tab.kind == .files, state.sideFiles == nil { state.sideFiles = SideFilesFeature.State() }
     state.layout.side.selectedTabID = tab.id
-    state.layout.side.isVisible = true
     joinSplitChat(&state, selected: false)
     state.isSideFocused = true
     state.chatFocusRequests += 1

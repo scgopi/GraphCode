@@ -112,17 +112,6 @@ struct NodSideChatSplitTests {
     #expect(store.state.sideMarks.isEmpty)
   }
 
-  @Test
-  func shiftCommandDStartsAnotherAndKeepsTheFirst() async throws {
-    let store = store()
-    let first = try await openUsedChat(store)
-    await store.send(.splitButtonTapped(direction: .vertical))
-    await store.receive(\.side)
-    let second = try #require(store.state.splitChat?.id)
-    #expect(second != first)
-    #expect(store.state.layout.side.closedChats.map(\.id) == [first])
-  }
-
   /// Opens a side chat and leaves it in the middle of an answer.
   private func openBusyChat(_ store: TestStoreOf<LoopWorkspaceFeature>) async throws
     -> (id: UUID, log: NodLog)
@@ -168,16 +157,17 @@ struct NodSideChatSplitTests {
   }
 
   @Test
-  func shiftCommandDLetsTheFirstSideChatFinish() async throws {
+  func shiftCommandDLetsTheFirstSideChatWork() async throws {
     let calls = Calls()
     let store = store(calls: calls)
     let (first, _) = try await openBusyChat(store)
     await store.send(.splitButtonTapped(direction: .vertical))
     await store.receive(\.side)
-    #expect(store.state.splitChat?.id != first)
+    #expect(store.state.layout.side.tabs.first?.id == first)
+    #expect(store.state.sideChats[id: first]?.isBusy == true)
     #expect(calls.stopped.value.isEmpty)
-    #expect(calls.finishing.value == [first])
-    #expect(store.state.sideMarks.first?.state == .working)
+    #expect(calls.finishing.value.isEmpty, "it is still open")
+    #expect(store.state.sideMarks.isEmpty)
   }
 
   @Test
@@ -349,5 +339,111 @@ struct NodSideChatSplitTests {
     #expect(SidePanel(tabs: [new], closedChats: [old]).latestChat == new)
     #expect(SidePanel(closedChats: [chat(nil), old]).latestChat == old)
     #expect(SidePanel().latestChat == nil)
+  }
+}
+
+/// A second side chat beside the one in the split.
+extension NodSideChatSplitTests {
+  enum Way: CaseIterable { case keys, plus, menu, slash, closedChat }
+
+  private static let closed = SidePanelTab(
+    kind: .chat, title: "Why?", startedAt: now, fromTurn: 1, messages: 2)
+
+  @discardableResult
+  private func openSecond(_ store: TestStoreOf<LoopWorkspaceFeature>, by way: Way = .keys)
+    async throws -> UUID
+  {
+    switch way {
+    case .keys:
+      await store.send(.splitButtonTapped(direction: .vertical))
+      await store.receive(\.side)
+    case .plus: await store.send(.side(.newChatOpened))
+    case .menu: await store.send(.side(.opened(.chat)))
+    case .slash: await store.send(.side(.chatAsked("")))
+    case .closedChat: await store.send(.side(.closedChatOpened(Self.closed.id)))
+    }
+    return try #require(store.state.layout.side.selectedTabID)
+  }
+
+  @Test(arguments: Way.allCases)
+  func aSecondSideChatMakesBothTabsOfThePanel(_ way: Way) async throws {
+    let calls = Calls()
+    let store = store(calls: calls) { $0.layout.side.closedChats = [Self.closed] }
+    await store.send(.side(.newChatOpened))
+    let first = try #require(store.state.splitChat?.id)
+    await store.send(.side(.chatAppeared(first)))
+    await store.send(
+      .sideChats(.element(id: first, action: .eventsReceived(NodLog.monetization.records))))
+    await store.send(.sideChats(.element(id: first, action: .draftChanged("Half a thought"))))
+    let before = try #require(store.state.sideChats[id: first])
+    await store.send(.focusPreviousPane)
+    let focus = store.state.chatFocusRequests
+
+    let second = try await openSecond(store, by: way)
+    let side = store.state.layout.side
+    #expect(side.isVisible)
+    #expect(store.state.splitChat == nil && side.splitChat == nil, "no third column")
+    #expect(side.tabs.map(\.id) == [first, second])
+    #expect(side.tabs.allSatisfy { $0.kind == .chat })
+    #expect((second == Self.closed.id) == (way == .closedChat))
+    #expect(side.closedChats.map(\.id) == (way == .closedChat ? [] : [Self.closed.id]))
+    #expect(store.state.focusedSideTab?.id == second)
+    #expect(store.state.chatFocusRequests > focus)
+    #expect(store.state.isChatTabSelected)
+    #expect(store.state.sideChats[id: first]?.draft == before.draft)
+    #expect(store.state.sideChats[id: first]?.transcript == before.transcript)
+    #expect(calls.stopped.value.isEmpty && calls.finishing.value.isEmpty)
+  }
+
+  @Test
+  func anUnusedFirstSideChatIsATabTooUntilItIsClosed() async throws {
+    let store = store()
+    await store.send(.side(.newChatOpened))
+    let first = try #require(store.state.splitChat?.id)
+    await store.send(.side(.chatAppeared(first)))
+    let second = try await openSecond(store)
+    #expect(store.state.layout.side.tabs.map(\.id) == [first, second])
+    await store.send(.side(.tabClosed(first)))
+    #expect(store.state.layout.side.tabs.map(\.id) == [second])
+    #expect(store.state.layout.side.closedChats.isEmpty, "nobody wrote in it")
+    #expect(store.state.focusedSideTab?.id == second)
+  }
+
+  @Test
+  func closingOneOfTwoLeavesTheOther() async throws {
+    let calls = Calls()
+    let store = store(calls: calls)
+    let first = try await openUsedChat(store)
+    let second = try await openSecond(store)
+    await store.send(.side(.chatAppeared(second)))
+    await store.send(.side(.tabClosed(second)))
+    #expect(store.state.layout.side.isVisible)
+    #expect(store.state.focusedSideTab?.id == first)
+    #expect(store.state.sideChats.ids == [first])
+    #expect(calls.stopped.value.isEmpty)
+
+    await store.send(.side(.tabClosed(first)))
+    #expect(!store.state.layout.side.isVisible)
+    #expect(store.state.layout.side.closedChats.map(\.id) == [first])
+    await store.send(.side(.newChatOpened))
+    #expect(store.state.splitChat != nil, "one alone is in the split")
+  }
+
+  @Test
+  func twoSideChatsAreThereAfterARestart() async throws {
+    let store = store()
+    let first = try await openUsedChat(store)
+    let second = try await openSecond(store)
+    let read = try JSONDecoder().decode(
+      TerminalLayout.self, from: JSONEncoder().encode(store.state.layout))
+    let again = self.store { $0.layout = read }
+    #expect(again.state.layout.side.tabs.map(\.id) == [first, second])
+    #expect(again.state.layout.side.selectedTabID == second)
+    #expect(again.state.layout.side.isVisible)
+    for id in [second, first] {
+      await again.send(.side(.tabSelected(id)))
+      await again.send(.side(.chatAppeared(id)))
+    }
+    #expect(again.state.sideChats.ids == [second, first])
   }
 }
