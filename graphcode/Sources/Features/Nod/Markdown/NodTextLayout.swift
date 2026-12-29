@@ -283,7 +283,17 @@ final class NodTextLayout {
   func set(_ text: NSAttributedString, width: CGFloat, lines: Int = 0) {
     container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
     container.maximumNumberOfLines = lines
+    show(text)
+  }
+
+  /// Without a text view the system draws every link in a blue of its own.
+  private func show(_ text: NSAttributedString) {
     storage.setAttributedString(text)
+    let all = NSRange(location: 0, length: storage.length)
+    storage.enumerateAttributes(in: all) { attributes, range, _ in
+      guard attributes[.link] != nil, let colour = attributes[.foregroundColor] else { return }
+      manager.addTemporaryAttribute(.foregroundColor, value: colour, forCharacterRange: range)
+    }
   }
 
   var size: NSSize {
@@ -340,7 +350,7 @@ final class NodTextLayout {
       shown.append(NSAttributedString(string: "…\u{00A0}", attributes: attributes))
       attributes[.foregroundColor] = NodInk.link
       shown.append(NSAttributedString(string: "more", attributes: attributes))
-      storage.setAttributedString(shown)
+      show(shown)
       if shownLength == shown.length { break }
     }
     whole = text
