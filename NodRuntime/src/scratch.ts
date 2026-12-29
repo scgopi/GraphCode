@@ -196,7 +196,9 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
     // It may make a link in the folder, and what the line does there after it or beside it was looked at before.
     if (!changed.every(isTee)) return undefined;
     const behind = parts.slice(unknown + 1).find(({ after }) => after !== "|")?.words[0]!.start ?? Infinity;
-    const mayMove = ({ path, at }: Place) => at >= behind || !existsSync(dirname(path)) || names(line.slice(0, at), path, scratch);
+    const unknownBefore = (at: number) => parts.filter((part, i) => part.words[0]!.start < at && !changed.includes(part) && reads[i] === undefined).flatMap(({ words }) => words.map(({ text }) => text));
+    const wayTo = (path: string): string[] => (path.length <= scratch.length ? [path] : [path, ...wayTo(dirname(path))]);
+    const mayMove = ({ path, at }: Place) => at >= behind || !existsSync(dirname(path)) || unknownBefore(at).some((text) => wayTo(path).some((each) => names(text, each, scratch)));
     if ([...written.outputs, ...tees].some(mayMove)) return undefined;
   }
   // What is moved may hold a link, and what the line then writes there was looked at before.
@@ -241,9 +243,39 @@ export interface ScratchProgram {
 
 const inFull = (text: string, scratch: string) => text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, scratch);
 
-/** Whether a word may mean this file, by its name or a wildcard in the folder. */
-const names = (text: string, path: string, scratch: string) =>
-  looseWords(inFull(text, scratch)).some((word) => basename(word.replace(/^[\w-]+=/, "")) === basename(path) || (/[*?[{$]/.test(word) && word.includes(scratch)));
+/** The Mac's disk takes names in other capitals, or with accents written another way, for the same. */
+const fold = (text: string) => text.normalize("NFC").toLowerCase();
+const isAbout = (text: string, scratch: string) => fold(text).includes(fold(basename(scratch)));
+
+/** Whether a word may mean this file, by its name or a wildcard in the folder. Quoted code is looked through too. */
+function names(text: string, path: string, scratch: string): boolean {
+  const full = inFull(text, scratch);
+  const wanted = fold(basename(path));
+  return [...looseWords(full), ...full.split(/[\s'"`(){}[\],;|&<>]+/)].some((word) => fold(basename(word.replace(/^[\w-]+=/, ""))) === wanted || (/[*?[{$]/.test(word) && isAbout(word, scratch)));
+}
+
+const loops = /\b(for|while|until|function)\b|\(\s*\)/;
+const variable = /\$(?!(?:TMPDIR|HOME)\b|\{(?:TMPDIR|HOME)\})\{?([\w@*]+)/g;
+const onlyLooks = new Set("echo printf test [ [[ cat head tail grep ls wc diff cmp stat file chmod mkdir cd".split(" "));
+
+/** Whether a line runs something named by a variable, and which one it may have written through a variable before. */
+function runByVariable(line: string): { isRun: boolean; written?: string } {
+  const words = placedWords(line);
+  const uses = words.flatMap(({ text, start }, i) => {
+    const ahead = line.slice(0, start).replace(/[ \t]+$/, "");
+    const from = Math.max(0, ...[...ahead.matchAll(/&&|[;|\n({`]|\b(?:do|then|else)\b/g)].map((each) => each.index + each[0].length));
+    const mine = words.slice(0, i).filter((each) => each.start >= from && !/^\w+=/.test(each.text));
+    const before = mine.findLast((each) => !each.text.startsWith("-"));
+    const isAssigned = /^\w+=/.test(text);
+    const isOutput = />[|&]?$/.test(ahead);
+    const kind = isOutput ? "written" : isAssigned || (before && onlyLooks.has(basename(mine[0]!.text))) ? "read" : !before || starts.test(before.text) ? "run" : "written";
+    return [...text.matchAll(variable)].map(([, name]) => ({ name: name!, kind, start, from, isAssigned }));
+  });
+  const isPassedOn = uses.some(({ isAssigned }) => isAssigned);
+  const runs = uses.filter(({ kind }) => kind === "run");
+  const found = runs.find((run) => uses.some(({ name, kind, from, start }) => kind === "written" && from !== run.from && (name === run.name || isPassedOn) && (start < run.start || loops.test(line))));
+  return { isRun: runs.length > 0, written: found?.name };
+}
 
 const blank = (text: string) => text.replace(/[^\n]/g, " ");
 /** Quoted heredocs, with a space for every sign: what stands in them is only passed on. */
@@ -261,7 +293,7 @@ function changeBefore(path: string, line: string, start: number, end: number, co
   const { scratch } = context;
   const home = context.home ?? homedir();
   const isNamedIn = (text: string) => names(text, path, scratch);
-  const comesBack = /(^|[^&>])&(?![&>\d])|\b(for|while|until|function)\b|\(\s*\)/.test(line);
+  const comesBack = /(^|[^&>])&(?![&>\d])/.test(line) || loops.test(line) || runByVariable(line).isRun;
   const behind = line.slice(end);
   if (isNamedIn(comesBack ? behind : behind.split(/&&|\|\||[;\n]/)[0]!)) return "unseen";
   const before = line.slice(0, start);
@@ -277,7 +309,7 @@ function changeBefore(path: string, line: string, start: number, end: number, co
     return blank(all);
   });
   const parts = context.isChanged ? undefined : plainParts(`${plain}x`, home);
-  if (!parts) return isNamedIn(before) || plain.includes(scratch) ? "unseen" : "mayChange";
+  if (!parts) return isNamedIn(before) || isAbout(plain, scratch) ? "unseen" : "mayChange";
 
   const earlier = parts.slice(0, -1);
   const reads = readsOf(parts, { ...context, home });
@@ -290,7 +322,7 @@ function changeBefore(path: string, line: string, start: number, end: number, co
   };
   const unknown = earlier.filter((part, i) => !isKnown(part, i));
   const others = unknown.filter((part) => !runsIt(part));
-  if (others.some(({ words }) => words.some(({ text }) => text.includes(scratch)))) return "unseen";
+  if (others.some(({ words }) => words.some(({ text }) => isAbout(text, scratch)))) return "unseen";
   if (unknown.length > 0 && isNamedIn(others.length > 0 ? before : writes.map((each) => each.path).join(" "))) return "unseen";
 
   for (const part of earlier.filter(isTee)) for (const { text, start } of part.words.slice(1)) if (!text.startsWith("-")) writes.push({ path: text, at: start });
@@ -316,15 +348,20 @@ export function scratchPrograms(line: string, context: ReadContext): ScratchProg
   for (const [i, { text }] of words.entries()) if (["cd", "pushd"].includes(words[i - 1]?.text ?? "")) folders.push(resolve(folders.at(-1)!, text));
   const starter = words.some(({ text }) => starts.test(text));
   const found = new Map<string, ScratchProgram>();
+  const byVariable = runByVariable(line);
+  if (byVariable.written !== undefined && isAbout(inFull(line, scratch), scratch)) found.set("$", { path: `$${byVariable.written}`, text: undefined, change: "unseen" });
   for (const [i, { text: word, start, end }] of words.entries()) {
     const ahead = line.slice(0, start).replace(/[ \t]+$/, "");
     if (ahead.endsWith(">")) continue;
     const before = words.slice(0, i).findLast(({ text }) => !text.startsWith("-"))?.text;
     const isFirst = before === undefined || /(^|[;&|(`{\n]|\b(do|then|else)|!)$/.test(ahead);
     const isStarted = isFirst || starts.test(before);
+    const isAssigned = /^\w+=/.test(word);
     for (const folder of folders) {
-      const path = resolve(folder, word.replace(/^[\w-]+=/, ""));
-      if (path === scratch || !path.startsWith(scratch + sep)) continue;
+      const said = resolve(folder, word.replace(/^[\w-]+=/, ""));
+      const inside = said.toLowerCase().indexOf(`/${basename(scratch).toLowerCase()}/`);
+      if (inside < 0) continue;
+      const path = scratch + said.slice(inside + basename(scratch).length + 1);
       let text: string | undefined;
       let isThere = false;
       try {
@@ -336,9 +373,10 @@ export function scratchPrograms(line: string, context: ReadContext): ScratchProg
       } catch {}
       let change = changeBefore(path, line, start, end, { ...context, scratch });
       // The shell looks for a first word without a folder in the PATH.
-      if (!isThere && (!isStarted || change === "none" || (isFirst && !word.includes("/")))) continue;
+      if (!isThere && (!isStarted || isAssigned || change === "none" || (isFirst && !word.includes("/")))) continue;
       if (!isThere && change === "mayChange") change = "unseen";
-      if (!isStarted && change === "unseen") change = "mayChange";
+      if (!byVariable.isRun && (!isStarted || isAssigned) && change === "unseen") change = "mayChange";
+      if (byVariable.isRun && change === "none") change = "mayChange";
       const known = found.get(path);
       if (!known || changes.indexOf(change) > changes.indexOf(known.change)) found.set(path, { path, text, change });
     }
