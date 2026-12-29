@@ -69,7 +69,7 @@ public enum LostSessionGuard {
       done
     }
     daemons() {
-      printf "%s\n" "$all" | while read -r p pp t c a; do
+      printf "%s\n" "$all" | grep zmx | while read -r p pp t c a; do
         case $c in *zmx*) ;; *) continue;; esac
         case $t in "?"|"??") ;; *) continue;; esac
         for verb in run attach; do
@@ -96,7 +96,7 @@ public enum LostSessionGuard {
     [ "$mode" != look ] || say living
 
     round=0
-    while :; do
+    while true; do
       rows=$("$zmx" ls 2>/dev/null) || say unsure
       rows=$(printf "%s\n" "$rows" | grep -E "(^|[[:space:]])name=$name([[:space:]]|\$)")
       if [ -n "$rows" ]; then
@@ -119,7 +119,7 @@ public enum LostSessionGuard {
     done
     kill -TERM $found 2>/dev/null
     round=0
-    while :; do
+    while true; do
       left=
       for p in $going; do ! kill -0 "$p" 2>/dev/null || left=$p; done
       [ -n "$left" ] || say ended

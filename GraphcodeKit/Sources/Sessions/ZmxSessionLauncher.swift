@@ -1300,25 +1300,33 @@ public enum ZmxSessionLauncher {
   /// A successful `zmx ls` that contains no row for the name is the only unambiguous
   /// confirmation. Retried a few times — three misses in a row means something
   /// structural, which is what the condemned list's later reap is for.
-  static func killConfirmingDeath(sessionNamed name: String) async -> Bool {
+  static func killConfirmingDeath(
+    sessionNamed name: String, zmx: URL = ZmxLocator.binaryURL,
+    environment: [String: String]? = nil
+  ) async -> Bool {
     for attempt in 1...killAttempts {
-      guard await runZmx(["kill", name]) != nil else { return false }
+      guard
+        await runCollectingOutput(zmx, ["kill", name], extraEnvironment: environment) != nil
+      else { return false }
       await SessionListing.shared.noteChanged()
-      if await sessionNamedState(name) == .absent { return true }
+      if await sessionNamedState(name, zmx: zmx, environment: environment) == .absent {
+        return true
+      }
       if attempt < killAttempts {
         try? await Task.sleep(for: .seconds(killRetrySeconds))
       }
     }
     #if !os(Windows)
       // `zmx kill` ends nothing it has no socket for, and says nothing about it.
-      if await sessionNamedState(name) == .unknown {
+      if await sessionNamedState(name, zmx: zmx, environment: environment) == .unknown {
         _ = await runCollectingOutput(
           URL(fileURLWithPath: "/bin/sh"),
-          ["-c", LostSessionGuard.script, "gc", "recover", name, ZmxLocator.binaryURL.path])
+          ["-c", LostSessionGuard.script, "gc", "recover", name, zmx.path],
+          extraEnvironment: environment)
         await SessionListing.shared.noteChanged()
       }
     #endif
-    return await sessionNamedState(name) == .absent
+    return await sessionNamedState(name, zmx: zmx, environment: environment) == .absent
   }
 
   static let killAttempts = 3
@@ -1393,8 +1401,11 @@ public enum ZmxSessionLauncher {
   /// only a listing taken after the kill can confirm it. A row for a daemon that refused
   /// the connection is as gone as no row (zmx on Windows leaves it behind forever); a row
   /// zmx could not get an answer out of is not confirmation of anything.
-  private static func sessionNamedState(_ name: String) async -> SessionNamedState {
-    guard let result = await listSessions(), result.status == 0 else { return .unknown }
+  private static func sessionNamedState(
+    _ name: String, zmx: URL = ZmxLocator.binaryURL, environment: [String: String]? = nil
+  ) async -> SessionNamedState {
+    guard let result = await listSessions(zmx: zmx, environment: environment), result.status == 0
+    else { return .unknown }
     switch parseSessionTaskState(lsOutput: result.output, sessionName: name) {
     case .absent: return .absent
     case .alive, .exited: return .present
@@ -1412,18 +1423,21 @@ public enum ZmxSessionLauncher {
     await runCollectingOutput(ZmxLocator.binaryURL, arguments)
   }
 
-  /// Windows environment names are case-insensitive, so an inherited key that differs from an
-  /// injected one only by case is removed first; otherwise the child could see either.
   /// `zmx ls`, with a row for each session it does not show although its process lives. The
   /// processes are read first: a session made meanwhile is then only in the listing.
-  static func listSessions() async -> ZmxResult? {
+  static func listSessions(
+    zmx: URL = ZmxLocator.binaryURL, environment: [String: String]? = nil
+  ) async -> ZmxResult? {
     #if os(Windows)
-      return await runZmx(["ls"])
+      return await runCollectingOutput(zmx, ["ls"], extraEnvironment: environment)
     #else
       let living = await runCollectingOutput(
         URL(fileURLWithPath: "/bin/sh"),
-        ["-c", LostSessionGuard.script, "gc", "all", SurfaceRef.zmxSessionPrefix, "zmx"])
-      guard let listing = await runZmx(["ls"]) else { return nil }
+        ["-c", LostSessionGuard.script, "gc", "all", SurfaceRef.zmxSessionPrefix, zmx.path],
+        extraEnvironment: environment)
+      guard
+        let listing = await runCollectingOutput(zmx, ["ls"], extraEnvironment: environment)
+      else { return nil }
       guard listing.status == 0, let living, living.status == 0 else { return listing }
       return ZmxResult(
         status: 0,
@@ -1434,6 +1448,8 @@ public enum ZmxSessionLauncher {
     #endif
   }
 
+  /// Windows environment names are case-insensitive, so an inherited key that differs from an
+  /// injected one only by case is removed first; otherwise the child could see either.
   static func mergedEnvironment(
     _ base: [String: String], adding extra: [String: String]
   ) -> [String: String] {
@@ -2449,7 +2465,7 @@ public enum ZmxSessionLauncher {
 
   private static func takeRemoteClaimFragment(_ claim: String) -> String {
     "mkdir -p \"$HOME/.graphcode/launching\" 2>/dev/null; "
-      + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null; "
+      + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null || :; "
   }
 
   /// Lets go of a claim however the shell ends, a dropped connection included. Past the age

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import GraphcodeKit
+@testable import graphcode
 
 /// A session can live on without a socket, where no `zmx ls` shows it. Nothing may be started
 /// beside it, and it is ended only when it is certainly this session. The process here is a
@@ -89,6 +90,26 @@ struct LostSessionGuardTests {
   }
 
   @Test
+  func aListingThatFailsEndsNothing() throws {
+    let rig = try LostSessionRig()
+    try rig.write("3", to: "fails.from")
+    try ensure(rig)
+    #expect(rig.isAlive)
+    #expect(rig.starts == 0)
+    #expect(rig.log.contains("skipped-unreachable"))
+  }
+
+  /// An agent that ended leaves its session listed, with a living process and `ended=`.
+  @Test
+  func aFinishedAgentIsReplacedWithoutEndingItsSession() throws {
+    let rig = try LostSessionRig()
+    try rig.list("name=\(Self.name)\tpid=1\tended=5\n", from: 1)
+    try ensure(rig)
+    #expect(rig.isAlive)
+    #expect(rig.starts == 1)
+  }
+
+  @Test
   func aProcessTableThatCannotBeReadStartsNothing() throws {
     let rig = try LostSessionRig()
     try rig.write("", to: "ps.fails")
@@ -126,11 +147,13 @@ struct LostSessionGuardTests {
     RemoteProjectLocation(user: "dev", host: "box", port: nil, remotePath: rig.directory.path)
   }
 
-  private func hostEnsure(_ rig: LostSessionRig, shell: String = "/bin/sh") throws {
+  private func hostEnsure(
+    _ rig: LostSessionRig, shell: String = "/bin/sh", flags: [String] = []
+  ) throws {
     let built = try #require(
       ZmxSessionLauncher.remoteEnsureDialScript(
         forNode: node(), at: location(rig), settings: GraphcodeSettings()))
-    try rig.run(built.script, shell: shell)
+    try rig.run(built.script, shell: shell, flags: flags)
   }
 
   @Test(arguments: ["/bin/sh", "/bin/zsh"])
@@ -148,6 +171,13 @@ struct LostSessionGuardTests {
     try hostEnsure(rig, shell: shell)
     #expect(rig.isAlive)
     #expect(rig.starts == 0)
+  }
+
+  @Test(arguments: [[], ["-e"]])
+  func aHostStartsALoopThatHasEnded(flags: [String]) throws {
+    let rig = try LostSessionRig(isDaemon: false)
+    try hostEnsure(rig, flags: flags)
+    #expect(rig.starts == 1)
   }
 
   @Test
@@ -192,7 +222,72 @@ struct LostSessionGuardTests {
     #expect(try stuck.run(script).status == 1)
   }
 
+  // MARK: - On this Mac
+
+  @Test
+  func theLocalListingShowsALostSession() async throws {
+    let rig = try LostSessionRig()
+    let lost = await ZmxSessionLauncher.listSessions(
+      zmx: URL(fileURLWithPath: rig.zmx), environment: rig.environment)
+    #expect(lost?.output == "name=\(Self.name)\terr=NoSocket\tstatus=unreachable\n")
+    rig.end()
+    let gone = await ZmxSessionLauncher.listSessions(
+      zmx: URL(fileURLWithPath: rig.zmx), environment: rig.environment)
+    #expect(gone?.output == "")
+  }
+
+  @Test
+  func endingALoopIsConfirmedOnlyWhenItsLostSessionIsGone() async throws {
+    let lost = try LostSessionRig()
+    #expect(
+      await ZmxSessionLauncher.killConfirmingDeath(
+        sessionNamed: Self.name, zmx: URL(fileURLWithPath: lost.zmx),
+        environment: lost.environment))
+    #expect(!lost.isAlive)
+    let stuck = try LostSessionRig(ignoresTerm: true)
+    #expect(
+      await !ZmxSessionLauncher.killConfirmingDeath(
+        sessionNamed: Self.name, zmx: URL(fileURLWithPath: stuck.zmx),
+        environment: stuck.environment))
+  }
+
   // MARK: - In a pane
+
+  @Test
+  func everyPaneThatCreatesASessionLooksFirst() throws {
+    func position(_ text: String, in script: Substring) throws -> Substring.Index {
+      try #require(script.range(of: text), "\(text)").lowerBound
+    }
+    let id = UUID()
+    func pane(at path: String) -> GhosttyTerminalView {
+      GhosttyTerminalView(
+        surfaceID: id, sessionName: SurfaceRef(id: id, launchesClaudeCode: true).zmxSessionName,
+        launchesClaudeCode: true, loopType: .turnBased, initialPrompt: "fix the build",
+        workingDirectory: path, projectPath: path, onProcessExited: { _ in })
+    }
+    let first = try #require(
+      pane(at: "/tmp").localResumeOrFreshCommand(agentLaunch: ["claude"])?.last)
+    #expect(try position("gc_lost=$(", in: first[...]) < position("open fresh", in: first[...]))
+    SessionIDStore.save("abc-123", forNodeID: id)
+    defer { SessionIDStore.remove(forNodeID: id) }
+    let resumed = try #require(
+      pane(at: "/tmp").localResumeOrFreshCommand(agentLaunch: ["claude"])?.last)
+    #expect(
+      try position("gc_lost=$(", in: resumed[...]) < position("open resume", in: resumed[...]))
+
+    let location = RemoteProjectLocation(user: "dev", host: "box", remotePath: "/x")
+    let remote = try #require(
+      pane(at: location.projectPath).remoteCommand(at: location, settings: GraphcodeSettings())
+        .last)
+    let split = try #require(remote.range(of: "while :; do"))
+    for (half, dial) in [
+      (remote[..<split.lowerBound], "connect"), (remote[split.upperBound...], "reboot"),
+    ] {
+      let look = try position("gc_lost=$(", in: half)
+      #expect(try look < position("\(dial) resume", in: half))
+      #expect(try look < position("\(dial) fresh", in: half))
+    }
+  }
 
   @Test
   func aPaneStartsNothingBesideASessionItCannotReach() throws {
@@ -223,6 +318,9 @@ private final class LostSessionRig {
     read("starts").split(separator: "\n").first.map { $0 == "alive" }
   }
   var log: String { read(".graphcode/dials.log") }
+  var environment: [String: String] {
+    ["HOME": directory.path, "PATH": "\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin"]
+  }
 
   init(isDaemon: Bool = true, ignoresTerm: Bool = false) throws {
     directory = URL(fileURLWithPath: "/private/tmp/gc-lost-\(UUID().uuidString)")
@@ -252,6 +350,7 @@ private final class LostSessionRig {
       """
       case "$1" in
         ls) echo x >>"$d/listings"; n=$(wc -l <"$d/listings")
+            [ -e "$d/fails.from" ] && [ "$n" -ge "$(cat "$d/fails.from")" ] && exit 1
             [ -e "$d/from" ] && [ "$n" -ge "$(cat "$d/from")" ] && cat "$d/rows"; exit 0;;
         version) printf 'zmx\\t\\t0\\nsocket_dir\\t%s\\n' "$d/z";;
         get|kill) exit 1;;
@@ -293,13 +392,14 @@ private final class LostSessionRig {
   }
 
   @discardableResult
-  func run(_ script: String, shell: String = "/bin/sh") throws -> (output: String, status: Int32) {
+  func run(_ script: String, shell: String = "/bin/sh", flags: [String] = []) throws -> (
+    output: String, status: Int32
+  ) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: shell)
-    process.arguments = shell.hasSuffix("zsh") ? ["-f", "-c", script] : ["-c", script]
-    process.environment = [
-      "HOME": directory.path, "PATH": "\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin",
-    ]
+    process.arguments =
+      shell.hasSuffix("zsh") ? ["-f"] + flags + ["-c", script] : flags + ["-c", script]
+    process.environment = environment
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
