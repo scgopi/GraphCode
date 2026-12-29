@@ -1,9 +1,11 @@
 import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
-import { sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
+import { expandWildcards, sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
 import { routineRead, type ReadContext } from "./routineReads";
+import { plainParts, type Word } from "./shellLine";
 import { planToolName, serverName } from "./mcp";
 import type { NodPermissionDecision, NodPermissionKind } from "./protocol";
 import type { Ask, NodSettings } from "./settings";
@@ -280,6 +282,50 @@ const toNowhere = /(?:[12]?>>?|&>>?)\s*\/dev\/null\b|[12]?>&[12]\b/g;
 const startsOther =
   /^git\b.*\s(--(output|ext-diff|textconv|upload-pack|receive-pack|exec|open-files-in-pager|no-index)\b|-O)|^find\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|^rg\b.*\s(--(pre|hostname-bin|follow)\b|-\w*L)|^[ef]?grep\b.*\s(-\w*[RS]|--dereference-recursive\b)|^diff\b.*\s(-\w*r|--recursive\b)|^sort\b.*\s(-\w*o|--(output|compress-program)\b)/s;
 
+interface Further {
+  /** Whole names, or single letters that may stand in a cluster (`-rS`). */
+  short?: RegExp;
+  /** Without their dashes. A program may take any shortened form of one. */
+  long?: string[];
+}
+
+const grep: Further = { short: /^-[^-]*[RS]/, long: ["dereference-recursive"] };
+const further: Record<string, Further> = {
+  git: { short: /^-[^-]*O/, long: ["output", "ext-diff", "textconv", "upload-pack", "receive-pack", "exec", "open-files-in-pager", "no-index"] },
+  find: { short: /^-(exec|execdir|ok|okdir|delete|fprint\w*|fls)$/ },
+  rg: { short: /^-[^-]*L/, long: ["pre", "hostname-bin", "follow"] },
+  grep,
+  egrep: grep,
+  fgrep: grep,
+  diff: { short: /^-[^-]*r/, long: ["recursive"] },
+  sort: { short: /^-[^-]*o/, long: ["output", "compress-program"] },
+};
+const namesFurther = new RegExp(`(^|[\\s/{,=(])(${Object.keys(further).join("|")})(?=$|[\\s,})])`);
+
+/** Whether a wildcard would hand over a file that is named like an option. */
+function mayBeOption({ text, isOpen }: Word, folder: string | undefined): boolean {
+  if (!isOpen) return false;
+  const found = folder && expandWildcards(resolve(folder, text.split("/")[0]!));
+  return !found || found.some((path) => basename(path).startsWith("-"));
+}
+
+/** Whether a command starts, writes or reaches more than its first words say, however its options are written. */
+function goesFurther(part: string, folder: string | undefined, home: string): boolean {
+  if (startsOther.test(part)) return true;
+  const plain = plainParts(part, home);
+  // What the shell would still work out may turn into any option.
+  if (plain?.length !== 1) return /^[{$]/.test(part) || namesFurther.test(part.replace(/['"\\]/g, ""));
+  const [program, ...words] = plain[0]!.words;
+  const name = basename(program!.text);
+  if (!Object.hasOwn(further, name)) return false;
+  const { short, long = [] } = further[name]!;
+  return words.some((word) => {
+    if (mayBeOption(word, folder) || short?.test(word.text)) return true;
+    const given = /^--([^=]+)/.exec(word.text)?.[1];
+    return given !== undefined && long.some((option) => option.startsWith(given) || given.startsWith(`${option}-`));
+  });
+}
+
 /** What nobody meant to allow with a `*`: a second command, a file written, another program, a private place. */
 function reachesFurther(command: string, where?: Where): boolean {
   const bare = command.replace(quoted, "").replace(toNowhere, "").replaceAll("&&", "");
@@ -304,7 +350,9 @@ export function matchesAllowlist(command: string, patterns: string[], where?: Wh
   const others = parts.filter((part) => !exact.some((re) => re.test(part)));
   if (others.length === 0) return true;
   if (reachesFurther(command, where)) return false;
-  return others.every((part) => !startsOther.test(part) && open.some((re) => re.test(part)));
+  const folder = parts.some((part) => /^\W*cd\b/.test(part)) ? undefined : (where?.cwd ?? where?.worktree);
+  const home = where?.home ?? homedir();
+  return others.every((part) => open.some((re) => re.test(part)) && !goesFurther(part, folder, home));
 }
 
 function patternRegex(pattern: string): RegExp {
