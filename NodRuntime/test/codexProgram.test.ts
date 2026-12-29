@@ -20,6 +20,7 @@ const at: Surroundings = { isSwitchedOn: () => true, find: () => program, versio
 const run = (code: string): Step => ({ run: code });
 const shell = (cmd: string, more: object = {}) => run(`text(await tools.exec_command(${JSON.stringify({ cmd, ...more })}))`);
 const outside = { sandbox_permissions: "require_escalated" };
+const anyway = "Allow it anyway? It then runs once, outside Codex's sandbox.";
 const patch = (body: string) => run(`text(await tools.apply_patch(${JSON.stringify(`*** Begin Patch\n${body}\n*** End Patch`)}))`);
 
 const closing: (() => unknown)[] = [];
@@ -333,7 +334,7 @@ describe.skipIf(!fits)("the real Codex", () => {
 describe.skipIf(!fits)("the real Codex in Auto", () => {
   const auto = { editsInWorktree: "auto" as const };
   const quiet: Person = { hunk: () => undefined };
-  const inAuto = (steps: Step[], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(steps, person, { settings: auto, ...options });
+  const inAuto = (steps: Parameters<typeof codex>[0], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(steps, person, { settings: auto, ...options });
   async function go(c: ReturnType<typeof codex>) {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
@@ -382,20 +383,137 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
 
   test("what the reviewer refuses, the person may allow after all", async () => {
     const asked = Promise.withResolvers<void>();
-    const c = inAuto([shell("touch x.txt", outside), { say: "It was refused." }, shell("touch x.txt", outside)], { judge: (_, index) => review(index === 0 ? "deny" : "allow", "It is odd.") }, { permission: () => void asked.resolve() });
+    const c = inAuto([shell("touch x.txt", outside), { say: "It was refused." }, shell("touch x.txt", outside)], { judge: () => review("deny", "It is odd.") }, { permission: () => void asked.resolve() });
     await c.runtime.start("go");
     await asked.promise;
     await Bun.sleep(500);
     expect(c.of("turnEnded")).toEqual([]);
     expect(c.has("x.txt")).toBe(false);
     const [ask] = c.of("permissionAsked");
-    expect(ask).toMatchObject({ subject: "touch x.txt", reason: "Codex refused this: It is odd. Allow it anyway?", always: "never" });
+    expect(ask).toMatchObject({ subject: "touch x.txt", reason: `Codex refused this: It is odd. ${anyway}`, always: "never" });
     await c.runtime.handle({ type: "resolvePermission", askID: ask!.askID, decision: "allowOnce" });
     await c.runtime.whenIdle();
     expect(c.of("turnEnded")).toHaveLength(1);
     expect(c.has("x.txt")).toBe(true);
-    expect(heard(c, "allowed it: touch x.txt")).toBe(true);
-    expect(JSON.stringify(c.model.reviews[1].input)).toMatch(/approved|approval/i);
+    expect(heard(c, "I allow this command, which was refused.")).toBe(true);
+    expect(JSON.stringify(c.model.requests)).not.toContain("[graphcode] The human was asked");
+    expect([c.model.reviews.length, c.of("permissionAsked").length]).toEqual([1, 1]);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  describe("a refused command the person allows, with a reviewer that never does", () => {
+    const refusing = { judge: () => review("deny", "It is odd.") };
+    const line = "echo x >> p.txt";
+    /** Tries the command, and goes on with the steps once it hears that the person allowed it. */
+    const then = (...steps: Step[]) => {
+      let waited = 0;
+      return (request: any): Step => {
+        if (waited++ === 0) return shell(line, outside);
+        if (!JSON.stringify(request.input).includes("I allow this command")) return waited < 5 ? shell("sleep 0.3") : { say: "no" };
+        return steps.shift() ?? { say: "done" };
+      };
+    };
+
+    test("runs once in the same turn, and is asked about when it comes again", async () => {
+      let answers = 0;
+      const c = await go(inAuto(then(shell(line, outside), shell(line, outside)), refusing, { permission: () => (answers++ === 0 ? "allowOnce" : "deny") }));
+      expect(c.read("p.txt")).toBe("x\n");
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([line, line]);
+      expect(c.model.reviews).toHaveLength(2);
+      expect(c.of("failure")).toEqual([]);
+    });
+
+    test.each([
+      ["another command", shell("echo y >> p.txt", outside), "echo y >> p.txt"],
+      ["the same in another folder", shell(line, { ...outside, workdir: "sub" }), "/sub' && echo x >> p.txt"],
+      ["more than it", shell(`${line}; touch z.txt`, outside), `${line}; touch z.txt`],
+    ])("does not stand for %s, which the person is asked about", async (_, other, subject) => {
+      const c = inAuto(then(other, shell(line, outside)), refusing, { permission: ({ reason }) => (reason?.startsWith("Codex refused") ? "allowOnce" : "deny") });
+      mkdirSync(c.path("sub"));
+      await go(c);
+      expect(c.of("permissionAsked").map((ask) => ask.subject)).toEqual([line, expect.stringContaining(subject)]);
+      expect([c.read("p.txt"), c.has("sub/p.txt"), c.has("z.txt")]).toEqual(["x\n", false, false]);
+    });
+
+    test("runs once also where Codex cannot change who is asked in the middle of a turn", async () => {
+      const c = inAuto(then(shell(line, outside)), refusing, { permission: () => "allowOnce" });
+      const engine = c.engine as any;
+      const call = engine.call.bind(engine);
+      engine.call = (method: string, ...more: unknown[]) => (method === "turn/settings/update" ? Promise.reject(new Error("unknown")) : call(method, ...more));
+      await go(c);
+      expect(c.read("p.txt")).toBe("x\n");
+      expect([c.of("permissionAsked").length, c.model.reviews.length, c.of("turnEnded").length]).toEqual([1, 1, 1]);
+    });
+
+    test("leaves the rest of the turn to the reviewer", async () => {
+      const c = await go(inAuto(then(shell(line, outside), shell("sleep 0.3"), shell("touch z.txt", outside)), { judge: (_, index) => review(index === 0 ? "deny" : "allow", "It is odd.") }, { permission: () => "allowOnce" }));
+      expect(c.of("permissionAsked")).toHaveLength(1);
+      expect([c.model.reviews.length, c.has("z.txt")]).toEqual([2, true]);
+    });
+
+    test("that ran in the sandbox after all does not run again unasked", async () => {
+      const c = await go(inAuto(then(shell(line), shell(line, outside)), refusing, { permission: ({ reason }) => (reason?.startsWith("Codex refused") ? "allowOnce" : "deny") }));
+      expect(c.of("permissionAsked")).toHaveLength(2);
+      expect(c.read("p.txt").split("x").length - 1).toBeLessThanOrEqual(2);
+    });
+
+    test("is asked about once, also when it comes again before the answer", async () => {
+      const second = Promise.withResolvers<void>();
+      const c = inAuto([shell(line, outside), shell(line, outside), { say: "no" }, shell(line, outside), { say: "done" }], { judge: (_, index) => (index === 1 && second.resolve(), refusing.judge()) }, { permission: () => undefined });
+      await c.runtime.start("go");
+      await second.promise;
+      await Bun.sleep(300);
+      await c.runtime.handle({ type: "resolvePermission", askID: c.of("permissionAsked")[0]!.askID, decision: "allowOnce" });
+      await c.runtime.whenIdle();
+      expect(c.of("permissionAsked")).toHaveLength(1);
+      expect(c.read("p.txt")).toBe("x\n");
+    });
+
+    test.each(["a plan", "a never"])("does not count against %s that comes after it", async (what) => {
+      const current = { ...defaultSettings, ...auto };
+      let c!: ReturnType<typeof codex>;
+      const steps = then(shell(line, outside));
+      c = codex(async (request, index) => {
+        const step = steps(request);
+        if (JSON.stringify(request.input).includes("I allow this command")) {
+          if (what === "a plan") await c.runtime.handle({ type: "setMode", mode: "plan" });
+          else current.shell = "never";
+        }
+        return step;
+      }, { permission: () => "allowOnce" }, { ...refusing, currentSettings: () => current });
+      await go(c);
+      expect(c.has("p.txt")).toBe(false);
+      expect(c.of("permissionAsked")).toHaveLength(1);
+    });
+
+    test("ends with the turn", async () => {
+      let answers = 0;
+      const c = await go(inAuto(then({ say: "no" }, shell(line, outside)), refusing, { permission: () => (answers++ === 0 ? "allowOnce" : "deny") }));
+      await c.say("again");
+      expect(c.has("p.txt")).toBe(false);
+      expect(c.of("permissionAsked")).toHaveLength(2);
+      expect(c.model.reviews).toHaveLength(2);
+    });
+
+    test("does not run after a stop", async () => {
+      const asked = Promise.withResolvers<void>();
+      const c = inAuto([shell(line, outside), { say: "no" }, shell(line, outside), { say: "done" }], refusing, { permission: () => void asked.resolve() });
+      await c.runtime.start("go");
+      await asked.promise;
+      await c.runtime.handle({ type: "stop" });
+      await expect(c.runtime.handle({ type: "resolvePermission", askID: c.of("permissionAsked")[0]!.askID, decision: "allowOnce" })).rejects.toThrow("no open ask");
+      await c.runtime.whenIdle();
+      expect(c.has("p.txt")).toBe(false);
+    });
+  });
+
+  test("after a refused edit Codex decides again, and the card says so", async () => {
+    const add = patch("*** Add File: ../beside-nod.txt\n+x");
+    let answers = 0;
+    const c = await go(inAuto([add, shell("sleep 1"), add, { say: "done" }], { judge: () => review("deny", "It is odd.") }, { permission: () => (answers++ === 0 ? "allowOnce" : "deny") }));
+    expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual(Array(2).fill("Codex refused this: It is odd. Allow it anyway? Codex then decides again itself."));
+    expect(c.model.reviews).toHaveLength(2);
+    expect(c.has("../beside-nod.txt")).toBe(false);
   });
 
   test("a refusal the person agrees with stays one", async () => {
@@ -545,7 +663,7 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     const line = `~/.graphcode-nod-test/bin/graphcode node send ${graph.options.projectPath} 0F8FAD5B-D9CB-469F-A165-70867728950E "done"`;
     const options = { ...graph.options, judge: () => review("deny", "It is odd.") };
     const c = await go(inAuto([shell(line, outside)], options, { permission: () => "deny" }));
-    expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: "Codex refused this: It is odd. Allow it anyway?", always: "never" }]);
+    expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
     expect(c.of("permissionDecided")).toEqual([]);
     const alone = await go(inAuto([shell(line, outside)], { ...options, loopType: "goal", unattended: true } as never));
     expect(alone.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "deny", reason: "It is odd.", by: "provider" });
