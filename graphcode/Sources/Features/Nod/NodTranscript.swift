@@ -348,7 +348,9 @@ struct NodTranscript: Equatable {
   private mutating func clearFailure(_ kinds: Set<NodFailureKind>) {
     if let kind = failure?.kind, kinds.contains(kind) { failure = nil }
   }
+}
 
+extension NodTranscript {
   private mutating func resolveTool(_ result: NodEvent.ToolResult) {
     let endedAt = lastAt
     updateItems { item in
