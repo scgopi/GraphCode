@@ -64,25 +64,28 @@
       lines.closeAll()
     }
 
+    /// The file gets its name when someone can connect to it, not before.
     private static func listen(at path: String) throws -> Int32 {
+      let unready = path + ".new"
       var address = sockaddr_un()
       address.sun_family = sa_family_t(AF_UNIX)
-      let bytes = Array(path.utf8)
+      let bytes = Array(unready.utf8)
       guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
         throw POSIXError(.ENAMETOOLONG)
       }
       withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
       let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
       guard descriptor >= 0 else { throw POSIXError(.EMFILE) }
-      unlink(path)
+      unlink(unready)
       let isBound = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
           bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
       }
       // Nobody can connect before `listen`, so the file is never open to others.
-      guard isBound == 0, chmod(path, 0o600) == 0, Darwin.listen(descriptor, 16) == 0,
-        fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0, fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
+      guard isBound == 0, chmod(unready, 0o600) == 0, Darwin.listen(descriptor, 16) == 0,
+        fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0, fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0,
+        rename(unready, path) == 0
       else {
         Darwin.close(descriptor)
         throw POSIXError(.EADDRNOTAVAIL)

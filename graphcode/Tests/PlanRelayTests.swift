@@ -471,26 +471,37 @@ struct PlanRelayTests {
     #expect(rig.notices.all.map(\.problem) == [.unreachable])
   }
 
+  /// Said at once, without the body that was announced.
   @Test
-  func aStrangerCannotKeepTheRelayBusy() async throws {
-    var limits = PlanRelay.Limits()
-    limits.toRead = .seconds(2)
-    limits.connections = 1
-    let rig = try await Rig(limits: limits) { _, _, connection in await connection.events(1) }
-    let began = ContinuousClock.now
-    // Said at once, without the body that was announced.
+  func aStrangerIsNotListenedToForLong() async throws {
+    let rig = try await Rig { _, _, connection in await connection.events(1) }
     let announced =
       "POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer no\r\nContent-Length: 9\r\n\r\n"
     #expect(await rig.say(announced).hasPrefix("HTTP/1.1 401"))
+  }
 
+  @Test
+  func whoSaysNothingIsLeft() async throws {
+    var limits = PlanRelay.Limits()
+    limits.toRead = .milliseconds(300)
+    let rig = try await Rig(limits: limits) { _, _, connection in await connection.events(1) }
+    let silent = rig.connect()
+    await silent.write("POST")
+    #expect(await silent.read() == nil)
     try await until("it is gone") { await rig.relay.connectionCount == 0 }
+  }
+
+  @Test
+  func onlySoManyConnectionsAtOnce() async throws {
+    var limits = PlanRelay.Limits()
+    limits.connections = 1
+    let rig = try await Rig(limits: limits) { _, _, connection in await connection.events(1) }
     let silent = rig.connect()
     await silent.write("POST")
     try await until("the silent one is there") { await rig.relay.connectionCount == 1 }
     #expect(await rig.ask() == "")
-    #expect(await silent.read() == nil)
-    #expect(ContinuousClock.now - began < .seconds(15))
-    try await until("that one is gone too") { await rig.relay.connectionCount == 0 }
+    silent.cancel()
+    try await until("it is gone") { await rig.relay.connectionCount == 0 }
     #expect(await rig.ask().hasPrefix("HTTP/1.1 200"))
   }
 
