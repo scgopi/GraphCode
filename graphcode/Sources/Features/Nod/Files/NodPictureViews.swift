@@ -80,7 +80,7 @@ struct NodPicturesView: View {
           .overlay {
             if isFocused, chosen == index {
               RoundedRectangle(cornerRadius: 10).inset(by: -4)
-                .stroke(NodStyle.action, lineWidth: 2)
+                .stroke(NodStyle.focus, lineWidth: 2)
             }
           }
       }
@@ -89,7 +89,7 @@ struct NodPicturesView: View {
           showsAll = true
         } label: {
           Text("\(pictures.count - 3) more")
-            .font(.nod(size: 15, weight: .semibold))
+            .font(.nod(size: 14, weight: .semibold))
             .foregroundStyle(NodStyle.ink)
             .frame(maxWidth: .infinity)
             .frame(height: Self.stripHeight)

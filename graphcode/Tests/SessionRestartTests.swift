@@ -150,6 +150,52 @@ struct SessionRestartTests {
     #expect(await store.graph.nodes[id: ids[2]]?.sessionRestarts == 0)
   }
 
+  /// Restarting everything is no reason to start chats that nobody has open. Asked for one of
+  /// them by name it comes back.
+  @Test
+  func restartingEverySessionStartsNoChatThatWasNotRunning() async {
+    let restarted = LockIsolated<[UUID]>([])
+    let loops = [
+      ("Awake", CLISessionBackendKind.nod), ("Asleep", .nod), ("Terminal", .claudeCode),
+    ].map { title, backend in LoopNode(title: title, loopType: .sketch, backend: backend) }
+    let ids = loops.map(\.id)
+    let store = GraphStore(
+      graph: LoopGraph(
+        project: ProjectRef(path: "/tmp/project", name: "project"),
+        nodes: IdentifiedArray(uniqueElements: loops)),
+      onRestartSession: { node, _ in
+        restarted.withValue { $0.append(node.id) }
+        return true
+      },
+      onSessionAlive: { node, _ in node.id == ids[0] })
+
+    await store.handle(.restartSessions)
+    #expect(Set(restarted.value) == [ids[0], ids[2]])
+    // The app shows a pane it closed for the restart again once this moves.
+    #expect(await store.graph.nodes[id: ids[1]]?.sessionRestarts == 1)
+
+    await store.handle(.restartNode(ids[1]))
+    #expect(restarted.value.last == ids[1])
+  }
+
+  @Test
+  func aStoppedLoopIsRefusedAsStopped() async {
+    let errors = LockIsolated<[String]>([])
+    let restarted = LockIsolated(0)
+    let store = GraphStore(
+      onRestartSession: { _, _ in
+        restarted.withValue { $0 += 1 }
+        return true
+      },
+      onAnnounceError: { message in errors.withValue { $0.append(message) } })
+    await store.handle(.createNode(draft("Paused")))
+    let id = await store.graph.nodes[0].id
+    await store.handle(.stopNode(id))
+    await store.handle(.restartNode(id))
+    #expect(restarted.value == 0)
+    #expect(errors.value.last == "Paused was stopped — there is no session to restart")
+  }
+
   @Test
   func aPaneExitRightAfterARestartDoesNotResolveTheLoop() async {
     let memos = LockIsolated<[String]>([])

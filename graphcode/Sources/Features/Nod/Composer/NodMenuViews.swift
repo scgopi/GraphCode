@@ -24,7 +24,7 @@ struct NodMenuPanel<Content: View>: View {
 enum NodMenuMetrics {
   static let iconWidth: CGFloat = 16
   static let textInset: CGFloat = 9 + iconWidth + 10
-  @MainActor static var choiceFont: Font { .nod(size: 13.5) }
+  @MainActor static var choiceFont: Font { .nod(size: 13) }
 }
 
 struct NodMenuHeader: View {

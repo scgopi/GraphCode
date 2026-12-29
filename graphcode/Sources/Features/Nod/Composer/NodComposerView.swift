@@ -15,7 +15,7 @@ struct NodComposerView: View {
   var onMove: (NodComposerTextView.Move) -> Bool = { _ in false }
   /// Escape in an empty box with nothing to stop. Returns whether it meant something.
   var onLeave: () -> Bool = { false }
-  /// Something else in the chat has the keys, and the one blue ring.
+  /// Something else in the chat has the keys, and the one lighter edge.
   var isRingElsewhere = false
   var isCardKey: (NodCardKey) -> Bool = { _ in false }
   /// A menu closed by key: the box takes the keyboard back.
@@ -94,9 +94,9 @@ struct NodComposerView: View {
       RoundedRectangle(cornerRadius: radius)
         .stroke(
           hasRing
-            ? NodStyle.action
+            ? NodStyle.typing
             : isDocked ? NodTokens.Palette.lineQuiet : NodTokens.Palette.lineStrong,
-          lineWidth: hasRing ? 2 : 1)
+          lineWidth: 1)
     )
     .background(NodPickerAnchor(panel: modelPanel))
   }

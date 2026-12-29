@@ -92,8 +92,9 @@ enum NodLinkText {
     -> NSAttributedString
   {
     var attributes = attributes
-    let size = (attributes[.font] as? NSFont)?.pointSize ?? 16
-    attributes[.font] = NSFont.systemFont(ofSize: (size * 13 / 16).rounded())
+    let size = (attributes[.font] as? NSFont)?.pointSize ?? NodTokens.Typography.body.size
+    attributes[.font] = NSFont.systemFont(
+      ofSize: max((size * 13 / 14).rounded(), NodTokens.Typography.smallest))
     attributes[.foregroundColor] = NodInk.secondary
     attributes[.underlineStyle] = nil
     return NSAttributedString(string: text, attributes: attributes)

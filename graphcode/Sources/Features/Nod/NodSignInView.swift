@@ -34,14 +34,14 @@ struct NodSignInView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(!setsDefault ? "Sign in" : isEngineFixed ? "Sign in again" : "Choose how Nod signs in")
-        .font(.nod(size: 24, weight: .semibold))
+        .font(.nod(size: 20, weight: .semibold))
         .foregroundStyle(NodStyle.ink)
       Text(
         isEngineFixed
           ? "Nod carries on with this chat once it is signed in."
           : "Nod uses models from one of these. You can change it later in Settings."
       )
-      .font(.nod(size: 15))
+      .font(.nod(size: 14))
       .foregroundStyle(NodStyle.body)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.top, 8)
@@ -118,7 +118,7 @@ struct NodSignInView: View {
           .font(.nod(size: 13))
           .foregroundStyle(engine == value ? NodStyle.action : NodStyle.secondary)
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          Text(title).font(.nod(size: 14, weight: .semibold)).foregroundStyle(NodStyle.ink)
           Text(detail)
             .font(.nod(size: 13))
             .lineSpacing(4)
@@ -137,8 +137,7 @@ struct NodSignInView: View {
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
           .stroke(
-            engine == value ? NodStyle.action : NodTokens.Palette.lineStrong,
-            lineWidth: engine == value ? 2 : 1)
+            engine == value ? NodStyle.secondary : NodTokens.Palette.lineStrong, lineWidth: 1)
       )
       .contentShape(Rectangle())
     }
@@ -158,7 +157,7 @@ struct NodSignInView: View {
       HStack(spacing: 8) {
         SecureField("sk-ant-…", text: $model.apiKeyDraft)
           .textFieldStyle(.plain)
-          .font(.nod(size: 14, design: .monospaced))
+          .font(.nod(size: 13, design: .monospaced))
           .foregroundStyle(NodStyle.ink)
           .focused($isKeyFocused)
           .onSubmit(check)
@@ -168,8 +167,7 @@ struct NodSignInView: View {
           .overlay(
             RoundedRectangle(cornerRadius: 8)
               .stroke(
-                isKeyFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
-                lineWidth: isKeyFocused ? 2 : 1))
+                isKeyFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
         Button(model.isCheckingKey ? "Checking" : "Check and save", action: check)
           .buttonStyle(NodButtonStyle(weight: .primary))
           .disabled(model.isCheckingKey)
@@ -241,7 +239,7 @@ struct NodSignInView: View {
       Text("GitHub asks for this code").font(.nod(size: 12)).foregroundStyle(NodStyle.secondary)
       HStack(spacing: 14) {
         Text(code.userCode)
-          .font(.nod(size: 24, design: .monospaced))
+          .font(.nod(size: 20, design: .monospaced))
           .foregroundStyle(NodStyle.ink)
           .textSelection(.enabled)
         Button("Copy code") { model.copyToPasteboard(code.userCode) }

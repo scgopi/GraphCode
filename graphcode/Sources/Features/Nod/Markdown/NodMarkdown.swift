@@ -236,6 +236,7 @@ struct NodMarkdownBuilder {
       var attributes = baseAttributes(place)
       attributes[.link] = image.address
       attributes[.foregroundColor] = NodInk.link
+      attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
       let words = image.picture.alt.isEmpty ? image.picture.name : image.picture.alt
       prose.append(NSAttributedString(string: words + " ", attributes: attributes))
     }
@@ -388,7 +389,8 @@ extension NodMarkdownBuilder {
   static func chip(
     _ text: String, base: [NSAttributedString.Key: Any], size: CGFloat, isBold: Bool = false
   ) -> NSAttributedString {
-    let codeSize = max(12, size * NodTokens.Typography.inlineCodeScale)
+    let codeSize = max(
+      NodTokens.Typography.smallest, size * NodTokens.Typography.inlineCodeScale)
     var attributes = base
     attributes[.font] = NSFont.monospacedSystemFont(
       ofSize: codeSize, weight: isBold ? .semibold : .regular)

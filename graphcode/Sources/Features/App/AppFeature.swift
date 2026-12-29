@@ -721,7 +721,9 @@ extension AppFeature {
       Self.refresh(
         ramps: {
           await FeatureRamps.refresh()
-          await NodEngineOffers.refresh()
+          await NodTestedVersions.refresh()
+          let settings = await MainActor.run { SettingsModel.shared.settings.nod }
+          await NodEngineOffers.refreshAtLaunch(settings)
         },
         announce: {
           // The connection was announced before the ramps were known.

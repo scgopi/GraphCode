@@ -43,7 +43,7 @@ struct NodThinkingView: View {
               Text(paragraph)
             }
           }
-          .font(.nod(size: 14))
+          .font(.nod(size: 13))
           .lineSpacing(4)
           .foregroundStyle(NodStyle.secondary)
           .textSelection(.enabled)
@@ -143,7 +143,7 @@ struct NodChecklistView: View {
     return HStack(alignment: .firstTextBaseline, spacing: 10) {
       mark(item.status)
       Text(item.text)
-        .font(.nod(size: 15, weight: isCurrent ? .semibold : .regular))
+        .font(.nod(size: 14, weight: isCurrent ? .semibold : .regular))
         .foregroundStyle(
           isCurrent ? NodStyle.ink : item.status == .done ? NodStyle.muted : NodStyle.body
         )
@@ -191,7 +191,7 @@ struct NodHelpersView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(title)
-        .font(.nod(size: 14))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.body)
         .frame(minHeight: 22)
         .padding(.bottom, 2)
@@ -233,7 +233,7 @@ struct NodHelpersView: View {
       HStack(spacing: 10) {
         mark(helper.status)
         Text(helper.title)
-          .font(.nod(size: 14, weight: .semibold))
+          .font(.nod(size: 13, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .layoutPriority(1)
         Text(line(helper))

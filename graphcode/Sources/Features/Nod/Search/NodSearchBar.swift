@@ -27,15 +27,18 @@ struct NodSearchBar: View {
     .accessibilityLabel("Find in chat")
   }
 
+  private var grown: CGFloat { max(NodTextSize.shared.scale, 1) }
+
   private var field: some View {
     HStack(spacing: 8) {
       Image(systemName: "magnifyingglass").font(.nod(size: 12))
         .foregroundStyle(NodStyle.secondary)
       NodSearchField(
-        text: $search.query, focusRequest: search.focusRequests, onEditing: { isEditing = $0 },
+        text: $search.query, size: NodTextSize.shared.scaled(13),
+        focusRequest: search.focusRequests, onEditing: { isEditing = $0 },
         onMove: { search.move(by: $0) }, onClose: onClose
       )
-      .frame(width: 150, height: 18)
+      .frame(width: 150 * grown, height: 18 * grown)
       Text(search.count)
         .font(.nod(size: 12.5))
         .monospacedDigit()
@@ -55,7 +58,7 @@ struct NodSearchBar: View {
     .overlay(
       RoundedRectangle(cornerRadius: 8)
         .stroke(
-          isEditing ? NodStyle.action : NodTokens.Palette.lineStrong, lineWidth: isEditing ? 2 : 1))
+          isEditing ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
   }
 
   private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
@@ -75,6 +78,7 @@ struct NodSearchBar: View {
 /// from a terminal in the same window.
 private struct NodSearchField: NSViewRepresentable {
   @Binding var text: String
+  let size: CGFloat
   let focusRequest: Int
   let onEditing: (Bool) -> Void
   let onMove: (Int) -> Void
@@ -87,7 +91,6 @@ private struct NodSearchField: NSViewRepresentable {
     field.isBordered = false
     field.drawsBackground = false
     field.focusRingType = .none
-    field.font = .systemFont(ofSize: 13.5)
     field.textColor = NodInk.strong
     field.placeholderString = "Find"
     field.lineBreakMode = .byTruncatingHead
@@ -99,6 +102,7 @@ private struct NodSearchField: NSViewRepresentable {
 
   func updateNSView(_ field: Field, context: Context) {
     context.coordinator.parent = self
+    if field.font?.pointSize != size { field.font = .systemFont(ofSize: size) }
     if field.stringValue != text { field.stringValue = text }
     context.coordinator.focus(field)
   }

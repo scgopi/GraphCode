@@ -59,7 +59,7 @@ struct NodPlanCard: View {
   private func row(_ step: NodPlanStep, number: Int) -> some View {
     HStack(alignment: .top, spacing: 12) {
       Text("\(number)")
-        .font(.nod(size: 15).monospacedDigit())
+        .font(.nod(size: 14).monospacedDigit())
         .foregroundStyle(NodStyle.muted)
         .frame(width: 18, height: 24, alignment: .leading)
       VStack(alignment: .leading, spacing: 3) {
@@ -69,7 +69,7 @@ struct NodPlanCard: View {
             onCancel: { editing = nil })
         } else {
           Text(NodGoalClauses.marked(step.text))
-            .font(.nod(size: 15))
+            .font(.nod(size: 14))
             .lineSpacing(5)
             .foregroundStyle(NodStyle.ink)
             .fixedSize(horizontal: false, vertical: true)

@@ -1,7 +1,7 @@
 import AppKit
 
-/// The sizes one answer is set in. A pane under 700 points reads one size smaller, and the
-/// person's own text size moves everything together.
+/// The sizes one answer is set in, the same in a wide and a narrow pane. The person's own
+/// text size moves everything together.
 struct NodMarkdownStyle: Hashable, Sendable {
   var isNarrow = false
   var scale: CGFloat = 1
@@ -9,15 +9,10 @@ struct NodMarkdownStyle: Hashable, Sendable {
   static let bodyRange: ClosedRange<CGFloat> = 12...24
 
   private func scaled(_ style: NodTokens.TextStyle) -> NodTokens.TextStyle {
-    var style = style
-    style.size *= scale
-    style.lineHeight = (style.lineHeight * scale).rounded()
-    return style
+    style.scaled(by: scale)
   }
 
-  var body: NodTokens.TextStyle {
-    scaled(isNarrow ? NodTokens.Typography.bodyNarrow : NodTokens.Typography.body)
-  }
+  var body: NodTokens.TextStyle { scaled(NodTokens.Typography.body) }
   var code: NodTokens.TextStyle { scaled(NodTokens.Typography.code) }
   var cell: NodTokens.TextStyle { scaled(NodTokens.Typography.tableCell) }
   var header: NodTokens.TextStyle { scaled(NodTokens.Typography.tableHeader) }

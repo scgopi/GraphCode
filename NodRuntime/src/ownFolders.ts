@@ -24,6 +24,11 @@ export function holdsOneOf(folders: string[], project: string): boolean {
   return wanted !== undefined && folders.some((folder) => [resolve(folder), realOr(folder)].some((path) => above(path).some((each) => identity(each) === wanted)));
 }
 
+/** Whether a file lies in one of these folders. */
+export function isInOneOf(folders: string[], path: string): boolean {
+  return folders.some((folder) => holdsOneOf([path], folder));
+}
+
 function identity(path: string): string | undefined {
   const found = statSync(path, { bigint: true, throwIfNoEntry: false });
   return found && `${found.dev}:${found.ino}`;

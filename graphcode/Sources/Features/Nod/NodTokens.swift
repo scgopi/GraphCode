@@ -9,7 +9,7 @@ enum NodTokens {
     static let textBody = Color(nodHex: 0xD5DAD7)
     static let textSecondary = Color(nodHex: 0xA3ABA7)
     static let textQuiet = Color(nodHex: 0x8A928E)
-    static let textLink = Color(nodHex: 0x8FCBFF)
+    static let textLink = Color(nodHex: 0xF1F4F2)
     static let textNeedsYou = Color(nodHex: 0xFFBE5C)
     static let textAdded = Color(nodHex: 0xA6F0B8)
     static let textRemoved = Color(nodHex: 0xFFB3AE)
@@ -25,14 +25,18 @@ enum NodTokens {
     static let surfaceControl = Color(nodHex: 0x242A27)
     static let surfaceAdded = Color(nodHex: 0x0F1F15)
     static let surfaceRemoved = Color(nodHex: 0x241413)
-    static let surfaceTinted = Color(nodHex: 0x1A4068)
-    static let surfaceSelected = Color(nodHex: 0x1F5FA6)
+    static let surfaceTinted = Color(nodHex: 0x38403C)
+    static let surfaceSelected = Color(nodHex: 0x47514C)
     static let lineQuiet = Color(nodHex: 0x242A27)
     static let lineStrong = Color(nodHex: 0x38403C)
-    static let actionFill = Color(nodHex: 0x4DA6FF)
-    static let actionOnFill = Color(nodHex: 0x00172E)
-    static let actionFillHover = Color(nodHex: 0x6FB8FF)
-    static let actionFillPressed = Color(nodHex: 0x93CAFF)
+    /// Around a box the person types in, or a card their keys answer.
+    static let lineTyping = Color(nodHex: 0x6B7570)
+    /// Around anything else that has the keyboard, and what is chosen among several.
+    static let focusRing = Color(nodHex: 0xD5DAD7)
+    static let actionFill = Color(nodHex: 0xF1F4F2)
+    static let actionOnFill = Color(nodHex: 0x0A0C0B)
+    static let actionFillHover = Color(nodHex: 0xFFFFFF)
+    static let actionFillPressed = Color(nodHex: 0xD5DAD7)
     static let attentionFill = Color(nodHex: 0xFF9F0A)
     static let attentionOnFill = Color(nodHex: 0x241703)
     static let surfacePressed = Color(nodHex: 0x2E3632)
@@ -63,18 +67,19 @@ enum NodTokens {
   }
 
   enum Typography {
-    static let heading1 = TextStyle(size: 27, lineHeight: 34, weight: .semibold)
-    static let heading2 = TextStyle(size: 21, lineHeight: 28, weight: .semibold)
-    static let heading3 = TextStyle(size: 16, lineHeight: 26, weight: .semibold)
-    static let body = TextStyle(size: 16, lineHeight: 26)
-    static let bodyNarrow = TextStyle(size: 15, lineHeight: 24)
-    static let cardQuestion = TextStyle(size: 17, lineHeight: 25, weight: .semibold)
-    static let tableCell = TextStyle(size: 14, lineHeight: 21)
-    static let tableHeader = TextStyle(size: 13, lineHeight: 21, weight: .semibold)
-    static let activity = TextStyle(size: 13, lineHeight: 22)
+    /// No words are drawn under this, however small the person sets the text.
+    static let smallest: CGFloat = 12
+    static let heading1 = TextStyle(size: 22, lineHeight: 28, weight: .semibold)
+    static let heading2 = TextStyle(size: 18, lineHeight: 25, weight: .semibold)
+    static let heading3 = TextStyle(size: 15, lineHeight: 23, weight: .semibold)
+    static let body = TextStyle(size: 14, lineHeight: 22)
+    static let cardQuestion = TextStyle(size: 15, lineHeight: 22, weight: .semibold)
+    static let tableCell = TextStyle(size: 13, lineHeight: 20)
+    static let tableHeader = TextStyle(size: 12, lineHeight: 20, weight: .semibold)
+    static let activity = TextStyle(size: 13, lineHeight: 20)
     static let hint = TextStyle(size: 12, lineHeight: 18)
-    static let code = TextStyle(size: 13.5, lineHeight: 21, design: .monospaced)
-    /// Inline code is this share of the text around it, and never under 12 points.
+    static let code = TextStyle(size: 12.5, lineHeight: 19, design: .monospaced)
+    /// Inline code is this share of the text around it, and never under `smallest`.
     static let inlineCodeScale: CGFloat = 0.875
   }
 

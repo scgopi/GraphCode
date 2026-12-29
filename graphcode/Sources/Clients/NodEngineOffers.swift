@@ -208,6 +208,13 @@ enum NodEngineOffers {
     NodModelCatalog.discoveredProgramModels = states.mapValues(models(of:))
   }
 
+  /// At launch only for who uses one: asking starts the program, and it may call its maker.
+  static func refreshAtLaunch(
+    _ settings: NodSettings, refresh: () async -> Void = { await NodEngineOffers.refresh() }
+  ) async {
+    if settings.usesInstalledProgram { await refresh() }
+  }
+
   /// Asks each installed program that is switched on. A failure leaves what was known.
   static func refresh() async {
     guard NodEngine.offered.contains(where: \.isInstalledProgram),

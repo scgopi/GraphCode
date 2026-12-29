@@ -103,6 +103,59 @@ struct NodChatGPTTests {
     }
   }
 
+  @Test(arguments: [
+    NodEngineOffer.Status.notInstalled, .notSignedIn, .tooNew(version: "9", tested: "1"),
+  ])
+  func setupLeavesTheProviderThatWorks(_ status: NodEngineOffer.Status) async {
+    await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let box = NodSetupRenderTests.Box()
+      box.settings.switchEngine(to: .copilotSDK)
+      box.settings.rememberPick("gpt-5.6", on: .copilotSDK)
+      let before = box.settings
+      let chatGPT = StandIn()
+      let model = Self.setup(status, box: box, chatGPT: chatGPT)
+      for engine in [NodEngine.codex, .antigravity] {
+        model.beginSetup()
+        model.selectEngine(engine)
+        await model.checkPrograms()
+        #expect(box.settings.engine == engine)
+        model.endSetup()
+        #expect(box.settings == before)
+      }
+      model.beginSetup()
+      model.selectEngine(.codex)
+      chatGPT.account = ChatGPTAccount(email: nil, canUsePlan: true)
+      await model.checkPrograms()
+      model.endSetup()
+      #expect(box.settings.engine == .codex)
+    }
+  }
+
+  @Test
+  func launchStartsAProgramOnlyForWhoUsesOne() async {
+    func asks(_ change: (inout NodSettings) -> Void) async -> Bool {
+      var settings = NodSettings()
+      change(&settings)
+      let isAsked = LockIsolated(false)
+      await NodEngineOffers.refreshAtLaunch(settings) { isAsked.setValue(true) }
+      return isAsked.value
+    }
+    #expect(await !asks { _ in })
+    #expect(await !asks { $0.rememberPick("gpt-5.6", on: .copilotSDK) })
+    #expect(await asks { $0.switchEngine(to: .antigravity) })
+    #expect(await asks { $0.rememberPick("gpt-5.6-luna", on: .codex) })
+    #expect(await asks { $0.setDefault("gpt-5.6-luna", on: .codex, for: .sketch) })
+  }
+
+  @Test
+  func autoSaysWhatItDoesWithAntigravity() {
+    let words = NodChatMode.auto.detail(on: .antigravity)
+    #expect(words.contains("asks you about the rest"))
+    for engine in NodEngine.allCases where engine != .antigravity {
+      #expect(NodChatMode.auto.detail(on: engine) != words)
+    }
+  }
+
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
   func aRefusalSaysWhatToDoWithTheWrongAccount(_ error: ChatGPTError) async {
     await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {

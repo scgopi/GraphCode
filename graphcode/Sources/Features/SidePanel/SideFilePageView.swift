@@ -101,7 +101,7 @@ struct SideFilePageView: View {
       .environment(\.nodContentActions, actions)
     case .other(let why)?:
       VStack(spacing: 10) {
-        Text(why).font(.system(size: 14)).foregroundStyle(NodStyle.secondary)
+        Text(why).font(.system(size: 13)).foregroundStyle(NodStyle.secondary)
         Button("Open in your editor") { NodEditor.open(url, line: nil) }
           .buttonStyle(NodButtonStyle(weight: .secondary))
       }

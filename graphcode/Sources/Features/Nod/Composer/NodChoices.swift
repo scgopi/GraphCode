@@ -99,7 +99,10 @@ struct NodModeMenu: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(store.state.modes) { mode in
-        NodChoiceRow(title: mode.rawValue, detail: mode.detail, isOn: mode == store.state.mode) {
+        NodChoiceRow(
+          title: mode.rawValue, detail: mode.detail(on: store.state.engine),
+          isOn: mode == store.state.mode
+        ) {
           store.send(.card(.modeChosen(mode)))
           onDone()
         }
@@ -139,7 +142,7 @@ struct NodChoiceRow: View {
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
-            .font(.nod(size: 13.5, weight: detail.isEmpty ? .regular : .semibold))
+            .font(.nod(size: 13, weight: detail.isEmpty ? .regular : .semibold))
             .foregroundStyle(NodStyle.ink)
             .lineLimit(1)
           if !detail.isEmpty {
@@ -204,7 +207,7 @@ struct NodQueueStrip: View {
         .foregroundStyle(isEditing ? NodStyle.actionInk : NodStyle.muted)
         .frame(width: 54, alignment: .leading)
       Text(words)
-        .font(.nod(size: 14))
+        .font(.nod(size: 13))
         .foregroundStyle(isEditing ? NodStyle.secondary : NodStyle.body)
         .lineLimit(1)
       Spacer(minLength: 8)

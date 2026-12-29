@@ -211,7 +211,7 @@ struct NodSplitHeader: View {
     .frame(height: 34)
     .background(NodStyle.paneBackground)
     .overlay(alignment: .top) {
-      if isFocused { Rectangle().fill(NodStyle.action).frame(height: 2) }
+      if isFocused { Rectangle().fill(NodStyle.secondary).frame(height: 2) }
     }
   }
 

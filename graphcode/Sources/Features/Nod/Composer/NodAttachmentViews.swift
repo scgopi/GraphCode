@@ -107,7 +107,7 @@ struct NodAttachmentCard: View {
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
           .stroke(
-            isSelected ? NodStyle.action : NodTokens.Palette.lineStrong,
+            isSelected ? NodStyle.focus : NodTokens.Palette.lineStrong,
             lineWidth: isSelected ? 2 : picture == nil ? 0 : 1)
       )
       .overlay(alignment: .topTrailing) {
@@ -215,7 +215,7 @@ struct NodDropTarget: View {
       Image(systemName: "plus").font(.nod(size: 13))
       Text("Drop to attach \(count) file\(count == 1 ? "" : "s")")
     }
-    .font(.nod(size: 15))
+    .font(.nod(size: 14))
     .foregroundStyle(NodStyle.ink)
     .frame(maxWidth: .infinity)
     .frame(height: 86)
@@ -225,6 +225,6 @@ struct NodDropTarget: View {
     )
     .overlay(
       RoundedRectangle(cornerRadius: NodTokens.Radius.messageBox)
-        .stroke(NodStyle.action, lineWidth: 2))
+        .stroke(NodStyle.typing, lineWidth: 1))
   }
 }

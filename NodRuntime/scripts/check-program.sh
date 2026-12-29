@@ -17,6 +17,9 @@ if grep -aq "where Nod does not look" "$program"; then
 fi
 cd "$folder/project"
 
+# The app compares this with what a running chat says of itself.
+"$program" --program | grep -Eqx '[0-9a-f]{16}' || { echo "check-program: $program does not say which Nod it is" >&2; exit 1; }
+
 # Without a node this ends before anything starts, and says which part was missing.
 start() {
   env -u NOD_NODE_ID GRAPHCODE_SUPPORT_DIR="$folder/support" "$program" --cwd . --loop-type none 2>&1 || true

@@ -165,7 +165,7 @@ struct NodDocumentCard: View {
       }
       VStack(alignment: .leading, spacing: 1) {
         Text(document.title)
-          .font(.nod(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          .font(.nod(size: 14, weight: .semibold)).foregroundStyle(NodStyle.ink)
           .lineLimit(2)
         Text(detail).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary).lineLimit(1)
       }

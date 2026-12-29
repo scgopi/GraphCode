@@ -16,8 +16,11 @@ import type { Ask, NodSettings } from "./settings";
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
   | { kind: "read"; path?: string; /** Words for the person when it is no file. */ what?: string }
-  /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
-  | { kind: "shell"; command: string; cwd?: string }
+  /**
+   * `cwd` where each command gets a new shell; without it, one shell goes on through them all.
+   * An "always" for a command in the provider's sandbox says nothing about the same one outside it.
+   */
+  | { kind: "shell"; command: string; cwd?: string; leavesSandbox?: boolean }
   | { kind: "fetch"; url: string }
   | { kind: "edit"; path: string }
   | { kind: "mcp"; server: string; tool: string }
@@ -62,6 +65,8 @@ export interface GateOptions {
   onAwaiting?: (awaiting: boolean) => void;
   /** Plan mode: whatever would change something is refused, and nobody is asked. */
   planning?: () => boolean;
+  /** Files that hold GraphCode's own settings. */
+  isOwnFile?: (path: string) => boolean;
   /** Whether the provider's Auto is really on, which can differ from the setting. */
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
@@ -95,9 +100,9 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
-  /** What an earlier command may have left behind in a shell that goes on. */
   /** The worktrees this chat made by rule, and their branches. */
   private readonly made = new Map<string, string>();
+  /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
   private stops = 0;
@@ -129,7 +134,7 @@ export class PermissionGate {
         return { verdict: "allow" };
       case "edit":
         if (isInside(this.options.worktree, intent.path)) {
-          if (settings.editsInWorktree !== "auto" || !isProtected(relative(this.options.worktree, resolve(this.options.worktree, intent.path)))) {
+          if (settings.editsInWorktree !== "auto" || !this.controlsWhatRuns(intent.path)) {
             return { verdict: "stage" };
           }
           const verdict = await this.ask("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.");
@@ -161,6 +166,12 @@ export class PermissionGate {
     }
   }
 
+  private controlsWhatRuns(path: string): boolean {
+    const { worktree, isOwnFile } = this.options;
+    const named = resolve(worktree, path);
+    return isProtected(relative(worktree, named)) || isProtected(relative(realPath(worktree), realPath(named))) || (isOwnFile?.(named) ?? false);
+  }
+
   /**
    * Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. An "always"
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
@@ -179,7 +190,7 @@ export class PermissionGate {
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
-      const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
       const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, made: this.made, ...shell }) : undefined;
@@ -201,8 +212,12 @@ export class PermissionGate {
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
-        if (!isAuto || (!needsPerson && answer?.decision === "allow")) return { verdict: "stage" };
-        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : answer?.reason || "Changes a file.", "never");
+        // Shown for review, which is the person's answer.
+        if (settings.editsInWorktree !== "auto") return { verdict: "stage" };
+        const isKnown = isAuto ? answer?.decision === "allow" : !this.controlsWhatRuns(intent.path);
+        if (!needsPerson && isKnown) return { verdict: "stage" };
+        const why = answer?.reason || (isAuto ? "Changes a file." : "Changes a file that controls what runs here.");
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : why, "never");
         return asked.verdict === "allow" ? { verdict: "stage" } : asked;
       }
       case "shell":

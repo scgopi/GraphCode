@@ -11,7 +11,7 @@ struct NodAutoDecisionRow: View {
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(isAllowed ? "Auto allowed" : "Auto declined")
-        .font(.nod(size: 11, weight: .semibold))
+        .font(.nod(size: 13, weight: .semibold))
         .foregroundStyle(isAllowed ? NodStyle.muted : NodStyle.attentionInk)
         .fixedSize()
       Text(decided.subject)
@@ -21,7 +21,7 @@ struct NodAutoDecisionRow: View {
         .truncationMode(.middle)
         .layoutPriority(1)
       Text(decided.reason)
-        .font(.nod(size: 11))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.muted)
         .lineLimit(1)
       Spacer(minLength: 0)
@@ -72,7 +72,7 @@ struct NodSentLine: View {
         isOpen: isOpen, onToggle: onToggle)
       if isOpen {
         Text(sent.mail.text)
-          .font(.nod(size: 14))
+          .font(.nod(size: 13))
           .lineSpacing(4)
           .foregroundStyle(NodStyle.secondary)
           .textSelection(.enabled)
@@ -95,8 +95,8 @@ struct NodMailDraftCardView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(isSent ? "Sent" : "Nod's draft").font(.nod(size: 11.5)).foregroundStyle(NodStyle.muted)
-      Text(draft.text).font(.nod(size: 12.5)).foregroundStyle(NodStyle.body)
+      Text(isSent ? "Sent" : "Nod's draft").font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
+      Text(draft.text).font(.nod(size: 14)).foregroundStyle(NodStyle.body)
         .textSelection(.enabled)
       if !isSent {
         HStack {
