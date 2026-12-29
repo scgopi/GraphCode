@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readBrief, type NodBrief } from "../src/brief";
 import { EventLog } from "../src/eventLog";
+import type { ProviderStep } from "../src/permissions";
 import { PresenceReporter } from "../src/presence";
 import type { NodEventRecord } from "../src/protocol";
 import { NodRuntime, type LoopType } from "../src/runtime";
@@ -24,8 +25,8 @@ interface Setup {
 
 function setup(engine: FakeEngine, options: Setup = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
-  const stateDir = join(cwd, ".state");
-  mkdirSync(stateDir);
+  const stateDir = join(cwd, ".state", "main");
+  mkdirSync(stateDir, { recursive: true });
   const support = join(cwd, ".support");
   const log = new EventLog(join(stateDir, "events.jsonl"));
   const records: NodEventRecord[] = [];
@@ -675,6 +676,55 @@ describe("an engine whose provider decides", () => {
     await c.say("two");
     expect(told).toEqual(["ask", "ask"]);
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("GraphCode's own folder")]);
+  });
+
+  /** A turn with one edit for each of these files, with what the provider says about them. */
+  async function edited(files: string[], options: Parameters<typeof chat>[2], provider: ProviderStep = { mode: "ask" }) {
+    const { engine } = provided([async () => "No Auto here."]);
+    const c = chat(engine, { permission: () => "deny", hunk: (h) => (h.autoAccepted ? undefined : "reject") }, { settings: { editsInWorktree: "auto" }, ...options });
+    const allowed: boolean[] = [];
+    engine.queueTurn(async (callbacks) => {
+      for (const file of files) {
+        const path = c.path(file);
+        const answer = await callbacks.authorize({ intent: { kind: "edit", path }, edits: [{ path, after: "new\n" }], provider });
+        allowed.push(answer.allow);
+        if (answer.allow) mkdirSync(dirname(path), { recursive: true }), writeFileSync(path, "new\n");
+      }
+      return { lastMessage: "ok" };
+    });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    return { ...c, allowed };
+  }
+
+  test("without its Auto, edits in the project still land, and protected files ask", async () => {
+    const c = await edited(["a.txt", ".zshrc", ".git/hooks/pre-commit"], {});
+    expect(c.allowed).toEqual([true, false, false]);
+    expect(c.of("hunkStaged")).toMatchObject([{ file: "a.txt", autoAccepted: true }]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([c.path(".zshrc"), c.path(".git/hooks/pre-commit")]);
+  });
+
+  test("without its Auto, a link does not hide a file that controls what runs", async () => {
+    const cwd = folder();
+    mkdirSync(join(cwd, ".git"));
+    symlinkSync(join(cwd, ".git"), join(cwd, "plain"));
+    expect((await edited(["plain/config"], { cwd })).allowed).toEqual([false]);
+  });
+
+  test("without its Auto, only GraphCode's own files in the project ask", async () => {
+    const cwd = folder();
+    const c = await edited(["a.txt", "own/settings.json"], { cwd, stateDir: join(cwd, "own", "main") });
+    expect(c.allowed).toEqual([true, false]);
+  });
+
+  test("a project inside GraphCode's own folder is a project like any other", async () => {
+    const own = folder();
+    mkdirSync(join(own, "worktree"));
+    expect((await edited(["a.txt"], { cwd: join(own, "worktree"), stateDir: join(own, "main") })).allowed).toEqual([true]);
+  });
+
+  test("without its Auto, an edit the organisation wants a person for asks", async () => {
+    expect((await edited(["a.txt"], {}, { mode: "ask", needsPerson: true })).allowed).toEqual([false]);
   });
 
   test("goes to Ask before it writes a summary, and writes none where that fails", async () => {

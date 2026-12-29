@@ -19,7 +19,7 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { holdsOneOf, ownFolders } from "./ownFolders";
+import { holdsOneOf, isInOneOf, ownFolders } from "./ownFolders";
 import { PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
@@ -229,6 +229,7 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
+      isOwnFile: (path) => isInOneOf(this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)), path),
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       unattended: this.unattended,
@@ -1001,7 +1002,7 @@ export class NodRuntime {
         this.fail({ kind: "permissionUnavailable", message: verdict.message });
         return { allow: false, message: verdict.message, interrupt: true };
       case "stage": {
-        const auto = this.isAutoFor(request.provider);
+        const auto = this.landsEdits;
         if (!request.edit) {
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.
@@ -1014,14 +1015,18 @@ export class NodRuntime {
     }
   }
 
-  /** Edits land at once. Where the provider does not offer its Auto, the chat is on Ask whatever the switch says. */
-  private get isAuto(): boolean {
-    return this.settings().editsInWorktree === "auto" && (!this.options.engine.setApprovals || this.providerIsAuto);
+  /** Edits land at once and can be taken back, also where the provider does not offer its Auto. */
+  private get landsEdits(): boolean {
+    return this.settings().editsInWorktree === "auto";
+  }
+
+  private get ownFolders(): string[] {
+    return [...ownFolders(), dirname(this.options.stateDir)];
   }
 
   /** Looked at once in each turn. */
   private get holdsOwnFolder(): boolean {
-    return (this.knownToHoldOwnFolder ??= holdsOneOf([...ownFolders(), dirname(this.options.stateDir)], this.options.cwd));
+    return (this.knownToHoldOwnFolder ??= holdsOneOf(this.ownFolders, this.options.cwd));
   }
 
   /** Why this chat stays on Ask with Auto switched on, planning aside. */
@@ -1034,11 +1039,6 @@ export class NodRuntime {
     if (messagesOtherLoops === "never") return "Your settings never allow messages to other loops. Auto here could not hold to that, so Nod asks you.";
     if (messagesOtherLoops !== "send") return "Your settings show you messages to other loops first. Auto here could not hold to that, so Nod asks you.";
     return undefined;
-  }
-
-  /** A turn begun in Ask stays in Ask, whatever was switched since. */
-  private isAutoFor(provider?: ProviderStep): boolean {
-    return this.isAuto && provider?.mode !== "ask";
   }
 
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
@@ -1091,7 +1091,7 @@ export class NodRuntime {
     if (new Set(edits.map((edit) => realPath(edit.path))).size < edits.length) {
       return { allow: false, message: "This edit names one file twice, so it cannot be reviewed. Make one edit for each file." };
     }
-    const auto = this.isAutoFor(provider);
+    const auto = this.landsEdits;
     const unseen = edits.find((edit) => (edit.after ?? "") === readOr(edit.path));
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
@@ -1288,7 +1288,7 @@ export class NodRuntime {
     const other = otherChat(holder, this.options.nodeID);
     const again = `${name} may have changed since you read it. Read it again, then make your edit again.`;
     let decision: NodConflictDecision = "wait";
-    const asks = !this.unattended && !(other === "loop" && this.isAuto);
+    const asks = !this.unattended && !(other === "loop" && this.landsEdits);
     if (asks) {
       const askID = this.nextAskID("c");
       this.options.log.append({

@@ -142,14 +142,14 @@ describe("the real Copilot where Auto is not offered", () => {
     return cwd;
   };
 
-  test("the chat works as in Ask, and says so once", async () => {
+  test("commands ask, edits land, and the chat says so once", async () => {
     const cwd = place();
-    const c = withoutAuto([...steps(cwd), "done", "done"], { cwd });
+    const c = withoutAuto([...steps(cwd), shell("touch t.txt"), "done", "done"], { cwd });
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     await c.say("again");
-    expect(c.of("permissionAsked")).toEqual([]);
-    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([false]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch t.txt"]);
+    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
     expect(c.has("new.txt")).toBe(true);
     expect(c.of("failure").map((f) => f.message)).toEqual([expect.stringContaining("so Nod asks you")]);
   });

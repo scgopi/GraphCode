@@ -471,8 +471,8 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("so Nod asks you")]);
   });
 
-  test("where Codex does not take Auto, the chat works as in Ask and says so once", async () => {
-    const c = inAuto([shell("cat a.txt"), patch("*** Add File: new.txt\n+hello"), { say: "a" }, { say: "b" }], {}, { hunk: () => "accept" });
+  test("where Codex does not take Auto, commands ask, edits land, and the chat says so once", async () => {
+    const c = inAuto([shell("cat a.txt"), patch("*** Add File: new.txt\n+hello"), { say: "a" }, { say: "b" }], {}, { hunk: () => undefined });
     writeFileSync(c.path("a.txt"), "words");
     const engine = c.engine as any;
     const call = engine.call.bind(engine);
@@ -480,7 +480,7 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     await go(c);
     await c.say("more");
     expect(c.of("permissionAsked")).toEqual([]);
-    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([false]);
+    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
     expect(c.has("new.txt")).toBe(true);
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("not allowed here")]);
   });
@@ -512,18 +512,18 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["git status"]);
   });
 
-  test("a turn begun in Ask stays in Ask, also for edits", async () => {
+  test("in a turn begun in Ask commands still ask, and edits land once Auto is chosen", async () => {
     const { settings, options } = switching("reviewHunks");
     const c = inAuto([shell("touch one.txt"), shell("touch two.txt"), patch("*** Add File: new.txt\n+hello")], options, {
       permission: () => {
         settings.editsInWorktree = "auto";
         return "allowOnce";
       },
-      hunk: () => "accept",
+      hunk: () => undefined,
     });
     await go(c);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch one.txt", "touch two.txt"]);
-    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([false]);
+    expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
   });
 
   test("a message the reviewer refuses is the person's to allow, and the log keeps the reason", async () => {
