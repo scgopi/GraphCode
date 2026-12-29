@@ -26,6 +26,7 @@ struct NodComposerView: View {
   @State private var isEditing = false
   @State private var selectedAttachment: Int?
   @State private var isAttachMenuOpen = false
+  @State private var pictureFailed = false
 
   private var isNarrow: Bool { pane.width < NodTokens.Width.narrowPaneBelow }
 
@@ -46,7 +47,11 @@ struct NodComposerView: View {
       Color.clear.frame(height: 0).overlay(alignment: .bottomLeading) { openMenu }
     }
     .onChange(of: store.filePickRequests) { pickFiles(images: false) }
-    .onChange(of: store.attachments) { selectedAttachment = nil }
+    .onChange(of: store.attachments) {
+      selectedAttachment = nil
+      pictureFailed = false
+    }
+    .onChange(of: store.draft) { pictureFailed = false }
   }
 
   @ViewBuilder
@@ -66,6 +71,7 @@ struct NodComposerView: View {
   private var box: some View {
     VStack(alignment: .leading, spacing: 0) {
       if !isDocked { carried }
+      if pictureFailed { NodPictureFailedLine().padding(.bottom, 8) }
       HStack(spacing: 10) {
         textView
         if isDocked, store.transcript.isRunning { stopButton }
@@ -117,6 +123,7 @@ struct NodComposerView: View {
         return true
       },
       onAttach: { urls in urls.forEach(attach) },
+      onAttachFailed: { pictureFailed = true },
       onDeleteAttachment: deleteAttachment,
       imageDirectory: store.stateDirectory,
       style: style.body,
@@ -343,6 +350,20 @@ struct NodComposerView: View {
 
   private func attach(_ url: URL) {
     store.send(.attachmentAdded(NodAttachment(file: url)))
+  }
+}
+
+struct NodPictureFailedLine: View {
+  static let words = "The picture could not be saved, so it is not attached."
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle").font(.nod(size: 11))
+      Text(Self.words).fixedSize(horizontal: false, vertical: true)
+    }
+    .font(.nod(size: 13))
+    .foregroundStyle(NodStyle.body)
+    .onAppear { AccessibilityNotification.Announcement(Self.words).post() }
   }
 }
 
