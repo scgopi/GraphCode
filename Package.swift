@@ -71,6 +71,7 @@ import PackageDescription
       "Sessions/MermaidBoardParser.swift",
       "Sessions/NodControlClient.swift",
       "Sessions/NodAvailability.swift",
+      "Sessions/NodLogFollower.swift",
       "Sessions/NodRuntimeLocator.swift",
       "Sessions/NodSessionLog.swift",
       "Sessions/OrphanedSessionReaper.swift",
