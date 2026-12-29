@@ -21,6 +21,11 @@ bun run build --minify --target="$target" --outfile "$out/graphcode-nod"
 
 runtime="node_modules/@github/copilot-sdk-$platform/prebuilds/$platform"
 cp "$runtime/copilot-runtime" "$runtime/runtime.node" "$out/"
+# The runtime starts its own ripgrep for grep and glob, from this place beside itself. The package
+# can hold other processors' too.
+rg="ripgrep/bin/$platform"
+mkdir -p "$out/$rg"
+cp "node_modules/@github/copilot-sdk-$platform/$rg/rg" "$out/$rg/"
 cp "node_modules/@anthropic-ai/claude-agent-sdk-$platform/claude" "$out/"
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
@@ -32,5 +37,6 @@ case $platform in
 esac
 if [ "$platform" = "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/x64/')" ]; then
   sh scripts/check-program.sh "$out/graphcode-nod"
+  BUN_BE_BUN=1 "$out/graphcode-nod" scripts/check-search.ts "$out/graphcode-nod"
 fi
 ls -l "$out"

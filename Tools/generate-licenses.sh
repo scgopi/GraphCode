@@ -4,7 +4,8 @@
 #
 # Ghostty and zmx are redistributed as code inside the app — libghostty is linked into the
 # binary, zmx is copied into Contents/Resources/bin — and both are MIT, which requires the
-# notice travel with the copy. The Swift packages are covered for the same reason.
+# notice travel with the copy. GitHub and ripgrep ask the same for the files in
+# Contents/Helpers/nod, where codesign takes no text file. The Swift packages are covered for the same reason.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -33,6 +34,7 @@ emit() { # name, path-to-licence
 
 emit "Ghostty (libghostty)" ThirdParty/ghostty/LICENSE
 emit "zmx" ThirdParty/zmx/LICENSE
+emit "GitHub Copilot runtime and ripgrep" Tools/linux/licenses/copilot.txt
 
 if [ -d "$CHECKOUTS" ]; then
   for dir in "$CHECKOUTS"/*/; do

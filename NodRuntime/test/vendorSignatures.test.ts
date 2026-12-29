@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, constants, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 setDefaultTimeout(60_000);
 
@@ -10,6 +10,7 @@ const platform = `${process.platform}-${process.arch}`;
 const shipped = {
   "copilot-runtime": `node_modules/@github/copilot-sdk-${platform}/prebuilds/${platform}/copilot-runtime`,
   "runtime.node": `node_modules/@github/copilot-sdk-${platform}/prebuilds/${platform}/runtime.node`,
+  [`ripgrep/bin/${platform}/rg`]: `node_modules/@github/copilot-sdk-${platform}/ripgrep/bin/${platform}/rg`,
   claude: `node_modules/@anthropic-ai/claude-agent-sdk-${platform}/claude`,
 };
 
@@ -26,7 +27,10 @@ describe.skipIf(process.platform !== "darwin")("the vendors' signatures in a pac
     // On the disk of the programs, where a copy of 300 MB takes no room.
     folder = mkdtempSync(join(root, "node_modules", ".vendors-"));
     writeFileSync(at("graphcode-nod"), "ours");
-    for (const [name, from] of Object.entries(shipped)) copyFileSync(join(root, from), at(name), constants.COPYFILE_FICLONE);
+    for (const [name, from] of Object.entries(shipped)) {
+      mkdirSync(dirname(at(name)), { recursive: true });
+      copyFileSync(join(root, from), at(name), constants.COPYFILE_FICLONE);
+    }
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -61,8 +65,11 @@ describe.skipIf(process.platform !== "darwin")("the vendors' signatures in a pac
     expect(check().said).toContain("GitHub (team VEKTX9H2N7)");
   });
 
-  test("a program nobody listed is refused", () => {
-    writeFileSync(at("another-runtime"), "");
-    expect(check()).toMatchObject({ passed: false, said: expect.stringContaining("another-runtime is not known here") });
-  });
+  for (const name of ["another-runtime", "ripgrep/bin/linux-x64/rg"]) {
+    test(`${name}, which nobody listed, is refused`, () => {
+      mkdirSync(dirname(at(name)), { recursive: true });
+      writeFileSync(at(name), "");
+      expect(check()).toMatchObject({ passed: false, said: expect.stringContaining(`${name} is not known here`) });
+    });
+  }
 });

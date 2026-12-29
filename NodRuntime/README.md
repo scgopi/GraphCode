@@ -158,6 +158,7 @@ of sitting in Claude Code's retry backoff.
 | `graphcode-nod` | ~64 MB | `bun build --compile` (no Node or Bun needed) |
 | `claude` | ~228 MB | the Claude Code the Agent SDK bundles (keeps Anthropic's signature) |
 | `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime (keeps GitHub's signature) |
+| `ripgrep/bin/<platform>/rg` | ~4 MB | the ripgrep the Copilot SDK brings, which its runtime starts for `grep` and `glob` (keeps GitHub's signature) |
 
 With `SIGN_IDENTITY` set it signs `graphcode-nod` with the hardened runtime and
 `packaging/entitlements.plist` (a compiled Bun binary needs the JIT entitlements).

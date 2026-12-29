@@ -38,11 +38,16 @@ bun install --frozen-lockfile --os linux --cpu "${platform#linux-}"
 bun run build --minify --target="$target" --outfile "$stage/$name/graphcode-nod"
 cp "node_modules/@github/copilot-sdk-$platform/prebuilds/$platform/"{copilot-runtime,runtime.node} \
   "$stage/$name/"
+# The runtime starts its own ripgrep for grep and glob, from this place beside itself. GitHub's
+# package for arm64 holds the x64 one too.
+rg="ripgrep/bin/$platform/rg"
+mkdir -p "$stage/$name/${rg%/*}"
+cp "node_modules/@github/copilot-sdk-$platform/$rg" "$stage/$name/$rg"
 cd - >/dev/null
 # GitHub's terms ask for this beside every copy, and the npm package has none.
 cp "$tools/licenses/copilot.txt" "$stage/$name/LICENSE-copilot.txt"
 
-files=(graphcode-nod copilot-runtime runtime.node)
+files=(graphcode-nod copilot-runtime runtime.node "$rg")
 for file in "${files[@]}"; do
   if ! readelf -h "$stage/$name/$file" | grep 'Machine:' | grep -Fq "$machine"; then
     echo "package-nod: $file is not built for $arch" >&2
