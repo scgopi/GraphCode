@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import graphcode
+
 /// The design's own sample answers, so a rendered picture can be held against its image.
 enum NodDesignFixtures {
   private static let longCell = (1...8)
@@ -73,11 +75,10 @@ enum NodDesignFixtures {
     ```diff
     --- a/NodStyle.swift
     +++ b/NodStyle.swift
-    @@ -27,3 +27,4 @@
+    @@ -27,3 +27,3 @@
      
     -  static let columnWidth: CGFloat = 680
-    +  static let columnWidth: CGFloat = 860
-    +  static let proseWidth: CGFloat = 740
+    +  static let columnWidth: CGFloat = \(Int(NodTokens.Width.block))
        static let mono = Font.system(size: 11.5, design: .monospaced)
     ```
     """

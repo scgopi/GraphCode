@@ -406,22 +406,7 @@ extension NodMessageListTests {
   @Test(arguments: [("wide", 900.0), ("narrow", 420.0)])
   func theButtonsStandOnEmptyGround(_ name: String, _ width: Double) async throws {
     let log = everyKindOfMessage()
-    var state = NodChatFeature.State(
-      nodeID: UUID(), stateDirectory: URL(filePath: "/tmp/nod-look-unused"),
-      loopTitle: "Shortcuts", loopType: .sketch)
-    state.transcript = log.transcript
-    let store = Store(initialState: state) {
-      NodChatFeature()
-    } withDependencies: {
-      $0.nodClient = .replaying(log.records)
-      $0.nodFiles.list = { _ in [] }
-    }
-    controller.makeRow = { [model] in
-      AnyView(NodRowView(row: $0, store: store, list: model, projectName: "graphcode"))
-    }
-    controller.bar.make = { [model] in
-      AnyView(NodRowBar(row: $0, store: store, list: model, style: NodMarkdownStyle()))
-    }
+    drawRows(of: log)
     window.setContentSize(NSSize(width: width, height: 2600))
     controller.setSize(width: width, scale: 1)
     controller.submit(input(log))
@@ -446,12 +431,100 @@ extension NodMessageListTests {
       try await Task.sleep(for: .milliseconds(40))
       let shot = try picture()
       #expect(isDrawn(place, in: shot), "\(part) shows no buttons")
-      let folder = URL(filePath: "/tmp/nod-chat-renders")
-      guard FileManager.default.fileExists(atPath: folder.path) else { continue }
-      let file = "buttons-\(name)-\(part.turn)-\(part.isPrompt ? "question" : "answer").png"
-      try #require(shot.representation(using: .png, properties: [:]))
-        .write(to: folder.appending(path: file))
+      let kind = part.isPrompt ? "question" : "answer"
+      try save(shot, "buttons-\(name)-\(part.turn)-\(kind)")
     }
+  }
+
+  // MARK: The column
+
+  @Test
+  func theColumnIsAsWideForEverythingAndNarrowPanesAreAsBefore() {
+    #expect(NodTokens.Width.column(forPane: 1600) == 740)
+    #expect(NodTokens.Width.column(forPane: 820) == 740)
+    #expect(NodTokens.Width.column(forPane: 819) == 739)
+    #expect(NodTokens.Width.column(forPane: 600) == 544)
+    #expect(NodTokens.Width.column(forPane: 420) == 388)
+    #expect(NodTokens.Width.paragraph == NodTokens.Width.block)
+  }
+
+  @Test(arguments: [("wide", 1200.0), ("split", 700.0), ("narrow", 420.0)])
+  func nothingStandsOutsideTheColumn(_ name: String, _ width: Double) async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-60))
+    log.session()
+    log.user("Compare them", id: "u1")
+    log.turn(1)
+    let long = String(repeating: "let aLongName = anotherLongName + 1; ", count: 6)
+    log.say(
+      """
+      A paragraph that is long enough to reach the end of its line, so that its edge can be seen \
+      beside the edges of the tables and of the code under it, in every pane.
+
+      | File | Lines | State | Owner | Note |
+      |---|---|---|---|---|
+      | NodWorkCards.swift | 565 | Needs work | Design | Tool calls, edits, plans and approvals \
+      all live here. Split it before the next change. |
+      | NodComposerView.swift | 529 | Fine | Nobody | Already has both menus. |
+
+      | Configuration | Implementation | Responsibility | Synchronization | Representation \
+      | Internationalization | Documentation | Compatibility |
+      |---|---|---|---|---|---|---|---|
+      | Straightforward | Unconditionally | Administration | Simultaneously | Characteristics \
+      | Misunderstanding | Recommendation | Disproportionate |
+
+      ```swift
+      \(long)
+      ```
+
+      ```diff
+      -\(long)
+      +\(long)
+      ```
+      """, turn: 1, id: "m1")
+    log.endTurn(1)
+    drawRows(of: log)
+    window.setContentSize(NSSize(width: width, height: 1500))
+    controller.setSize(width: width, scale: 1)
+    controller.submit(input(log))
+    #expect(await eventually { controller.rows.last?.id == "1.actions" })
+    for _ in 0..<6 {
+      controller.table.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(80))
+    }
+    let shot = try picture()
+    let height = controller.scroll.bounds.height
+    let start = controller.trailingEdge - NodTokens.Width.column(forPane: width)
+    #expect(isDrawn(NSRect(x: start, y: 0, width: 200, height: height), in: shot))
+    #expect(!isDrawn(NSRect(x: 0, y: 0, width: start - 1, height: height), in: shot))
+    let end = controller.trailingEdge + 1
+    #expect(!isDrawn(NSRect(x: end, y: 0, width: width - end, height: height), in: shot))
+    try save(shot, "column-\(name)")
+  }
+
+  private func drawRows(of log: NodLog) {
+    var state = NodChatFeature.State(
+      nodeID: UUID(), stateDirectory: URL(filePath: "/tmp/nod-look-unused"),
+      loopTitle: "Shortcuts", loopType: .sketch)
+    state.transcript = log.transcript
+    let store = Store(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.nodClient = .replaying(log.records)
+      $0.nodFiles.list = { _ in [] }
+    }
+    controller.makeRow = { [model] in
+      AnyView(NodRowView(row: $0, store: store, list: model, projectName: "graphcode"))
+    }
+    controller.bar.make = { [model] in
+      AnyView(NodRowBar(row: $0, store: store, list: model, style: NodMarkdownStyle()))
+    }
+  }
+
+  private func save(_ shot: NSBitmapImageRep, _ name: String) throws {
+    let folder = URL(filePath: "/tmp/nod-chat-renders")
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    try #require(shot.representation(using: .png, properties: [:]))
+      .write(to: folder.appending(path: "\(name).png"))
   }
 }
 
