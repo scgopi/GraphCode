@@ -1,6 +1,7 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isInside, realPath } from "./permissions";
 import { supportDirectory } from "./settings";
 
 /** GraphCode's folder of every workspace here, and in each the homes Nod keeps for the providers. */
@@ -27,9 +28,10 @@ export function holdsOneOf(folders: string[], project: string): boolean {
 /** Where providers keep their settings, besides those Nod knows by name in any place. */
 export const providerHomes = (home = homedir()): string[] => [".gemini", ".copilot"].map((name) => join(home, name));
 
-/** Whether a file lies in one of these folders. */
+/** Whether a file lies in one of these folders. The disk knows none that is not there yet, so its name counts too. */
 export function isInOneOf(folders: string[], path: string): boolean {
-  return folders.some((folder) => holdsOneOf([path], folder));
+  const named = realPath(resolve(path)).toLowerCase();
+  return folders.some((folder) => holdsOneOf([path], folder) || isInside(realPath(resolve(folder)).toLowerCase(), named));
 }
 
 function identity(path: string): string | undefined {
