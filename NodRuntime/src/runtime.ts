@@ -18,10 +18,11 @@ import {
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
-import { readPast, type Past } from "./past";
+import { eachRecord } from "./logLines";
+import { readPast, readWords, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
-import {
+import { type NodEvent,
   ADDED_COMMANDS,
   efforts,
   type NodAnswer,
@@ -243,7 +244,8 @@ export class NodRuntime {
     const kept: Kept = this.options.resume ? this.kept() : {};
     if (isForeign) kept.model = undefined;
     if (resume) this.marks = past.marks;
-    this.note = isForeign && past.words ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${past.words}\n</earlier>` : kept.note;
+    const words = isForeign ? readWords(log.path) : "";
+    this.note = words ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${words}\n</earlier>` : kept.note;
     this.chosenModel = kept.model;
     this.effort = kept.effort;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
@@ -1178,14 +1180,11 @@ export class NodRuntime {
 
   /** A draft from before a resume is only in the log. */
   private loggedDraftTarget(draftID: string): string | undefined {
-    const path = this.options.log.path;
-    if (!existsSync(path)) return undefined;
-    for (const line of readFileSync(path, "utf8").split("\n")) {
-      if (!line.includes(draftID)) continue;
-      const record = JSON.parse(line) as { type?: string; draftID?: string; toNodeID?: string };
-      if (record.type === "mailDraft" && record.draftID === draftID) return record.toNodeID;
-    }
-    return undefined;
+    let target: string | undefined;
+    eachRecord<NodEvent>(this.options.log.path, new Set(["mailDraft"]), (event) => {
+      if (event.type === "mailDraft" && event.draftID === draftID) target ??= event.toNodeID;
+    });
+    return target;
   }
 
   /** What was chosen in this chat before its process ended. */
