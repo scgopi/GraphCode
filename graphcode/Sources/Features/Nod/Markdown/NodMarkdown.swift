@@ -268,6 +268,7 @@ struct NodMarkdownBuilder {
         indent: place.indent, tab: marker == nil ? nil : place.indent)
     ]
     if place.quotes > 0 { paragraphAttributes[.nodQuote] = place.quotes }
+    if case .heading(let level) = element { paragraphAttributes[.nodHeadingLevel] = level }
     if let marker {
       var attributes = baseAttributes(place)
       attributes[.foregroundColor] = NodInk.quiet
@@ -349,10 +350,10 @@ extension NodMarkdownBuilder {
       return NSAttributedString(string: "\u{2028}", attributes: base)
     }
     if intent.contains(.inlineHTML) {
-      let tag = text.lowercased().drop { $0 == "<" || $0 == "/" }.prefix(while: \.isLetter)
-      if tag == "br" { return NSAttributedString(string: "\u{2028}", attributes: base) }
-      if text.hasPrefix("<!--") || Self.quietTags.contains(String(tag)) {
-        return NSAttributedString()
+      switch Self.meaning(ofTag: text) {
+      case .lineBreak: return NSAttributedString(string: "\u{2028}", attributes: base)
+      case .nothing: return NSAttributedString()
+      case .words: break
       }
     }
     let isBold = isStrong || intent.contains(.stronglyEmphasized)
@@ -413,9 +414,18 @@ extension NodMarkdownBuilder {
 
   // MARK: HTML
 
-  private mutating func addHTML(_ text: String) {
+  enum TagMeaning { case lineBreak, nothing, words }
+
+  static func meaning(ofTag text: String) -> TagMeaning {
+    let tag = text.lowercased().drop { $0 == "<" || $0 == "/" }.prefix(while: \.isLetter)
+    if tag == "br" { return .lineBreak }
+    return text.hasPrefix("<!--") || quietTags.contains(String(tag)) ? .nothing : .words
+  }
+
+  /// What a piece of HTML says once the tags the chat does not draw are gone.
+  static func words(ofHTML text: String) -> String {
     var plain = text
-    for tag in Self.quietTags.union([
+    for tag in quietTags.union([
       "img", "table", "tr", "td", "th", "tbody", "thead", "ul", "li",
     ]) {
       plain = plain.replacingOccurrences(
@@ -423,7 +433,11 @@ extension NodMarkdownBuilder {
     }
     plain = plain.replacingOccurrences(
       of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
-    plain = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+    return plain.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private mutating func addHTML(_ text: String) {
+    let plain = Self.words(ofHTML: text)
     guard !plain.isEmpty else { return }
     let place = Place([], style: style)
     paragraphIsDone = false
@@ -512,16 +526,35 @@ extension NodMarkdownBuilder {
         run.imageURL.flatMap { cellPicture(text, $0.relativeString, base) }
         ?? inline(
           text, run, base: base, size: style.cell.size, weight: column == 0 ? .medium : .regular)
-      value.rows[row][column] = value.rows[row][column].nodAppending(piece)
+      value.rows[row][column] = adding(piece, from: text, run, to: value.rows[row][column])
     } else {
       let base: [NSAttributedString.Key: Any] = [
         .font: style.header.nsFont, .foregroundColor: NodInk.secondary,
         .paragraphStyle: NSAttributedString.nodParagraph(style.header),
       ]
       let piece = inline(text, run, base: base, size: style.header.size, weight: .semibold)
-      value.columns[column].title = value.columns[column].title.nodAppending(piece)
+      value.columns[column].title = adding(
+        piece, from: text, run, to: value.columns[column].title)
     }
     table?.value = value
+  }
+
+  private func adding(
+    _ piece: NSAttributedString, from text: String, _ run: Run, to cell: NSAttributedString
+  ) -> NSAttributedString {
+    guard piece.length > 0 else { return cell }
+    var source = NodCellSource(order: cell.length, text: text)
+    source.intent = run.inlinePresentationIntent ?? []
+    source.address = run.link?.relativeString ?? run.imageURL?.relativeString
+    source.isImage = run.imageURL != nil
+    if source.isImage, text == "\u{FFFC}" { source.text = "" }
+    if source.intent.contains(.inlineHTML), Self.meaning(ofTag: text) == .lineBreak {
+      source.intent = .lineBreak
+    }
+    let marked = NSMutableAttributedString(attributedString: piece)
+    marked.addAttribute(
+      .nodCellSource, value: source, range: NSRange(location: 0, length: marked.length))
+    return cell.nodAppending(marked)
   }
 
   /// In a cell a picture is at most 40 points tall, and a click opens it.

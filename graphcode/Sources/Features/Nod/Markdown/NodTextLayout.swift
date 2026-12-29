@@ -544,17 +544,20 @@ final class NodTextView: NSTextView {
   {
     guard let storage = textStorage else { return false }
     let result = NSMutableAttributedString()
+    var markdown = ""
     for value in selectedRanges {
       let range = value.rangeValue
-      if range.length > 0 { result.append(storage.nodCopied(range)) }
+      guard range.length > 0 else { continue }
+      result.append(storage.nodCopied(range))
+      markdown += storage.nodCopiedMarkdown(range)
     }
     guard result.length > 0 else { return false }
     let whole = NSRange(location: 0, length: result.length)
     result.addAttribute(.foregroundColor, value: NSColor.textColor, range: whole)
     result.mutableString.replaceOccurrences(of: "\u{2028}", with: "\n", range: whole)
-    board.clearContents()
-    board.setString(result.string, forType: .string)
-    if let rich = result.rtf(from: whole) { board.setData(rich, forType: .rtf) }
+    var copy = NodCopy(markdown)
+    copy.rtf = result.nodRTF
+    copy.write(to: board)
     return true
   }
 }

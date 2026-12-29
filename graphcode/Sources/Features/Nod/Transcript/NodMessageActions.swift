@@ -51,7 +51,7 @@ struct NodPromptActions: View {
   var body: some View {
     NodMessageBar(time: NodMoment.short(sentAt)) {
       if let onEdit { NodIconButton(name: "Edit", symbol: "pencil", action: onEdit) }
-      NodCopyMessageButton(markdown: { markdown }, source: source)
+      NodCopyMessageButton(markdown: { markdown }, source: source, isTyped: true)
     } more: {
       NodCopyMenu(markdown: { markdown }, source: source, link: link)
       if let onFork {
@@ -92,13 +92,14 @@ struct NodForkPopover: ViewModifier {
   }
 }
 
-/// Copies Markdown and rich text together, so it pastes well into a document or an editor.
+/// Copies Markdown, HTML and rich text together, so it pastes well into a document or an editor.
 struct NodCopyMessageButton: View {
   let markdown: () -> NodMarkdown
   let source: String
+  var isTyped = false
 
   var body: some View {
-    NodCopyIcon { NodClipboard.copy(source, rich: markdown().plainRichText) }
+    NodCopyIcon { NodClipboard.copy(NodCopy(source, markdown(), keepsLineBreaks: isTyped)) }
   }
 }
 
@@ -109,49 +110,8 @@ struct NodCopyMenu: View {
 
   var body: some View {
     Button("Copy as Markdown") { NodClipboard.copy(source) }
-    Button("Copy as plain text") { NodClipboard.copy(markdown().plainRichText.string) }
+    Button("Copy as plain text") { NodClipboard.copy(markdown().plainText) }
     Button("Copy link to this message") { NodClipboard.copy(link) }
-  }
-}
-
-@MainActor
-enum NodClipboard {
-  static func copy(_ text: String, rich: NSAttributedString? = nil) {
-    let board = NSPasteboard.general
-    board.clearContents()
-    if let rich,
-      let data = rich.rtf(
-        from: NSRange(location: 0, length: rich.length), documentAttributes: [:])
-    {
-      board.setData(data, forType: .rtf)
-    }
-    board.setString(text, forType: .string)
-  }
-}
-
-extension NodMarkdown {
-  /// The words with their weights and sizes, and without the chat's colours, which would
-  /// be light text on somebody else's white page.
-  var plainRichText: NSAttributedString {
-    let all = NSMutableAttributedString()
-    for block in blocks {
-      if all.length > 0 { all.append(NSAttributedString(string: "\n\n")) }
-      switch block.content {
-      case .prose(let text): all.append(text)
-      case .code(let code): all.append(code.text)
-      case .table(let table): all.append(NSAttributedString(string: table.tabSeparated()))
-      case .images(let images):
-        all.append(
-          NSAttributedString(
-            string: images.map { $0.alt.isEmpty ? $0.name : $0.alt }.joined(separator: "\n")))
-      case .rule: all.append(NSAttributedString(string: "———"))
-      }
-    }
-    let whole = NSRange(location: 0, length: all.length)
-    all.removeAttribute(.foregroundColor, range: whole)
-    all.removeAttribute(.backgroundColor, range: whole)
-    all.mutableString.replaceOccurrences(of: "\u{2028}", with: "\n", range: whole)
-    return all
   }
 }
 

@@ -356,10 +356,10 @@ struct NodChatPaneView: View {
     case .prompt(let message, _, _, _, _)? where asMarkdown: NodClipboard.copy(message.text)
     case .answerActions(let answer)? where asMarkdown: NodClipboard.copy(answer.message.text)
     case .prompt(let message, _, let text, _, _)?:
-      NodClipboard.copy(message.text, rich: text.plainRichText)
+      NodClipboard.copy(NodCopy(message.text, text, keepsLineBreaks: true))
     case .answerActions(let answer)?:
       NodClipboard.copy(
-        answer.message.text, rich: NodMarkdown(answer.message.text, style: style).plainRichText)
+        NodCopy(answer.message.text, NodMarkdown(answer.message.text, style: style)))
     default: return false
     }
     return true

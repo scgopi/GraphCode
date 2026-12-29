@@ -348,9 +348,7 @@ final class NodTableGrid: NSView {
 
   func copySelection() {
     guard let selection else { return }
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(
-      table.tabSeparated(rows: selection.rows, columns: selection.columns), forType: .string)
+    NodClipboard.copy(NodCopy(table, rows: selection.rows, columns: selection.columns))
   }
 }
 

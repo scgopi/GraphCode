@@ -118,7 +118,7 @@ struct NodCopyIcon: View {
 /// Copy, which says so for a moment once it has.
 struct NodCopyButton: View {
   var title = "Copy"
-  let text: () -> String
+  let content: () -> NodCopy
 
   @State private var isCopied = false
 
@@ -126,8 +126,7 @@ struct NodCopyButton: View {
     NodToolButton(
       title: isCopied ? "Copied" : title, symbol: isCopied ? "checkmark" : "doc.on.doc"
     ) {
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text(), forType: .string)
+      NodClipboard.copy(content())
       isCopied = true
       Task {
         try? await Task.sleep(for: .seconds(1.5))
