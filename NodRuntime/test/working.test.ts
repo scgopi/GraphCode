@@ -108,7 +108,7 @@ describe("plan mode", () => {
     engine.queueTurn(async (cb) => {
       verdicts.push(await cb.authorize(edit(join(cwd, "A.swift"))));
       verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "swift build" } }));
-      verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "git log -3" } }));
+      verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "ls | head -3" } }));
       verdicts.push(await cb.authorize({ intent: { kind: "mcp", server: "graphcode", tool: "ask" } }));
       cb.toolCall("c1", "mcp__graphcode__propose_plan", {});
       await propose(engine, { title: "Move prices", steps: [{ text: "Add a type", files: ["A.swift"], size: "small" }, { text: "" }, { text: "Run the tests", doneCheck: true }] });

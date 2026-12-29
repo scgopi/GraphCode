@@ -432,12 +432,39 @@ struct NodWorkCardTests {
       return log.transcript.openAsks.flatMap { NodAlwaysRule.rules(for: $0).map(\.patterns) }
     }
     #expect(patterns("shell", "rm -rf build") == [["rm -rf build"]])
-    #expect(patterns("shell", "swift build && make") == [["swift build", "make"]])
-    #expect(patterns("shell", "cat $(ls)").isEmpty)
-    #expect(patterns("shell", "ls *.swift").isEmpty)
+    for line in ["swift build && make", "cat $(ls)", "ls *.swift", "cat <<X\nrm y\nX", "a | b"] {
+      #expect(patterns("shell", line) == [["= " + line]], "kept as this one line")
+    }
+    #expect(patterns("network", "https://x.app/a?b=*") == [["= https://x.app/a?b=*"]])
     #expect(patterns("network", "git push origin topic") == [["git push origin topic"]])
     #expect(patterns("mcpTool", "server.tool").isEmpty)
+    #expect(patterns("editOutsideWorktree", "/etc/hosts").isEmpty)
     #expect(patterns("shell", "git status --short").last == ["git status *"])
+  }
+
+  @Test
+  func aWiderRuleIsOfferedForWhatOnlyReads() {
+    func wider(_ subject: String, _ kind: String = "shell") -> [String]? {
+      var log = NodLog.working
+      log.ask("a1", kind: kind, subject: subject, reason: "")
+      let rules = log.transcript.openAsks.flatMap { NodAlwaysRule.rules(for: $0) }
+      return rules.count == 2 ? rules[1].patterns : nil
+    }
+    #expect(wider("gh pr view 5 --json title", "network") == ["gh pr view *"])
+    #expect(
+      wider("cd /work/a && git log -5 | head -20") == [
+        "cd /work/a", "git log *", "head -20",
+      ])
+    #expect(wider("swift test --filter X 2>&1 | tail -5") == ["swift test *", "tail -5"])
+    #expect(wider("lsof -i :80") == ["lsof *"])
+    for line in [
+      "git log", "git push origin x", "gh pr merge 5", "gh api x y", "sh a.sh b", "env x y",
+      "xargs ls -l", "find . -exec x", "python3 a.py b", "node a.js b", "osascript -e x",
+      "ssh host ls", "sudo git log -5", "git log -5 > x", "git log -5 & x", "git log -5 && make x",
+      "git log -5 && git show x", "git log '-5 | x'", "ps -A -o args",
+    ] {
+      #expect(wider(line) == nil, "\(line)")
+    }
   }
 
   @Test

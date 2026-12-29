@@ -73,6 +73,12 @@ struct NodWorkRenderTests {
         $0.card = NodCardDraft(id: "a1", showsReason: true)
         $0.editPolicy = .reviewHunks
       })
+    var unlisted = NodLog.working
+    unlisted.ask("a1", kind: "mcpTool", subject: "tracker.create_issue", reason: "")
+    try await render("permission-until-restart", width: 940, height: 520, pane(unlisted))
+    try await render(
+      "permission-until-restart-open", width: 940, height: 520,
+      pane(unlisted) { $0.card = NodCardDraft(id: "a1", rule: 0) })
   }
 
   @Test

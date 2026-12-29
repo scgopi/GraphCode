@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { realPath } from "./permissions";
 import { isPlainRead } from "./autoDecider";
+import { touchesPrivate } from "./privatePlaces";
 import type { ToolIntent } from "./permissions";
 
 /** The words of a command line as a shell reads them; undefined when it is more than plain words. */
@@ -54,15 +55,16 @@ const linesOfFile = new RegExp(String.raw`^sed\s+-n\s+(['"]?)\d+(,\d+)?p(;\d+(,\
  * the reading other engines never ask about. Git stays a command: a project's own
  * configuration can make it start a program.
  */
-export function isReading(command: string): boolean {
+export function isReading(command: string, worktree: string): boolean {
+  if (touchesPrivate(command, { worktree })) return false;
   const [head = "", ...filters] = command.split("|").map((part) => part.trim());
   if (/\bgit\b/.test(command)) return false;
   if (linesOfFile.test(head)) return filters.every(isPlainRead);
   return isPlainRead(command);
 }
 
-export function commandIntent(command: string): ToolIntent {
-  return isReading(command) ? { kind: "read" } : { kind: "shell", command };
+export function commandIntent(command: string, worktree: string): ToolIntent {
+  return isReading(command, worktree) ? { kind: "read" } : { kind: "shell", command, cwd: worktree };
 }
 
 export function readOr(path: string): string | undefined {

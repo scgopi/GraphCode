@@ -92,36 +92,84 @@ struct NodAlwaysRule: Equatable {
   var command: String
   var patterns: [String]
 
+  /// Marks an entry of the list that stands for one line, letter by letter. In any other a
+  /// star is a wildcard and `|` parts two commands, so such a line would allow more than itself.
+  static let exactly = "= "
+
+  /// The line such an entry stands for.
+  static func line(_ pattern: String) -> String? {
+    pattern.hasPrefix(exactly) ? String(pattern.dropFirst(exactly.count)) : nil
+  }
+
   /// No rule means the runtime only remembers the answer until it starts again.
   static func rules(for ask: NodEvent.PermissionAsked) -> [NodAlwaysRule] {
     guard ask.kind == .shell || ask.kind == .network else { return [] }
-    let command = ask.subject
-    // A star is a wildcard in the list, so a command that has one would allow more than itself.
-    guard ["`", "$(", "<(", ">(", "*"].allSatisfy({ !command.contains($0) }) else { return [] }
+    let command = ask.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !command.isEmpty else { return [] }
+    if ask.kind == .network, command.hasPrefix("http") {
+      return [
+        NodAlwaysRule(title: "Only this address", command: command, patterns: [exactly + command])
+      ]
+    }
+    let isWords = ["`", "$(", "<(", ">(", "*"].allSatisfy { !command.contains($0) }
     let parts = command.split { $0 == "\n" || $0 == ";" || $0 == "|" }
       .flatMap { String($0).components(separatedBy: "&&") }
       .map { $0.trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }
-    guard !parts.isEmpty else { return [] }
-    var rules = [NodAlwaysRule(title: "Only this command", command: command, patterns: parts)]
-    let words = command.split(separator: " ").map(String.init)
-    if ask.kind == .shell, parts.count == 1, words.count > 2, let steps = harmless[words[0]],
-      steps.contains(words[1])
-    {
-      let start = words[0] + " " + words[1]
-      rules.append(
-        NodAlwaysRule(
-          title: "Any command that starts with", command: start, patterns: [start + " *"]))
-    }
-    return rules
+    let rule = NodAlwaysRule(
+      title: "Only this command", command: command,
+      patterns: isWords && parts == [command] ? [command] : [exactly + command])
+    return [rule] + (isWords ? [wider(than: parts)].compactMap(\.self) : [])
   }
 
-  /// Commands that build, test or read, whatever follows them.
-  private static let harmless: [String: Set<String>] = [
-    "swift": ["build", "test"], "cargo": ["build", "test", "check", "clippy", "fmt"],
-    "go": ["build", "test", "vet", "fmt"], "npm": ["test"], "pnpm": ["test"], "yarn": ["test"],
-    "bun": ["test"], "git": ["status", "diff", "log", "show", "add"],
+  /// Any arguments for the one part that builds, tests or reads, beside a folder to go to and
+  /// filters that stay as they are.
+  private static func wider(than parts: [String]) -> NodAlwaysRule? {
+    var open: String?
+    var patterns: [String] = []
+    for part in parts {
+      let bare = harmlessOutput.reduce(part) { $0.replacingOccurrences(of: $1, with: "") }
+      guard !bare.contains(where: { "<>&".contains($0) }),
+        part.count(where: { $0 == "'" }).isMultiple(of: 2),
+        part.count(where: { $0 == "\"" }).isMultiple(of: 2)
+      else { return nil }
+      let words = bare.split(separator: " ").map(String.init)
+      if let start = harmless.first(where: { words.count > $0.count && words.starts(with: $0) }) {
+        guard open == nil else { return nil }
+        open = start.joined(separator: " ")
+        patterns.append(start.joined(separator: " ") + " *")
+      } else if let first = words.first, filters.contains(first) || first == "cd" {
+        patterns.append(part)
+      } else {
+        return nil
+      }
+    }
+    return open.map {
+      NodAlwaysRule(title: "Any command that starts with", command: $0, patterns: patterns)
+    }
+  }
+
+  private static let harmlessOutput = ["2>&1", "2>/dev/null", ">/dev/null"]
+  private static let filters: Set<String> = [
+    "head", "tail", "grep", "wc", "sort", "uniq", "cut", "cat", "jq",
   ]
+
+  /// Commands that build, test or read, whatever follows them. The runtime still stops at an
+  /// option that writes or starts a program (`matchesAllowlist`).
+  private static let harmless: [[String]] = [
+    "swift build", "swift test", "swiftlint lint",
+    "cargo build", "cargo test", "cargo check", "cargo clippy", "cargo fmt",
+    "go build", "go test", "go vet", "go fmt",
+    "npm test", "npm ls", "npm view", "npm outdated", "pnpm test", "yarn test", "bun test",
+    "git status", "git diff", "git log", "git show", "git add", "git blame", "git rev-parse",
+    "git ls-files",
+    "gh pr view", "gh pr list", "gh pr checks", "gh pr diff", "gh pr status", "gh run view",
+    "gh run list", "gh issue view", "gh issue list", "gh release view", "gh release list",
+    "gh repo view",
+    "brew list", "brew info", "brew outdated", "docker ps", "docker images", "docker logs",
+    "diskutil list", "diskutil info", "log show", "launchctl list",
+    "lsof", "mdfind", "mdls", "otool",
+  ].map { $0.split(separator: " ").map(String.init) }
 }
 
 extension NodChatFeature.State {

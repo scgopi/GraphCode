@@ -45,7 +45,7 @@ test("files that change what an agent may do are protected", () => {
 describe("auto mode at the gate", () => {
   test("a plain read runs without a human or a model", async () => {
     const s = setup(allow);
-    expect(await s.gate.check({ kind: "shell", command: "git status --short" })).toEqual({ verdict: "allow" });
+    expect(await s.gate.check({ kind: "shell", command: "ls -la src | head" })).toEqual({ verdict: "allow" });
     expect(s.prompts).toEqual([]);
     expect(s.types()).toEqual(["permissionDecided"]);
   });
