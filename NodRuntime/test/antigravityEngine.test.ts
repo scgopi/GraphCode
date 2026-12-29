@@ -544,17 +544,17 @@ describe("a turn", () => {
     expect(outputs).toEqual({ c1: "There is no tool one.", c2: "There is no tool two.", c3: "There is no tool three.", c4: "" });
   });
 
-  test("with Auto switched on the chat stays on Ask, and says so once", async () => {
+  test("with Auto switched on but not offered, commands ask, edits land, and the chat says so once", async () => {
     const c = agy({ turn: async ({ tool, say, cwd }) => {
       await tool("c1", "run_command", { CommandLine: "touch a" });
-      await tool("c2", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true });
+      await tool("c2", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { write: { [`${cwd}/a.txt`]: "new\n" } });
       say("done");
-    } }, { ...allow, hunk: () => "reject" }, { settings: { editsInWorktree: "auto" } });
+    } }, { ...allow, hunk: () => undefined }, { settings: { editsInWorktree: "auto" } });
     await said(c);
     await c.say("again");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch a"]);
-    expect(c.of("hunkStaged").map((hunk) => hunk.autoAccepted)).toEqual([false, false]);
-    expect(c.has("a.txt")).toBe(false);
+    expect(c.of("hunkStaged").map((hunk) => hunk.autoAccepted)).toEqual([true]);
+    expect(c.read("a.txt")).toBe("new\n");
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("stays on Ask")]);
   });
 
@@ -764,13 +764,36 @@ describe("its own Auto", () => {
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("left its Auto")]);
   });
 
+  test("a late word about Auto does not end the chat after it left Auto, and the person is still asked", async () => {
+    const c = await said(agy({ offersAuto: true, turn: async ({ tool, say, update }) => {
+      update({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+      update({ sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto", options: [] }] });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await tool("c1", "run_command", { CommandLine: "npm test" });
+      say("done");
+    } }, allow, auto));
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("left its Auto")]);
+  });
+
   test.each<[string, AgyStandIn["turn"]]>([
+    ["back to Auto by itself", ({ update, sleep }) => (update({ sessionUpdate: "current_mode_update", currentModeId: "default" }), update({ sessionUpdate: "current_mode_update", currentModeId: "auto" }), sleep(5000))],
+    ["another mode in its choices", ({ update, sleep }) => (update({ sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "accept-edits", options: [] }] }), sleep(5000))],
     ["another mode", ({ update, sleep }) => (update({ sessionUpdate: "current_mode_update", currentModeId: "accept-edits" }), sleep(5000))],
     ["a step Nod did not see first", ({ tool }) => tool("c1", "run_command", { CommandLine: "touch a" }, { isUngated: true, isUnasked: true })],
     ["a file that is not what it said", ({ tool, cwd }) => tool("c1", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { isUnasked: true, write: { [`${cwd}/a.txt`]: "other\n" } })],
   ])("%s ends the chat", async (_, turn) => {
     const c = await said(agy({ offersAuto: true, turn }, {}, auto));
     expect(c.of("failure").at(-1)?.message).toContain("does not go on with Antigravity");
+  });
+
+  test("a command that leaves the sandbox says so, and an always for the same one inside does not count", async () => {
+    const c = await said(agy({ offersAuto: true, turn: async ({ tool, say }) => {
+      for (const [i, BypassSandbox] of [false, true, true, false].entries()) await tool(`c${i}`, "run_command", { CommandLine: "npm test", BypassSandbox });
+      say("done");
+    } }, { permission: () => "alwaysAllow" }, auto));
+    const outside = ["npm test", "never", expect.stringContaining("outside its sandbox")];
+    expect(c.of("permissionAsked").map(({ subject, always, reason }) => [subject, always, reason])).toEqual([["npm test", "chat", expect.not.stringContaining("sandbox")], outside, outside]);
   });
 
   test("a command may ask to leave the sandbox only where there is one", async () => {

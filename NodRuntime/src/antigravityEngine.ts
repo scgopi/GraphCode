@@ -381,7 +381,9 @@ export class AntigravityEngine extends AcpEngine {
     if (kind === "config_option_update") {
       this.choices = update.configOptions ?? this.choices;
       // This can still name the mode before a change, so it says nothing about having left Auto.
-      if (!this.expects(this.choice("mode")?.currentValue ?? "default")) return this.distrust(OTHER_MODE);
+      const mode = this.choice("mode")?.currentValue ?? "default";
+      const isLate = mode === "auto" && this.running?.isSandboxed;
+      if (!isLate && !this.expects(mode)) return this.distrust(OTHER_MODE);
     }
     if (!turn || turn.isCompacting) return super.hear(update);
     if (kind === "usage_update") {
@@ -515,7 +517,7 @@ export class AntigravityEngine extends AcpEngine {
       return "deny";
     }
     if (!approval.open) return "allow";
-    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: "Antigravity asks you about this one." } } });
+    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: approval.args.BypassSandbox === true ? "Antigravity wants to run this outside its sandbox, where it can reach everything you can." : "Antigravity asks you about this one." } } });
     if (turn !== this.active || turn.isInterrupted) return "deny";
     if (verdict.allow) {
       if (approval.edit && readOr(approval.edit.path) !== approval.before) {
@@ -777,7 +779,7 @@ function intentOf(tool: string, args: Params, cwd: string, isSandboxed: boolean)
     case "ask_question":
       return undefined;
     case "run_command":
-      return commandProblem(args, isSandboxed) ?? { kind: "shell", command: commandIn(args, cwd), cwd };
+      return commandProblem(args, isSandboxed) ?? { kind: "shell", command: commandIn(args, cwd), cwd, ...(args.BypassSandbox === true ? { leavesSandbox: true } : {}) };
     case "manage_task":
       return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
   }

@@ -16,8 +16,11 @@ import type { Ask, NodSettings } from "./settings";
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
   | { kind: "read"; path?: string; /** Words for the person when it is no file. */ what?: string }
-  /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
-  | { kind: "shell"; command: string; cwd?: string }
+  /**
+   * `cwd` where each command gets a new shell; without it, one shell goes on through them all.
+   * An "always" for a command in the provider's sandbox says nothing about the same one outside it.
+   */
+  | { kind: "shell"; command: string; cwd?: string; leavesSandbox?: boolean }
   | { kind: "fetch"; url: string }
   | { kind: "edit"; path: string }
   | { kind: "mcp"; server: string; tool: string }
@@ -187,7 +190,7 @@ export class PermissionGate {
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
-      const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
       const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, made: this.made, ...shell }) : undefined;

@@ -704,6 +704,11 @@ describe("an engine whose provider decides", () => {
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([c.path(".zshrc"), c.path(".git/hooks/pre-commit")]);
   });
 
+  test("without its Auto, an edit is not left to the provider, so that it is still kept to be undone", async () => {
+    const c = await edited(["a.txt"], {}, { mode: "auto", isUndecided: true });
+    expect(c.of("hunkStaged")).toMatchObject([{ file: "a.txt", autoAccepted: true }]);
+  });
+
   test("without its Auto, a link does not hide a file that controls what runs", async () => {
     const cwd = folder();
     mkdirSync(join(cwd, ".git"));
