@@ -435,6 +435,15 @@ struct NodWorkCardTests {
     for line in ["swift build && make", "cat $(ls)", "ls *.swift", "cat <<X\nrm y\nX", "a | b"] {
       #expect(patterns("shell", line) == [["= " + line]], "kept as this one line")
     }
+    for line in [
+      #"touch "a b""#, "touch 'a b'", #"touch a\ b"#, "touch a  b", "touch a\tb", #"touch a" "b"#,
+      #"touch "x" "a b""#, #"touch "it's a" "b""#, #"touch '"' "a b" '"'"#, #"touch "a\"b c""#,
+    ] {
+      #expect(patterns("shell", line) == [["= " + line]], "its spaces are kept too")
+    }
+    for line in [#"make "bundle""#, "make 'a' 'b'", #"make --name="x""#] {
+      #expect(patterns("shell", line) == [[line]], "no space stands in the quotes")
+    }
     #expect(patterns("network", "https://x.app/a?b=*") == [["= https://x.app/a?b=*"]])
     #expect(patterns("network", "git push origin topic") == [["git push origin topic"]])
     #expect(patterns("mcpTool", "server.tool").isEmpty)
