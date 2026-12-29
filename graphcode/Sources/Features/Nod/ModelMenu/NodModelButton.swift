@@ -13,6 +13,7 @@ struct NodModelButton: View {
   let action: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @FocusState private var isFocused: Bool
 
   var body: some View {
     Button(action: action) {
@@ -40,8 +41,11 @@ struct NodModelButton: View {
     .buttonStyle(
       NodPickerFill(
         normal: isOpen ? NodTokens.Palette.lineStrong : .clear,
-        hover: isOpen ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl, radius: 6)
+        hover: isOpen ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl, radius: 6,
+        hasRing: isFocused)
     )
+    .focused($isFocused)
+    .focusEffectDisabled()
     .help("\(words)\nFrom \(choice.engine.title), on \(bill)")
     .accessibilityLabel("Model: \(words), from \(choice.engine.title)")
   }
