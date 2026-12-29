@@ -1,3 +1,4 @@
+import { isMail } from "./carryOn";
 import { eachRecord } from "./logLines";
 import type { NodEvent } from "./protocol";
 
@@ -11,8 +12,13 @@ export interface Past {
 }
 
 const MOST_WORDS = 60_000;
+const MOST_REQUESTS = 20_000;
+const MOST_OF_ONE = 5_000;
+const MOST_FILES = 100;
 
 const kept = new Set<NodEvent["type"]>(["turnStarted", "turnEnded", "rewound", "compacted", "sessionStarted", "usage"]);
+const edits = new Set<NodEvent["type"]>(["hunkStaged", "hunkResolved"]);
+const queueing = new Set<NodEvent["type"]>(["sessionStarted", "turnStarted", "turnEnded", "userMessage", "queueChanged"]);
 const spoken = new Set<NodEvent["type"]>(["turnStarted", "rewound", "userMessage", "assistantText"]);
 
 /** What a new process has to know of the log its predecessors wrote. */
@@ -76,10 +82,11 @@ interface Said {
   who: string;
   pieces: string[];
   id?: string;
+  /** The `userMessage` of the person, which mail is not. */
+  request?: string;
 }
 
-/** What was said, oldest first, and cut at the start when it is long. */
-export function readWords(path: string): string {
+function everythingSaid(path: string): Said[] {
   let lastTurn = 0;
   let said: Said[] = [];
   const answers = new Map<string, Said>();
@@ -102,7 +109,7 @@ export function readWords(path: string): string {
         });
         break;
       case "userMessage":
-        say({ turn: lastTurn + 1, who: "Human", pieces: [event.text] });
+        say({ turn: lastTurn + 1, who: "Human", pieces: [event.text], ...(event.fromNodeID || isMail(event.text) ? {} : { request: event.id }) });
         break;
       case "assistantText": {
         const same = answers.get(event.messageID);
@@ -117,6 +124,12 @@ export function readWords(path: string): string {
       }
     }
   });
+  return said;
+}
+
+/** What was said, oldest first, and cut at the start when it is long. */
+export function readWords(path: string): string {
+  const said = everythingSaid(path);
   const last: string[] = [];
   let length = 0;
   // One letter more than is used says that there was more.
@@ -129,4 +142,78 @@ export function readWords(path: string): string {
   }
   const words = last.reverse().join("\n\n");
   return words.length > MOST_WORDS ? `…\n${words.slice(-MOST_WORDS)}` : words;
+}
+
+export interface Work {
+  /** The person's messages word for word, oldest first. */
+  requests: string[];
+  /** How many older ones did not fit. */
+  leftOut: number;
+  /** The newest last. */
+  files: string[];
+}
+
+/** What the person asked for in this chat, and the files its edits changed. */
+export function readWork(path: string, waiting: ReadonlySet<string | undefined>): Work {
+  const { withdrawn, changed } = queueHistory(path);
+  const all = everythingSaid(path)
+    .filter(({ request }) => request !== undefined && !waiting.has(request) && !withdrawn.has(request))
+    .map(({ request, pieces }) => (changed.get(request!) ?? pieces.join("")).trim())
+    .filter(Boolean)
+    .map((text) => (text.length > MOST_OF_ONE ? `${text.slice(0, MOST_OF_ONE)}\n… ${text.length - MOST_OF_ONE} more characters left out` : text));
+  let length = 0;
+  let first = all.length;
+  while (first > 0 && length + all[first - 1]!.length <= MOST_REQUESTS) length += all[--first]!.length;
+  return { requests: all.slice(first), leftOut: first, files: editedFiles(path) };
+}
+
+/** Messages the person took back or changed while they waited. In doubt a message counts as told. */
+function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<string, string> } {
+  const withdrawn = new Set<string>();
+  const changed = new Map<string, string>();
+  let queue: string[] = [];
+  let isBusy = false;
+  eachRecord<NodEvent>(path, queueing, (event) => {
+    switch (event.type) {
+      case "sessionStarted":
+      case "turnEnded":
+        isBusy = false;
+        break;
+      case "turnStarted":
+        isBusy = true;
+        // These two bring words of Nod's own, and the queue stays as it was.
+        if (event.origin !== "steer" && event.origin !== "goalCheck") queue.shift();
+        break;
+      case "userMessage":
+        if (event.delivery !== "steer" && !event.fromNodeID && !isMail(event.text)) queue.push(event.id);
+        break;
+      case "queueChanged": {
+        const left = new Set(event.items.map(({ id }) => id));
+        // The first one may have left the queue for a turn that is logged only once its engine is awake.
+        for (const id of isBusy ? queue : queue.slice(1)) if (!left.has(id)) withdrawn.add(id);
+        for (const { id, text } of event.items) changed.set(id, text);
+        queue = [...left];
+        break;
+      }
+    }
+  });
+  return { withdrawn, changed };
+}
+
+function editedFiles(path: string): string[] {
+  const hunks: { file: string; isMade: boolean }[] = [];
+  // Every process counts its hunks from h1 again.
+  const newest = new Map<string, { isMade: boolean }>();
+  eachRecord<NodEvent>(path, edits, (event) => {
+    if (event.type === "hunkStaged") {
+      const hunk = { file: event.file, isMade: event.autoAccepted };
+      hunks.push(hunk);
+      newest.set(event.hunkID, hunk);
+    } else if (event.type === "hunkResolved") {
+      const hunk = newest.get(event.hunkID);
+      if (hunk) hunk.isMade = event.decision === "accept";
+    }
+  });
+  const files = hunks.filter(({ isMade }) => isMade).map(({ file }) => file);
+  return [...new Set(files.reverse())].slice(0, MOST_FILES).reverse();
 }

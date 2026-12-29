@@ -136,6 +136,138 @@ describe("starting fresh", () => {
     expect(engine.turns.at(-1)).toBe("three");
   });
 
+  test("is told what the person wrote, the goal and the edited files, also from before a restart", async () => {
+    const settings = { ...defaultSettings, editsInWorktree: "auto" as const };
+    const engine = new FakeEngine();
+    const first = chat(engine, { settings });
+    engine.queueTurn(writes(join(first.cwd, "First.swift"), "1\n", false));
+    await first.runtime.start();
+    await first.say("Never touch Secret.swift");
+    first.runtime.send("[graphcode] From Peer: MAIL", "queue");
+    await first.runtime.whenIdle();
+    await first.say("TAKEN BACK");
+    await first.runtime.handle({ type: "editMessage", turn: 3, text: "Use tabs", attachments: [] });
+    await first.runtime.whenIdle();
+    await first.runtime.close();
+    const later = new FakeEngine([writes(join(first.cwd, "Second.swift"), "2\n", false)]);
+    const second = chat(later, { settings, root: first.root, resume: "conv-1", goal: "All tests pass" });
+    await second.runtime.start();
+    later.queueAnswer(JSON.stringify({ clauses: [{ text: "All tests pass", met: true, evidence: "seen" }] }));
+    await second.say("Go on");
+    later.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await second.runtime.handle({ type: "startFresh" });
+    await until(() => second.all("compacted").length === 1);
+    const note: string = second.kept().note;
+    const words = note.slice(note.indexOf("<earlier_messages>"));
+    expect(words).toBe("<earlier_messages>\nNever touch Secret.swift\n\nUse tabs\n\nGo on\n</earlier_messages>");
+    expect(note).toContain("no new orders");
+    expect(note).toContain("All tests pass");
+    expect(note).toContain("- First.swift\n- Second.swift");
+    expect(note).not.toContain("left out");
+    expect(note.indexOf("SUMMARY")).toBeLessThan(note.indexOf("<earlier_messages>"));
+  });
+
+  test("keeps the newest messages when there are too many, and says what it left out", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, say, kept } = chat(engine);
+    await runtime.start();
+    for (let i = 1; i <= 7; i += 1) await say(`message ${i} ${"x".repeat(i === 7 ? 6000 : 3500)}`);
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    const { note } = kept();
+    expect(note).toContain("(2 older left out)");
+    expect([1, 2, 3, 7].map((i) => note.includes(`message ${i} `))).toEqual([false, false, true, true]);
+    expect(note).toContain("… 1010 more characters left out");
+    expect(note.length).toBeLessThan(21_000);
+  });
+
+  test("does not tell what the person took back, and tells a changed message as it was sent", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, say, kept } = chat(engine);
+    await runtime.start();
+    let finish = () => {};
+    engine.queueTurn(() => new Promise((resolve) => (finish = () => resolve({ lastMessage: "ok" }))));
+    const send = (text: string, delivery: "queue" | "steer" = "queue") => runtime.handle({ type: "send", text, delivery, attachments: [] });
+    await send("one");
+    await until(() => all("turnStarted").length === 1);
+    for (const text of ["REMOVED", "FIRST WORDS", "two"]) await send(text);
+    await send("STEERED", "steer");
+    const id = (text: string) => all("userMessage").find((message) => message.text === text)!.id;
+    await runtime.handle({ type: "removeQueued", id: id("REMOVED") });
+    await runtime.handle({ type: "editQueued", id: id("FIRST WORDS"), text: "LAST WORDS", attachments: [] });
+    finish();
+    await runtime.whenIdle();
+    engine.queueTurn(() => new Promise(() => {}));
+    await send("three");
+    await until(() => all("turnStarted").at(-1)?.origin === "user" && engine.turns.at(-1) === "three");
+    await send("STOPPED");
+    await runtime.handle({ type: "stop" });
+    await runtime.whenIdle();
+    await say("four");
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    const words = /<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!;
+    expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "four"]);
+  });
+
+  test("tells what the agent got while its engine woke up", async () => {
+    const engine = new FakeEngine();
+    let wake = () => {};
+    const waking = Object.assign(engine, { wake: () => new Promise<undefined>((resolve) => (wake = () => resolve(undefined))) });
+    const { runtime, all, kept } = chat(engine);
+    await runtime.start();
+    const send = (text: string, delivery: "queue" | "steer" = "queue") => runtime.handle({ type: "send", text, delivery, attachments: [] });
+    const remove = (text: string) => runtime.handle({ type: "removeQueued", id: all("userMessage").find((message) => message.text === text)!.id });
+    await send("one");
+    await send("REMOVED");
+    await remove("REMOVED");
+    await send("STEERED", "steer");
+    waking.wake = async () => undefined;
+    wake();
+    await until(() => all("turnStarted").length > 0);
+    await runtime.whenIdle();
+    let finish = () => {};
+    engine.queueTurn(() => new Promise((resolve) => (finish = () => resolve({ lastMessage: "ok" }))));
+    await send("two");
+    await until(() => engine.turns.at(-1) === "two");
+    await send("REMOVED LATER");
+    await remove("REMOVED LATER");
+    finish();
+    await runtime.whenIdle();
+    expect(engine.turns.join()).toContain("STEERED");
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    const words = /<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!;
+    expect(words.split("\n\n")).toEqual(["one", "STEERED", "two"]);
+  });
+
+  test("loses no note that waits, and tells a message that came meanwhile only once", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, say, cwd } = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" } });
+    await runtime.start();
+    await say("one");
+    engine.queueTurn(writes(join(cwd, "New.swift"), "new\n"));
+    await runtime.handle({ type: "send", text: "two", delivery: "queue", attachments: [] });
+    await until(() => existsSync(join(cwd, "New.swift")));
+    await runtime.handle({ type: "stop" });
+    await until(() => all("turnEnded").length === 2);
+    await runtime.handle({ type: "undoEdits", turn: 2 });
+    let finish = () => {};
+    engine.queueTurn(() => new Promise((resolve) => (finish = () => resolve({ lastMessage: "SUMMARY" }))));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => engine.turns.length === 3);
+    await runtime.handle({ type: "send", text: "WAITS", delivery: "queue", attachments: [] });
+    finish();
+    await until(() => engine.turns.length === 4);
+    await runtime.whenIdle();
+    const told = engine.turns.slice(engine.turns.findIndex((text) => text.includes("SUMMARY"))).join("\n");
+    expect(told).toContain("undid the edits of the stopped turn");
+    expect(told.split("WAITS")).toHaveLength(2);
+  });
+
   test("leaves the chat as it was when there is no summary", async () => {
     const engine = new FakeEngine([() => ({ lastMessage: "ok" }), () => ({ lastMessage: " " })]);
     const { runtime, all, say } = chat(engine);
