@@ -1797,6 +1797,7 @@ function Invoke-CapAdvisoryOlderContract {
     $module = Get-Module UiCaptureDriver
     $self = [Diagnostics.Process]::GetCurrentProcess()
     $run = $null
+    $gone = $null
     $jobHandle = [CapProcessJob]::Create()
     $originalAccess = & $module { (Get-Item Function:Read-CapProcessAccess).ScriptBlock }
     $detail = [ordered]@{ subcases = @(); jobEmpty = $false; stdoutEof = $false; stderrEof = $false
@@ -1812,6 +1813,14 @@ function Invoke-CapAdvisoryOlderContract {
         $candidate = [CapNative]::Snapshot($run.Identity.Process.Handle, $run.Identity.Pid)
         Assert-CapTest (-not $candidate.IsExited -and [CapProcessJob]::Contains($jobHandle, $run.Identity.Process.Handle)) `
             'Advisory fault injection requires a live held fixture inside its owned job.'
+        # Windows names no image for a process that has exited, only its held creation time.
+        $gone = Start-CapManagedProcess -FilePath (Join-Path $PSHOME 'pwsh.exe') `
+            -ArgumentList @('-NoProfile','-NonInteractive','-Command','[void][Console]::In.ReadLine()') `
+            -WorkingDirectory $caseRoot -Role 'graphcode-app-before-normal' -HoldStdin `
+            -Environment @{ TEMP = $caseRoot; TMP = $caseRoot }
+        [CapProcessJob]::Assign($jobHandle, $gone.Identity.Process.Handle)
+        $gone.Identity.Process.StandardInput.Close()
+        Assert-CapTest ($gone.Identity.Process.WaitForExit(15000)) 'Advisory parent fixture did not exit.'
         $parentTime = [DateTime]::FromFileTimeUtc($parent.CreationFileTimeUtc)
         $row = [pscustomobject]@{ ProcessId = $run.Identity.Pid; ParentProcessId = $parent.Pid
             SessionId = 0; CreationDate = $parentTime.AddSeconds(-1); ExecutablePath = $null; CommandLine = $null }
@@ -1908,6 +1917,26 @@ function Invoke-CapAdvisoryOlderContract {
             'Advisory isolation accepted foreign history, hid repeated own failures or discarded history.'
         $detail.exclusionIsolation = @{ missingOwnMatches = 0; duplicateOwnMatches = 2; foreignHistoryRetained = $true }
         $detail.subcases += @{ name = 'identical excluded observation deduplicated' }
+
+        $row.ParentProcessId = $gone.Identity.Pid
+        $row.CreationDate = [DateTime]::FromFileTimeUtc($gone.Identity.CreationFileTimeUtc).AddSeconds(-1)
+        $found = @(Get-CapOwnedDescendants -Roots @($gone.Identity) @arguments)
+        $goneRecords = @(Get-CapExcludedDescendants | Where-Object {
+            $_.Pid -eq $run.Identity.Pid -and $_.ParentPid -eq $gone.Identity.Pid -and
+                $_.ParentCreationFileTimeUtc -eq $gone.Identity.CreationFileTimeUtc })
+        Assert-CapTest ($found.Count -eq 0 -and $owned.Count -eq 0 -and $goneRecords.Count -eq 1 -and
+            $goneRecords[0].ParentNativeSnapshot.IsExited) `
+            'Access-denied older candidate of an exited held parent was not excluded without adoption.'
+        $detail.subcases += @{ name = 'strictly older candidate of an exited held parent excluded' }
+        $otherGeneration = $gone.Identity.PSObject.Copy()
+        $otherGeneration.CreationFileTimeUtc++
+        $caught = $null
+        try { $null = Get-CapOwnedDescendants -Roots @($otherGeneration) @arguments } catch { $caught = $_ }
+        Assert-CapTest ($null -ne $caught -and
+            $caught.Exception.Data['CapCaptureCode'] -ceq 'DescendantNativeIdentityUnavailable') `
+            'An exited parent of another generation must stay a typed refusal.'
+        $detail.subcases += @{ name = 'exited parent of another generation remains a typed refusal' }
+        $row.ParentProcessId = $parent.Pid
         foreach ($case in @('equal','later','null','unparseable','unspecified','parent-not-native',
             'parent-generation-mismatch','parent-time-null','other-native-error','missing-id','non-native-error','nonpositive')) {
             $testParent = $parent.PSObject.Copy()
@@ -1935,7 +1964,7 @@ function Invoke-CapAdvisoryOlderContract {
                 "Expected loud typed refusal for $case, not an advisory exclusion."
             $detail.subcases += @{ name = "$case remains a typed refusal"; message = $caught.Exception.Message }
         }
-        Assert-CapTest ($detail.subcases.Count -eq 14 -and $owned.Count -eq 0 -and
+        Assert-CapTest ($detail.subcases.Count -eq 16 -and $owned.Count -eq 0 -and
             -not [CapNative]::IsExited($run.Identity.Process.Handle, $run.Identity.Pid)) `
             'Advisory controls omitted a subcase, adopted or terminated the actual live fixture.'
         return $detail
@@ -1955,6 +1984,10 @@ function Invoke-CapAdvisoryOlderContract {
             $detail.stdoutEof = $run.StdoutTask.Wait(2000) -and $run.StdoutTask.IsCompletedSuccessfully
             $detail.stderrEof = $run.StderrTask.Wait(2000) -and $run.StderrTask.IsCompletedSuccessfully
             $run.Identity.Process.Dispose()
+        }
+        if ($gone) {
+            $null = $gone.StdoutTask.Wait(2000) -and $gone.StderrTask.Wait(2000)
+            $gone.Identity.Process.Dispose()
         }
         $self.Dispose()
         Write-JournalContractJson (Join-Path $caseRoot 'evidence.json') $detail
