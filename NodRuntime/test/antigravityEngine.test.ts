@@ -105,6 +105,24 @@ describe("before Antigravity is told anything", () => {
     }
   });
 
+  test("with its switch off nothing is started, and one that is turned off stops there", async () => {
+    let isOn = false;
+    const c = await said(agy({ turn: ({ say }) => say("hello") }, undefined, { isSwitchedOn: () => isOn }));
+    expect(c.received()).toEqual([]);
+    expect(c.of("failure")[0]).toMatchObject({ kind: "engineUnavailable", message: expect.stringContaining("turned off") });
+    isOn = true;
+    await c.say("again");
+    const told = c.messages().length;
+    expect(told).toBe(1);
+    isOn = false;
+    await c.say("once more");
+    expect(c.messages()).toHaveLength(told);
+    expect(c.of("failure").at(-1)?.message).toContain("turned off");
+    isOn = true;
+    await c.say("and on");
+    expect(c.messages().at(-1)).toContain("once more");
+  });
+
   test("loops of any kind are refused, a chat is not", async () => {
     const at = { isSwitchedOn: () => true, find: () => "/bin/agy", version: async () => programs.antigravity.tested };
     expect((await readiness("antigravity", true, at)).failure?.message).toContain("chats where you are present");

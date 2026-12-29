@@ -178,15 +178,15 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
 }
 
 /** A program that speaks agy's protocol and does what the test tells it, even what the real one never would. */
-export function standInAgy(standIn: AgyStandIn = {}, person?: Person, options: Parameters<typeof chat>[2] & { patienceMs?: number; place?: string } = {}) {
+export function standInAgy(standIn: AgyStandIn = {}, person?: Person, options: Parameters<typeof chat>[2] & { patienceMs?: number; place?: string; isSwitchedOn?: () => boolean } = {}) {
   const { turn, ...setup } = standIn;
-  const { patienceMs, place = folder("nod standin-"), ...rest } = options;
+  const { patienceMs, place = folder("nod standin-"), isSwitchedOn = () => true, ...rest } = options;
   const program = join(place, "agy");
   const logFile = join(place, "log");
   writeFileSync(program, `#!${process.execPath}\n(${serve.toString()})(${JSON.stringify(setup)}, ${turn?.toString()}, ${JSON.stringify(logFile)});\n`);
   chmodSync(program, 0o755);
   const home = join(place, "home");
-  const engine = new AntigravityEngine({ at: { isSwitchedOn: () => true, find: () => program, version: async () => programs.antigravity.tested }, home, patienceMs });
+  const engine = new AntigravityEngine({ at: { isSwitchedOn, find: () => program, version: async () => programs.antigravity.tested }, home, patienceMs });
   const received = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []) as any[];
   const sent = (method: string) => received().filter((m) => m.method === method).map((m) => m.params);
   return { ...chat(engine, person, rest), engine, program, place, home, received, sent, messages: () => sent("session/prompt").map(({ prompt }) => prompt[0].text).filter((text) => text !== "/usage") };

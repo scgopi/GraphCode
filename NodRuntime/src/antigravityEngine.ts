@@ -5,7 +5,7 @@ import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravity
 import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
 import { inFolder, readOr } from "./codexApprovals";
 import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
-import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions } from "./installedEngine";
+import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
 import { Commands } from "./processes";
@@ -232,6 +232,7 @@ export class AntigravityEngine extends AcpEngine {
   }
 
   private hindrance(): string | undefined {
+    if (!(this.options.at ?? surroundings).isSwitchedOn(this.kind)) return turnedOff(this.kind);
     const servers = projectServers(this.start_.cwd);
     return servers ? startsServers(servers) : this.running?.home.problem();
   }
