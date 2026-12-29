@@ -88,8 +88,8 @@ struct NodPermissionCard: View {
     NodNeedsYou(text: rules.isEmpty ? Self.untilRestart : "Always allow")
     NodCardTitle(text: "What may run without asking?")
     if rules.isEmpty {
-      NodCardWords("Exactly this, until Nod restarts. No list in Settings can keep it.")
-        .padding(.top, 10)
+      subject.padding(.top, 12)
+      NodCardWords("Nod will ask again after a restart.").padding(.top, 10)
     } else {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
