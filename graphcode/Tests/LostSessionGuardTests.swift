@@ -332,7 +332,8 @@ private final class LostSessionRig {
       "-c", "\(ignoresTerm ? "trap '' TERM; " : "")echo > '\(ready)'; exec sleep 600",
     ]
     try process.run()
-    while !FileManager.default.fileExists(atPath: ready) { usleep(1000) }
+    for _ in 0..<10_000 where !FileManager.default.fileExists(atPath: ready) { usleep(1000) }
+    try #require(FileManager.default.fileExists(atPath: ready))
 
     try write("", to: "extra")
     try write("n\(directory.path)/z\n", to: "lsof.out")
@@ -367,7 +368,8 @@ private final class LostSessionRig {
   func end() {
     kill(pid, SIGKILL)
     // `waitUntilExit` can wait forever after an `await` has changed the thread.
-    while isAlive { usleep(1000) }
+    for _ in 0..<10_000 where isAlive { usleep(1000) }
+    #expect(!isAlive, "the process did not end within 10 s")
   }
 
   func list(_ rows: String, from round: Int) throws {
