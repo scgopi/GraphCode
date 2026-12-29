@@ -524,7 +524,9 @@ extension NodChatTabTests {
     await store.send(.tabSelected(id))
     await store.send(.splitButtonTapped(direction: .vertical))
     await store.receive(\.side)
-    #expect(store.state.splitChat?.id != side.id)
+    #expect(store.state.isChatTabSelected)
+    #expect(store.state.layout.side.tabs.map(\.id).first == side.id)
+    #expect(store.state.layout.side.tabs.count == 2)
     #expect(store.state.layout.chatTabs.map(\.id) == [id])
   }
 

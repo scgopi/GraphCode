@@ -235,7 +235,9 @@ struct NodActivityTests {
     log.say("All right.", turn: 1, id: "m1")
     #expect(try activity(log).parts.first?.text == "1 refused")
   }
+}
 
+extension NodActivityTests {
   @Test
   func theLineSpeaksInTheAgentsOwnWords() throws {
     var log = begun()

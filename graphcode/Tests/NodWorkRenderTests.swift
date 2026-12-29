@@ -289,7 +289,9 @@ struct NodWorkRenderTests {
     log.endTurn(1)
     try await render("work-done", width: 940, height: 640, pane(log))
   }
+}
 
+extension NodWorkRenderTests {
   /// What a person saw as eighteen lines: commands with their permissions, thoughts, a message.
   private func steps(isOver: Bool) -> NodLog {
     var log = NodLog(startingAt: Date().addingTimeInterval(-70))

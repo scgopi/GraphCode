@@ -43,13 +43,15 @@ function reversed(diff: string): string {
 }
 
 /** What Codex's reviewer decided, in Nod's words. Undefined for a review that only ended with its turn. */
-export function reviewOf({ review, action }: Params, cwd: string): ProviderReview | undefined {
+export function reviewOf({ review, action }: Params, cwd: string): (ProviderReview & { isCommand: boolean }) | undefined {
   if (review.status === "aborted") return undefined;
   return {
     by: "Codex",
     intent: intentOf(action, cwd),
     allow: review.status === "approved",
     reason: review.rationale || (review.status === "timedOut" ? "Codex's check did not answer in time." : "Codex gave no reason."),
+    ifAllowed: action.type === "command" ? "It then runs once, outside Codex's sandbox." : "Codex then decides again itself.",
+    isCommand: action.type === "command",
   };
 }
 

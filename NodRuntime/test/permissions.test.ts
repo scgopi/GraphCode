@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../src/eventLog";
-import { isInside, isReadOnlyCommand, matchesAllowlist, PermissionGate, usesNetwork } from "../src/permissions";
+import { isInside, isReadOnlyCommand, matchesAllowlist, PermissionGate, realPath, usesNetwork } from "../src/permissions";
 import type { NodEventRecord } from "../src/protocol";
 import { defaultSettings, loadSettings, type NodSettings } from "../src/settings";
 import { tick } from "./fakeEngine";
@@ -407,5 +407,47 @@ describe("an engine whose provider decides", () => {
     void g.check({ kind: "read", path: "/x" }, no);
     await Bun.sleep(0);
     expect(g.openAsks).toBe(1);
+  });
+});
+
+describe("a step the person already allowed once", () => {
+  const isAllowed = { mode: "ask", isAllowed: true } as const;
+  test.each([
+    ["make", {}, "allow"],
+    ["make", { shell: "never" }, "deny"],
+    ["curl https://example.com", { network: "never" }, "deny"],
+  ] as const)("%s with %o: %s", async (command, settings, verdict) => {
+    expect(await gate(settings).gate.check({ kind: "shell", command }, isAllowed)).toMatchObject({ verdict });
+  });
+});
+
+describe("a link to something that is not there yet", () => {
+  const links: [string, Record<string, string>, string][] = [
+    ["leads out of the project", { "project/a": "../out/new.txt" }, "out/new.txt"],
+    ["by its whole path", { "project/a": "/out/new.txt" }, "out/new.txt"],
+    ["by a second one", { "project/a": "b", "project/b": "../out/new.txt" }, "out/new.txt"],
+    ["in a folder that is a link", { "project/way": "../out/deep", "project/way/a": "../new.txt" }, "out/new.txt"],
+    ["through a folder that is a link", { "project/way": "../out/deep", "project/a": "way/../new.txt" }, "out/new.txt"],
+    ["stays in the project", { "project/a": "sub/new.txt" }, "project/sub/new.txt"],
+  ];
+
+  test.each(links)("%s", (_, made, lands) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "nod-loose-")));
+    for (const folder of ["project/sub", "out/deep"]) mkdirSync(join(root, folder), { recursive: true });
+    for (const [name, target] of Object.entries(made)) symlinkSync(target.startsWith("/") ? root + target : target, join(root, name));
+    const asked = join(root, Object.keys(made).find((name) => name.endsWith("/a"))!);
+    const [named, isIn] = [realPath(asked), isInside(join(root, "project"), asked)];
+    writeFileSync(asked, "x");
+    expect([existsSync(join(root, lands)), named, isIn]).toEqual([true, join(root, lands), lands.startsWith("project/")]);
+    expect(realPath(asked)).toBe(named);
+    rmSync(root, { recursive: true });
+  });
+
+  test("that leads back to itself ends", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "nod-loose-")));
+    symlinkSync("b", join(root, "a"));
+    symlinkSync("a", join(root, "b"));
+    expect(isInside(root, join(root, "a"))).toBe(true);
+    rmSync(root, { recursive: true });
   });
 });

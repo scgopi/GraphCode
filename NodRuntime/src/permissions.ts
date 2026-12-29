@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
@@ -33,6 +33,8 @@ export interface ProviderVerdict {
 }
 
 export interface ProviderStep {
+  /** The person already allowed exactly this, once. */
+  isAllowed?: boolean;
   /** Missing outside Auto, and when none came: then the person decides. */
   verdict?: ProviderVerdict;
   /** An organisation wants a person for this step, each time. */
@@ -177,7 +179,7 @@ export class PermissionGate {
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided, isAllowed }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
@@ -187,6 +189,7 @@ export class PermissionGate {
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
+      if (isAllowed) return { verdict: "allow" };
       if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
@@ -329,13 +332,13 @@ export class PermissionGate {
   }
 
   /** A review the provider made by itself. After a refusal the person may allow the step. */
-  async heard({ by, intent, allow, reason }: ProviderReview): Promise<boolean> {
+  async heard({ by, intent, allow, reason, ifAllowed }: ProviderReview): Promise<boolean> {
     const [kind, subject] = namesOf(intent);
     if (allow || this.options.unattended) {
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: allow ? "allow" : "deny", reason, by: "provider" });
       return false;
     }
-    return (await this.askPerson(kind, subject, `${by} refused this: ${reason} Allow it anyway?`, "never")).verdict === "allow";
+    return (await this.askPerson(kind, subject, [`${by} refused this: ${reason} Allow it anyway?`, ifAllowed].filter(Boolean).join(" "), "never")).verdict === "allow";
   }
 
   private async askPerson(kind: NodPermissionKind, subject: string, reason: string, always?: "chat" | "never"): Promise<GateVerdict> {
@@ -431,10 +434,28 @@ export function isInside(root: string, path: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-export function realPath(path: string): string {
-  if (existsSync(path)) return realpathSync(path);
+/** Where writing to `path` would land. A link to something that is not there yet leads there as well. */
+export function realPath(path: string, linksLeft = 40): string {
   const parent = dirname(path);
-  return parent === path ? path : join(realPath(parent), basename(path));
+  // The system follows a link before it goes back, `realpathSync` after.
+  if (path.split("/").includes("..")) {
+    const folder = realPath(parent, linksLeft);
+    return basename(path) === ".." ? dirname(folder) : realPath(join(folder, basename(path)), linksLeft);
+  }
+  if (existsSync(path)) return realpathSync(path);
+  if (parent === path) return path;
+  const folder = realPath(parent, linksLeft);
+  const named = join(folder, basename(path));
+  const target = linksLeft > 0 ? linkTarget(named) : undefined;
+  return target === undefined ? named : realPath(isAbsolute(target) ? target : `${folder}/${target}`, linksLeft - 1);
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /** An entry that stands for one line, letter by letter. No older release matches anything with it. */
