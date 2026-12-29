@@ -50,6 +50,7 @@ import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
+import { openTemporaryFolder } from "./temporaryFolder";
 import { describeTool } from "./tools";
 
 export type LoopType = "main" | "goal" | "timed" | "turn" | "composite";
@@ -320,6 +321,7 @@ export class NodRuntime {
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
+        temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);

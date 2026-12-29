@@ -17,18 +17,18 @@ struct NodHandoffOfferView: View {
       Text("Hand this on to \(targetNames)?")
         .font(NodTokens.Typography.cardQuestion.scaledFont)
         .foregroundStyle(NodStyle.ink)
-        .padding(.top, 8)
+        .padding(.top, 4)
       if isEditing {
         NodNoteEditor(text: $brief).padding(.top, 8)
       } else {
         Text("“\(offer.suggestedBrief)”")
-          .font(.nod(size: 14))
-          .lineSpacing(5)
+          .font(NodTokens.Typography.cardText.scaledFont)
+          .lineSpacing(NodTokens.Typography.cardText.scaledLineSpacing)
           .foregroundStyle(NodStyle.body)
           .lineLimit(8)
           .textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 8)
+          .padding(.top, 5)
       }
       HStack(spacing: 8) {
         Button("Hand off") { onHandOff(isEditing ? brief : offer.suggestedBrief) }
@@ -45,7 +45,7 @@ struct NodHandoffOfferView: View {
           Button("Not now", action: onDismiss).buttonStyle(NodButtonStyle(weight: .plain))
         }
       }
-      .padding(.top, 14)
+      .padding(.top, 11)
     }
   }
 
@@ -83,7 +83,7 @@ struct NodNoteEditor: View {
 
   var body: some View {
     TextEditor(text: $text)
-      .font(.nod(size: 14))
+      .font(NodTokens.Typography.cardText.scaledFont)
       .foregroundStyle(NodStyle.ink)
       .scrollContentBackground(.hidden)
       .frame(minHeight: 64, maxHeight: 200)

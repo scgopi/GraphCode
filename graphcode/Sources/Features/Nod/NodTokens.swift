@@ -73,7 +73,10 @@ enum NodTokens {
     static let heading2 = TextStyle(size: 18, lineHeight: 25, weight: .semibold)
     static let heading3 = TextStyle(size: 15, lineHeight: 23, weight: .semibold)
     static let body = TextStyle(size: 14, lineHeight: 22)
-    static let cardQuestion = TextStyle(size: 15, lineHeight: 22, weight: .semibold)
+    static let cardQuestion = TextStyle(size: 14, lineHeight: 20, weight: .semibold)
+    /// What a box holds is quieter than Nod's own answer.
+    static let cardText = TextStyle(size: 13, lineHeight: 20)
+    static let cardNote = TextStyle(size: 12.5, lineHeight: 18)
     static let tableCell = TextStyle(size: 13, lineHeight: 20)
     static let tableHeader = TextStyle(size: 12, lineHeight: 20, weight: .semibold)
     static let activity = TextStyle(size: 13, lineHeight: 20)
@@ -91,6 +94,7 @@ enum NodTokens {
     static let sidebar: CGFloat = 248
     static let tabStripHeight: CGFloat = 40
     static let goalLineHeight: CGFloat = 34
+    static let button: CGFloat = 26
     static let narrowPaneBelow: CGFloat = 700
     static let compactPaneBelow: CGFloat = 560
 

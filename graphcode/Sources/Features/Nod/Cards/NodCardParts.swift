@@ -5,7 +5,7 @@ import SwiftUI
 struct NodAskCard<Content: View>: View {
   let label: String
   var isActive = false
-  var padding = EdgeInsets(top: 16, leading: 18, bottom: 14, trailing: 18)
+  var padding = EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
   @ViewBuilder let content: Content
 
   var body: some View {
@@ -38,7 +38,7 @@ struct NodCardTitle: View {
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
       .accessibilityAddTraits(.isHeader)
-      .padding(.top, 8)
+      .padding(.top, 4)
   }
 }
 
@@ -49,8 +49,8 @@ struct NodCardWords: View {
 
   var body: some View {
     Text(text)
-      .font(.nod(size: 13))
-      .lineSpacing(4)
+      .font(NodTokens.Typography.cardNote.scaledFont)
+      .lineSpacing(NodTokens.Typography.cardNote.scaledLineSpacing)
       .foregroundStyle(NodStyle.secondary)
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: NodTokens.Width.paragraph, alignment: .leading)
@@ -71,10 +71,7 @@ struct NodCardButton: View {
     Button(action: action) {
       HStack(spacing: 6) {
         Text(title)
-          .font(
-            .nod(
-              size: 13,
-              weight: weight == .primary ? .semibold : weight == .secondary ? .medium : .regular))
+          .font(.nod(size: 12.5, weight: weight.font))
         if !key.isEmpty {
           Text(key).font(.nod(size: 12)).accessibilityHidden(true)
         }
@@ -82,8 +79,8 @@ struct NodCardButton: View {
       .lineLimit(1)
       .fixedSize()
       .foregroundStyle(ink)
-      .padding(.horizontal, weight == .primary ? 13 : weight == .secondary ? 12 : 9)
-      .frame(minHeight: 30)
+      .padding(.horizontal, weight == .plain ? 8 : 11)
+      .frame(minHeight: NodStyle.buttonHeight)
       .background(RoundedRectangle(cornerRadius: 6).fill(fill))
       .contentShape(Rectangle())
     }
@@ -202,15 +199,15 @@ struct NodCardField: View {
   var body: some View {
     TextField(placeholder, text: $text, axis: .vertical)
       .textFieldStyle(.plain)
-      .font(.nod(size: 14))
+      .font(NodTokens.Typography.cardText.scaledFont)
       .lineLimit(1...8)
       .foregroundStyle(NodStyle.ink)
       .focused($isFocused)
       .onSubmit(onSubmit)
       .onExitCommand(perform: onCancel)
       .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceGround))
+      .padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 7).fill(NodTokens.Palette.surfaceGround))
       .onAppear { isFocused = true }
   }
 }
