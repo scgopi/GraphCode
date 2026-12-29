@@ -20,6 +20,14 @@ final class NodSetupModel {
     case failed(String)
   }
 
+  enum ChatGPTPhase: Equatable {
+    case idle
+    case opening
+    /// The person goes on in the browser, on this page.
+    case waiting(URL)
+    case failed(String)
+  }
+
   var settings: NodSettings {
     get { readSettings() }
     set { writeSettings(newValue) }
@@ -37,6 +45,15 @@ final class NodSetupModel {
   /// Signed in only through the Copilot CLI's login, which Nod uses but cannot sign out of.
   private(set) var usesCopilotCLISignIn = false
 
+  var chatGPTPhase: ChatGPTPhase = .idle
+  var chatGPTAccount: ChatGPTAccount?
+  /// Said once, after the first sign-in: whose plan Codex uses from now on.
+  var showsPlanNote = false
+
+  @ObservationIgnored private let chatGPT: ChatGPTClient
+  @ObservationIgnored private var chatGPTTask: Task<Void, Never>?
+  @ObservationIgnored private let wasPlanNoteShown: () -> Bool
+  @ObservationIgnored private let planNoteWasShown: () -> Void
   @ObservationIgnored private let credentials: NodCredentialStore
   @ObservationIgnored private let deviceFlow: CopilotDeviceFlow
   @ObservationIgnored private let readSettings: () -> NodSettings
@@ -57,8 +74,16 @@ final class NodSetupModel {
     copilotCLISignInFound: @escaping () -> Bool = { NodCredentialStore.copilotCLISignInFound() },
     isKeyRejected: @escaping @Sendable (String) async -> Bool = NodClaudeSignIn.isKeyRejected,
     readPrograms: @escaping @Sendable (_ again: Bool) async -> [NodEngineOffer] =
-      NodEngineOffers.programs
+      NodEngineOffers.programs,
+    chatGPT: ChatGPTClient = .live,
+    wasPlanNoteShown: @escaping () -> Bool = { UserDefaults.standard.bool(forKey: "nodPlanNote") },
+    planNoteWasShown: @escaping () -> Void = {
+      UserDefaults.standard.set(true, forKey: "nodPlanNote")
+    }
   ) {
+    self.chatGPT = chatGPT
+    self.wasPlanNoteShown = wasPlanNoteShown
+    self.planNoteWasShown = planNoteWasShown
     self.readPrograms = readPrograms
     self.isKeyRejected = isKeyRejected
     self.copilotCLISignInFound = copilotCLISignInFound
@@ -104,6 +129,7 @@ final class NodSetupModel {
       programs[offer.engine] = offer.status
       signedIn[offer.engine] = offer.status == .signedIn
     }
+    if NodEngine.offered.contains(.codex) { chatGPTAccount = try? await chatGPT.account() }
   }
 
   func saveAPIKey() {
@@ -193,6 +219,89 @@ final class NodSetupModel {
   func copyToPasteboard(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+  }
+
+  // MARK: ChatGPT
+
+  /// `asNew` lets the person choose another account than the last one.
+  func startChatGPTSignIn(asNew: Bool = false) {
+    chatGPTTask?.cancel()
+    chatGPTPhase = .opening
+    let chatGPT = chatGPT
+    chatGPTTask = Task { [weak self] in
+      do {
+        let account = try await chatGPT.signIn(asNew) { page in
+          await self?.showChatGPT(page)
+        }
+        guard let self, !Task.isCancelled else { return }
+        self.chatGPTAccount = account
+        await self.checkPrograms()
+        guard !Task.isCancelled else { return }
+        self.chatGPTPhase = .idle
+        if account.canUsePlan, !self.wasPlanNoteShown() { self.showsPlanNote = true }
+      } catch {
+        guard let self, !Task.isCancelled else { return }
+        self.chatGPTPhase = .failed(Self.describe(chatGPT: error))
+      }
+    }
+  }
+
+  private func showChatGPT(_ page: URL) {
+    guard chatGPTPhase == .opening else { return }
+    chatGPTPhase = .waiting(page)
+    openURL(page)
+  }
+
+  func openAgain(_ page: URL) { openURL(page) }
+
+  func cancelChatGPTSignIn() {
+    chatGPTTask?.cancel()
+    chatGPTPhase = .idle
+  }
+
+  func signOutOfChatGPT() async {
+    chatGPTTask?.cancel()
+    chatGPTPhase = .idle
+    do {
+      if try await chatGPT.signOut() == .notConfirmed {
+        chatGPTPhase = .failed(
+          "You are signed out here, but OpenAI did not confirm it. "
+            + "You can end GraphCode's access in ChatGPT's own settings.")
+      }
+    } catch {
+      chatGPTPhase = .failed(Self.describe(chatGPT: error))
+    }
+    await checkPrograms()
+  }
+
+  func closePlanNote() {
+    showsPlanNote = false
+    planNoteWasShown()
+  }
+
+  /// Waits for the sign-in started by `startChatGPTSignIn`, for tests.
+  func waitForChatGPTSignIn() async {
+    await chatGPTTask?.value
+  }
+
+  static func describe(chatGPT error: Error) -> String {
+    switch error as? ChatGPTError {
+    case .declined: return "You did not allow it in the browser, so nothing changed."
+    case .timedOut: return "Nobody finished the sign-in in the browser. Try again."
+    case .anotherAccount:
+      return "That is another account than before. To change it, choose “Use another account”."
+    case .unreachable: return "Nod could not reach OpenAI. Check your connection, then try again."
+    case .noService:
+      return "GraphCode's background service does not answer. Restart GraphCode, then try again."
+    case .keychain(let status):
+      return "The Keychain did not take the sign-in (\(status)). Try again."
+    case .busy: return "Another sign-in is still running. Try again in a minute."
+    case .refused("time"):
+      return "The clock of this Mac is wrong, so the sign-in cannot be checked. "
+        + "Set the time in System Settings, then try again."
+    case .refused(let code): return "OpenAI refused the sign-in (\(code))."
+    case .signedOut, .ended, nil: return "The sign-in did not work. Try again."
+    }
   }
 
   static func describe(_ error: Error) -> String {

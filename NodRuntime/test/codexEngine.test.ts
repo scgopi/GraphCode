@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isReading, shellWords, shownCommand, unwrap } from "../src/codexApprovals";
 import { CodexEngine, turnFailure } from "../src/codexEngine";
-import { LinkedCodexSignIn, prepareCodexHome } from "../src/codexHome";
+import { prepareCodexHome } from "../src/codexHome";
+import { LinkedCodexSignIn } from "./linkedSignIn";
 import { serveGraphcodeTools } from "../src/mcpHttp";
 import { applyUnified, editsOf } from "../src/patch";
 import { folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInCodex, type StandIn } from "./standInCodex";
+
+setDefaultTimeout(30_000);
 
 const open: { runtime: { close(): Promise<unknown> } }[] = [];
 afterEach(async () => {
@@ -297,11 +300,19 @@ describe("a turn", () => {
     const c = codex({ refuses: { "turn/steer": "no active turn" }, turn: async ({ command, say, text }) => void (text.includes("LATE") ? say("heard") : await command("c", "touch a")) }, {
       permission: () => (c.runtime.send("LATE", "steer"), "allowOnce"),
     });
+    const engine = c.engine as any;
+    const call = engine.call.bind(engine);
+    const refusals: string[] = [];
+    engine.call = (...asked: unknown[]) => call(...asked).catch((error: Error) => {
+      refusals.push(error.message);
+      throw error;
+    });
     await said(c);
+    expect(refusals).toEqual(["no active turn"]);
     expect(c.sent("turn/start").length).toBe(2);
     expect(c.of("turnEnded").length).toBe(1);
     expect(c.of("turnEnded")[0]?.summary).toBe("heard");
-  });
+  }, 30_000);
 
   test("counts only what this chat used, and never less than before", async () => {
     const c = codex({

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
-import { LinkedCodexSignIn } from "../src/codexHome";
+import { LinkedCodexSignIn } from "./linkedSignIn";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
 import { chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";

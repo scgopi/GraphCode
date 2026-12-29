@@ -151,7 +151,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     const engine = makeEngine(engineKind);
     try {
       const models = engine.listModels ? await engine.listModels() : undefined;
-      process.stdout.write(JSON.stringify({ engine: engineKind, models: models ?? null }) + "\n");
+      process.stdout.write(JSON.stringify({ engine: engineKind, models: models?.filter((model) => !model.leftOut) ?? null }) + "\n");
       return 0;
     } finally {
       await engine.close();
