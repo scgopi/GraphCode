@@ -105,10 +105,12 @@ struct NodSplitView<Main: View>: View {
   }
 }
 
-/// A side chat, in its half of the workspace or in a tab of the panel.
+/// A side chat, in its half of the workspace, in a tab of the panel or in a tab of its own.
 struct NodSideChatPane: View {
   let store: StoreOf<LoopWorkspaceFeature>
   let tab: SidePanelTab
+  /// Set in a tab of its own. Otherwise the keyboard is here when it is in the side panel.
+  var ownFocus: NodPaneFocus?
 
   var body: some View {
     Group {
@@ -118,10 +120,11 @@ struct NodSideChatPane: View {
         NodChatPaneView(store: chat, projectName: store.projectName)
           .environment(
             \.nodPaneFocus,
-            NodPaneFocus(
-              isActive: store.isSideFocused, isSplit: store.splitChat != nil,
-              request: store.chatFocusRequests,
-              onFocused: { if !store.isSideFocused { store.send(.side(.focused)) } }))
+            ownFocus
+              ?? NodPaneFocus(
+                isActive: store.isSideFocused, isSplit: store.splitChat != nil,
+                request: store.chatFocusRequests,
+                onFocused: { if !store.isSideFocused { store.send(.side(.focused)) } }))
       } else {
         NodStyle.paneBackground
       }
@@ -252,7 +255,7 @@ struct NodSideChatMenu: View {
   }
 }
 
-private struct NodSideChatMenuRow: View {
+struct NodSideChatMenuRow: View {
   let symbol: String
   let title: String
   let detail: String

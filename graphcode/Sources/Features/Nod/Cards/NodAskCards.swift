@@ -24,7 +24,7 @@ struct NodPermissionCard: View {
 
   @ViewBuilder
   private var question: some View {
-    NodNeedsYou(text: store.side == nil ? "Needs you" : "Side chat needs you")
+    NodNeedsYou(text: store.state.isBesideMainChat ? "Side chat needs you" : "Needs you")
     NodCardTitle(text: Self.title(ask))
     subject.padding(.top, 12)
     if !ask.reason.isEmpty { NodCardWords(reason).padding(.top, 10) }
@@ -171,9 +171,9 @@ struct NodConflictCardView: View {
 
   var body: some View {
     NodAskCard(label: "Needs you", isActive: isActive) {
-      NodNeedsYou(text: store.side == nil ? "Needs you" : "Side chat needs you")
+      NodNeedsYou(text: store.state.isBesideMainChat ? "Side chat needs you" : "Needs you")
       NodCardTitle(text: "\(Self.other(ask, starts: true)) is editing \(file). Change it here too?")
-      if let lines = Self.lines(ask, isSide: store.side != nil) {
+      if let lines = Self.lines(ask, isSide: store.state.isBesideMainChat) {
         NodCardWords(lines).padding(.top, 6)
       }
       HStack(spacing: 8) {
@@ -251,7 +251,7 @@ struct NodQuestionCardView: View {
   }
 
   private var heading: String {
-    let who = store.side == nil ? "Nod has a question" : "Side chat has a question"
+    let who = store.state.isBesideMainChat ? "Side chat has a question" : "Nod has a question"
     return asked.questions.count > 1
       ? "\(who), \(draft.question + 1) of \(asked.questions.count)" : who
   }

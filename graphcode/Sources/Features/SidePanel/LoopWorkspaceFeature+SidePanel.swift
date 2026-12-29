@@ -72,7 +72,9 @@ extension LoopWorkspaceFeature.State {
 
   /// Whether ⌘D means a side chat here. Beside a shell it still splits the shell.
   var isChatInFront: Bool {
-    hasSidePanel && (isSideFocused || layout.focusedSurface?.launchesClaudeCode == true)
+    hasSidePanel
+      && (isSideFocused || selectedChatTab != nil
+        || layout.focusedSurface?.launchesClaudeCode == true)
   }
 
   /// The side chat that has the other half of the main chat's tab.
@@ -160,7 +162,7 @@ extension LoopWorkspaceFeature {
       return effect
 
     case .fileQuoted(let quote):
-      if state.nodChat?.quotes.contains(quote) == false { state.nodChat?.quotes.append(quote) }
+      if state.frontChat?.quotes.contains(quote) == false { state.frontChat?.quotes.append(quote) }
       state.isSideFocused = false
       state.chatFocusRequests += 1
       return .none
@@ -203,7 +205,7 @@ extension LoopWorkspaceFeature {
 
     case .elementPicked(let pick):
       if let image = pick.imagePath {
-        state.nodChat?.attachments.append(
+        state.frontChat?.attachments.append(
           NodAttachment(kind: .image, reference: image, label: pick.selector))
       }
       addToDraft(pick.draft, &state)
@@ -272,6 +274,7 @@ extension LoopWorkspaceFeature {
       let quote = NodQuote(
         title: state.sideChats[id: id]?.sideTitle ?? "Side chat", text: text)
       if state.nodChat?.quotes.contains(quote) == false { state.nodChat?.quotes.append(quote) }
+      selectMainChat(&state)
       state.isSideFocused = false
       state.chatFocusRequests += 1
       return .none
@@ -376,7 +379,7 @@ extension LoopWorkspaceFeature {
   {
     switch delegate {
     case .send(let message):
-      return .send(.nodChat(.messageSent(message)))
+      return .send(state.toFrontChat(.messageSent(message)))
     case .ask(let text):
       addToDraft(text, &state)
       state.isSideFocused = false
@@ -472,6 +475,7 @@ extension LoopWorkspaceFeature {
     tab.usedAt = now
     tab.work = nil
     state.layout.side.closedChats.removeAll { $0.id == tab.id }
+    if state.selectedChatTab != nil { selectMainChat(&state) }
     guard !state.layout.side.isVisible else {
       show(tab, in: &state)
       return .none
@@ -482,19 +486,13 @@ extension LoopWorkspaceFeature {
     }
     state.layout.side.tabs.removeAll { $0.id == tab.id }
     state.layout.side.splitChat = tab
-    if !state.isChatTabSelected,
-      let chat = state.layout.tabs.first(where: {
-        $0.surfaces.contains(where: \.launchesClaudeCode)
-      })
-    {
-      state.layout.selectedTabID = chat.id
-    }
+    selectMainChat(&state)
     state.isSideFocused = true
     state.chatFocusRequests += 1
     return effect
   }
 
-  private func joinSplitChat(_ state: inout State, selected: Bool) {
+  func joinSplitChat(_ state: inout State, selected: Bool) {
     guard state.layout.side.isVisible, let chat = state.layout.side.splitChat else { return }
     state.layout.side.splitChat = nil
     state.layout.side.tabs.append(chat)
@@ -516,7 +514,7 @@ extension LoopWorkspaceFeature {
     state.chatFocusRequests += 1
   }
 
-  private func keepChat(_ tab: SidePanelTab, in state: inout State) -> Effect<Action> {
+  func keepChat(_ tab: SidePanelTab, in state: inout State) -> Effect<Action> {
     let chat = state.sideChats[id: tab.id]
     if let chat, !chat.isBusy, !chat.transcript.hasTurns {
       state.sideChats.remove(id: tab.id)
@@ -586,17 +584,16 @@ extension LoopWorkspaceFeature {
   }
 
   private func addToDraft(_ text: String, _ state: inout State) {
-    guard let draft = state.nodChat?.draft else { return }
-    state.nodChat?.draft = draft.isEmpty ? text : "\(draft)\n\n\(text)"
+    guard let draft = state.frontChat?.draft else { return }
+    state.frontChat?.draft = draft.isEmpty ? text : "\(draft)\n\n\(text)"
   }
 
-  private func sideChatState(_ id: UUID, _ state: State) -> NodChatFeature.State {
+  func sideChatState(_ id: UUID, _ state: State) -> NodChatFeature.State {
     let main = state.nodChat
     var chat = NodChatFeature.State(
       nodeID: id, loopTitle: "Side chat", loopType: state.node.loopType,
       branch: state.node.worktreeBinding?.branch)
-    let side = state.layout.side
-    let tab = (side.openChats + side.closedChats).first { $0.id == id }
+    let tab = state.layout.chats.first { $0.id == id }
     chat.side = NodSideContext(knowsUpTo: tab?.startedAt)
     chat.defaultEngine = main?.engine ?? nodSettings.current().engine
     chat.defaultModel = main?.model
@@ -608,15 +605,19 @@ extension LoopWorkspaceFeature {
   }
 
   private func startSideChat(_ id: UUID, _ state: inout State) -> Effect<Action> {
+    // Its project may have gone to another machine since the chat was saved, and its files too.
+    guard state.hasSidePanel else { return .none }
     let main = state.nodChat
     if state.sideChats[id: id] == nil { state.sideChats.append(sideChatState(id, state)) }
     let session = main?.transcript.session
+    let knowsMain = state.sideChats[id: id]?.side?.knowsUpTo != nil
     let launch = SideChatLaunch(
       id: id, parentID: state.node.id, workingDirectory: state.workingDirectory,
       projectPath: state.projectPath, engine: main?.engine ?? nodSettings.current().engine,
       model: main?.model,
-      conversationID: main?.transcript.turns.isEmpty == false ? session?.conversationID : nil,
-      history: main?.transcript.history(goal: state.node.goal?.summary) ?? "")
+      conversationID: knowsMain && main?.transcript.turns.isEmpty == false
+        ? session?.conversationID : nil,
+      history: knowsMain ? main?.transcript.history(goal: state.node.goal?.summary) ?? "" : "")
     return .run { _ in
       try await sideChatClient.start(launch)
     } catch: { error, send in
@@ -629,7 +630,10 @@ private struct ClosedChatID: Hashable { var id: UUID }
 
 /// What makes a chat a side chat: how far it knows the main one.
 struct NodSideContext: Equatable, Sendable {
+  /// `nil` for a chat that was started empty.
   var knowsUpTo: Date?
+
+  var isSeparate: Bool { knowsUpTo == nil }
 
   /// "10:44", or with the day when that was not today.
   func moment(now: Date = Date()) -> String? {
@@ -673,6 +677,9 @@ struct NodSideMark: Equatable, Identifiable, Sendable {
 }
 
 extension NodChatFeature.State {
+  /// A side chat that says so, because the main chat it began from is another one.
+  var isBesideMainChat: Bool { side.map { !$0.isSeparate } ?? false }
+
   /// The first question, which is what tells one side chat from another.
   var sideTitle: String? {
     (transcript.turns.first?.prompt?.text ?? transcript.queued.first?.text).map {
@@ -698,10 +705,10 @@ extension AppFeature {
   }
 
   /// The loop itself is going, and everything in its side panel with it.
-  func endSidePanel(_ side: SidePanel) {
+  func endSidePanel(_ layout: TerminalLayout) {
     @Dependency(\.sideChatClient) var sideChatClient
     @Dependency(\.sideBrowserClient) var sideBrowserClient
-    sideChatClient.stop((side.openChats + side.closedChats).map(\.id))
-    sideBrowserClient.retire(side.tabs.filter { $0.kind == .browser }.map(\.id))
+    sideChatClient.stop(layout.chats.map(\.id))
+    sideBrowserClient.retire(layout.side.tabs.filter { $0.kind == .browser }.map(\.id))
   }
 }

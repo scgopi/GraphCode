@@ -285,13 +285,15 @@ extension LoopWorkspaceView {
       HStack(spacing: 4) {
         ForEach(Array(store.layout.tabs.enumerated()), id: \.element.id) { index, tab in
           TabPillView(
-            title: Self.agentTabTitle(
-              loopType: store.node.loopType,
-              backend: store.node.backend,
-              launchesAgent: tab.primary.launchesClaudeCode),
-            // Only the agent tab has a loop state to report — a plain shell is a shell.
+            title: tab.chat.map(store.state.chatTabTitle)
+              ?? Self.agentTabTitle(
+                loopType: store.node.loopType,
+                backend: store.node.backend,
+                launchesAgent: tab.primary.launchesClaudeCode),
+            // Only a tab with an agent has a state to report — a plain shell is a shell.
             // This is the fix for "a background tab asked a question and nothing said so".
-            state: tab.surfaces.contains(where: \.launchesClaudeCode) ? store.node.tabState : nil,
+            state: tab.chat.map(store.state.chatTabState)
+              ?? (tab.surfaces.contains(where: \.launchesClaudeCode) ? store.node.tabState : nil),
             isSelected: tab.id == store.layout.selectedTabID,
             shortcutHint: index < 9 ? "⌘\(index + 1)" : nil,
             onSelect: { store.send(.tabSelected(tab.id)) },
@@ -301,7 +303,7 @@ extension LoopWorkspaceView {
       }
       Spacer(minLength: 8)
       HStack(spacing: 2) {
-        if store.hasSidePanel, store.isChatTabSelected {
+        if store.hasSidePanel, store.isChatTabSelected || store.selectedChatTab != nil {
           tabBarToggle(
             "rectangle.split.2x1", isOn: store.splitChat != nil,
             help: store.splitChat == nil ? "Open a side chat (⌘D)" : "Close the side chat (⌘W)"
@@ -320,8 +322,15 @@ extension LoopWorkspaceView {
             store.send(.splitButtonTapped(direction: .vertical))
           }
         }
-        tabBarIconButton("plus", help: "New tab (plain shell)") {
-          store.send(.newTabButtonTapped)
+        if store.hasSidePanel {
+          NodNewTabButton(
+            opensChat: store.newTabIsChat,
+            onChat: { store.send(.newChatTabTapped) },
+            onTerminal: { store.send(.newTerminalTabTapped) })
+        } else {
+          tabBarIconButton("plus", help: "New tab (plain shell)") {
+            store.send(.newTabButtonTapped)
+          }
         }
         if store.hasSidePanel {
           tabBarToggle(
@@ -411,7 +420,9 @@ extension LoopWorkspaceView {
   /// One tab's panes, however many splits deep they go.
   @ViewBuilder
   private func paneContent(for tab: TabLayout) -> some View {
-    if isChat, store.nodRefusal == nil, tab.surfaces.contains(where: \.launchesClaudeCode) {
+    if let chat = tab.chat {
+      chatTab(chat)
+    } else if isChat, store.nodRefusal == nil, tab.surfaces.contains(where: \.launchesClaudeCode) {
       NodSplitView(store: store) {
         SplitTreeView(node: tab.root) { ref in surfaceView(tab: tab, ref: ref) }
       }
@@ -499,6 +510,29 @@ extension LoopWorkspaceView {
 
   private func isInFront(_ tab: TabLayout, _ ref: SurfaceRef) -> Bool {
     tab.id == store.layout.selectedTabID && ref.id == tab.focusedSurface.id && !store.isSideFocused
+  }
+
+  /// Its runtime starts with the pane, so one that nobody has looked at yet has none.
+  @ViewBuilder
+  private func chatTab(_ tab: SidePanelTab) -> some View {
+    let isSelected = tab.id == store.layout.selectedTabID
+    if !store.hasSidePanel {
+      Text("This chat is kept. It goes on when the project runs on this Mac again.")
+        .font(.system(size: 13))
+        .foregroundStyle(NodStyle.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(NodStyle.paneBackground)
+    } else if isSelected || store.sideChats[id: tab.id] != nil {
+      NodSideChatPane(
+        store: store, tab: tab,
+        ownFocus: NodPaneFocus(
+          isActive: isSelected && !store.isSideFocused, request: store.chatFocusRequests,
+          onFocused: {
+            if store.isSideFocused { store.send(.paneFocused(tabID: tab.id, surfaceID: tab.id)) }
+          }))
+    } else {
+      NodStyle.paneBackground
+    }
   }
 
   @ViewBuilder

@@ -131,7 +131,8 @@ struct NodComposerView: View {
     )
     .fixedSize(horizontal: false, vertical: true)
     .padding(.vertical, isDocked ? 0 : style.body.lineSpacing / 2)
-    .accessibilityLabel(store.side == nil ? "Message to Nod" : "Message to the side chat")
+    .accessibilityLabel(
+      store.state.isBesideMainChat ? "Message to the side chat" : "Message to Nod")
   }
 
   private var placeholder: String {
@@ -146,7 +147,7 @@ struct NodComposerView: View {
     case .stopped: return "Say what to do instead"
     default: break
     }
-    if store.side != nil { return "Ask the side chat" }
+    if store.state.isBesideMainChat { return "Ask the side chat" }
     return isNarrow ? "Ask Nod anything" : "Ask Nod, or tell it what to change"
   }
 
