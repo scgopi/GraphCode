@@ -93,6 +93,7 @@ public actor GraphStore {
   private let onGraphChanged: (@Sendable (LoopGraph) -> Void)?
   /// Must queue the save before it returns, so that saves land in the order this actor
   /// asked for them. The completion says whether it reached the disk.
+  private let onSave: (@Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void)?
   private let onSaveDurably: (@Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void)?
   private let onGraphEvent: (@Sendable (DaemonEvent) -> [UUID: DaemonWireEnvelope])?
   private let onConnectionFailure: (@Sendable (UUID) -> Void)?
@@ -313,6 +314,8 @@ public actor GraphStore {
   private var securedMail: SavedMail?
   /// Mail found in the file is kept and delivered even if the flag has since been turned off.
   private let loadedSavedMail: Bool
+  /// The newest post that is not yet in the file.
+  private var unsavedPost: Int?
   private var isClosed = false
   private let mailSaveDeadline: Duration
   private var unknownNotedAt: [UUID: Date] = [:]
@@ -488,6 +491,9 @@ public actor GraphStore {
     deliveryDeadline: Duration = .seconds(45),
     wakeTiming: WakeTiming = WakeTiming(),
     onGraphChanged: (@Sendable (LoopGraph) -> Void)? = nil,
+    onSave: (
+      @Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void
+    )? = nil,
     onSaveDurably: (
       @Sendable (LoopGraph, @escaping @Sendable (Bool) -> Void) -> Void
     )? = nil,
@@ -569,6 +575,7 @@ public actor GraphStore {
     writtenMail = savedMail
     // The daemon before may have died before the Mailroom was written, or either file flushed.
     securedMail = savedMail.isEmpty ? savedMail : nil
+    self.onSave = onSave
     self.onSaveDurably = onSaveDurably
     self.subGraphDepth = subGraphDepth
     self.remoteProjectPath = remoteProjectPath
@@ -895,6 +902,7 @@ public actor GraphStore {
     let reasons = strictReasons()
     guard hasSentStrictReasons || reasons != nil else { return }
     hasSentStrictReasons = false
+    _ = await savePosts()
     revision += 1
     let event = DaemonEvent.graphChanged(snapshotToSend())
     _ = await notifyClients(event, envelopes: onGraphEvent?(event) ?? [:])
@@ -3479,12 +3487,19 @@ public actor GraphStore {
       author: author, topic: trimmedTopic, body: trimmed)
     graph.mailroom = Mailroom.pruned(graph.mailroom + [post])
     if subGraphDepth == 0 { RelayApplication.current?.posted(post) }
+    if RelayApplication.current == nil, onSave != nil { unsavedPost = post.id }
     markRelayed()
     // The author's own log keeps a line — their next pass should know what they
     // already told the board, so it doesn't re-announce it.
     if let senderID, graph.nodes[id: senderID] != nil {
       recordMemory(
         senderID, "mailroom: posted #\(post.id)\(topicSuffix(post)) — \(post.body)")
+    }
+    // Nothing is awaited between the post and this: another command that saves in between
+    // would take the failure with it. And no watcher hears of a post that can still be lost.
+    if RelayApplication.current == nil, await !savePosts() {
+      announceError(
+        "posted, but not saved to disk: the note may be lost if graphcoded restarts")
     }
     await wakeMailroomWatchers(about: post)
   }
@@ -5098,14 +5113,29 @@ public actor GraphStore {
 
   private func persistGraph() {
     guard !isRetired else { return }
-    guard savesQueuedMail else {
-      onGraphChanged?(graph)
-      return
-    }
+    onGraphChanged?(graphToWrite())
+  }
+
+  private func graphToWrite() -> LoopGraph {
+    guard savesQueuedMail else { return graph }
     let mail = queuedMail
     writtenMail = mail
     if mail != securedMail { securedMail = nil }
-    onGraphChanged?(graph.carrying(mail))
+    return graph.carrying(mail)
+  }
+
+  /// Waits until every post is in the file. A client takes the first graph it sees after its
+  /// post for the answer, whichever command sent it, so none leaves here before that.
+  private func savePosts() async -> Bool {
+    guard let newest = unsavedPost, let onSave, !isRetired else { return true }
+    let attempt = DeliveryAttempt()
+    onSave(graphToWrite()) { saved in Task { await attempt.complete(saved) } }
+    let saved = await withDeadline(mailSaveDeadline) { await attempt.wait() } ?? false
+    if unsavedPost == newest { unsavedPost = nil }
+    if !saved {
+      DaemonLog.shared.record("post-save-failed", DaemonRequestContext.fields)
+    }
+    return saved
   }
 
   /// Puts the queue on the disk if it is not already there, and says whether it is.
@@ -6417,6 +6447,7 @@ public actor GraphStore {
   // MARK: - Broadcast
 
   private func broadcast() async {
+    _ = await savePosts()
     let started = Date()
     persistGraph()
     DaemonLog.shared.record(
@@ -6478,6 +6509,7 @@ public actor GraphStore {
   /// Sends a presence delta to clients that understand it and a same-revision snapshot
   /// to legacy v1 clients. V2 clients use the replay envelope for the delta.
   private func notifyClients(nodesChanged nodes: [LoopNode]) async {
+    _ = await savePosts()
     revision += 1
     let started = Date()
     let delta = DaemonEvent.nodesChanged(

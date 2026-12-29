@@ -410,6 +410,17 @@ describe("an engine whose provider decides", () => {
   });
 });
 
+describe("a step the person already allowed once", () => {
+  const isAllowed = { mode: "ask", isAllowed: true } as const;
+  test.each([
+    ["make", {}, "allow"],
+    ["make", { shell: "never" }, "deny"],
+    ["curl https://example.com", { network: "never" }, "deny"],
+  ] as const)("%s with %o: %s", async (command, settings, verdict) => {
+    expect(await gate(settings).gate.check({ kind: "shell", command }, isAllowed)).toMatchObject({ verdict });
+  });
+});
+
 describe("a link to something that is not there yet", () => {
   const links: [string, Record<string, string>, string][] = [
     ["leads out of the project", { "project/a": "../out/new.txt" }, "out/new.txt"],
