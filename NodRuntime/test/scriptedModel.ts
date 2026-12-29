@@ -7,11 +7,13 @@ export const review = (outcome: "allow" | "deny", rationale = `It says ${outcome
 /** One step after the other. Codex drops an answer when a note comes while it is written, and asks anew: that step comes again. */
 export function inOrder(steps: Step[]) {
   let next = 0;
-  let last: { index: number; isCall: boolean } | undefined;
+  let isKept = (_: any) => true;
   return (request: any, index: number): Step => {
-    if (last?.isCall && !request.input.some(({ call_id }: any) => call_id === `call${last!.index}`)) next--;
+    if (!isKept(request)) next--;
     const step = steps[next++] ?? { say: "done" };
-    last = { index, isCall: "run" in step };
+    if ("run" in step) isKept = ({ input }) => input.some(({ call_id }: any) => call_id === `call${index}`);
+    else if ("say" in step) isKept = ({ input }) => input.some(({ role, content }: any) => role === "assistant" && content.some(({ text }: any) => text === step.say));
+    else isKept = () => true;
     return step;
   };
 }

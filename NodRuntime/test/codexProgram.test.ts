@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<Step>), person?: Person, options: Parameters<typeof chat>[2] & { home?: string; before?: (home: string) => void; judge?: (request: any, index: number) => Step } = {}) {
-  const model = scriptedModel(typeof steps === "function" ? steps : (_, index) => steps[index] ?? { say: "done" }, options.judge);
+  const model = scriptedModel(typeof steps === "function" ? steps : inOrder(steps), options.judge);
   const { home = folder("nod-codex-"), before, judge: _, ...rest } = options;
   before?.(home);
   const make = () =>
@@ -315,7 +315,7 @@ describe.skipIf(!fits)("the real Codex", () => {
 describe.skipIf(!fits)("the real Codex in Auto", () => {
   const auto = { editsInWorktree: "auto" as const };
   const quiet: Person = { hunk: () => undefined };
-  const inAuto = (steps: Step[], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(inOrder(steps), person, { settings: auto, ...options });
+  const inAuto = (steps: Step[], options: Parameters<typeof codex>[2] = {}, person: Person = quiet) => codex(steps, person, { settings: auto, ...options });
   async function go(c: ReturnType<typeof codex>) {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
