@@ -315,6 +315,8 @@ export class CodexEngine extends InstalledEngine {
   private async say(text: string, attachments: NodAttachment[] = []): Promise<void> {
     const { active } = this;
     if (!active) return;
+    // The system may have cleared it. Codex was told one name when it started, so another folder is of no use.
+    if (this.temporaryFolder !== this.start_.temporaryFolder?.()) this.temporaryFolder = undefined;
     const begin = async (approvals: Approvals) => {
       active.approvals = approvals;
       const { turn } = await this.call("turn/start", {
