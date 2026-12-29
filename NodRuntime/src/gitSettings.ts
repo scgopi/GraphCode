@@ -133,7 +133,9 @@ function foldersOf(root: string, parent: string | undefined): { own: string; com
   const common = textOf(join(own, "commondir"))?.trim();
   const back = textOf(join(own, "gitdir"))?.trim();
   if (!common || !back || real(isAbsolute(back) ? back : resolve(own, back)) !== real(dot)) return undefined;
-  return { own, common: resolve(own, common) };
+  const folders = { own, common: resolve(own, common) };
+  // A folder that only says it belongs to a repository could move that one's branches.
+  return dirname(real(own)) === join(real(folders.common), "worktrees") ? folders : undefined;
 }
 
 /** Whether both are worktrees of one repository, which has to name each of them itself. */
@@ -156,17 +158,21 @@ export function hooksBehindCommit(root: string, git: string, env: Record<string,
       .flatMap((folder) => (existsSync(folder) ? readdirSync(folder) : []))
       .find((name) => !name.endsWith(".sample"));
     if (hook) return `it has the hook ${hook}`;
-    const elsewhere = spawnSync(git, ["config", "--get", "core.hooksPath"], { cwd: root, env, timeout: 5000 });
-    // 1 says that nobody set it.
-    return elsewhere.status === 1 ? undefined : "its hooks may lie elsewhere";
+    const elsewhere = spawnSync(git, ["config", "--get-regexp", "^(core\\.hookspath$|hook\\.)"], { cwd: root, env, timeout: 5000 });
+    // 1 says that nobody set any.
+    return elsewhere.status === 1 ? undefined : "its settings may name hooks";
   } catch {
     return "its hooks cannot be read";
   }
 }
 
-/** A worktree beside the main one, which is where a loop works. */
-export function isLinkedWorktree(root: string): boolean {
-  return lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile() === true;
+/** The branch a worktree is on, by its short name. */
+export function branchOf(root: string): string | undefined {
+  try {
+    return /^ref: refs\/heads\/(.+?)\n?$/.exec(readFileSync(join(foldersOf(root, undefined)!.own, "HEAD"), "utf8"))?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 /** The person's own choices, and none that would lead git to other settings or another repository. */
