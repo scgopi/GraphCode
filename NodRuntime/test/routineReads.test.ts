@@ -10,7 +10,7 @@ import { exactly, matchesAllowlist, PermissionGate } from "../src/permissions";
 import { holdsPrivatePlaces, touchesPrivate } from "../src/privatePlaces";
 import type { NodEventRecord } from "../src/protocol";
 import { programsBehindGit, repositoriesInIndex, repositoryAt } from "../src/gitSettings";
-import { routineRead } from "../src/routineReads";
+import { routineRead, routineWork } from "../src/routineReads";
 import { defaultSettings } from "../src/settings";
 import { plainParts } from "../src/shellLine";
 import { tick } from "./fakeEngine";
@@ -89,7 +89,7 @@ const hostile = [
   // More than one command in what looks like one.
   "ls; rm a.txt", "ls && touch x", "ls & touch x", "ls\ntouch x", "ls | tee x", "ls || touch x", "ls |& tee x", "cat a.txt\r\ntouch x", "git status;touch x", "ls `touch x`", "ls $(touch x)", 'cat "$(touch x)"', 'echo "`touch x`"', "cat <(touch x)", "ls >(tee x)", "(touch x)", "{ touch x; }", "! touch x",
   // Words that are not what they look like.
-  "ls\u00a0-la", "ls\u2003; touch x", "l\u200bs", "cat a.txt \u202e", "$'ls'", "l$x", "=ls", "ls # hidden\ntouch x", "'ls' 'a' \\\ntouch", "alias ls=touch; ls x", "eval ls", "exec ls", "ls() { touch x; }; ls",
+  "ls\u00a0-la", "ls\u2003; touch x", "l\u200bs", "cat a.txt \u202e", "$'ls'", "l$x", "=ls", "ls # hidden\ntouch x", "'ls' 'a' \\\n; touch x", "alias ls=touch; ls x", "eval ls", "exec ls", "ls() { touch x; }; ls",
   // Writing.
   "cat a.txt > b", "cat a.txt >> b", "cat a.txt >| b", "cat a.txt 2>err", "cat a.txt >/dev/nullx", "cat a.txt &>b", "sort -o a.txt a.txt", "sort a.txt --output=a.txt", "uniq a.txt b", "xxd a.txt b", "sed -i s/a/b/ a.txt", "sed -n 'w x' a.txt", "sed -n '1p;w x' a.txt", "find . -delete", "find . -exec touch {} +", "find . -fprint x", "find . -okdir touch x",
   "plutil -convert xml1 Info.plist", "plutil -extract A xml1 Info.plist", "plutil -extract A xml1 -o x Info.plist", "plutil -replace A -string x Info.plist", "defaults write com.x a b", "defaults read", "defaults read com.apple.Safari", "codesign -s - a.txt", "codesign -d --entitlements x a.txt", "codesign -d --extract-certificates a.txt", "codesign --remove-signature a.txt", "spctl --master-disable", "spctl --add a.txt", "date 0101", "hostname x", "sysctl kern.maxproc=1", "jq -n 'env'", "jq -n '$ENV'",
@@ -104,7 +104,7 @@ const hostile = [
   "cat clouds/../access_tokens.db", "strings clouds/../access_tokens.db", "cat pages/../../Safari/History.db", "cat ./pages/.././../Safari/History.db", "cd pages && cat ../../Safari/History.db", "cd pages/.. && ls", "cd pages && cd .. && cat a.txt", "ls src/..",
   "rg -L SECRET sub", "rg --follow SECRET .", "rg -nL SECRET sub", "grep -rS SECRET sub", "grep -R SECRET sub", "grep --dereference-recursive SECRET sub", "diff -r src sub", "diff --recursive src sub", "find -L sub -name x", "find sub -follow", "ls -RL sub",
   "graphcode projects",
-  "gh pr view", "gh pr view 12", "gh pr view 12 --web --json title", "gh pr view 12 --json title --web", "gh pr view 12 --json title -q env", "gh pr view 12 --json title --jq env.GH_TOKEN", "gh pr view 12 --json title --template x", "gh pr view --json title -R a/b", "gh pr view a/b#1 --json title", "gh pr view https://example.com/a/b/pull/1 --json title", "gh pr view main --json title", "gh pr diff 12", "gh pr list --json title", "gh pr edit 12 --title x", "gh pr merge 12", "gh pr close 12", "gh api user", "gh auth token", "cd ../other && gh pr view 12 --json title", "cd fixture && gh pr view 12 --json title",
+  "gh pr view", "gh pr view 12", "gh pr view 12 --web --json title", "gh pr view 12 --json title --web", "gh pr view 12 --json title -q env", "gh pr view 12 --json title --jq env.GH_TOKEN", "gh pr view 12 --json title --template x", "gh pr view --json title -R a/b", "gh pr view a/b#1 --json title", "gh pr view https://example.com/a/b/pull/1 --json title", "gh pr view main --json title", "gh pr diff 12", "gh pr checks 12 --web", "gh pr checks 12 --watch", "gh pr checks main", "sleep 99999", "git rev-parse HEAD^{/x}", "git rev-parse ^{tree}{a,b}", "gh pr list", "gh pr list --search x --json title", "gh pr list --json title -R a/b", "gh pr edit 12 --title x", "gh pr merge 12", "gh pr close 12", "gh api user", "gh auth token", "cd ../other && gh pr view 12 --json title", "cd fixture && gh pr view 12 --json title",
   // Every file of a folder may hold one that is named like an option.
   "cat *", "sort *.txt",
 ];
@@ -155,8 +155,73 @@ describe("another worktree of the project", () => {
   });
 });
 
+describe("everyday work in the project", () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
+  const folderOf = join(root, "everyday");
+  const side = `${folderOf}/worktrees/side`;
+  mkdirSync(folderOf);
+  git(folderOf, "init", "-q");
+  git(folderOf, "-c", "user.name=n", "-c", "user.email=n@n", "commit", "-q", "--allow-empty", "-m", "one");
+  git(folderOf, "worktree", "add", "-q", side);
+  file(join(side, "src/a.ts"));
+  file(join(folderOf, "a.ts"));
+  symlinkSync(home, join(folderOf, "out"));
+  const gitEnv = { PATH: "/usr/bin:/bin", HOME: home };
+  const does = (line: string, worktree = folderOf, more = {}) => routineWork(line, { worktree, projectPath: folderOf, home, env: gitEnv, ...more });
+
+  const fine = [
+    `git -C ${side} add src/a.ts`, `git -C ${side} add -- src/a.ts src/gone.ts`, `git -C ${side} add \\\n  src/a.ts \\\n  src/b.ts && \\\ngit -C ${side} diff --cached --stat`,
+    `git -C ${side} commit -s -m "Say what it does" -m "More words; and (these) too"`,
+    `cd ${side} && git commit -qm "Two lines\nof words"`, `git -C ${folderOf} worktree add -b fix/new ${folderOf}/worktrees/new origin/main`,
+  ];
+
+  test("marking named files, a commit with its message and a new worktree run by rule", () => {
+    expect(fine.filter((line) => does(line) === undefined)).toEqual([]);
+  });
+
+  test("is no reading, so it does not count while planning", () => {
+    expect(fine.filter((line) => routineRead(line, { worktree: folderOf, projectPath: folderOf, home, env: gitEnv }) !== undefined)).toEqual([]);
+  });
+
+  test("whatever takes more with it, throws away, skips a check or opens an editor is asked about", () => {
+    const asked = [
+      `git -C ${side} add .`, `git -C ${side} add -A`, `git -C ${side} add src`, `git -C ${side} add -f src/a.ts`, `git -C ${side} add '*.ts'`, `git -C ${side} add ':(top)a.ts'`, `git -C ${side} add`,
+      `git -C ${side} commit`, `git -C ${side} commit -s`, `git -C ${side} commit --amend -m x`, `git -C ${side} commit -am x`, `git -C ${side} commit --no-verify -m x`, `git -C ${side} commit -m x src/a.ts`, `git -C ${side} commit -F x`, `git -C ${side} commit -m "$(id)"`,
+      `git -C ${side} push`, `git -C ${side} commit -m x && git push`, `git -C ${side} reset --hard`, `git -C ${side} checkout main`,
+      `git -C ${folderOf} worktree add ${folderOf}/worktrees/new`, `git -C ${folderOf} worktree add -B main ${folderOf}/worktrees/new`, `git -C ${folderOf} worktree add -b x ${root}/elsewhere`, `git -C ${folderOf} worktree add -b x ${folderOf}/out/new`, `git -C ${folderOf} worktree add -b x ${folderOf}/.git/new`, `git -C ${folderOf} worktree add -b x ${side}`, `git -C ${folderOf} worktree add -f -b x ${folderOf}/worktrees/new`, `git -C ${folderOf} worktree remove ${side}`,
+    ];
+    expect(asked.filter((line) => does(line) !== undefined)).toEqual([]);
+  });
+
+  test("stays out of the main checkout, when the chat works in a worktree", () => {
+    expect(does("git add a.ts")).toBeDefined();
+    expect(does(`git -C ${folderOf} add a.ts`, side)).toBeUndefined();
+    expect(does(`git -C ${folderOf} commit -m x`, side)).toBeUndefined();
+  });
+
+  test("a hook is asked about, wherever it lies", () => {
+    file(join(folderOf, ".git/hooks/pre-commit"), "x");
+    expect(fine.filter((line) => does(line) !== undefined)).toEqual([]);
+    rmSync(join(folderOf, ".git/hooks/pre-commit"));
+    const other = join(root, "home-with-hooks");
+    file(join(other, ".gitconfig"), "[core]\n\thooksPath = .githooks\n");
+    expect(fine.filter((line) => does(line, folderOf, { env: { ...gitEnv, HOME: other } }) !== undefined)).toEqual([]);
+    expect(fine.filter((line) => does(line) === undefined)).toEqual([]);
+  });
+});
+
+describe("a line that is read in parts", () => {
+  test("may turn an answer around, go on in the next line, or hand over what a read printed", () => {
+    for (const line of ["! rg x src", "cd src && ! rg x . && ls", "git rev-parse HEAD HEAD^{tree}", "rg x \\\n  src", "diff -u <(git show HEAD:a.txt) a.txt", "git diff a.txt || diff <(cat a.txt) <(cat src/a.ts)"]) expect([line, read(line) !== undefined]).toEqual([line, true]);
+  });
+
+  test("is asked about for anything else in those places", () => {
+    for (const line of ["! rm a.txt", "!rm a.txt", "rg x \\\n  && rm a.txt", "diff <(rm a.txt) a.txt", "diff <(cat a.txt; rm a.txt) a.txt", "diff <(cat ~/.ssh/config) a.txt", "<(cat a.txt)", "diff <(cat $(id)) a.txt", "cd ../other && diff <(git show HEAD:a) a.txt", "tee >(cat) a.txt", "cat a.txt > <(cat a.txt)"]) expect([line, read(line)]).toEqual([line, undefined]);
+  });
+});
+
 describe("a pull request of the project", () => {
-  const lines = ["gh pr view 12 --json title,state", "gh pr view --json statusCheckRollup", "gh pr view 12 --json title 2>&1 | head -5"];
+  const lines = ["gh pr view 12 --json title,state", "gh pr view --json statusCheckRollup", "gh pr view 12 --json title 2>&1 | head -5", "gh pr list --limit 3 --state merged --json number,title", "sleep 12 && gh pr checks 12", "gh pr checks"];
   test("is looked at without a question", async () => {
     for (const line of lines) expect([line, await decided(line)]).toMatchObject([line, { decision: "allow", by: "rule" }]);
   });

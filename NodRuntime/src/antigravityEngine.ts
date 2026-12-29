@@ -657,7 +657,7 @@ function intentOf(tool: string, args: Params, cwd: string): ToolRequest["intent"
     case "ask_question":
       return undefined;
     case "run_command":
-      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd) };
+      return commandProblem(args) ?? { kind: "shell", command: commandIn(args, cwd), cwd };
     case "manage_task":
       return ["list", "status", "kill"].includes(args.Action) ? undefined : "Nod does not let you type into a running command. Start it again with what it needs.";
   }

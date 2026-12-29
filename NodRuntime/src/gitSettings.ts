@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 /**
@@ -143,6 +144,29 @@ export function isSameRepository(one: string, other: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Why a commit here might start a program: git looks for hooks in the repository, or where a setting says. */
+export function hooksBehindCommit(root: string, git: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  try {
+    const folders = foldersOf(root, undefined);
+    if (!folders) return "its .git leads somewhere else";
+    const hook = [folders.own, folders.common]
+      .map((folder) => join(folder, "hooks"))
+      .flatMap((folder) => (existsSync(folder) ? readdirSync(folder) : []))
+      .find((name) => !name.endsWith(".sample"));
+    if (hook) return `it has the hook ${hook}`;
+    const elsewhere = spawnSync(git, ["config", "--get", "core.hooksPath"], { cwd: root, env, timeout: 5000 });
+    // 1 says that nobody set it.
+    return elsewhere.status === 1 ? undefined : "its hooks may lie elsewhere";
+  } catch {
+    return "its hooks cannot be read";
+  }
+}
+
+/** A worktree beside the main one, which is where a loop works. */
+export function isLinkedWorktree(root: string): boolean {
+  return lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile() === true;
 }
 
 /** The person's own choices, and none that would lead git to other settings or another repository. */
