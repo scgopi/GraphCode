@@ -235,10 +235,10 @@ describe("the real Claude Code", () => {
   test("lists its models and their levels without a key, a message or a request", async () => {
     const engine = new ClaudeEngine({ configDir: folder("nod-claude-") });
     const listed = Object.fromEntries((await engine.listModels()).map(({ id, levels }) => [id, levels]));
-    expect(listed).toMatchObject({ opus: efforts, sonnet: efforts, haiku: [] });
+    expect(listed).toMatchObject({ opus: efforts, sonnet: efforts, haiku: efforts });
   });
 
-  test("gets Medium, then the picked level, then none for Haiku", async () => {
+  test("gets Medium, then the picked level, then none for a model without levels", async () => {
     const { model, engine } = claude();
     const c = engineChat(engine, undefined, { model: "sonnet" });
     closing.push(() => c.runtime.close());
@@ -247,7 +247,7 @@ describe("the real Claude Code", () => {
     await c.runtime.handle({ type: "setEffort", effort: "max" });
     c.runtime.send("two", "queue");
     await c.runtime.whenIdle();
-    await c.runtime.handle({ type: "setModel", model: "haiku" });
+    await c.runtime.handle({ type: "setModel", model: "claude-haiku-4-5" });
     c.runtime.send("three", "queue");
     await c.runtime.whenIdle();
     const levels = ["one", "two", "three"].map((text) => model.requests.findLast((request) => humanWords(request).at(-1) === text)?.output_config?.effort);

@@ -64,7 +64,7 @@ async function claudeOptions(cwd = folder()) {
     asked,
     before: async (tool: string, input = {}) =>
       ((await options!.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input } as never, undefined, { signal })) as any).hookSpecificOutput,
-    use: (tool: string, input = {}) => options!.canUseTool!(tool, input, { signal } as never),
+    use: (tool: string, input = {}) => options!.canUseTool!(tool, input, { signal, decisionReason: "GraphCode Nod reviews this tool call" } as never),
   };
 }
 
@@ -97,7 +97,7 @@ describe("Claude", () => {
   test("offers only tools that Nod knows", async () => {
     const c = claude([]);
     await c.said();
-    const known = ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Write"];
+    const known = ["Agent", "AskUserQuestion", "Bash", "DeferredToolPlaceholder", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Write"];
     const offered = c.model.requests.find((request) => request.tools?.length > 5).tools.map(({ name }: any) => name);
     expect(offered.filter((name: string) => !known.includes(name) && !name.startsWith("mcp__graphcode__"))).toEqual([]);
     expect(offered).toEqual(expect.arrayContaining(["Bash", "Edit", "Read", "Write"]));
@@ -124,7 +124,7 @@ describe("Claude", () => {
     const { before, use, asked } = await claudeOptions();
     expect(await before("ReadMcpResourceTool")).toMatchObject({ permissionDecision: "ask" });
     await use("ReadMcpResourceTool", { server: "docs", uri: "x" });
-    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" } }]);
+    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" }, provider: { mode: "ask" } }]);
   });
 
   test("a helper gets no rules of its own", async () => {

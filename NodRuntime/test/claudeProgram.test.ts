@@ -492,6 +492,54 @@ describe("Claude's own Auto", () => {
     expect(c.has("a")).toBe(false);
   });
 
+  describe("told to Claude Code", () => {
+    async function told() {
+      const opened: any[] = [];
+      const modes: string[] = [];
+      let end = () => {};
+      const query = (({ options }: any) => {
+        opened.push(options);
+        const ended = new Promise<void>((resolve) => (end = resolve));
+        return Object.assign((async function* () { await ended; })(), { close() {}, setPermissionMode: async (mode: string) => (modes.push(mode), { mode }) });
+      }) as never;
+      const engine = new ClaudeEngine({ apiKey: "k", configDir: folder(), query });
+      await engine.start({ cwd: folder() });
+      const asked: string[] = [];
+      const run = () => void engine.runTurn("go", [], { authorize: async ({ intent }: any) => (asked.push(intent.kind), { allow: true, next: "provider" }) } as never);
+      const before = async (tool_name: string, more = {}) =>
+        ((await opened.at(-1).hooks.PreToolUse[0].hooks[0]({ hook_event_name: "PreToolUse", permission_mode: "auto", tool_name, tool_input: { command: "x" }, tool_use_id: "1", ...more }, undefined, { signal: new AbortController().signal })) as any).hookSpecificOutput;
+      return { engine, opened, modes, asked, run, before, end: () => end() };
+    }
+
+    test("its Auto asks when it cannot check, and Nod's look comes first", async () => {
+      const { opened, run, before, asked } = await told();
+      expect(opened[0]).toMatchObject({ permissionMode: "default", askWhenAutoModeCannotCheck: true });
+      expect(await before("Bash")).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: "No turn is running." });
+      run();
+      expect(await before("Bash")).toBeUndefined();
+      expect(asked).toEqual(["shell"]);
+      for (const tool of ["SomethingNew", "DeferredToolPlaceholder"]) expect(await before(tool)).toMatchObject({ permissionDecision: "deny" });
+    });
+
+    test("only a helper hands in a report unasked", async () => {
+      const { run, before } = await told();
+      run();
+      expect(await before("SubagentHandback", { agent_id: "a" })).toBeUndefined();
+      expect(await before("SubagentHandback")).toMatchObject({ permissionDecision: "deny" });
+    });
+
+    test("it hears of each change, and starts again the way it was", async () => {
+      const { engine, opened, modes, run, end } = await told();
+      await engine.setApprovals("auto");
+      end();
+      await Bun.sleep(20);
+      run();
+      expect(opened.map(({ permissionMode }) => permissionMode)).toEqual(["default", "auto"]);
+      await engine.setApprovals("ask");
+      expect(modes).toEqual(["auto", "default"]);
+    });
+  });
+
   test("a tool Nod does not know is refused", async () => {
     const c = await said(inAuto([call("CronCreate", { cron: "* * * * *", prompt: "x" }), call("SubagentHandback", { message: "x" })]));
     expect(toolAnswers(c.model.requests.at(-1))).toEqual(Array(2).fill(expect.stringContaining("No such tool available")));

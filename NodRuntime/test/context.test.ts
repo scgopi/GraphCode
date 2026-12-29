@@ -42,7 +42,7 @@ describe("how full a Claude chat is", () => {
   });
 
   test("is measured against the window of a model that was just chosen", async () => {
-    const { c } = await claude("haiku", () => ({ say: "ok", tokens: { input: 150_000 } }));
+    const { c } = await claude("claude-haiku-4-5", () => ({ say: "ok", tokens: { input: 150_000 } }));
     await c.say("MAIN one");
     expect(used(c).at(-1)).toBeCloseTo(0.75, 2);
     await c.runtime.handle({ type: "setModel", model: "sonnet" });
@@ -68,7 +68,7 @@ describe("how full a Claude chat is", () => {
   });
 
   test("is right at once after it was shortened", async () => {
-    const { c, summaries } = await claude("haiku", () => ({ say: "ok", tokens: { input: 194_000 } }));
+    const { c, summaries } = await claude("claude-haiku-4-5", () => ({ say: "ok", tokens: { input: 194_000 } }));
     await c.say("MAIN one");
     expect(summaries()).toBe(1);
     expect(c.of("compacted")).toHaveLength(1);
