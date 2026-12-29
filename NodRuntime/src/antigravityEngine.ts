@@ -5,7 +5,7 @@ import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravity
 import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
-import type { EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
+import type { Approvals, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
@@ -43,6 +43,7 @@ interface Running {
 
 export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
+  readonly readsByRule = true;
   readonly canFork = true;
   readonly waitsForPerson = true;
   private running?: Running;
@@ -439,7 +440,7 @@ export class AntigravityEngine extends AcpEngine {
     const intent = intentOf(tool, args, this.start_.cwd);
     if (typeof intent === "string") return intent;
     if (intent) {
-      const verdict = await turn.callbacks.authorize({ intent });
+      const verdict = await turn.callbacks.authorize({ intent, provider: IN_ASK });
       if (!verdict.allow) return this.refused(verdict);
       if (intent.kind === "shell") {
         turn.commandsSince ??= Date.now();
@@ -460,7 +461,7 @@ export class AntigravityEngine extends AcpEngine {
     }
     if (isGuarded(edit.path, this.running!.home.path)) return "Nod does not let you change this file: it decides what may run without asking.";
     const before = readOr(edit.path);
-    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edit.path }, edits: [edit] });
+    const verdict = await turn.callbacks.authorize({ intent: { kind: "edit", path: edit.path }, edits: [edit], provider: IN_ASK });
     if (!verdict.allow) return this.refused(verdict);
     if (readOr(edit.path) !== before) return "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
     this.approved.set(id, { args, edit });
@@ -531,6 +532,10 @@ export class AntigravityEngine extends AcpEngine {
     if (id === "model") this.model = value;
   }
 
+  async setApprovals(approvals: Approvals): Promise<string | undefined> {
+    return approvals === "auto" ? NO_AUTO : undefined;
+  }
+
   async setModel(model: string): Promise<void> {
     if (!this.isReady) this.model = model;
     else {
@@ -578,6 +583,8 @@ const MAY_STILL_RUN =
   "Antigravity is gone, and Nod could not find out whether a command it started still runs. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const REFUSALS =
   'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
+const IN_ASK = { mode: "ask" } as const;
+const NO_AUTO = "Antigravity's own Auto does not work in GraphCode yet, so this chat stays on Ask. Commands that only read still run without a question.";
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>

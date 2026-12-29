@@ -349,17 +349,18 @@ describe("what it may do", () => {
     expect(c.of("permissionAsked")).toEqual([]);
   });
 
-  test("a command in another folder is asked about with that folder, also one that is allowed here", async () => {
+  test("a command in another folder is asked about with that folder, also one that is always allowed here", async () => {
     const other = folder("it's other ");
     const turn = new Function(`return async ({ tool, say, cwd }) => {
+      await tool("c0", "run_command", { CommandLine: "npm test", Cwd: cwd });
       await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd });
       await tool("c2", "run_command", { CommandLine: "npm test", Cwd: ${JSON.stringify(other)} });
       say("done");
     }`)() as AgyStandIn["turn"];
-    const c = await said(agy({ turn }, allow, { settings: { shellAllowlist: ["npm test"] } }));
+    const c = await said(agy({ turn }, { permission: () => "alwaysAllow" }, { settings: { shellAllowlist: ["npm *"] } }));
     const asked = `cd '${other.replaceAll("'", `'\\''`)}' && npm test`;
-    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual([asked]);
-    expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", expect.stringContaining("cd '")]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test", asked]);
+    expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", "npm test", expect.stringContaining("cd '")]);
   });
 
   test("a call of another conversation gets nothing", async () => {
@@ -542,10 +543,48 @@ describe("a turn", () => {
     expect(outputs).toEqual({ c1: "There is no tool one.", c2: "There is no tool two.", c3: "There is no tool three.", c4: "" });
   });
 
-  test("on Auto the question says that Auto cannot judge with Antigravity", async () => {
-    const c = agy({ turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch a" }) }, allow, { settings: { editsInWorktree: "auto" } });
+  test("with Auto switched on the chat stays on Ask, and says so once", async () => {
+    const c = agy({ turn: async ({ tool, say, cwd }) => {
+      await tool("c1", "run_command", { CommandLine: "touch a" });
+      await tool("c2", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true });
+      say("done");
+    } }, { ...allow, hunk: () => "reject" }, { settings: { editsInWorktree: "auto" } });
     await said(c);
-    expect(c.of("permissionAsked")[0]?.reason).toBe("With Antigravity, Auto asks you about everything that no fixed rule settles.");
+    await c.say("again");
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch a"]);
+    expect(c.of("hunkStaged").map((hunk) => hunk.autoAccepted)).toEqual([false, false]);
+    expect(c.has("a.txt")).toBe(false);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("stays on Ask")]);
+  });
+
+  test("in Ask it says nothing about Auto, and a plain read is asked about", async () => {
+    const c = await said(agy({ turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "ls" }) }, allow, { settings: { editsInWorktree: "reviewHunks" } }));
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["ls"]);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  test("with Auto switched on, no rule goes over never, a private place or another folder", async () => {
+    const turn: AgyStandIn["turn"] = async ({ tool, say }) => {
+      for (const [i, CommandLine] of ["ls", "cat ~/.ssh/config", "cd .. && git status"].entries()) await tool(`c${i}`, "run_command", { CommandLine });
+      say("done");
+    };
+    const c = await said(agy({ turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto" } }));
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["cat ~/.ssh/config", "cd .. && git status"]);
+    const never = await said(agy({ turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", shell: "never" } }));
+    expect(never.of("permissionDecided")).toEqual([]);
+    expect(never.of("permissionAsked")).toEqual([]);
+  });
+
+  test("while it plans with Auto switched on, looking around asks nothing and the rest is refused", async () => {
+    const c = agy({ turn: async ({ tool, say }) => {
+      await tool("c1", "run_command", { CommandLine: "ls" });
+      await tool("c2", "run_command", { CommandLine: "touch a" });
+      say("done");
+    } }, allow, { settings: { editsInWorktree: "auto" } });
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await said(c);
+    expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
+    expect(c.of("permissionAsked")).toEqual([]);
   });
 
   const { leave } = AntigravityHome.prototype;

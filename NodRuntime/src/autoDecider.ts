@@ -53,11 +53,8 @@ export async function decideAutomatically(
     needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
-  const read = request.kind === "shell" ? routineRead(request.subject, request) : undefined;
-  if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
-  if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
-    return { decision: "allow", reason: "Reads this project's GraphCode mail." };
-  }
+  const read = request.kind === "shell" ? knownRead(request.subject, request) : undefined;
+  if (read) return { decision: "allow", reason: read };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const answer = await Promise.race([
@@ -72,6 +69,14 @@ export async function decideAutomatically(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Why a command runs by rule, or undefined when it is not known to only read. */
+export function knownRead(command: string, at: ReadContext): string | undefined {
+  if (needsHuman("shell", command, at)) return undefined;
+  const read = routineRead(command, at);
+  if (read) return `By rule, it only reads: ${read}.`;
+  return at.projectPath && isOwnMailRead(command, at.projectPath) ? "Reads this project's GraphCode mail." : undefined;
 }
 
 const privateReason = (word: string) => `“${word.length > 80 ? `${word.slice(0, 79)}…` : word}” can hold sign-ins or other private data.`;

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
+import { decideAutomatically, isPlainRead, isProtected, knownRead, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { Approvals, ProviderReview } from "./engine";
 import type { EventLog } from "./eventLog";
 import { onlySendsMessages } from "./graphcodeLine";
@@ -62,6 +62,8 @@ export interface GateOptions {
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
   readsFreely?: () => boolean;
+  /** Whether Nod's own rules let a plain read run, for a provider whose Auto is not to be had. */
+  readsByRule?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
 }
@@ -115,7 +117,7 @@ export class PermissionGate {
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
       };
     }
-    if (provider) return this.followProvider(intent, provider, settings);
+    if (provider) return this.followProvider(intent, provider, settings, shell);
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -158,7 +160,7 @@ export class PermissionGate {
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
@@ -173,6 +175,11 @@ export class PermissionGate {
       const canKeep = intent.kind === "shell" || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
+      const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownRead(subject, { ...this.options, ...shell }) : undefined;
+      if (read) {
+        this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
+        return { verdict: "allow" };
+      }
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };

@@ -230,6 +230,7 @@ export class NodRuntime {
       worktree: cwd,
       planning: () => this.mode === "plan",
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
+      readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       unattended: this.unattended,
       log,
