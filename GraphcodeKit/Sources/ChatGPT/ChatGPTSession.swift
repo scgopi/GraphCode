@@ -455,8 +455,8 @@
 
     static func code(_ text: String) -> String { isCode(text) ? text : "no reason given" }
 
-    /// A code is shown and logged, so nothing that could be a token may pass: only short words
-    /// in small letters, and no more digits than a version needs.
+    /// A code is shown and logged, so what looks like a token may not pass: only short words in
+    /// small letters, and no more digits than a version needs.
     private static func isCode(_ text: String) -> Bool {
       let digits = UInt8(ascii: "0")...UInt8(ascii: "9")
       let letters = UInt8(ascii: "a")...UInt8(ascii: "z")

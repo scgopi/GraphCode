@@ -18,7 +18,7 @@ private actor StandIn {
   private(set) var revoked: [Fields] = []
   private var nonce = ""
   private var challenge = ""
-  private var valid: Set<String> = []
+  var valid: Set<String> = []
   private var counter = 0
 
   var subject = "person-1"
@@ -338,6 +338,27 @@ private struct Rig {
     #expect(await rig.openAI.pages.count == before + 1)
     #expect(await rig.openAI.pages.last?["client_id"] == "dynamic_agent_client")
     #expect(rig.record?.registration?.subject == "person-2")
+  }
+
+  @Test func aSignInKeptByBeta5StaysSignedIn() async throws {
+    let written =
+      #"{"pendingClientID":"oaiapp_9","hostID":"urn:uuid:1","session":{"accessToken":"access-0","#
+      + #""idToken":"id-0","refreshToken":"refresh-0","expiresAt":9000000000,"scopes":"#
+      + #"["chatgpt.tokens.use.direct","openid"]},"registration":{"subject":"person-1","#
+      + #""clientID":"oaiapp_7","email":"a@example.com"}}"#
+    let rig = Rig()
+    rig.item.value = Data(written.utf8)
+    #expect(
+      try await rig.session().account()
+        == ChatGPTAccount(email: "a@example.com", canUsePlan: true))
+    #expect(try await rig.session().accessToken().value == "access-0")
+
+    rig.item.value = Data(written.replacing("9000000000", with: "0").utf8)
+    await rig.openAI.set { $0.valid = ["refresh-0"] }
+    #expect(try await rig.session().accessToken().value == "access-1")
+    #expect(await rig.openAI.refreshes.map { $0["client_id"] } == ["oaiapp_7"])
+    #expect(rig.record?.hostID == "urn:uuid:1")
+    #expect(await rig.openAI.pages.isEmpty)
   }
 
   @Test func aClientThatBeta5KeptIsNotUsedAgain() async throws {
