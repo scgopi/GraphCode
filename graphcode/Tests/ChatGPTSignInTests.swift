@@ -10,6 +10,9 @@ import Testing
 private actor StandIn {
   typealias Fields = [String: String]
 
+  let clock: Box<Date>
+  init(clock: Box<Date>) { self.clock = clock }
+
   private(set) var pages: [Fields] = []
   private(set) var exchanges: [Fields] = []
   private(set) var refreshes: [Fields] = []
@@ -106,7 +109,7 @@ private actor StandIn {
   }
 
   private func idToken(audience: String) -> String {
-    let time = Date().timeIntervalSince1970
+    let time = clock.value.timeIntervalSince1970
     var claims: [String: Any] = [
       "iss": "https://auth.openai.com", "sub": subject, "aud": audience, "exp": time + 3600,
       "iat": time, "nonce": nonce, "email": "a@example.com", "email_verified": true,
@@ -155,7 +158,7 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
 }
 
 private struct Rig {
-  let openAI = StandIn()
+  let openAI: StandIn
   let item = Box<Data?>(nil)
   let isFull = Box(false)
   let clock = Box(Date())
@@ -163,6 +166,7 @@ private struct Rig {
 
   init() {
     let (item, isFull) = (item, isFull)
+    openAI = StandIn(clock: clock)
     vault = ChatGPTVault(
       read: { item.value },
       write: { data, _ in

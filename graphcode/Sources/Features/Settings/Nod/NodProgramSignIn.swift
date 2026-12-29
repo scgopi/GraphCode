@@ -120,11 +120,11 @@ struct NodProgramSignIn<Other: View>: View {
     case .notSignedIn where engine == .codex: return chatGPTWords
     case .signedIn where engine == .codex:
       let account = model.chatGPTAccount?.email.map { " as \($0)" } ?? ""
-      return "You are signed in to ChatGPT\(account), and Codex uses your plan. Nod asks you "
-        + "before it changes a file or runs a command."
+      return "You are signed in to ChatGPT\(account), and Codex uses your plan. Your "
+        + "permissions in Nod decide what it may change and run."
     case .signedIn:
-      return "\(name) is installed and signed in. Nod asks you before it changes a file or runs "
-        + "a command, whatever \(name)'s own settings allow."
+      return "\(name) is installed and signed in. Your permissions in Nod decide what it may "
+        + "change and run, whatever \(name)'s own settings allow."
     case .notSignedIn: return "\(name) is not signed in. Run this in a terminal, then check again."
     case .notInstalled: return "\(name) is not installed on this Mac."
     case .unusable(let problem): return problem
