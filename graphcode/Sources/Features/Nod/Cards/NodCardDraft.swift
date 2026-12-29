@@ -118,8 +118,15 @@ struct NodAlwaysRule: Equatable {
       .filter { !$0.isEmpty }
     let rule = NodAlwaysRule(
       title: "Only this command", command: command,
-      patterns: isWords && parts == [command] ? [command] : [exactly + command])
+      patterns: isWords && !spacesMatter(in: command) && parts == [command]
+        ? [command] : [exactly + command])
     return [rule] + (isWords ? [wider(than: parts)].compactMap(\.self) : [])
+  }
+
+  /// Any other entry is compared word by word, whatever stands between two words.
+  private static func spacesMatter(in command: String) -> Bool {
+    let bare = command.replacing(#/"[^"'\\\s]*"|'[^"'\\\s]*'/#, with: "x")
+    return bare.contains { "'\"\\\t".contains($0) } || bare.contains("  ")
   }
 
   /// Any arguments for the one part that builds, tests or reads, beside a folder to go to and
