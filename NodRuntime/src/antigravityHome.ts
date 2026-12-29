@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isInside, realPath } from "./permissions";
+import { isInOneOf } from "./ownFolders";
+import { realPath } from "./permissions";
 import { supportDirectory } from "./settings";
 
 export const nodAntigravityHome = (): string => join(supportDirectory(), "nod", "antigravity");
@@ -178,8 +179,16 @@ function hasNoServers(file: string): boolean {
   }
 }
 
+/** The folder Antigravity gives the agent of this conversation for its notes. */
+export const notesFolder = (home: string, conversation: string): string => join(realPath(home), "antigravity-cli", "brain", conversation, "scratch");
+
+export function isNote(path: string, home: string, conversation: string): boolean {
+  // Where the folder or something in it is a link, only the place it leads to counts.
+  return /^[\w-]+$/.test(conversation) && realPath(path).startsWith(`${notesFolder(home, conversation)}/`);
+}
+
 /** Whether a change to this file would change what Antigravity may do. */
-export function isGuarded(path: string, home: string): boolean {
+export function isGuarded(path: string, home: string, conversation: string): boolean {
   const real = realPath(path).toLowerCase();
-  return isInside(home, path) || serverFolders.some((name) => real.endsWith(`/${name}/${SERVERS}`));
+  return (isInOneOf([home], path) && !isNote(path, home, conversation)) || serverFolders.some((name) => real.endsWith(`/${name}/${SERVERS}`));
 }

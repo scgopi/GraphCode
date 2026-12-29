@@ -166,6 +166,8 @@ export interface Engine {
   readonly waitsForPerson?: boolean;
   /** Mail that comes while nothing runs starts no turn, and goes along with the person's next message. */
   readonly keepsMail?: boolean;
+  /** Whether this lies in the folder the agent has for notes of its own, although that is inside one of GraphCode's. */
+  isOwnNote?(path: string): boolean;
   /** Set by the runtime: something the person has to know that no turn is there to say. */
   onProblem?: (message: string) => void;
   start(options: EngineStart): Promise<EngineSession>;

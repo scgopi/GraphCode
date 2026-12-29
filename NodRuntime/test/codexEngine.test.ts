@@ -439,6 +439,28 @@ describe("a question without a chat", () => {
     expect(c.sent("turn/start").at(-1).model).toBe("model-b");
   });
 
+  test("tells the agent its real model with the first message, and again after a change or when it may be lost", async () => {
+    const told = (c: ReturnType<typeof codex>) => c.sent("turn/start").map(({ model, input }) => {
+      const notes = input.filter(({ text }: any) => text.startsWith("[graphcode]"));
+      expect(input.at(-1).text).not.toContain("[graphcode]");
+      for (const { text } of notes) expect(text).toContain(`${model}.`);
+      return notes.length === 0 ? "" : /was changed/.test(notes[0].text) ? "changed" : "is";
+    });
+    const c = await said(codex({ turn: ({ notify, say }, index) => (index === 3 ? notify("item/completed", { item: { type: "contextCompaction", id: "c" } }) : say("ok")) }));
+    await c.say("two");
+    await c.engine.setModel("model-b");
+    await c.say("three");
+    await c.say("four, which is compacted");
+    await c.say("five");
+    await c.engine.rewind(c.engine.mark!);
+    await c.say("six");
+    expect(told(c)).toEqual(["is", "", "changed", "", "is", "is"]);
+    expect(c.of("userMessage").every(({ text }) => !text.includes("graphcode"))).toBe(true);
+    const refused = await said(codex({ refuses: { "turn/start": "not now" } }));
+    await refused.say("again");
+    expect(told(refused)).toEqual(["is", "is"]);
+  });
+
   test("a sign-in that ended has the same words however Codex says it", () => {
     for (const codexErrorInfo of ["unauthorized", { responseStreamConnectionFailed: { httpStatusCode: 401 } }]) expect(turnFailure({ message: "x", codexErrorInfo }).kind).toBe("signInExpired");
     expect(turnFailure({ message: "x", codexErrorInfo: "contextWindowExceeded" }).kind).toBe("contextFull");
