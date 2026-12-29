@@ -302,7 +302,7 @@
       case .signedOut, .ended, .declined, .anotherAccount: self.init(problem: .signedOut)
       case .refused(let code): self.init(problem: .refused, code: code)
       case .keychain: self.init(problem: .unavailable, code: "keychain")
-      case .unreachable, .timedOut, .busy: self.init(problem: .unreachable)
+      case .unreachable, .timedOut, .busy, .noService: self.init(problem: .unreachable)
       }
     }
   }

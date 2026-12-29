@@ -708,3 +708,112 @@ private struct Rig {
     #expect(paths.value == ["/token"])
   }
 }
+
+@Suite(.timeLimit(.minutes(1))) struct AccountDeskTests {
+  private func path() -> String {
+    FileManager.default.temporaryDirectory
+      .appendingPathComponent("a\(UInt32.random(in: .min ... .max)).sock").path
+  }
+
+  @Test func theAppSignsInAndOut() async throws {
+    let (rig, path) = (Rig(), path())
+    let desk = try AccountDesk(path: path, session: rig.session(), isApp: { _ in true })
+    defer { desk.close() }
+    let client = ChatGPTClient.at(path)
+    #expect(try await client.account() == nil)
+
+    let openAI = rig.openAI
+    let account = try await client.signIn(false) { try? await openAI.browse($0) }
+    #expect(account == ChatGPTAccount(email: "a@example.com", canUsePlan: true))
+    #expect(try await client.account() == account)
+
+    _ = try await client.signIn(true) { try? await openAI.browse($0) }
+    #expect(
+      await openAI.pages.map { $0["client_id"] }
+        == Array(repeating: "dynamic_agent_client", count: 2))
+
+    #expect(try await client.signOut() == .revoked)
+    #expect(try await client.account() == nil)
+    #expect(await openAI.revoked.count == 2)
+  }
+
+  @Test func anotherProgramMayNotAsk() async throws {
+    let (rig, path) = (Rig(), path())
+    try await rig.signIn(rig.session())
+    let desk = try AccountDesk(path: path, session: rig.session(), isApp: { _ in false })
+    defer { desk.close() }
+    let client = ChatGPTClient.at(path)
+    await #expect(throws: ChatGPTError.noService) { try await client.account() }
+    await #expect(throws: ChatGPTError.noService) { try await client.signOut() }
+    #expect(rig.record?.session != nil)
+    #expect(await rig.openAI.revoked.isEmpty)
+  }
+
+  @Test func withoutGraphcodedItSaysSo() async {
+    await #expect(throws: ChatGPTError.noService) { try await ChatGPTClient.at(path()).account() }
+  }
+
+  @Test func aNoInTheBrowserComesThrough() async throws {
+    let (rig, path) = (Rig(), path())
+    let desk = try AccountDesk(path: path, session: rig.session(), isApp: { _ in true })
+    defer { desk.close() }
+    let openAI = rig.openAI
+    await openAI.set { $0.callback = { $0 = ["error": "access_denied", "state": $0["state"]!] } }
+    await #expect(throws: ChatGPTError.declined) {
+      try await ChatGPTClient.at(path).signIn(false) { try? await openAI.browse($0) }
+    }
+  }
+
+  @Test func whoCancelsIsNotSignedIn() async throws {
+    let (rig, path) = (Rig(), path())
+    let desk = try AccountDesk(path: path, session: rig.session(), isApp: { _ in true })
+    defer { desk.close() }
+    let (openAI, opened) = (rig.openAI, Box<URL?>(nil))
+    let signIn = Task { try await ChatGPTClient.at(path).signIn(false) { opened.value = $0 } }
+    while opened.value == nil { try await Task.sleep(for: .milliseconds(5)) }
+    signIn.cancel()
+    await #expect(throws: CancellationError.self) { try await signIn.value }
+    // graphcoded stops waiting for the browser too, so an answer finds nobody.
+    for _ in 0..<100 {
+      try await Task.sleep(for: .milliseconds(10))
+      do { try await openAI.browse(opened.value!) } catch { break }
+    }
+    #expect(rig.record == nil)
+    await #expect(throws: URLError.self) { try await openAI.browse(opened.value!) }
+  }
+
+  @Test(arguments: ["http://auth.openai.com/x", "https://example.com/x", "file:///x"])
+  func aPageThatIsNotOpenAIsStaysClosed(page: String) async throws {
+    let path = path()
+    let socket = try PlanSocket(path: path, admits: { _ in true }) { line in
+      line.send(AccountDesk.Reply(page: URL(string: page)))
+      for await _ in line.received {}
+    }
+    defer { socket.close() }
+    let opened = Box(false)
+    await #expect(throws: ChatGPTError.noService) {
+      try await ChatGPTClient.at(path).signIn(false) { _ in opened.value = true }
+    }
+    #expect(!opened.value)
+  }
+
+  /// The app's own test build runs inside the app. Any other program is a stranger.
+  @Test func onlyTheAppIsTheApp() async throws {
+    let (rig, path) = (Rig(), path())
+    let desk = try AccountDesk(path: path, session: rig.session())
+    defer { desk.close() }
+    let isHeard = await (try? ChatGPTClient.at(path).signOut()) != nil
+    #expect(isHeard == (Bundle.main.bundleIdentifier == PlanPeer.app))
+  }
+
+  @Test func everyReasonSurvivesTheWay() throws {
+    let all: [ChatGPTError] = [
+      .signedOut, .ended, .declined, .timedOut, .anotherAccount, .unreachable, .busy, .noService,
+      .refused("x"), .keychain(-25308),
+    ]
+    for error in all {
+      let sent = try JSONEncoder().encode(AccountDesk.Reply(error))
+      #expect(try JSONDecoder().decode(AccountDesk.Reply.self, from: sent).error == error)
+    }
+  }
+}

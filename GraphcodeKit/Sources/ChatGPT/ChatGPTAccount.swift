@@ -49,6 +49,11 @@
     public var email: String?
     /// Whether they agreed that Nod uses their plan. A sign-in without it is of no use to Codex.
     public var canUsePlan: Bool
+
+    public init(email: String?, canUsePlan: Bool) {
+      self.email = email
+      self.canUsePlan = canUsePlan
+    }
   }
 
   public enum ChatGPTError: Error, Equatable, Sendable {
@@ -67,6 +72,8 @@
     case refused(String)
     case keychain(OSStatus)
     case busy
+    /// graphcoded, which holds the sign-in, does not answer.
+    case noService
   }
 
   public enum ChatGPTSignOut: Equatable, Sendable {

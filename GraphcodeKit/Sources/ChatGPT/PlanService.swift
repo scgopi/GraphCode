@@ -11,10 +11,10 @@
     ]
 
     private let flag: URL
-    private let makeDesk: () throws -> PlanDesk
+    private let makeDesk: () throws -> any PlanDoor
     private let queue = DispatchQueue(label: "app.graphcode.plan-service")
     private var timer: (any DispatchSourceTimer)?
-    private var desk: PlanDesk?
+    private var desk: (any PlanDoor)?
 
     public convenience init(isChat: @escaping @Sendable (UUID) async -> Bool) {
       let directory = SupportDirectory.url
@@ -24,15 +24,25 @@
         let relay = PlanRelay(
           token: { try await account.accessToken(rejected: $0) }, models: Self.models,
           service: openAI)
-        return try PlanDesk(
-          path: directory.appendingPathComponent("nod-plan.sock").path, relay: relay,
-          rules: .init(
-            isChat: isChat, account: { try await account.account() },
-            tokenLimit: { GraphcodeSettingsStore.load().nod.tokenCap }))
+        let accounts = try AccountDesk(path: AccountDesk.path, session: account)
+        do {
+          return PlanDoors(
+            all: [
+              accounts,
+              try PlanDesk(
+                path: directory.appendingPathComponent("nod-plan.sock").path, relay: relay,
+                rules: .init(
+                  isChat: isChat, account: { try await account.account() },
+                  tokenLimit: { GraphcodeSettingsStore.load().nod.tokenCap })),
+            ])
+        } catch {
+          accounts.close()
+          throw error
+        }
       }
     }
 
-    init(flag: URL, makeDesk: @escaping () throws -> PlanDesk) {
+    init(flag: URL, makeDesk: @escaping () throws -> any PlanDoor) {
       self.flag = flag
       self.makeDesk = makeDesk
     }
@@ -55,6 +65,11 @@
         desk?.close()
         desk = nil
       }
+    }
+
+    private struct PlanDoors: PlanDoor {
+      var all: [any PlanDoor]
+      func close() { for door in all { door.close() } }
     }
 
     private func look() {
