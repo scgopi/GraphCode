@@ -91,9 +91,10 @@ the defaults, which allow more. That makes this the most urgent area.
 | `showsActivityStrip`, `betaUpdates` | Not relevant | App only |
 | `keepsMacAwakeWhileLoopsRun` | Not relevant | A host's loops do not need the Mac awake, and without a store they no longer hold it |
 | `keepsLinuxHostsUpToDate` | Not relevant | The Mac updates its hosts; a host updates nobody |
-| `nod`: `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Sent while Nod is on, to a host that lists `nod.v1` | What Nod may do. That it is there is Nod's switch on the host. A missing or unknown rule is the strict one. Models go only when the Mac's engine is GitHub Copilot |
+| `nod`: `modelsByLoopType`, `compositeChildModel`, `goalEvaluatorModel`, `shell`, `network`, `editsInWorktree`, `editsOutsideWorktree`, `messagesOtherLoops`, `spendCapUSD` | Sent while Nod is on, to a host that lists `nod.v1` | What Nod may do. That it is there is Nod's switch on the host. A missing or unknown rule is the strict one. The models are those kept for GitHub Copilot, also when the Mac's default is another engine |
 | `nod.tokenCap` | Never sent | Only for services that report tokens instead of dollars, which no host offers |
 | `nod.engine`, `nod.engineID` | Never sent | A host offers GitHub Copilot only, with its own sign-in |
+| `nod.lastPicked` | Never sent | It can name another provider. A host drops its own, so that nothing there wins over the Mac |
 | `nod.shellAllowlist`, `nod.projectAllowlists`, `nod.disabledMCPServers` | Never sent | The host's own, and free text that may hold a secret |
 | Nod's `ramp.on`, `multiplex.on` | Not sent as files | `nod` above; the Mac's own codespace connections |
 | `remote-daemons.on`, `host-daemon.on` | Host's own | Written by host setup |

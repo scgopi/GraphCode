@@ -57,3 +57,9 @@ test("a host uses Copilot only, and no token from its environment", () => {
   }
   expect(hostCopilotEnvironment({ PATH: "/bin", GH_TOKEN: "a", GITHUB_TOKEN: "b", COPILOT_GITHUB_TOKEN: "c" })).toEqual({ PATH: "/bin" });
 });
+
+test("a host's own choices of models give way to the Mac's", () => {
+  const settings = loadSettings(machine({ own: { engine: "claude", modelsByLoopType: { goalBased: "opus", "copilot/goalBased": "own" } }, sent: { nod: { modelsByLoopType: { goalBased: "m" } } } }));
+  expect(settings.modelsByLoopType).toEqual({ goalBased: "m" });
+  expect(settings.choicesByEngine).toBeUndefined();
+});

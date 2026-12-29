@@ -93,6 +93,16 @@ extension NodTranscript {
     return NodForkPlace(messageID: messageID, mark: mark)
   }
 
+  /// The part of the chat a fork from there knows.
+  func upTo(_ place: NodForkPlace) -> NodTranscript {
+    guard let turn = turn(ofMessage: place.messageID),
+      let index = turns.lastIndex(where: { $0.number == turn.number })
+    else { return self }
+    var result = self
+    result.turns = Array(place.asked == nil ? turns[...index] : turns[..<index])
+    return result
+  }
+
   /// How many answers sending this turn's message again would replace.
   func answers(from number: Int) -> Int {
     turns.filter { turn in

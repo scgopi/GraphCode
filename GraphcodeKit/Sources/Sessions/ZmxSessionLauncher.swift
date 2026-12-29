@@ -1848,8 +1848,10 @@ public enum ZmxSessionLauncher {
     fresh: Bool = true
   ) -> [String] {
     guard node.backend == .nod else { return [] }
+    if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
     return node.backend.nodArguments(
       nodeID: node.id, loopType: node.loopType, settings: settings,
+      start: settings.nod.start(for: node),
       workingDirectory: workingDirectory(forNode: node, projectPath: projectPath),
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,

@@ -87,6 +87,9 @@ final class NodSetupModel {
     }
     usesCopilotCLISignIn = !isSignedIn(.copilotSDK) && copilotCLISignInFound()
     if usesCopilotCLISignIn { signedIn[.copilotSDK] = true }
+    if let pick = settings.lastPicked, pick.isSignedOut == true, isSignedIn(pick.engine) {
+      settings.notePick(on: pick.engine, isSignedIn: true)
+    }
     if isSignedIn(.copilotSDK), copilotPhase == .idle {
       copilotPhase = .signedIn(nil)
     }
@@ -147,6 +150,7 @@ final class NodSetupModel {
       copilotPhase = .idle
     }
     refreshSignIn()
+    settings.notePick(on: engine, isSignedIn: isSignedIn(engine))
   }
 
   /// Requests a device code, opens github.com/login/device, and polls in the background

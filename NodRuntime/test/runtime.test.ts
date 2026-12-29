@@ -15,6 +15,7 @@ interface Setup {
   inherit?: NodBrief;
   sideChat?: NodBrief;
   resume?: string;
+  model?: string;
   goal?: string;
   settings?: Partial<NodSettings>;
   unattended?: boolean;
@@ -44,10 +45,65 @@ function setup(engine: FakeEngine, options: Setup = {}) {
     inherit: options.inherit,
     sideChat: options.sideChat,
     resume: options.resume,
+    model: options.model,
   });
   const types = () => records.map((r) => r.type);
   return { runtime, records, labels, cwd, stateDir, support, types, presence };
 }
+
+describe("a chat keeps its model over a restart", () => {
+  const restart = async (saved: object, launched?: string) => {
+    const engine = new FakeEngine();
+    const { runtime, stateDir } = setup(engine, { resume: "conv-1", model: launched });
+    writeFileSync(join(stateDir, "conversation.json"), JSON.stringify({ engine: "claude", conversationID: "conv-1", ...saved }));
+    await runtime.start();
+    return engine.started?.model;
+  };
+
+  test("the one it ran on, whatever new chats start with by now", async () => {
+    expect(await restart({ model: "sonnet" }, "opus")).toBe("sonnet");
+    expect(await restart({ model: "sonnet", chosenModel: "haiku" }, "opus")).toBe("haiku");
+  });
+
+  test("one that was left to the engine stays with the engine", async () => {
+    expect(await restart({ model: "default" }, "opus")).toBeUndefined();
+  });
+
+  test("a model the provider picked is never sent back as a choice", async () => {
+    const { runtime, stateDir } = setup(new FakeEngine());
+    await runtime.start();
+    const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+    expect(saved).toMatchObject({ model: "fake-model", isModelOpen: true });
+    expect(await restart(saved)).toBeUndefined();
+    expect(await restart({ ...saved, chosenModel: "haiku" })).toBe("haiku");
+  });
+
+  test("a model changed in the chat is said at once", async () => {
+    const { runtime, records } = setup(new FakeEngine());
+    await runtime.start();
+    await runtime.handle({ type: "setModel", model: "opus" });
+    expect(records.findLast((r) => r.type === "options")).toMatchObject({ model: "opus" });
+  });
+
+  test("a chat that noted none takes what it was launched with", async () => {
+    expect(await restart({}, "opus")).toBe("opus");
+  });
+});
+
+describe("a goal checker that is not offered at the moment", () => {
+  test("is replaced by the chat's own model", async () => {
+    const engine = new FakeEngine();
+    engine.queueAnswer(() => {
+      throw new Error("model not found");
+    });
+    engine.queueAnswer('{"clauses":[{"index":0,"met":true}]}');
+    const { runtime, records } = setup(engine, { loopType: "goal", goal: "tests pass", settings: { goalEvaluatorModel: "gone" } });
+    await runtime.start();
+    await until(() => records.some((r) => r.type === "goalCheck"));
+    expect(engine.asks.map((ask) => ask.model)).toEqual(["gone", undefined]);
+    expect(records.find((r) => r.type === "goalCheck")).toMatchObject({ met: true });
+  });
+});
 
 describe("NodRuntime", () => {
   test("starts with sessionStarted, writes conversation.json and the session-id pointer", async () => {
@@ -55,7 +111,7 @@ describe("NodRuntime", () => {
     const { runtime, records, stateDir, support, presence } = setup(engine);
     await runtime.start();
     expect(records[0]).toMatchObject({ type: "sessionStarted", engine: "claude", model: "fake-model", conversationID: "conv-1", resumed: false });
-    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", conversationID: "conv-1" });
+    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", isModelOpen: true, conversationID: "conv-1" });
     expect(readFileSync(join(support, "sessions", "node-1.id"), "utf8")).toBe("conv-1");
     expect(readFileSync(join(support, "sessions", "node-1.history"), "utf8")).toMatch(/^\d+ conv-1 \S+\n$/);
     await presence.flush();
@@ -371,12 +427,36 @@ describe("inherited briefs", () => {
     expect(engine.turns[0]).toBe(brief.text);
   });
 
+  test("a fork thinks as hard as its chat, and one on another engine is told what was said", async () => {
+    const same = new FakeEngine();
+    await setup(same, { inherit: { ...brief, fork: { ...brief.fork!, effort: "high" } } }).runtime.start();
+    expect(same.started?.effort).toBe("high");
+
+    const other = new FakeEngine();
+    const { runtime, records } = setup(other, { inherit: { ...brief, fork: { messageID: "m7", history: "Person: cap it" } } });
+    await runtime.start();
+    await until(() => other.turns.length > 0);
+    expect(other.started?.forkFrom).toBeUndefined();
+    expect(other.turns[0]).toContain("<earlier>\nPerson: cap it\n</earlier>");
+    expect(records.find((r) => r.type === "userMessage")).toMatchObject({ text: brief.text });
+  });
+
   test("a resume never replays the brief", async () => {
     const engine = new FakeEngine();
     const { runtime, records } = setup(engine, { inherit: brief, resume: "own-conv" });
     await runtime.start();
     expect(engine.started?.forkFrom).toBeUndefined();
     expect(records.some((r) => r.type === "userMessage")).toBe(false);
+  });
+
+  test("readBrief takes a fork's effort and history", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "nod-brief-")), "brief.json");
+    const read = (fork: object) => {
+      writeFileSync(path, JSON.stringify({ kind: "fork", text: "Go", fork: { messageID: "m", ...fork } }));
+      return readBrief(path).fork;
+    };
+    expect(read({ effort: "high", history: "Person: hi" })).toMatchObject({ messageID: "m", effort: "high", history: "Person: hi" });
+    expect(read({ effort: "from the future" })?.effort).toBeUndefined();
   });
 
   test("readBrief takes the file's fields and drops malformed attachments", async () => {

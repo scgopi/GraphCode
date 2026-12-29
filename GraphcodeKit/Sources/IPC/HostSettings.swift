@@ -90,12 +90,10 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public var spendCapUSD: Double?
 
   public init(_ settings: NodSettings) {
-    // Another engine's models mean nothing to Copilot.
-    if settings.engine == .copilotSDK, settings.unrecognizedEngine == nil {
-      modelsByLoopType = settings.modelsByLoopType
-      compositeChildModel = settings.compositeChildModel
-      goalEvaluatorModel = settings.goalEvaluatorModel
-    }
+    let models = settings.choices(for: .copilotSDK)
+    modelsByLoopType = models.byLoopType
+    compositeChildModel = models.compositeChild
+    goalEvaluatorModel = models.goalEvaluator
     shell = settings.shell.rawValue
     network = settings.network.rawValue
     editsInWorktree = settings.editsInWorktree.rawValue
@@ -125,6 +123,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   func applied(to own: NodSettings) -> NodSettings {
     var result = own
     result.engine = .copilotSDK
+    result.forgetPick()
     result.modelsByLoopType = modelsByLoopType ?? [:]
     result.compositeChildModel = compositeChildModel
     result.goalEvaluatorModel = goalEvaluatorModel

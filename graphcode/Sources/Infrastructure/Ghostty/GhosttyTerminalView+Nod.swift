@@ -3,7 +3,7 @@ import GraphcodeKit
 
 extension GhosttyTerminalView {
   /// Nod's half of `launchPrefix`: the runtime by absolute path, its state directory in
-  /// the environment, and the same `nodArguments` the daemon launches with. `nil` for a
+  /// the environment, and `nodArguments` on what its loop type starts with. `nil` for a
   /// remote project or a runtime that is not there, which leaves the pane a plain shell
   /// rather than a command that cannot run. The lineage brief rides a fresh launch only,
   /// as it does from `ZmxSessionLauncher.nodArguments`.

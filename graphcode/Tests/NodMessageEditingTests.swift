@@ -179,6 +179,10 @@ struct NodMessageEditingTests {
     #expect(transcript.forkPlace("m3") == NodForkPlace(messageID: "m3"))
     #expect(
       transcript.forkPlace("u2") == NodForkPlace(messageID: "u2", mark: "k2", asked: "Question 2"))
+    func known(_ messageID: String) -> [Int]? {
+      transcript.forkPlace(messageID).map { transcript.upTo($0).turns.map(\.number) }
+    }
+    #expect(known("m1") == [1] && known("u2") == [1] && known("m3") == [1, 2, 3])
   }
 
   @Test

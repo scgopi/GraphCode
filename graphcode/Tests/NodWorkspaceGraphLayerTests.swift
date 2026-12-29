@@ -87,6 +87,7 @@ struct NodWorkspaceDelegateTests {
     var source: UUID
     var messageID: String
     var conversationID: String?
+    var origin: NodFork.Origin
   }
 
   private struct Recorded: Sendable {
@@ -116,11 +117,13 @@ struct NodWorkspaceDelegateTests {
       $0.date.now = Date(timeIntervalSince1970: 1_000)
       $0.orchestratorClient.send = { command in recorded.sent.withValue { $0.append(command) } }
       $0.nodGraphActions = NodGraphActionsClient(
-        fork: { source, graph, place, conversationID, send in
+        fork: { source, graph, place, conversationID, origin, _, send in
           #expect(graph == Fixture.graph)
           recorded.forks.withValue {
             $0.append(
-              Fork(source: source.id, messageID: place.messageID, conversationID: conversationID))
+              Fork(
+                source: source.id, messageID: place.messageID, conversationID: conversationID,
+                origin: origin))
           }
           if forkFails { throw NodGraphActions.Failure.worktree("branch exists") }
           let id = UUID()
@@ -150,6 +153,10 @@ struct NodWorkspaceDelegateTests {
     #expect(recorded.forks.value.map(\.source) == [Fixture.me.id])
     #expect(recorded.forks.value.map(\.messageID) == ["m2"])
     #expect(recorded.forks.value.map(\.conversationID) == ["c-1"])
+    let chat = Fixture.workspace().nodChat
+    let origin = recorded.forks.value.first?.origin
+    #expect(origin?.engine == chat?.engine && origin?.model == chat?.model)
+    #expect(origin?.history.hasSuffix("Nod: Capped every paid route; the suite is green.") == true)
     guard case .createNode(let draft) = recorded.graphCommands.first else {
       Issue.record("no createNode reached the daemon: \(recorded.sent.value)")
       return

@@ -29,7 +29,11 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   never passed on `--resume`.
 - `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
   only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
-  is the model chosen with it.
+  is the model chosen with it. Without them, a chat that was started before stays on the
+  `engine` and `model` of its `conversation.json`, whatever `--engine` and `--model` say by then.
+- In `settings.json`, `nod.modelsByLoopType` holds the models of `nod.engine` under plain loop
+  types, and those of every other engine as `copilot/goalBased`, `copilot/compositeChild` and
+  `copilot/goalEvaluator`. Releases up to 0.1.94-beta2 write such keys back untouched.
 - `codex` and `opencode` run a program the person installed and signed in to. Each needs its
   own switch, `<support-dir>/nod/<engine>.on`, a version that is neither older nor newer than
   the tested range, and a person present. Without one of these the chat starts, sends nothing, and
@@ -85,7 +89,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
 | `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
-| `options` | `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
+| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | sent only on `sendDraft` |
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
@@ -126,6 +130,8 @@ It also keeps `beginning`, where the engine stood when it opened the conversatio
 no conversation before its first message: when it says so, and the log shows the conversation from
 its beginning and no answer in it, the runtime opens it once more the way it began and sends the
 message again. Otherwise, also when the log was lost or cut, it reports a `failure`.
+`isModelOpen` there means that nobody named a model: `model` is then what the provider picked, and is not
+sent again.
 
 ## After a restart
 
@@ -167,7 +173,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `fork?` | `{conversationID?, messageID, mark?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied |
+| `fork?` | `{conversationID?, messageID, mark?, effort?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `effort` is the source's. `history` is what was said, sent instead of a copy when the fork runs on another engine |
 
 ### Side chats: `--side-chat <path>`
 

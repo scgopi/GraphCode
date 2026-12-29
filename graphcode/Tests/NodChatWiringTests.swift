@@ -52,7 +52,7 @@ struct NodWorkspaceWiringTests {
     var pinned = workspace(backend: .nod)
     pinned.node.modelTier = .fast
     for (state, expected) in [
-      (workspace(backend: .nod), "claude-opus-5.5"), (pinned, "gpt-5.6-luna"),
+      (workspace(backend: .nod), "auto"), (pinned, "gpt-5.6-luna"),
     ] {
       let store = TestStore(initialState: state) {
         LoopWorkspaceFeature()

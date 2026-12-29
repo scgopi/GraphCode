@@ -10,7 +10,7 @@ struct RunsAsAgentMenu: View {
   @Binding var modelTier: ModelTier?
   let loopType: LoopType
   var projectPath: String?
-  var nodSettings: NodSettings = SettingsModel.shared.settings.nod
+  var nodSettings: NodSettings
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
   var nodSignedIn: Bool
@@ -47,21 +47,22 @@ struct RunsAsAgentMenu: View {
 
   @ViewBuilder
   private func nodItems(_ entry: AgentMenuSection.Entry) -> some View {
+    let start = nodSettings.start(for: loopType)
     Button {
       backend = .nod
     } label: {
       Text(entry.label)
       Text(
         entry.note
-          ?? nodSettings.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
+          ?? start.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
     }
     .disabled(!entry.isEnabled)
     Menu("Model") {
       Picker("Model", selection: $modelTier) {
-        Text("Default · \(nodSettings.resolvedModel(for: loopType).displayName)")
+        Text("Default · \(start.model.displayName)")
           .tag(ModelTier?.none)
         ForEach(ModelTier.allCases, id: \.self) { tier in
-          Text(NodModelCatalog.model(for: tier, engine: nodSettings.engine).displayName)
+          Text(NodModelCatalog.model(for: tier, engine: start.engine).displayName)
             .tag(ModelTier?.some(tier))
         }
       }
@@ -130,6 +131,44 @@ struct AgentMenuSection: Equatable {
     backend: CLISessionBackendKind, tier: ModelTier?, loopType: LoopType, nod: NodSettings
   ) -> String {
     guard backend == .nod else { return backend.displayName }
-    return "Nod · " + nod.resolvedModel(for: loopType, tier: tier).displayName
+    return "Nod · " + nod.start(for: loopType, tier: tier).model.displayName
+  }
+}
+
+extension NodStart {
+  /// What the loop will run on and why, before it is made.
+  func sentence(for loopType: LoopType) -> String {
+    let start = "\(engine.title), \(model.displayName)"
+    switch reason {
+    case .pickedForThisLoop, .keptByAFork, .nobodyChose:
+      return String(localized: "Starts with \(start).")
+    case .lastPicked:
+      return String(localized: "Starts with \(start), as last used.")
+    case .chosen:
+      let kind = loopType.displayName.lowercased()
+      return String(localized: "Starts with \(start), your default for \(kind) loops.")
+    case .notOffered(let id):
+      let missing = NodModelCatalog.copilotModel(id: id).displayName
+      return String(
+        localized: "Starts with \(start). Your default, \(missing), is not offered at the moment.")
+    case .lastPickUnusable(let last, let obstacle):
+      switch obstacle {
+      case .off:
+        return String(
+          localized: "Starts with \(start). \(last.title), which you used last, is switched off.")
+      case .signedOut:
+        return String(
+          localized: "Starts with \(start). \(last.title), which you used last, is not signed in.")
+      case .needsAPerson:
+        return String(
+          localized:
+            "Starts with \(start). \(last.title), which you used last, works only while you are present."
+        )
+      case .modelGone:
+        return String(
+          localized:
+            "Starts with \(start). The model you used last is not offered at the moment.")
+      }
+    }
   }
 }

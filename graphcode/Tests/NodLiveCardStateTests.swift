@@ -31,6 +31,26 @@ struct NodLiveCardStateTests {
   }
 
   @Test
+  func theCardNamesTheModelTheLoopRunsOnNow() throws {
+    var log = NodLog()
+    log.session(model: "sonnet", engine: "claude")
+    func meta() -> [String] {
+      LoopCardPresentation(
+        node: NodGraphLayerFixture.me,
+        nod: NodCardDetail(NodSessionFold(records: log.records).cardState)
+      ).meta
+    }
+    #expect(meta().contains("Sonnet"))
+    log.add("options", ["model": "opus", "mode": "work", "efforts": [], "commands": []])
+    #expect(meta().contains("Opus") && !meta().contains("Sonnet"))
+    var chat = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .sketch)
+    chat.transcript = log.transcript
+    #expect(chat.model == "opus")
+    log.session(model: "default", engine: "copilot")
+    #expect(NodCardDetail(NodSessionFold(records: log.records).cardState) == nil)
+  }
+
+  @Test
   func theFoldIsRedoneOnlyWhenTheLogMoves() throws {
     let file = FileManager.default.temporaryDirectory
       .appendingPathComponent("nod-card-\(UUID().uuidString).jsonl")

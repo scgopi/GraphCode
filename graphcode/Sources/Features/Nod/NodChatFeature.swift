@@ -74,6 +74,8 @@ struct NodChatFeature {
     /// The model picked together with it.
     var signInModel: String?
     var engineOffers: [NodEngineOffer] = []
+    /// Settings as they were when the model menu opened.
+    var defaults: NodSettings?
     /// How many messages the log holds once every one sent from here has arrived in it.
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
@@ -104,9 +106,6 @@ struct NodChatFeature {
       self.branch = branch
       self.goal = goal
     }
-
-    var model: String? { chosenModel ?? transcript.session?.model ?? defaultModel }
-    var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
 
     var menu: NodComposerMenu? {
       guard let trigger else { return nil }
@@ -433,8 +432,7 @@ struct NodChatFeature {
       case .commandFinished(.sent(let command)):
         state.isStartingRuntime = false
         state.sendError = nil
-        if case .setModel(let payload) = command { state.chosenModel = payload.model }
-        return persistAlwaysAllow(command, &state)
+        return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 
       case .commandFinished(.failed(let command, let error)):
         state.isStartingRuntime = false
@@ -504,6 +502,11 @@ extension NodChatFeature.Action {
 }
 
 extension NodChatFeature.State {
+  var model: String? {
+    chosenModel ?? transcript.options?.model ?? transcript.session?.model ?? defaultModel
+  }
+  var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
+
   fileprivate var isMentioning: Bool {
     if case .mention = trigger { return true } else { return false }
   }

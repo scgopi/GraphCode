@@ -86,6 +86,30 @@ public enum NodRuntimeLocator {
   /// ramp is on and a runtime is present. Called once by the app, the daemon and the CLI.
   public static func installAvailability() {
     NodRuntimeLocation.isAvailable = { binaryURL() != nil }
+    NodModelCatalog.isOn = { engine in
+      !engine.isInstalledProgram
+        || FileManager.default.fileExists(atPath: engineFlag(engine).path)
+    }
+  }
+
+  public static var copilotModelsFile: URL {
+    SupportDirectory.url.appendingPathComponent("nod/copilot-models.json")
+  }
+  public static var programsFile: URL {
+    SupportDirectory.url.appendingPathComponent("nod/engines.json")
+  }
+
+  /// Takes up the models the app last found, so that `graphcoded` knows which are offered.
+  public static func loadModelLists(
+    copilot: URL = copilotModelsFile, programs: URL = programsFile
+  ) {
+    if let data = try? Data(contentsOf: copilot) {
+      let models = NodModelCatalog.copilotModels(from: data)
+      if !models.isEmpty { NodModelCatalog.discoveredCopilotModels = models }
+    }
+    if let models = (try? Data(contentsOf: programs)).flatMap(NodModelCatalog.programModels) {
+      NodModelCatalog.discoveredProgramModels = models
+    }
   }
 
   /// `$NOD_STATE` for a node — under the support directory, so a moved workspace keeps

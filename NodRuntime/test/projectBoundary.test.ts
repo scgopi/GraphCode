@@ -201,3 +201,19 @@ test("the built program takes no settings from the folder it starts in", () => {
   expect(check.stderr.toString()).toBe("");
   expect(check.exitCode).toBe(0);
 });
+
+test("a chat started fresh with Copilot names a model only when one was chosen", async () => {
+  const sent: unknown[] = [];
+  const session = {
+    sessionId: "s", on() {}, disconnect: async () => {}, setModel: async () => {},
+    getEvents: async () => [{ type: "session.model_change", data: { newModel: "gpt-5-mini" } }],
+  };
+  const open = async (config: SessionConfig) => (sent.push(config.model), session);
+  const client = { start: async () => {}, listModels: async () => [], createSession: open, resumeSession: (_: string, config: SessionConfig) => open(config) };
+  const engine = new CopilotEngine({ client: () => client as never });
+  expect((await engine.start({ cwd: folder(), resume: "old" })).model).toBe("gpt-5-mini");
+  await engine.restart();
+  await engine.setModel("gpt-4.1");
+  await engine.restart();
+  expect(sent).toEqual([undefined, undefined, "gpt-4.1"]);
+});

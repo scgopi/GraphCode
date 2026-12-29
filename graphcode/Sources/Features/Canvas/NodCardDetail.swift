@@ -20,6 +20,8 @@ struct NodCardDetail: Equatable {
   var goalMet: Int?
   var goalTotal: Int?
   var ask: Ask?
+  /// The model it runs on, as a person knows it.
+  var model: String?
 }
 
 /// Where cards get `NodCardDetail` from. The daemon folds Nod's event log into node state

@@ -74,27 +74,68 @@ struct NodSettingsPane: View {
     Section {
       ForEach(LoopType.allCases, id: \.self) { loopType in
         Picker(loopType.displayName, selection: modelBinding(for: loopType)) {
-          modelOptions
+          modelOptions(
+            stored: settings.model(for: loopType), otherwise: otherwise(for: loopType))
         }
       }
-      Picker("Composite children", selection: childBinding) { modelOptions }
-      Picker("Goal evaluator", selection: evaluatorBinding) { modelOptions }
+      Picker("Composite children", selection: $settings.compositeChildModel) {
+        modelOptions(
+          stored: settings.compositeChildModel,
+          otherwise: otherwise(for: .goalBased, isCompositeChild: true))
+      }
+      Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
+        modelOptions(
+          stored: settings.goalEvaluatorModel,
+          otherwise: settings.recommendedGoalEvaluatorModel.map {
+            String(localized: "Not chosen: \($0.displayName)")
+          } ?? String(localized: "Not chosen: same as the chat"))
+      }
     } header: {
       Text("Default model per loop type")
     } footer: {
       Text(
-        "A model picked in the new-loop menu wins. The goal evaluator checks each clause of "
-          + "a goal every time Nod tries to stop, so a fast model is usually enough."
+        "Each provider keeps its own models. A model picked in the new-loop menu wins. The goal "
+          + "evaluator checks each clause of a goal every time Nod tries to stop, so a fast "
+          + "model is usually enough."
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
+      if let pick = settings.lastPicked {
+        Text("Last used: \(pick.engine.title), \(NodModelCatalog.model(of: pick).displayName).")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
     }
   }
 
-  @ViewBuilder private var modelOptions: some View {
-    ForEach(NodModelCatalog.models(for: settings.engine)) { model in
-      Text(model.displayName).tag(model)
+  @ViewBuilder
+  private func modelOptions(stored: String?, otherwise: String) -> some View {
+    let models = NodModelCatalog.models(for: settings.engine)
+    Text(otherwise).tag(String?.none)
+    ForEach(models) { model in
+      Text(model.displayName).tag(String?.some(model.id))
     }
+    if let stored, !models.contains(where: { $0.id == stored }) {
+      Text(
+        "\(NodModelCatalog.copilotModel(id: stored).displayName), not offered at the moment"
+      )
+      .tag(String?.some(stored))
+    }
+  }
+
+  /// What starts a loop of this type while nothing is chosen for it.
+  private func otherwise(for loopType: LoopType, isCompositeChild: Bool = false) -> String {
+    var settings = settings
+    if isCompositeChild {
+      settings.compositeChildModel = nil
+    } else {
+      settings.modelsByLoopType[loopType.rawValue] = nil
+    }
+    let start = settings.start(for: loopType, isCompositeChild: isCompositeChild)
+    guard start.reason == .lastPicked else {
+      return String(localized: "Not chosen: \(start.model.displayName)")
+    }
+    return String(localized: "Last used")
   }
 
   private var permissionsSection: some View {
@@ -261,22 +302,10 @@ struct NodSettingsPane: View {
     if settings.addAllowlistPattern(newPattern) { newPattern = "" }
   }
 
-  private func modelBinding(for loopType: LoopType) -> Binding<NodModel> {
+  private func modelBinding(for loopType: LoopType) -> Binding<String?> {
     Binding(
-      get: { settings.resolvedModel(for: loopType) },
-      set: { settings.setModel($0, for: loopType) })
-  }
-
-  private var childBinding: Binding<NodModel> {
-    Binding(
-      get: { settings.resolvedCompositeChildModel },
-      set: { settings.compositeChildModel = $0.id })
-  }
-
-  private var evaluatorBinding: Binding<NodModel> {
-    Binding(
-      get: { settings.resolvedGoalEvaluatorModel },
-      set: { settings.goalEvaluatorModel = $0.id })
+      get: { settings.model(for: loopType) },
+      set: { settings.modelsByLoopType[loopType.rawValue] = $0 })
   }
 
   private var spendBinding: Binding<Double> {

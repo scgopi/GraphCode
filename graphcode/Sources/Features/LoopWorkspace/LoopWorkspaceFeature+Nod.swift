@@ -15,12 +15,17 @@ extension LoopWorkspaceFeature {
       return openInShellTab(&state, command: command)
 
     case .forkAsSibling(let messageID):
-      guard let transcript = state.nodChat?.transcript,
-        let place = transcript.forkPlace(messageID)
-      else { return .none }
-      let conversationID = transcript.session?.conversationID
+      guard let chat = state.nodChat, let place = chat.transcript.forkPlace(messageID) else {
+        return .none
+      }
+      let conversationID = chat.transcript.session?.conversationID
+      let origin = NodFork.Origin(
+        engine: chat.engine, model: chat.model, effort: chat.transcript.options?.effort,
+        history: chat.transcript.upTo(place).history(goal: nil))
+      let settings = nodSettings.current()
       return nodGraphEffect(state) { send in
-        _ = try await nodGraphActions.fork(node, graph, place, conversationID, send)
+        _ = try await nodGraphActions.fork(
+          node, graph, place, conversationID, origin, settings, send)
       }
 
     case .runPlanAsComposite(let planID):

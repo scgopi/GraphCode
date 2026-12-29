@@ -8,12 +8,21 @@ export const isEngineKind = (value: unknown): value is NodEngineKind => engineKi
 
 export type Ask = "always" | "ask" | "never";
 
+/** The models one engine starts new loops on, by `LoopType.rawValue`. */
+export interface ModelChoices {
+  modelsByLoopType: Record<string, string>;
+  compositeChildModel?: string;
+  goalEvaluatorModel?: string;
+}
+
 /** `NodSettings` in GraphcodeKit, read from the same `settings.json` the app writes. */
 export interface NodSettings {
   engine: NodEngineKind;
   modelsByLoopType: Record<string, string>;
   compositeChildModel?: string;
   goalEvaluatorModel?: string;
+  /** What the other engines keep; the fields above are those of `engine`. */
+  choicesByEngine?: Partial<Record<NodEngineKind, ModelChoices>>;
   shell: Ask;
   network: Ask;
   editsInWorktree: "reviewHunks" | "auto";
@@ -69,6 +78,7 @@ function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSe
   return {
     ...own,
     engine: "copilot",
+    choicesByEngine: undefined,
     modelsByLoopType: models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, string>) : {},
     compositeChildModel: text("compositeChildModel"),
     goalEvaluatorModel: text("goalEvaluatorModel"),
@@ -79,6 +89,34 @@ function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSe
     messagesOtherLoops: oneOf("messagesOtherLoops", ["draftForMe", "send", "never"], "draftForMe"),
     spendCapUSD: typeof sent.spendCapUSD === "number" && sent.spendCapUSD >= 0 ? sent.spendCapUSD : own.spendCapUSD,
   };
+}
+
+/** The settings as they are for a chat on `engine`, which need not be the default one. */
+export function settingsFor(settings: NodSettings, engine: NodEngineKind): NodSettings {
+  if (engine === settings.engine) return settings;
+  const { modelsByLoopType, compositeChildModel, goalEvaluatorModel } = settings.choicesByEngine?.[engine] ?? { modelsByLoopType: {} };
+  return { ...settings, engine, modelsByLoopType, compositeChildModel, goalEvaluatorModel };
+}
+
+/** `NodSettings.readChoices` in GraphcodeKit: other engines' choices are stored as `copilot/goalBased`. */
+function readChoices(nod: Record<string, unknown>, plainEngine: NodEngineKind): Partial<Record<NodEngineKind, ModelChoices>> {
+  const choices: Partial<Record<NodEngineKind, ModelChoices>> = {};
+  const of = (engine: NodEngineKind) => (choices[engine] ??= { modelsByLoopType: {} });
+  const set = (engine: NodEngineKind, key: string, model: string) => {
+    if (key === "compositeChild") of(engine).compositeChildModel = model;
+    else if (key === "goalEvaluator") of(engine).goalEvaluatorModel = model;
+    else of(engine).modelsByLoopType[key] = model;
+  };
+  const stored = nod.modelsByLoopType && typeof nod.modelsByLoopType === "object" && !Array.isArray(nod.modelsByLoopType) ? Object.entries(nod.modelsByLoopType) : [];
+  const models = stored.filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  for (const [key, model] of models) {
+    const [engine, ...rest] = key.split("/");
+    if (rest.length > 0 && isEngineKind(engine)) set(engine, rest.join("/"), model);
+  }
+  for (const [key, model] of models) if (!key.includes("/")) of(plainEngine).modelsByLoopType[key] = model;
+  if (typeof nod.compositeChildModel === "string") of(plainEngine).compositeChildModel = nod.compositeChildModel;
+  if (typeof nod.goalEvaluatorModel === "string") of(plainEngine).goalEvaluatorModel = nod.goalEvaluatorModel;
+  return choices;
 }
 
 /** Falls back field by field, like the Swift decoder, so a partial or missing file still works. */
@@ -116,12 +154,14 @@ function ownSettings(path: string, unreadable: NodSettings, projectPath: string 
   const isList = (value: unknown) => Array.isArray(value) && value.every(isString);
   const projectAllowlists = pick<Record<string, string[]>>("projectAllowlists", (v) => typeof v === "object" && v !== null && Object.values(v).every(isList));
   const forProject = (projectPath && Object.hasOwn(projectAllowlists, projectPath) && projectAllowlists[projectPath]) || [];
+  const plainEngine = pick<NodEngineKind>("engine", isEngineKind);
+  // Releases up to 0.1.93 reset every setting on an `engine` they do not know, so a newer one has a key of its own.
+  const engine = isEngineKind(nod.engineID) ? nod.engineID : plainEngine;
+  const choicesByEngine = readChoices(nod, plainEngine);
   return {
-    // Releases up to 0.1.93 reset every setting on an `engine` they do not know, so a newer one has a key of its own.
-    engine: isEngineKind(nod.engineID) ? nod.engineID : pick("engine", isEngineKind),
-    modelsByLoopType: pick("modelsByLoopType", (v) => typeof v === "object" && v !== null && !Array.isArray(v)),
-    compositeChildModel: isString(nod.compositeChildModel) ? (nod.compositeChildModel as string) : undefined,
-    goalEvaluatorModel: isString(nod.goalEvaluatorModel) ? (nod.goalEvaluatorModel as string) : undefined,
+    engine,
+    ...(choicesByEngine[engine] ?? { modelsByLoopType: {} }),
+    choicesByEngine,
     shell: pick("shell", oneOf("always", "ask", "never")),
     network: pick("network", oneOf("always", "ask", "never")),
     // A policy from a newer build may be stricter than any here, so it reads as the strict one.

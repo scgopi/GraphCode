@@ -62,6 +62,7 @@ export class CopilotEngine implements Engine {
   private start_?: EngineStart;
   private turn?: ActiveTurn;
   private model = "";
+  private isModelOpen = false;
   private effort?: NodEffort;
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
@@ -112,6 +113,7 @@ export class CopilotEngine implements Engine {
     this.config = config;
     const resume = start.resume ?? (start.forkFrom ? await this.copy(client, start.forkFrom, start.forkAt) : undefined);
     this.use(resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() }));
+    this.isModelOpen = start.model === undefined;
     this.model = start.model ?? (await this.currentModel()) ?? "default";
     return { conversationID: this.session!.sessionId, model: this.model };
   }
@@ -137,7 +139,7 @@ export class CopilotEngine implements Engine {
     const old = this.session;
     const session = await this.client!.createSession({
       ...this.config,
-      model: this.model === "default" ? undefined : this.model,
+      model: this.isModelOpen ? undefined : this.model,
       ...(this.effort ? { reasoningEffort: this.effort } : {}),
       sessionId: randomUUID(),
     });
@@ -189,6 +191,7 @@ export class CopilotEngine implements Engine {
 
   async setModel(model: string): Promise<void> {
     this.model = model;
+    this.isModelOpen = false;
     const effort = this.effort && (await this.efforts()).includes(this.effort) ? this.effort : undefined;
     await this.session?.setModel(model, effort ? { reasoningEffort: effort } : undefined);
   }

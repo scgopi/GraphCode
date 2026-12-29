@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chosenEngine, chosenModel } from "../src/main";
-import { defaultSettings, loadSettings } from "../src/settings";
+import { chatStart, chosenEngine, chosenModel } from "../src/main";
+import { defaultSettings, loadSettings, settingsFor } from "../src/settings";
 
 test("Nod runs uncapped unless a person sets a spend cap", () => {
   expect(defaultSettings.spendCapUSD).toBe(0);
@@ -43,4 +43,43 @@ test("a newer engine is read from its own key, and an unknown one leaves the old
   expect(engineOf({ engine: "copilot", engineID: "codex" })).toBe("codex");
   expect(engineOf({ engine: "copilot", engineID: "from-the-future" })).toBe("copilot");
   expect(engineOf({ engine: "copilot" })).toBe("copilot");
+});
+
+function settingsFrom(nod: object) {
+  const path = join(mkdtempSync(join(tmpdir(), "nod-")), "settings.json");
+  writeFileSync(path, JSON.stringify({ nod }));
+  return loadSettings(path);
+}
+
+const perEngine = {
+  engine: "claude",
+  modelsByLoopType: { goalBased: "opus", "copilot/goalBased": "gpt-6-sol", "copilot/goalEvaluator": "gpt-6-luna", "later/goalBased": "x", broken: 3 },
+  goalEvaluatorModel: "haiku",
+};
+
+test("each engine has its own models", () => {
+  const settings = settingsFrom(perEngine);
+  expect(settings.modelsByLoopType).toEqual({ goalBased: "opus" });
+  expect(settings.goalEvaluatorModel).toBe("haiku");
+  expect(settingsFor(settings, "copilot")).toMatchObject({ engine: "copilot", modelsByLoopType: { goalBased: "gpt-6-sol" }, goalEvaluatorModel: "gpt-6-luna" });
+  expect(settingsFor(settings, "codex")).toMatchObject({ engine: "codex", modelsByLoopType: {}, goalEvaluatorModel: undefined });
+});
+
+test("the plain models are those of the engine older releases read", () => {
+  const settings = settingsFrom({ engine: "claude", engineID: "codex", modelsByLoopType: { goalBased: "opus", "codex/goalBased": "gpt-5.6-sol" } });
+  expect(settings).toMatchObject({ engine: "codex", modelsByLoopType: { goalBased: "gpt-5.6-sol" } });
+  expect(settingsFor(settings, "claude").modelsByLoopType).toEqual({ goalBased: "opus" });
+});
+
+test("a new default moves no chat that was started", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nod-"));
+  const settings = settingsFrom(perEngine);
+  const asked = { engine: "copilot" as const, model: "gpt-6-sol" };
+  expect(chatStart(dir, asked, settings, "goal")).toEqual(asked);
+  writeFileSync(join(dir, "conversation.json"), JSON.stringify({ engine: "claude", model: "sonnet" }));
+  expect(chatStart(dir, asked, settings, "goal")).toEqual({ engine: "claude", model: "opus" });
+  writeFileSync(join(dir, "engine"), "copilot");
+  expect(chatStart(dir, { engine: "claude", model: "opus" }, settings, "goal")).toEqual({ engine: "copilot", model: "gpt-6-sol" });
+  writeFileSync(join(dir, "engine-model"), "gpt-5.5");
+  expect(chatStart(dir, asked, settings, "goal")).toEqual({ engine: "copilot", model: "gpt-5.5" });
 });

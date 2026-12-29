@@ -154,13 +154,13 @@ import Testing
         LoopCardView(node: codex, reason: nil, now: now, onPrimaryAction: {})
         LoopCardView(
           node: goal, reason: nil, now: now, onPrimaryAction: {},
-          nod: NodCardDetail(goalMet: 1, goalTotal: 2))
+          nod: NodCardDetail(goalMet: 1, goalTotal: 2, model: "GPT-6 Sol"))
         LoopCardView(
           node: ask, reason: .awaitingInput, now: now, onPrimaryAction: {},
           nod: NodCardDetail(
             ask: .init(
               askID: "a", kind: .network, subject: "swift package resolve",
-              answerableFromCard: false)))
+              answerableFromCard: false), model: "Claude Opus 4.8 Fast"))
         LoopCardView(
           node: allowlisted, reason: .awaitingInput, now: now, onPrimaryAction: {},
           nod: NodCardDetail(
@@ -226,7 +226,7 @@ private struct AgentMenuMock: View {
             HStack {
               Text("Model")
               Spacer()
-              Text("\(NodSettings().resolvedModel(for: loopType).displayName) ▸")
+              Text("\(NodSettings().start(for: loopType).model.displayName) ▸")
             }
             .font(.system(size: 12))
             .opacity(entry.isEnabled ? 1 : 0.4)

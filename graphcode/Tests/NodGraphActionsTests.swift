@@ -1,8 +1,8 @@
 import ComposableArchitecture
 import Foundation
-import GraphcodeKit
 import Testing
 
+@testable import GraphcodeKit
 @testable import graphcode
 
 @Suite
@@ -98,6 +98,76 @@ struct NodGraphActionsTests {
     let brief = try NodProtocol.makeDecoder().decode(
       NodBrief.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     #expect(brief.fork == NodBrief.ForkPoint(conversationID: "c", messageID: "m3"))
+  }
+
+  private func fork(
+    _ type: LoopType, on engine: NodEngine, _ model: String?, settings: NodSettings,
+    isSignedIn: Bool = true
+  ) async throws -> (launch: String, brief: NodBrief) {
+    let directory = Self.scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sent = LockIsolated<[GraphCommand]>([])
+    let source = LoopNode(title: "Spike", loopType: type, backend: .nod)
+    _ = try await NodGraphActions.fork(
+      source, in: NodForkTests.graph([source]), at: NodForkPlace(messageID: "m3", mark: "k"),
+      conversationID: "c",
+      origin: NodFork.Origin(
+        engine: engine, model: model, effort: .high, history: "Person: cap it"),
+      settings: settings, isSignedIn: { _ in isSignedIn },
+      briefDirectory: directory, enabled: true,
+      createWorktree: { request in
+        WorktreeRef(
+          id: request.branch, repositoryPath: request.repositoryPath,
+          worktreePath: request.worktreePath, branch: request.branch)
+      },
+      send: { command in sent.withValue { $0.append(command) } })
+    guard case .createNode(let draft) = sent.value.first else {
+      throw NodGraphActions.Failure.nothingToRun
+    }
+    let node = try JSONDecoder().decode(
+      LoopNode.self, from: JSONEncoder().encode(draft.makeNode()))
+    var all = GraphcodeSettings()
+    all.nod = settings
+    let arguments = ZmxSessionLauncher.nodArguments(
+      forNode: node, projectPath: nil, settings: all)
+    func value(_ flag: String) -> String {
+      arguments.firstIndex(of: flag).map { arguments[$0 + 1] } ?? "-"
+    }
+    let brief = try NodProtocol.makeDecoder().decode(
+      NodBrief.self, from: Data(contentsOf: URL(fileURLWithPath: value("--inherit"))))
+    return ("\(value("--engine")) \(value("--model"))", brief)
+  }
+
+  @Test
+  func aForkStartsOnTheProviderModelAndEffortOfItsChat() async throws {
+    var settings = NodSettings(modelsByLoopType: ["goalBased": "opus"])
+    settings.rememberPick("gpt-6-sol", on: .copilotSDK)
+    let claude = try await fork(.sketch, on: .claudeAgentSDK, "haiku", settings: settings)
+    #expect(claude.launch == "claude haiku")
+    #expect(claude.brief.fork?.effort == .high)
+    #expect(claude.brief.fork?.conversationID == "c" && claude.brief.fork?.history == nil)
+    let auto = try await fork(.goalBased, on: .copilotSDK, "auto", settings: settings)
+    #expect(auto.launch == "copilot auto")
+    let unlisted = try await fork(.goalBased, on: .claudeAgentSDK, "claude-x", settings: settings)
+    #expect(unlisted.launch == "claude claude-x")
+  }
+
+  @Test
+  func aForkWhoseProviderCannotRunSaysWhereItWentAndKnowsWhatWasSaid() async throws {
+    let moved = try await fork(
+      .sketch, on: .copilotSDK, "gpt-6-sol", settings: NodSettings(), isSignedIn: false)
+    #expect(moved.launch == "claude sonnet")
+    #expect(
+      moved.brief.text.hasSuffix(
+        "Spike runs on GitHub Copilot, which is not signed in. This chat starts with Claude, "
+          + "Sonnet, instead."))
+    #expect(
+      moved.brief.fork == NodBrief.ForkPoint(messageID: "m3", history: "Person: cap it"))
+
+    let nowhereElse = try await fork(
+      .sketch, on: .claudeAgentSDK, "opus", settings: NodSettings(), isSignedIn: false)
+    #expect(nowhereElse.launch == "claude opus")
+    #expect(nowhereElse.brief.fork?.conversationID == "c")
   }
 
   @Test
