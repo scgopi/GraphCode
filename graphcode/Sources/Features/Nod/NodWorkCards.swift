@@ -105,6 +105,7 @@ struct NodMailDraftCardView: View {
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .padding(12)
     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.03)))
     .overlay(RoundedRectangle(cornerRadius: 10).stroke(NodStyle.hairline, lineWidth: 1))

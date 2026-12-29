@@ -2,6 +2,9 @@ export interface Word {
   text: string;
   /** Holds a wildcard the shell would fill in. */
   isOpen: boolean;
+  /** Where it stands in the line, with its quotes. */
+  start: number;
+  end: number;
 }
 
 export interface Part {
@@ -17,20 +20,23 @@ const place = /@\{[\w./+-]+\}/y;
  * The parts of a command line, when every one of them is plain words. Undefined for all that a
  * shell would work out first, or that writes: substitutions, variables but `$HOME`, assignments
  * in front, background jobs, redirections other than to nowhere, comments, and signs that look
- * like a space and are none.
+ * like a space and are none. A quoted word that goes on over a line's end is one of these too,
+ * unless `hasLongWords`.
  */
-export function plainParts(line: string, home: string): Part[] | undefined {
+export function plainParts(line: string, home: string, hasLongWords = false): Part[] | undefined {
   if (line.length > 8000 || /[^\P{Cc}\t\n]|[^\P{Z} ]|\p{Cf}|\p{Co}|\p{Cs}/u.test(line)) return undefined;
   if (!/^\/[\w./-]+$/.test(home)) return undefined;
   const parts: Part[] = [];
   let part: Part = { words: [] };
   let word: Word | undefined;
+  let i = 0;
+  let start = 0;
   const add = (text: string) => {
-    word ??= { text: "", isOpen: false };
+    word ??= { text: "", isOpen: false, start, end: 0 };
     word.text += text;
   };
   const endWord = () => {
-    if (word) part.words.push(word);
+    if (word) part.words.push({ ...word, end: i });
     word = undefined;
   };
   const next = (after: Part["after"]): boolean => {
@@ -42,18 +48,19 @@ export function plainParts(line: string, home: string): Part[] | undefined {
   };
   const expansion = (at: number): string | undefined => /^\$(HOME\b|\{HOME\})(?=$|[/\s"';|&])/.exec(line.slice(at, at + 9))?.[0];
 
-  for (let i = 0; i < line.length; i++) {
+  for (; i < line.length; i++) {
     const c = line[i]!;
+    if (!word) start = i;
     if (c === "'") {
       const end = line.indexOf("'", i + 1);
-      if (end < 0 || line.slice(i, end).includes("\n")) return undefined;
+      if (end < 0 || (!hasLongWords && line.slice(i, end).includes("\n"))) return undefined;
       add(line.slice(i + 1, end));
       i = end;
     } else if (c === '"') {
       add("");
       for (i += 1; line[i] !== '"'; i++) {
         const inner = line[i];
-        if (inner === undefined || inner === "\n" || inner === "`") return undefined;
+        if (inner === undefined || (inner === "\n" && !hasLongWords) || inner === "`") return undefined;
         if (inner === "\\") {
           const escaped = line[i + 1];
           if (escaped === undefined || escaped === "\n") return undefined;

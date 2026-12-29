@@ -39,11 +39,13 @@ struct NodFileChip: View {
 struct NodChangeCount: View {
   let added: Int
   let removed: Int
+  var isOnSelected = false
 
   var body: some View {
     HStack(spacing: 5) {
       Text("+\(added)").foregroundStyle(NodTokens.Palette.textAdded)
-      Text("−\(removed)").foregroundStyle(NodTokens.Palette.textRemoved)
+      Text("−\(removed)").foregroundStyle(
+        isOnSelected ? NodTokens.Palette.textRemovedOnSelected : NodTokens.Palette.textRemoved)
     }
     .font(.nod(size: 13).monospacedDigit())
     .accessibilityElement()

@@ -124,6 +124,23 @@ struct RemoteCLIShimTests {
     #expect(run.commands.dropFirst().first == .openProject(path: "/home/dev/somewhere-else"))
   }
 
+  @Test(arguments: [LoopType.sketch, .turnBased, .goalBased, .timeBased])
+  func aRestartSaysHowALoopThatOnlyAPersonStartsComesBack(type: LoopType) throws {
+    let node = LoopNode(title: "Pricing", loopType: type)
+    let before = LoopGraph(
+      project: ProjectRef(path: Self.project, name: "widget"), nodes: [node])
+    var after = before
+    after.nodes[id: node.id]?.sessionRestarts += 1
+    let note = GraphcodeCommand.restartNote(node.id, before: before, after: after)
+
+    #expect((note == nil) == type.runsUnattended)
+    #expect(GraphcodeCommand.restartNote(node.id, before: before, after: before) == nil)
+    let run = try runShim(["node", "restart", Self.project, node.id.uuidString], graph: before)
+    #expect(run.status == 0)
+    #expect(run.stdout.contains("has ended") == (note != nil))
+    if let note { #expect(run.stdout.hasSuffix(note + "\n")) }
+  }
+
   // MARK: - Harness
 
   private struct ShimRun {
@@ -209,6 +226,9 @@ struct RemoteCLIShimTests {
         default:
           var answer = graph.wireSnapshot()
           if case .graphCommand = command { answer.waitsForHost = waitsForHost }
+          if case .graphCommand(_, .restartNode(let id)) = command {
+            answer.nodes[id: id]?.sessionRestarts += 1
+          }
           event = .graphChanged(answer)
         }
         guard let reply = try? JSONEncoder().encode(event),

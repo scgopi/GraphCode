@@ -1042,13 +1042,38 @@ public enum RemoteGraphAccess {
         return resolved
 
 
-    def run_and_print(project, inner=None):
+    def run_and_print(project, inner=None, note=None):
         daemon = Daemon()
         project = resolve_project(daemon, project)
-        graph = daemon.open_project(project)
+        before = graph = daemon.open_project(project)
         if inner is not None:
             graph = daemon.carry_out(project, inner)
         print(render(graph))
+        words = note(before, graph) if note else None
+        if words:
+            print(words)
+
+
+    def restart_note(node_id):
+        # The Swift CLI's words (GraphcodeCommand.restartNote).
+        def find(graph):
+            nodes = graph.get("nodes") or []
+            return next((n for n in nodes if str(n.get("id", "")).lower() == node_id.lower()), {})
+
+        def note(before, after):
+            node = find(after)
+            if node.get("loopType") not in ("sketch", "turnBased"):
+                return None
+            if (node.get("sessionRestarts") or 0) <= (find(before).get("sessionRestarts") or 0):
+                return None
+            return (
+                "The session of %s has ended. If its pane is open in GraphCode, it comes back "
+                "there by itself. If not, open it there, or run on the Mac: "
+                'graphcode node open "%s" %s'
+                % (node.get("title"), after["project"]["path"], node["id"])
+            )
+
+        return note
 
 
     def waiting_line(graph):
@@ -1366,7 +1391,7 @@ public enum RemoteGraphAccess {
         if subverb == "stop":
             run_and_print(project, {"stopNode": {"_0": node_id}})
         elif subverb == "restart":
-            run_and_print(project, {"restartNode": {"_0": node_id}})
+            run_and_print(project, {"restartNode": {"_0": node_id}}, restart_note(node_id))
         elif subverb == "delete":
             run_and_print(project, {"deleteNode": {"_0": node_id}})
         elif subverb == "done":

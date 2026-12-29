@@ -164,6 +164,37 @@ describe("PermissionGate", () => {
     expect(now.records.at(-1)!.type).toBe("permissionAsked");
   });
 
+  test("what was always allowed is asked about again once it is forgotten, and only that", async () => {
+    const { gate: g, records, asked } = gate();
+    for (const command of ["make bundle", "make lint"]) {
+      const first = g.check({ kind: "shell", command });
+      await tick();
+      g.resolve(asked(), "alwaysAllow");
+      await first;
+    }
+    g.forget("network", "make lint");
+    g.forget("shell", "make bundle");
+    expect(records.at(-1)).toMatchObject({ type: "permissionForgotten", kind: "shell", subject: "make bundle" });
+    expect(await g.check({ kind: "shell", command: "make lint" })).toEqual({ verdict: "allow" });
+    const again = g.check({ kind: "shell", command: "make bundle" });
+    await tick();
+    expect(records.at(-1)).toMatchObject({ type: "permissionAsked", subject: "make bundle" });
+    g.resolve(asked(), "deny");
+    expect((await again).verdict).toBe("deny");
+  });
+
+  test("a rule taken off the list stops counting in every chat that is open", async () => {
+    const list = ["make bundle"];
+    const chats = [gate({ shellAllowlist: list }), gate({ shellAllowlist: list })];
+    for (const { gate: g } of chats) expect(await g.check({ kind: "shell", command: "make bundle" })).toEqual({ verdict: "allow" });
+    list.pop();
+    for (const { gate: g, records } of chats) {
+      void g.check({ kind: "shell", command: "make bundle" });
+      await tick();
+      expect(records.at(-1)).toMatchObject({ type: "permissionAsked", subject: "make bundle" });
+    }
+  });
+
   test("an unattended loop fails instead of waiting", async () => {
     const { gate: g, records } = gate({}, true);
     const verdict = await g.check({ kind: "shell", command: "swift package resolve" });

@@ -215,6 +215,8 @@ struct NodRowView: View {
       NodPermissionCard(
         ask: card.ask, store: store, isActive: hasKeys(card.ask.askID),
         projectName: projectName)
+    case .permission(let card) where card.decision == .alwaysAllow && !card.isDropped:
+      NodAlwaysLine(card: card, store: store, isOpen: opened(row.id))
     case .question(let card) where card.isOpen && !card.asked.questions.isEmpty:
       NodQuestionCardView(asked: card.asked, store: store, isActive: hasKeys(card.asked.askID))
     case .conflict(let card) where card.isOpen:

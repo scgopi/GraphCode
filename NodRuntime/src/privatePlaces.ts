@@ -1,10 +1,10 @@
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-/** Names that are private wherever they stand in a line. */
+/** Names that are private wherever they stand in a line. `.env.example` is there to be read: it says what `.env` needs. */
 export const sensitivePath =
-  /(^|[\s/'"=:@])(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.kube|\.docker\/config|\.env(\.[\w-]+)?|id_(rsa|ed25519|ecdsa)[\w.]*|credentials(\.json)?|Keychains)(?=$|[\s/'":;|&*])/i;
+  /(^|[\s/'"=:@])(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.kube|\.docker\/config|\.env(?!\.(?:example|sample|template)(?![\w.-]))(\.[\w-]+)*|id_(rsa|ed25519|ecdsa)[\w.]*|credentials(\.json)?|Keychains)(?=$|[\s/'":;|&*])/i;
 
 /** Under a home folder: sign-ins, keys, browsers, mail, messages and what the person typed. `*` stands for part of a name. */
 const homePlaces = [
@@ -63,7 +63,7 @@ export interface Where {
   home?: string;
 }
 
-function realOf(path: string): string {
+export function realOf(path: string): string {
   let rest = "";
   for (let at = path; ; at = dirname(at)) {
     try {
@@ -87,7 +87,7 @@ export function isPrivatePath(path: string, where: Where): boolean {
       inAnyHome.test(each) ||
       homes.some((root) => within(root, each) && underHome.test(each.slice(root.length))) ||
       systemPlaces.test(each) ||
-      each.split(sep).some((part) => privateNames.test(part) || /^(\.ssh|\.aws|\.gnupg|\.kube|Keychains|\.env(\..+)?|id_(rsa|ed25519|ecdsa).*)$/i.test(part)) ||
+      each.split(sep).some((part) => privateNames.test(part) || /^(\.ssh|\.aws|\.gnupg|\.kube|Keychains|\.env(?!\.(example|sample|template)$)(\..+)?|id_(rsa|ed25519|ecdsa).*)$/i.test(part)) ||
       (keyFiles.test(each) && !worktrees.some((root) => within(root, each))),
   );
 }
@@ -125,6 +125,16 @@ function followed(folder: string, path: string): string {
 const bothWays = (folder: string, path: string) =>
   path.split("/").includes("..") ? [resolve(folder, path), followed(folder, path)] : [resolve(folder, path)];
 
+/** Surely not there. One that macOS will not let Nod look at may be. */
+function isMissing(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
 /** Whether a name with wildcards may stand for a private place. In doubt it does. */
 function mayMatchPrivate(folder: string, word: string, where: Where): boolean {
   const parts = word.split("/");
@@ -136,9 +146,10 @@ function mayMatchPrivate(folder: string, word: string, where: Where): boolean {
     // `**` as a whole name goes through all folders below; anywhere else it is one `*`.
     if (rest.includes("**") && holdsPrivatePlaces(base, where)) return true;
     const found = expandWildcards(join(base, rest.join("/").replaceAll("**", "*")));
+    // Not every one of them is there: the wildcard may have found a file where the rest needs a folder.
     // Only a name written with its dot finds files that begin with one, unless a shell was told otherwise.
     const isBare = parts.length === 1 && !word.startsWith(".");
-    return !found || found.some((each) => !(isBare && basename(each).startsWith(".")) && isPrivatePath(each, where));
+    return !found || found.some((each) => !isMissing(each) && !(isBare && basename(each).startsWith(".")) && isPrivatePath(each, where));
   });
 }
 
@@ -169,12 +180,12 @@ export function expandWildcards(path: string): string[] | undefined {
 
 const readsBelow = /^(?:.*\/)?(rg|ag|ack|tar|zip|cp|ditto|rsync)$/;
 
-/** Whether a line searches or takes all that lies below a folder with private places in it. */
-function searchesPrivate(words: string[], folders: string[], homely: (word: string) => string, where: Where): boolean {
+/** The folder with private places in it that a line searches or takes with all that lies below. */
+function searchedPrivate(words: string[], folders: string[], homely: (word: string) => string, where: Where): string | undefined {
   const isSearch = words.some((word) => readsBelow.test(word)) || (words.some((word) => /^(?:.*\/)?[ef]?grep$/.test(word)) && words.some((word) => /^(-\w*[rR]\w*|--(dereference-)?recursive|--directories=recurse)$/.test(word)));
-  if (!isSearch) return false;
+  if (!isSearch) return undefined;
   const named = words.filter((word) => /^[~/.$]/.test(word)).flatMap((word) => folders.flatMap((folder) => bothWays(folder, homely(word))));
-  return [...folders.slice(1), ...named].some((folder) => existsSync(folder) && holdsPrivatePlaces(folder, where));
+  return [...folders.slice(1), ...named].find((folder) => existsSync(folder) && holdsPrivatePlaces(folder, where));
 }
 
 /** Every word of a line with its quotes gone, however the line is built. */
@@ -209,12 +220,25 @@ function withoutBraces(word: string): string[] {
   return found[2]!.split(",").slice(0, 20).flatMap((choice) => withoutBraces(found[1] + choice + found[3])).slice(0, 200);
 }
 
+export const touchesPrivate = (line: string, where: Where): boolean => privateWord(line, where) !== undefined;
+
+/** The word of a line that a pattern found, without the signs around it. */
+export function foundWord(line: string, pattern: RegExp): string | undefined {
+  const found = pattern.exec(line);
+  if (!found) return undefined;
+  const before = /[^\s'"=:@(,]*$/.exec(line.slice(0, found.index))![0];
+  const after = /^[^\s'":;|&),]*/.exec(line.slice(found.index + found[0].length))![0];
+  return (before + found[0] + after).replace(/^[\s'"=:@(,]+/, "");
+}
+
 /**
- * Whether a command line names a private place: in words, through quotes, wildcards, braces or a
- * link. It cannot know what a program does by itself, which the other checks are for.
+ * The word with which a command line names a private place, if one does: plainly, through quotes,
+ * wildcards, braces or a link. It cannot know what a program does by itself, which the other
+ * checks are for.
  */
-export function touchesPrivate(line: string, where: Where): boolean {
-  if (sensitivePath.test(line) || written.test(line)) return true;
+export function privateWord(line: string, where: Where): string | undefined {
+  const plain = foundWord(line, sensitivePath) ?? foundWord(line, written);
+  if (plain !== undefined) return plain;
   const home = where.home ?? homedir();
   const words = looseWords(line);
   const pieces = new Set([...words, ...words.filter((word) => /\s/.test(word)).flatMap(looseWords), ...line.split(/[\s'"`(){}[\],;|&<>]+/)]);
@@ -226,25 +250,26 @@ export function touchesPrivate(line: string, where: Where): boolean {
     here = [...new Set(here.flatMap((folder) => bothWays(folder, homely(word))))].slice(0, 16);
     folders.push(...here);
   });
-  if (searchesPrivate(words, folders, homely, where)) return true;
+  const searched = searchedPrivate(words, folders, homely, where);
+  if (searched !== undefined) return searched;
   let left = 4000;
   for (const piece of pieces) {
     for (const part of [piece, ...(/[=:@]/.test(piece) ? piece.split(/[=:@]/).slice(1) : [])]) {
       for (const word of withoutBraces(part).map(homely)) {
         if (!word || word.length > 4096 || word.startsWith("-")) continue;
-        if (left-- <= 0) return true;
+        if (left-- <= 0) return piece;
         for (const folder of folders) {
           if (/[*?[]/.test(word)) {
-            if (mayMatchPrivate(folder, word, where)) return true;
+            if (mayMatchPrivate(folder, word, where)) return part;
             continue;
           }
           for (const path of bothWays(folder, word)) {
-            if ((word.includes("/") || existsSync(path)) && isPrivatePath(path, where)) return true;
-            if (endOfOne.test(word) && !existsSync(path)) return true;
+            if ((word.includes("/") || existsSync(path)) && isPrivatePath(path, where)) return part;
+            if (endOfOne.test(word) && !existsSync(path)) return part;
           }
         }
       }
     }
   }
-  return false;
+  return undefined;
 }

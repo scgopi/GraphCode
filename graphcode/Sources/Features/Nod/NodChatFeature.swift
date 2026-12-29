@@ -70,6 +70,10 @@ struct NodChatFeature {
     var startingPlans: Set<String> = []
     /// What "Always allow" was agreed to cover, by ask, until the runtime has taken it.
     var rulesToKeep: [String: [String]] = [:]
+    /// What "Always" has left behind, by `PermissionCard.key`.
+    var keptAlways: [String: NodKeptAlways] = [:]
+    /// The key that answered a permission last, and when it was last pressed.
+    var answerKey: NodAnswerKey?
     var editingQueued: NodQueuedEdit?
     var editingMessage: NodMessageEdit?
     /// Older versions that are shown, by the number of the first turn that had the message.
@@ -258,6 +262,11 @@ struct NodChatFeature {
         if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
           state.isContextNoticeDismissed = false
         }
+        // Asks are numbered from the start in each run, so nothing chosen for one may meet another.
+        if transcript.runs != state.transcript.runs {
+          state.card = NodCardDraft()
+          state.rulesToKeep = [:]
+        }
         state.transcript = transcript
         state.followQueue()
         state.followEdit()
@@ -437,24 +446,7 @@ struct NodChatFeature {
         return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 
       case .commandFinished(.failed(let command, let error)):
-        state.isStartingRuntime = false
-        if case .rejected = error, Self.gatedCommands.contains(command.type) {
-          state.unavailableCommands.insert(command.type)
-          return .none
-        }
-        if case .send(let unsent) = command {
-          state.messagesExpected -= 1
-          restore(unsent, in: &state)
-        }
-        if case .editMessage = command {
-          state.messagesExpected -= 1
-          state.editingMessage?.isSending = false
-        }
-        if case .holdQueued = command { state.endQueuedEdit() }
-        if case .sendDraft(let draft) = command { state.sentDrafts[draft.draftID] = nil }
-        state.card.answered = nil
-        state.sendError = error.localizedDescription
-        return .none
+        return commandFailed(command, error, &state)
 
       case .delegate:
         return .none
@@ -672,10 +664,13 @@ extension NodChatFeature {
 extension NodTranscript {
   fileprivate var hasCompacted: Bool { turns.contains(where: \.isCompacted) }
 
-  func ask(id: String) -> NodEvent.PermissionAsked? {
+  func ask(id: String) -> NodEvent.PermissionAsked? { permission { $0.ask.askID == id }?.ask }
+
+  /// The newest one.
+  func permission(where matches: (PermissionCard) -> Bool) -> PermissionCard? {
     for turn in turns.reversed() {
       for item in turn.items.reversed() {
-        if case .permission(let card) = item, card.ask.askID == id { return card.ask }
+        if case .permission(let card) = item, matches(card) { return card }
       }
     }
     return nil

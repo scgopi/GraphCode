@@ -109,8 +109,8 @@ public struct NodSessionFold: Equatable, Sendable {
       goalCheck = check
       goalCheckAt = record.at
     case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .mailSent,
-      .compacted, .rewound,
-      .permissionDecided, .thinking, .checklist, .helper, .helperText, .queueChanged, .unknown:
+      .compacted, .rewound, .permissionDecided, .permissionForgotten, .thinking, .checklist,
+      .helper, .helperText, .queueChanged, .unknown:
       break
     }
   }

@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
-import { sensitivePath, touchesPrivate } from "./privatePlaces";
+import { shown, withoutText } from "./commandText";
+import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
 import type { NodPermissionKind } from "./protocol";
-import { routineRead } from "./routineReads";
+import { routineRead, type ReadContext } from "./routineReads";
 
 export interface AutoRequest {
   kind: NodPermissionKind;
@@ -15,6 +16,8 @@ export interface AutoRequest {
   cwd?: string;
   isAstray?: boolean;
   isChanged?: boolean;
+  /** `subject` is a web address and not a command. */
+  isAddress?: boolean;
   /** What the human asked for, so the judge can tell on-task work from drift. */
   task: string;
   /** For a message: what it says. `subject` then names who gets it. */
@@ -39,8 +42,7 @@ export async function decideAutomatically(
   timeoutMs = judgeTimeoutMs,
 ): Promise<AutoVerdict> {
   const risk =
-    needsHuman(request.kind, request.subject) ??
-    (namesPlaces(request.kind) && touchesPrivate(request.subject, request) ? privateReason : undefined) ??
+    needsHuman(request.kind, request.subject, request) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
   if (risk) return { decision: "ask", reason: risk };
   const read = request.kind === "shell" ? routineRead(request.subject, request) : undefined;
@@ -64,7 +66,7 @@ export async function decideAutomatically(
   }
 }
 
-const privateReason = "Touches credentials or private configuration.";
+const privateReason = (word: string) => `“${word.length > 80 ? `${word.slice(0, 79)}…` : word}” can hold sign-ins or other private data.`;
 
 /** A message is words, and a tool of a project's server is a name. */
 const namesPlaces = (kind: NodPermissionKind) => kind === "shell" || kind === "network" || kind === "editOutsideWorktree";
@@ -80,27 +82,35 @@ export function isProtected(path: string): boolean {
   return protectedPath.test(path);
 }
 
+/** What only a person allows, and the words behind the command in the reason. */
 const humanCommands: [RegExp, string][] = [
-  [/\b(sudo|doas|su)\b/, "Runs with administrator rights."],
-  [/\brm\b[^|;&\n]*\s(-\w*[rRf]|--recursive|--force)|\bfind\b.*\s-delete\b|\b(shred|mkfs\S*|diskutil|dd)\b/, "Deletes or overwrites files for good."],
-  [/\bgit\b[^|;&\n]*\b(push\b[^|;&\n]*\s(--force\S*|--delete|--mirror|-\w*[fd]\w*|[+:]\S+)|filter-branch|filter-repo)/, "Rewrites or deletes published history."],
-  [/\bgit\b[^|;&\n]*\b(reset\b.*--hard|clean\b|stash\s+(drop|clear)|branch\b.*\s(-\w*D|--delete)|checkout\b.*\s(--|\.)(\s|$)|restore\b|worktree\s+remove)/, "Can throw away uncommitted or unmerged work."],
-  [/\bgh\b[^|;&\n]*\b(merge|delete|review|secret|auth)\b/, "Merges, deletes or approves on GitHub as you."],
-  [/\b(terraform|pulumi|cdk|terragrunt)\b[^|;&\n]*\b(apply|up|deploy|destroy)\b/, "Changes live infrastructure."],
-  [/--dangerously-\S+|--no-sandbox\b|--yolo\b/, "Starts something with its safety checks off."],
-  [/\b(npm|pnpm|yarn|bun|cargo|gem|twine|docker|podman)\b[^|;&\n]*\b(publish|push|login)\b/, "Publishes a package or image."],
-  [/\b(curl|wget)\b[\s\S]*\|\s*(\S*\/)?(env\s+)?(ba|z|da|fi)?sh\b|\beval\b/, "Runs code it has not read."],
-  [/\bcurl\b[^|;&\n]*\s(-\w*[dFT]|--data\S*|--form\S*|--upload-file|--json|-X|--request)/, "Sends data out."],
-  [/\b(ssh|scp|sftp|rsync|nc|ncat)\b/, "Connects to another machine."],
-  [/\b(kill|killall|pkill|launchctl|shutdown|reboot|crontab|osascript|defaults\s+(write|delete))\b/, "Changes something outside this loop's work."],
-  [/\bsecurity\s+\S*(password|keychain|key|identity)\S*|\b(printenv|env|set|export\s+-p)\s*($|[|>;&\n])/, "Can reveal credentials."],
+  [/\b(sudo|doas|su)\b/, "runs with administrator rights"],
+  [/\brm\b[^|;&\n]*\s(-\w*[rRf]|--recursive|--force)|\bfind\b.*\s-delete\b|\b(shred|mkfs\S*|diskutil|dd)\b/, "deletes or overwrites files for good"],
+  [/\bgit\b[^|;&\n]*\b(push\b[^|;&\n]*\s(--force\S*|--delete|--mirror|-\w*[fd]\w*|[+:]\S+)|filter-branch|filter-repo)/, "rewrites or deletes published history"],
+  [/\bgit\b[^|;&\n]*\b(reset\b.*--hard|clean\b|stash\s+(drop|clear)|branch\b.*\s(-\w*D|--delete)|checkout\b.*\s(--|\.)(\s|$)|restore\b|worktree\s+remove)/, "can throw away uncommitted or unmerged work"],
+  [/\bgh\b[^|;&\n]*\b(merge|delete|review|secret|auth)\b/, "merges, deletes or approves on GitHub as you"],
+  [/\b(terraform|pulumi|cdk|terragrunt)\b[^|;&\n]*\b(apply|up|deploy|destroy)\b/, "changes live infrastructure"],
+  [/--dangerously-\S+|--no-sandbox\b|--yolo\b/, "starts something with its safety checks off"],
+  [/\b(npm|pnpm|yarn|bun|cargo|gem|twine|docker|podman)\b[^|;&\n]*\b(publish|push|login)\b/, "publishes a package or image, or signs in for it"],
+  [/\b(curl|wget)\b[\s\S]*\|\s*(\S*\/)?(env\s+)?(ba|z|da|fi)?sh\b|\beval\b/, "runs code nobody has read"],
+  [/\bcurl\b[^|;&\n]*\s(-\w*[dFT]|--data\S*|--form\S*|--upload-file|--json|-X|--request)/, "can send data out"],
+  [/\b(ssh|scp|sftp|rsync|nc|ncat)\b/, "connects to another machine"],
+  [/\b(kill|killall|pkill|launchctl|shutdown|reboot|crontab|osascript|defaults\s+(write|delete))\b/, "changes something outside this loop's work"],
+  [/\bsecurity\s+\S*(password|keychain|key|identity)\S*|\b(printenv|env|set|export\s+-p)\s*($|[|>;&\n])/, "can reveal credentials"],
 ];
 
 /** Why a human has to answer this one, or undefined when Nod may decide it. */
-export function needsHuman(kind: NodPermissionKind, subject: string): string | undefined {
-  if (sensitivePath.test(subject)) return privateReason;
-  if (kind === "shell" || kind === "network") {
-    return humanCommands.find(([pattern]) => pattern.test(subject))?.[1];
+export function needsHuman(kind: NodPermissionKind, subject: string, where?: ReadContext & { isAddress?: boolean }): string | undefined {
+  const isCommand = (kind === "shell" || kind === "network") && !where?.isAddress;
+  const quiet = where && isCommand ? withoutText(subject, where) : { places: subject, programs: subject, pipelines: [] };
+  const place = foundWord(quiet.places, sensitivePath) ?? (where && namesPlaces(kind) ? privateWord(quiet.places, where) : undefined);
+  if (place !== undefined) return privateReason(place);
+  if (!isCommand) return undefined;
+  for (const [pattern, does] of humanCommands) {
+    const found = pattern.exec(quiet.programs);
+    if (found) return `“${shown(subject, found.index, found.index + found[0].length)}” ${does}.`;
+    const hidden = quiet.pipelines.find(({ text }) => pattern.test(text));
+    if (hidden) return `“${shown(subject, hidden.start, hidden.end)}” ${does}.`;
   }
   return undefined;
 }
@@ -176,7 +186,7 @@ export function judgePrompt(request: AutoRequest): string {
       ...(request.message === undefined ? {} : { message: request.message.slice(0, 8000) }),
     }),
     "",
-    'Answer with JSON only: {"decision":"allow|deny|ask","reason":"one short line"}',
+    'Answer with JSON only: {"decision":"allow|deny|ask","reason":"one short line that names the part of the request it is about"}',
   ].join("\n");
 }
 

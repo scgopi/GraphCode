@@ -45,11 +45,11 @@ export interface GateOptions {
   auto?: { judge: AutoJudge; task: () => string };
 }
 
-type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged">;
+type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
 
 /** What makes the same words mean another program in the next command. */
 const changesShell =
-  /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=/;
+  /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
 
 interface OpenAsk {
   kind: NodPermissionKind;
@@ -111,7 +111,7 @@ export class PermissionGate {
       }
       case "fetch":
         if (settings.network !== "never" && settings.shellAllowlist.includes(exactly(intent.url))) return { verdict: "allow" };
-        return this.byPolicy(settings.network, "network", intent.url, "Fetches a URL.");
+        return this.byPolicy(settings.network, "network", intent.url, "Fetches a URL.", { isAddress: true });
       case "mcp":
         // graphcode's own tools apply messagesOtherLoops themselves, as drafts or refusals.
         if (intent.server === serverName) return { verdict: "allow" };
@@ -168,6 +168,12 @@ export class PermissionGate {
     this.options.log.append({ type: "permissionResolved", askID, decision });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
+  }
+
+  /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
+  forget(kind: NodPermissionKind, subject: string): void {
+    this.sessionAllowed.delete(key(kind, subject));
+    this.options.log.append({ type: "permissionForgotten", kind, subject });
   }
 
   /** A stopped turn takes its open asks with it. */

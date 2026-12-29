@@ -50,6 +50,9 @@ export class Transcript {
       case "permissionResolved":
         this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
         return;
+      case "permissionForgotten":
+        this.line(`    asks again: ${record.subject}`);
+        return;
       case "permissionDecided":
         this.line(`  ${record.decision === "allow" ? "✓ Auto allowed" : "✗ Auto declined"} ${record.subject} — ${record.reason}`);
         return;

@@ -3,7 +3,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { expandWildcards, goesBack, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
-import { plainParts, type Word } from "./shellLine";
+import { plainParts, type Part, type Word } from "./shellLine";
+import { isPlainFilter, textWords } from "./textWords";
 
 export interface ReadContext {
   worktree: string;
@@ -300,7 +301,7 @@ const test: Rule = (args) => {
 };
 
 const jq: Rule = reads(files, { flags: "cCMnrRsSaje", long: "raw-output compact-output slurp null-input sort-keys tab exit-status raw-input join-output color-output monochrome-output", longValued: "indent" }, ([filter]) =>
-  filter !== undefined && !/\benv\b|\$ENV|\$__|\binput_filename\b|\b(import|include|debug|stderr|input_line_number|getpath|halt_error)\b/.test(filter),
+  filter !== undefined && isPlainFilter(filter),
 );
 
 const lines = String.raw`(\d+|\$)(,(\+?\d+|\$))?p`;
@@ -408,7 +409,7 @@ const programs: Record<string, Rule> = {
   date: (args) => (args.every((arg) => arg === "-u" || arg.startsWith("+")) ? machine : undefined),
   graphcode,
 };
-const builtins = new Set(["echo", "printf", "true", ":", "pwd", "test", "[", "command", "type", "cd"]);
+export const builtins = new Set(["echo", "printf", "true", ":", "pwd", "test", "[", "command", "type", "cd"]);
 const onlyAt: Record<string, string> = { PlistBuddy: "/usr/libexec/PlistBuddy" };
 const programFolders = ["/bin", "/usr/bin", "/sbin", "/usr/sbin", "/usr/libexec", "/usr/local", "/opt/homebrew", "/Applications", "/home/linuxbrew", "/nix/store"];
 const homeProgramFolders = [".bun/bin", ".local/bin", ".graphcode/bin", ".cargo/bin", ".deno/bin", ".volta/bin", ".opencode/bin", ".claude/local"];
@@ -424,7 +425,7 @@ function realOr(path: string): string {
 const isIn = (folder: string, path: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
 /** Not one that lies in the project, in a temporary folder, or where any program may be swapped by a project's files. */
-function isTrusted(program: string, at: Place): boolean {
+function isTrusted(program: string, at: ReadContext): boolean {
   const foreign = [at.worktree, at.projectPath, tmpdir(), "/tmp", "/private/tmp", "/var/tmp"].filter((each) => each !== undefined);
   return [program, realOr(program)].every(
     (path) => !foreign.some((folder) => isIn(folder, path) || isIn(realOr(folder), path)) && !/\/(node_modules|shims)\//.test(path),
@@ -432,7 +433,7 @@ function isTrusted(program: string, at: Place): boolean {
 }
 
 /** The program a name starts, when it is surely one the person installed. */
-function installed(name: string, at: Place): string | undefined {
+export function installed(name: string, at: ReadContext & { home: string }): string | undefined {
   if (name.includes("/")) {
     if (!isAbsolute(name) || resolve(name) !== name) return undefined;
     const folders = [...programFolders, ...homeProgramFolders.map((folder) => join(at.home, folder))];
@@ -454,7 +455,12 @@ function ruleFor(words: Word[], at: Place): string | undefined {
   const program = first!.text;
   const name = program.slice(program.lastIndexOf("/") + 1);
   const args: string[] = [];
+  const text = textWords(words);
   for (const word of others) {
+    if (text?.has(word)) {
+      args.push(word.text);
+      continue;
+    }
     if (goesBack(word.text) || (word.text.split("/").includes("..") && realOr(at.cwd) !== at.cwd)) return undefined;
     if (word.isOpen && word.text !== "]") {
       const found = expandWildcards(resolve(at.cwd, word.text));
@@ -471,6 +477,28 @@ function ruleFor(words: Word[], at: Place): string | undefined {
   return Object.hasOwn(programs, name) ? programs[name]!(args, at) : undefined;
 }
 
+/** What each part of a line does, when it is known to do nothing but read. From a `cd` on that Nod cannot follow, nothing is. */
+export function readsOf(parts: Part[], context: ReadContext & { home: string }): (string | undefined)[] {
+  const at: Place = { ...context, cwd: resolve(context.cwd ?? context.worktree) };
+  let isLost = false;
+  return parts.map(({ words, after }, index) => {
+    if (isLost) return undefined;
+    const [first, folder, ...more] = words;
+    if (first!.text !== "cd") return ruleFor(words, at);
+    const isPlain =
+      more.length === 0 && folder && !folder.isOpen && !folder.text.startsWith("-") && !goesBack(folder.text) &&
+      !(folder.text.split("/").includes("..") && realOr(at.cwd) !== at.cwd) &&
+      after !== "|" && parts[index + 1]?.after === "&&";
+    const next = isPlain ? resolve(at.cwd, folder.text) : undefined;
+    if (!next || !existsSync(next) || !statSync(next).isDirectory() || isPrivatePath(next, at)) {
+      isLost = true;
+      return undefined;
+    }
+    at.cwd = next;
+    return "";
+  });
+}
+
 /**
  * What a command line reads, in words, when every part of it is known to do nothing but read.
  * Undefined is no refusal: whatever is not understood here is looked at as before. Nothing in a
@@ -480,23 +508,8 @@ export function routineRead(line: string, context: ReadContext): string | undefi
   const home = context.home ?? homedir();
   const parts = plainParts(line, home);
   if (!parts || parts.length === 0 || context.isChanged) return undefined;
-  const at: Place = { ...context, home, cwd: resolve(context.cwd ?? context.worktree) };
   if (context.isAstray && !(parts[0]!.words[0]!.text === "cd" && isAbsolute(parts[0]!.words[1]?.text ?? ""))) return undefined;
-  const kinds = new Set<string>();
-  for (const [index, { words, after }] of parts.entries()) {
-    const [first, folder, ...more] = words;
-    if (first!.text === "cd") {
-      if (more.length > 0 || !folder || folder.isOpen || folder.text.startsWith("-") || goesBack(folder.text)) return undefined;
-      if (folder.text.split("/").includes("..") && realOr(at.cwd) !== at.cwd) return undefined;
-      if (after === "|" || parts[index + 1]?.after !== "&&") return undefined;
-      const next = resolve(at.cwd, folder.text);
-      if (!existsSync(next) || !statSync(next).isDirectory() || isPrivatePath(next, at)) return undefined;
-      at.cwd = next;
-      continue;
-    }
-    const kind = ruleFor(words, at);
-    if (!kind) return undefined;
-    kinds.add(kind);
-  }
-  return kinds.size > 0 ? [...kinds].join(", ") : undefined;
+  const kinds = readsOf(parts, { ...context, home });
+  if (kinds.includes(undefined)) return undefined;
+  return [...new Set(kinds.filter(Boolean))].join(", ") || undefined;
 }

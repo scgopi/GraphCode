@@ -56,7 +56,7 @@ struct NodFileLook: View {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(excerpt.lines) { line in
           HStack(spacing: 0) {
-            Text("\(line.id)").foregroundStyle(NodStyle.muted)
+            Text("\(line.id)").foregroundStyle(line.isNamed ? NodStyle.body : NodStyle.muted)
               .frame(width: 34, alignment: .leading)
             Text(line.text.isEmpty ? " " : line.text)
               .foregroundStyle(line.isNamed ? NodStyle.ink : NodStyle.body)

@@ -46,6 +46,8 @@ enum NodInk {
   static let raised = NSColor(NodTokens.Palette.surfaceRaised)
   static let menu = NSColor(NodTokens.Palette.surfaceMenu)
   static let selected = NSColor(NodTokens.Palette.surfaceSelected)
+  /// A cell keeps the colours of its words, and a link is too faint on `selected`.
+  static let selectedCell = NSColor(NodTokens.Palette.surfaceTinted)
   static let addedFill = NSColor(NodTokens.Palette.surfaceAdded)
   static let removedFill = NSColor(NodTokens.Palette.surfaceRemoved)
   static let line = NSColor(NodTokens.Palette.lineQuiet)

@@ -51,7 +51,9 @@ struct NodWindowSettlesTests {
     }
   }
 
-  private func loop(_ root: URL, signedIn: Bool) -> StoreOf<LoopWorkspaceFeature> {
+  enum Chat: CaseIterable { case answered, signedOut, lostHost }
+
+  private func loop(_ root: URL, _ kind: Chat) -> StoreOf<LoopWorkspaceFeature> {
     let node = LoopNode(title: "Notes", loopType: .turnBased, checkDescription: "", backend: .nod)
     var state = LoopWorkspaceFeature.State(
       node: node, layout: .defaultLayout(forNode: node.id), projectPath: root.path,
@@ -60,7 +62,7 @@ struct NodWindowSettlesTests {
     log.session()
     log.user("Hello", id: "u1")
     log.turn(1)
-    if signedIn {
+    if kind != .signedOut {
       log.say("Read [the notes](notes.md).", turn: 1, id: "a1")
     } else {
       log.failure("signInExpired", "You are not signed in.")
@@ -70,6 +72,10 @@ struct NodWindowSettlesTests {
       nodeID: node.id, stateDirectory: root, loopTitle: node.title, loopType: .turnBased)
     chat.transcript = log.transcript
     chat.directory = root.path
+    if kind == .lostHost {
+      chat.hosted = NodHostedLoop(projectPath: "ssh://dev@build-box/srv/app", nodeID: node.id)
+      chat.hostAway = "the connection was lost"
+    }
     state.nodChat = chat
     return Store(initialState: state) {
       LoopWorkspaceFeature()
@@ -86,17 +92,7 @@ struct NodWindowSettlesTests {
     }
   }
 
-  @Test(arguments: [640.0, 900, 1300, 1900], [true, false])
-  func choosingALoopAndOpeningSomethingBesideItSettles(_ width: Double, _ signedIn: Bool)
-    async throws
-  {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("window-settles-\(UUID())", isDirectory: true)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let notes = root.appendingPathComponent("notes.md")
-    try Data(NodDesignFixtures.everything.utf8).write(to: notes)
-    let choice = Choice()
-    let size = CGSize(width: width, height: 420)
+  private func open(_ size: CGSize, _ choice: Choice) async throws -> CountingWindow {
     let window = CountingWindow(
       contentViewController: NSHostingController(rootView: Root(choice: choice)))
     window.isReleasedWhenClosed = false
@@ -106,14 +102,27 @@ struct NodWindowSettlesTests {
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     // Only a window on the screen goes through AppKit's own rounds.
     window.orderBack(nil)
-    defer { window.close() }
     try await Task.sleep(for: .milliseconds(400))
     #expect(window.frame.size == size)
+    return window
+  }
 
-    let store = loop(root, signedIn: signedIn)
+  private func take(_ name: String, in window: CountingWindow, _ step: () -> Void) async throws {
+    window.resizes = 0
+    withAnimation(.easeOut(duration: 0.2)) { step() }
+    try await Task.sleep(for: .milliseconds(900))
+    window.passes = 0
+    let resizes = window.resizes
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(window.passes <= 10, "\(name): \(window.passes) passes at rest")
+    #expect(window.resizes == resizes, "\(name): still resized at rest")
+  }
+
+  private func steps(_ store: StoreOf<LoopWorkspaceFeature>, _ notes: URL) throws
+    -> [(String, () -> Void)]
+  {
     let web = try #require(URL(string: "http://127.0.0.1:9/"))
-    let steps: [(String, () -> Void)] = [
-      ("the loop", { choice.loop = store }),
+    return [
       ("a web page", { store.send(.side(.linkOpened(.page(web)))) }),
       (
         "a file",
@@ -123,15 +132,52 @@ struct NodWindowSettlesTests {
       ("no panel", { store.send(.side(.toggled)) }),
       ("a side chat", { store.send(.side(.latestChatOpened)) }),
     ]
-    for (name, step) in steps {
-      window.resizes = 0
-      withAnimation(.easeOut(duration: 0.2)) { step() }
-      try await Task.sleep(for: .milliseconds(900))
+  }
+
+  private func folder() throws -> (root: URL, notes: URL) {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("window-settles-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let notes = root.appendingPathComponent("notes.md")
+    try Data(NodDesignFixtures.everything.utf8).write(to: notes)
+    return (root, notes)
+  }
+
+  @Test(arguments: [640.0, 900, 1300, 1900], Chat.allCases)
+  func choosingALoopAndOpeningSomethingBesideItSettles(_ width: Double, _ kind: Chat)
+    async throws
+  {
+    let (root, notes) = try folder()
+    let choice = Choice()
+    let size = CGSize(width: width, height: 480)
+    let window = try await open(size, choice)
+    defer { window.close() }
+    let store = loop(root, kind)
+    for (name, step) in [("the loop", { choice.loop = store })] + (try steps(store, notes)) {
+      try await take(name, in: window, step)
       #expect(window.resizes == 0, "\(name): resized \(window.resizes) times")
-      #expect(window.frame.size == size, "\(name)")
-      window.passes = 0
-      try await Task.sleep(for: .milliseconds(300))
-      #expect(window.passes <= 10, "\(name): \(window.passes) passes at rest")
+      #expect(window.frame.size == size, "\(name): \(window.frame.size)")
+    }
+  }
+
+  @Test(arguments: Chat.allCases)
+  func aWindowLowerThanThePaneGrowsOnceAndStays(_ kind: Chat) async throws {
+    let (root, notes) = try folder()
+    let choice = Choice()
+    let window = try await open(CGSize(width: 900, height: 300), choice)
+    defer { window.close() }
+    let store = loop(root, kind)
+    try await take("the loop", in: window) { choice.loop = store }
+    #expect(window.resizes <= 1, "resized \(window.resizes) times")
+    // AppKit counts the band of the title and the toolbar twice in a window's least height.
+    let band = window.frame.height - window.contentLayoutRect.height
+    let size = window.frame.size
+    #expect(size.width == 900)
+    #expect(size.height <= 320 + 2 * band, "\(size)")
+    for (name, step) in try steps(store, notes) {
+      try await take(name, in: window, step)
+      #expect(window.resizes == 0, "\(name): resized \(window.resizes) times")
+      #expect(window.frame.size == size, "\(name): \(window.frame.size)")
     }
   }
 }

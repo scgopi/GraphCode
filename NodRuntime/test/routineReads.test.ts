@@ -417,13 +417,14 @@ describe("where the shell stands", () => {
   });
 
   test("names mean something else once a shell was changed", async () => {
-    for (const change of ["alias ls=x", "export PATH=./bin:$PATH", ". ./x.sh", "make && source x", "ls() { x; }", "GIT_DIR=x; make"]) {
+    for (const change of ["alias ls=x", "export PATH=./bin:$PATH", ". ./x.sh", "make && source x", "ls() { x; }", "GIT_DIR=x; make", "builtin alias ls=x", "command . ./x.sh", "aliases[ls]=x", "make; functions[ls]=x", "path=(. $path)", "printf -v PATH .", "read -r PATH"]) {
       const check = gate();
       await check(change);
       expect([change, await check(`cd ${worktree} && ls`)]).toEqual([change, "judged"]);
     }
     const check = gate();
     await check("rg 'function|source' src");
+    await check("swift build --path=x --commands=y");
     expect(await check("ls")).toBe("by rule");
   });
 

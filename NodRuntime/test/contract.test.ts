@@ -15,6 +15,7 @@ const everyEvent: NodEvent[] = [
   { type: "sessionStarted", engine: "codex", model: "gpt-5.6-luna", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "opencode", model: "default", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "antigravity", model: "gemini-4-carbon", conversationID: "c", resumed: false },
+  { type: "sessionStarted", engine: "claude", model: "opus", conversationID: "c", resumed: false, sameRun: true },
   { type: "turnStarted", turn: 1, origin: "goalCheck" },
   { type: "userMessage", id: "u", text: "hi", delivery: "queue", attachments: [{ kind: "file", reference: "A.swift" }], fromNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
   { type: "assistantText", turn: 1, messageID: "m", delta: "Found it.", final: true },
@@ -24,6 +25,7 @@ const everyEvent: NodEvent[] = [
   { type: "hunkResolved", hunkID: "h1", decision: "comment", note: "use 51" },
   { type: "permissionAsked", askID: "p1", kind: "editOutsideWorktree", subject: "/etc/hosts", reason: "r", answerableFromCard: false },
   { type: "permissionResolved", askID: "p1", decision: "alwaysAllow" },
+  { type: "permissionForgotten", kind: "mcpTool", subject: "tracker/create_issue" },
   { type: "permissionDecided", kind: "shell", subject: "swift test", decision: "allow", reason: "Runs the tests." },
   { type: "goalCheck", turn: 1, evaluatorModel: "haiku", clauses: [{ text: "a", met: true, evidence: "e" }, { text: "b", met: false }], met: false },
   { type: "turnEnded", turn: 1, filesChanged: 1, added: 2, removed: 1, summary: "s" },
@@ -74,7 +76,7 @@ test.skipIf(!swiftc)(
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
       "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
       "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
-      "stopCommand", "startFresh", "runPlan",
+      "stopCommand", "startFresh", "runPlan", "forgetPermission",
     ]);
     expect(commands[20]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
     expect(commands[21]).toEqual({ type: "undoEdits", turn: 3 });
@@ -82,6 +84,7 @@ test.skipIf(!swiftc)(
     expect(commands[11]).toEqual({ type: "answerQuestion", askID: "q1", answers: [{ questionID: "1", choices: ["A", "B"] }] });
     expect(commands[17]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
     expect(commands[24]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
+    expect(commands[25]).toEqual({ type: "forgetPermission", kind: "shell", subject: "a \"b\"\nc" });
     expect(commands[0]).toMatchObject({ delivery: "steer", attachments: [{ kind: "loopTranscript", reference: "A1", label: "Pricing" }] });
     expect(commands[4]).toMatchObject({ steps: [{ files: ["A.swift"], size: "small", editedByHuman: true }] });
   },

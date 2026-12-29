@@ -143,7 +143,8 @@ struct NodChoiceRow: View {
             .foregroundStyle(NodStyle.ink)
             .lineLimit(1)
           if !detail.isEmpty {
-            Text(detail).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
+            Text(detail).font(.nod(size: 12.5))
+              .foregroundStyle(isHovering ? NodStyle.body : NodStyle.secondary)
               .lineLimit(detailLines)
               .fixedSize(horizontal: false, vertical: detailLines > 1)
           }
