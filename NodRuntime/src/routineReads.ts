@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { programsBehindGit, repositoryAt } from "./gitSettings";
+import { branchOf, hooksBehindCommit, isSameRepository, programsBehindGit, repositoryAt } from "./gitSettings";
 import { expandWildcards, goesBack, holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
 import { plainParts, type Part, type Word } from "./shellLine";
 import { isPlainFilter, textWords } from "./textWords";
@@ -15,6 +15,8 @@ export interface ReadContext {
   isAstray?: boolean;
   /** A shell in which a name may stand for something else by now. */
   isChanged?: boolean;
+  /** The worktrees this chat made by rule, each with its branch. Everyday work goes on in them, and new ones are added. */
+  made?: Map<string, string>;
   env?: Record<string, string | undefined>;
   home?: string;
 }
@@ -23,6 +25,10 @@ interface Place extends ReadContext {
   home: string;
   /** Where this part of the line runs. */
   cwd: string;
+  /** Whether the everyday work counts as well, and not only reading. */
+  mayWork?: boolean;
+  /** The worktrees this line would make. */
+  making?: [path: string, branch: string][];
 }
 
 /** What a part of a line does, in the words the log shows; undefined when no rule knows it. */
@@ -132,12 +138,54 @@ const gitReads: Record<string, Rule> = {
   reflog: only(history, /^(show )?(-n ?\d+ ?|-\d+ ?|--date=\w+ ?)*([\w./-]*[\w/])?$/),
 };
 
-/** Only the project's own repository, and only while nothing in that one starts a program. */
+/** Only the project's own repository, in any of its worktrees, and only while nothing in that one starts a program. */
 function isHarmless(folder: string, at: Place): boolean {
   const root = repositoryAt(folder);
-  if (root === undefined || ![at.worktree, at.projectPath].some((each) => each !== undefined && repositoryAt(each) === root)) return false;
+  if (root === undefined) return false;
+  const own = [at.worktree, at.projectPath].map((each) => (each === undefined ? undefined : repositoryAt(each)));
+  if (!own.some((each) => each !== undefined && (each === root || isSameRepository(each, root)))) return false;
   return programsBehindGit(root, at.env) === undefined;
 }
+
+/** In the chat's own worktree, or in one it made: in any other the person or another loop may be at work. A new worktree touches none. */
+function isWorkplace(folder: string, verb: string, at: Place): boolean {
+  const root = repositoryAt(folder);
+  if (root === undefined) return false;
+  const branch = at.made?.get(root);
+  if (!(verb === "worktree" || root === repositoryAt(at.worktree) || (branch !== undefined && branch === branchOf(root)))) return false;
+  const program = installed("git", at);
+  return program !== undefined && hooksBehindCommit(root, program, at.env) === undefined;
+}
+
+/** Where a new folder would really lie, when that is in the project. */
+function newInProject(path: string, at: Place): string | undefined {
+  if (existsSync(path)) return undefined;
+  let above = dirname(path);
+  while (!existsSync(above)) above = dirname(above);
+  const project = realOr(at.projectPath ?? at.worktree);
+  const place = realOr(above) + path.slice(above.length);
+  return isIn(project, place) && !place.slice(project.length + 1).split(sep).some((name) => name.startsWith(".")) ? place : undefined;
+}
+
+/** Saved in this repository only, and git can take it back. */
+const gitWork: Record<string, Rule> = {
+  // Files by their names: a folder or a pattern may hold what nobody meant to save.
+  add: reads("files marked for a commit", { flags: "v", long: "verbose" }, (left, at) =>
+    left.length > 0 && left.every((path) => !/^:|[*?[\\]/.test(path) && !statSync(resolve(at.cwd, path), { throwIfNoEntry: false })?.isDirectory()),
+  ),
+  // Without a message it opens an editor.
+  commit: reads("a commit in this repository", { flags: "sqv", valued: "m", long: "signoff quiet verbose", longValued: "message" }, (left, _, args) =>
+    left.length === 0 && args.some((arg) => /^(-[sqv]*m|--message(=|$))/.test(arg)),
+  ),
+  // A new folder in the project, on a new branch. Git refuses both when they are there already.
+  worktree: ([verb, option, branch, path, from, ...more], at) => {
+    const isPlain = verb === "add" && option === "-b" && branch && path && more.length === 0 && [branch, path, from ?? "HEAD"].every((word) => /^[\w/][\w./@-]*$/.test(word));
+    const place = isPlain ? newInProject(resolve(at.cwd, path), at) : undefined;
+    if (!place) return undefined;
+    at.making?.push([place, branch!]);
+    return "a new worktree in the project";
+  },
+};
 
 const git: Rule = (args, at) => {
   let i = 0;
@@ -148,8 +196,10 @@ const git: Rule = (args, at) => {
     else if (args[i] !== "--no-pager" && args[i] !== "--no-optional-locks") return undefined;
   }
   const verb = args[i] ?? "";
-  if (!Object.hasOwn(gitReads, verb) || !isHarmless(folder, at)) return undefined;
-  return gitReads[verb]!(args.slice(i + 1), { ...at, cwd: folder });
+  const isWork = at.mayWork === true && Object.hasOwn(gitWork, verb) && !(verb === "worktree" && args[i + 1] === "list");
+  if (!isWork && !Object.hasOwn(gitReads, verb)) return undefined;
+  if (!isHarmless(folder, at) || (isWork && !isWorkplace(folder, verb, at))) return undefined;
+  return (isWork ? gitWork : gitReads)[verb]!(args.slice(i + 1), { ...at, cwd: folder });
 };
 
 // MARK: The other programs
@@ -308,6 +358,11 @@ const lines = String.raw`(\d+|\$)(,(\+?\d+|\$))?p`;
 const sed: Rule = (args) =>
   args[0] === "-n" && new RegExp(`^${lines}(;${lines})*$`).test(args[1] ?? "") && args.slice(2).every((arg) => !arg.startsWith("-")) ? files : undefined;
 
+/** Pull requests of this repository. Only named fields: other ways to print it start programs or see the sign-in. */
+const gh: Rule = (args, at) =>
+  !["GH_REPO", "GH_HOST"].some((name) => (at.env ?? process.env)[name]) &&
+  /^pr (checks( \d+)?$|(view( \d+)?|list( --(limit \d+|state [a-z]+|head [\w./-]+|base [\w./-]+))*) --json [A-Za-z]+(,[A-Za-z]+)*$)/.test(args.join(" ")) && isHarmless(at.cwd, at) ? "pull requests" : undefined;
+
 const graphcode: Rule = (args, at) => {
   const [noun = "", ...others] = args;
   if (args.length === 1 && ["--version", "version"].includes(noun)) return own;
@@ -371,6 +426,7 @@ const programs: Record<string, Rule> = {
   true: () => files,
   ":": (args) => (args.length === 0 ? files : undefined),
   pwd: only(files, /^(-[LP])?$/),
+  sleep: only(machine, /^\d{1,3}$/),
   seq: only(files, /^[\d.\s-]+$/),
   git,
   ps,
@@ -407,6 +463,7 @@ const programs: Record<string, Rule> = {
   sysctl: (args) => (args.every((arg) => arg === "-n" || arg === "-a" || /^[a-z][\w.]*$/i.test(arg)) && args.length > 0 ? machine : undefined),
   // Any other word sets the clock.
   date: (args) => (args.every((arg) => arg === "-u" || arg.startsWith("+")) ? machine : undefined),
+  gh,
   graphcode,
 };
 export const builtins = new Set(["echo", "printf", "true", ":", "pwd", "test", "[", "command", "type", "cd"]);
@@ -478,7 +535,7 @@ function ruleFor(words: Word[], at: Place): string | undefined {
 }
 
 /** What each part of a line does, when it is known to do nothing but read. From a `cd` on that Nod cannot follow, nothing is. */
-export function readsOf(parts: Part[], context: ReadContext & { home: string }): (string | undefined)[] {
+export function readsOf(parts: Part[], context: ReadContext & Pick<Place, "home" | "mayWork" | "making">): (string | undefined)[] {
   const at: Place = { ...context, cwd: resolve(context.cwd ?? context.worktree) };
   let isLost = false;
   return parts.map(({ words, after }, index) => {
@@ -499,17 +556,42 @@ export function readsOf(parts: Part[], context: ReadContext & { home: string }):
   });
 }
 
+/** `! rg x` only turns the answer around. */
+const turned = /(^|&&|\|\||;|\n)[ \t]*![ \t]+(?=[\w/])/g;
+/** `<(git show x)` hands the output of a line over as a file. */
+const handedOver = /(?<=[ \t])<\(([^()'"`$\\<>]*)\)(?=$|[ \t;|&\n])/g;
+
 /**
  * What a command line reads, in words, when every part of it is known to do nothing but read.
  * Undefined is no refusal: whatever is not understood here is looked at as before. Nothing in a
  * project can add to these rules.
  */
 export function routineRead(line: string, context: ReadContext): string | undefined {
+  return kindsIn(line, context, false);
+}
+
+/** The same, where marking files for a commit and a commit without hooks count too. The line is about to run, so a worktree it makes is remembered. */
+export function routineWork(line: string, context: ReadContext): string | undefined {
+  const making: Place["making"] = [];
+  const work = kindsIn(line, context, true, making);
+  if (work) for (const [path, branch] of making) context.made?.set(path, branch);
+  return work;
+}
+
+function kindsIn(line: string, context: ReadContext, mayWork: boolean, making?: Place["making"]): string | undefined {
+  if (context.isChanged) return undefined;
+  const inner: string[] = [];
+  const simple = line.replace(turned, "$1 ").replace(handedOver, (_, each: string) => {
+    inner.push(each);
+    return "/dev/fd/0";
+  });
   const home = context.home ?? homedir();
-  const parts = plainParts(line, home);
-  if (!parts || parts.length === 0 || context.isChanged) return undefined;
-  if (context.isAstray && !(parts[0]!.words[0]!.text === "cd" && isAbsolute(parts[0]!.words[1]?.text ?? ""))) return undefined;
-  const kinds = readsOf(parts, { ...context, home });
+  const parts = plainParts(simple, home, mayWork);
+  if (!parts || parts.length === 0) return undefined;
+  const moves = parts[0]!.words[0]!.text === "cd";
+  if (context.isAstray && !(moves && isAbsolute(parts[0]!.words[1]?.text ?? ""))) return undefined;
+  if (inner.length > 0 && parts.some(({ words }) => words[0]!.text === "cd")) return undefined;
+  const kinds = [...inner.map((each) => kindsIn(each, context, false)), ...readsOf(parts, { ...context, home, mayWork, making })];
   if (kinds.includes(undefined)) return undefined;
   return [...new Set(kinds.filter(Boolean))].join(", ") || undefined;
 }

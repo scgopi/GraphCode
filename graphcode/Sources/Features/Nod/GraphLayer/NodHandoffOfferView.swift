@@ -22,7 +22,7 @@ struct NodHandoffOfferView: View {
         NodNoteEditor(text: $brief).padding(.top, 8)
       } else {
         Text("“\(offer.suggestedBrief)”")
-          .font(.nod(size: 15))
+          .font(.nod(size: 14))
           .lineSpacing(5)
           .foregroundStyle(NodStyle.body)
           .lineLimit(8)
@@ -83,7 +83,7 @@ struct NodNoteEditor: View {
 
   var body: some View {
     TextEditor(text: $text)
-      .font(.nod(size: 15))
+      .font(.nod(size: 14))
       .foregroundStyle(NodStyle.ink)
       .scrollContentBackground(.hidden)
       .frame(minHeight: 64, maxHeight: 200)

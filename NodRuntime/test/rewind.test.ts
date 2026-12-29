@@ -213,6 +213,28 @@ describe("starting fresh", () => {
     expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "four"]);
   });
 
+  test("does not tell what was taken back while a loop's message was answered", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, kept } = chat(engine);
+    await runtime.start();
+    const finish: (() => void)[] = [];
+    for (let i = 0; i < 2; i++) engine.queueTurn(() => new Promise((resolve) => finish.push(() => resolve({ lastMessage: "ok" }))));
+    const send = (text: string) => runtime.handle({ type: "send", text, delivery: "queue", attachments: [] });
+    await send("one");
+    await until(() => finish.length === 1);
+    await send("[graphcode] Pricing: mail");
+    await send("REMOVED");
+    finish[0]!();
+    await until(() => finish.length === 2);
+    await runtime.handle({ type: "removeQueued", id: all("userMessage").at(-1)!.id });
+    finish[1]!();
+    await runtime.whenIdle();
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    expect(/<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]).toBe("one");
+  });
+
   test("tells what the agent got while its engine woke up", async () => {
     const engine = new FakeEngine();
     let wake = () => {};

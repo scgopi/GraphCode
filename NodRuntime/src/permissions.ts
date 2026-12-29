@@ -92,6 +92,8 @@ export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
   /** What an earlier command may have left behind in a shell that goes on. */
+  /** The worktrees this chat made by rule, and their branches. */
+  private readonly made = new Map<string, string>();
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
   private stops = 0;
@@ -244,7 +246,7 @@ export class PermissionGate {
   private async decide(kind: NodPermissionKind, subject: string, message?: string, shell: ShellState = {}): Promise<AutoVerdict | undefined> {
     const { auto, worktree, projectPath } = this.options;
     if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
-    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message, ...shell }, auto.judge);
+    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message, made: this.made, ...shell }, auto.judge);
     // Claude Code's own limits: past them the agent is arguing with the judge, not working.
     if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
       return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };

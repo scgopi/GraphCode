@@ -363,11 +363,15 @@ public enum NodEvent: Equatable, Sendable {
     public var resumed: Bool
     /// Another conversation in the process that was running already.
     public var sameRun: Bool?
+    /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
+    public var program: String?
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {
     public var turn: Int
     public var origin: NodTurnOrigin
+    /// The message it answers. Not said by a runtime up to 0.1.94-beta5.
+    public var messageID: String?
   }
 
   public struct UserMessage: Codable, Equatable, Sendable {
@@ -602,6 +606,8 @@ public enum NodEvent: Equatable, Sendable {
 
   public struct QueueChanged: Codable, Equatable, Sendable {
     public var items: [NodQueued]
+    /// Starts no turn: it goes along with what the person says next.
+    public var forPerson: [NodQueued]?
   }
 
   /// How this chat works now, and which of the newer commands its runtime takes.

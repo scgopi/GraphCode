@@ -24,6 +24,8 @@ struct NodGraphSlots {
   /// A turn's opening message from another loop — mail, a handoff — drawn in place of the
   /// prompt bubble when this returns a view.
   var inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)?
+  /// The loop a message came from.
+  var senderTitle: (NodEvent.UserMessage) -> String? = { _ in nil }
   /// Drawn under a goal-check card: "Hand off to Release notes…?" once the goal holds.
   var afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)?
   /// Closed side chats, each a quiet line after the turn it began from.
@@ -41,6 +43,7 @@ struct NodGraphSlots {
     openLoop: @escaping (UUID) -> Void = { _ in },
     loopTitle: @escaping (UUID) -> String? = { _ in nil },
     inboundMessage: ((NodEvent.UserMessage, NodTurnOrigin) -> AnyView?)? = nil,
+    senderTitle: @escaping (NodEvent.UserMessage) -> String? = { _ in nil },
     afterGoalCheck: ((NodEvent.GoalCheck) -> AnyView?)? = nil,
     sideMarks: [NodSideMark] = [], gitNotes: [NodGitNote] = [], forks: [NodForkMark] = []
   ) {
@@ -52,6 +55,7 @@ struct NodGraphSlots {
     self.openLoop = openLoop
     self.loopTitle = loopTitle
     self.inboundMessage = inboundMessage
+    self.senderTitle = senderTitle
     self.afterGoalCheck = afterGoalCheck
     self.sideMarks = sideMarks
     self.gitNotes = gitNotes

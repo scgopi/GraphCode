@@ -14,7 +14,7 @@ export interface Part {
 }
 
 const silenced = /(?:[12]?>>?|&>>?)[ \t]*\/dev\/null(?=$|[ \t;|&\n])|[12]?>&[12](?=$|[ \t;|&\n])/y;
-const place = /@\{[\w./+-]+\}/y;
+const place = /@\{[\w./+-]+\}|\^\{(tree|commit|tag|object)?\}/y;
 
 /**
  * The parts of a command line, when every one of them is plain words. Undefined for all that a
@@ -77,8 +77,9 @@ export function plainParts(line: string, home: string, hasLongWords = false): Pa
       }
     } else if (c === "\\") {
       const escaped = line[++i];
-      if (escaped === undefined || escaped === "\n") return undefined;
-      add(escaped);
+      if (escaped === undefined) return undefined;
+      // The shell takes both signs out, and the line goes on.
+      if (escaped !== "\n") add(escaped);
     } else if (c === " " || c === "\t") endWord();
     else if (c === "\n" || c === ";") {
       if (part.words.length === 0 && !word) {
@@ -114,7 +115,7 @@ export function plainParts(line: string, home: string, hasLongWords = false): Pa
       } else if (c === "~" && !word) {
         if (!/^~(?=$|[/\s;|&])/.test(line.slice(i, i + 2))) return undefined;
         add(home);
-      } else if (c === "@" && ((place.lastIndex = i), place.test(line))) {
+      } else if ((c === "@" || (c === "^" && word)) && ((place.lastIndex = i), place.test(line))) {
         add(line.slice(i, place.lastIndex));
         i = place.lastIndex - 1;
       } else if (/[<>(){}`]/.test(c) || (!word && /[=#]/.test(c))) return undefined;

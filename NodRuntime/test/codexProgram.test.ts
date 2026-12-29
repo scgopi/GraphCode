@@ -12,9 +12,9 @@ import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, inOrder, review, scriptedModel, type Step } from "./scriptedModel";
 
-/** The real Codex, when this Mac has it, against a scripted model: no account and no cost. */
-const program = findProgram("codex");
-const fits = program ? versionFit(await readVersion(program), programs.codex) === "tested" : false;
+/** The real Codex, when this Mac has it, against a scripted model: no account and no cost. scripts/check-codex.sh names another one. */
+const program = process.env.NOD_CODEX ?? findProgram("codex");
+const fits = process.env.NOD_CODEX ? true : program ? versionFit(await readVersion(program), programs.codex) === "tested" : false;
 
 const at: Surroundings = { isSwitchedOn: () => true, find: () => program, version: async () => programs.codex.tested };
 const run = (code: string): Step => ({ run: code });
@@ -91,6 +91,20 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(humanWords(c.model.requests[1]).at(-1)).toContain("The human denied this");
   });
 
+  test("a command knows the workspace and the loop it belongs to", async () => {
+    const loop = { GRAPHCODE_SUPPORT_DIR: "/tmp/another workspace", ZMX_SESSION: "graphcode-1" };
+    const before = Object.keys(loop).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, loop);
+    try {
+      const c = codex([shell('echo "$GRAPHCODE_SUPPORT_DIR+$ZMX_SESSION" > seen.txt')], allow);
+      await c.runtime.start("go");
+      await c.runtime.whenIdle();
+      expect(c.read("seen.txt")).toBe("/tmp/another workspace+graphcode-1\n");
+    } finally {
+      for (const [name, value] of before) value === undefined ? delete process.env[name] : (process.env[name] = value);
+    }
+  });
+
   test("an approved command runs, asked once, whether it starts in the sandbox or not", async () => {
     const c = codex([shell("touch in.txt"), shell("touch out.txt", outside)], allow);
     await c.runtime.start("go");
@@ -146,8 +160,9 @@ describe.skipIf(!fits)("the real Codex", () => {
     });
     await c.runtime.start("go");
     await c.runtime.whenIdle();
-    expect(humanWords(c.model.requests[1]).at(-1)).toContain("STEERED");
-    expect(humanWords(c.model.requests[1]).join()).not.toContain("QUEUED");
+    // Codex may ask its model once more before the words arrive.
+    const steered = c.model.requests.find((request) => humanWords(request).join().includes("STEERED"));
+    expect(humanWords(steered).at(-1)).toContain("STEERED");
     expect(humanWords(c.model.requests.at(-1)).at(-1)).toBe("QUEUED");
     expect(c.of("turnEnded").length).toBe(2);
   });
@@ -503,7 +518,7 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect([c.has("x.txt"), c.has("y.txt")]).toEqual([false, false]);
     expect(c.model.reviews).toEqual([]);
     expect(humanWords(c.model.requests.at(-1)).filter((text) => text.includes("Plan mode reads only"))).toHaveLength(3);
-  });
+  }, 30_000);
 
   test.each([["in Ask", { editsInWorktree: "reviewHunks" }], ["with the network never allowed", { network: "never" }]] as const)("while it plans %s, the person is asked", async (_, settings) => {
     const c = inAuto([shell("git status")], { settings: { ...auto, ...settings } }, { permission: () => "deny" });

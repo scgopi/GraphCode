@@ -336,6 +336,9 @@ extension NodSettings {
       return NodStart(
         engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
     }
+    if engine.isInstalledProgram, isCompositeChild || loopType == .timeBased {
+      return withNobodyThere.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
+    }
     if engine.isOnlyForChats, isCompositeChild || loopType != .sketch {
       return withoutAPerson.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
     }

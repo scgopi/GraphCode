@@ -290,8 +290,8 @@ extension NodModelPicker {
     case .tooNew(let version, let tested):
       return NodPickerMessage(
         title: "\(name) is newer than Nod knows",
-        text: "You have \(version). Nod was tested up to \(tested). An update of GraphCode will "
-          + "bring it.",
+        text: "You have \(version). Nod works with \(tested). GraphCode looks for newly tested "
+          + "versions each time it starts.",
         isAttention: true,
         buttons: [.init(title: "Look for an update", action: .lookForUpdate, isMain: true), again])
     case .unusable(let words):

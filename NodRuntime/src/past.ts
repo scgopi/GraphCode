@@ -182,7 +182,8 @@ function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<stri
       case "turnStarted":
         isBusy = true;
         // These two bring words of Nod's own, and the queue stays as it was.
-        if (event.origin !== "steer" && event.origin !== "goalCheck") queue.shift();
+        if (event.messageID) queue = queue.filter((id) => id !== event.messageID);
+        else if (event.origin !== "steer" && event.origin !== "goalCheck") queue.shift();
         break;
       case "userMessage":
         if (event.delivery !== "steer" && !event.fromNodeID && !isMail(event.text)) queue.push(event.id);
