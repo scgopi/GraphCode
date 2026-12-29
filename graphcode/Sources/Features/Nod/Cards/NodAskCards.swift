@@ -33,8 +33,10 @@ struct NodPermissionCard: View {
       NodCardButton(title: "Allow once", key: "1", weight: .primary) {
         store.send(.permissionDecided(askID: ask.askID, .allowOnce))
       }
-      NodCardButton(title: always, key: "2", hint: coverage ?? "") {
-        store.send(.card(.alwaysTapped))
+      if ask.offersAlways {
+        NodCardButton(title: always, key: "2", hint: coverage ?? "") {
+          store.send(.card(.alwaysTapped))
+        }
       }
       NodCardButton(title: "Deny", key: "3", weight: .plain) {
         store.send(.permissionDecided(askID: ask.askID, .deny))

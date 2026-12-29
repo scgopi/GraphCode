@@ -61,6 +61,7 @@ enum NodAlwaysWords {
 
   /// What "Always" covers, said before anybody agrees. `nil` when there is something to choose.
   static func coverage(_ ask: NodEvent.PermissionAsked, project: String?) -> String? {
+    guard ask.offersAlways else { return nil }
     let rules = NodAlwaysRule.rules(for: ask)
     guard rules.count < 2 else { return nil }
     guard let rule = rules.first else {

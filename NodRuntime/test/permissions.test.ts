@@ -234,3 +234,57 @@ describe("loadSettings", () => {
     expect(loadSettings(join(dir, "missing.json"))).toEqual(defaultSettings);
   });
 });
+
+describe("an engine whose provider decides", () => {
+  const yes = { verdict: { decision: "allow" as const, reason: "fine" }, remembers: true };
+  const no = { verdict: { decision: "ask" as const, reason: "it deletes" }, remembers: true };
+  const none = { remembers: false };
+  const run = { kind: "shell" as const, command: "rm a" };
+
+  test("its yes counts in Auto only", async () => {
+    const auto = gate({ editsInWorktree: "auto" });
+    expect(await auto.gate.check(run, yes)).toEqual({ verdict: "allow" });
+    const ask = gate({ editsInWorktree: "reviewHunks" });
+    void ask.gate.check(run, yes);
+    await Bun.sleep(0);
+    expect(ask.gate.openAsks).toBe(1);
+  });
+
+  test("the list of allowed commands counts for nothing", async () => {
+    const { gate: g } = gate({ editsInWorktree: "auto", shellAllowlist: ["rm *", "= rm a"] });
+    void g.check(run, no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(1);
+  });
+
+  test("Nod keeps no \"always\" itself", async () => {
+    const { gate: g, records } = gate({ editsInWorktree: "auto" });
+    const asks = () => records.filter((r) => r.type === "permissionAsked");
+    for (const [step, remember] of [[no, true], [none, undefined]] as const) {
+      const verdict = g.check(run, step);
+      await Bun.sleep(0);
+      g.resolve(asks().at(-1)!.askID, "alwaysAllow");
+      expect(await verdict).toEqual({ verdict: "allow", byPerson: true, ...(remember ? { remember } : {}) });
+    }
+    expect(asks().map((ask) => ask.always)).toEqual(["chat", "never"]);
+  });
+
+  test("without anybody there, a question ends the run", async () => {
+    const { gate: g } = gate({ editsInWorktree: "auto" }, true);
+    expect((await g.check(run, no)).verdict).toBe("fail");
+    expect((await g.check(run, yes)).verdict).toBe("allow");
+  });
+
+  test("what the settings never allow stays refused, and reading is asked about only when the provider wants it", async () => {
+    const { gate: g } = gate({ editsInWorktree: "auto", shell: "never", network: "never", editsOutsideWorktree: "never" });
+    expect((await g.check(run, yes)).verdict).toBe("deny");
+    expect((await g.check({ kind: "fetch", url: "https://a.b" }, yes)).verdict).toBe("deny");
+    const { gate: noShell } = gate({ editsInWorktree: "auto", shell: "never" });
+    expect((await noShell.check({ kind: "shell", command: "curl a.b" }, yes)).verdict).toBe("deny");
+    expect((await g.check({ kind: "edit", path: "/elsewhere/x" }, yes)).verdict).toBe("deny");
+    expect((await g.check({ kind: "read", path: "/x" }, none)).verdict).toBe("allow");
+    void g.check({ kind: "read", path: "/x" }, no);
+    await Bun.sleep(0);
+    expect(g.openAsks).toBe(1);
+  });
+});

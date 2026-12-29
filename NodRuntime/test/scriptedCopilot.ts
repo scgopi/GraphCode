@@ -1,0 +1,65 @@
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CopilotClient, type CopilotClientOptions, type SessionConfig } from "@github/copilot-sdk";
+import { CopilotEngine } from "../src/copilotEngine";
+
+export type Call = [tool: string, input: object];
+export type Verdict = string | { fail: number };
+
+/** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
+export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine") {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
+  mkdirSync(join(home, "temp"));
+  const judged: string[] = [];
+  const requests: any[] = [];
+  let next = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (request.method === "GET") return Response.json({ object: "list", data: [{ id: "fake", object: "model" }] });
+      const body: any = await request.json();
+      const isAgent = (body.tools ?? []).some((tool: any) => tool.function?.name === "bash");
+      let message: object;
+      let end = "stop";
+      if (isAgent) {
+        requests.push(body);
+        const step = calls[next++] ?? "done";
+        if (typeof step === "string") message = { role: "assistant", content: step };
+        else {
+          end = "tool_calls";
+          message = { role: "assistant", content: "", tool_calls: [{ index: 0, id: `call_${next}`, type: "function", function: { name: step[0], arguments: JSON.stringify(step[1]) } }] };
+        }
+      } else {
+        const words = JSON.stringify(body.messages);
+        judged.push(words);
+        const verdict = judge(words);
+        if (typeof verdict !== "string") return Response.json({ error: { message: "refused" } }, { status: verdict.fail });
+        message = { role: "assistant", content: verdict };
+      }
+      const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+      const base = { id: "c", created: 1, model: body.model };
+      if (!body.stream) return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: end }], usage });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? usage : null })}\n\n`;
+      return new Response(chunk(message, null) + chunk({}, end) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const provider = { type: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "x", wireApi: "completions", modelId: "gpt-4.1", wireModel: "fake" } as SessionConfig["provider"];
+  const client = (options: CopilotClientOptions) => {
+    const real = new CopilotClient({
+      ...options,
+      baseDirectory: home,
+      useLoggedInUser: false,
+      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" },
+    });
+    const { createSession, resumeSession } = real;
+    real.createSession = (config) => createSession.call(real, { ...config, provider });
+    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, provider });
+    return real;
+  };
+  const make = () => new CopilotEngine({ client });
+  return { make, judged, requests, stop: () => server.stop(true) };
+}

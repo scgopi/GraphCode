@@ -13,7 +13,7 @@ import type { Ask, NodSettings } from "./settings";
 
 /** What a tool call wants to do, as far as the gate cares. Engines map their own tools onto it. */
 export type ToolIntent =
-  | { kind: "read" }
+  | { kind: "read"; path?: string }
   /** `cwd` where each command gets a new shell; without it, one shell goes on through them all. */
   | { kind: "shell"; command: string; cwd?: string }
   | { kind: "fetch"; url: string }
@@ -21,8 +21,21 @@ export type ToolIntent =
   | { kind: "mcp"; server: string; tool: string }
   | { kind: "messageLoop"; subject: string };
 
+/** What the provider makes of a step in its own Auto. */
+export interface ProviderVerdict {
+  decision: "allow" | "ask";
+  reason?: string;
+}
+
+export interface ProviderStep {
+  /** Missing outside Auto, and when none came: then the person decides. */
+  verdict?: ProviderVerdict;
+  /** The provider can keep an "always" for exactly this, until the chat is opened again. */
+  remembers: boolean;
+}
+
 export type GateVerdict =
-  | { verdict: "allow" }
+  | { verdict: "allow"; byPerson?: boolean; remember?: boolean }
   /** An edit inside the worktree: allowed, but through the hunk stager. */
   | { verdict: "stage" }
   | { verdict: "deny"; message: string }
@@ -77,7 +90,7 @@ export class PermissionGate {
     return this.asks.size;
   }
 
-  async check(intent: ToolIntent): Promise<GateVerdict> {
+  async check(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
     const settings = this.options.settings();
     const shell = this.shellFor(intent);
     if (this.options.planning?.() && changesSomething(intent, { ...this.options, ...shell })) {
@@ -86,6 +99,7 @@ export class PermissionGate {
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
       };
     }
+    if (provider) return this.followProvider(intent, provider, settings);
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -120,6 +134,43 @@ export class PermissionGate {
         if (settings.messagesOtherLoops === "send") return { verdict: "allow" };
         if (settings.messagesOtherLoops === "never") return deny("messageLoop", intent.subject);
         return this.ask("messageLoop", intent.subject, "Sends a message to another loop.");
+    }
+  }
+
+  /** Nod adds no rule of its own: in Auto the provider decides, in Ask the person does. */
+  private async followProvider(intent: ToolIntent, { verdict, remembers }: ProviderStep, settings: NodSettings): Promise<GateVerdict> {
+    const isAuto = settings.editsInWorktree === "auto";
+    const answer = isAuto ? verdict : undefined;
+    const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
+      if (policy === "always") return { verdict: "allow" };
+      if (policy === "never") return deny(kind, subject);
+      if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, remembers ? "chat" : "never");
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
+      return { verdict: "allow" };
+    };
+    switch (intent.kind) {
+      case "read":
+        if (answer?.decision !== "ask") return { verdict: "allow" };
+        return this.askPerson("shell", `Read ${intent.path ?? "a file"}`, answer.reason ?? "", "never");
+      case "edit": {
+        if (!isInside(this.options.worktree, intent.path)) {
+          return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
+        }
+        if (!isAuto || answer?.decision === "allow") return { verdict: "stage" };
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, answer?.reason || "Changes a file.", "never");
+        return asked.verdict === "allow" ? { verdict: "stage" } : asked;
+      }
+      case "shell":
+        if (!usesNetwork(intent.command)) return decide(settings.shell, "shell", intent.command, "Runs a command.");
+        if (settings.shell === "never") return deny("shell", intent.command);
+        return decide(settings.network, "network", intent.command, "Reaches the network.");
+      case "fetch":
+        return decide(settings.network, "network", intent.url, "Fetches a URL.");
+      case "mcp":
+        if (intent.server === serverName) return { verdict: "allow" };
+        return decide("ask", "mcpTool", `${intent.server}/${intent.tool}`, "Calls a tool on one of this project's MCP servers.");
+      case "messageLoop":
+        return this.check(intent);
     }
   }
 
@@ -202,6 +253,10 @@ export class PermissionGate {
       }
       reason = verdict.reason || reason;
     }
+    return this.askPerson(kind, subject, reason);
+  }
+
+  private async askPerson(kind: NodPermissionKind, subject: string, reason: string, always?: "chat" | "never"): Promise<GateVerdict> {
     if (this.options.unattended) {
       return {
         verdict: "fail",
@@ -218,6 +273,7 @@ export class PermissionGate {
         subject,
         reason,
         answerableFromCard: kind === "shell" && isReadOnlyCommand(subject),
+        ...(always ? { always } : {}),
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
@@ -227,7 +283,7 @@ export class PermissionGate {
     }
     return decision === "deny"
       ? { verdict: "deny", message: `The human denied this: ${describe(kind)} \`${subject}\`.` }
-      : { verdict: "allow" };
+      : { verdict: "allow", ...(always ? { byPerson: true } : {}), ...(always === "chat" && decision === "alwaysAllow" ? { remember: true } : {}) };
   }
 }
 

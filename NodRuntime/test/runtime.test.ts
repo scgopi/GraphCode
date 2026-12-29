@@ -8,6 +8,7 @@ import { PresenceReporter } from "../src/presence";
 import type { NodEventRecord } from "../src/protocol";
 import { NodRuntime, type LoopType } from "../src/runtime";
 import { defaultSettings, type NodSettings } from "../src/settings";
+import { chat } from "./engineChat";
 import { FakeEngine, tick, until } from "./fakeEngine";
 
 interface Setup {
@@ -600,5 +601,49 @@ describe("side chat", () => {
     await runtime.start();
     expect(engine.started?.resume).toBe("side-conv");
     expect(engine.started?.forkFrom).toBeUndefined();
+  });
+});
+
+describe("an engine whose provider decides", () => {
+  function provided(answers: (() => Promise<string | undefined>)[]) {
+    const engine = new FakeEngine();
+    const told: string[] = [];
+    const setApprovals = async (approvals: string) => {
+      told.push(approvals);
+      return answers.shift()?.();
+    };
+    return { engine: Object.assign(engine, { setApprovals }), told };
+  }
+
+  test("is told Ask or Auto before every turn", async () => {
+    let editsInWorktree: "auto" | "reviewHunks" = "auto";
+    const { engine, told } = provided([]);
+    const c = chat(engine, {}, { currentSettings: () => ({ ...defaultSettings, editsInWorktree }) });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    editsInWorktree = "reviewHunks";
+    await c.say("two");
+    expect(told).toEqual(["auto", "ask"]);
+  });
+
+  test("the person hears once that Auto is not there, and the turn goes on", async () => {
+    const missing = async () => "No Auto here.";
+    const { engine } = provided([missing, missing, async () => { throw new Error("broken"); }]);
+    const c = chat(engine);
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.say("two");
+    await c.say("three");
+    expect(c.of("failure").map(({ message }) => message)).toEqual(["No Auto here.", "Auto could not be switched off: broken"]);
+    expect(engine.turns).toHaveLength(3);
+  });
+
+  test("an engine that never answers does not hold up the turn", async () => {
+    const { engine } = provided([() => new Promise(() => {})]);
+    const c = chat(engine, {}, { approvalsMs: 20 });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    expect(c.of("failure").map(({ message }) => message)).toEqual(["Auto could not be switched on or off in time, so Nod asks you."]);
+    expect(engine.turns).toEqual(["one"]);
   });
 });
