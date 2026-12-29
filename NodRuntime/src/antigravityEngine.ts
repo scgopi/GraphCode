@@ -116,10 +116,14 @@ export class AntigravityEngine extends AcpEngine {
       offered: new Map(),
       aside: new Map(),
       close: async () => {
-        await rpc.close();
-        gate.stop();
-        home.leave();
-        await commands.end();
+        for (const step of [() => rpc.close(), () => gate.stop(), () => home.leave()]) {
+          try {
+            await step();
+          } catch {
+            // Whatever fails here, the commands have to end. A later start sweeps the folder.
+          }
+        }
+        if (!(await commands.end(this.options.patienceMs))) this.onProblem?.(MAY_STILL_RUN);
       },
     };
     listenAside(running);
@@ -223,8 +227,11 @@ export class AntigravityEngine extends AcpEngine {
     this.usageSession = undefined;
     this.isStale = false;
     this.forgetCalls();
-    await super.shut();
-    await running?.close();
+    try {
+      await super.shut();
+    } finally {
+      await running?.close();
+    }
     if (usageSession) running?.home.forget(usageSession);
     tools?.stop();
   }
@@ -567,6 +574,8 @@ export class AntigravityEngine extends AcpEngine {
   }
 }
 
+const MAY_STILL_RUN =
+  "Antigravity is gone, and Nod could not find out whether a command it started still runs. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const REFUSALS =
   'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
 const NO_TOOLS = "Nod allows no tools here.";

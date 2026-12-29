@@ -193,6 +193,7 @@ export class NodRuntime {
     this.unattended = options.unattended ?? options.loopType === "timed";
     if (options.resume) this.takeWaiting(readWaiting(options.stateDir));
     this.settings = options.currentSettings ?? (() => settings);
+    options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
     this.gate = new PermissionGate({
       settings: this.settings,
       auto: {

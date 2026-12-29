@@ -133,6 +133,8 @@ export interface Engine {
   readonly countsTokens?: boolean;
   /** Only what the person says may start a turn: anything else waits for their next message. */
   readonly waitsForPerson?: boolean;
+  /** Set by the runtime: something the person has to know that no turn is there to say. */
+  onProblem?: (message: string) => void;
   start(options: EngineStart): Promise<EngineSession>;
   /** Called before each turn. Returns the session when this opened one that `start` could not. */
   wake?(): Promise<EngineSession | undefined>;
