@@ -5,6 +5,7 @@ import { planned } from "../src/antigravityEdits";
 import { geminiModels, planLeft } from "../src/antigravityEngine";
 import { openGate } from "../src/antigravityGate";
 import { AntigravityHome, projectServers } from "../src/antigravityHome";
+import { EditClaims } from "../src/editClaims";
 import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
 import { RpcChild } from "../src/rpc";
@@ -695,12 +696,12 @@ describe("its own Auto", () => {
     expect([planning.has("a"), modes(planning)]).toEqual([false, ["auto"]]);
   });
 
-  test.each(["draftForMe", "never"] as const)("with messages set to %s it stays on Ask and says why, as a longer line could hold one", async (messagesOtherLoops) => {
+  test.each([["draftForMe", "show you messages"], ["never", "never allow messages"]] as const)("with messages set to %s it stays on Ask and says why, as a longer line could hold one", async (messagesOtherLoops, why) => {
     const { options } = besidePricing();
     const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test && graphcode node send x" }) }, allow, { ...options, settings: { editsInWorktree: "auto", messagesOtherLoops } }));
     expect(starts(c)).toEqual([false]);
     expect(c.of("permissionAsked")).toHaveLength(1);
-    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("messages to other loops")]);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining(why)]);
   });
 
   test("an answer of the person holds for the same command, also when Antigravity asks", async () => {
@@ -709,6 +710,29 @@ describe("its own Auto", () => {
       say("done");
     } }, { permission: () => "alwaysAllow" }, auto));
     expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
+  test("Nod's own rules for reads rest, so its questions about those reach the person too", async () => {
+    const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "ls" }) }, allow, auto));
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["ls"]);
+    expect(c.of("permissionDecided")).toEqual([]);
+  });
+
+  test("an edit is not made when the file changed while the person looked, and the agent hears why", async () => {
+    const c = agy({ offersAuto: true, turn: async ({ tool, cwd, text }) => {
+      if (text === "go") await tool("c1", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { write: { [`${cwd}/a.txt`]: "new\n" } });
+    } }, { permission: () => (writeFileSync(c.path("a.txt"), "theirs\n"), "allowOnce"), hunk: () => undefined }, auto);
+    await said(c);
+    expect(c.read("a.txt")).toBe("theirs\n");
+    expect(c.messages()[1]).toContain("The file changed");
+  });
+
+  test("an edit waits for another loop that is changing the file", async () => {
+    const c = agy({ offersAuto: true, turn: ({ tool, cwd }) => tool("c1", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { isUnasked: true, write: { [`${cwd}/a.txt`]: "new\n" } }) }, {}, { ...auto, claimWaitMs: 300, claimPollMs: 50 });
+    new EditClaims(join(dirname(c.stateDir), "other"), c.cwd, "node-2", false).take(c.path("a.txt"));
+    await said(c);
+    expect(c.has("a.txt")).toBe(false);
+    expect(c.of("activity").map(({ line }) => line).join()).toContain("Waiting for");
   });
 
   test("switched to Ask in the turn, the next step asks the person, and the next message has no sandbox", async () => {
@@ -773,6 +797,8 @@ describe("its own Auto", () => {
     settings.editsInWorktree = "auto";
     await c.say("again");
     expect([typeof mark, c.engine.mark]).toEqual(["string", mark]);
+    const first = await said(agy({ offersAuto: true, turn: ({ say }) => say("hi") }, {}, auto));
+    expect(first.engine.mark).toBe("beginning");
   });
 });
 

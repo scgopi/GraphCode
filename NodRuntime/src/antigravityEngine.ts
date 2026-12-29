@@ -490,7 +490,7 @@ export class AntigravityEngine extends AcpEngine {
     const request: ToolRequest = { intent: { kind: "edit", path: edit.path }, edits: [edit] };
     const verdict = await this.authorize(turn, request);
     if (!verdict.allow) return this.refused(verdict);
-    if (readOr(edit.path) !== before) return "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
+    if (readOr(edit.path) !== before) return CHANGED;
     this.approved.set(id, { args, edit, before, ...(verdict.next ? { open: request } : {}) });
     return undefined;
   }
@@ -518,7 +518,10 @@ export class AntigravityEngine extends AcpEngine {
     const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: "Antigravity asks you about this one." } } });
     if (turn !== this.active || turn.isInterrupted) return "deny";
     if (verdict.allow) {
-      if (approval.edit && readOr(approval.edit.path) !== approval.before) return "deny";
+      if (approval.edit && readOr(approval.edit.path) !== approval.before) {
+        this.say(turn, [{ type: "text", text: CHANGED }]);
+        return "deny";
+      }
       approval.open = undefined;
       return "allow";
     }
@@ -691,6 +694,7 @@ const MAY_STILL_RUN =
 const REFUSALS =
   'When you read "tool call denied by pre-tool hook", the words after it say who decided: the human, or Nod by its rules. Tell the human it in those terms, such as "You refused the command", and do not mention a hook.';
 const OTHER_MODE = "Antigravity changed to a mode in which it does not ask.";
+const CHANGED = "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
 const IN_ASK = { mode: "ask" } as const;
 const NO_AUTO = "Antigravity does not offer its own Auto to your sign-in, so this chat stays on Ask. Commands that only read, and everyday work with git, still run without a question.";
 const NO_TOOLS = "Nod allows no tools here.";
