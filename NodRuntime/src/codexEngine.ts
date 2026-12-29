@@ -48,6 +48,7 @@ export interface CodexOptions extends InstalledEngineOptions {
 export class CodexEngine extends InstalledEngine {
   readonly kind = "codex";
   readonly canFork = true;
+  readonly keepsInstructions = true;
   private rpc?: RpcChild;
   private tools?: McpEndpoint;
   private servers = new Map<string, string>();

@@ -114,6 +114,8 @@ export interface Engine {
   readonly kind: NodEngineKind;
   /** Whether a side chat can start as a copy of a chat that is in the middle of a turn. */
   readonly canFork: boolean;
+  /** A copied or resumed conversation goes on with the system prompt it began with, whatever `systemAppend` says. */
+  readonly keepsInstructions?: boolean;
   /** Whether helpers come through `helper`; otherwise the call that starts one is a step like any other. */
   readonly reportsHelpers: boolean;
   /** Reports no dollars, so a token limit counts instead of the dollar cap. */
