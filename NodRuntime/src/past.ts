@@ -49,6 +49,19 @@ export function readPast(path: string): Past {
   return past;
 }
 
+const answers = new Set<NodEvent["type"]>(["sessionStarted", "assistantText", "thinking", "toolCall"]);
+
+/** Whether the model ever said or did something in this conversation. */
+export function hasAnswer(path: string, conversationID: string): boolean {
+  let isThis = false;
+  let isFound = false;
+  eachRecord<NodEvent>(path, answers, (event) => {
+    if (event.type === "sessionStarted") isThis = event.conversationID === conversationID;
+    else if (isThis) isFound = true;
+  });
+  return isFound;
+}
+
 interface Said {
   turn: number;
   who: string;

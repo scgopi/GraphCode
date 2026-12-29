@@ -122,6 +122,10 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
 
 `setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
+It also keeps `beginning`, where the engine stood when it opened the conversation. Claude Code has
+no conversation before its first message: when it says so and the log shows no answer in it, the
+runtime opens it once more the way it began and sends the message again. With an answer in the log
+it reports a `failure` instead.
 
 ## After a restart
 

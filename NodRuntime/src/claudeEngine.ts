@@ -59,6 +59,8 @@ class Inbox<T> implements AsyncIterable<T> {
   }
 }
 
+const isNotFound = ({ failure, interrupted }: TurnResult) => !interrupted && failure !== undefined && NOT_FOUND.test(failure.message);
+
 interface ActiveTurn {
   callbacks: TurnCallbacks;
   lastMessage: string;
@@ -84,6 +86,8 @@ export interface ClaudeEngineOptions {
 
 const EMPTY = "empty";
 const COPY = "copy:";
+const NOT_FOUND = /No conversation found with session ID/;
+const GONE = "Claude Code no longer has this conversation, so Nod can not go on with it. What was said is still here to read. Open a new chat to go on.";
 const isEntry = (mark: string) => mark !== EMPTY && !mark.startsWith(COPY);
 
 const NO_KEY = "Nod needs an Anthropic API key. Add one in Settings › Agents › Nod.";
@@ -216,6 +220,21 @@ export class ClaudeEngine implements Engine {
     // A conversation nobody has written in yet does not exist, and cannot be resumed.
     if (!this.q) this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
     this.mark = this.endMark;
+    const result = await this.oneTurn(text, attachments, callbacks);
+    if (!isNotFound(result)) return result;
+    const { isUnanswered, beginning = EMPTY } = this.start_!;
+    const gone: TurnResult = { ...result, failure: { kind: "engineError", message: GONE } };
+    if (!isUnanswered?.()) return gone;
+    // Claude Code keeps no conversation before its first message, so it is opened the way it began.
+    await this.close();
+    this.endMark = isEntry(beginning) ? EMPTY : beginning;
+    this.mark = this.endMark;
+    this.open(this.opening(this.endMark));
+    const again = await this.oneTurn(text, attachments, callbacks);
+    return isNotFound(again) ? gone : again;
+  }
+
+  private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     return new Promise<TurnResult>((resolve) => {
       this.turn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
       this.inbox!.push(userMessage(text, attachments, this.start_!.cwd));

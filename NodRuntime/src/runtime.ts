@@ -20,7 +20,7 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { eachRecord } from "./logLines";
-import { readPast, readWords, type Past } from "./past";
+import { hasAnswer, readPast, readWords, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
 import {
@@ -97,6 +97,7 @@ interface Kept {
   mode?: NodMode;
   note?: string;
   isCopy?: boolean;
+  beginning?: string;
 }
 
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
@@ -123,6 +124,8 @@ export class NodRuntime {
   private isStartingFresh = false;
   /** A side chat that began as a copy of the main one, and so knows what was said there. */
   private isCopy = false;
+  /** Where the engine stood when it opened this conversation. */
+  private beginning?: string;
   /** A stopped turn whose edits can still be taken back. */
   private undoable?: number;
   /** What the agent has to know, sent ahead of the next message. */
@@ -264,7 +267,7 @@ export class NodRuntime {
         model: kept.model ?? this.options.model,
         effort: this.effort,
         resume,
-        ...(resume ? { resumeMark: past.endMark } : {}),
+        ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => !hasAnswer(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),
@@ -272,6 +275,7 @@ export class NodRuntime {
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
+    this.beginning = resume ? kept.beginning : engine.endMark;
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -544,6 +548,7 @@ export class NodRuntime {
     const { engine, log, presence, nodeID, cwd } = this.options;
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
+    this.beginning = engine.endMark;
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed });
     this.sayOptions();
     this.writeConversation();
@@ -1209,6 +1214,7 @@ export class NodRuntime {
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
+        ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
       };
     } catch {
       return {};
@@ -1243,6 +1249,7 @@ export class NodRuntime {
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
+      ...(this.beginning ? { beginning: this.beginning } : {}),
       ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
     saveConversation(this.options.stateDir, conversation);
