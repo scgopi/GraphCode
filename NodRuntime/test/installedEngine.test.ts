@@ -92,7 +92,7 @@ describe("readiness", () => {
     const dir = mkdtempSync(join(tmpdir(), "nod-"));
     expect(isSwitchedOn("codex", dir)).toBe(false);
     mkdirSync(join(dir, "nod"));
-    writeFileSync(join(dir, "nod", "codex.on"), "");
+    writeFileSync(join(dir, "nod", "codex-plan.on"), "");
     expect(isSwitchedOn("codex", dir)).toBe(true);
     expect(isSwitchedOn("opencode", dir)).toBe(false);
   });

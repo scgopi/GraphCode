@@ -1,4 +1,12 @@
-import type { NodEventRecord } from "./protocol";
+import type { NodEngineKind, NodEventRecord } from "./protocol";
+
+const engineNames: Record<NodEngineKind, string> = {
+  claude: "Claude Agent SDK",
+  copilot: "GitHub Copilot SDK",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+};
 
 /**
  * The plain-text transcript on the PTY, for `zmx attach` and remote loops. The app never
@@ -12,7 +20,7 @@ export class Transcript {
   render(record: NodEventRecord): void {
     switch (record.type) {
       case "sessionStarted":
-        this.line(`● Nod · ${record.model} via ${record.engine === "claude" ? "Claude Agent SDK" : "GitHub Copilot SDK"}${record.resumed ? " · resumed" : ""}`);
+        this.line(`● Nod · ${record.model} via ${engineNames[record.engine]}${record.resumed ? " · resumed" : ""}`);
         return;
       case "userMessage":
         this.line(`${record.delivery === "steer" ? "↳ steer" : "›"} ${record.text}`);

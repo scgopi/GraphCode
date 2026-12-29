@@ -476,6 +476,18 @@ public actor ProjectRegistry {
     runningLoops > 0 ? presencePollInterval : idlePresencePollInterval
   }
 
+  /// Whether this is a Nod loop that a person is present for, by the graph's own word.
+  public func isAttendedNodChat(_ id: UUID) async -> Bool {
+    for store in stores.values {
+      guard let node = await store.graph.nodesAtAnyDepth.first(where: { $0.id == id }) else {
+        continue
+      }
+      return node.backend == .nod && node.loopType != .timeBased
+        && node.lineage?.kind != .compositeChild
+    }
+    return false
+  }
+
   private func presencePollDelay() async -> Duration {
     var running = 0
     for store in stores.values { running += await store.runningLoopCount() }

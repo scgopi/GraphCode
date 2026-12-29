@@ -99,7 +99,9 @@ struct NodSignInView: View {
     ForEach(offered.filter(\.isInstalledProgram), id: \.self) { program in
       choice(
         program, program.displayName,
-        "Uses the \(program.displayName) on this Mac and the sign-in it keeps.")
+        program == .codex
+          ? "Uses your ChatGPT plan. You sign in with ChatGPT in the browser."
+          : "Uses the \(program.displayName) on this Mac and the sign-in it keeps.")
     }
   }
 

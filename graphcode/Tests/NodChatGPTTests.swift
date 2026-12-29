@@ -1,0 +1,146 @@
+import ComposableArchitecture
+import Foundation
+import GraphcodeKit
+import Testing
+
+@testable import graphcode
+
+/// Signing in with ChatGPT, against a stand-in for graphcoded.
+@MainActor
+@Suite
+struct NodChatGPTTests {
+  final class StandIn: @unchecked Sendable {
+    var account: ChatGPTAccount?
+    var answer: Result<ChatGPTAccount, ChatGPTError> = .success(
+      ChatGPTAccount(email: "ada@example.com", canUsePlan: true))
+    var asked: [String] = []
+    var reads = 0
+    /// The person has not finished in the browser yet.
+    var isWaiting = false
+    var isRevoked = true
+
+    var client: ChatGPTClient {
+      ChatGPTClient(
+        account: {
+          self.reads += 1
+          return self.account
+        },
+        signIn: { asNew, open in
+          self.asked.append(asNew ? "new" : "same")
+          await open(URL(string: "https://auth.openai.com/x")!)
+          while self.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+          self.account = try self.answer.get()
+          return try self.answer.get()
+        },
+        signOut: {
+          self.asked.append("out")
+          self.account = nil
+          return self.isRevoked ? .revoked : .notConfirmed
+        })
+    }
+  }
+
+  @Test
+  func continueWithChatGPT() async {
+    await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let chatGPT = StandIn()
+      let (opened, seen) = (LockIsolated<[URL]>([]), LockIsolated(false))
+      @MainActor func model() -> NodSetupModel {
+        Self.setup(
+          .notSignedIn, box: .init(), chatGPT: chatGPT, seen: seen,
+          open: { url in opened.withValue { $0.append(url) } })
+      }
+      let first = model()
+      first.startChatGPTSignIn()
+      await first.waitForChatGPTSignIn()
+      #expect(opened.value == [URL(string: "https://auth.openai.com/x")!])
+      #expect(first.isSignedIn(.codex) && first.chatGPTAccount?.email == "ada@example.com")
+      #expect(first.chatGPTPhase == .idle && first.showsPlanNote)
+      first.closePlanNote()
+      #expect(!first.showsPlanNote)
+
+      let second = model()
+      second.startChatGPTSignIn(asNew: true)
+      await second.waitForChatGPTSignIn()
+      #expect(!second.showsPlanNote && chatGPT.asked == ["same", "new"])
+
+      chatGPT.isRevoked = false
+      await second.signOutOfChatGPT()
+      #expect(!second.isSignedIn(.codex) && second.chatGPTAccount == nil)
+      guard case .failed(let words) = second.chatGPTPhase else {
+        Issue.record("an end OpenAI did not confirm is not said")
+        return
+      }
+      #expect(words.contains("did not confirm"))
+    }
+  }
+
+  @Test
+  func aSignInThatDoesNotHappen() async throws {
+    try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let chatGPT = StandIn()
+      let model = Self.setup(.notSignedIn, box: .init(), chatGPT: chatGPT)
+      chatGPT.answer = .failure(.declined)
+      model.startChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      #expect(model.chatGPTPhase == .failed(NodSetupModel.describe(chatGPT: ChatGPTError.declined)))
+      #expect(!model.showsPlanNote && !model.isSignedIn(.codex))
+
+      chatGPT.answer = .failure(.refused("time"))
+      model.startChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      guard case .failed(let words) = model.chatGPTPhase, words.contains("clock") else {
+        Issue.record("a wrong clock is not named")
+        return
+      }
+
+      chatGPT.isWaiting = true
+      model.startChatGPTSignIn()
+      while model.chatGPTPhase == .opening { try await Task.sleep(for: .milliseconds(5)) }
+      model.cancelChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      #expect(model.chatGPTPhase == .idle && model.chatGPTAccount == nil)
+
+      // Signed in, but without leave to use the plan: no word that the plan is in use.
+      chatGPT.isWaiting = false
+      chatGPT.answer = .success(ChatGPTAccount(email: nil, canUsePlan: false))
+      model.startChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      #expect(!model.showsPlanNote)
+    }
+  }
+
+  @Test(arguments: [[NodEngine.claudeAgentSDK, .copilotSDK], [.copilotSDK, .openCode]])
+  func nothingIsAskedOfGraphcodedWhileCodexIsOff(_ offered: [NodEngine]) async {
+    let chatGPT = StandIn()
+    chatGPT.account = ChatGPTAccount(email: "ada@example.com", canUsePlan: true)
+    let model = Self.setup(.notSignedIn, box: .init(), chatGPT: chatGPT)
+    await NodEngine.$offeredOverride.withValue(offered) { await model.checkPrograms() }
+    #expect(chatGPT.reads == 0 && model.chatGPTAccount == nil)
+    await NodEngine.$offeredOverride.withValue(offered + [.codex]) { await model.checkPrograms() }
+    #expect(chatGPT.reads == 1 && model.chatGPTAccount != nil)
+  }
+
+  /// The engine is signed in as soon as the stand-in is, whatever `status` it began with.
+  static func setup(
+    _ status: NodEngineOffer.Status, box: NodSetupRenderTests.Box,
+    chatGPT: StandIn = .init(), seen: LockIsolated<Bool> = .init(false),
+    open: @escaping (URL) -> Void = { _ in }
+  ) -> NodSetupModel {
+    NodSetupModel(
+      credentials: .inMemory(),
+      deviceFlow: CopilotDeviceFlow(clientID: "app", transport: { _ in (Data(), 500) }),
+      readSettings: { box.settings }, writeSettings: { box.settings = $0 }, openURL: open,
+      claudeCodeSignInFound: { false }, copilotCLISignInFound: { true },
+      readPrograms: { _ in
+        [
+          NodEngineOffer(
+            engine: .codex, status: chatGPT.account?.canUsePlan == true ? .signedIn : status,
+            models: []),
+          NodEngineOffer(engine: .openCode, status: .notInstalled, models: []),
+        ]
+      },
+      chatGPT: chatGPT.client, wasPlanNoteShown: { seen.value },
+      planNoteWasShown: { seen.setValue(true) })
+  }
+}

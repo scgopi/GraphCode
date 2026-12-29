@@ -125,7 +125,9 @@ struct NodEngineCard: View {
         : "Claude models. Sign in with an Anthropic API key."
     case .copilotSDK:
       return "Your Copilot plan's models, billed to that seat. Sign in with GitHub."
-    case .codex, .openCode:
+    case .codex:
+      return "Your ChatGPT plan, through the Codex on this Mac. Only for chats you are present in."
+    case .openCode:
       return "Uses the \(engine.displayName) on this Mac and the sign-in it keeps. "
         + "Only for chats you are present in."
     }

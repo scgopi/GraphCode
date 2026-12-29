@@ -123,7 +123,30 @@ struct NodEngineOffersTests {
     #expect(notice?.title == "Codex cannot run this chat")
 
     log.failure("signInExpired", "x")
-    #expect(NodNotice(state(log))?.message.contains("codex login") == true)
+    let signIn = NodNotice(state(log))
+    #expect(signIn == .signInRejected(.codex))
+    #expect(signIn?.message.contains("Sign in with ChatGPT") == true)
+
+    let words = "Your ChatGPT plan is used up for now. It is available again at 6:00 PM."
+    log.failure("engineError", words)
+    #expect(NodNotice(state(log)) == .planUsedUp(words))
+    log.failure("engineError", "The connection was lost.")
+    #expect(NodNotice(state(log)) == .lostConnection("The connection was lost.", engine: .codex))
+  }
+
+  @Test
+  func aModelThatIsLeftOutKeepsItsReason() throws {
+    let programs = NodEngineOffers.states(
+      from: Data(
+        #"""
+        {"engines":[{"engine":"codex","isInstalled":true,"isSignedIn":true,"fit":"tested",
+          "models":[{"id":"gpt-6-sol","name":"GPT-6 Sol"}],
+          "leftOut":[{"id":"gpt-5.5","name":"GPT-5.5","leftOut":"No."}]}]}
+        """#.utf8))
+    let offer = try #require(
+      NodEngineOffers.offers([.codex], programs: programs, isSignedIn: { _ in false }).first)
+    #expect(offer.models.map(\.id) == ["default", "gpt-6-sol"])
+    #expect(offer.leftOut == [.init(id: "gpt-5.5", name: "GPT-5.5", leftOut: "No.")])
   }
 
   // MARK: Drawn
@@ -182,6 +205,21 @@ struct NodEngineOffersTests {
   }
 
   @Test
+  func whosePlanIsInUse() async throws {
+    var log = finished()
+    log.session(model: "gpt-6-sol", engine: "codex")
+    log.usage(context: 0.1)
+    var state = state(log)
+    state.engineOffers = offers(codex: .signedIn)
+    let store = Store(initialState: state) { NodChatFeature() }
+    let view = VStack(alignment: .leading, spacing: 20) {
+      NodChoices(store: store, paneWidth: 700, panel: NodPickerPanel())
+      NodModelPickerView(model: NodPickerModel(facts: state.pickerFacts), isNarrow: false)
+    }
+    try await draw("plan", CGSize(width: 700, height: 560), view.padding(20))
+  }
+
+  @Test
   func theGroupedMenu() async throws {
     let menus = HStack(alignment: .top, spacing: 20) {
       menu(offers(codex: .signedIn), opened: nil)
@@ -194,21 +232,6 @@ struct NodEngineOffersTests {
     try await draw("menu", CGSize(width: 1500, height: 500), menus.padding(20))
   }
 
-  private func setup(_ status: NodEngineOffer.Status, box: NodSetupRenderTests.Box) -> NodSetupModel
-  {
-    NodSetupModel(
-      credentials: .inMemory(),
-      deviceFlow: CopilotDeviceFlow(clientID: "app", transport: { _ in (Data(), 500) }),
-      readSettings: { box.settings }, writeSettings: { box.settings = $0 }, openURL: { _ in },
-      claudeCodeSignInFound: { false }, copilotCLISignInFound: { true },
-      readPrograms: { _ in
-        [
-          NodEngineOffer(engine: .codex, status: status, models: []),
-          NodEngineOffer(engine: .openCode, status: .notInstalled, models: []),
-        ]
-      })
-  }
-
   @Test
   func signingInToAProgram() async throws {
     try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
@@ -216,13 +239,27 @@ struct NodEngineOffersTests {
         ("missing", NodEngineOffer.Status.notInstalled), ("signed-out", .notSignedIn),
         ("ready", .signedIn),
       ] {
-        let model = setup(status, box: .init())
+        let chatGPT = NodChatGPTTests.StandIn()
+        if status == .signedIn { chatGPT.account = try chatGPT.answer.get() }
+        let model = NodChatGPTTests.setup(status, box: .init(), chatGPT: chatGPT)
         await model.checkPrograms()
         #expect(model.isSignedIn(.codex) == (status == .signedIn))
         try await draw(
           "sign-in-\(name)", CGSize(width: 800, height: 560),
           NodSignInView(model: model, engine: .codex, onSignedIn: {}, onLater: {}))
       }
+      for (name, phase) in [
+        ("waiting", NodSetupModel.ChatGPTPhase.waiting(URL(string: "https://auth.openai.com")!)),
+        ("failed", .failed(NodSetupModel.describe(chatGPT: ChatGPTError.anotherAccount))),
+      ] {
+        let model = NodChatGPTTests.setup(.notSignedIn, box: .init())
+        await model.checkPrograms()
+        model.chatGPTPhase = phase
+        try await draw(
+          "sign-in-\(name)", CGSize(width: 800, height: 560),
+          NodSignInView(model: model, engine: .codex, onSignedIn: {}, onLater: {}))
+      }
+      try await draw("plan-note", CGSize(width: 420, height: 220), NodPlanNote {})
     }
   }
 
@@ -231,7 +268,7 @@ struct NodEngineOffersTests {
     try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
       let box = NodSetupRenderTests.Box()
       box.settings.engine = .codex
-      let model = setup(.notSignedIn, box: box)
+      let model = NodChatGPTTests.setup(.notSignedIn, box: box)
       await model.checkPrograms()
       let pane = NodSettingsPane(
         settings: Binding(get: { box.settings }, set: { box.settings = $0 }), setup: model,
@@ -253,14 +290,20 @@ struct NodEngineOffersTests {
     limit.session(model: "gpt-5.6-luna", engine: "codex")
     limit.failure(
       "spendCap", "This run reached your limit of 20,000 tokens. Nod stopped in turn 1.")
+    var usedUp = finished()
+    usedUp.session(model: "gpt-5.6-luna", engine: "codex")
+    usedUp.failure(
+      "engineError",
+      "Your ChatGPT plan is used up for now. It is available again at 6:00 PM. "
+        + "You can also choose another model for this chat.")
     let cards = try VStack(spacing: 20) {
-      ForEach(Array([signedOut, missing, limit].enumerated()), id: \.offset) { _, log in
+      ForEach(Array([signedOut, missing, limit, usedUp].enumerated()), id: \.offset) { _, log in
         let state = state(log)
         if let notice = NodNotice(state) {
           NodNoticeCard(notice: notice, store: Store(initialState: state) { NodChatFeature() })
         }
       }
     }
-    try await draw("cards", CGSize(width: 760, height: 480), cards.padding(20))
+    try await draw("cards", CGSize(width: 760, height: 640), cards.padding(20))
   }
 }

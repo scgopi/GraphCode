@@ -271,6 +271,6 @@ final class NodPickerModel {
 extension NodEngine {
   /// Where the provider shows what is left of the plan.
   var usagePage: URL? {
-    self == .codex ? URL(string: "https://chatgpt.com/settings/usage") : nil
+    self == .codex ? NodPlan.usagePage : nil
   }
 }

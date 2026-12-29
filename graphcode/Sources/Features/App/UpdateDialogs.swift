@@ -61,7 +61,7 @@ struct UpdateDialogs: ViewModifier {
         Text(
           "GraphCode \(store.offeredUpdate?.version ?? "") is in Applications and "
             + "takes over on the next launch. Sessions keep running through a relaunch "
-            + "— the daemon holds them, not the window.")
+            + "— the daemon holds them, not the window." + codexStops)
       }
       // Asked before the swap, not after: every workspace runs from the same copy in
       // /Applications, so installing replaces the bundle underneath any other open
@@ -156,7 +156,13 @@ struct SwappedBundleDialog: ViewModifier {
           "The copy in Applications has changed since this window opened, so this one "
             + "is still running the old build and its background helper. Relaunching "
             + "picks up both. Sessions keep running through it — the daemon holds them, "
-            + "not the window.")
+            + "not the window." + codexStops)
       }
   }
+}
+
+/// Codex reaches the ChatGPT plan through graphcoded, which the new version starts again.
+private var codexStops: String {
+  NodEngine.offered.contains(.codex)
+    ? " Only a Codex turn that is running in Nod stops. Your next message there goes on." : ""
 }

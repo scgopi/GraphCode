@@ -21,6 +21,8 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   var models: [NodModel]
   /// What the provider reports of the person's plan, as it is now and never from before.
   var plan: [NodPlanLeft] = []
+  /// Models this engine knows and Nod cannot use, with the reason.
+  var leftOut: [NodProgramState.LeftOut] = []
 
   var id: NodEngine { engine }
 
@@ -55,6 +57,12 @@ struct NodPlanLeft: Codable, Equatable, Sendable {
 
 /// `graphcode-nod --engines`: what the programs the person installed can do.
 struct NodProgramState: Codable, Equatable, Sendable {
+  struct LeftOut: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var leftOut: String
+  }
+
   var engine: String
   var isInstalled: Bool
   var isSignedIn: Bool
@@ -64,6 +72,7 @@ struct NodProgramState: Codable, Equatable, Sendable {
   var tested: String?
   var problem: String?
   var models: [NodModelCatalog.Listed]
+  var leftOut: [LeftOut]?
 }
 
 enum NodEngineOffers {
@@ -104,7 +113,8 @@ enum NodEngineOffers {
       let models = models(of: program)
       return NodEngineOffer(
         engine: engine, status: status(of: program),
-        models: models.isEmpty ? [] : [NodModelCatalog.ownChoice(of: engine)] + models)
+        models: models.isEmpty ? [] : [NodModelCatalog.ownChoice(of: engine)] + models,
+        leftOut: program.leftOut ?? [])
     }
   }
 
@@ -222,12 +232,12 @@ extension NodEngine {
     }
   }
 
-  /// What the person runs in a terminal to sign in to a program of theirs.
+  /// What the person runs in a terminal to sign in to a program of theirs. Empty where they
+  /// sign in here.
   var signInCommand: String {
     switch self {
-    case .claudeAgentSDK: return ""
+    case .claudeAgentSDK, .codex: return ""
     case .copilotSDK: return "copilot login"
-    case .codex: return "codex login"
     case .openCode: return "opencode auth login"
     }
   }

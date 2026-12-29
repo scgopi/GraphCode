@@ -25,6 +25,7 @@ struct NodNoticeCard: View {
   let store: StoreOf<NodChatFeature>
 
   @State private var showsDetail = false
+  @Environment(\.openURL) private var openURL
 
   var body: some View {
     NodCard {
@@ -47,6 +48,18 @@ struct NodNoticeCard: View {
   @ViewBuilder
   private var buttons: some View {
     switch notice {
+    case .signInRejected(.codex):
+      Button("Continue with ChatGPT") { store.send(.signInTapped) }
+        .buttonStyle(NodButtonStyle(weight: .primary))
+      copilotInstead
+      Button("Try again") { store.send(.continueTapped) }
+        .buttonStyle(NodButtonStyle(weight: .plain))
+    case .planUsedUp:
+      Button("Manage usage") { openURL(NodPlan.usagePage) }
+        .buttonStyle(NodButtonStyle(weight: .primary))
+      copilotInstead
+      Button("Try again") { store.send(.continueTapped) }
+        .buttonStyle(NodButtonStyle(weight: .plain))
     case .signInRejected(let engine) where engine.isInstalledProgram:
       Button("Try again") { store.send(.continueTapped) }
         .buttonStyle(NodButtonStyle(weight: .primary))

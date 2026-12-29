@@ -8,7 +8,7 @@ import Testing
 
 @MainActor
 struct NodModelPickerTests {
-  private static let all: [NodEffort] = [.low, .medium, .high, .xhigh, .max]
+  private nonisolated static let all: [NodEffort] = [.low, .medium, .high, .xhigh, .max]
 
   private func model(
     _ id: String, _ name: String, _ levels: [NodEffort]? = all, normal: NodEffort? = .medium
@@ -102,7 +102,7 @@ struct NodModelPickerTests {
     var facts = facts()
     facts.isWorking = true
     var picker = NodModelPicker(facts: facts)
-    #expect(picker.rows.allSatisfy(\.isEnabled))
+    #expect(picker.rows.allSatisfy { $0.isEnabled })
     picker.open(.provider(.codex))
     #expect(!picker.rows.isEmpty && picker.rows.allSatisfy { !$0.isEnabled })
     #expect(picker.marked == nil && picker.foot.icon == .clock)
