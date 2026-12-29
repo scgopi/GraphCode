@@ -282,6 +282,25 @@ struct NodActivityTests {
     #expect(steps.map(\.permissions.count) == [0, 1])
   }
 
+  @Test
+  func onlyAnAllowedQuestionHasACheckmark() throws {
+    for (decision, symbol, words) in [
+      ("allowOnce", "checkmark", "allowed by you"), ("deny", "xmark", "refused by you"),
+      (nil, "clock", "not answered"),
+    ] {
+      var log = begun()
+      log.tool("a", turn: 1, tool: "Bash", title: "make", status: nil)
+      log.ask("p1", subject: "make", reason: "")
+      if let decision {
+        log.add("permissionResolved", ["askID": "p1", "decision": decision])
+      }
+      log.endTurn(1)
+      let permission = try #require(try activity(log).steps.first?.permissions.first)
+      #expect(permission.symbol == symbol)
+      #expect(permission.words(nil) == words)
+    }
+  }
+
   @MainActor
   @Test
   func theLineIsAsHighWhileNodWorksAsAfterIt() throws {

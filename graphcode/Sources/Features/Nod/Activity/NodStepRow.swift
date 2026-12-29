@@ -206,7 +206,7 @@ struct NodStepRow: View {
       } else {
         let words = permission.words(engine)
         NodSettledLine(
-          permission.isRefused ? "xmark" : "checkmark",
+          permission.symbol,
           Text(words.prefix(1).uppercased() + words.dropFirst() + time(permission)))
       }
       if !permission.reason.isEmpty {

@@ -258,8 +258,12 @@ struct NodPlanLine: View {
           )
           .fixedSize()
           ForEach(loops) { loop in
-            Button(loop.title) { onOpen(loop.id) }.buttonStyle(NodLinkButtonStyle())
-              .underline()
+            Button {
+              onOpen(loop.id)
+            } label: {
+              Text(loop.title).underline()
+            }
+            .buttonStyle(NodLinkButtonStyle())
           }
           Spacer(minLength: 0)
         }

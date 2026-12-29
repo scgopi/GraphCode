@@ -71,6 +71,20 @@ struct NodLinkButtonStyle: ButtonStyle {
       .font(.nod(size: 13, weight: .medium))
       .foregroundStyle(NodStyle.actionInk.opacity(configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
+      .modifier(NodBareWords())
+  }
+}
+
+/// Bare words look like text, so a line shows under the pointer or with the keyboard that they act.
+struct NodBareWords: ViewModifier {
+  @State private var isHovering = false
+  @Environment(\.isFocused) private var isFocused
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content
+      .underline(isEnabled && (isHovering || isFocused))
+      .onHover { isHovering = $0 }
   }
 }
 

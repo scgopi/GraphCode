@@ -153,6 +153,7 @@ struct NodCardLink: View {
         .padding(.horizontal, 6)
         .frame(minHeight: 24)
         .contentShape(Rectangle())
+        .modifier(NodBareWords())
     }
     .buttonStyle(.plain)
   }
