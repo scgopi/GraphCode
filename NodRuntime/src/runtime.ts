@@ -240,6 +240,7 @@ export class NodRuntime {
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
+      asksNothing: () => this.asksNothing,
       unattended: this.unattended,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
@@ -1072,6 +1073,23 @@ export class NodRuntime {
     return this.settings().editsInWorktree === "auto";
   }
 
+  /** Copilot then stays on asking and Nod says yes, so that "never", plan mode and the review of edits still count. */
+  private get asksNothing(): boolean {
+    return this.wantsNoQuestions && !this.whyNoAuto && !this.whyChecked;
+  }
+
+  private get wantsNoQuestions(): boolean {
+    const { copilotAsksNothing, editsInWorktree } = this.settings();
+    return this.options.engine.kind === "copilot" && copilotAsksNothing && editsInWorktree === "auto";
+  }
+
+  /** Nod cannot see in every command line what it does, so a limit of the person needs Copilot's own look behind it. */
+  private get whyChecked(): string | undefined {
+    const { shell, network } = this.settings();
+    const limit = shell === "never" ? "commands" : network === "never" ? "the network" : undefined;
+    return limit && `Your settings never allow ${limit}, so Copilot looks at each step here and may ask you, although its permission setting is YOLO.`;
+  }
+
   private get ownFolders(): string[] {
     return [...ownFolders(), dirname(this.options.stateDir)];
   }
@@ -1099,9 +1117,9 @@ export class NodRuntime {
     const isOn = this.settings().editsInWorktree === "auto";
     if (isNewTurn) this.knownToHoldOwnFolder = undefined;
     const kept = !isOn ? undefined : (this.whyNoAuto ?? (engine.decidesAlone && this.mode === "plan" ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans." : undefined));
-    const wanted = isOn && !kept ? "auto" : "ask";
+    const wanted = isOn && !kept && !this.asksNothing ? "auto" : "ask";
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
-    const problem = (await this.switchApprovals(wanted)) ?? kept;
+    const problem = (await this.switchApprovals(wanted)) ?? kept ?? (this.wantsNoQuestions ? this.whyChecked : undefined);
     const isNews = problem !== this.toldAboutApprovals;
     this.toldAboutApprovals = problem;
     if (isNews && problem && !isNewTurn) this.options.log.append({ type: "failure", kind: "engineError", message: problem });
