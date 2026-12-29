@@ -68,16 +68,9 @@ struct NodSettingsPane: View {
     } header: {
       Text("Engine & models")
     } footer: {
-      Text(
-        isOnlyForChats
-          ? "New Main chats use \(settings.engine.displayName). Every other loop goes on without "
-            + "you, so it uses \(settings.start(for: .goalBased).engine.displayName). "
-            + "Existing loops keep the engine they started on."
-          : "New loops use the model chosen for them below, then the one used last, then the "
-            + "selected engine. Existing loops keep the engine they started on."
-      )
-      .font(.caption2)
-      .foregroundStyle(.secondary)
+      Text(settings.whatNewLoopsUse)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
     }
   }
 
@@ -95,17 +88,21 @@ struct NodSettingsPane: View {
     Section {
       ForEach(isOnlyForChats ? [.sketch] : LoopType.allCases, id: \.self) { loopType in
         Picker(loopType.displayName, selection: startBinding(for: loopType)) {
-          ForEach(NodSavedStartOption.all(for: loopType, in: settings), id: \.start) {
+          ForEach(
+            NodSavedStartOption.all(for: loopType, in: settings.offering(loopType)), id: \.start
+          ) {
             Text($0.title).tag($0.start)
           }
         }
       }
-      if !isOnlyForChats {
+      if !settings.engine.isInstalledProgram {
         Picker("Composite children", selection: $settings.compositeChildModel) {
           modelOptions(
             stored: settings.compositeChildModel,
             otherwise: settings.wordsWithoutChoice(for: .goalBased, isCompositeChild: true))
         }
+      }
+      if !isOnlyForChats {
         Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
           modelOptions(
             stored: settings.goalEvaluatorModel,
@@ -350,6 +347,25 @@ struct NodSavedStartOption: Equatable {
 }
 
 extension NodSettings {
+  /// The settings whose engine's models a loop of this type can start on.
+  func offering(_ loopType: LoopType) -> NodSettings {
+    loopType == .timeBased ? withNobodyThere : self
+  }
+
+  var whatNewLoopsUse: String {
+    let kept = " Existing loops keep the engine they started on."
+    let attended = start(for: .goalBased).engine
+    let alone = start(for: .goalBased, isCompositeChild: true).engine
+    let whenAlone =
+      " Timed loops and composite children run without you, so they use \(alone.displayName)."
+    if engine.isOnlyForChats {
+      return "New Main chats use \(engine.displayName). Every other loop goes on without you, so "
+        + "it uses \(attended.displayName)." + (alone == attended ? "" : whenAlone) + kept
+    }
+    return "New loops use the model chosen for them below, then the one used last, then the "
+      + "selected engine." + (engine.isInstalledProgram ? whenAlone : "") + kept
+  }
+
   /// What starts a loop of this type while nothing is chosen for it.
   func wordsWithoutChoice(for loopType: LoopType, isCompositeChild: Bool = false) -> String {
     var settings = self

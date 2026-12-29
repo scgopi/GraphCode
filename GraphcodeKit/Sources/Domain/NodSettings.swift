@@ -271,6 +271,15 @@ public struct NodSettings: Codable, Equatable, Sendable {
     return settings
   }
 
+  /// A timed loop or a composite child asks nobody, and a program the person installed runs
+  /// only for somebody who answers. So these run on the last engine chosen that needs nobody.
+  public var withNobodyThere: NodSettings {
+    guard engine.isInstalledProgram else { return self }
+    var settings = self
+    settings.engine = olderEngine
+    return settings
+  }
+
   /// Whether any new loop would start a program the person installed.
   public var usesInstalledProgram: Bool {
     engine.isInstalledProgram || lastPicked?.engine.isInstalledProgram == true

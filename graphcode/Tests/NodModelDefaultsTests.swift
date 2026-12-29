@@ -433,3 +433,86 @@ extension NodModelDefaultsTests {
     }
   }
 }
+
+@Suite(.serialized)
+struct NodNobodyThereTests {
+  private func withEveryEngine(_ body: () throws -> Void) rethrows {
+    let isOn = NodModelCatalog.isOn
+    defer { NodModelCatalog.isOn = isOn }
+    NodModelCatalog.isOn = { _ in true }
+    try body()
+  }
+
+  private func reread(_ settings: NodSettings) throws -> NodSettings {
+    try JSONDecoder().decode(NodSettings.self, from: JSONEncoder().encode(settings))
+  }
+
+  @Test(arguments: [NodEngine.copilotSDK, .claudeAgentSDK])
+  func aLoopNobodyWatchesRunsOnTheProviderFromBeforeCodex(before: NodEngine) throws {
+    try withEveryEngine {
+      var nod = NodSettings(engine: before)
+      nod.engine = .codex
+      for settings in [nod, try reread(nod)] {
+        #expect(settings.start(for: .timeBased).engine == before)
+        #expect(settings.start(for: .goalBased, isCompositeChild: true).engine == before)
+        for loopType in LoopType.allCases where loopType != .timeBased {
+          #expect(settings.start(for: loopType).engine == .codex)
+        }
+      }
+    }
+  }
+
+  @Test
+  func antigravityAfterCodexLeavesOnlyLoopsThatAreWatchedToCodex() throws {
+    try withEveryEngine {
+      var nod = NodSettings(engine: .copilotSDK)
+      nod.engine = .codex
+      nod.engine = .antigravity
+      nod = try reread(nod)
+      #expect(nod.start(for: .sketch).engine == .antigravity)
+      #expect(nod.start(for: .goalBased).engine == .codex)
+      #expect(nod.start(for: .timeBased).engine == .copilotSDK)
+      #expect(nod.start(for: .goalBased, isCompositeChild: true).engine == .copilotSDK)
+    }
+  }
+
+  @Test
+  func aModelOfCodexChosenForTimedLoopsDoesNotStopThem() throws {
+    try withEveryEngine {
+      var nod = NodSettings(engine: .copilotSDK)
+      nod.engine = .codex
+      let model = try #require(NodModelCatalog.models(for: .codex).first).id
+      nod.setSaved(NodPick(engine: .codex, model: model), for: .timeBased)
+      #expect(nod.start(for: .timeBased).engine == .copilotSDK)
+    }
+  }
+
+  @Test
+  func settingsSayWhatRunsWithNobodyThere() {
+    withEveryEngine {
+      var nod = NodSettings(engine: .copilotSDK)
+      let words =
+        "Timed loops and composite children run without you, so they use "
+        + NodEngine.copilotSDK.displayName
+      #expect(!nod.whatNewLoopsUse.contains("without you"))
+      nod.engine = .codex
+      #expect(nod.whatNewLoopsUse.contains(words))
+      nod.engine = .antigravity
+      #expect(nod.whatNewLoopsUse.contains("so it uses \(NodEngine.codex.displayName)."))
+      #expect(nod.whatNewLoopsUse.contains(words))
+    }
+  }
+
+  @Test
+  func timedLoopsAreOfferedOnlyModelsThatCanRunThem() {
+    withEveryEngine {
+      var nod = NodSettings(engine: .copilotSDK)
+      nod.engine = .codex
+      let offered = { (type: LoopType) in
+        Set(NodSavedStartOption.all(for: type, in: nod.offering(type)).compactMap(\.start?.engine))
+      }
+      #expect(offered(.timeBased) == [.copilotSDK])
+      #expect(offered(.goalBased) == [.codex])
+    }
+  }
+}
