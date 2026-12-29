@@ -649,26 +649,26 @@ private struct Rig {
     try planted.run()
     planted.waitUntilExit()
     try #require(planted.terminationStatus == 0)
-    #expect(try isOpenToAll(query))
+    #expect(try isOpenToAll(query, "planted"))
 
     let record = ChatGPTRecord(hostID: "urn:uuid:1")
     try vault.save(record, isNew: true)
-    #expect(try !isOpenToAll(query))
+    #expect(try !isOpenToAll(query, "ours"))
     #expect(try vault.record() == record)
     try vault.save(ChatGPTRecord(hostID: "urn:uuid:2"))
     #expect(try vault.record()?.hostID == "urn:uuid:2")
-    #expect(try !isOpenToAll(query))
+    #expect(try !isOpenToAll(query, "written again"))
   }
 
-  private func isOpenToAll(_ query: [CFString: Any]) throws -> Bool {
+  private func isOpenToAll(_ query: [CFString: Any], _ item: Comment) throws -> Bool {
     var search = query
     search[kSecReturnRef] = true
     var found: CFTypeRef?
     try #require(SecItemCopyMatching(search as CFDictionary, &found) == errSecSuccess)
-    let item = unsafeDowncast(try #require(found), to: SecKeychainItem.self)
+    let reference = unsafeDowncast(try #require(found), to: SecKeychainItem.self)
     var access: SecAccess?
-    let copied = SecKeychainItemCopyAccess(item, &access)
-    try #require(copied == errSecSuccess)
+    let copied = SecKeychainItemCopyAccess(reference, &access)
+    try #require(copied == errSecSuccess, item)
     let lists =
       SecAccessCopyMatchingACLList(try #require(access), kSecACLAuthorizationDecrypt) as? [SecACL]
     return try #require(lists).contains { list in
