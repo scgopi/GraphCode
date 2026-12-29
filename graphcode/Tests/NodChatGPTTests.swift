@@ -14,13 +14,17 @@ struct NodChatGPTTests {
     var answer: Result<ChatGPTAccount, ChatGPTError> = .success(
       ChatGPTAccount(email: "ada@example.com", canUsePlan: true))
     var asked: [String] = []
+    var reads = 0
     /// The person has not finished in the browser yet.
     var isWaiting = false
     var isRevoked = true
 
     var client: ChatGPTClient {
       ChatGPTClient(
-        account: { self.account },
+        account: {
+          self.reads += 1
+          return self.account
+        },
         signIn: { asNew, open in
           self.asked.append(asNew ? "new" : "same")
           await open(URL(string: "https://auth.openai.com/x")!)
@@ -104,6 +108,17 @@ struct NodChatGPTTests {
       await model.waitForChatGPTSignIn()
       #expect(!model.showsPlanNote)
     }
+  }
+
+  @Test(arguments: [[NodEngine.claudeAgentSDK, .copilotSDK], [.copilotSDK, .openCode]])
+  func nothingIsAskedOfGraphcodedWhileCodexIsOff(_ offered: [NodEngine]) async {
+    let chatGPT = StandIn()
+    chatGPT.account = ChatGPTAccount(email: "ada@example.com", canUsePlan: true)
+    let model = Self.setup(.notSignedIn, box: .init(), chatGPT: chatGPT)
+    await NodEngine.$offeredOverride.withValue(offered) { await model.checkPrograms() }
+    #expect(chatGPT.reads == 0 && model.chatGPTAccount == nil)
+    await NodEngine.$offeredOverride.withValue(offered + [.codex]) { await model.checkPrograms() }
+    #expect(chatGPT.reads == 1 && model.chatGPTAccount != nil)
   }
 
   /// The engine is signed in as soon as the stand-in is, whatever `status` it began with.
