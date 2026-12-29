@@ -64,6 +64,12 @@ describe("auto mode at the gate", () => {
     expect((verdict as { message: string }).message).toContain("Unrelated to the build.");
   });
 
+  test("an address goes to the judge, whatever words are in it", async () => {
+    const s = setup(allow);
+    expect((await s.gate.check({ kind: "fetch", url: "https://example.com/ssh" })).verdict).toBe("allow");
+    expect(s.prompts).toHaveLength(1);
+  });
+
   test("a risky command reaches the human even when the judge would allow it", async () => {
     const s = setup(allow);
     const pending = s.gate.check({ kind: "shell", command: "rm -rf build" });
