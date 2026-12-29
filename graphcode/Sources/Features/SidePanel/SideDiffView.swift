@@ -163,8 +163,12 @@ struct SideDiffView: View {
   @ViewBuilder
   private func fileBody(_ file: SideDiffFile) -> some View {
     if file.isBinary {
-      Text("Too large or not text, so it isn't shown.")
-        .font(.system(size: 11.5)).foregroundStyle(NodStyle.muted).padding(12)
+      Text(
+        file.needsProgram
+          ? "This project runs this file through a program of its own, so it isn't shown."
+          : "Too large or not text, so it isn't shown."
+      )
+      .font(.system(size: 11.5)).foregroundStyle(NodStyle.muted).padding(12)
     } else {
       // One lazy stack holds every row of every file, so a row's name says which file it is of.
       ForEach(SideDiffRow.rows(of: file, limit: Self.lineLimit)) { row in

@@ -5983,8 +5983,10 @@ public actor GraphStore {
   /// means by "unchanged". Exits non-zero outside a git repository so the capture
   /// returns nil and the skip never applies where "the tree changed" has no meaning.
   static let workspaceFingerprintCommand =
-    "git rev-parse --verify HEAD >/dev/null 2>&1 || exit 1; "
-    + "{ git rev-parse HEAD; git status --porcelain; } 2>/dev/null | cksum"
+    GitLook.functions + "\n"
+    + "git rev-parse --verify HEAD >/dev/null 2>&1 || exit 1; "
+    + "files=$(gitlook . status --porcelain 2>/dev/null) || exit 1; "
+    + "{ git rev-parse HEAD; printf '%s\\n' \"$files\"; } | cksum"
 
   /// Ends the loop when its reported usage has crossed its budget; returns whether it
   /// did. Reads usage fresh rather than trusting the last panel-open refresh — the
