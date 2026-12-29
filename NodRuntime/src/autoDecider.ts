@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
-import { limitsOf, mayCreateLoops, type Said } from "./personWords";
+import { isPersonsOwn, limitsOf, mayCreateLoops, type Said } from "./personWords";
 import type { NodPermissionKind } from "./protocol";
 import { installed, routineRead, type ReadContext } from "./routineReads";
 import { plainParts } from "./shellLine";
@@ -56,8 +56,10 @@ export async function decideAutomatically(
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
     return { decision: "allow", reason: "Reads this project's GraphCode mail." };
   }
-  if (request.kind === "shell" && createsOwnLoop(request.subject, request) && mayCreateLoops(request.said ?? [])) {
-    return { decision: "allow", reason: "Creates a child loop, which you allowed in this chat." };
+  const said = request.said ?? [];
+  const goal = request.kind === "shell" && mayCreateLoops(said) ? goalOfOwnLoop(request.subject, request) : undefined;
+  if (goal !== undefined && isPersonsOwn(goal, said)) {
+    return { decision: "allow", reason: "Creates a child loop, which you allowed in this chat, with your own words as its goal." };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -67,7 +69,9 @@ export async function decideAutomatically(
         timer = setTimeout(() => reject(new Error("timed out")), timeoutMs);
       }),
     ]);
-    return parseAutoVerdict(answer);
+    const verdict = parseAutoVerdict(answer);
+    // The judge does not know of the permission, so it does not get to refuse.
+    return goal !== undefined && verdict.decision === "deny" ? { ...verdict, decision: "ask" } : verdict;
   } catch {
     return { decision: "ask", reason: "Nod couldn't check this one itself." };
   } finally {
@@ -158,30 +162,27 @@ export function isOwnMailRead(command: string, projectPath: string): boolean {
 }
 
 /**
- * `graphcode node create` for this project, with a title, a goal and nothing else. Every other
+ * The goal of a `graphcode node create` for this project, with a title, a goal and nothing else. Every other
  * option can run a line, choose another agent or repeat the work. What only a person allows was
  * looked for in the whole line before, the goal too.
  */
-export function createsOwnLoop(command: string, where: ReadContext): boolean {
+export function goalOfOwnLoop(command: string, where: ReadContext): string | undefined {
   const home = where.home ?? homedir();
   const parts = where.isChanged ? undefined : plainParts(command, home, true);
-  if (parts?.length !== 1 || !where.projectPath) return false;
+  if (parts?.length !== 1 || !where.projectPath) return undefined;
   const words = parts[0]!.words;
   const [program = "", noun, verb, path = "", ...options] = words.map(({ text }) => text);
-  if (words.some(({ isOpen }) => isOpen) || basename(program) !== "graphcode" || !installed(program, { ...where, home })) return false;
-  if (noun !== "node" || verb !== "create" || !isAbsolute(path) || resolve(path) !== resolve(where.projectPath)) return false;
+  if (words.some(({ isOpen }) => isOpen) || basename(program) !== "graphcode" || !installed(program, { ...where, home })) return undefined;
+  if (noun !== "node" || verb !== "create" || !isAbsolute(path) || resolve(path) !== resolve(where.projectPath)) return undefined;
   const given = new Map<string, string>();
   for (let i = 0; i < options.length; i += 2) given.set(options[i]!, options[i + 1] ?? "--");
   const goal = given.get("--goal") ?? "";
-  return (
+  const isPlain =
     options.length === 6 && given.size === 3 && given.get("--type") === "goal" &&
     /^\w{1,40}$/.test(given.get("--title") ?? "") && goal.trim() !== "" && goal.length <= 4000 && !goal.startsWith("--") &&
-    !secretValue.test(goal) && !publishes.test(goal)
-  );
+    !secretValue.test(goal);
+  return isPlain ? goal : undefined;
 }
-
-/** In a goal, a reason to look at it first: the new loop would take it for what the person asks. */
-const publishes = /\b(push|publish|release|deploy|merge|upload|send|post|delete|remove|pull request|PR|tag|sudo|password|token|key|secret|credential)(e?s|ing|e?d)?\b/i;
 
 /** What is odd about the repository that a line with git in it would work in. */
 function cautionAbout(request: AutoRequest): string | undefined {

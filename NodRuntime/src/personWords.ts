@@ -24,7 +24,7 @@ const mostLimits = 4000;
 const longestSentence = 600;
 
 const sets =
-  /\b(do not|dont|\w+n['’]t|never|not?|nothing|nobody|without|only|must|should|cannot|stop|avoid|except|unless|until|before|ask|wait|hold off|leave)\b|\b(nicht|nie|niemals|kein\w*|nur|ohne|erst|jamais|sans|pas|seulement|nunca|sin|solo|sólo|não|nao|sem|non|mai|senza)\b/i;
+  /\b(do not|dont|\w+n['’]t|never|not?|nothing|nobody|without|only|must|should|cannot|stop|avoid|except|unless|until|before|ask|wait|hold|leave|keep|off|away|myself|local(ly)?|on an? (\w+ )?branch)\b|\b(nicht|fern|ruhe|selbst|nie|niemals|kein\w*|nur|ohne|erst|jamais|sans|pas|seulement|nunca|sin|solo|sólo|não|nao|sem|non|mai|senza)\b/i;
 /** "Do not ask me" sounds like a limit and is the opposite. */
 const waives = /\b(no need( to)?|(do not|don['’]?t|never|not|stop|without)( have| need| wait)?( to)?) (ask\w*|check\w*|confirm\w*|wait\w*)( with| for)?( me)?( first| again| before)?\b/gi;
 /** "The test does not pass" tells how things are. "You are not allowed to" does not. */
@@ -67,4 +67,15 @@ export function limitsOf(said: Said[]): Limits {
 export function mayCreateLoops(said: Said[]): boolean {
   const { sentences: limits, isCut } = limitsOf(said);
   return !limits.some((each) => setsLimit(each.replace(describes, ""))) && !isCut && said.some(({ text, isTyped }) => isTyped && text.length <= 1500 && sentences(text).some((each) => allowsNodes.test(each)));
+}
+
+/** Whether this is, word for word, one or more whole sentences of a message sent in the chat. */
+export function isPersonsOwn(text: string, said: Said[]): boolean {
+  const plain = (words: string) => words.trim().replace(/\s+/g, " ").replace(/[.!]$/, "");
+  const wanted = plain(text);
+  return said.some((each) => {
+    if (!each.isTyped) return false;
+    const all = sentences(each.text);
+    return all.some((_, from) => all.slice(from).some((_, more) => plain(all.slice(from, from + more + 1).join(" ")) === wanted));
+  });
 }

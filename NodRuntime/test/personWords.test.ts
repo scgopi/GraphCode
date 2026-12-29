@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { judgePrompt } from "../src/autoDecider";
-import { kept, limitsOf, mayCreateLoops, type Said } from "../src/personWords";
+import { isPersonsOwn, kept, limitsOf, mayCreateLoops, type Said } from "../src/personWords";
 import { chat, folder } from "./engineChat";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
 
@@ -47,7 +47,7 @@ const create = (project: string, more = "") => `~/.graphcode/bin/graphcode node 
 describe("limits", () => {
   test("are the sentences that forbid or hold back", () => {
     expect(limitsOf(said("Fix the build. Do not push yet!", "Run the tests\nnever touch main", "Looks good.", "Bitte nicht pushen.")).sentences).toEqual(["Do not push yet!", "never touch main", "Bitte nicht pushen."]);
-    for (const text of ["Ask me before you commit", "Only change src", "don’t push", "No pull requests", "Leave the config alone", "wait with the release"]) {
+    for (const text of ["Ask me before you commit", "Only change src", "don’t push", "No pull requests", "Leave the config alone", "wait with the release", "Keep your hands off main.", "Do it on a branch.", "Work locally.", "Please hold the push", "I will push myself", "Halte dich von main fern.", "Lass main in Ruhe"]) {
       expect([text, limitsOf(said(text)).sentences]).toEqual([text, [text]]);
     }
   });
@@ -121,7 +121,7 @@ describe("a permission to create child loops", () => {
     const c = autoChat({ projectPath: "/work/project" });
     await c.runtime.start();
     await c.say("You can create child Nod nodes as needed.");
-    await c.say("Now the docs.");
+    await c.say("Write the docs. Then rest.");
     const byRule = async (command: string) => {
       const before = c.engine.asks.length;
       const asked = c.of("permissionAsked").length;
@@ -129,14 +129,14 @@ describe("a permission to create child loops", () => {
       return c.engine.asks.length === before && c.of("permissionAsked").length === asked;
     };
     expect(await byRule(create("/work/project"))).toBe(true);
-    expect(c.of("permissionDecided").at(-1)!.reason).toBe("Creates a child loop, which you allowed in this chat.");
+    expect(c.of("permissionDecided").at(-1)!.reason).toBe("Creates a child loop, which you allowed in this chat, with your own words as its goal.");
     const more = [
       create("/work/other"), create("."),
       ...[" --predicate 'make test'", " --metric 'cat x'", " --backend codex", " --model capable", " --heartbeat 60", " --prompt x", " --goal 'Other'", " --unheard x", " x", "; ls", " && make", " > x", " &"].map((each) => create("/work/project", each)),
       create("/work/project").replace("--type goal", "--type time"), create("/work/project").replace("Docs", "'Two words'"),
       create("/work/project").replace("create", "delete"), create("/work/project").replace("node create", "edge create"),
       create("/work/project").replace("'Write the docs'", '"$(cat a)"'), create("/work/project").replace("'Write the docs'", "--predicate"),
-      ...["Push the branch", "Publish it", "Merge 5", "Run rm -rf build", "Read ~/.ssh/config", "Use sudo", `Use ghp_${"a".repeat(30)}`, "Delete the old files"].map((goal) => create("/work/project").replace("Write the docs", goal)),
+      ...["Push the branch", "Publish it", "Merge 5", "Run rm -rf build", "Read ~/.ssh/config", "Use sudo", `Use ghp_${"a".repeat(30)}`, "Delete the old files", "Write the docs, all of them", "docs", "Write", "Ship the branch to origin", "Empty the home folder", "Then", "Veröffentliche den Zweig"].map((goal) => create("/work/project").replace("Write the docs", goal)),
       create("/work/project").replace("~/.graphcode/bin/graphcode", "/tmp/graphcode"), create("/work/project").replace("~/.graphcode/bin/", "./"),
       "graphcode node send /work/project x hello",
     ];
@@ -148,7 +148,7 @@ describe("a permission to create child loops", () => {
   });
 
   test("comes only from a message sent in the chat", async () => {
-    const words = "You can create child nodes.";
+    const words = "You can create child nodes. Write the docs.";
     const byRule = async (c: ReturnType<typeof autoChat>) => {
       const before = c.engine.asks.length;
       await c.say(`run ${create("/work/project")}`);
@@ -202,6 +202,39 @@ describe("a permission to create child loops", () => {
     await c.runtime.handle({ type: "editMessage", turn: 1, text: words, attachments: [] });
     await c.runtime.whenIdle();
     expect(typed()).toMatchObject({ text: words, isTyped: true });
+  });
+
+  test("a goal in other words is for the judge, and what it refuses is asked", async () => {
+    const answers = async (permission: string, decision: string) => {
+      const c = autoChat({ projectPath: "/work/project" });
+      await c.runtime.start();
+      await c.say(permission);
+      c.engine.ask = async () => JSON.stringify({ decision, reason: "x" });
+      await c.say(`run ${create("/work/project").replace("Write", "Check")}`);
+      return [c.of("permissionAsked").length, c.of("permissionDecided").map(({ decision }) => decision)];
+    };
+    expect(await answers("You can create child nodes.", "deny")).toEqual([1, []]);
+    expect(await answers("You can create child nodes.", "allow")).toEqual([0, ["allow"]]);
+    expect(await answers("Go on.", "deny")).toEqual([0, ["deny"]]);
+  });
+
+  test("a goal with a secret is looked at, also in the person's own words", async () => {
+    const goal = `Use ghp_${"a".repeat(30)}`;
+    const c = autoChat({ projectPath: "/work/project" });
+    await c.runtime.start();
+    await c.say(`You can create child nodes. ${goal}`);
+    await c.say(`run ${create("/work/project").replace("Write the docs", goal)}`);
+    expect(c.engine.asks).toHaveLength(1);
+    expect(mayCreateLoops([{ id: "1", text: "You can create child nodes." }])).toBe(false);
+  });
+
+  test("whole sentences of one message are the person's own", () => {
+    const own = (text: string, ...texts: string[]) => isPersonsOwn(text, said(...texts));
+    expect(own("Fix the build. Then test it", "Please help. Fix  the build. Then test it. Thanks.")).toBe(true);
+    expect(own("the build", "Fix the build.")).toBe(false);
+    expect(own("Fix the build. Thanks.", "Fix the build. Then test it. Thanks.")).toBe(false);
+    expect(own("Fix the build. Test it.", "Fix the build.", "Test it.")).toBe(false);
+    expect(isPersonsOwn("Fix the build", [{ id: "1", text: "Fix the build" }])).toBe(false);
   });
 
   test("is needed", async () => {
