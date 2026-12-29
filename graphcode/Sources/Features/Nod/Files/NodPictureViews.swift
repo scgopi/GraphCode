@@ -80,7 +80,7 @@ struct NodPicturesView: View {
           .overlay {
             if isFocused, chosen == index {
               RoundedRectangle(cornerRadius: 10).inset(by: -4)
-                .stroke(NodStyle.action, lineWidth: 2)
+                .stroke(NodStyle.focus, lineWidth: 2)
             }
           }
       }

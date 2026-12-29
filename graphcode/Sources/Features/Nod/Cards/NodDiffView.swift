@@ -65,7 +65,7 @@ struct NodDiffView: View {
         ForEach(lines) { line in
           row(line).frame(minWidth: width, alignment: .leading).background(ground(line.kind))
             .overlay(alignment: .leading) {
-              if line == chosen { Rectangle().fill(NodStyle.action).frame(width: 3) }
+              if line == chosen { Rectangle().fill(NodStyle.secondary).frame(width: 3) }
             }
             .contentShape(Rectangle())
             .onTapGesture { onChoose?(line) }

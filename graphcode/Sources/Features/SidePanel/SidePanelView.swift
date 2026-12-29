@@ -68,7 +68,7 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
     }
     .background(NodStyle.paneBackground)
     .overlay(alignment: .top) {
-      Rectangle().fill(NodStyle.action).frame(height: 2)
+      Rectangle().fill(NodStyle.secondary).frame(height: 2)
         .opacity(store.isSideFocused ? 1 : 0)
     }
   }

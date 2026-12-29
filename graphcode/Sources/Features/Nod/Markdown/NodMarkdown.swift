@@ -236,6 +236,7 @@ struct NodMarkdownBuilder {
       var attributes = baseAttributes(place)
       attributes[.link] = image.address
       attributes[.foregroundColor] = NodInk.link
+      attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
       let words = image.picture.alt.isEmpty ? image.picture.name : image.picture.alt
       prose.append(NSAttributedString(string: words + " ", attributes: attributes))
     }

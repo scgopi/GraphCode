@@ -39,18 +39,21 @@ private struct NodPickerFillBody: View {
 }
 
 extension View {
-  func nodRing(_ isOn: Bool, radius: CGFloat, outside: CGFloat = 0) -> some View {
+  /// `isTyping` for the search, where a caret says the rest.
+  func nodRing(
+    _ isOn: Bool, radius: CGFloat, outside: CGFloat = 0, isTyping: Bool = false
+  ) -> some View {
     overlay {
       if isOn {
         RoundedRectangle(cornerRadius: radius + outside)
-          .strokeBorder(NodTokens.Palette.actionFill, lineWidth: 2)
+          .strokeBorder(isTyping ? NodStyle.typing : NodStyle.focus, lineWidth: isTyping ? 1 : 2)
           .padding(-outside)
       }
     }
   }
 }
 
-/// The menu's buttons: blue for the one thing to do, quiet beside it.
+/// The menu's buttons: light for the one thing to do, quiet beside it.
 struct NodPickerButton: View {
   let title: String
   var isMain = false
@@ -120,7 +123,7 @@ struct NodPickerLink: View {
         Text(title).underline(isHovering)
         if opensPage { NodOpensPage() }
       }
-      .font(.nod(size: 12.5))
+      .font(.nod(size: 12.5, weight: .medium))
       .foregroundStyle(NodStyle.actionInk)
     }
     .buttonStyle(.plain)

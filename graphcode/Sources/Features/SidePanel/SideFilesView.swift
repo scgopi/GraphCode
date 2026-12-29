@@ -109,7 +109,7 @@ struct SideFilesView: View {
     )
     .overlay(
       RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-        .stroke(NodStyle.action, lineWidth: isSearching ? 2 : 0)
+        .stroke(NodStyle.typing, lineWidth: isSearching ? 1 : 0)
     )
     .padding(.horizontal, 10)
     .frame(height: 42)

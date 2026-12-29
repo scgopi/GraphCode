@@ -29,8 +29,7 @@ struct SideBrowserView: View {
         if page.address.isEmpty { start }
         if let pick = page.picked {
           GeometryReader { pane in
-            RoundedRectangle(cornerRadius: 3).stroke(NodStyle.action, lineWidth: 2)
-              .background(NodStyle.action.opacity(0.1))
+            NodPickFrame(radius: 3)
               .frame(width: pick.area.width, height: pick.area.height)
               .offset(x: pick.area.minX, y: pick.area.minY)
               .allowsHitTesting(false)
@@ -85,7 +84,7 @@ struct SideBrowserView: View {
       )
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-          .stroke(NodStyle.action, lineWidth: isEditing ? 2 : 0)
+          .stroke(NodStyle.typing, lineWidth: isEditing ? 1 : 0)
       )
       .padding(.horizontal, 4)
       Button(action: page.togglePicking) {

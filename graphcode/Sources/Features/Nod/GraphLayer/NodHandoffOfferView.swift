@@ -94,8 +94,7 @@ struct NodNoteEditor: View {
       .overlay(
         RoundedRectangle(cornerRadius: 8)
           .stroke(
-            isFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
-            lineWidth: isFocused ? 2 : 1)
+            isFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1)
       )
       .focused($isFocused)
       .onAppear { isFocused = true }
