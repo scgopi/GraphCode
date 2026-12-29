@@ -80,13 +80,51 @@ struct LostSessionGuardTests {
   }
 
   @Test
-  func nothingStartsBesideAnAgentThatOutlivesItsSession() throws {
+  func nothingStartsBesideAnAgentThatOutlivesItsSession() async throws {
     let rig = try LostSessionRig()
     let agent = try LostSessionRig()
-    try rig.addProcess("\(agent.pid) \(rig.pid) ?? bash -bash")
+    try rig.addProcess(
+      """
+      90 \(rig.pid) 90 ttys001 bash -bash
+      91 90 91 ttys001 node node codex
+      \(agent.pid) 91 91 ttys001 codex codex
+      """)
     try ensure(rig)
+    #expect(!rig.isAlive)
     #expect(agent.isAlive)
     #expect(rig.starts == 0)
+
+    try ensure(rig)
+    #expect(rig.starts == 0, "its session is gone, but the agent still works")
+    let listing = await ZmxSessionLauncher.listSessions(
+      zmx: URL(fileURLWithPath: rig.zmx), environment: rig.environment)
+    #expect(listing?.output == "name=\(Self.name)\terr=NoSocket\tstatus=unreachable\n")
+    #expect(
+      try rig.run(ZmxSessionLauncher.remoteKillScript(forNode: node(), at: location(rig))).status
+        == 1)
+
+    agent.end()
+    try ensure(rig)
+    #expect(rig.starts == 1)
+  }
+
+  @Test
+  func aNewProcessWithAnOldNumberHoldsNothingBack() throws {
+    let rig = try LostSessionRig(isDaemon: false)
+    try rig.write("\(rig.pid) Thu Jan 1 00:00:00 1970\n", to: ".graphcode/lost/\(Self.name)")
+    try ensure(rig)
+    #expect(rig.isAlive)
+    #expect(rig.starts == 1)
+  }
+
+  @Test
+  func aSessionThatCannotBeRememberedIsNotEnded() throws {
+    let rig = try LostSessionRig()
+    try rig.write("", to: ".graphcode/lost")
+    try ensure(rig)
+    #expect(rig.isAlive)
+    #expect(rig.starts == 0)
+    #expect(rig.log.contains("skipped-unreachable"))
   }
 
   @Test
@@ -121,11 +159,11 @@ struct LostSessionGuardTests {
 
   @Test(arguments: [
     // A pane that is attached, or was: the client of a session, not the session.
-    "1 1 ttys001 zmx /a b/zmx attach \(name)",
+    "92 1 92 ttys001 zmx /a b/zmx attach \(name)",
     // Another loop, told about this one.
-    "1 1 ?? zmx /a/zmx run graphcode-0 -d claude ask zmx run \(name) ",
-    "1 1 ?? zmx /a/zmx run \(name)0 -d claude",
-    "1 1 ?? sh /bin/sh -c zmx run \(name) -d",
+    "92 1 92 ?? zmx /a/zmx run graphcode-0 -d claude ask zmx run \(name) ",
+    "92 1 92 ?? zmx /a/zmx run \(name)0 -d claude",
+    "92 1 92 ?? sh /bin/sh -c zmx run \(name) -d",
   ])
   func aLoopThatHasEndedStarts(besides process: String) throws {
     let rig = try LostSessionRig(isDaemon: false)
@@ -342,10 +380,15 @@ private final class LostSessionRig {
     try tool("sleep", "exec /bin/sleep 0.01")
     let row =
       isDaemon
-      ? "kill -0 \(pid) 2>/dev/null && echo '\(pid) 1 ?? zmx /a b/zmx run \(LostSessionGuardTests.name) -d x'"
+      ? "kill -0 \(pid) 2>/dev/null && echo '\(pid) 1 \(pid) ?? zmx /a b/zmx run \(LostSessionGuardTests.name) -d x'"
       : ":"
     try tool(
-      "ps", "[ -e \"$d/ps.fails\" ] && exit 1; echo '1 0 ?? init init'; \(row); cat \"$d/extra\"")
+      "ps",
+      """
+      case "$*" in *lstart*) exec /bin/ps "$@";; esac
+      [ -e "$d/ps.fails" ] && exit 1
+      echo '1 0 1 ?? init init'; \(row); cat "$d/extra"
+      """)
     try tool(
       "zmx",
       """
@@ -380,8 +423,10 @@ private final class LostSessionRig {
   func addProcess(_ row: String) throws { try write(row + "\n", to: "extra") }
 
   func write(_ text: String, to name: String) throws {
-    try text.write(
-      to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    let file = directory.appendingPathComponent(name)
+    try FileManager.default.createDirectory(
+      at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try text.write(to: file, atomically: true, encoding: .utf8)
   }
 
   private func read(_ name: String) -> String {

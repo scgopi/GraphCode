@@ -55,21 +55,29 @@ public enum LostSessionGuard {
   /// A daemon is told from a client, whose arguments are the same, by having no terminal. It is
   /// ended only when its socket is gone and it has this socket folder open, which every zmx
   /// daemon does: the same name in another folder is not ours to end.
+  ///
+  /// An agent can outlive its daemon, and then nothing names the loop any more. So what is
+  /// about to end is written down first, with its start time, and counts until it is gone.
+  ///
+  /// `tdev`, which only macOS knows, because `tty` makes its `ps` more than twice as slow.
   static let script = #"""
     PATH="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"; mode=$1; name=$2; zmx=$3
+    kept="${HOME:-/nonexistent}/.graphcode/lost"
     say() { echo "$1"; exit 0; }
-    snapshot() {
-      ps -A -ww -o pid= -o ppid= -o tty= -o ucomm= -o args= 2>/dev/null && return 0
+    processes() {
+      for t in tdev tty; do
+        ps -A -ww -o pid= -o ppid= -o pgid= -o $t= -o ucomm= -o args= 2>/dev/null && return 0
+      done
       [ -r /proc/self/stat ] || return 1
       for f in /proc/[0-9]*/stat; do
         s=$(cat "$f" 2>/dev/null) || continue
         p=${f#/proc/}; p=${p%/stat}; c=${s#*\(}; c=${c%\)*}; set -- ${s##*\) }
         t="?"; [ "$5" = 0 ] || t=tty
-        echo "$p $2 $t $c $(tr "\000\n" "  " <"/proc/$p/cmdline" 2>/dev/null)"
+        echo "$p $2 $3 $t $c $(tr "\000\n" "  " <"/proc/$p/cmdline" 2>/dev/null)"
       done
     }
     daemons() {
-      printf "%s\n" "$all" | grep zmx | while read -r p pp t c a; do
+      printf "%s\n" "$all" | grep zmx | while read -r p pp g t c a; do
         case $c in *zmx*) ;; *) continue;; esac
         case $t in "?"|"??") ;; *) continue;; esac
         for verb in run attach; do
@@ -80,8 +88,36 @@ public enum LostSessionGuard {
         done
       done
     }
-    look() { all=$(snapshot) && [ -n "$all" ] || return 1; found=$(daemons); }
-    children() { printf "%s\n" "$all" | while read -r p pp rest; do [ "$pp" != "$1" ] || echo "$p"; done; }
+    look() { all=$(processes) && [ -n "$all" ] || return 1; found=$(daemons); }
+    born() {
+      if [ -r "/proc/$1/stat" ]; then
+        s=$(cat "/proc/$1/stat" 2>/dev/null); set -- ${s##*\) }
+        if [ "$1" = Z ]; then echo gone; else echo "${20}"; fi
+      else
+        set -- $(LC_ALL=C TZ=UTC0 ps -o stat= -o lstart= -p "$1" 2>/dev/null)
+        case $1 in "") ;; Z*) echo gone;; *) shift; echo "$*";; esac
+      fi
+    }
+    outlived() {
+      [ -e "$kept/$1" ] || return 1
+      [ -r "$kept/$1" ] || return 0
+      while read -r p b; do
+        now=$(born "$p"); [ "$now" != "$b" ] || return 0
+        [ -n "$now" ] || ! kill -0 "$p" 2>/dev/null || return 0
+      done <"$kept/$1"
+      rm -f "$kept/$1"; return 1
+    }
+    none() { if outlived "$name"; then say "$1"; else say clear; fi; }
+    pick() {
+      printf "%s\n" "$all" | while read -r p pp g rest; do
+        case $1 in p) of=$p;; pp) of=$pp;; g) of=$g;; esac
+        case " $3 " in *" $of "*) if [ "$2" = g ]; then echo "$g"; else echo "$p"; fi;; esac
+      done | tr "\n" " "
+    }
+    family() {
+      near=$(pick pp p "$1"); near="$near$(pick pp p "$near")"
+      pick g p "$(pick p g "$near")"
+    }
     in_folder() {
       if [ -d "/proc/$1/fd" ]; then
         for l in "/proc/$1/fd"/*; do [ "$(readlink "$l" 2>/dev/null)" != "$dir" ] || return 0; done
@@ -91,8 +127,11 @@ public enum LostSessionGuard {
     }
 
     look || say unsure
-    [ "$mode" != all ] || say "$found"
-    [ -n "$found" ] || say clear
+    if [ "$mode" = all ]; then
+      for f in "$kept/$name"*; do n=${f##*/}; ! outlived "$n" || echo "$n"; done
+      say "$found"
+    fi
+    [ -n "$found" ] || none living
     [ "$mode" != look ] || say living
 
     round=0
@@ -102,12 +141,13 @@ public enum LostSessionGuard {
       if [ -n "$rows" ]; then
         printf "%s\n" "$rows" | grep -q "[[:space:]]err=" || say listed
       fi
+      listed=$rows
       look || say unsure
-      [ -n "$found" ] || say clear
+      [ -n "$found" ] || none unsure
       [ "$round" -lt 5 ] || break
       round=$((round + 1)); sleep 1
     done
-    [ -z "$rows" ] || say unsure
+    [ -z "$listed" ] || say unsure
 
     dir=$("$zmx" version 2>/dev/null | sed -n "s/^socket_dir[[:space:]]*//p")
     [ -n "$dir" ] && dir=$(cd "$dir" 2>/dev/null && pwd -P) || say unsure
@@ -115,16 +155,21 @@ public enum LostSessionGuard {
     going=$found
     for d in $found; do
       in_folder "$d" || say unsure
-      for shell in $(children "$d"); do going="$going $shell $(children "$shell")"; done
+      going="$going $(family "$d")"
+    done
+    mkdir -p "$kept" 2>/dev/null
+    for p in $going; do
+      b=$(born "$p")
+      case $b in gone) continue;; "") ! kill -0 "$p" 2>/dev/null || say unsure; continue;; esac
+      grep -q -x -F "$p $b" "$kept/$name" 2>/dev/null && continue
+      echo "$p $b" 2>/dev/null >>"$kept/$name" || say unsure
     done
     kill -TERM $found 2>/dev/null
     round=0
-    while true; do
-      left=
-      for p in $going; do ! kill -0 "$p" 2>/dev/null || left=$p; done
-      [ -n "$left" ] || say ended
+    while outlived "$name"; do
       [ "$round" -lt 10 ] || say unsure
       round=$((round + 1)); sleep 1
     done
+    say ended
     """#
 }
