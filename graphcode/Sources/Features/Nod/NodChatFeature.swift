@@ -34,6 +34,13 @@ struct NodChatFeature {
     var quotes: [NodQuote] = []
     /// Set for a side chat.
     var side: NodSideContext?
+    /// Set when another machine runs this loop. No path in the chat is one of this Mac then.
+    var hosted: NodHostedLoop?
+    /// Why the machine that runs the loop cannot be asked right now.
+    var hostAway: String?
+    /// What a person added here. Only these files are ever sent to a host: its log names files
+    /// too, and must not be able to ask for one of this Mac.
+    var filesAddedHere: Set<String> = []
     /// Loops and files `@` can name, supplied by whoever knows the graph.
     var mentionCandidates: [NodMention] = []
     /// The folder this chat works in.
@@ -111,27 +118,6 @@ struct NodChatFeature {
       self.goal = goal
     }
 
-    var menu: NodComposerMenu? {
-      guard let trigger else { return nil }
-      var menu = NodComposerMenu.make(
-        trigger, candidates: mentionCandidates, files: files, recentFiles: recentFiles)
-      menu?.index = menuIndex
-      return menu
-    }
-
-    /// The files Nod changed last, offered before anything is typed after `@`.
-    private var recentFiles: [String] {
-      var found: [String] = []
-      for turn in transcript.turns.reversed() {
-        for case .hunk(let card) in turn.items.reversed()
-        where !found.contains(card.staged.file) {
-          found.append(card.staged.file)
-          if found.count == 4 { return found }
-        }
-      }
-      return found
-    }
-
     /// Stopping the runtime now would lose something.
     var isBusy: Bool { isSending || transcript.hasWork }
     /// A message is on its way to the runtime, or taken and not in the log yet.
@@ -149,6 +135,7 @@ struct NodChatFeature {
   enum Action: Equatable {
     case task
     case eventsReceived([NodEventRecord])
+    case hostNews(NodHostNews)
 
     case draftChanged(String)
     /// ⏎ — waits for the running turn to end.
@@ -210,9 +197,10 @@ struct NodChatFeature {
     case delegate(Delegate)
   }
 
-  private enum CancelID { case events }
+  enum CancelID { case events }
 
   @Dependency(\.nodClient) var nodClient
+  @Dependency(\.nodHostClient) var nodHostClient
   @Dependency(\.nodSettings) var nodSettings
   @Dependency(\.nodFiles) var nodFiles
   @Dependency(\.nodAnnouncer) var nodAnnouncer
@@ -226,6 +214,17 @@ struct NodChatFeature {
   var body: some ReducerOf<Self> {
     Reduce { state, action in
       switch action {
+      case .task where state.hosted != nil:
+        return followHost(state)
+
+      case .hostNews(.away(let reason)):
+        state.hostAway = reason
+        return .none
+
+      case .hostNews(.records(let records, let isWhole)):
+        if isWhole { state.isReplaying = true }
+        return .send(.eventsReceived(records))
+
       case .task:
         let directory = state.stateDirectory
         state.isReplaying = true
@@ -336,6 +335,7 @@ struct NodChatFeature {
       case .attachmentAdded(let attachment):
         guard !state.attachments.contains(attachment) else { return .none }
         state.attachments.append(attachment)
+        if attachment.kind != .loopTranscript { state.filesAddedHere.insert(attachment.reference) }
         return .none
 
       case .attachmentRemoved(let index):
@@ -558,7 +558,7 @@ extension NodChatFeature {
       return signedIn(&state)
 
     case .signInTapped:
-      state.isSigningIn = true
+      state.isSigningIn = state.hosted == nil
       return .none
 
     case .settingsTapped:
@@ -593,6 +593,7 @@ extension NodChatFeature {
 
     case .mentionsSupplied(let candidates, let directory):
       state.mentionCandidates = candidates
+      guard state.hosted == nil else { return .none }
       let isFresh =
         state.files?.directory == directory
         && state.filesReadAt.map { now.timeIntervalSince($0) < Self.filesAge } == true
@@ -618,11 +619,27 @@ extension NodChatFeature {
 
   func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
     let directory = state.stateDirectory
+    let (hosted, added) = (state.hosted, state.filesAddedHere)
+    let keep = hosted == nil ? [] : rulesToKeep(after: command, state)
     return .run { [clock] send in
+      var delivered = command
+      if let hosted {
+        do {
+          delivered = try await sendingFiles(of: command, addedHere: added, to: hosted)
+        } catch {
+          await send(
+            .commandFinished(.failed(command, .rejected(error.localizedDescription))))
+          return
+        }
+      }
       var lastError = NodControlError.unreachable("no reply")
       for attempt in 0..<Self.runtimeWaitAttempts {
         do {
-          try await nodClient.send(directory, command)
+          if let hosted {
+            try await nodHostClient.send(hosted, delivered, keep)
+          } else {
+            try await nodClient.send(directory, command)
+          }
           await send(.commandFinished(.sent(command)))
           return
         } catch let error as NodControlError {

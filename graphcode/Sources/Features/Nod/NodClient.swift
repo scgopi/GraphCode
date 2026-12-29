@@ -18,6 +18,8 @@ struct NodClient: Sendable {
 struct NodEventTail: Equatable {
   private(set) var offset: UInt64 = 0
   private var partial = Data()
+  /// Bytes of a record whose end has not come yet.
+  var held: Int { partial.count }
 
   /// The file was replaced or truncated under the tail (a fresh run's log): start over.
   mutating func reset() {

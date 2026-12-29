@@ -24,6 +24,12 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   /// Models this engine knows and Nod cannot use, with the reason.
   var leftOut: [NodProgramState.LeftOut] = []
 
+  /// What a host offers. This Mac's programs and sign-ins say nothing about it.
+  static var onHost: NodEngineOffer {
+    NodEngineOffer(
+      engine: .copilotSDK, status: .signedIn, models: NodModelCatalog.models(for: .copilotSDK))
+  }
+
   var id: NodEngine { engine }
 
   var title: String { engine.title }

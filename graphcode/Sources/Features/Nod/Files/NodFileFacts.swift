@@ -56,6 +56,8 @@ struct NodFoundFile: Equatable, Sendable {
 
 /// What is known about the folder a chat works in, for the files its answers name.
 struct NodFileFacts: Equatable, Sendable {
+  /// The machine the files are on, when it is not this Mac. None of them is looked for here.
+  var host: String?
   var directory: String?
   var index: NodFileIndex?
   var changes: [NodFileChange] = []
@@ -81,7 +83,7 @@ struct NodFileFacts: Equatable, Sendable {
   }
 
   func find(_ reference: NodFileReference) -> NodFoundFile? {
-    guard let directory else { return nil }
+    guard host == nil, let directory else { return nil }
     guard let path = inProject(reference.path) else {
       // Nothing outside the folder is touched before the person says so, not even to see
       // whether it is there.

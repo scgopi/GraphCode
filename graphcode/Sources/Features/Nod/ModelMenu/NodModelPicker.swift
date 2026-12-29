@@ -25,6 +25,8 @@ struct NodPickerFacts: Equatable {
   /// In the form there is no chat yet.
   var isForm = false
   var isSideChat = false
+  /// Another machine runs it: nothing is set up or saved for new loops from there.
+  var isOnHost = false
   var isWorking = false
   /// Something was said that another provider would be told.
   var hasTurns = false
@@ -163,7 +165,9 @@ struct NodModelPicker: Equatable {
   var isSearching: Bool { !words.isEmpty }
   private var words: String { query.trimmingCharacters(in: .whitespaces) }
 
-  var tabs: [Tab] { [.favorites] + facts.offers.map { .provider($0.engine) } + [.connect] }
+  var tabs: [Tab] {
+    [.favorites] + facts.offers.map { .provider($0.engine) } + (facts.isOnHost ? [] : [.connect])
+  }
 
   func offer(of engine: NodEngine) -> NodEngineOffer? {
     facts.offers.first { $0.engine == engine }
@@ -372,7 +376,8 @@ struct NodModelPicker: Equatable {
   }
 
   private func newLoops(_ choice: NodModelChoice) -> Foot.NewLoops? {
-    guard offer(of: choice.engine)?.status == .signedIn, model(choice) != nil else { return nil }
+    guard !facts.isOnHost, offer(of: choice.engine)?.status == .signedIn, model(choice) != nil
+    else { return nil }
     let isDone = facts.defaults.isDefault(
       choice.model, level: level(of: choice), picked: facts.picked, on: choice.engine,
       for: facts.loopType)

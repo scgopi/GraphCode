@@ -12,7 +12,7 @@ struct RunsAsAgentMenu: View {
   var nodStart: NodStart
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
-  var nodSignedIn: Bool
+  var nodSignedIn: Bool?
 
   var body: some View {
     Menu {
@@ -49,7 +49,8 @@ struct RunsAsAgentMenu: View {
       Text(entry.label)
       Text(
         entry.note
-          ?? nodStart.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
+          ?? nodStart.engine.displayName
+          + (nodSignedIn.map { $0 ? " ✓" : " · not signed in" } ?? ""))
     }
     .disabled(!entry.isEnabled)
   }

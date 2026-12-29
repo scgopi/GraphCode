@@ -20,8 +20,10 @@ struct NodPickerTabs: View {
         }
       }
       Spacer(minLength: 0)
-      tab(.connect) { _ in
-        Image(systemName: "plus").font(.nod(size: 14)).frame(width: 32, height: 32)
+      if picker.tabs.contains(.connect) {
+        tab(.connect) { _ in
+          Image(systemName: "plus").font(.nod(size: 14)).frame(width: 32, height: 32)
+        }
       }
     }
     .padding(.horizontal, 7)

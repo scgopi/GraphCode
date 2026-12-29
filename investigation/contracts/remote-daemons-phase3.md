@@ -79,7 +79,7 @@ the defaults, which allow more. That makes this the most urgent area.
 | --- | --- | --- |
 | `claudePermissionMode`, `copilotPermissions`, `codexApprovals`, `openCodePermissions`, `piProjectTrust`, `antigravityPermissions` | Sent | Decide each launch |
 | `copilotPreferredVersion` | Sent | Launch argument. The host checks it with `normalizedCopilotPreferredVersion` |
-| `defaultBackend` | Sent, except `nod` | Loops made by the CLI. With `nod` the host keeps its own, since the Mac cannot show such a chat yet |
+| `defaultBackend` | Sent; `nod` only with `nod` below | Loops made by the CLI. Without Nod the host keeps its own |
 | `autoSelectsModel` | Sent | Model of each launch |
 | `briefsSessionsAboutTheGraph` | Sent | Launch text |
 | `endsResolvedSessionsAfterMinutes` | Sent, 0 to 10080 | The host's daemon ends the sessions |
@@ -123,8 +123,28 @@ when `GraphcodeSettings` or `NodSettings` has a field that is in no list.
   daemon writes, since a new event would break older apps.
 - Four refusals name `~/.graphcode/settings.json` (`GraphStore.swift` 1289, 3151, 3294, 3333).
   On a marked host they say "in Settings on the Mac" instead.
-- `nod` on a host's project is refused in words at creation, by the Mac and by the host itself,
-  also when Nod is on and its files are there (`NodAvailability`).
+- `nod` on a host's project is refused in words at creation while the Mac has Nod off or its
+  files have not arrived (`NodAvailability`).
+
+### GraphCode Nod's chat
+
+- `DaemonCommand.nod(projectPath, nodeID, request)`, for hosts that list `nodChat.v1`. The app
+  asks its own daemon, which passes it over the link it has. An older host is never sent it.
+- The Mac's daemon passes it on only for the app itself, which it knows by its signature. A
+  program on a host reaches that daemon through `hub.sock`, and may not read a chat of another
+  host or answer what it asks.
+- A request names a loop, never a path. The host answers only for a Nod loop of that project and
+  only while Nod is on.
+- `events` returns bytes of the loop's log from a place on, at most 512 KiB at once, with the
+  log's first record as its name. Another name means another log, which starts again at 0. A
+  record longer than one answer comes in several, up to 32 MiB.
+- `command` has an id. The host writes it down before it carries the command out, keeps the last
+  200 and their outcomes in `from-mac.json`, and never does one twice. One whose outcome was lost
+  in a crash is answered `unknown`; the chat says so and keeps the text. At most 256 KiB.
+- `file` takes a file for a message in pieces, up to 20 MB each and 1 GB for one loop, into the
+  loop's own `attachments`. The app sends only files a person added to that message.
+- "Always allow" goes into the host's own list, for that project.
+- `card` returns what a card on the canvas shows.
 
 ## 2. Followed templates
 

@@ -172,6 +172,8 @@ struct NodComposerView: View {
         ForEach(Array(store.attachments.enumerated()), id: \.offset) { index, attachment in
           NodAttachmentCard(
             attachment: attachment, isSelected: selectedAttachment == index,
+            isOnThisMac: store.hosted == nil
+              || store.filesAddedHere.contains(attachment.reference),
             onSelect: { selectedAttachment = selectedAttachment == index ? nil : index },
             onRemove: { store.send(.attachmentRemoved(index)) })
         }

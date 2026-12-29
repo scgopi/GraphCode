@@ -7,7 +7,6 @@ struct NodDraftModelField: View {
   let start: NodStart
   let settings: NodSettings
   let loopType: LoopType
-  /// A host runs GitHub Copilot only.
   var isOnHost = false
 
   @Environment(\.openURL) private var openURL
@@ -34,8 +33,8 @@ struct NodDraftModelField: View {
     .background(NodPickerAnchor(panel: panel))
     .accessibilityLabel("Model: \(words), from \(start.engine.title)")
     .task(id: refresh) {
-      guard refresh > 0 else { return }
-      for await found in NodEngineOffers.all() { offers = Self.offered(found, isOnHost: isOnHost) }
+      guard refresh > 0, !isOnHost else { return }
+      for await found in NodEngineOffers.all() { offers = found }
     }
     .onChange(of: panel.isOpen ? facts : nil) { _, facts in
       if let facts { panel.model?.update(facts) }
@@ -43,16 +42,13 @@ struct NodDraftModelField: View {
     .onDisappear { panel.close(byKey: false) }
   }
 
-  static func offered(_ offers: [NodEngineOffer], isOnHost: Bool) -> [NodEngineOffer] {
-    isOnHost ? offers.filter { $0.engine == .copilotSDK } : offers
-  }
-
   private var words: String {
     [start.model.displayName, start.model.level(for: start.level)?.title].compactMap(\.self)
       .joined(separator: ", ")
   }
 
-  private var facts: NodPickerFacts {
+  var facts: NodPickerFacts {
+    let offers = isOnHost ? [.onHost] : offers
     var facts = NodPickerFacts(
       offers: offers, engine: start.engine, model: start.model.id,
       modelName: start.model.displayName, picked: start.level)
@@ -60,6 +56,7 @@ struct NodDraftModelField: View {
     facts.defaults = settings
     facts.loopType = loopType
     facts.isForm = true
+    facts.isOnHost = isOnHost
     for offer in offers {
       if let window = offer.plan.first(where: { $0.isUsedUp == true }) {
         facts.usedUp[offer.engine] = .some(window.resetsAt)

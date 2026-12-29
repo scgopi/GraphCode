@@ -122,6 +122,17 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     spendCapUSD = read(.spendCapUSD)
   }
 
+  /// What a host with these starts `node` on. A fork made here keeps its engine only if a host
+  /// has it (`asked` in NodRuntime/src/main.ts does the same).
+  public func start(for node: LoopNode) -> NodStart {
+    let start = onAHost.start(for: node)
+    guard start.engine != .copilotSDK else { return start }
+    return onAHost.start(for: node.loopType, tier: node.modelTier)
+  }
+
+  /// What a host makes of these, but for the lists it keeps itself.
+  public var onAHost: NodSettings { applied(to: NodSettings()) }
+
   /// `own` with these over it. A permission that is missing or unknown counts as the strictest
   /// that can still be answered. `hostNodSettings` in NodRuntime/src/settings.ts does the same.
   func applied(to own: NodSettings) -> NodSettings {
@@ -147,24 +158,5 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
       messagesOtherLoops.flatMap(NodSettings.MessagePolicy.init) ?? .draftForMe
     result.spendCapUSD = spendCapUSD.map { max(0, $0) } ?? own.spendCapUSD
     return result
-  }
-}
-
-/// A host runs GitHub Copilot only, whatever was picked: a pick of another provider counts as none.
-extension NodSettings {
-  private var onHost: NodSettings { HostNodSettings(self).applied(to: self) }
-
-  public func startOnHost(
-    for loopType: LoopType, tier: ModelTier? = nil, picked: NodPick? = nil
-  ) -> NodStart {
-    onHost.start(
-      for: loopType, tier: tier, picked: picked?.engine == .copilotSDK ? picked : nil)
-  }
-
-  public func startOnHost(for node: LoopNode) -> NodStart {
-    var node = node
-    if node.nodPick?.engine != .copilotSDK { node.nodPick = nil }
-    if node.lineage?.startsOn?.engine != .copilotSDK { node.lineage?.startsOn = nil }
-    return onHost.start(for: node)
   }
 }

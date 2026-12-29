@@ -204,8 +204,8 @@ extension GraphOverviewView {
         store.send(
           .projects(.element(id: loop.projectPath, action: .keepWorktreeTapped(node.id))))
       },
-      nod: NodCardWiring.detail(for: node),
-      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) },
+      nod: NodCardWiring.detail(for: node, in: loop.projectPath),
+      onAllowOnce: { NodCardWiring.allowOnce($0, for: node, in: loop.projectPath) },
       strictReason: store.projects[id: loop.projectPath]?.strictReason(for: node)
     )
     .contentShape(Rectangle())

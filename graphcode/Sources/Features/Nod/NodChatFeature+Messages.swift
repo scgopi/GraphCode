@@ -81,6 +81,7 @@ extension NodChatFeature {
       return command(.startFresh, state)
 
     case .engineChosen, .engineChecked:
+      guard state.hosted == nil else { return .none }
       return engineAction(&state, action)
 
     case .pullRequestsRead(let states):
@@ -146,7 +147,8 @@ extension NodChatFeature {
     case .setEffort(let picked): level = picked.effort
     default: return .none
     }
-    guard state.side == nil else { return .none }
+    // Another machine's loops start on what this Mac sends it, not on a pick.
+    guard state.side == nil, state.hosted == nil else { return .none }
     let pick = NodPick(engine: state.engine, model: state.model, level: level)
     return .run { _ in await nodSettings.rememberPick(pick) }
   }
@@ -171,6 +173,7 @@ extension NodChatFeature {
   /// Which of the pull requests that answers name are open, merged or closed. Asked of `gh`
   /// alone, after an answer, never of the page itself.
   func readPullRequests(_ state: State) -> Effect<Action> {
+    guard state.hosted == nil else { return .none }
     let settled: Set<String> = ["Merged", "Closed"]
     let wanted = NodPullRequests.named(in: state.transcript)
       .filter { !settled.contains(state.pullRequests[$0] ?? "") }
@@ -183,6 +186,27 @@ extension NodChatFeature {
 }
 
 extension NodChatFeature.State {
+  var menu: NodComposerMenu? {
+    guard let trigger else { return nil }
+    var menu = NodComposerMenu.make(
+      trigger, candidates: mentionCandidates, files: files, recentFiles: recentFiles)
+    menu?.index = menuIndex
+    return menu
+  }
+
+  /// The files Nod changed last, offered before anything is typed after `@`.
+  private var recentFiles: [String] {
+    var found: [String] = []
+    for turn in transcript.turns.reversed() {
+      for case .hunk(let card) in turn.items.reversed()
+      where !found.contains(card.staged.file) {
+        found.append(card.staged.file)
+        if found.count == 4 { return found }
+      }
+    }
+    return found
+  }
+
   /// What the model thinks on, and what a person picked, which it may not offer.
   var level: NodEffort? { transcript.options?.level }
   var pickedLevel: NodEffort? { transcript.options?.pickedLevel }

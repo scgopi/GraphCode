@@ -22,6 +22,7 @@ extension NodChatFeature {
     case .opened:
       state.defaults = nodSettings.current()
       state.favorites = nodSettings.favorites()
+      guard state.hosted == nil else { return .none }
       return .run { send in
         for await offers in nodSettings.engineOffers() {
           await send(.modelMenu(.offersRead(offers)))
@@ -30,6 +31,7 @@ extension NodChatFeature {
       .cancellable(id: OffersID.offers, cancelInFlight: true)
 
     case .offersRead(let offers):
+      guard state.hosted == nil else { return .none }
       state.engineOffers = offers
       return .none
 
@@ -60,6 +62,7 @@ extension NodChatFeature {
       return .run { _ in await nodSettings.setFavorites(favorites) }
 
     case .useForNewLoops(let choice, let level):
+      guard state.hosted == nil else { return .none }
       return .run { [loopType = state.loopType] send in
         await nodSettings.setDefault(choice.engine, choice.model, level, loopType)
         await send(.modelMenu(.defaultsRead(nodSettings.current())))
@@ -92,7 +95,7 @@ extension NodChatFeature {
 
 extension NodChatFeature.State {
   /// Another provider takes over between turns, and only in the chat that is the loop's own.
-  var canChangeEngine: Bool { !transcript.isRunning && side == nil }
+  var canChangeEngine: Bool { !transcript.isRunning && side == nil && hosted == nil }
 
   /// What the running chat uses, under the catalogue's name for it.
   var ownChoice: NodModelChoice {
@@ -160,7 +163,8 @@ extension NodChatFeature.State {
 
   var pickerFacts: NodPickerFacts {
     var facts = NodPickerFacts(
-      offers: offersWithPlan, engine: shownChoice.engine, model: shownChoice.model,
+      offers: hosted == nil ? offersWithPlan : [.onHost],
+      engine: shownChoice.engine, model: shownChoice.model,
       modelName: shownModelName, picked: wantedLevel)
     if pendingPick == nil {
       facts.level = shownLevel
@@ -173,6 +177,7 @@ extension NodChatFeature.State {
     facts.defaults = defaults ?? NodSettings()
     facts.loopType = loopType
     facts.isSideChat = side != nil
+    facts.isOnHost = hosted != nil
     facts.isWorking = transcript.isRunning
     facts.hasTurns = transcript.hasTurns
     facts.usedUp = usedUp()

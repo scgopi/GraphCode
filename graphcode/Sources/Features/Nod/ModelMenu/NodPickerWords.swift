@@ -247,7 +247,7 @@ extension NodModelPicker {
         sentences.append("\(others[1].title) is ready too.")
         buttons.append(.init(title: "Use \(others[1].title)", action: .use(model)))
       }
-    } else if !facts.isWorking, !facts.isSideChat {
+    } else if !facts.isWorking, !facts.isSideChat, !facts.isOnHost {
       sentences.append("No other provider is set up.")
       buttons.append(.init(title: "Connect a provider", action: .connect, isMain: true))
     }

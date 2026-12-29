@@ -26,14 +26,16 @@ import SwiftUI
 /// whose fields are load-bearing would drift.
 struct NodeDraftForm: View {
   @Bindable var store: StoreOf<ProjectFeature>
-  @State private var nodSignedIn = false
+  @State private var nodSignedIn: Bool?
   var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
-  private var nodSettings: NodSettings { readNodSettings() }
+  private var nodSettings: NodSettings {
+    isRemoteProject ? HostNodSettings(readNodSettings()).onAHost : readNodSettings()
+  }
   private var nodStart: NodStart {
     let (type, tier, picked) = (store.draftLoopType, store.draftModelTier, store.draftNodPick)
-    return isRemoteProject
-      ? nodSettings.startOnHost(for: type, tier: tier, picked: picked)
-      : nodSettings.start(for: type, tier: tier, picked: picked)
+    return nodSettings.start(
+      for: type, tier: tier,
+      picked: isRemoteProject && picked?.engine != .copilotSDK ? nil : picked)
   }
 
   /// Whether this graph's repository lives on another machine — see
@@ -220,6 +222,8 @@ struct NodeDraftForm: View {
       }
     }
     .task(id: nodStart.engine) {
+      // A host has a sign-in of its own.
+      guard !isRemoteProject else { return }
       if let picked = nodSettings.lastPicked?.engine {
         let isSignedIn = await NodEngineOffers.isSignedIn(picked)
         SettingsModel.shared.settings.nod.notePick(on: picked, isSignedIn: isSignedIn)

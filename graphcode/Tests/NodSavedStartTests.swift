@@ -62,14 +62,13 @@ struct NodSavedStartTests {
 
   @Test
   func theFormOffersOnlyCopilotForAProjectOnAHost() {
-    let offers = [NodEngine.claudeAgentSDK, .copilotSDK, .codex].map {
-      NodEngineOffer(engine: $0, status: .signedIn, models: [])
-    }
-    #expect(NodDraftModelField.offered(offers, isOnHost: true).map(\.engine) == [.copilotSDK])
-    #expect(NodDraftModelField.offered(offers, isOnHost: false) == offers)
-    let start = NodSettings().startOnHost(
-      for: .goalBased, picked: NodPick(engine: .codex, model: "gpt-6-sol"))
-    #expect(start.engine == .copilotSDK)
+    let field = NodDraftModelField(
+      pick: .constant(nil), start: NodSettings(engine: .copilotSDK).start(for: .goalBased),
+      settings: NodSettings(engine: .copilotSDK), loopType: .goalBased, isOnHost: true)
+    let picker = NodModelPicker(facts: field.facts)
+    #expect(picker.tabs == [.favorites, .provider(.copilotSDK)])
+    #expect(!picker.rows.isEmpty)
+    #expect(picker.foot.newLoops == nil, "it would be saved for this Mac")
   }
 
   // MARK: In Settings
