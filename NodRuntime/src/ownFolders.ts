@@ -25,8 +25,8 @@ export function holdsOneOf(folders: string[], project: string): boolean {
   return wanted !== undefined && folders.some((folder) => [resolve(folder), realOr(folder)].some((path) => above(path).some((each) => identity(each) === wanted)));
 }
 
-/** Where providers keep their settings, besides those Nod knows by name in any place. */
-export const providerHomes = (home = homedir()): string[] => [".gemini", ".copilot"].map((name) => join(home, name));
+/** Where GraphCode and providers keep their settings unless told otherwise, besides those Nod knows by name in any place. */
+export const settingsHomes = (home = homedir()): string[] => [".graphcode", ".gemini", ".copilot"].map((name) => join(home, name));
 
 /** Whether a file lies in one of these folders. The disk knows none that is not there yet, so its name counts too. */
 export function isInOneOf(folders: string[], path: string): boolean {
