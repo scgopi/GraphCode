@@ -14,7 +14,7 @@ export interface EngineStart {
   forkAt?: string;
   /** The newest turn's `endMark`, on a resume. */
   resumeMark?: string;
-  /** Appended to the engine's own system prompt: the briefing and Nod's identity. */
+  /** Added to the engine's own system prompt, before the project's instructions, so that those win: the answer format, the briefing, the side chat. */
   systemAppend?: string;
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;

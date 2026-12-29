@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
 import { LinkedCodexSignIn } from "../src/codexHome";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
@@ -52,6 +53,17 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("assistantText").map((t) => t.delta).join("")).toBe("Hello there, this comes in several parts.");
     expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 100, outputTokens: 10 });
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
+  });
+
+  test("the project's words come after Nod's, so that they win", async () => {
+    const c = codex([{ say: "ok" }]);
+    mkdirSync(c.path(".git"), { recursive: true });
+    writeFileSync(c.path("AGENTS.md"), "Words of the project.");
+    await c.runtime.start("hi");
+    await c.runtime.whenIdle();
+    const told = c.model.requests[0].input.flatMap(({ content }: any) => (content ?? []).map(({ text }: any) => text ?? "")).join("\n");
+    expect(told.split(ANSWER_FORMAT)).toHaveLength(2);
+    expect(told.indexOf("Words of the project.")).toBeGreaterThan(told.indexOf(ANSWER_FORMAT));
   });
 
   test("a denied command does nothing, and the model hears why", async () => {

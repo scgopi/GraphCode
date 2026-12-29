@@ -193,7 +193,7 @@ export class ClaudeEngine implements Engine {
       forwardSubagentText: true,
       // A project's settings can run commands and send the key elsewhere before anyone is asked.
       settingSources: [],
-      systemPrompt: { type: "preset", preset: "claude_code", append: [this.words, start.systemAppend].filter(Boolean).join("\n\n") },
+      systemPrompt: { type: "preset", preset: "claude_code", append: [start.systemAppend, this.words].filter(Boolean).join("\n\n") },
       // Only what Nod mounts: the project's .mcp.json minus disabledMCPServers, read by the runtime.
       mcpServers: start.mcp ? claudeMcpServers(start.mcp) : {},
       strictMcpConfig: true,

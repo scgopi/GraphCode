@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionConfig } from "@github/copilot-sdk";
+import { ANSWER_FORMAT } from "../src/answerFormat";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { CopilotEngine } from "../src/copilotEngine";
 import type { ToolRequest, TurnCallbacks } from "../src/engine";
@@ -84,6 +85,15 @@ describe("Claude", () => {
     for (const request of withTools) expect(request).toContain("Words of the project.");
   });
 
+  test("the project's words come after Nod's, so that they win", async () => {
+    const c = claude([]);
+    put(c.path("CLAUDE.md"), "Words of the project.");
+    await c.said();
+    const told = c.model.requests.find((request) => request.tools?.length > 5).system.map(({ text }: any) => text).join("\n");
+    expect(told.split(ANSWER_FORMAT)).toHaveLength(2);
+    expect(told.indexOf("Words of the project.")).toBeGreaterThan(told.indexOf(ANSWER_FORMAT));
+  });
+
   test("offers only tools that Nod knows", async () => {
     const c = claude([]);
     await c.said();
@@ -153,6 +163,14 @@ describe("the project's words", () => {
     expect(projectWords(repo)).toContain("SHARED");
     expect(projectWords(repo)).not.toContain("PRIVATE");
   });
+});
+
+test("Copilot gets Nod's words before the project's, so that those win", async () => {
+  let config: SessionConfig | undefined;
+  const session = { sessionId: "s", on() {}, getEvents: async () => [] };
+  const client = { start: async () => {}, createSession: async (given: SessionConfig) => ((config = given), session) };
+  await new CopilotEngine({ client: () => client as never }).start({ cwd: folder(), systemAppend: "WORDS" });
+  expect(config?.systemMessage).toEqual({ mode: "customize", sections: { custom_instructions: { action: "prepend", content: "WORDS\n\n" } } });
 });
 
 test("Copilot loads no hook files, and refuses a request of a kind it does not know", async () => {
