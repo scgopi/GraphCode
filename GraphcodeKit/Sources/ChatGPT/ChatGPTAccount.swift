@@ -27,9 +27,6 @@
     var hostID: String
     /// Kept after a sign-out: the next sign-in to the same account uses it again.
     var registration: Registration?
-    /// The client OpenAI issued to a sign-in that has not succeeded yet. The next one goes on
-    /// with it instead of registering GraphCode once more.
-    var pendingClientID: String?
     var session: Session?
 
     struct Registration: Codable, Equatable, Sendable {
