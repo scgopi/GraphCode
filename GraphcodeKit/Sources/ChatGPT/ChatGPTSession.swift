@@ -363,9 +363,11 @@
       }
       return false
     }
+  }
 
-    // MARK: Talking to OpenAI
+  // MARK: Talking to OpenAI
 
+  extension ChatGPTSession {
     private struct Discovery: Decodable {
       var revocationEndpoint: URL
       enum CodingKeys: String, CodingKey { case revocationEndpoint = "revocation_endpoint" }
