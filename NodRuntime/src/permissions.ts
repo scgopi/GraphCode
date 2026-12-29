@@ -77,6 +77,7 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
+  private keptByProvider = new Map<string, { kind: NodPermissionKind; subject: string }>();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
@@ -224,7 +225,13 @@ export class PermissionGate {
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
   forget(kind: NodPermissionKind, subject: string): void {
     this.sessionAllowed.delete(key(kind, subject));
+    this.keptByProvider.delete(key(kind, subject));
     this.options.log.append({ type: "permissionForgotten", kind, subject });
+  }
+
+  /** A provider can only forget all it was told to keep, so each of them is said. */
+  forgetKept(): void {
+    for (const { kind, subject } of [...this.keptByProvider.values()]) this.forget(kind, subject);
   }
 
   /** A stopped turn takes its open asks with it. */
@@ -277,6 +284,7 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
+    if (always === "chat" && decision === "alwaysAllow") this.keptByProvider.set(key(kind, subject), { kind, subject });
     if (decision !== "deny") {
       this.declinedInARow = 0;
       this.declinedInAll = 0;

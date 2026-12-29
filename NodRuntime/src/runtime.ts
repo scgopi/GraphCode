@@ -403,6 +403,7 @@ export class NodRuntime {
       case "forgetPermission":
         await this.options.engine.forgetApprovals?.();
         this.gate.forget(command.kind, command.subject);
+        this.gate.forgetKept();
         return;
       case "runPlan":
         this.runPlan(command);

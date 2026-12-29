@@ -120,15 +120,16 @@ describe("the real Copilot in Ask", () => {
     expect(c.has("x.txt")).toBe(true);
   });
 
-  test("Copilot keeps an \"always\" for exactly this command, until it is taken back", async () => {
-    let answers = 0;
-    const c = copilot([shell("mkdir -p a"), shell("mkdir -p a"), shell("mkdir -p b"), "done", shell("mkdir -p a")], undefined, {
-      permission: () => (answers++ === 0 ? "alwaysAllow" : "deny"),
-    }, ask);
+  test("Copilot keeps an \"always\" for exactly this command, until they are all taken back", async () => {
+    let answer: "alwaysAllow" | "deny" = "alwaysAllow";
+    const calls = [shell("mkdir -p a"), shell("mkdir -p a"), shell("mkdir -p b"), "done", shell("mkdir -p a"), shell("mkdir -p b")];
+    const c = copilot(calls, undefined, { permission: () => answer }, ask);
     await go(c);
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b"]);
+    answer = "deny";
     await c.runtime.handle({ type: "forgetPermission", kind: "shell", subject: "mkdir -p a" });
+    expect(c.of("permissionForgotten").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b"]);
     await c.say("again");
-    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b", "mkdir -p a"]);
+    expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["mkdir -p a", "mkdir -p b", "mkdir -p a", "mkdir -p b"]);
   });
 });
