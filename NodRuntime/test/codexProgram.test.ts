@@ -486,6 +486,60 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
       expect(c.of("permissionAsked")).toHaveLength(1);
     });
 
+    /** Every change of who is asked, and holds back the ones named until they are let go. */
+    function watched(c: ReturnType<typeof codex>, held?: string) {
+      const engine = c.engine as any;
+      const call = engine.call.bind(engine);
+      const reached = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const reviewers: string[] = [];
+      engine.call = async (method: string, params: any, ...more: unknown[]) => {
+        if (method === "turn/settings/update") reviewers.push(params.approvalsReviewer);
+        if (method === held) {
+          reached.resolve();
+          await gate.promise;
+        }
+        return call(method, params, ...more);
+      };
+      return { reviewers, reached: reached.promise, letGo: gate.resolve };
+    }
+
+    test("after a change to Ask the reviewer does not come back", async () => {
+      const { settings, options } = switching("auto");
+      let isSwitched = false;
+      const steps = then(shell(line, outside), shell("touch z.txt", outside));
+      const c = codex((request) => {
+        if (JSON.stringify(request.input).includes("I allow this command") && !isSwitched) {
+          isSwitched = true;
+          settings.editsInWorktree = "reviewHunks";
+          return shell("sleep 0.5");
+        }
+        return steps(request);
+      }, { permission: ({ subject }) => (subject === line ? "allowOnce" : "deny") }, { ...options, ...refusing });
+      const { reviewers } = watched(c);
+      await go(c);
+      expect(c.read("p.txt")).toBe("x\n");
+      expect(reviewers).toEqual(["user"]);
+      expect(c.model.reviews).toHaveLength(1);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toContain("touch z.txt");
+      expect(c.has("z.txt")).toBe(false);
+    });
+
+    test.each(["turn/settings/update", "thread/approveGuardianDeniedAction", "turn/steer"])("a stop during %s leaves nothing of the Allow for the next message", async (method) => {
+      const c = inAuto(then({ say: "one" }, { say: "two" }), refusing, { permission: () => "allowOnce" });
+      const { reached, letGo } = watched(c, method);
+      await c.runtime.start("go");
+      await reached;
+      await c.runtime.handle({ type: "stop" });
+      letGo();
+      await c.runtime.whenIdle();
+      await Bun.sleep(100);
+      await c.say("something else");
+      expect(JSON.stringify(c.model.requests.at(-1).input)).toContain("something else");
+      expect(JSON.stringify(c.model.requests)).not.toContain("I allow this command");
+      expect(c.has("p.txt")).toBe(false);
+    });
+
     test("ends with the turn", async () => {
       let answers = 0;
       const c = await go(inAuto(then({ say: "no" }, shell(line, outside)), refusing, { permission: () => (answers++ === 0 ? "allowOnce" : "deny") }));
