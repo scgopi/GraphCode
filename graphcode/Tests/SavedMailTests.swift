@@ -367,6 +367,234 @@ struct SavedMailTests {
   }
 }
 
+/// Posts, which are answered once they are in the file.
+extension SavedMailTests {
+  private func posting(
+    _ directory: URL, _ disk: HeldDisk, deadline: Duration = .seconds(5),
+    finishedWatcher: (alive: @Sendable () async -> Void, hears: @Sendable (String) -> Void)? = nil
+  ) -> GraphStore {
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let writer = GraphWriter(persistence: persistence) { graph, durably in
+      disk.write(durably) && persistence.saveGraph(graph, durably: durably)
+    }
+    var watched = graph
+    if finishedWatcher != nil {
+      watched.nodes[id: target.id]?.mailroomWatch = MailroomWatch()
+      watched.nodes[id: target.id]?.state = .succeeded
+    }
+    return GraphStore(
+      graph: watched, onGraphChanged: { writer.save($0) },
+      onSave: { writer.save($0, completion: $1) },
+      onSaveDurably: { writer.saveDurably($0, completion: $1) },
+      onDeliverMessage: { _, text, _ in
+        finishedWatcher?.hears(text)
+        return .typed
+      },
+      onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
+      onSessionAlive: { _, _ in
+        await finishedWatcher?.alive()
+        return true
+      },
+      onReadStrictReason: { _ in "asks" },
+      onMailroomEnabled: { true }, mailSaveDeadline: deadline)
+  }
+
+  private func post(_ text: String) -> GraphCommand {
+    .mailroomPost(text: text, topic: nil, from: nil)
+  }
+
+  @Test(arguments: [false, true])
+  func aPostIsAnsweredOnceItIsInTheFile(flag: Bool) async throws {
+    try await withDirectory { directory in
+      try await RemoteDaemons.$rampOverride.withValue(flag) {
+        let disk = HeldDisk()
+        let store = posting(directory, disk)
+        let (author, other) = (PostReader(), PostReader())
+        await store.addConnection(id: author.id, connection: author)
+        await store.addConnection(id: other.id, connection: other)
+        disk.hold()
+        async let posted = store.handle(post("kept"), from: author.id)
+        await wait { await !store.graph.mailroom.isEmpty }
+        async let renamed = store.handle(
+          .memoNode(target.id, text: "another command", from: nil), from: other.id)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await author.latestPost == 0)
+        #expect(await other.latestPost == 0)
+        #expect(onDisk(directory) == nil)
+
+        disk.release()
+        _ = await (posted, renamed)
+        #expect(await author.latestPost == 1)
+        #expect(onDisk(directory)?.mailroom.map(\.body) == ["kept"])
+        #expect(!disk.flushed)
+      }
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func otherNewsDoesNotShowAPostBeforeItIsInTheFile(isPresence: Bool) async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      let store = posting(directory, disk)
+      let author = PostReader()
+      await store.addConnection(id: author.id, connection: author)
+      disk.hold()
+      async let posted = store.handle(post("kept"), from: author.id)
+      await wait { await !store.graph.mailroom.isEmpty }
+      async let news: Void =
+        isPresence ? store.pollPresence() : store.recheckStrictReasons()
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(await author.latestPost == 0)
+      disk.release()
+      _ = await (posted, news)
+      #expect(await author.latestPost == 1)
+    }
+  }
+
+  @Test
+  func aPostThatCannotBeSavedSaysSo() async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      disk.fail()
+      guard case .rejected(let message, _) = await posting(directory, disk).handle(post("x"))
+      else {
+        Issue.record("a post that is not in the file was acknowledged")
+        return
+      }
+      #expect(message.hasPrefix("posted, but not saved to disk"))
+    }
+  }
+
+  @Test
+  func anotherCommandDoesNotTakeAFailedSaveFromTheAuthor() async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      disk.fail()
+      let (begun, begin) = AsyncStream<Void>.makeStream()
+      let look = HeldDisk()
+      look.hold()
+      let store = posting(
+        directory, disk,
+        finishedWatcher: (
+          alive: {
+            begin.yield()
+            await wait { !look.isHeld }
+          }, hears: { _ in }
+        ))
+      async let posted = store.handle(post("x"))
+      _ = await withDeadline(.seconds(5)) { await begun.first { _ in true } }
+      async let other = store.handle(.memoNode(worker.id, text: "beside it", from: nil))
+      try await Task.sleep(for: .milliseconds(200))
+      look.release()
+      let (result, _) = await (posted, other)
+      guard case .rejected(let message, _) = result else {
+        Issue.record("a post that is not in the file was acknowledged")
+        return
+      }
+      #expect(message.hasPrefix("posted, but not saved to disk"))
+    }
+  }
+
+  @Test
+  func aWatcherHearsOfAPostOnceItIsInTheFile() async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      let heard = LockedStrings()
+      let store = posting(
+        directory, disk, finishedWatcher: (alive: {}, hears: { heard.append($0) }))
+      disk.hold()
+      async let posted = store.handle(post("kept"))
+      await wait { await !store.graph.mailroom.isEmpty }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(heard.values.isEmpty)
+      disk.release()
+      _ = await posted
+      await wait { !heard.values.isEmpty }
+      #expect(heard.values.count == 1)
+      #expect(heard.values.first?.contains("kept") == true)
+    }
+  }
+
+  @Test
+  func aDiskThatHangsHoldsAPostOnlyForTheDeadline() async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      disk.hold()
+      defer { disk.release() }
+      let store = posting(directory, disk, deadline: .milliseconds(100))
+      let result = await withDeadline(.seconds(10)) { await store.handle(post("x")) }
+      guard case .rejected(let message, _) = result else {
+        Issue.record("no refusal: \(String(describing: result))")
+        return
+      }
+      #expect(message.hasPrefix("posted, but not saved to disk"))
+    }
+  }
+
+  @Test
+  func anOrdinarySaveJoinedToADurableOneIsFlushed() async throws {
+    try await withDirectory { directory in
+      let disk = HeldDisk()
+      disk.hold()
+      let writer = GraphWriter(persistence: ProjectPersistence(baseDirectory: directory)) {
+        disk.write($1)
+      }
+      writer.save(LoopGraph(project: ProjectRef(path: "/first", name: "f")))
+      await wait { disk.isWaiting }
+      writer.saveDurably(graph) { _ in }
+      writer.save(graph) { _ in }
+      disk.release()
+      writer.flush()
+      #expect(disk.flushed)
+    }
+  }
+}
+
+private actor PostReader: DaemonConnection {
+  nonisolated let id = UUID()
+  nonisolated let endpoint: DaemonEndpoint = .loopbackTCP(host: "test", port: 0)
+  private(set) var latestPost = 0
+
+  func receiveFrame() async throws -> Data { throw CancellationError() }
+  func sendFrame(_ data: Data) async throws {
+    guard case .graphChanged(let graph) = try JSONDecoder().decode(DaemonEvent.self, from: data)
+    else { return }
+    latestPost = max(latestPost, graph.boardDigest.latestID)
+  }
+  func close() async throws {}
+}
+
+/// A disk whose writes can be held back, or made to fail.
+private final class HeldDisk: @unchecked Sendable {
+  private let condition = NSCondition()
+  private var isHolding = false
+  private var isFailing = false
+  private var waiting = false
+  private var sawFlush = false
+
+  var flushed: Bool { condition.withLock { sawFlush } }
+  var isWaiting: Bool { condition.withLock { waiting } }
+  var isHeld: Bool { condition.withLock { isHolding } }
+  func hold() { condition.withLock { isHolding = true } }
+  func fail() { condition.withLock { isFailing = true } }
+  func release() {
+    condition.withLock {
+      isHolding = false
+      condition.broadcast()
+    }
+  }
+
+  func write(_ durably: Bool) -> Bool {
+    condition.withLock {
+      waiting = true
+      while isHolding { condition.wait() }
+      waiting = false
+      sawFlush = sawFlush || durably
+      return !isFailing
+    }
+  }
+}
+
 private final class LockedStrings: @unchecked Sendable {
   private let lock = NSLock()
   private var stored: [String] = []

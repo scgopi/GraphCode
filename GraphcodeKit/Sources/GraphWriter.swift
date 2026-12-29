@@ -19,6 +19,7 @@ public final class GraphWriter: @unchecked Sendable {
   private let lock = NSLock()
   private struct Save {
     var graph: LoopGraph
+    var isDurable = false
     var waiting: [@Sendable (Bool) -> Void] = []
   }
   private var pending: [String: Save] = [:]
@@ -41,7 +42,13 @@ public final class GraphWriter: @unchecked Sendable {
 
   /// Queues the newest snapshot of a project and returns at once.
   public func save(_ graph: LoopGraph) {
-    enqueue(graph, completion: nil)
+    enqueue(graph, durably: false, completion: nil)
+  }
+
+  /// Queues a snapshot and reports whether it, or a newer one of the same project, is in the
+  /// file. That outlives this process, and costs no flush of the drive; a power cut can undo it.
+  public func save(_ graph: LoopGraph, completion: @escaping @Sendable (Bool) -> Void) {
+    enqueue(graph, durably: false, completion: completion)
   }
 
   /// Queues a snapshot and reports whether it, or a newer one of the same project, reached
@@ -50,13 +57,16 @@ public final class GraphWriter: @unchecked Sendable {
   public func saveDurably(
     _ graph: LoopGraph, completion: @escaping @Sendable (Bool) -> Void
   ) {
-    enqueue(graph, completion: completion)
+    enqueue(graph, durably: true, completion: completion)
   }
 
-  private func enqueue(_ graph: LoopGraph, completion: (@Sendable (Bool) -> Void)?) {
+  private func enqueue(
+    _ graph: LoopGraph, durably: Bool, completion: (@Sendable (Bool) -> Void)?
+  ) {
     lock.lock()
     var save = pending[graph.project.path] ?? Save(graph: graph)
     save.graph = graph
+    save.isDurable = save.isDurable || durably
     if let completion { save.waiting.append(completion) }
     pending[graph.project.path] = save
     let drainNeeded = !scheduled
@@ -123,7 +133,7 @@ public final class GraphWriter: @unchecked Sendable {
       pending.removeValue(forKey: path)
       writing = save.graph
       lock.unlock()
-      let saved = write(save.graph, !save.waiting.isEmpty)
+      let saved = write(save.graph, save.isDurable)
       lock.lock()
       writing = nil
       lock.unlock()
