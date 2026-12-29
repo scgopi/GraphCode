@@ -16,6 +16,24 @@ struct NodWindowSizeTests {
     var hasPanel: Bool { self == .panel || self == .widePanel }
   }
 
+  /// The app's window: on main before the repair a pane alone in its window did not grow for
+  /// every chat that grew in this one.
+  private struct Root: View {
+    let store: StoreOf<LoopWorkspaceFeature>
+
+    var body: some View {
+      NavigationSplitView {
+        List { Text("Notes") }.navigationSplitViewColumnWidth(248)
+      } detail: {
+        LoopWorkspaceView(store: store)
+      }
+      .toolbar {
+        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
+      }
+      .environment(\.colorScheme, .dark)
+    }
+  }
+
   private struct Bench {
     let window: NSWindow
     let view: NSView
@@ -41,6 +59,7 @@ struct NodWindowSizeTests {
 
   private func open(
     _ log: NodLog, in root: URL, beside: Beside = .nothing, size: CGSize,
+    isAlone: Bool = false,
     change: (inout LoopWorkspaceFeature.State) -> Void = { _ in }
   ) async throws -> Bench {
     let node = LoopNode(title: "Notes", loopType: .turnBased, checkDescription: "", backend: .nod)
@@ -75,12 +94,22 @@ struct NodWindowSizeTests {
       $0.continuousClock = ContinuousClock()
       $0.date = .init { Date() }
     }
-    let controller = NSHostingController(
-      rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
-    let window = NSWindow(contentViewController: controller)
+    let controller: NSViewController =
+      isAlone
+      ? NSHostingController(
+        rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
+      : NSHostingController(rootView: Root(store: store))
+    let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
-    window.styleMask = .borderless
+    if isAlone {
+      window.styleMask = .borderless
+    } else {
+      window.styleMask.insert(.fullSizeContentView)
+      window.titlebarAppearsTransparent = true
+    }
+    window.alphaValue = 0
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
+    window.orderBack(nil)
     let bench = Bench(window: window, view: controller.view, store: store)
     try await bench.settle()
     return bench
@@ -168,7 +197,7 @@ struct NodWindowSizeTests {
       }
       log = Self.answer("Read [the notes](\(place)).")
     }
-    let bench = try await open(log, in: root, size: size) { state in
+    let bench = try await open(log, in: root, size: size, isAlone: true) { state in
       if card == .sendError { state.nodChat?.sendError = "The message could not be sent." }
       if card == .lostHost {
         state.nodChat?.hosted = NodHostedLoop(
