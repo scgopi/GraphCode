@@ -3,7 +3,7 @@ import Foundation
 extension HostSettings {
   static let maxResolvedMinutes = 7 * 24 * 60
 
-  public init(_ settings: GraphcodeSettings, namesSessions: Bool) {
+  public init(_ settings: GraphcodeSettings, namesSessions: Bool, hasNod: Bool = false) {
     self.init()
     claudePermissionMode = settings.claudePermissionMode.rawValue
     copilotPermissions = settings.copilotPermissions.rawValue
@@ -14,6 +14,7 @@ extension HostSettings {
     copilotPreferredVersion = settings.normalizedCopilotPreferredVersion ?? ""
     // Nod does not run on another machine.
     defaultBackend = settings.defaultBackend == .nod ? nil : settings.defaultBackend.rawValue
+    nod = hasNod ? HostNodSettings(settings.nod) : nil
     autoSelectsModel = settings.autoSelectsModel
     briefsSessionsAboutTheGraph = settings.briefsSessionsAboutTheGraph
     endsResolvedSessionsAfterMinutes = min(
@@ -91,7 +92,15 @@ extension HostSettings {
     take(.summarisesLoops, summarisesLoops, into: \.summarisesLoops)
     take(.summaryUsesModel, summaryUsesModel, into: \.summaryUsesModel)
     take(.visualisesSummaries, visualisesSummaries, into: \.visualisesSummaries)
+    if let nod { result.settings.nod = nod.applied(to: own.nod) }
     return result
+  }
+
+  /// The same for a host that does not know Nod: what was sent before there was Nod for hosts.
+  var withoutNod: HostSettings {
+    var copy = self
+    copy.nod = nil
+    return copy
   }
 
   /// It ends up in a command line.
@@ -159,6 +168,9 @@ public struct HostSettingsFile: Sendable {
 
   /// Whether agent sessions are named after their loops, when the Mac has said.
   var namesSessions: Bool? { sent?.namesSessions }
+
+  /// Whether the Mac has Nod on, or `nil` on a machine that is no host.
+  var hasNod: Bool? { sent.map { $0.nod != nil } }
 
   /// Why a loop of `backend` asks before everything here although nobody chose that, or `nil`.
   public func strictReason(for backend: CLISessionBackendKind) -> String? {

@@ -68,17 +68,57 @@ struct NodAvailabilityTests {
     }
   }
 
-  @Test func aMachineThatRunsProjectsForAMacRefusesToo() async {
-    await withNod {
-      await NodAvailability.$hostOverride.withValue(true) {
-        let result = await store(at: "/p").handle(
-          .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod)))
-        guard case .rejected(let message, _) = result else {
-          Issue.record("expected a refusal, got \(result)")
-          return
-        }
-        #expect(message.contains("can't run on remote machines yet"))
+  /// The host's own daemon: its Mac has to have Nod on, and the files have to be there.
+  /// The Mac cannot show such a loop's chat yet.
+  @Test(arguments: [true, false])
+  func aHostRefusesNodAlsoWhenItsMacHasItOnAndTheFilesAreThere(isOn: Bool) async {
+    await NodAvailability.$hostOverride.withValue(true) {
+      await withNod(isOn) {
+        let refusal = await store(at: "/p").handle(
+          .createNode(NodeDraft(title: "Chat", loopType: .sketch, backend: .nod))
+        ).refusal
+        #expect(refusal?.contains("can't run on remote machines yet") == true)
       }
+    }
+  }
+
+  @Test func nodIsNeverAHostsUsualAgent() async throws {
+    try await withNod {
+      let mac = GraphcodeSettings(defaultBackend: .nod)
+      var settings = HostSettings(mac, namesSessions: false, hasNod: true)
+      #expect(settings.nod != nil)
+      #expect(settings.defaultBackend == nil)
+      settings.defaultBackend = "nod"
+      let own = GraphcodeSettings(defaultBackend: .codex)
+      #expect(settings.applied(to: own).settings.defaultBackend == .codex)
+    }
+  }
+
+  @Test func theMacNamesWhatIsMissingOnTheHost() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("nod-missing-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let path = "ssh://dev@box/srv/app"
+    let host = DelegatedProjects.host(of: try #require(.parse(projectPath: path)))
+    var notes = HostNodNotes()
+    notes.hosts[host] = .init(version: "1", problem: "There is too little disk space.")
+    notes.save(in: folder)
+    try await withNod {
+      #expect(NodAvailability.missing(forProjectAt: path, in: folder) == nil)
+      try DelegatedProjects(directory: folder).add(macName: path)
+      #expect(
+        NodAvailability.missing(forProjectAt: path, in: folder)
+          == .missingThere("There is too little disk space"))
+      var problems = HostSupplyProblems()
+      problems.hosts[host] = .init(nod: "GraphCode on box is too old")
+      problems.save(in: folder)
+      #expect(
+        NodAvailability.missing(forProjectAt: path, in: folder)
+          == .missingThere("GraphCode on box is too old"))
+    }
+    await withNod(false) {
+      #expect(NodAvailability.missing(forProjectAt: path, in: folder) == nil)
     }
   }
 

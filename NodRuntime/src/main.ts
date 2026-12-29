@@ -8,7 +8,7 @@ import { ClaudeEngine } from "./claudeEngine";
 import { ControlSocket } from "./controlSocket";
 import { CodexEngine } from "./codexEngine";
 import { CopilotEngine } from "./copilotEngine";
-import { anthropicAPIKey, githubToken } from "./credentials";
+import { anthropicAPIKey, githubToken, hostCopilotEnvironment } from "./credentials";
 import type { Engine } from "./engine";
 import { readBrief } from "./brief";
 import { EventLog } from "./eventLog";
@@ -17,7 +17,7 @@ import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import type { NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
-import { isEngineKind, loadSettings, supportDirectory, type NodSettings } from "./settings";
+import { isEngineKind, isHost, loadSettings, supportDirectory, type NodSettings } from "./settings";
 import { Transcript } from "./transcript";
 
 const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode] [--model <id>]
@@ -43,6 +43,7 @@ const installed: Partial<Record<InstalledKind, (options: InstalledEngineOptions)
 
 /** The engine the person chose for this one chat, which the app leaves in its state directory. */
 export function chosenEngine(stateDir: string): NodEngineKind | undefined {
+  if (isHost()) return undefined;
   const path = join(stateDir, "engine");
   const kind = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
   return isEngineKind(kind) ? kind : undefined;
@@ -55,6 +56,8 @@ export function chosenModel(stateDir: string): string | undefined {
 }
 
 export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
+  // A host offers GitHub Copilot only, whatever it was asked for.
+  if (isHost()) return new CopilotEngine({ cliPath: copilotRuntime(), env: hostCopilotEnvironment() });
   if (isInstalledKind(kind)) {
     const make = installed[kind];
     if (!make) throw new Error(`this version of Nod cannot run ${programs[kind].name}`);
@@ -100,11 +103,11 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   }
   const settings = loadSettings();
   let latestSettings = settings;
-  const engineKind = (values.engine ?? settings.engine) as NodEngineKind;
+  const engineKind = (isHost() ? "copilot" : (values.engine ?? settings.engine)) as NodEngineKind;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
   if (values.engines) {
-    const states = Object.entries(installed).map(async ([kind, make]) => {
+    const states = Object.entries(isHost() ? {} : installed).map(async ([kind, make]) => {
       const engine = make({});
       return engineState(kind as InstalledKind, () => engine.listModels()).finally(() => engine.close());
     });

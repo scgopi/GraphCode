@@ -9,13 +9,15 @@ import Testing
 struct HostSettingsTests {
   private static let staysOnTheMac: Set<String> = [
     "defaultModelTier", "worktreePolicies", "showsActivityStrip", "betaUpdates",
-    "keepsMacAwakeWhileLoopsRun", "keepsLinuxHostsUpToDate", "nod",
+    "keepsMacAwakeWhileLoopsRun", "keepsLinuxHostsUpToDate",
   ]
   private static let nodStaysOnTheMac: Set<String> = [
-    "engine", "modelsByLoopType", "compositeChildModel", "goalEvaluatorModel", "shell",
-    "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops", "spendCapUSD",
-    "tokenCap", "olderEngine",
-    "shellAllowlist", "projectAllowlists", "disabledMCPServers", "unrecognizedEngine",
+    "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
+    "disabledMCPServers", "unrecognizedEngine",
+  ]
+  private static let nodSent: Set<String> = [
+    "modelsByLoopType", "compositeChildModel", "goalEvaluatorModel", "shell", "network",
+    "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops", "spendCapUSD",
   ]
   private static let sent = Set(HostSettings.CodingKeys.allCases.map(\.rawValue))
 
@@ -70,7 +72,8 @@ struct HostSettingsTests {
     #expect(Self.sent.intersection(Self.staysOnTheMac) == [])
     #expect(Self.staysOnTheMac.subtracting(all) == [])
     #expect(Self.sent.subtracting(all) == ["namesSessions"])
-    #expect(fields(of: NodSettings()) == Self.nodStaysOnTheMac)
+    #expect(fields(of: NodSettings()) == Self.nodStaysOnTheMac.union(Self.nodSent))
+    #expect(fields(of: HostNodSettings(NodSettings())) == Self.nodSent)
     #expect(fields(of: HostSettings()) == Self.sent.union(["misread"]))
   }
 
@@ -84,13 +87,76 @@ struct HostSettingsTests {
     mac.betaUpdates = true
     let data = try JSONEncoder().encode(HostSettings(mac, namesSessions: true))
     let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-    #expect(Set(object.keys) == Self.sent)
+    #expect(Set(object.keys) == Self.sent.subtracting(["nod"]))
     #expect(!String(decoding: data, as: UTF8.self).contains("hunter2"))
 
     let applied = try JSONDecoder().decode(HostSettings.self, from: data).applied(to: permissive)
     #expect(applied.settings == chosen)
     #expect(applied.unusable == [])
     #expect(applied.strict == [])
+  }
+
+  @Test
+  func withNodOnItsRulesGoAndItsListsStay() throws {
+    var mac = chosen
+    mac.nod.shellAllowlist = ["curl -H token=hunter2"]
+    mac.nod.projectAllowlists = ["/Users/hunter2": ["make"]]
+    mac.nod.disabledMCPServers = ["hunter2-server"]
+    mac.nod.shell = .never
+    mac.nod.messagesOtherLoops = .send
+    mac.nod.modelsByLoopType = ["goalBased": "hunter2-model"]
+    let settings = HostSettings(mac, namesSessions: true, hasNod: true)
+    let text = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+    #expect(!text.contains("hunter2"))
+    #expect(settings.withoutNod == HostSettings(mac, namesSessions: true))
+
+    var own = GraphcodeSettings()
+    own.nod.shell = .always
+    own.nod.shellAllowlist = ["make *"]
+    let applied = try JSONDecoder().decode(HostSettings.self, from: Data(text.utf8))
+      .applied(to: own)
+    #expect(applied.unusable == [])
+    #expect(applied.settings.nod.engine == .copilotSDK)
+    #expect(applied.settings.nod.shell == .never)
+    #expect(applied.settings.nod.messagesOtherLoops == .send)
+    #expect(applied.settings.nod.shellAllowlist == ["make *"])
+
+    mac.nod.engine = .copilotSDK
+    #expect(
+      HostSettings(mac, namesSessions: true, hasNod: true).nod?.modelsByLoopType
+        == ["goalBased": "hunter2-model"])
+  }
+
+  @Test
+  func aNodRuleThatIsMissingOrUnknownIsStrict() throws {
+    var own = GraphcodeSettings()
+    own.nod = NodSettings(
+      shell: .always, network: .always, editsOutsideWorktree: .always, messagesOtherLoops: .send)
+    let json = #"{"nod":{"shell":"sometimes","network":3,"spendCapUSD":-1}}"#
+    let nod = try decode(json).applied(to: own).settings.nod
+    #expect(nod.shell == .ask)
+    #expect(nod.network == .ask)
+    #expect(nod.editsInWorktree == .reviewHunks)
+    #expect(nod.editsOutsideWorktree == .never)
+    #expect(nod.messagesOtherLoops == .draftForMe)
+    #expect(nod.spendCapUSD == 0)
+  }
+
+  @Test
+  func aHostHasNodOnlyWhileItsMacSaysSo() throws {
+    try withDirectory { directory in
+      let file = HostSettingsFile(directory: directory)
+      #expect(file.hasNod == false)
+      try file.save(HostSettings(chosen, namesSessions: false, hasNod: true))
+      #expect(file.hasNod == true)
+      try file.save(HostSettings(chosen, namesSessions: false))
+      #expect(file.hasNod == false)
+    }
+    try withDirectory(host: false) { directory in
+      let file = HostSettingsFile(directory: directory)
+      try file.save(HostSettings(chosen, namesSessions: false, hasNod: true))
+      #expect(file.hasNod == nil)
+    }
   }
 
   @Test

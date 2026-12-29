@@ -67,8 +67,9 @@ actor HostNodSupplier {
   }
 
   enum Attempt: Sendable {
-    /// Something else is being done on the host.
+    /// Something else is being done on the host, or Nod went off before the files were there.
     case waits
+    /// Without an error the files are there.
     case ended((any Error)?)
   }
 

@@ -312,6 +312,8 @@ public actor HandoverDirector: HandoverService {
     await nod.wentAway(host)
   }
 
+  public func bringNod() async { await nod.look() }
+
   /// No wait between the look and the mark, as in `begin`.
   private func supplyNod(_ location: RemoteProjectLocation) async -> HostNodSupplier.Attempt {
     let host = DelegatedProjects.host(of: location)
@@ -323,11 +325,10 @@ public actor HandoverDirector: HandoverService {
       let status = try await setup.status()
       guard let healthy = status["healthy"] else { throw HostSetupError.nothingToUpdate }
       // Put there with this very version, so by a Mac that had the same files.
-      if status["nod"] == nil {
-        try await setup.addNod(
-          from: files, to: healthy, listed: DelegatedProjects(directory: supportDirectory))
-      }
-      return .ended(nil)
+      if status["nod"] != nil { return .ended(nil) }
+      let isThere = try await setup.addNod(
+        from: files, to: healthy, listed: DelegatedProjects(directory: supportDirectory))
+      return isThere ? .ended(nil) : .waits
     } catch {
       return .ended(error)
     }

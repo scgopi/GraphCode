@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { NodEngineKind } from "./protocol";
 
 export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode"];
@@ -51,6 +51,36 @@ export function supportDirectory(env: Record<string, string | undefined> = proce
   return isAbsolute(configured) ? configured : join(homedir(), configured);
 }
 
+/** Whether this machine runs projects for somebody's Mac: `RemoteDaemons.hostMark`. */
+export function isHost(directory = supportDirectory()): boolean {
+  return existsSync(join(directory, "host-daemon.on"));
+}
+
+/**
+ * On a host: what its Mac allows, over the host's own lists of commands and servers. Something
+ * missing or unknown counts as the strictest that can still be answered. `HostNodSettings.applied`
+ * in GraphcodeKit does the same.
+ */
+function hostNodSettings(own: NodSettings, sent: Record<string, unknown>): NodSettings {
+  const oneOf = <T extends string>(key: string, values: T[], strictest: T): T =>
+    values.includes(sent[key] as T) ? (sent[key] as T) : strictest;
+  const text = (key: string) => (typeof sent[key] === "string" ? (sent[key] as string) : undefined);
+  const models = sent.modelsByLoopType;
+  return {
+    ...own,
+    engine: "copilot",
+    modelsByLoopType: models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, string>) : {},
+    compositeChildModel: text("compositeChildModel"),
+    goalEvaluatorModel: text("goalEvaluatorModel"),
+    shell: oneOf<Ask>("shell", ["always", "ask", "never"], "ask"),
+    network: oneOf<Ask>("network", ["always", "ask", "never"], "ask"),
+    editsInWorktree: oneOf("editsInWorktree", ["auto", "reviewHunks"], "reviewHunks"),
+    editsOutsideWorktree: oneOf<Ask>("editsOutsideWorktree", ["always", "ask", "never"], "never"),
+    messagesOtherLoops: oneOf("messagesOtherLoops", ["draftForMe", "send", "never"], "draftForMe"),
+    spendCapUSD: typeof sent.spendCapUSD === "number" && sent.spendCapUSD >= 0 ? sent.spendCapUSD : own.spendCapUSD,
+  };
+}
+
 /** Falls back field by field, like the Swift decoder, so a partial or missing file still works. */
 export function loadSettings(
   path = join(supportDirectory(), "settings.json"),
@@ -58,6 +88,19 @@ export function loadSettings(
   unreadable: NodSettings = defaultSettings,
   projectPath = process.env.NOD_PROJECT_PATH,
 ): NodSettings {
+  const directory = dirname(path);
+  if (isHost(directory)) {
+    try {
+      const sent = JSON.parse(readFileSync(join(directory, "settings-from-mac.json"), "utf8")) as { nod?: Record<string, unknown> };
+      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), sent.nod ?? {});
+    } catch {
+      return unreadable === defaultSettings ? hostNodSettings(defaultSettings, {}) : { ...unreadable };
+    }
+  }
+  return ownSettings(path, unreadable, projectPath);
+}
+
+function ownSettings(path: string, unreadable: NodSettings, projectPath: string | undefined): NodSettings {
   if (!existsSync(path)) return { ...unreadable };
   let nod: Record<string, unknown> = {};
   try {

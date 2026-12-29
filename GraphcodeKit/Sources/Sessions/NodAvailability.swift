@@ -8,12 +8,15 @@ public enum NodAvailability {
     case notEnabled
     /// The project's loops run on another machine than the person's Mac.
     case remoteMachine
+    /// What is missing on the machine that owns the project, as one sentence without its end.
+    case missingThere(String)
 
     /// Beside a greyed menu row.
     public var note: String {
       switch self {
       case .notEnabled: return "not available yet"
       case .remoteMachine: return "not on remote machines yet"
+      case .missingThere: return "not on that machine yet"
       }
     }
 
@@ -22,6 +25,7 @@ public enum NodAvailability {
       switch self {
       case .notEnabled: return "\(name) is not enabled on this install yet"
       case .remoteMachine: return "\(name) can't run on remote machines yet"
+      case .missingThere(let sentence): return sentence
       }
     }
   }
@@ -41,9 +45,25 @@ public enum NodAvailability {
 
   /// The part of `refusal` that is about where the project's loops run.
   public static func placeRefusal(forProjectAt path: String?) -> Refusal? {
+    // Also with Nod on and its files here: no Mac can show a chat from here yet.
     if isHost { return .remoteMachine }
-    return path.flatMap { RemoteProjectLocation.parse(projectPath: $0) } == nil
-      ? nil : .remoteMachine
+    guard let path, RemoteProjectLocation.parse(projectPath: path) != nil else { return nil }
+    return missing(forProjectAt: path) ?? .remoteMachine
+  }
+
+  /// What this Mac's daemon wrote down about the host that owns the project at `path`.
+  static func missing(
+    forProjectAt path: String, in directory: URL = SupportDirectory.url
+  ) -> Refusal? {
+    guard NodRuntimeLocator.isRampedOn,
+      DelegatedProjects(directory: directory).isRunByHost(path) == true,
+      let location = RemoteProjectLocation.parse(projectPath: path)
+    else { return nil }
+    let host = DelegatedProjects.host(of: location)
+    let problem =
+      HostSupplyProblems.read(in: directory).hosts[host]?.nod
+      ?? HostNodNotes.read(in: directory).hosts[host]?.problem
+    return problem.map { .missingThere($0.hasSuffix(".") ? String($0.dropLast()) : $0) }
   }
 
   /// Why `backend` cannot run for the project. Every other backend can, as far as this knows.

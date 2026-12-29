@@ -96,7 +96,7 @@ import Testing
       try await NodRuntimeLocator.$rampHere.withValue(false) {
         let setup = HostSetup(location: location, runner: runner)
         _ = try await setup.update(to: files, listed: list)
-        try await setup.addNod(from: files, to: "0.1.92-aaaaaaaa", listed: list)
+        #expect(try await setup.addNod(from: files, to: "0.1.92-aaaaaaaa", listed: list) == false)
       }
       #expect(runner.calls.names == ["check", "receive", "start"])
       #expect(files.asked.names == ["SHA256SUMS", "graphcode-linux-arm64.tar.gz"])

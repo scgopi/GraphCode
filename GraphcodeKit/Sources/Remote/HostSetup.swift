@@ -99,20 +99,22 @@ public struct HostSetup: Sendable {
   }
 
   /// Puts Nod's files beside an installed version, unless they are there. The daemon does not
-  /// notice. Without Nod on this Mac it reaches no host.
+  /// notice. False when Nod is off on this Mac, or went off meanwhile: then nothing was put there.
+  @discardableResult
   public func addNod(
     from files: any HostFiles, to id: String, listed list: DelegatedProjects = DelegatedProjects()
-  ) async throws {
-    guard NodRuntimeLocator.isRampedOn else { return }
+  ) async throws -> Bool {
+    guard NodRuntimeLocator.isRampedOn else { return false }
     guard HostArchive.isSafe(id) else { throw HostSetupError.failed(.init(code: "bad-request")) }
     guard let machine = try await check(updating: list).machine else {
       throw HostSetupError.refused(.unsupportedMachine("unknown"))
     }
     let archive = try await HostNodArchive.fetch(from: files, machine: machine)
-    guard NodRuntimeLocator.isRampedOn else { return }
+    guard NodRuntimeLocator.isRampedOn else { return false }
     _ = try await run(
       .receiveNod, [id, String(archive.data.count), archive.sha256], input: archive.data,
       updating: list)
+    return true
   }
 
   @discardableResult

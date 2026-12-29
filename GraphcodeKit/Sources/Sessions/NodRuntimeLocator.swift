@@ -15,6 +15,8 @@ public enum NodRuntimeLocator {
 
   /// Wins over both overrides, for the task of one test: suites run side by side.
   @TaskLocal static var rampHere: Bool?
+  /// For a test that turns Nod off and on under running work.
+  @TaskLocal static var switchHere: (@Sendable () -> Bool)?
   @TaskLocal static var binaryHere: URL?
 
   /// Present while `FeatureRamps.nod` is on for this install. The app mirrors the ramp
@@ -36,10 +38,12 @@ public enum NodRuntimeLocator {
   /// answers must come from the overrides above, never from that install.
   static let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
-  /// Whether Nod may be created or launched at all on this install.
+  /// Whether Nod may be created or launched at all on this install. A host does as its Mac said
+  /// last.
   public static var isRampedOn: Bool {
-    rampHere ?? rampOverride
-      ?? (!isTestHost && FileManager.default.fileExists(atPath: rampFlag.path))
+    if let isOn = switchHere?() ?? rampHere ?? rampOverride { return isOn }
+    guard !isTestHost else { return false }
+    return HostSettingsFile().hasNod ?? FileManager.default.fileExists(atPath: rampFlag.path)
   }
 
   /// The runtime's directory inside the app bundle — `graphcode-nod` with what it loads

@@ -41,6 +41,8 @@ export interface CopilotEngineOptions {
   githubToken?: string;
   /** The Copilot runtime to spawn; the SDK's bundled one when absent. */
   cliPath?: string;
+  /** The runtime's environment; this process's when absent. */
+  env?: Record<string, string | undefined>;
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -152,6 +154,7 @@ export class CopilotEngine implements Engine {
       workingDirectory: cwd,
       logLevel: "error",
       ...(this.options.githubToken ? { gitHubToken: this.options.githubToken, useLoggedInUser: false } : { useLoggedInUser: true }),
+      ...(this.options.env ? { env: this.options.env } : {}),
       ...(path ? { connection: RuntimeConnection.forStdio({ path }) } : {}),
     };
     return this.options.client ? this.options.client(options) : new CopilotClient(options);
