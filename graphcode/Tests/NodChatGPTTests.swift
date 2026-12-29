@@ -94,6 +94,29 @@ struct NodChatGPTTests {
       await model.waitForChatGPTSignIn()
       #expect(opened.value == ["1", "2"] && model.chatGPTPhase == .idle)
       #expect(model.offersAnotherChatGPT)
+
+      chatGPT.isWaiting = false
+      chatGPT.pages = ["https://auth.openai.com/3"]
+      model.startChatGPTSignIn(asNew: true)
+      await model.waitForChatGPTSignIn()
+      #expect(chatGPT.asked == ["same", "new"] && model.isSignedIn(.codex))
+    }
+  }
+
+  @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
+  func aRefusalSaysWhatToDoWithTheWrongAccount(_ error: ChatGPTError) async {
+    await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
+      let chatGPT = StandIn()
+      chatGPT.answer = .failure(error)
+      let model = Self.setup(.notSignedIn, box: .init(), chatGPT: chatGPT)
+      model.startChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      guard case .failed(let words) = model.chatGPTPhase else {
+        Issue.record("the refusal is not said")
+        return
+      }
+      #expect(words.contains("Use another account") && !words.contains("You did not"))
+      #expect(model.offersAnotherChatGPT)
     }
   }
 

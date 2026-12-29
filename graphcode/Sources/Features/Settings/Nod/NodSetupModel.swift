@@ -45,7 +45,9 @@ final class NodSetupModel {
   /// Signed in only through the Copilot CLI's login, which Nod uses but cannot sign out of.
   private(set) var usesCopilotCLISignIn = false
 
-  var chatGPTPhase: ChatGPTPhase = .idle
+  var chatGPTPhase: ChatGPTPhase = .idle {
+    didSet { if chatGPTPhase != .idle { wasChatGPTTried = true } }
+  }
   var chatGPTAccount: ChatGPTAccount?
   private var wasChatGPTTried = false
   /// OpenAI's page can refuse an account without telling GraphCode, so also after Cancel.
@@ -230,7 +232,6 @@ final class NodSetupModel {
   func startChatGPTSignIn(asNew: Bool = false) {
     chatGPTTask?.cancel()
     chatGPTPhase = .opening
-    wasChatGPTTried = true
     let chatGPT = chatGPT
     chatGPTTask = Task { [weak self] in
       do {
@@ -293,8 +294,12 @@ final class NodSetupModel {
 
   static func describe(chatGPT error: Error) -> String {
     switch error as? ChatGPTError {
-    case .declined: return "You did not allow it in the browser, so nothing changed."
-    case .timedOut: return "Nobody finished the sign-in in the browser. Try again."
+    case .declined:
+      return "The sign-in was not allowed in the browser, so nothing changed. "
+        + "If it was the wrong account, choose “Use another account”."
+    case .timedOut:
+      return "The sign-in in the browser was not finished. Try again. "
+        + "If ChatGPT refused the account, choose “Use another account”."
     case .anotherAccount:
       return "That is another account than before. To change it, choose “Use another account”."
     case .unreachable: return "Nod could not reach OpenAI. Check your connection, then try again."
@@ -306,7 +311,9 @@ final class NodSetupModel {
     case .refused("time"):
       return "The clock of this Mac is wrong, so the sign-in cannot be checked. "
         + "Set the time in System Settings, then try again."
-    case .refused(let code): return "OpenAI refused the sign-in (\(code))."
+    case .refused(let code):
+      return "OpenAI refused the sign-in (\(code)). Try again. "
+        + "If it was the wrong account, choose “Use another account”."
     case .signedOut, .ended, nil: return "The sign-in did not work. Try again."
     }
   }

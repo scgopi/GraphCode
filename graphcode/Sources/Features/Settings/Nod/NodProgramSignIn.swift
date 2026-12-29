@@ -71,9 +71,12 @@ struct NodProgramSignIn<Other: View>: View {
     case .waiting(let page):
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
-        Text("Go on in your browser. This screen changes when you are done.")
-          .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        Text(
+          "Go on in your browser. This screen changes when you are done. "
+            + "If ChatGPT refuses the account, press Cancel and choose “Use another account”."
+        )
+        .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       }
       HStack(spacing: 8) {
         Button("Open the page again") { model.openAgain(page) }

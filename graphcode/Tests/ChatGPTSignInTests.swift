@@ -327,6 +327,7 @@ private struct Rig {
       first.cancel()
     }
     await #expect(throws: (any Error).self) { try await first.value }
+    let before = await rig.openAI.pages.count
 
     await rig.openAI.set {
       $0.troubles = []
@@ -334,6 +335,7 @@ private struct Rig {
       $0.subject = "person-2"
     }
     try await rig.signIn(session, within: .seconds(2))
+    #expect(await rig.openAI.pages.count == before + 1)
     #expect(await rig.openAI.pages.last?["client_id"] == "dynamic_agent_client")
     #expect(rig.record?.registration?.subject == "person-2")
   }
