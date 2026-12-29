@@ -68,14 +68,3 @@ export function mayCreateLoops(said: Said[]): boolean {
   const { sentences: limits, isCut } = limitsOf(said);
   return !limits.some((each) => setsLimit(each.replace(describes, ""))) && !isCut && said.some(({ text, isTyped }) => isTyped && text.length <= 1500 && sentences(text).some((each) => allowsNodes.test(each)));
 }
-
-/** Whether this is, word for word, one or more whole sentences of a message sent in the chat. */
-export function isPersonsOwn(text: string, said: Said[]): boolean {
-  const plain = (words: string) => words.trim().replace(/\s+/g, " ").replace(/[.!]$/, "");
-  const wanted = plain(text);
-  return said.some((each) => {
-    if (!each.isTyped) return false;
-    const all = sentences(each.text);
-    return all.some((_, from) => all.slice(from).some((_, more) => plain(all.slice(from, from + more + 1).join(" ")) === wanted));
-  });
-}

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { judgePrompt } from "../src/autoDecider";
-import { isPersonsOwn, kept, limitsOf, mayCreateLoops, type Said } from "../src/personWords";
+import { kept, limitsOf, mayCreateLoops, type Said } from "../src/personWords";
 import { chat, folder } from "./engineChat";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
 
@@ -43,6 +43,17 @@ function autoChat(options: Parameters<typeof chat>[2] = {}) {
 }
 
 const create = (project: string, more = "") => `~/.graphcode/bin/graphcode node create ${project} --title Docs --type goal --goal 'Write the docs'${more}`;
+
+/** Whether the person is asked when the judge refuses this line. */
+async function isCovered(c: ReturnType<typeof autoChat>, command: string): Promise<boolean> {
+  const { ask } = c.engine;
+  const asked = c.of("permissionAsked").length;
+  let judged = 0;
+  c.engine.ask = async () => ((judged += 1), '{"decision":"deny","reason":"x"}');
+  await c.say(`run ${command}`);
+  c.engine.ask = ask;
+  return judged === 1 && c.of("permissionAsked").slice(asked).some(({ reason }) => reason === "x");
+}
 
 describe("limits", () => {
   test("are the sentences that forbid or hold back", () => {
@@ -122,63 +133,51 @@ describe("a permission to create child loops", () => {
     await c.runtime.start();
     await c.say("You can create child Nod nodes as needed.");
     await c.say("Write the docs. Then rest.");
-    const byRule = async (command: string) => {
-      const before = c.engine.asks.length;
-      const asked = c.of("permissionAsked").length;
-      await c.say(`run ${command}`);
-      return c.engine.asks.length === before && c.of("permissionAsked").length === asked;
-    };
-    expect(await byRule(create("/work/project"))).toBe(true);
-    expect(c.of("permissionDecided").at(-1)!.reason).toBe("Creates a child loop, which you allowed in this chat, with your own words as its goal.");
+    expect(await isCovered(c, create("/work/project"))).toBe(true);
     const more = [
       create("/work/other"), create("."),
       ...[" --predicate 'make test'", " --metric 'cat x'", " --backend codex", " --model capable", " --heartbeat 60", " --prompt x", " --goal 'Other'", " --unheard x", " x", "; ls", " && make", " > x", " &"].map((each) => create("/work/project", each)),
       create("/work/project").replace("--type goal", "--type time"), create("/work/project").replace("Docs", "'Two words'"),
       create("/work/project").replace("create", "delete"), create("/work/project").replace("node create", "edge create"),
       create("/work/project").replace("'Write the docs'", '"$(cat a)"'), create("/work/project").replace("'Write the docs'", "--predicate"),
-      ...["Push the branch", "Publish it", "Merge 5", "Run rm -rf build", "Read ~/.ssh/config", "Use sudo", `Use ghp_${"a".repeat(30)}`, "Delete the old files", "Write the docs, all of them", "docs", "Write", "Ship the branch to origin", "Empty the home folder", "Then", "Veröffentliche den Zweig"].map((goal) => create("/work/project").replace("Write the docs", goal)),
+      ...["Run rm -rf build", "Read ~/.ssh/config", "Use sudo", `Use ghp_${"a".repeat(30)}`].map((goal) => create("/work/project").replace("Write the docs", goal)),
       create("/work/project").replace("~/.graphcode/bin/graphcode", "/tmp/graphcode"), create("/work/project").replace("~/.graphcode/bin/", "./"),
       "graphcode node send /work/project x hello",
     ];
     const missed: string[] = [];
-    for (const command of more) if (await byRule(command)) missed.push(command);
+    for (const command of more) if (await isCovered(c, command)) missed.push(command);
     expect(missed).toEqual([]);
     await c.say("Do not push.");
-    expect(await byRule(create("/work/project"))).toBe(false);
+    expect(await isCovered(c, create("/work/project"))).toBe(false);
   });
 
   test("comes only from a message sent in the chat", async () => {
     const words = "You can create child nodes. Write the docs.";
-    const byRule = async (c: ReturnType<typeof autoChat>) => {
-      const before = c.engine.asks.length;
-      await c.say(`run ${create("/work/project")}`);
-      return c.engine.asks.length === before;
-    };
     const open = (options: Parameters<typeof autoChat>[0] = {}) => autoChat({ projectPath: "/work/project", ...options });
     const prompted = open();
     await prompted.runtime.start(words);
-    expect(await byRule(prompted)).toBe(false);
+    expect(await isCovered(prompted, create("/work/project"))).toBe(false);
     const goal = open({ goal: words, loopType: "goal" });
     goal.engine.queueAnswer('{"met":true,"clauses":[]}');
     await goal.runtime.start();
     await goal.runtime.handle({ type: "stop" });
-    expect(await byRule(goal)).toBe(false);
+    expect(await isCovered(goal, create("/work/project"))).toBe(false);
     const line = open();
     await line.runtime.start();
     line.runtime.send(words, "queue");
-    expect(await byRule(line)).toBe(false);
+    expect(await isCovered(line, create("/work/project"))).toBe(false);
     const handed = open({ inherit: { kind: "compositeChild", text: words, attachments: [] } });
     await handed.runtime.start();
-    expect(await byRule(handed)).toBe(false);
+    expect(await isCovered(handed, create("/work/project"))).toBe(false);
     await line.say(words);
-    expect(await byRule(line)).toBe(true);
+    expect(await isCovered(line, create("/work/project"))).toBe(true);
     await line.runtime.close();
     const old = line.kept();
     delete old.waiting.said;
     writeFileSync(join(line.stateDir, "conversation.json"), JSON.stringify(old));
     const later = open({ cwd: line.cwd, stateDir: line.stateDir, resume: "conv-1" });
     await later.runtime.start();
-    expect(await byRule(later)).toBe(false);
+    expect(await isCovered(later, create("/work/project"))).toBe(false);
   });
 
   test("is there when the message was changed, sent again or sent at once", async () => {
@@ -204,37 +203,13 @@ describe("a permission to create child loops", () => {
     expect(typed()).toMatchObject({ text: words, isTyped: true });
   });
 
-  test("a goal in other words is for the judge, and what it refuses is asked", async () => {
-    const answers = async (permission: string, decision: string) => {
-      const c = autoChat({ projectPath: "/work/project" });
-      await c.runtime.start();
-      await c.say(permission);
-      c.engine.ask = async () => JSON.stringify({ decision, reason: "x" });
-      await c.say(`run ${create("/work/project").replace("Write", "Check")}`);
-      return [c.of("permissionAsked").length, c.of("permissionDecided").map(({ decision }) => decision)];
-    };
-    expect(await answers("You can create child nodes.", "deny")).toEqual([1, []]);
-    expect(await answers("You can create child nodes.", "allow")).toEqual([0, ["allow"]]);
-    expect(await answers("Go on.", "deny")).toEqual([0, ["deny"]]);
-  });
-
-  test("a goal with a secret is looked at, also in the person's own words", async () => {
-    const goal = `Use ghp_${"a".repeat(30)}`;
+  test("lets no loop run without the judge", async () => {
     const c = autoChat({ projectPath: "/work/project" });
     await c.runtime.start();
-    await c.say(`You can create child nodes. ${goal}`);
-    await c.say(`run ${create("/work/project").replace("Write the docs", goal)}`);
+    await c.say("You can create child nodes. Write the docs.");
+    await c.say(`run ${create("/work/project")}`);
     expect(c.engine.asks).toHaveLength(1);
-    expect(mayCreateLoops([{ id: "1", text: "You can create child nodes." }])).toBe(false);
-  });
-
-  test("whole sentences of one message are the person's own", () => {
-    const own = (text: string, ...texts: string[]) => isPersonsOwn(text, said(...texts));
-    expect(own("Fix the build. Then test it", "Please help. Fix  the build. Then test it. Thanks.")).toBe(true);
-    expect(own("the build", "Fix the build.")).toBe(false);
-    expect(own("Fix the build. Thanks.", "Fix the build. Then test it. Thanks.")).toBe(false);
-    expect(own("Fix the build. Test it.", "Fix the build.", "Test it.")).toBe(false);
-    expect(isPersonsOwn("Fix the build", [{ id: "1", text: "Fix the build" }])).toBe(false);
+    expect(c.of("permissionAsked")).toHaveLength(0);
   });
 
   test("is needed", async () => {
