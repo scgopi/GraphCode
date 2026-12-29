@@ -241,17 +241,20 @@ struct NodTranscriptTests {
     log.tool("b1", turn: 1, tool: "Bash", title: "swift test", status: nil)
 
     let blocks = NodChatPresentation.blocks(for: log.transcript.turns[0])
-    #expect(blocks.map(\.id) == ["text:m1", "act:tool:r1", "review:A.swift", "act:tool:e2"])
-    guard case .activity(let before) = blocks[1], case .activity(let after) = blocks[3] else {
-      Issue.record("expected steps on both sides of the edit waiting for an answer")
+    #expect(blocks.map(\.id) == ["text:m1", "act:tool:r1", "review:A.swift"])
+    guard case .activity(let activity) = blocks[1] else {
+      Issue.record("expected the steps above the edit that waits for an answer")
       return
     }
-    #expect(before.steps.map(\.id) == ["tool:r1", "tool:r2", "tool:r3", "tool:s1", "tool:e1"])
-    #expect(before.line.hasPrefix("Read 3 files, searched once, ran 1 command, 1 failed"))
-    #expect(!before.isLatest)
-    #expect(after.line.hasPrefix("Edited 1 file"))
-    #expect(after.steps.last?.isRunning == true)
-    #expect(after.isLatest)
+    #expect(
+      activity.steps.map(\.id) == [
+        "tool:r1", "tool:r2", "tool:r3", "tool:s1", "tool:e1", "tool:e2", "tool:b1",
+      ])
+    #expect(activity.line == "Running swift test")
+    #expect(
+      activity.parts.prefix(5).map(\.text) == [
+        "Read 3 files", "searched once", "ran 1 command", "edited 1 file", "1 failed",
+      ])
   }
 
   @Test

@@ -63,6 +63,12 @@ describe("the real Claude Code", () => {
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
   });
 
+  test("its words for a command are in the log, and the question shows the command", async () => {
+    const c = await said(claude([bash("touch asked", { description: "Leave a mark" })], allow));
+    expect(c.of("toolCall")).toMatchObject([{ title: "touch asked", purpose: "Leave a mark" }]);
+    expect(c.of("permissionAsked")).toMatchObject([{ subject: "touch asked" }]);
+  });
+
   test("a message to another loop goes out without a click", async () => {
     const graph = besidePricing();
     const c = await said(claude([call("mcp__graphcode__ask", { to: "Pricing", text: "free tier?" })], undefined, graph.options));

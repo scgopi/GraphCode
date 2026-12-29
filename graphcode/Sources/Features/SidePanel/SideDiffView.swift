@@ -131,7 +131,7 @@ struct SideDiffView: View {
           get: { store.viewed[file.path] != nil },
           set: { _ in store.send(.viewedToggled(file.path)) })
       )
-      .toggleStyle(.checkbox)
+      .nodCheckbox()
       .controlSize(.small)
       .font(.system(size: 12))
       .foregroundStyle(NodStyle.secondary)

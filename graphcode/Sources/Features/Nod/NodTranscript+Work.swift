@@ -33,6 +33,8 @@ extension NodTranscript {
   struct QuestionCard: Equatable {
     var asked: NodEvent.QuestionAsked
     var resolved: NodEvent.QuestionResolved?
+    var askedAt: Date?
+    var resolvedAt: Date?
     var isDropped = false
     var isOpen: Bool { resolved == nil && !isDropped }
   }
@@ -40,6 +42,8 @@ extension NodTranscript {
   struct ConflictCard: Equatable {
     var asked: NodEvent.ConflictAsked
     var decision: NodConflictDecision?
+    var askedAt: Date?
+    var resolvedAt: Date?
     var isDropped = false
     var isOpen: Bool { decision == nil && !isDropped }
   }
@@ -255,10 +259,12 @@ extension NodTranscript {
       case (.questionResolved(let resolved), .question(var card))
       where card.asked.askID == resolved.askID:
         card.resolved = resolved
+        card.resolvedAt = at
         item = .question(card)
       case (.conflictResolved(let resolved), .conflict(var card))
       where card.asked.askID == resolved.askID:
         card.decision = resolved.decision
+        card.resolvedAt = at
         item = .conflict(card)
       case (.helperText(let text), .helpers(var group)):
         guard let index = group.helpers.firstIndex(where: { $0.id == text.helperID }) else {

@@ -36,6 +36,8 @@ struct NodLog {
     return record
   }
 
+  mutating func pass(_ seconds: TimeInterval) { clock += seconds }
+
   var jsonLines: Data {
     let encoder = NodProtocol.makeEncoder()
     return records.reduce(into: Data()) { data, record in
@@ -66,9 +68,13 @@ struct NodLog {
 
   mutating func tool(
     _ id: String, turn: Int, tool: String, title: String, status: String? = "ok",
-    summary: String = "", output: String? = nil, ms: Int? = nil
+    summary: String = "", output: String? = nil, ms: Int? = nil, purpose: String? = nil,
+    command: String? = nil
   ) {
-    add("toolCall", ["turn": turn, "callID": id, "tool": tool, "title": title])
+    var call: [String: Any] = ["turn": turn, "callID": id, "tool": tool, "title": title]
+    if let purpose { call["purpose"] = purpose }
+    if let command { call["command"] = command }
+    add("toolCall", call)
     guard let status else { return }
     var result: [String: Any] = ["callID": id, "status": status, "summary": summary]
     if let output { result["output"] = output }

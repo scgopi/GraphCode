@@ -209,31 +209,3 @@ struct NodReviewCard: View {
     .padding(EdgeInsets(top: 4, leading: 14, bottom: 14, trailing: 14))
   }
 }
-
-/// An edit that was decided, in one line.
-struct NodReviewedLine: View {
-  let card: NodTranscript.HunkCard
-
-  var body: some View {
-    let file = Text.nodCode((card.staged.file as NSString).lastPathComponent)
-    switch card.decision {
-    case .accept:
-      NodSettledLine(
-        "checkmark",
-        Text("Accepted, \(file) ") + Text("+\(card.staged.added)").foregroundStyle(NodStyle.added)
-          + Text(" −\(card.staged.removed)").foregroundStyle(NodStyle.removed))
-    case .reject:
-      NodSettledLine(
-        "xmark",
-        card.staged.autoAccepted
-          ? Text("Undone, \(file) is as it was") : Text("Rejected, \(file) was not changed"))
-    case .comment:
-      NodSettledLine(
-        "arrow.uturn.left",
-        Text("Sent back, \(file): ")
-          + Text(card.resolution?.note ?? "").foregroundStyle(NodStyle.ink))
-    case nil:
-      NodSettledLine("clock", Text("Not decided, \(file) was not changed"))
-    }
-  }
-}

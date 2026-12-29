@@ -2,7 +2,7 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
-import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
+import { AntigravityHome, isGuarded, OWN_RULES, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
@@ -101,7 +101,11 @@ export class AntigravityEngine extends AcpEngine {
     if (this.distrusted) throw this.distrusted;
     const servers = projectServers(start.cwd);
     if (servers) throw new EngineStop({ kind: "engineUnavailable", message: startsServers(servers) });
-    this.running = await this.launch(this.wantsSandbox);
+    // Only a start that is meant for Auto finds Antigravity's own rules, any later one the strict ones.
+    const isForAuto = this.wantsSandbox;
+    this.wantsSandbox = false;
+    this.approvals = "ask";
+    this.running = await this.launch(isForAuto);
     this.rpc = this.running.rpc;
     this.attach(this.running);
     this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? [], (tool, input, text) => this.answers.push({ tool, input, text }));
@@ -127,7 +131,7 @@ export class AntigravityEngine extends AcpEngine {
     const foreign = Object.keys(process.env).filter((name) => /^(GEMINI|GOOGLE_|ANTIGRAVITY|AGY_)/.test(name) && name !== "AGY_CLI_DISABLE_AUTO_UPDATE");
     const rpc = new RpcChild(
       this.program,
-      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox"] : [])],
+      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${OWN_RULES}`] : [])],
       home.empty,
       { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
     );
@@ -601,12 +605,10 @@ export class AntigravityEngine extends AcpEngine {
   private async toAuto(): Promise<string | undefined> {
     if (this.approvals === "auto") return undefined;
     if (this.offersAuto === false) return NO_AUTO;
-    if (!this.running?.isSandboxed) {
-      if (this.active) return "Auto begins with your next message.";
-      await this.reopen(true);
-    }
-    this.offersAuto = (this.choice("mode")?.options ?? []).some(({ value }: Params) => value === "auto");
+    if (!this.running?.isSandboxed && this.active) return "Auto begins with your next message.";
     try {
+      if (!this.running?.isSandboxed) await this.reopen(true);
+      this.offersAuto = (this.choice("mode")?.options ?? []).some(({ value }: Params) => value === "auto");
       if (!this.offersAuto) throw new Error(NO_AUTO);
       await this.switchMode("auto");
       return undefined;
@@ -798,7 +800,7 @@ function mcpCall(tool: string, args: Params): { server: string; tool: string; in
 function shown(tool: string, args: Params, cwd: string): [string, unknown] {
   const mcp = mcpCall(tool, args);
   if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, mcp.input];
-  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd) }];
+  if (tool === "run_command") return ["bash", { command: commandIn(args, cwd), description: args.toolSummary }];
   if (tool === "read_file") return ["read", { path: String(args.Path) }];
   if (EDITS.has(tool)) return ["edit", { path: String(args.Path) }];
   return [tool, args];

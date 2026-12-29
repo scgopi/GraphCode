@@ -2,66 +2,30 @@ import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
 
-/// What Nod thought between two pieces of text.
-struct NodThinking: Equatable, Identifiable {
-  var id: String
-  var text: String
-  var seconds: TimeInterval
+extension NodTranscript.Thought {
+  /// The provider says that it thought, and not what.
+  var isSilent: Bool { text.allSatisfy(\.isWhitespace) }
 
-  /// Everything thought between two pieces of text, once it is worth a line.
-  init?(_ thoughts: [NodTranscript.Thought]) {
-    let finished = thoughts.filter { $0.seconds != nil }
-    guard let first = finished.first else { return nil }
-    id = "thought:\(first.id)"
-    text = finished.map(\.text).filter { !$0.allSatisfy(\.isWhitespace) }
-      .joined(separator: "\n\n")
-    seconds = finished.compactMap(\.seconds).reduce(0, +)
-    guard !text.isEmpty || seconds >= 1 else { return nil }
+  /// One line, as far as it can be seen.
+  var firstWords: String {
+    guard let first = Self.paragraphs(String(text.prefix(1_000))).first else {
+      return Self.words(seconds ?? 0)
+    }
+    return String(first.characters.prefix(200)).split(whereSeparator: \.isNewline)
+      .joined(separator: " ")
   }
-}
 
-/// Smaller and dimmer than an answer, so nobody takes one for the other.
-struct NodThinkingView: View {
-  let thinking: NodThinking
-  let isOpen: Bool
-  let onToggle: () -> Void
+  var paragraphs: [AttributedString] { Self.paragraphs(text) }
 
-  private var title: String {
-    let seconds = Int(thinking.seconds.rounded())
+  static func words(_ seconds: TimeInterval) -> String {
+    let seconds = Int(seconds.rounded())
     return seconds < 1 ? "Thought" : "Thought for \(NodChatPresentation.elapsed(seconds: seconds))"
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if thinking.text.isEmpty {
-        NodFoldLine(text: title).padding(.leading, 18)
-      } else {
-        NodFoldLine(text: title, isOpen: isOpen, onToggle: onToggle)
-        if isOpen {
-          VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-              Text(paragraph)
-            }
-          }
-          .font(.nod(size: 13))
-          .lineSpacing(4)
-          .foregroundStyle(NodStyle.secondary)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: 680, alignment: .leading)
-          .padding(.leading, 20)
-          .padding(.top, 4)
-          .padding(.bottom, 4)
-        }
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var paragraphs: [AttributedString] {
+  private static func paragraphs(_ text: String) -> [AttributedString] {
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return thinking.text.components(separatedBy: "\n\n")
+    return text.components(separatedBy: "\n\n")
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
       .map { text in

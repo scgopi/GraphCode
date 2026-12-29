@@ -634,8 +634,7 @@ extension NodMessageListController {
     case .document: return 72
     case .images: return 300
     case .answerActions: return 22
-    case .step: return 26
-    case .thinking: return 22
+    case .step: return 34
     case .checklist(let list, let isFinished, _):
       return isFinished ? 22 : 24 + CGFloat(list.items.count) * 26
     case .review(let hunks):
@@ -648,16 +647,14 @@ extension NodMessageListController {
 
   private static func estimate(_ item: NodTranscript.Item) -> CGFloat {
     switch item {
-    case .permission(let card): return card.isOpen ? 190 : 22
-    case .conflict(let card): return card.isOpen ? 170 : 22
+    case .permission: return 190
+    case .conflict: return 170
     case .question(let card):
-      guard card.isOpen, let first = card.asked.questions.first else {
-        return CGFloat(card.asked.questions.count) * 22
-      }
+      guard let first = card.asked.questions.first else { return 22 }
       return 150 + CGFloat(first.options.count) * 58
     case .plan(let card): return card.isOpen ? 180 + CGFloat(card.plan.steps.count) * 60 : 22
     case .helpers(let group): return 60 + CGFloat(group.helpers.count) * 37
-    case .hunk, .goalCheck, .mailSent: return 22
+    case .goalCheck: return 22
     default: return 60
     }
   }

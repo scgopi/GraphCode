@@ -408,6 +408,10 @@ public enum NodEvent: Equatable, Sendable {
     public var tool: String
     /// The one-line card title, e.g. `Search "UsageGate"`.
     public var title: String
+    /// What the agent says a command is for. Its claim, so nothing is decided by it.
+    public var purpose: String?
+    /// The whole command, where the title is not all of it.
+    public var command: String?
   }
 
   public struct ToolResult: Codable, Equatable, Sendable {

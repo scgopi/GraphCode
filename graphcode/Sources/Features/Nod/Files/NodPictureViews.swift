@@ -7,7 +7,7 @@ struct NodPicturesView: View {
   var store = NodPictureStore.shared
 
   @Environment(\.nodContentActions) private var actions
-  @State private var width: CGFloat = 860
+  @State private var width = NodTokens.Width.block
   @State private var chosen: Int?
   @State private var showsAll = false
   @FocusState private var isFocused: Bool

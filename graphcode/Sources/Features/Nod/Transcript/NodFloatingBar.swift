@@ -8,8 +8,8 @@ struct NodMessagePart: Equatable {
   var isPrompt: Bool
 }
 
-/// The one set of buttons in the chat, over the list and not in a row: at the right between
-/// a question and its answer, for whichever of the two the pointer is on.
+/// The one set of buttons in the chat, over the list and not in a row: at the right above
+/// the question or above its answer, for whichever of the two the pointer is on.
 @MainActor
 final class NodFloatingBar {
   let host = NSHostingView(rootView: AnyView(EmptyView()))
@@ -73,7 +73,7 @@ extension NodMessageListController {
     let index = table.row(at: NSPoint(x: 1, y: place.y))
     guard rows.indices.contains(index) else { return nil }
     let part = rows[index].part
-    // The buttons of both stand here, so on the way to them nothing changes.
+    // The answer's buttons stand here, so on the way to them, or back, nothing changes.
     if part.isPrompt, let now = model.hovered, now.turn == part.turn,
       place.y > table.rect(ofRow: index).maxY - NodPromptBand.barHeight
     {
@@ -120,7 +120,10 @@ extension NodMessageListController {
   /// Where the buttons may stand: from their usual place to the end of the message.
   private func span(of index: Int, height: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
     let own = table.rect(ofRow: index)
-    if rows[index].part.isPrompt { return (own.maxY - height, own.maxY) }
+    if rows[index].part.isPrompt {
+      let top = own.minY + rows[index].gap - NodPromptBand.barInset - height
+      return (top, top + height)
+    }
     var first = index
     while first > 0, rows[first - 1].part == rows[index].part { first -= 1 }
     let start = table.rect(ofRow: first).minY

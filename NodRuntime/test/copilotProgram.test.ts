@@ -183,6 +183,13 @@ test("planning in Auto, the real Copilot looks around without a question and cha
   expect(c.has("t.txt")).toBe(false);
 });
 
+test("the real Copilot's words for a command are in the log, and the question shows the command", async () => {
+  const c = copilot([shell("touch asked")], undefined, allow, { settings: {} });
+  await go(c);
+  expect(c.of("toolCall")).toMatchObject([{ title: "touch asked", purpose: "try" }]);
+  expect(c.of("permissionAsked")).toMatchObject([{ subject: "touch asked" }]);
+});
+
 describe("the real Copilot in Ask", () => {
   const ask = { settings: { editsInWorktree: "reviewHunks" as const } };
 

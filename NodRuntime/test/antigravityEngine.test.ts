@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { signed } from "../src/carryOn";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { planned } from "../src/antigravityEdits";
 import { geminiModels, planLeft } from "../src/antigravityEngine";
@@ -234,14 +235,14 @@ describe("Nod's folder", () => {
     for (const name of ["config/mcp_config.json", "config/plugins/p", "empty/.agents"]) expect(existsSync(join(path, name))).toBe(false);
   });
 
-  test.each(["antigravity-cli/settings.json", "config/config.json", "nod/hooks.json", "nod/gate.sh", "config/agents"])("%s is looked at before each message", (name) => {
+  test.each(["antigravity-cli/settings.json", "antigravity-cli/auto/settings.json", "config/config.json", "nod/hooks.json", "nod/gate.sh", "config/agents"])("%s is looked at before each message", (name) => {
     const home = new AntigravityHome(join(folder(), "agy"));
     home.prepare();
     writeFileSync(join(home.path, name === "config/agents" ? `${name}/${home.agent}.md` : name), "{}");
     expect(home.problem()).toContain(name);
   });
 
-  test.each(["config/mcp_config.json", "antigravity-cli/mcp_config.json", "config/plugins/p/mcp_config.json", "config/hooks.json", "empty/.agents/mcp_config.json"])("%s must not be there", (name) => {
+  test.each(["config/mcp_config.json", "antigravity-cli/mcp_config.json", "antigravity-cli/auto/mcp_config.json", "antigravity-cli/auto/plugins/p.json", "antigravity-cli/auto/skills/s.md", "config/plugins/p/mcp_config.json", "config/hooks.json", "empty/.agents/mcp_config.json"])("%s must not be there", (name) => {
     const home = new AntigravityHome(join(folder(), "agy"));
     home.prepare();
     put(join(home.path, name), servers);
@@ -356,7 +357,7 @@ describe("what it may do", () => {
     const other = folder("it's other ");
     const turn = new Function(`return async ({ tool, say, cwd }) => {
       await tool("c0", "run_command", { CommandLine: "npm test", Cwd: cwd });
-      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd });
+      await tool("c1", "run_command", { CommandLine: "npm test", Cwd: cwd, toolSummary: "Check it" });
       await tool("c2", "run_command", { CommandLine: "npm test", Cwd: ${JSON.stringify(other)} });
       say("done");
     }`)() as AgyStandIn["turn"];
@@ -364,6 +365,7 @@ describe("what it may do", () => {
     const asked = `cd '${other.replaceAll("'", `'\\''`)}' && npm test`;
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test", asked]);
     expect(c.of("toolCall").map(({ title }) => title)).toEqual(["npm test", "npm test", expect.stringContaining("cd '")]);
+    expect(c.of("toolCall").map(({ purpose }) => purpose)).toEqual([undefined, "Check it", undefined]);
   });
 
   test("a call of another conversation gets nothing", async () => {
@@ -654,6 +656,8 @@ describe("a turn", () => {
 describe("its own Auto", () => {
   const auto = { settings: { editsInWorktree: "auto" as const } };
   const starts = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ started }) => started.includes("--sandbox"));
+  /** The rules each start found: Nod's strict ones, or Antigravity's own. */
+  const rules = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ settings }) => settings.toolPermission ?? (settings.permissions ? "?" : "own"));
   const modes = (c: ReturnType<typeof agy>) => c.sent("session/set_config_option").filter(({ configId }) => configId === "mode").map(({ value }) => value);
 
   test("decides in the place of the person, in its sandbox, and its edits are kept to be undone", async () => {
@@ -751,6 +755,7 @@ describe("its own Auto", () => {
     await c.say("again");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm run slow", "npm test", "npm test"]);
     expect([starts(c), modes(c)]).toEqual([[false, true, false], ["auto", "default"]]);
+    expect(rules(c)).toEqual(["strict", "own", "strict"]);
     expect(c.sent("session/resume").map(({ sessionId }) => sessionId)).toEqual(Array(2).fill(c.sent("session/prompt")[0].sessionId));
     expect(c.of("failure")).toEqual([]);
   });
@@ -810,8 +815,38 @@ describe("its own Auto", () => {
     const c = agy({ offersAuto: true, refusesAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, allow, auto);
     await said(c);
     expect([starts(c), modes(c)]).toEqual([[false, true, false], ["auto"]]);
+    expect(rules(c)).toEqual(["strict", "own", "strict"]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("not rolled out")]);
+  });
+
+  test("where it does not start in Auto, the chat goes on in Ask with the strict rules", async () => {
+    const c = await said(agy({ offersAuto: true, breaksInAuto: true, turn: ({ tool, say }) => (say("hi"), tool("c1", "run_command", { CommandLine: "npm test" })) }, allow, auto));
+    expect(rules(c)).toEqual(["strict", "own", "strict"]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    expect(c.of("failure")).toHaveLength(1);
+  });
+
+  test("after a lost program a chat in Auto starts with the strict rules first", async () => {
+    const c = agy({ offersAuto: true, turn: ({ say }, index) => (index === 0 ? process.exit(1) : say("back")) }, {}, auto);
+    await said(c);
+    await c.say("again");
+    expect(rules(c)).toEqual(["strict", "own", "strict", "own"]);
+  });
+
+  test("a file that controls what runs, or holds settings, is the person's to allow, once", async () => {
+    const files = [".git/hooks/pre-commit", ".vscode/tasks.json", "../.claude/settings.json", join(homedir(), ".gemini/settings.json"), join(homedir(), ".graphcode/settings.json")];
+    const turn = new Function(`return async ({ tool, say, cwd }) => {
+      for (const [i, file] of ${JSON.stringify(files)}.entries()) say(await tool("c" + i, "write_file", { Path: file.startsWith("/") ? file : cwd + "/" + file, Content: "x\\n", Overwrite: true }));
+    }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "ask" } }));
+    expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual(Array(files.length).fill(expect.stringContaining("controls what runs")));
+    const never = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "never" } }));
+    expect(never.of("permissionAsked")).toHaveLength(2);
+    const allowed = await said(agy({ offersAuto: true, turn: ({ tool, cwd }) => tool("c1", "write_file", { Path: `${cwd}/.vscode/x.json`, Content: "x\n", Overwrite: true }, { write: { [`${cwd}/.vscode/x.json`]: "x\n" } }) }, { ...allow, hunk: () => undefined }, auto));
+    expect(allowed.of("permissionAsked")).toHaveLength(1);
+    expect(allowed.of("hunkStaged")).toMatchObject([{ file: ".vscode/x.json", autoAccepted: true }]);
   });
 
   test("a chat can go back to a message from before Auto", async () => {
