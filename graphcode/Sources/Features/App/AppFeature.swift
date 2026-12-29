@@ -308,7 +308,7 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> { HostGuard(base: online) }
+  var body: some ReducerOf<Self> { SideFilePageEnd(base: HostGuard(base: online)) }
 
   @ReducerBuilder<State, Action>
   private var online: some ReducerOf<Self> {
