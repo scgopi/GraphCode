@@ -296,6 +296,9 @@ final class NodSetupModel {
     case .keychain(let status):
       return "The Keychain did not take the sign-in (\(status)). Try again."
     case .busy: return "Another sign-in is still running. Try again in a minute."
+    case .refused("time"):
+      return "The clock of this Mac is wrong, so the sign-in cannot be checked. "
+        + "Set the time in System Settings, then try again."
     case .refused(let code): return "OpenAI refused the sign-in (\(code))."
     case .signedOut, .ended, nil: return "The sign-in did not work. Try again."
     }

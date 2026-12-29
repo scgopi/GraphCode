@@ -82,6 +82,14 @@ struct NodChatGPTTests {
       #expect(model.chatGPTPhase == .failed(NodSetupModel.describe(chatGPT: ChatGPTError.declined)))
       #expect(!model.showsPlanNote && !model.isSignedIn(.codex))
 
+      chatGPT.answer = .failure(.refused("time"))
+      model.startChatGPTSignIn()
+      await model.waitForChatGPTSignIn()
+      guard case .failed(let words) = model.chatGPTPhase, words.contains("clock") else {
+        Issue.record("a wrong clock is not named")
+        return
+      }
+
       chatGPT.isWaiting = true
       model.startChatGPTSignIn()
       while model.chatGPTPhase == .opening { try await Task.sleep(for: .milliseconds(5)) }
