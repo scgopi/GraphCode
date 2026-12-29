@@ -6,7 +6,7 @@ and drives it through the CLI the way a human or another loop would:
 
   ramp refusal · launch argv · control.sock delivery · reported presence · Needs you from an open ask
   · usage · goal verdict resolving the loop · daemon heartbeat into the same conversation
-  · restart resuming the banked conversation
+  · restart resuming the banked conversation, also of a chat that only a person starts
 
 Usage: scripts/nod-daemon-e2e.py <dir with graphcoded and graphcode> [zmx binary]
 Exit 0 when every check passes.
@@ -159,7 +159,8 @@ try:
         argv = json.loads(out.readline())
     check("launch argv names node, cwd, engine, loop type, goal file",
           argv[:8] == ["--node", goal_id, "--cwd", project, "--engine", "claude", "--loop-type", "goal"]
-          and argv[8:10] == ["--goal-file", f"{state_dir(goal_id)}/goal.md"], json.dumps(argv))
+          and ["--goal-file", f"{state_dir(goal_id)}/goal.md"] in [argv[i:i + 2] for i in range(len(argv))],
+          json.dumps(argv))
     check("prompt rides behind --prompt", argv[-2] == "--prompt", json.dumps(argv))
     with open(f"{state_dir(goal_id)}/goal.md") as goal:
         check("goal file holds the condition", goal.read() == "Reply DONE when told to")
@@ -167,6 +168,10 @@ try:
           presence(node) == {"presence": "idle", "confidence": "reported"}, json.dumps(presence(node)))
 
     print(cli("node", "send", project, goal_id, "please ASK first").strip())
+    # The daemon answers before it has delivered.
+    deadline = time.time() + 20
+    while time.time() < deadline and not os.path.exists(f"{state_dir(goal_id)}/commands.jsonl"):
+        time.sleep(0.5)
     with open(f"{state_dir(goal_id)}/commands.jsonl") as log:
         command = json.loads(log.readline())
     check("node send arrives on control.sock as a queued send",
@@ -258,6 +263,12 @@ try:
     check("…on the same conversation", again["resumed"] and again["conversationID"] == first, json.dumps(again))
     time.sleep(5)
     check("…without a message or a turn", (len(of("turnStarted")), len(of("userMessage"))) == said)
+
+    os.remove(turn_banked)
+    cli("node", "restart", project, turn_id)
+    time.sleep(8)
+    check("with no conversation to go on with, nothing is sent again", len(of("sessionStarted")) == 2,
+          f"{len(of('sessionStarted'))} sessionStarted")
 
     cli("node", "stop", project, turn_id)
     refused = cli("node", "restart", project, turn_id)

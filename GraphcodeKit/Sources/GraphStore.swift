@@ -3895,7 +3895,7 @@ public actor GraphStore {
     for composite in live where composite.loopType == .composite {
       await runInSubGraph(composite.id, .restartSessions, broadcastErrors: false)
     }
-    let loops = live.filter { $0.loopType != .composite }
+    let loops: [LoopNode] = live.filter { $0.loopType != .composite }
     await restart(loops, asleep: await chatsAsleep(among: loops))
   }
 
