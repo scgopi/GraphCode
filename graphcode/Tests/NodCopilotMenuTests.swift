@@ -41,23 +41,36 @@ struct NodCopilotMenuTests {
     #expect(
       menu.newest.map(\.id) == [
         "claude-opus-5.5", "claude-fable-5.1", "gpt-6-sol", "claude-sonnet-5", "gpt-6-astra",
-        "grok-4.5", "kimi-k3", "gpt-6-luna", "gemini-3.8-flash", "mai-code-1.1-flash",
+        "grok-4.5", "kimi-k3", "kimi-k2.7-code", "gpt-6-luna", "gemini-3.8-flash",
+        "mai-code-1.1-flash",
       ])
     #expect(
       menu.older.map(\.id) == [
         "claude-opus-5", "claude-opus-4.8", "claude-opus-4.8-fast", "claude-opus-4.7",
         "claude-fable-5", "gpt-5.6-sol", "claude-sonnet-4.6", "gpt-5.6-terra", "gpt-5.5",
-        "gpt-5.4", "gpt-5.3-codex", "kimi-k2.7-code", "gpt-5.6-luna", "gemini-3.7-flash",
+        "gpt-5.4", "gpt-5.3-codex", "gpt-5.6-luna", "gemini-3.7-flash",
         "gemini-3.6-flash", "gemini-3.5-flash", "claude-haiku-4.5", "gpt-5.4-mini", "gpt-5-mini",
       ])
   }
 
   @Test
-  func aLineBehindItsMakersNewestNumberIsOlder() {
+  func onlyTheThreeHighestLinesOfAMakerAreNewest() {
     let makers = menu("gpt-5.9", "gpt-5.3-codex", "gpt-10-sol", "gpt-9-luna", "grok-4", "nova")
-    #expect(makers.newest.map(\.id) == ["gpt-10-sol", "grok-4"])
-    #expect(makers.older.map(\.id) == ["gpt-5.9", "gpt-5.3-codex", "nova", "gpt-9-luna"])
-    #expect(menu("gpt-5.5", "gpt-5.3-codex").older.isEmpty, "one main number, whatever follows")
+    #expect(makers.newest.map(\.id) == ["gpt-5.9", "gpt-10-sol", "grok-4", "gpt-9-luna"])
+    #expect(makers.older.map(\.id) == ["gpt-5.3-codex", "nova"])
+    // Of equal versions the more powerful one.
+    let equal = menu("claude-haiku-5", "claude-sonnet-5", "claude-opus-5.0", "claude-fable-5")
+    #expect(equal.older.map(\.id) == ["claude-haiku-5"])
+  }
+
+  @Test
+  func theOthersStayOnTopOnTheDayOfAnOpus6() {
+    let today = NodModelCatalog.models(for: .copilotSDK)
+    let menu = NodCopilotMenu(today + Self.models(["claude-opus-6"]))
+    #expect(
+      menu.newest.map(\.id).filter { $0.hasPrefix("claude") }
+        == ["claude-opus-6", "claude-fable-5.1", "claude-sonnet-5"])
+    #expect(menu.older.first?.id == "claude-opus-5.5")
   }
 
   @Test
