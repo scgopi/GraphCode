@@ -21,6 +21,10 @@ struct NodWindowSettlesTests {
       super.updateConstraintsIfNeeded()
     }
 
+    /// The sizes in a test hold on a screen of any size: macOS fits a window to its screen when
+    /// it is shown, and the runners have one of 1024 by 768.
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+
     /// Past `most` the window stays as it is, so that a fault is a failed test and not the end
     /// of the test host.
     override func setFrame(_ frame: NSRect, display: Bool) {

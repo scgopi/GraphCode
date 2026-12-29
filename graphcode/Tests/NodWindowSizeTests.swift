@@ -99,7 +99,7 @@ struct NodWindowSizeTests {
       ? NSHostingController(
         rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
       : NSHostingController(rootView: Root(store: store))
-    let window = NSWindow(contentViewController: controller)
+    let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
     if isAlone {
       window.styleMask = .borderless
