@@ -69,7 +69,7 @@ export async function decideAutomatically(
   if (risk) return byRule("ask", risk);
   const read = kind === "shell" ? routineRead(subject, request) : undefined;
   if (read) return byRule("allow", `By rule, it only reads: ${read}.`);
-  if (kind === "shell" && isPassedOn && isHarmless(inScratch.rest, request)) {
+  if (kind === "shell" && isPassedOn && !inScratch.bringsIn && isHarmless(inScratch.rest, request)) {
     return byRule("allow", "By rule, it changes only this chat's temporary folder.");
   }
   if (kind === "editOutsideWorktree" && request.scratch && isInScratch(request.scratch, subject) && !isProtected(relative(request.scratch, subject))) {

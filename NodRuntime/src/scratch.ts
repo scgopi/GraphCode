@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { expandWildcards, isPrivatePath, looseWords, placedWords } from "./privatePlaces";
+import { expandWildcards, isPrivatePath, looseWords, placedWords, realOf } from "./privatePlaces";
 import { installed, readsOf, type ReadContext } from "./routineReads";
 import { plainParts, type Part, type Word } from "./shellLine";
 
@@ -76,6 +76,8 @@ export interface ScratchLine {
   rest: string;
   /** The same with its outputs: what it writes to a file may run later, so none of its words is only text. */
   told: string;
+  /** It may copy something from outside the project into the folder, which is for the judge. */
+  bringsIn: boolean;
   /** Where its output goes, all of it in the folder. */
   outputs: string[];
 }
@@ -130,6 +132,23 @@ function withoutOutputs(line: string, scratch: string): { rest: string; outputs:
     }
   }
   return quote ? undefined : { rest, outputs };
+}
+
+/** Whether all that these parts name, and what it is a link to, lies in the worktree or in the folder. */
+function namesOnlyOurs(parts: Part[], scratch: string, context: ReadContext): boolean {
+  const at = context.cwd ?? context.worktree;
+  const roots = [context.worktree, scratch].map(realOf);
+  const isOurs = (text: string) => {
+    if (text === nowhere) return true;
+    const path = realOf(resolve(at, text));
+    return roots.some((root) => path === root || path.startsWith(root + sep));
+  };
+  return parts.every(({ words }) =>
+    words.slice(1).every(({ text, isOpen }) => {
+      if (text.startsWith("-")) return !text.includes("/") || isOurs(text.slice(text.indexOf("/")));
+      return isOpen ? (expandWildcards(resolve(at, text))?.every(isOurs) ?? false) : isOurs(text);
+    }),
+  );
 }
 
 /** What a program that writes changes, when all of it lies in the folder. */
@@ -212,7 +231,9 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
     if (!isTee({ words })) told = without(told);
   }
   const outputs = [...written.outputs, ...tees].map(({ path }) => path);
-  return changed.length === 0 && outputs.length === 0 ? undefined : { rest, told, outputs };
+  const isCopy = ({ words }: Part) => /(^|\/)cp$/.test(words[0]!.text);
+  const copying = (parts ?? []).filter((part) => isCopy(part) || (outputs.length > 0 && !changed.includes(part)));
+  return changed.length === 0 && outputs.length === 0 ? undefined : { rest, told, outputs, bringsIn: !namesOnlyOurs(copying, scratch, context) };
 }
 
 const passesOn = new Set("true cat head tail grep egrep fgrep ls wc du df ps pgrep uniq sort diff cmp git find".split(" "));

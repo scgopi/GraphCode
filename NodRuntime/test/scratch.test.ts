@@ -120,6 +120,26 @@ describe("what a rule allows in it", () => {
     expect(await answer(`rm -rf ${scratch}/d`, { env: { PATH: "relative" } })).toBe("ask");
   });
 
+  test("a copy of what lies outside the project is for the judge", async () => {
+    const { root, worktree, scratch, answer } = place();
+    mkdirSync(join(root, "work-other"));
+    for (const path of ["home/doc.txt", "work-other/a.txt"]) writeFileSync(join(root, path), "words\n");
+    symlinkSync(join(root, "home/doc.txt"), join(worktree, "far.txt"));
+    symlinkSync(join(root, "home/doc.txt"), join(scratch, "far.txt"));
+    symlinkSync(worktree, join(root, "same"));
+    mkdirSync(join(root, "home/deep"));
+    symlinkSync(join(root, "home/deep"), join(worktree, "deep"));
+    const wanted: [Answer, string[]][] = [
+      ["judge", ["cp ~/doc.txt S/x", "cp a.txt ~/doc.txt S/x", "cp W-other/a.txt S/x", "cp far.txt S/x", "cp S/far.txt S/x", "cp src/../a.txt S/x", "/bin/cp ~/doc.txt S/x", "rm S/b.txt; cp ~/doc.txt S/x"]],
+      ["judge", ["cat ~/doc.txt > S/x", "cat ~/doc.txt | tee S/x", "cat a.txt; cat ~/doc.txt >> S/x", "grep o ~/doc.txt > S/x", "cat far.txt > S/x", "cat f*.txt > S/x", "cat ~/d*.txt > S/x", "cat ../home/doc.txt > S/x", "cat deep/../doc.txt > S/x", "grep --file=W-other/a.txt a.txt > S/x", "rm S/b.txt; cat ~/doc.txt > S/x"]],
+      ["allow", ["cp W/a.txt S/x", "cat W/a.txt > S/x", "cat a* > S/x", "cat S/b.txt > S/x", "grep o a.txt /dev/null > S/x", "cat ~/doc.txt", "rm S/b.txt; cat ~/doc.txt", "rm S/far.txt; cat a.txt > S/x"]],
+    ];
+    for (const [decision, lines] of wanted) for (const line of lines) expect([line, await answer(line.replace(/S\/|W/g, (name) => (name === "W" ? worktree : `${scratch}/`)))]).toEqual([line, decision]);
+    expect(await answer(`cp a.txt ${scratch}/x`, { worktree: join(root, "same") })).toBe("allow");
+    expect(await answer(`cp doc.txt ${scratch}/x`, { cwd: join(root, "home") })).toBe("judge");
+    expect(await answer(`cat doc.txt > ${scratch}/x`, { cwd: join(root, "home") })).toBe("judge");
+  });
+
   test("an edit, but not over a link or of a file that sets what runs", async () => {
     const { scratch, answer } = place();
     const edit = (path: string) => answer(path, { kind: "editOutsideWorktree" });
