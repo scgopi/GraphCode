@@ -7,6 +7,7 @@ import { openGate } from "../src/antigravityGate";
 import { AntigravityHome, projectServers } from "../src/antigravityHome";
 import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
+import { RpcChild } from "../src/rpc";
 import { NodRuntime } from "../src/runtime";
 import { besidePricing, chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -84,7 +85,7 @@ describe("before Antigravity is told anything", () => {
     const [{ cwd, mcpServers, _meta }] = c.sent("session/new");
     expect(cwd).toBe(c.cwd);
     expect(mcpServers.map(({ name }: { name: string }) => name)).toEqual(["graphcode"]);
-    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*PROJECT WORDS[^]*theirs/);
+    expect(_meta.antigravity.systemPrompt.append).toMatch(/BRIEFING[^]*do not mention a hook[^]*PROJECT WORDS[^]*theirs/);
     expect(c.sent("session/set_config_option")[0]).toMatchObject({ configId: "model", value: "gemini-4-hydrogen" });
   });
 
@@ -529,7 +530,32 @@ describe("a turn", () => {
     expect(heard).toEqual([{ action: "accept", content: { q1: "2", q2: ["1"], q2_other: "my own" } }, { action: "cancel" }]);
   });
 
-  test("a stop ends the program's commands, also when the program is gone", async () => {
+  test("the chat shows what Nod's own tools answered, each its own", async () => {
+    const c = agy({ turn: async ({ tool, say }) => {
+      const call = (id: string, ToolName: string, server: number) => tool(id, "call_mcp_tool", { ServerName: "graphcode", ToolName, Arguments: {} }, { server });
+      const heard = await Promise.all([call("c1", "one", 900), call("c2", "two", 600), call("c3", "three", 300)]);
+      await tool("c4", "run_command", { CommandLine: "x" }, { output: "" });
+      say(heard.join("|"));
+    } }, allow);
+    await said(c);
+    const outputs = Object.fromEntries(c.of("toolResult").map(({ callID, output }) => [callID, output]));
+    expect(outputs).toEqual({ c1: "There is no tool one.", c2: "There is no tool two.", c3: "There is no tool three.", c4: "" });
+  });
+
+  test("on Auto the question says that Auto cannot judge with Antigravity", async () => {
+    const c = agy({ turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch a" }) }, allow, { settings: { editsInWorktree: "auto" } });
+    await said(c);
+    expect(c.of("permissionAsked")[0]?.reason).toBe("With Antigravity, Auto asks you about everything that no fixed rule settles.");
+  });
+
+  const { leave } = AntigravityHome.prototype;
+  afterEach(() => { AntigravityHome.prototype.leave = leave; });
+
+  test.each([
+    ["", leave],
+    [" and its folder cannot be tidied", () => { throw new Error("EACCES"); }],
+  ])("a stop ends the program's commands, also when the program is gone%s", async (_, leaving) => {
+    AntigravityHome.prototype.leave = leaving;
     const c = agy({ turn: async ({ tool, cwd, sleep }) => {
       await tool("c1", "run_command", { CommandLine: "x" });
       const { spawn } = await import("node:child_process");
@@ -545,6 +571,23 @@ describe("a turn", () => {
     const isRunning = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
     await until(() => !isRunning(), 8000);
   }, 20_000);
+
+  test("the gate stops listening also when the program cannot be closed", async () => {
+    const { close } = RpcChild.prototype;
+    RpcChild.prototype.close = async function () {
+      await close.call(this);
+      throw new Error("EPIPE");
+    };
+    try {
+      const c = await said(agy());
+      const url = c.received()[0].env.NOD_GATE_URL as string;
+      expect((await fetch(url)).status).toBeGreaterThan(0);
+      await c.engine.close().catch(() => {});
+      await expect(fetch(url)).rejects.toThrow();
+    } finally {
+      RpcChild.prototype.close = close;
+    }
+  });
 
   test("goes back to an earlier message in a copy, and to the first in a new conversation", async () => {
     const c = await said(agy({ turn: ({ say, text }) => say(`re ${text}`) }));
@@ -621,16 +664,155 @@ describe("only the person starts a turn", () => {
     expect(again.messages()).toEqual([]);
   });
 
-  test("only a command that is still the same process is ended", async () => {
+  const lastPath = process.env.PATH;
+  afterEach(() => { process.env.PATH = lastPath; });
+  const ps = (script: string) => {
+    const at = folder();
+    writeFileSync(join(at, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    process.env.PATH = `${at}:${lastPath}`;
+  };
+  const isRunning = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+
+  test.each([["at once", 'exec /bin/ps "$@"'], ["late", 'sleep 4; exec /bin/ps "$@"']])("only a command that is still the same process is ended, when ps answers %s", async (_, script) => {
     const [same, other] = [Bun.spawn(["sleep", "30"]), Bun.spawn(["sleep", "30"])];
     const commands = new Commands(-1);
-    (commands as any).known = [{ pid: same.pid, at: Date.now() }, { pid: other.pid, at: Date.now() - 60_000 }];
-    await commands.end();
+    (commands as any).known = [{ pid: same.pid, begun: process.uptime() }, { pid: other.pid, begun: process.uptime() - 60 }];
+    ps(script);
+    expect(await commands.end()).toBe(true);
     expect(await same.exited).not.toBe(0);
     expect(other.exitCode).toBeNull();
     expect(other.signalCode).toBeNull();
     other.kill();
+  }, 20_000);
+
+  test.each([
+    ["fails at first", 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; exit 1; fi; exec /bin/ps "$@"'],
+    ["says nothing at first", 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; exit 0; fi; exec /bin/ps "$@"'],
+    ["leaves out Nod at first", 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; echo "1 0 05:00"; exit 0; fi; exec /bin/ps "$@"'],
+    ["starts late", 'sleep 4; exec /bin/ps "$@"'],
+  ])("the commands of a program that is gone are ended when ps %s", async (_, script) => {
+    const at = folder();
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/pid; wait`]);
+    const commands = new Commands(program.pid);
+    commands.watch();
+    await until(() => (commands as any).known.length > 0, 5000);
+    program.kill("SIGKILL");
+    await program.exited;
+    ps(script);
+    expect(await commands.end()).toBe(true);
+    const pid = Number(readFileSync(join(at, "pid"), "utf8"));
+    try {
+      await until(() => !isRunning(pid), 3000);
+    } finally {
+      if (isRunning(pid)) process.kill(pid, "SIGKILL");
+    }
+  }, 30_000);
+
+  test.each([
+    ["at first", true, 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; ODD; else /bin/ps "$@"; fi'],
+    ["always", false, "ODD"],
+    ["always, as for every process", false, "ALL"],
+  ])("a command that ps gives an age of a million years %s is ended: %s", async (_, isEnded, script) => {
+    const at = folder();
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/pid; wait`]);
+    await until(() => existsSync(join(at, "pid")) && readFileSync(join(at, "pid"), "utf8") !== "", 5000);
+    const pid = Number(readFileSync(join(at, "pid"), "utf8"));
+    const odd = `/bin/ps "$@" | sed 's/^\\( *${pid} .* \\)[^ ]*$/\\1441077234-00:18:40/'`;
+    ps(script.replace("ODD", odd).replace("ALL", `/bin/ps "$@" | sed 's/[^ ]*$/441077234-00:18:40/'`));
+    const commands = new Commands(program.pid);
+    commands.watch();
+    await (commands as any).newest;
+    program.kill("SIGKILL");
+    await program.exited;
+    try {
+      expect(await commands.end()).toBe(isEnded);
+      if (isEnded) await until(() => !isRunning(pid), 3000);
+      else expect(isRunning(pid)).toBe(true);
+    } finally {
+      if (isRunning(pid)) process.kill(pid, "SIGKILL");
+    }
+  }, 20_000);
+
+  test.each([["an hour forward", 3_600_000], ["an hour back", -3_600_000]])("a clock set %s changes nothing for the commands of a program", async (_, step) => {
+    const at = folder();
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/pid; wait`]);
+    const commands = new Commands(program.pid);
+    commands.watch();
+    await until(() => (commands as any).known.length > 0, 5000);
+    program.kill("SIGKILL");
+    await program.exited;
+    const { now } = Date;
+    Date.now = () => now() + step;
+    try {
+      expect(await commands.end()).toBe(true);
+    } finally {
+      Date.now = now;
+    }
+    await until(() => !isRunning(Number(readFileSync(join(at, "pid"), "utf8"))), 3000);
+  }, 20_000);
+
+  test("a command that no ps has shown is not taken for none", async () => {
+    const program = Bun.spawn(["sleep", "30"]);
+    ps("exit 1");
+    const commands = new Commands(program.pid);
+    commands.watch();
+    expect(await commands.end(100)).toBe(false);
+    ps('exec /bin/ps "$@"');
+    const seen = new Commands(program.pid);
+    seen.watch();
+    expect(await seen.end()).toBe(true);
+    program.kill();
   });
+
+  test.each([["from the start", false], ["after a command it had seen", true]])("a command is not taken for ended when ps fails %s until the program is gone", async (_, seesOne) => {
+    const at = folder();
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/first; while [ ! -e ${at}/go ]; do sleep 0.05; done; sleep 61 & echo $! > ${at}/pid; wait`]);
+    const commands = new Commands(program.pid, 100);
+    if (seesOne) {
+      commands.watch();
+      await until(() => (commands as any).known.length > 0, 5000);
+      commands.pause();
+      await (commands as any).newest;
+    }
+    ps("exit 1");
+    commands.watch();
+    writeFileSync(join(at, "go"), "");
+    await until(() => existsSync(join(at, "pid")) && readFileSync(join(at, "pid"), "utf8") !== "", 5000);
+    await Bun.sleep(500);
+    program.kill("SIGKILL");
+    await program.exited;
+    ps('exec /bin/ps "$@"');
+    await Bun.sleep(700);
+    const [first, second] = ["first", "pid"].map((name) => Number(readFileSync(join(at, name), "utf8")));
+    try {
+      expect(await commands.end()).toBe(false);
+      expect(isRunning(second!)).toBe(true);
+      expect(isRunning(first!)).toBe(!seesOne);
+    } finally {
+      for (const pid of [first!, second!]) if (isRunning(pid)) process.kill(pid, "SIGKILL");
+    }
+  }, 20_000);
+
+  test("the chat says that a command may still run when ps never answers", async () => {
+    const c = agy({ turn: async ({ tool, cwd, sleep }) => {
+      await tool("c1", "run_command", { CommandLine: "x" });
+      const { spawn } = await import("node:child_process");
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(`${cwd}/pid`, String(spawn("sleep", ["60"], { stdio: "ignore" }).pid));
+      await sleep(2500);
+      process.kill(process.pid, "SIGKILL");
+    } }, allow, { patienceMs: 1500 });
+    await c.runtime.start("go");
+    await until(() => c.has("pid"), 5000);
+    await Bun.sleep(1500);
+    ps("exit 1");
+    await c.runtime.whenIdle();
+    await until(() => c.of("failure").length > 1, 8000);
+    expect(c.of("failure")[1]?.message).toContain("could not find out whether a command it started still runs");
+    const pid = Number(c.read("pid"));
+    expect(isRunning(pid)).toBe(true);
+    process.kill(pid, "SIGKILL");
+  }, 20_000);
 
   test("Nod's folder is open to nobody else, also one that was", () => {
     const path = join(folder(), "agy");

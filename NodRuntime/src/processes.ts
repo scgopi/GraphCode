@@ -3,7 +3,14 @@ import { execFile } from "node:child_process";
 interface Row {
   pid: number;
   parent: number;
-  seconds: number;
+  /** Undefined when `ps` cannot say. */
+  seconds?: number;
+}
+
+interface Look {
+  all: Row[];
+  /** The age of this process. Against it an age means the same whatever the clock was set to. */
+  own?: number;
 }
 
 /** `[[dd-]hh:]mm:ss`, which every `ps` prints. */
@@ -12,15 +19,35 @@ export function elapsedSeconds(text: string): number {
   return clock!.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86_400;
 }
 
+/**
+ * On Linux `ps` gives a process that began while it looked an age of a million years, and in a
+ * container with an uptime of its own it can give that to all of them.
+ */
+function ageOf(etime: string): number | undefined {
+  const seconds = elapsedSeconds(etime);
+  return seconds > 100 * 365 * 86_400 ? undefined : seconds;
+}
+
 const startedAt = Date.now() - process.uptime() * 1000;
 /** Every `ps` that may be in the answer of another one: they are no part of a command. */
 const ownLooks = new Set<number | undefined>();
 let looking = 0;
 
+/** Undefined when `ps` gave no answer. A good one always has this process in it. */
+async function look(): Promise<Look | undefined> {
+  let all = await rows();
+  for (let again = 0; again < 3 && all.some(({ seconds }) => seconds === undefined); again++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    all = await rows();
+  }
+  const own = all.find(({ pid }) => pid === process.pid);
+  return own && { all, own: own.seconds };
+}
+
 function rows(): Promise<Row[]> {
   looking += 1;
   return new Promise((resolve) => {
-    const ps = execFile("ps", ["-axo", "pid=,ppid=,etime="], (error, out) => {
+    const ps = execFile("ps", ["-axo", "pid=,ppid=,etime="], { timeout: 10_000 }, (error, out) => {
       const own = new Set(ownLooks);
       looking -= 1;
       if (looking === 0) ownLooks.clear();
@@ -28,7 +55,7 @@ function rows(): Promise<Row[]> {
       resolve(
         out.split("\n").flatMap((line) => {
           const [pid, parent, etime] = line.trim().split(/\s+/);
-          return pid && parent && etime && !own.has(Number(pid)) ? [{ pid: Number(pid), parent: Number(parent), seconds: elapsedSeconds(etime) }] : [];
+          return pid && parent && etime && !own.has(Number(pid)) ? [{ pid: Number(pid), parent: Number(parent), seconds: ageOf(etime) }] : [];
         }),
       );
     });
@@ -38,18 +65,17 @@ function rows(): Promise<Row[]> {
 
 /** What this process started, directly or not, no earlier than `since`. */
 async function startedSince(since: number, root: number): Promise<number[]> {
-  const asked = Date.now();
-  const all = await rows();
-  // On a busy Mac `ps` starts late or answers late. The age it gives this process says when it looked.
-  const age = all.find((row) => row.pid === process.pid)?.seconds ?? 0;
-  const looked = Math.min(Date.now(), Math.max(asked, startedAt + age * 1000));
-  const oldest = (looked - since) / 1000 + 1;
+  const seen = await look();
+  if (seen?.own === undefined) return [];
+  const { all, own } = seen;
+  // Of the two readings of now the earlier one: a clock that was set must not make older processes look new.
+  const oldest = (Math.min(Date.now(), startedAt + own * 1000) - since) / 1000 + 1;
   const found: number[] = [];
   const visit = (parent: number) => {
     for (const row of all) {
       if (row.parent !== parent) continue;
       visit(row.pid);
-      if (row.seconds <= oldest) found.push(row.pid);
+      if (row.seconds !== undefined && row.seconds <= oldest) found.push(row.pid);
     }
   };
   visit(root);
@@ -83,7 +109,8 @@ export async function stopProcessesSince(since: number, root = process.pid): Pro
 
 interface Started {
   pid: number;
-  at: number;
+  /** In seconds after this process. */
+  begun: number;
 }
 
 /**
@@ -93,13 +120,17 @@ interface Started {
 export class Commands {
   private known: Started[] = [];
   private timer?: ReturnType<typeof setInterval>;
+  /** Commands may run that no `ps` has shown yet. */
+  private isBlind = false;
+  private newest: Promise<void> = Promise.resolve();
 
   constructor(private readonly root: number, private readonly everyMs = 1000) {}
 
   watch(): void {
     if (this.timer) return;
-    void this.look();
-    this.timer = setInterval(() => void this.look(), this.everyMs);
+    this.isBlind = true;
+    this.newest = this.look();
+    this.timer = setInterval(() => (this.newest = this.look()), this.everyMs);
     this.timer.unref();
   }
 
@@ -108,36 +139,63 @@ export class Commands {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = undefined;
-    void this.look();
+    this.newest = this.look();
   }
 
   private async look(): Promise<void> {
-    const now = Date.now();
-    const all = await rows();
+    const seen = await look();
+    if (seen?.own === undefined) {
+      this.isBlind = true;
+      return;
+    }
+    const { all, own } = seen;
+    let isUnsure = false;
     const visit = (parent: number) => {
       for (const { pid, parent: of, seconds } of all) {
         if (of !== parent) continue;
-        if (!this.known.some((one) => one.pid === pid)) this.known.push({ pid, at: now - seconds * 1000 });
+        if (seconds === undefined) isUnsure = true;
+        else if (!this.known.some((one) => one.pid === pid)) this.known.push({ pid, begun: own - seconds });
         visit(pid);
       }
     };
     visit(this.root);
+    // Once the program is gone, its commands have another parent and are not found here.
+    if (isUnsure) this.isBlind = true;
+    else if (all.some(({ pid }) => pid === this.root)) this.isBlind = false;
   }
 
-  /** Ends what is still running of them. */
-  async end(): Promise<void> {
+  /** Ends what is still running of them. False when `ps` did not say, so one may go on. */
+  async end(patienceMs = 10_000): Promise<boolean> {
     clearInterval(this.timer);
     this.timer = undefined;
+    await this.newest;
+    const until = performance.now() + patienceMs;
     const left = async () => {
-      const now = Date.now();
-      const running = new Map((await rows()).map(({ pid, seconds }) => [pid, now - seconds * 1000]));
-      // A pid is given out again: the time it began at tells the two apart.
-      return this.known.filter(({ pid, at }) => running.has(pid) && Math.abs(running.get(pid)! - at) < 3000).map(({ pid }) => pid);
+      let seen = await look();
+      while (!seen && performance.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        seen = await look();
+      }
+      if (!seen) return undefined;
+      const { all, own } = seen;
+      return this.known.filter(({ pid, begun }) => {
+        const row = all.find((one) => one.pid === pid);
+        if (!row) return false;
+        if (own === undefined || row.seconds === undefined) {
+          this.isBlind = true;
+          return false;
+        }
+        // A pid is given out again: the time it began at tells the two apart.
+        return Math.abs(own - row.seconds - begun) < 3;
+      }).map(({ pid }) => pid);
     };
     const pids = this.known.length > 0 ? await left() : [];
-    if (pids.length === 0) return;
+    if (!pids) return false;
+    if (pids.length === 0) return !this.isBlind;
     signal(pids, "SIGTERM");
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    signal(await left(), "SIGKILL");
+    const stubborn = await left();
+    signal(stubborn ?? [], "SIGKILL");
+    return stubborn !== undefined && !this.isBlind;
   }
 }
