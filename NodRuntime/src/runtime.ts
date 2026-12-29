@@ -906,6 +906,7 @@ export class NodRuntime {
       helperText: (helperID, text) => log.append({ type: "helperText", helperID, text: truncate(text)! }),
       askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
+      activity: (line) => log.append({ type: "activity", line: `${line} · turn ${turn}` }),
       compacted: () => {
         this.marks.clear();
         log.append({ type: "compacted", fromTurn: 1, throughTurn: turn });

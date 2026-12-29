@@ -4,6 +4,7 @@ import { extname, isAbsolute, resolve } from "node:path";
 import {
   query,
   type HookCallback,
+  type ModelUsage,
   type Options,
   type PermissionResult,
   type Query,
@@ -26,8 +27,14 @@ const ASKED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSe
 const HELPER_TOOLS = new Set(["Agent", "Task"]);
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
-// Used only until the first result reports real spend; then scaled to match it.
-const FALLBACK_PRICE = { input: 3 / 1_000_000, output: 15 / 1_000_000 };
+/** What a token costs beside a plain input token, near enough the same for every Claude model. */
+const WEIGHT = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
+
+/** Dollars for an input token until Claude Code has reported a real cost; rather too much than too little. */
+function firstPrice(model: string): number {
+  const perMillion = /haiku/.test(model) ? 1 : /sonnet/.test(model) ? 3 : /opus/.test(model) ? 5 : 10;
+  return perMillion / 1_000_000;
+}
 
 /** An async iterable that is fed from outside: the streaming-input prompt of a long-lived query. */
 class Inbox<T> implements AsyncIterable<T> {
@@ -90,7 +97,9 @@ const NOT_FOUND = /No conversation found with session ID/;
 const GONE = "Claude Code no longer has this conversation, so Nod can not go on with it. What was said is still here to read. Open a new chat to go on.";
 const isEntry = (mark: string) => mark !== EMPTY && !mark.startsWith(COPY);
 
+const TITLE = "GraphCode Nod";
 const NO_KEY = "Nod needs an Anthropic API key. Add one in Settings › Agents › Nod.";
+const KEY_REJECTED = "The Anthropic API key was rejected. Update it in Settings › Agents › Nod.";
 
 /**
  * The Claude Agent SDK engine: one long-lived streaming-input query per session, so
@@ -109,11 +118,16 @@ export class ClaudeEngine implements Engine {
   private conversationID = "";
   private model = "";
   private turn?: ActiveTurn;
-  private seenUsage = new Set<string>();
+  /** The output tokens counted so far, by message. */
+  private countedOutput = new Map<string, number>();
   private tokens = { input: 0, output: 0 };
-  private tokensAtLastResult = { input: 0, output: 0 };
-  private costAtLastResult = 0;
-  private priceScale = 1;
+  /** Dollars this session spent, as far as Claude Code has reported them. */
+  private spent = 0;
+  /** Weighted tokens used since that report, and what one costs. */
+  private unreported = 0;
+  private price?: number;
+  /** Claude Code's own total, which goes on across its processes for some resumed conversations and not for others. */
+  private reported?: number;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
   private contextTokens = 0;
   private toolNames = new Map<string, string>();
@@ -166,8 +180,8 @@ export class ClaudeEngine implements Engine {
     await this.close();
     if (mark === EMPTY || mark.startsWith(COPY)) this.conversationID = randomUUID();
     this.endMark = mark;
-    this.costAtLastResult = 0;
-    this.tokensAtLastResult = { ...this.tokens };
+    this.spent = 0;
+    this.unreported = 0;
     if (this.options.apiKey) this.open(this.opening(mark));
     return { conversationID: this.conversationID, model: this.model };
   }
@@ -183,6 +197,10 @@ export class ClaudeEngine implements Engine {
 
   private open(conversation: Partial<Options>): void {
     const start = this.start_!;
+    // What an earlier process used and never reported stays counted.
+    this.spent = this.cost();
+    this.unreported = 0;
+    this.reported = conversation.resume ? undefined : 0;
     this.words = projectWords(start.cwd);
     this.inbox = new Inbox();
     const options: Options = {
@@ -190,6 +208,8 @@ export class ClaudeEngine implements Engine {
       model: this.model,
       ...conversation,
       permissionMode: "default",
+      // Without one Claude Code asks a model for a title that nobody sees.
+      title: TITLE,
       // Claude Code gets new tools with new versions, and some run commands. Only those Nod knows are offered.
       tools: [...FREE_TOOLS, ...ASKED_TOOLS, ...HELPER_TOOLS],
       includePartialMessages: true,
@@ -248,6 +268,11 @@ export class ClaudeEngine implements Engine {
   }
 
   async setModel(model: string): Promise<void> {
+    if (model !== this.model) {
+      this.spent = this.cost();
+      this.unreported = 0;
+      this.price = undefined;
+    }
     this.model = model;
     await this.q?.setModel(model);
   }
@@ -283,6 +308,7 @@ export class ClaudeEngine implements Engine {
         permissionMode: "dontAsk",
         settingSources: [],
         persistSession: false,
+        title: TITLE,
         strictMcpConfig: true,
         env: this.environment(),
         ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
@@ -293,14 +319,15 @@ export class ClaudeEngine implements Engine {
     for await (const message of q) {
       if (message.type === "system" && message.subtype === "api_retry" && isSignInRetry(message.error, message.error_status)) {
         q.close();
-        throw new Error("The Anthropic API key was rejected. Update it in Settings › Agents › Nod.");
+        throw new Error(KEY_REJECTED);
       }
       if (message.type === "assistant" && !message.parent_tool_use_id) {
-        const failure = assistantFailure(message.error);
+        const failure = assistantFailure(message.error, textOf(message.message.content));
         if (failure) throw new Error(failure.message);
         text = textOf(message.message.content);
       }
       if (message.type === "result") {
+        this.spent += message.total_cost_usd;
         if (message.subtype === "success" && message.result) text = message.result;
         else if (message.subtype !== "success") throw new Error(message.errors.join("; ") || message.subtype);
       }
@@ -413,8 +440,10 @@ export class ClaudeEngine implements Engine {
         else if (message.subtype === "api_retry" && turn && isSignInRetry(message.error, message.error_status)) {
           // Claude Code retries a rejected key with backoff for minutes; a sign-in problem
           // is the human's to fix, so the turn stops now and says so.
-          turn.failure = { kind: "signInExpired", message: "The Anthropic API key was rejected. Update it in Settings › Agents › Nod." };
+          turn.failure = { kind: "signInExpired", message: KEY_REJECTED };
           void this.interrupt();
+        } else if (message.subtype === "api_retry") {
+          turn?.callbacks.activity?.(`Anthropic did not answer · trying again (${message.attempt} of ${message.max_retries})`);
         }
         return;
       case "auth_status":
@@ -424,6 +453,7 @@ export class ClaudeEngine implements Engine {
         if (!turn || message.parent_tool_use_id) return;
         const event = message.event;
         if (event.type === "message_start") this.streamMessageID = event.message.id;
+        if (event.type === "message_delta") this.recordOutput(this.streamMessageID, event.usage.output_tokens, true);
         if (event.type === "content_block_start" && event.content_block.type === "thinking") {
           this.thinkingBlocks += 1;
           turn.callbacks.thinking(`t${this.thinkingBlocks}`, "", false);
@@ -449,11 +479,16 @@ export class ClaudeEngine implements Engine {
           const helper = [...this.helpers].find(([, call]) => call === message.parent_tool_use_id)?.[0];
           const said = textOf(message.message.content);
           if (helper && said.trim()) turn.callbacks.helperText(helper, said);
+          this.recordUsage(message.message.id, message.message.usage, false);
           return;
         }
-        const failure = assistantFailure(message.error);
-        if (failure) turn.failure = failure;
-        else this.endMark = message.uuid;
+        const failure = assistantFailure(message.error, textOf(message.message.content));
+        if (failure) {
+          // Its text is Claude Code speaking of the failure, not an answer.
+          turn.failure ??= failure;
+          return;
+        }
+        this.endMark = message.uuid;
         const id = message.message.id;
         for (const block of message.message.content) {
           if (block.type === "text") {
@@ -466,7 +501,7 @@ export class ClaudeEngine implements Engine {
             turn.callbacks.toolCall(block.id, block.name, block.input);
           }
         }
-        this.recordUsage(id, message.message.usage);
+        this.recordUsage(id, message.message.usage, true);
         return;
       }
       case "user": {
@@ -487,11 +522,8 @@ export class ClaudeEngine implements Engine {
         for (const usage of Object.values(message.modelUsage ?? {})) {
           if (usage.contextWindow > 0) this.contextWindow = usage.contextWindow;
         }
-        this.costAtLastResult = message.total_cost_usd;
-        const estimated = this.estimateAtDefaults(this.tokens);
-        if (estimated > 0 && message.total_cost_usd > 0) this.priceScale = message.total_cost_usd / estimated;
-        this.tokensAtLastResult = { ...this.tokens };
-        turn?.callbacks.usage(this.usageReport(message.total_cost_usd));
+        this.settleCost(message.total_cost_usd, message.modelUsage ?? {});
+        turn?.callbacks.usage(this.usageReport());
         if (turn && message.subtype !== "success" && !turn.interrupted) {
           turn.failure ??= resultFailure(message.subtype, message.errors, message.terminal_reason);
         }
@@ -504,35 +536,65 @@ export class ClaudeEngine implements Engine {
     }
   }
 
-  private recordUsage(messageID: string, usage: unknown): void {
+  private recordUsage(messageID: string, usage: unknown, isOwn: boolean): void {
     // Claude Code repeats a message's usage on every content block; count each message once.
-    if (!usage || this.seenUsage.has(messageID)) return;
-    this.seenUsage.add(messageID);
+    if (!usage || this.countedOutput.has(messageID)) return;
     const u = usage as Record<string, number | undefined>;
-    const prompt = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    const [input, cacheRead, cacheWrite] = [u.input_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0];
+    const prompt = input + cacheRead + cacheWrite;
     this.tokens.input += prompt;
-    this.tokens.output += u.output_tokens ?? 0;
-    this.contextTokens = prompt + (u.output_tokens ?? 0);
-    const sinceResult = {
-      input: this.tokens.input - this.tokensAtLastResult.input,
-      output: this.tokens.output - this.tokensAtLastResult.output,
-    };
-    const cost = this.costAtLastResult + this.estimateAtDefaults(sinceResult) * this.priceScale;
-    this.turn?.callbacks.usage(this.usageReport(cost));
+    this.unreported += weigh({ input, cacheRead, cacheWrite, output: 0 });
+    if (isOwn) this.contextTokens = prompt;
+    this.countedOutput.set(messageID, 0);
+    this.recordOutput(messageID, u.output_tokens ?? 0, isOwn);
   }
 
-  private estimateAtDefaults(tokens: { input: number; output: number }): number {
-    return tokens.input * FALLBACK_PRICE.input + tokens.output * FALLBACK_PRICE.output;
+  /** A message begins with a count of one or so, and says how long it became when it is over. */
+  private recordOutput(messageID: string, output: number, isOwn: boolean): void {
+    const counted = this.countedOutput.get(messageID);
+    if (counted === undefined) return;
+    const more = Math.max(0, output - counted);
+    this.countedOutput.set(messageID, counted + more);
+    this.tokens.output += more;
+    this.unreported += more * WEIGHT.output;
+    if (isOwn) this.contextTokens += more;
+    this.turn?.callbacks.usage(this.usageReport());
   }
 
-  private usageReport(costUSD: number) {
+  private cost(): number {
+    return this.spent + this.unreported * (this.price ?? firstPrice(this.model));
+  }
+
+  /** Puts what Claude Code reports in the place of what was estimated since its last report. */
+  private settleCost(total: number, models: Record<string, ModelUsage>): void {
+    let since = total - (this.reported ?? 0);
+    if (this.reported === undefined) {
+      // The first report of a resumed conversation may hold what it cost before; only our part of it counts.
+      const all = Object.values(models).reduce(
+        (sum, m) => sum + weigh({ input: m.inputTokens, cacheRead: m.cacheReadInputTokens, cacheWrite: m.cacheCreationInputTokens, output: m.outputTokens }),
+        0,
+      );
+      if (all > this.unreported) since = (total * this.unreported) / all;
+    }
+    this.reported = total;
+    if (since <= 0) return;
+    this.spent += since;
+    if (this.unreported > 0) this.price = since / this.unreported;
+    this.unreported = 0;
+  }
+
+  private usageReport() {
     return {
       inputTokens: this.tokens.input,
       outputTokens: this.tokens.output,
-      costUSD,
+      costUSD: this.cost(),
       contextUsed: Math.min(1, this.contextTokens / this.contextWindow),
     };
   }
+}
+
+function weigh(tokens: Record<keyof typeof WEIGHT, number>): number {
+  return tokens.input * WEIGHT.input + tokens.cacheWrite * WEIGHT.cacheWrite + tokens.cacheRead * WEIGHT.cacheRead + tokens.output * WEIGHT.output;
 }
 
 function helperStatus(status: "completed" | "failed" | "stopped"): HelperUpdate["status"] {
@@ -659,7 +721,7 @@ function toolResultText(content: unknown): string {
   return "";
 }
 
-function assistantFailure(error: string | undefined): EngineFailure | undefined {
+function assistantFailure(error: string | undefined, said = ""): EngineFailure | undefined {
   switch (error) {
     case undefined:
       return undefined;
@@ -667,11 +729,11 @@ function assistantFailure(error: string | undefined): EngineFailure | undefined 
     case "oauth_org_not_allowed":
     case "verification_required":
     case "cloud_credential_error":
-      return { kind: "signInExpired", message: "Claude sign-in expired. Sign in again to continue." };
+      return { kind: "signInExpired", message: KEY_REJECTED };
     case "max_output_tokens":
       return undefined;
     default:
-      return { kind: "engineError", message: `Claude reported ${error.replace(/_/g, " ")}.` };
+      return { kind: "engineError", message: said.trim() || `Claude reported ${error.replace(/_/g, " ")}.` };
   }
 }
 
@@ -687,6 +749,9 @@ function resultFailure(subtype: string, errors: string[], terminal?: string): En
 
 function classifyError(error: unknown): EngineFailure {
   const message = error instanceof Error ? error.message : String(error);
+  if (/native binary not found/i.test(message)) {
+    return { kind: "engineError", message: "Claude Code is missing from this copy of GraphCode. Install GraphCode again." };
+  }
   if (/auth|login|api key|401|403/i.test(message)) return { kind: "signInExpired", message };
   return { kind: "engineError", message };
 }

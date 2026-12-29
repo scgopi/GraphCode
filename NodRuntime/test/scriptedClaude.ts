@@ -1,5 +1,5 @@
-/** What a scripted model does next: talk, or call tools by name. */
-export type Step = { say: string } | { call: [tool: string, input: object][] } | { fail: number };
+/** What a scripted model does next: talk, call tools by name, refuse, or break off in the middle. */
+export type Step = { say: string } | { call: [tool: string, input: object][] } | { fail: number } | { cut: string };
 
 /** An Anthropic Messages endpoint on loopback, so that the real Claude Code runs with no account, no key and no cost. */
 export function scriptedClaude(script: (request: any, index: number) => Step | Promise<Step>) {
@@ -17,8 +17,10 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       const index = requests.push(body) - 1;
       const step = await script(body, index);
       if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : "api_error", message: `refused with ${step.fail}` } }, { status: step.fail });
+      const isCut = "cut" in step;
       const blocks: [object, object[]][] =
-        "say" in step
+        isCut ? [[{ type: "text", text: "" }, [{ type: "text_delta", text: step.cut }]]]
+        : "say" in step
           ? [[{ type: "text", text: "" }, (step.say.match(/.{1,12}/gs) ?? []).map((text) => ({ type: "text_delta", text }))]]
           : step.call.map(([name, input], i) => [{ type: "tool_use", id: `toolu_${index}_${i}`, name, input: {} }, [{ type: "input_json_delta", partial_json: JSON.stringify(input) }]]);
       const events: any[] = [
@@ -31,6 +33,7 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
         { type: "message_delta", delta: { stop_reason: "say" in step ? "end_turn" : "tool_use" }, usage: { output_tokens: 10 } },
         { type: "message_stop" },
       ];
+      if (isCut) events.splice(-3);
       return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
     },
   });
