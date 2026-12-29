@@ -344,7 +344,8 @@ extension NodMessageEditingTests {
     let typography = NodTokens.Typography.self
     for style in [
       typography.heading3, typography.body, typography.tableCell, typography.tableHeader,
-      typography.activity, typography.hint, typography.code,
+      typography.activity, typography.hint, typography.code, typography.cardText,
+      typography.cardNote,
     ] {
       let small = style.scaled(by: scale)
       #expect(small.size >= 12)
@@ -355,6 +356,26 @@ extension NodMessageEditingTests {
     // An icon keeps the size it was drawn at, and everything still grows.
     #expect(CGFloat(9).nodScaled(by: scale) == 9)
     #expect(CGFloat(12).nodScaled(by: 1.5) == 18)
+  }
+
+  /// The chat's own answer stays the largest plain text.
+  @Test
+  func wordsInABoxAreQuieterThanAnAnswer() {
+    let answer = NodMarkdownStyle()
+    var boxed = answer
+    boxed.isBoxed = true
+    #expect(boxed.body.size < answer.body.size)
+    #expect(NodTokens.Typography.cardNote.size < boxed.body.size)
+    #expect(boxed != answer)
+  }
+
+  @Test
+  func onlyALongMessageFromALoopIsFolded() {
+    let line = NodTokens.Typography.cardText.lineHeight
+    #expect(!NodInlineMailCard.folds(height: 0, line: line))
+    #expect(!NodInlineMailCard.folds(height: 10 * line + 3, line: line))
+    #expect(NodInlineMailCard.folds(height: 11 * line, line: line))
+    #expect(NodInlineMailCard.foldTo < NodInlineMailCard.foldAbove)
   }
 
   @Test

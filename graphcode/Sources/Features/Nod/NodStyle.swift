@@ -25,23 +25,37 @@ enum NodStyle {
   static let removed = NodTokens.Palette.textRemoved
 
   static let columnWidth = NodTokens.Width.block
+  /// A button's words grow with the text size, so the button does too. It never gets smaller.
+  @MainActor static var buttonHeight: CGFloat {
+    NodTokens.Width.button * max(NodTextSize.shared.scale, 1)
+  }
   @MainActor static var mono: Font { .nod(size: 12, design: .monospaced) }
 }
 
 /// The design's three button weights: filled light for the one thing to do, a quiet
 /// filled one beside it, and bare text for the way out.
 struct NodButtonStyle: ButtonStyle {
-  enum Weight { case primary, secondary, plain }
+  enum Weight {
+    case primary, secondary, plain
+
+    var font: Font.Weight {
+      switch self {
+      case .primary: return .semibold
+      case .secondary: return .medium
+      case .plain: return .regular
+      }
+    }
+  }
   var weight: Weight = .secondary
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.nod(size: 13, weight: weight == .primary ? .semibold : .regular))
+      .font(.nod(size: 12.5, weight: weight.font))
       .foregroundStyle(foreground)
-      .padding(.horizontal, 12)
-      .frame(minHeight: 28)
+      .padding(.horizontal, weight == .plain ? 8 : 11)
+      .frame(minHeight: NodStyle.buttonHeight)
       .background(
-        RoundedRectangle(cornerRadius: NodTokens.Radius.button)
+        RoundedRectangle(cornerRadius: 6)
           .fill(background.opacity(configuration.isPressed ? 0.7 : 1))
       )
       .contentShape(Rectangle())
@@ -68,7 +82,7 @@ struct NodButtonStyle: ButtonStyle {
 struct NodLinkButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.nod(size: 13, weight: .medium))
+      .font(.nod(size: 12.5, weight: .medium))
       .foregroundStyle(NodStyle.actionInk.opacity(configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
       .modifier(NodBareWords())
@@ -122,10 +136,10 @@ struct NodChip<Label: View>: View {
 struct NodTintedButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.nod(size: 13, weight: .semibold))
+      .font(.nod(size: 12.5, weight: .semibold))
       .foregroundStyle(NodStyle.actionInk)
-      .padding(.horizontal, 12)
-      .frame(minHeight: 30)
+      .padding(.horizontal, 11)
+      .frame(minHeight: NodStyle.buttonHeight)
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(NodTokens.Palette.surfaceTinted.opacity(configuration.isPressed ? 0.7 : 1))
