@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient, type CopilotClientOptions, type SessionConfig } from "@github/copilot-sdk";
+import { copilotRuntime } from "../src/agentRuntimes";
 import { CopilotEngine } from "../src/copilotEngine";
 
 export type Call = [tool: string, input: object];
@@ -61,5 +62,16 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
     return real;
   };
   const make = () => new CopilotEngine({ client });
-  return { make, judged, requests, stop: () => server.stop(true) };
+  const makeKeeping = () => new CopilotEngine({ client, keepsSignIns: true, cliPath: withoutKeychain(home) });
+  return { make, makeKeeping, judged, requests, stop: () => server.stop(true) };
+}
+
+/** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */
+function withoutKeychain(home: string): string {
+  if (process.platform !== "darwin") return copilotRuntime()!;
+  const program = join(home, "copilot-runtime");
+  const closed = ["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd", "com.apple.security.agent"].map((name) => `(global-name "${name}")`).join(" ");
+  writeFileSync(program, `#!/bin/sh\nexec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup ${closed})' '${copilotRuntime()}' "$@"\n`);
+  chmodSync(program, 0o755);
+  return program;
 }
