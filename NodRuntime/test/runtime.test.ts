@@ -272,7 +272,8 @@ describe("NodRuntime", () => {
     await until(() => records.some((r) => r.type === "permissionAsked"));
     await presence.flush();
     expect(labels.at(-1)?.[2]).toBe("presence=awaitingInput");
-    await runtime.handle({ type: "resolvePermission", askID: "p1", decision: "allowOnce" });
+    const { askID } = records.find((r) => r.type === "permissionAsked")!;
+    await runtime.handle({ type: "resolvePermission", askID, decision: "allowOnce" });
     await runtime.whenIdle();
     expect(verdict).toEqual({ allow: true });
   });

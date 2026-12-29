@@ -154,7 +154,11 @@ describe.each(signals)("ended by %s", (signal) => {
     expect(nod.received().map((r) => request(r.text))).toEqual([text, `again:${text}`]);
     const second = nod.all(asked)[1]!.askID;
     const first = nod.all(asked)[0]!.askID;
-    if (first !== second) expect((await nod.command({ type: "resolvePermission", askID: first, decision: "allowOnce" })).ok).toBe(false);
+    expect(second).not.toBe(first);
+    const late: NodCommand =
+      text === "ASK" ? { type: "answerQuestion", askID: first, answers: [] } : { type: "resolvePermission", askID: first, decision: "allowOnce" };
+    expect((await nod.command(late)).ok).toBe(false);
+    expect(nod.all(resolved).filter((r) => r.askID === second)).toEqual([]);
     if (text === "ASK") await nod.command({ type: "answerQuestion", askID: second, answers: [] });
     else await nod.command({ type: "resolvePermission", askID: second, decision: "allowOnce" });
     await nod.quiet();
