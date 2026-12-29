@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { signed } from "../src/carryOn";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readBrief, type NodBrief } from "../src/brief";
@@ -305,6 +305,39 @@ describe("NodRuntime", () => {
       runtime.send("next", "queue");
       await runtime.whenIdle();
       expect(engine.turns.at(-1)).toContain(`when this came in, so you have not seen it:\n${signed(mail, true)}\n\n${signed("next", false)}`);
+    });
+
+    test("mail that cannot be saved is refused, and does not go along later", async () => {
+      const engine = Object.assign(new FakeEngine(), { keepsMail: true, waitsForPerson: true });
+      const { runtime, stateDir, records } = setup(engine);
+      await runtime.start();
+      chmodSync(stateDir, 0o500);
+      try {
+        expect(() => runtime.send(mail, "queue")).toThrow();
+      } finally {
+        chmodSync(stateDir, 0o700);
+      }
+      expect(records.filter(({ type }) => type === "userMessage")).toEqual([]);
+      runtime.send("next", "queue");
+      await runtime.whenIdle();
+      expect(engine.turns).toEqual(["next"]);
+    });
+
+    test("a chat that begins with a loop's brief says that it waits", async () => {
+      const engine = Object.assign(new FakeEngine(), { keepsMail: true, waitsForPerson: true });
+      const { runtime, records } = setup(engine, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } });
+      await runtime.start();
+      expect(records.findLast((r) => r.type === "queueChanged")).toMatchObject({ items: [], forPerson: [{ text: "the brief" }] });
+    });
+
+    test("mail does not become what the person asked for last", async () => {
+      const engine = Object.assign(new FakeEngine(), { waitsForPerson: true });
+      const { runtime, stateDir } = setup(engine);
+      await runtime.start("keep the table");
+      await runtime.whenIdle();
+      runtime.send(mail, "queue");
+      await runtime.whenIdle();
+      expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting.lastRequest).toBe("keep the table");
     });
 
     test("mail is on disk between a stop and the end of a turn that never went out", async () => {
