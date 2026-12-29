@@ -84,7 +84,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | type | fields | notes |
 |---|---|---|
 | `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?` | first line of every run. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds |
-| `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`) | |
+| `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
 | `toolCall` | `turn`, `callID`, `tool`, `title` | `title` is the card's one line |
@@ -108,7 +108,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?` | no answers: left to Nod, unless `stopped` |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
-| `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
+| `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?` | what waits, in order, after a queue command, a stop or a resume; `forPerson` (Antigravity) starts no turn and goes along with the next one; `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
 | `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |

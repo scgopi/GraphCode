@@ -120,6 +120,88 @@ extension NodLog {
   }
 }
 
+@Suite
+struct NodPromptOfTurnTests {
+  private static let mail = "[graphcode] Pricing: the tier changed"
+
+  /// Two messages of a loop between two of the person's, as a chat on Antigravity had them.
+  private func chat(names: Bool) -> NodLog {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    func start(_ number: Int, _ id: String) {
+      log.add(
+        "turnStarted",
+        ["turn": number, "origin": "user"].merging(names ? ["messageID": id] : [:]) { $1 })
+    }
+    log.user(Self.mail, id: "loop1")
+    log.user("mine", id: "me1")
+    start(3, "me1")
+    log.user(Self.mail, id: "loop2")
+    log.endTurn(3)
+    log.user("mine too", id: "me2")
+    start(4, "me2")
+    return log
+  }
+
+  @Test(arguments: [true, false])
+  func eachTurnShowsItsOwnMessageAndNothingIsLeftWaiting(names: Bool) {
+    let transcript = chat(names: names).transcript
+    #expect(transcript.turns.map { $0.prompt?.id } == ["me1", "me2"])
+    #expect(transcript.turns.map { $0.items.map(\.id) } == [["steer:loop1"], ["steer:loop2"]])
+    #expect(transcript.queued.isEmpty)
+    #expect(transcript.forPerson.isEmpty)
+  }
+
+  @Test
+  func whatWaitsForThePersonIsNotInTheQueue() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user(Self.mail, id: "loop1")
+    #expect(log.transcript.forPerson.map(\.id) == ["loop1"])
+    #expect(log.transcript.queued.isEmpty)
+  }
+
+  @Test
+  func aMessageNoStepWasLeftForWaitsAgain() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user("mine", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    log.user(Self.mail, id: "loop1", delivery: "steer")
+    #expect(log.transcript.turns[0].items.map(\.id) == ["steer:loop1"])
+    let waiting: [String: Any] = [
+      "id": "loop1", "text": Self.mail, "attachments": [], "held": false,
+    ]
+    log.add("queueChanged", ["items": [], "forPerson": [waiting]])
+    log.endTurn(1)
+    #expect(log.transcript.turns[0].items.isEmpty)
+    #expect(log.transcript.forPerson.map(\.id) == ["loop1"])
+  }
+
+  /// A record that is missing must not move every later message by one.
+  @Test(arguments: ["claude", "copilot", "codex"])
+  func aTurnThatNamesItsMessageTakesThatOne(engine: String) {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: engine)
+    log.user(Self.mail, id: "loop1")
+    log.user("mine", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "queue", "messageID": "me1"])
+    #expect(log.transcript.turns[0].prompt?.id == "me1")
+    #expect(log.transcript.queued.map(\.id) == ["loop1"])
+  }
+
+  @Test
+  func aTurnInTheLogBeforeItsMessageWaitsForThatOne() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "claude")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    log.user("another", id: "me2")
+    log.user("mine", id: "me1")
+    #expect(log.transcript.turns[0].prompt?.id == "me1")
+    #expect(log.transcript.queued.map(\.id) == ["me2"])
+  }
+}
+
 @MainActor
 @Suite
 struct NodWorkTranscriptTests {

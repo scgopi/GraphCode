@@ -112,10 +112,36 @@ extension NodTranscript {
 
   // MARK: Applying
 
-  mutating func replaceQueue(_ items: [NodQueued]) {
-    let known = Dictionary(queued.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-    heldMessage = items.first(where: \.held)?.id
-    queued = items.map { item in
+  /// Without a name, as in an older log, it is the first that waits.
+  mutating func takePrompt(of started: NodEvent.TurnStarted) -> NodEvent.UserMessage? {
+    guard let id = started.messageID else {
+      return started.origin.carriesPrompt && !queued.isEmpty ? queued.removeFirst() : nil
+    }
+    if let index = queued.firstIndex(where: { $0.id == id }) { return queued.remove(at: index) }
+    return forPerson.firstIndex { $0.id == id }.map { forPerson.remove(at: $0) }
+  }
+
+  mutating func replaceQueue(_ changed: NodEvent.QueueChanged) {
+    var known = Dictionary((queued + forPerson).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+    heldMessage = changed.items.first(where: \.held)?.id
+    if let waiting = changed.forPerson {
+      let ids = Set(waiting.map(\.id))
+      for turn in turns.indices.suffix(ids.isEmpty ? 0 : 1) {
+        turns[turn].items.removeAll { item in
+          guard case .steer(let message) = item, ids.contains(message.id) else { return false }
+          known[message.id] = message
+          return true
+        }
+      }
+      forPerson = Self.messages(waiting, known: known)
+    }
+    queued = Self.messages(changed.items, known: known)
+  }
+
+  private static func messages(_ items: [NodQueued], known: [String: NodEvent.UserMessage])
+    -> [NodEvent.UserMessage]
+  {
+    items.map { item in
       var message =
         known[item.id]
         ?? NodEvent.UserMessage(
@@ -243,6 +269,10 @@ extension NodTranscript {
       return true
     }
   }
+}
+
+extension NodEvent.UserMessage {
+  var isFromOthers: Bool { fromNodeID != nil || text.hasPrefix("[graphcode] ") }
 }
 
 extension NodTranscript.PermissionCard {
