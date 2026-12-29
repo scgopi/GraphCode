@@ -49,7 +49,8 @@
       var keys: [Key]
     }
 
-    private static let clockSkew = 5.0
+    /// OpenAI's examples use five seconds. A Mac that sets its clock by hand is often further off.
+    private static let clockSkew = 60.0
 
     static func verify(
       _ token: String, keys: Data, clientID: String, nonce: String, now: Date

@@ -13,8 +13,14 @@
     private let send: Send
     private let now: @Sendable () -> Date
     private let pause: @Sendable (Duration) async throws -> Void
+    private struct Unsaved {
+      var record: ChatGPTRecord
+      /// What the Keychain still holds. With anything else there, someone signed out or in.
+      var replaced: ChatGPTSecret
+    }
+
     /// A refresh the Keychain did not take. The token before it is already dead.
-    private var unsaved: ChatGPTRecord?
+    private var unsaved: Unsaved?
 
     /// How long before its end a token is replaced.
     private static let margin: TimeInterval = 300
@@ -104,14 +110,17 @@
           accessToken: .init(reply.accessToken), refreshToken: .init(refreshToken),
           idToken: .init(idToken), expiresAt: now().addingTimeInterval(reply.expiresIn),
           scopes: reply.scopes ?? []))
-      let vault = vault
-      try await vault.locked { try vault.save(record, isNew: true) }
-      unsaved = nil
+      try await vault.locked { try await self.keep(record) }
       if let old = before?.session, let client = before?.registration?.clientID, client != clientID
       {
         _ = await revoke(old, clientID: client)
       }
       return try account() ?? ChatGPTAccount(email: identity.email, canUsePlan: false)
+    }
+
+    private func keep(_ record: ChatGPTRecord) throws {
+      try vault.save(record, isNew: true)
+      unsaved = nil
     }
 
     // MARK: Using it
@@ -120,7 +129,12 @@
     /// refused, which is then replaced whatever its age.
     public func accessToken(rejected: ChatGPTSecret? = nil) async throws -> ChatGPTSecret {
       guard let session = try current()?.session else { throw ChatGPTError.signedOut }
-      if isGood(session, rejected) { return session.accessToken }
+      if isGood(session, rejected) {
+        if unsaved != nil {
+          try? await vault.locked(patience: .seconds(1)) { try await self.writeBack() }
+        }
+        return session.accessToken
+      }
       // A chat that ends must not end its refresh: the old token is dead once OpenAI has it.
       let task = Task { try await vault.locked { try await self.refresh(rejected) } }
       do {
@@ -166,19 +180,40 @@
         expiresAt: now().addingTimeInterval(reply.expiresIn),
         scopes: reply.scopes ?? session.scopes)
       record.session = next
+      let stored = unsaved?.replaced ?? session.refreshToken
       do {
         try vault.save(record)
         unsaved = nil
       } catch {
-        unsaved = record
+        unsaved = Unsaved(record: record, replaced: stored)
       }
       return next
     }
 
-    /// What is signed in now, by whichever process.
+    /// What is signed in now, by whichever process. Writes nothing.
     private func current() throws -> ChatGPTRecord? {
-      if let unsaved, (try? vault.save(unsaved)) != nil { self.unsaved = nil }
-      return try unsaved ?? vault.record()
+      let stored = try vault.record()
+      guard let unsaved else { return stored }
+      if stored?.session?.refreshToken == unsaved.replaced { return unsaved.record }
+      self.unsaved = nil
+      drop(unsaved.record, for: stored)
+      return stored
+    }
+
+    /// Only under the lock: another process may sign out between the look and the write.
+    private func writeBack() throws {
+      guard try current() != nil, let unsaved else { return }
+      try vault.save(unsaved.record)
+      self.unsaved = nil
+    }
+
+    /// Whoever signed out could not end a refresh they did not know of. The one of a client that
+    /// is signed in again is left alone, because that could end the new sign-in too.
+    private func drop(_ old: ChatGPTRecord, for stored: ChatGPTRecord?) {
+      guard let session = old.session, let client = old.registration?.clientID,
+        stored?.session == nil || stored?.registration?.clientID != client
+      else { return }
+      Task { _ = await revoke(session, clientID: client) }
     }
 
     private func forget(_ record: ChatGPTRecord) throws {

@@ -214,6 +214,13 @@ private struct Rig {
     #expect(try await rig.session().accessToken().value == "access-1")
   }
 
+  @Test func aClockThatIsHalfAMinuteSlowIsGoodEnough() async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.claims = { $0["iat"] = Date().timeIntervalSince1970 + 30 } }
+    try await rig.signIn(rig.session())
+    #expect(rig.record?.session != nil)
+  }
+
   @Test func aLaterSignInKeepsTheClientAndTheMac() async throws {
     let rig = Rig()
     try await rig.signIn(rig.session())
@@ -333,8 +340,8 @@ private struct Rig {
       ("issuer", { $0.claims = { $0["iss"] = "https://auth.example.com" } }),
       ("audience", { $0.claims = { $0["aud"] = "oaiapp_other" } }),
       ("audience", { $0.claims = { $0["aud"] = [$0["aud"]!, "oaiapp_other"] } }),
-      ("time", { $0.claims = { $0["exp"] = Date().timeIntervalSince1970 - 60 } }),
-      ("time", { $0.claims = { $0["iat"] = Date().timeIntervalSince1970 + 60 } }),
+      ("time", { $0.claims = { $0["exp"] = Date().timeIntervalSince1970 - 90 } }),
+      ("time", { $0.claims = { $0["iat"] = Date().timeIntervalSince1970 + 90 } }),
       ("nonce", { $0.claims = { $0["nonce"] = "old" } }),
       ("nonce", { $0.claims = { $0["nonce"] = nil } }),
       ("subject", { $0.claims = { $0["sub"] = "" } }),
@@ -497,6 +504,77 @@ private struct Rig {
     rig.isFull.value = false
     _ = try await session.accessToken()
     #expect(rig.record?.session?.refreshToken.value == "refresh-2")
+  }
+}
+
+@Suite struct ChatGPTTwoProgramsTests {
+  /// Another program renewed the sign-in, and the Keychain did not take it.
+  private func aRefreshThatWasNotKept() async throws -> (
+    Rig, app: ChatGPTSession, daemon: ChatGPTSession
+  ) {
+    let rig = Rig()
+    let (app, daemon) = (rig.session(), rig.session())
+    try await rig.signIn(app)
+    rig.pass(4000)
+    rig.isFull.value = true
+    #expect(try await daemon.accessToken().value == "access-2")
+    rig.isFull.value = false
+    return (rig, app, daemon)
+  }
+
+  @Test func aSignOutInAnotherProgramStays() async throws {
+    let (rig, app, daemon) = try await aRefreshThatWasNotKept()
+    _ = try await app.signOut()
+    #expect(try await daemon.account() == nil)
+    await #expect(throws: ChatGPTError.signedOut) { try await daemon.accessToken() }
+    #expect(rig.record != nil && rig.record?.session == nil)
+    // The other program could not end this one: it did not know it.
+    try await until("it ends at OpenAI") {
+      await rig.openAI.revoked.contains { $0["token"] == "refresh-2" }
+    }
+  }
+
+  @Test func anotherAccountIsNotReplacedByTheOldOne() async throws {
+    let (rig, app, daemon) = try await aRefreshThatWasNotKept()
+    await rig.openAI.set { $0.subject = "person-2" }
+    try await rig.signIn(app, asNew: true)
+    #expect(try await daemon.accessToken().value == "access-3")
+    #expect(rig.record?.registration?.subject == "person-2")
+  }
+
+  @Test func aNewSignInToTheSameAccountIsNotEndedByTheOldOne() async throws {
+    let (rig, app, daemon) = try await aRefreshThatWasNotKept()
+    try await rig.signIn(app)
+    #expect(try await daemon.accessToken().value == "access-3")
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await rig.openAI.revoked.isEmpty)
+  }
+
+  @Test func askingForTheAccountWritesNothing() async throws {
+    let (rig, _, daemon) = try await aRefreshThatWasNotKept()
+    let before = rig.item.value
+    #expect(try await daemon.account() != nil)
+    #expect(rig.item.value == before)
+    #expect(try await daemon.accessToken().value == "access-2")
+    #expect(rig.record?.session?.refreshToken.value == "refresh-2")
+  }
+
+  @Test func whatWasNotKeptIsRenewedAndStillNotLost() async throws {
+    let (rig, _, daemon) = try await aRefreshThatWasNotKept()
+    rig.isFull.value = true
+    rig.pass(4000)
+    #expect(try await daemon.accessToken().value == "access-3")
+    rig.isFull.value = false
+    #expect(try await daemon.accessToken().value == "access-3")
+    #expect(rig.record?.session?.refreshToken.value == "refresh-3")
+  }
+
+  private func until(_ words: String, _ isTrue: () async -> Bool) async throws {
+    for _ in 0..<500 {
+      if await isTrue() { return }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("never happened: \(words)")
   }
 }
 
