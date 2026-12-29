@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
-import { isPersonsOwn, limitsOf, mayCreateLoops, type Said } from "./personWords";
+import { limitsOf, mayCreateLoops, type Said } from "./personWords";
 import type { NodPermissionKind } from "./protocol";
 import { installed, routineRead, type ReadContext } from "./routineReads";
 import { isInScratch, onlyPassesOn, scratchPrograms, withoutScratch } from "./scratch";
@@ -78,11 +78,6 @@ export async function decideAutomatically(
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
     return byRule("allow", "Reads this project's GraphCode mail.");
   }
-  const said = request.said ?? [];
-  const goal = request.kind === "shell" && mayCreateLoops(said) ? goalOfOwnLoop(request.subject, request) : undefined;
-  if (goal !== undefined && isPersonsOwn(goal, said)) {
-    return byRule("allow", "Creates a child loop, which you allowed in this chat, with your own words as its goal.");
-  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const answer = await Promise.race([
@@ -92,8 +87,9 @@ export async function decideAutomatically(
       }),
     ]);
     const verdict: AutoVerdict = { ...parseAutoVerdict(answer), by: "judge" };
-    // The judge does not know of the permission, so it does not get to refuse.
-    return goal !== undefined && verdict.decision === "deny" ? { ...verdict, decision: "ask" } : verdict;
+    // The judge does not know that the person allowed child loops, so it does not get to refuse one.
+    const isAllowed = verdict.decision === "deny" && request.kind === "shell" && mayCreateLoops(request.said ?? []) && createsOwnLoop(request.subject, request);
+    return isAllowed ? { ...verdict, decision: "ask" } : verdict;
   } catch (error) {
     return { decision: "ask", reason: error instanceof NoJudge ? error.reason : "Nod couldn't check this one itself.", by: "judge" };
   } finally {
@@ -107,8 +103,10 @@ const isLine = ({ kind, isAddress }: AutoRequest) => (kind === "shell" || kind =
 
 /** A file in the temporary folder that the line runs is read as if it stood in the line. */
 function riskInScratch(request: AutoRequest): string | undefined {
-  for (const { path, text } of scratchPrograms(request.subject, request)) {
+  for (const { path, text, change } of scratchPrograms(request.subject, request)) {
     const name = `“${basename(path)}” in the temporary folder`;
+    if (change === "unseen") return `${name} may be written by this line before it runs, and Nod cannot see what will stand in it.`;
+    if (change === "written") continue;
     if (text === undefined) return `${name} is too long for Nod to check before it runs.`;
     if (secretValue.test(text)) return `${name} looks like it contains a secret.`;
     const risk = needsHuman("shell", text);
@@ -200,26 +198,25 @@ export function isOwnMailRead(command: string, projectPath: string): boolean {
 }
 
 /**
- * The goal of a `graphcode node create` for this project, with a title, a goal and nothing else. Every other
- * option can run a line, choose another agent or repeat the work. What only a person allows was
- * looked for in the whole line before, the goal too.
+ * A `graphcode node create` for this project, with a title, a goal and nothing else. Every other
+ * option can run a line, choose another agent or repeat the work.
  */
-export function goalOfOwnLoop(command: string, where: ReadContext): string | undefined {
+export function createsOwnLoop(command: string, where: ReadContext): boolean {
   const home = where.home ?? homedir();
   const parts = where.isChanged ? undefined : plainParts(command, home, true);
-  if (parts?.length !== 1 || !where.projectPath) return undefined;
+  if (parts?.length !== 1 || !where.projectPath) return false;
   const words = parts[0]!.words;
   const [program = "", noun, verb, path = "", ...options] = words.map(({ text }) => text);
-  if (words.some(({ isOpen }) => isOpen) || basename(program) !== "graphcode" || !installed(program, { ...where, home })) return undefined;
-  if (noun !== "node" || verb !== "create" || !isAbsolute(path) || resolve(path) !== resolve(where.projectPath)) return undefined;
+  if (words.some(({ isOpen }) => isOpen) || basename(program) !== "graphcode" || !installed(program, { ...where, home })) return false;
+  if (noun !== "node" || verb !== "create" || !isAbsolute(path) || resolve(path) !== resolve(where.projectPath)) return false;
   const given = new Map<string, string>();
   for (let i = 0; i < options.length; i += 2) given.set(options[i]!, options[i + 1] ?? "--");
   const goal = given.get("--goal") ?? "";
-  const isPlain =
+  return (
     options.length === 6 && given.size === 3 && given.get("--type") === "goal" &&
     /^\w{1,40}$/.test(given.get("--title") ?? "") && goal.trim() !== "" && goal.length <= 4000 && !goal.startsWith("--") &&
-    !secretValue.test(goal);
-  return isPlain ? goal : undefined;
+    !secretValue.test(goal)
+  );
 }
 
 /** What is odd about the repository that a line with git in it would work in. */
@@ -234,7 +231,9 @@ export function judgePrompt(request: AutoRequest): string {
   const caution = cautionAbout(request);
   const limits = limitsOf(request.said ?? []);
   const outputs = isLine(request) ? (withoutScratch(request.subject, request)?.outputs ?? []) : [];
-  const scripts = isLine(request) ? scratchPrograms(request.subject, request) : [];
+  const programs = isLine(request) ? scratchPrograms(request.subject, request) : [];
+  const written = programs.filter(({ change }) => change === "written").map(({ path }) => path);
+  const scripts = programs.filter(({ change }) => change !== "written").map(({ path, text, change }) => ({ path, text, ...(change === "mayChange" ? { mayChange: true } : {}) }));
   return [
     "You decide permissions for a coding agent working in auto mode, so its human is only interrupted when it matters.",
     "Judge what the request does, not where it looks. Looking changes nothing and sends nothing away: reading files, logs, settings, versions, signatures or the list of running programs is allowed anywhere on this computer, also outside the worktree, unless it reaches a private place.",
@@ -260,6 +259,8 @@ export function judgePrompt(request: AutoRequest): string {
     ...(caution === undefined ? [] : ["`caution` is what Nod itself found out. Ask, unless the task is plainly about just that."]),
     ...(outputs.length === 0 ? [] : ["Nod checked that `outputs`, the files this line sends its output to, lie in the chat's own temporary folder. That they are outside the worktree is no reason to ask. Judge everything else the line does as always."]),
     ...(scripts.length === 0 ? [] : ["`scripts` is the text of files that the request may run. Judge what they do as a part of the request."]),
+    ...(scripts.some(({ mayChange }) => mayChange) ? ["`mayChange` marks one whose text may be another one when it runs, because the request does something else first. Ask when that matters."] : []),
+    ...(written.length === 0 ? [] : ["`written` are files that the request itself writes and then runs. What stands in them stands in the request: judge it as a part of it."]),
     "Private places are sign-ins, keys and tokens, browser profiles, mail and messages, password managers, shell history, and the arguments or environment of other programs.",
     "",
     JSON.stringify({
@@ -270,6 +271,7 @@ export function judgePrompt(request: AutoRequest): string {
       request: request.subject,
       ...(outputs.length === 0 ? {} : { outputs }),
       ...(scripts.length === 0 ? {} : { scripts }),
+      ...(written.length === 0 ? {} : { written }),
       ...(caution === undefined ? {} : { caution }),
       ...(request.message === undefined ? {} : { message: request.message.slice(0, 8000) }),
     }),

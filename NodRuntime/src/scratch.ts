@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { expandWildcards, isPrivatePath, looseWords } from "./privatePlaces";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { expandWildcards, isPrivatePath, looseWords, placedWords } from "./privatePlaces";
 import { installed, readsOf, type ReadContext } from "./routineReads";
 import { plainParts, type Part, type Word } from "./shellLine";
 
@@ -86,16 +86,20 @@ const nowhere = "/dev/null";
 /** `cat > file <<'EOF' … EOF` and nothing behind it. What stands in a quoted one is only written. */
 const heredoc = /^([^\n]*?)<<-?[ \t]*'(\w+)'([^\n]*)\n([\s\S]*\n)?[ \t]*\2\s*$/;
 
+interface Place {
+  path: string;
+  at: number;
+}
+
 /** Undefined when an output goes anywhere else, or the line holds what Nod does not read. */
-function withoutOutputs(line: string, scratch: string): { rest: string; outputs: string[]; last: number } | undefined {
+function withoutOutputs(line: string, scratch: string): { rest: string; outputs: Place[] } | undefined {
   const [, before, tag, behind, text = ""] = heredoc.exec(line) ?? [];
   if (tag !== undefined) {
     if (text.split("\n").some((each) => each.trim() === tag)) return undefined;
     const found = withoutOutputs(`${before} ${behind}`, scratch);
     return found && plainParts(found.rest, "/x")?.length === 1 ? { ...found, rest: line } : undefined;
   }
-  const outputs: string[] = [];
-  let last = -1;
+  const outputs: Place[] = [];
   let rest = line;
   let quote = "";
   for (let i = 0; i < line.length; i++) {
@@ -119,14 +123,13 @@ function withoutOutputs(line: string, scratch: string): { rest: string; outputs:
       const end = target.lastIndex;
       if (path !== nowhere) {
         if (!isInScratch(scratch, path) || path.endsWith("/")) return undefined;
-        outputs.push(path);
-        last = i;
+        outputs.push({ path, at: i });
         rest = rest.slice(0, from) + ` ${nowhere}`.padEnd(end - from) + rest.slice(end);
       }
       i = end - 1;
     }
   }
-  return quote ? undefined : { rest, outputs, last };
+  return quote ? undefined : { rest, outputs };
 }
 
 /** What a program that writes changes, when all of it lies in the folder. */
@@ -186,13 +189,15 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
   const stays = !parts?.some(({ words }) => words[0]!.text === "cd");
   for (const part of parts ?? []) if (changesOnlyScratch(part.words, scratch, { ...context, isAstray: context.isAstray || !stays })) changed.push(part);
   const isTee = ({ words }: Part) => /(^|\/)tee$/.test(words[0]!.text);
+  const tees = changed.filter(isTee).flatMap(({ words }) => words.slice(1).filter(({ text }) => !text.startsWith("-")).map(({ text, start }) => ({ path: text, at: start })));
   const reads = readsOf(parts ?? [], { ...context, home });
   const unknown = (parts ?? []).findIndex((part, i) => !changed.includes(part) && reads[i] === undefined);
   if (parts && unknown >= 0) {
-    // It may make a link in the folder, and what the line does there afterwards was looked at before.
-    const behind = parts.slice(unknown + 1).find(({ after }) => after !== "|");
-    const places = [written.last, ...changed.map(({ words }) => words[0]!.start)];
-    if (!changed.every(isTee) || (behind && places.some((at) => at >= behind.words[0]!.start))) return undefined;
+    // It may make a link in the folder, and what the line does there after it or beside it was looked at before.
+    if (!changed.every(isTee)) return undefined;
+    const behind = parts.slice(unknown + 1).find(({ after }) => after !== "|")?.words[0]!.start ?? Infinity;
+    const mayMove = ({ path, at }: Place) => at >= behind || !existsSync(dirname(path)) || names(line.slice(0, at), path, scratch);
+    if ([...written.outputs, ...tees].some(mayMove)) return undefined;
   }
   // What is moved may hold a link, and what the line then writes there was looked at before.
   const isMoved = changed.some(({ words }) => /(^|\/)mv$/.test(words[0]!.text));
@@ -204,8 +209,7 @@ export function withoutScratch(line: string, context: ReadContext): ScratchLine 
     rest = without(rest);
     if (!isTee({ words })) told = without(told);
   }
-  const tees = changed.filter(isTee).flatMap(({ words }) => words.slice(1).filter(({ text }) => !text.startsWith("-")).map(({ text }) => text));
-  const outputs = [...written.outputs, ...tees];
+  const outputs = [...written.outputs, ...tees].map(({ path }) => path);
   return changed.length === 0 && outputs.length === 0 ? undefined : { rest, told, outputs };
 }
 
@@ -221,28 +225,123 @@ const starts = /^(?:.*\/)?(sh|bash|zsh|dash|ksh|fish|python[\d.]*|node|bun|deno|
 const isData = /^\.(log|txt|json|jsonl|csv|tsv|md|out|diff|patch|xml|html|ya?ml|png|jpe?g)$/i;
 export const mostScript = 20_000;
 
-/** The files of the folder that a line may run, with their text. */
-export function scratchPrograms(line: string, context: ReadContext): { path: string; text: string | undefined }[] {
+/**
+ * What the line itself may do to a program before it runs: nothing, perhaps something, it writes
+ * the text that stands in the line, or it writes one that Nod cannot see.
+ */
+export type Change = "none" | "mayChange" | "written" | "unseen";
+const changes: Change[] = ["none", "mayChange", "written", "unseen"];
+
+export interface ScratchProgram {
+  path: string;
+  /** What stands in it before the line runs. Undefined when that is too long, or there is no such file. */
+  text: string | undefined;
+  change: Change;
+}
+
+const inFull = (text: string, scratch: string) => text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, scratch);
+
+/** Whether a word may mean this file, by its name or a wildcard in the folder. */
+const names = (text: string, path: string, scratch: string) =>
+  looseWords(inFull(text, scratch)).some((word) => basename(word.replace(/^[\w-]+=/, "")) === basename(path) || (/[*?[{$]/.test(word) && word.includes(scratch)));
+
+const blank = (text: string) => text.replace(/[^\n]/g, " ");
+/** Quoted heredocs, with a space for every sign: what stands in them is only passed on. */
+const withoutHeredocs = (text: string) =>
+  text.replace(/<<-?[ \t]*'(\w+)'([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\1[ \t]*(?=\n)/g, (all, tag: string, behind: string) => {
+    const from = all.indexOf(`'${tag}'`) + tag.length + 2;
+    return " ".repeat(from) + behind + " ".repeat(all.length - from - behind.length);
+  });
+
+const interpreters = /^(?:.*\/)?(sh|bash|zsh|dash|ksh|python[\d.]*|node|bun|deno|ruby|perl)$/;
+const leavesText = new Set(["mkdir", "chmod", "tee"]);
+const makesUp = new Set(["echo", "printf"]);
+
+function changeBefore(path: string, line: string, start: number, end: number, context: ReadContext & { scratch: string }): Change {
+  const { scratch } = context;
+  const home = context.home ?? homedir();
+  const isNamedIn = (text: string) => names(text, path, scratch);
+  const comesBack = /(^|[^&>])&(?![&>\d])|\b(for|while|until|function)\b|\(\s*\)/.test(line);
+  const behind = line.slice(end);
+  if (isNamedIn(comesBack ? behind : behind.split(/&&|\|\||[;\n]/)[0]!)) return "unseen";
+  const before = line.slice(0, start);
+  if (!/[;&|\n(){}`>]/.test(before)) return "none";
+
+  const writes: Place[] = [];
+  const appends = new Set<Place>();
+  const quiet = withoutHeredocs(inFull(before, scratch));
+  const plain = quiet.replace(/(?:\b[12]|&)?(>>?)[ \t]*(?:"([^"$`\\\n]+)"|'([^'\n]+)'|([\w./+,:@%-]+))(?=$|[\s;|&])/g, (all, sign: string, a?: string, b?: string, c?: string, at?: number) => {
+    const place = { path: (a ?? b ?? c)!, at: at! };
+    if (place.path !== nowhere) writes.push(place);
+    if (sign === ">>") appends.add(place);
+    return blank(all);
+  });
+  const parts = context.isChanged ? undefined : plainParts(`${plain}x`, home);
+  if (!parts) return isNamedIn(before) || plain.includes(scratch) ? "unseen" : "mayChange";
+
+  const earlier = parts.slice(0, -1);
+  const reads = readsOf(parts, { ...context, home });
+  const nameOf = ({ words }: Part) => basename(words[0]!.text);
+  const isTee = (part: Part) => nameOf(part) === "tee";
+  const isKnown = (part: Part, i: number) => reads[i] !== undefined || part.words[0]!.text === "cd" || (leavesText.has(nameOf(part)) && installed(part.words[0]!.text, { ...context, home }));
+  const runsIt = ({ words }: Part) => {
+    const at = interpreters.test(words[0]!.text) ? words.findIndex(({ text }, i) => i > 0 && !text.startsWith("-")) : 0;
+    return words[at]?.text === path;
+  };
+  const unknown = earlier.filter((part, i) => !isKnown(part, i));
+  const others = unknown.filter((part) => !runsIt(part));
+  if (others.some(({ words }) => words.some(({ text }) => text.includes(scratch)))) return "unseen";
+  if (unknown.length > 0 && isNamedIn(others.length > 0 ? before : writes.map((each) => each.path).join(" "))) return "unseen";
+
+  for (const part of earlier.filter(isTee)) for (const { text, start } of part.words.slice(1)) if (!text.startsWith("-")) writes.push({ path: text, at: start });
+  const isAdding = (each: Place) => appends.has(each) || earlier.some((part) => isTee(part) && part.words.some(({ start }) => start === each.at) && part.words.some(({ text }) => text.startsWith("-")));
+  const hits = writes.filter((each) => isNamedIn(each.path));
+  const standsInLine = ({ at }: Place) => {
+    const last = earlier.findLastIndex(({ words }) => words[0]!.start <= at);
+    let first = last;
+    while (first > 0 && parts[first]!.after === "|") first -= 1;
+    return earlier.slice(Math.max(first, 0), last + 1).every((part) => makesUp.has(nameOf(part)) || isTee(part) || (nameOf(part) === "cat" && part.words.length === 1));
+  };
+  if (!hits.every(standsInLine)) return "unseen";
+  if (hits.length > 0) return hits.some(isAdding) && existsSync(path) ? "mayChange" : "written";
+  return unknown.length > 0 || !writes.every((each) => each.path.startsWith("/") && isInScratch(scratch, each.path)) ? "mayChange" : "none";
+}
+
+/** The files of the folder that a line may run. */
+export function scratchPrograms(line: string, context: ReadContext): ScratchProgram[] {
   const { scratch } = context;
   if (!scratch) return [];
-  const words = looseWords(line).map((word) => word.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, scratch));
+  const words = placedWords(line).map((word) => ({ ...word, text: inFull(word.text, scratch) }));
   const folders = [context.cwd ?? context.worktree, ...(context.isAstray || context.isChanged ? [scratch] : [])];
-  for (const [i, word] of words.entries()) if (words[i - 1] === "cd" || words[i - 1] === "pushd") folders.push(resolve(folders.at(-1)!, word));
-  const starter = words.some((word) => starts.test(word));
-  const found = new Map<string, string | undefined>();
-  for (const [i, word] of words.entries()) {
-    const before = words.slice(0, i).findLast((each) => !each.startsWith("-"));
+  for (const [i, { text }] of words.entries()) if (["cd", "pushd"].includes(words[i - 1]?.text ?? "")) folders.push(resolve(folders.at(-1)!, text));
+  const starter = words.some(({ text }) => starts.test(text));
+  const found = new Map<string, ScratchProgram>();
+  for (const [i, { text: word, start, end }] of words.entries()) {
+    const ahead = line.slice(0, start).replace(/[ \t]+$/, "");
+    if (ahead.endsWith(">")) continue;
+    const before = words.slice(0, i).findLast(({ text }) => !text.startsWith("-"))?.text;
+    const isFirst = before === undefined || /(^|[;&|(`{\n]|\b(do|then|else)|!)$/.test(ahead);
+    const isStarted = isFirst || starts.test(before);
     for (const folder of folders) {
       const path = resolve(folder, word.replace(/^[\w-]+=/, ""));
-      if (found.has(path) || (path !== scratch && !path.startsWith(scratch + sep))) continue;
+      if (path === scratch || !path.startsWith(scratch + sep)) continue;
+      let text: string | undefined;
+      let isThere = false;
       try {
-        const { mode, size } = statSync(path);
-        if (!statSync(path).isFile()) continue;
-        const isStarted = before === undefined || starts.test(before);
-        if (!isStarted && (isData.test(extname(path)) || (!starter && !(mode & 0o111)))) continue;
-        found.set(path, size > mostScript ? undefined : readFileSync(path, "utf8"));
+        const about = statSync(path);
+        if (!about.isFile()) continue;
+        if (!isStarted && (isData.test(extname(path)) || (!starter && !(about.mode & 0o111)))) continue;
+        isThere = true;
+        text = about.size > mostScript ? undefined : readFileSync(path, "utf8");
       } catch {}
+      let change = changeBefore(path, line, start, end, { ...context, scratch });
+      // The shell looks for a first word without a folder in the PATH.
+      if (!isThere && (!isStarted || change === "none" || (isFirst && !word.includes("/")))) continue;
+      if (!isThere && change === "mayChange") change = "unseen";
+      if (!isStarted && change === "unseen") change = "mayChange";
+      const known = found.get(path);
+      if (!known || changes.indexOf(change) > changes.indexOf(known.change)) found.set(path, { path, text, change });
     }
   }
-  return [...found].map(([path, text]) => ({ path, text }));
+  return [...found.values()];
 }

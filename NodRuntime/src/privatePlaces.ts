@@ -189,16 +189,23 @@ function searchedPrivate(words: string[], folders: string[], homely: (word: stri
 }
 
 /** Every word of a line with its quotes gone, however the line is built. */
-export function looseWords(line: string): string[] {
-  const words: string[] = [];
+export const looseWords = (line: string): string[] => placedWords(line).map(({ text }) => text);
+
+/** The same, with where each stands. */
+export function placedWords(line: string): { text: string; start: number; end: number }[] {
+  const words: { text: string; start: number; end: number }[] = [];
   let word = "";
   let quote = "";
+  let start = -1;
+  let i = 0;
   const end = () => {
-    if (word) words.push(word);
+    if (word) words.push({ text: word, start, end: i });
     word = "";
+    start = -1;
   };
-  for (let i = 0; i < line.length; i++) {
+  for (; i < line.length; i++) {
     const c = line[i]!;
+    if (start < 0 && !/[\s;|&<>()`]/.test(c)) start = i;
     if (quote) {
       if (c === quote) quote = "";
       else if (c === "\\" && quote === '"' && i + 1 < line.length) word += line[++i];
