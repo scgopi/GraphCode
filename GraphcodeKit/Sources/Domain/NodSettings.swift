@@ -271,6 +271,12 @@ public struct NodSettings: Codable, Equatable, Sendable {
     return settings
   }
 
+  /// Whether any new loop would start a program the person installed.
+  public var usesInstalledProgram: Bool {
+    engine.isInstalledProgram || lastPicked?.engine.isInstalledProgram == true
+      || savedStarts.keys.contains { savedStart($0)?.engine.isInstalledProgram == true }
+  }
+
   public func choices(for engine: NodEngine) -> NodModelChoices {
     choicesByEngine[engine.rawValue] ?? NodModelChoices()
   }

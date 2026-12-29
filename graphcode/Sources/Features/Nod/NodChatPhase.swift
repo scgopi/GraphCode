@@ -152,7 +152,8 @@ enum NodNotice: Equatable {
   var message: String {
     switch self {
     case .signInRejected(.codex):
-      return "Sign in with ChatGPT and allow GraphCode to use your plan. "
+      return "You are not signed in, or the sign-in has ended. "
+        + "Sign in with ChatGPT and allow GraphCode to use your plan. "
         + "Your chat is safe, and Nod will carry on from here."
     case .planUsedUp(let message): return message
     case .signInRejected(let engine) where engine.isInstalledProgram:

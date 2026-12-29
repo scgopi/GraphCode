@@ -53,9 +53,10 @@ struct NodSettingsPane: View {
               Button("Sign out") { setup.signOut(engine) }
             }
           } else {
-            Text(setup.programs[engine] == .notInstalled ? "not installed" : "not signed in")
+            Text(stateWords(engine))
               .font(.caption).foregroundStyle(.secondary)
             Button(engine.isInstalledProgram ? "Set up…" : "Sign in…") {
+              setup.beginSetup()
               settings.switchEngine(to: engine)
               showsSetup = true
             }
@@ -77,6 +78,14 @@ struct NodSettingsPane: View {
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
+    }
+  }
+
+  private func stateWords(_ engine: NodEngine) -> String {
+    switch setup.programs[engine] {
+    case .notInstalled: return "not installed"
+    case .tooOld, .tooNew, .unusable: return "cannot be used"
+    default: return "not signed in"
     }
   }
 

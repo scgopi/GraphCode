@@ -99,7 +99,10 @@ struct NodModeMenu: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(store.state.modes) { mode in
-        NodChoiceRow(title: mode.rawValue, detail: mode.detail, isOn: mode == store.state.mode) {
+        NodChoiceRow(
+          title: mode.rawValue, detail: mode.detail(on: store.state.engine),
+          isOn: mode == store.state.mode
+        ) {
           store.send(.card(.modeChosen(mode)))
           onDone()
         }
