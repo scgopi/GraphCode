@@ -9,13 +9,16 @@ export const nodAntigravityHome = (): string => join(supportDirectory(), "nod", 
 /** The tools Nod's agent has. Leaving one out does not keep it from being called: the gate does that. */
 const tools = ["read_file", "write_file", "edit_file", "run_command", "manage_task", "ask_question"];
 
+const common = { agentMode: "", enableTerminalSandbox: false, useG1Credits: false };
+
 const settings = {
   toolPermission: "strict",
-  agentMode: "",
-  enableTerminalSandbox: false,
-  useG1Credits: false,
+  ...common,
   permissions: { allow: [], deny: [], ask: ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"] },
 };
+
+/** Holds Antigravity's own rules, for a start in Auto alone. Any other start finds the strict ones. */
+export const OWN_RULES = "auto";
 
 /** Antigravity goes on without a hook that fails, so what stands in for Nod's answer is a refusal. */
 const GATE = `#!/bin/sh
@@ -31,6 +34,7 @@ const neverHere = [
   "antigravity-cli/mcp_config.json",
   "antigravity-cli/plugins",
   "antigravity-cli/skills",
+  ...["mcp_config.json", "plugins", "skills"].map((name) => `antigravity-cli/${OWN_RULES}/${name}`),
   "config/mcp_config.json",
   "config/hooks.json",
   "config/agents.json",
@@ -58,6 +62,7 @@ export class AntigravityHome {
     const hook = [{ type: "command", command: `'${gate.replaceAll("'", `'\\''`)}'`, timeout: 86_400 }];
     this.files = {
       "antigravity-cli/settings.json": JSON.stringify(settings, null, 2),
+      [`antigravity-cli/${OWN_RULES}/settings.json`]: JSON.stringify(common, null, 2),
       "config/config.json": JSON.stringify({ plugins: { swarm: { enabled: false } } }, null, 2),
       "nod/gate.sh": GATE,
       "nod/hooks.json": JSON.stringify({ nod: { PreInvocation: hook, PreToolUse: [{ matcher: "", hooks: hook }] } }, null, 2),

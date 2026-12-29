@@ -91,7 +91,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
-| `toolCall` | `turn`, `callID`, `tool`, `title` | `title` is the card's one line |
+| `toolCall` | `turn`, `callID`, `tool`, `title`, `purpose?`, `command?` | `title` is the card's one line. `purpose`: what the agent says a command is for, one line of at most 120 characters. It is a claim: a permission always shows the command. `command`: the whole command, where `title` is not all of it |
 | `toolResult` | `callID`, `status` (`running` `ok` `error`), `summary`, `output?`, `durationMs?` | |
 | `hunkStaged` | `turn`, `hunkID`, `file`, `header`, `diff`, `added`, `removed`, `autoAccepted` | written to disk only on accept |
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |

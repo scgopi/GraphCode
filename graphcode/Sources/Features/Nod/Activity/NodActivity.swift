@@ -1,12 +1,11 @@
 import Foundation
 import GraphcodeKit
 
-/// What the pane draws for one turn: its cards in order, with each run of steps between
-/// two pieces of text gathered into one line.
+/// What the pane draws for one turn: its cards in order, with all steps between two
+/// pieces of text gathered into one line.
 enum NodTurnBlock: Equatable, Identifiable {
   case item(NodTranscript.Item)
   case activity(NodActivity)
-  case thinking(NodThinking)
   /// Edits to one file that wait for a yes.
   case review([NodTranscript.HunkCard])
 
@@ -14,98 +13,143 @@ enum NodTurnBlock: Equatable, Identifiable {
     switch self {
     case .item(let item): return item.id
     case .activity(let activity): return activity.id
-    case .thinking(let thinking): return thinking.id
     case .review(let hunks): return "review:\(hunks.first?.staged.file ?? "")"
     }
   }
 }
 
-/// One thing Nod did: a tool call, with the edits it made, or a step Auto let through.
-struct NodStep: Equatable, Identifiable {
-  enum Kind: Equatable {
-    case tool(NodTranscript.ToolCard)
-    case edit
-    case allowed(NodEvent.PermissionDecided)
-  }
-
-  var id: String
-  var kind: Kind
-  var edits: [NodTranscript.HunkCard] = []
-
-  var tool: NodTranscript.ToolCard? {
-    if case .tool(let card) = kind { return card } else { return nil }
-  }
-
-  var isFailed: Bool { tool?.status == .error }
-  var isRunning: Bool { tool?.status == .running }
-}
-
-/// A run of steps, folded to one line once the text after it starts.
+/// The steps between two pieces of text, in one line: what happens now, and what was done once
+/// it is over.
 struct NodActivity: Equatable, Identifiable {
+  /// What the line says while Nod works.
+  struct Now: Equatable {
+    var text: String
+    /// Without the waiting for the person, which is taken off the start. `nil` while they are asked.
+    var since: Date?
+    /// The command that can be stopped.
+    var call: NodTranscript.ToolCard?
+  }
+
+  struct Part: Equatable {
+    var text: String
+    var isFailure = false
+  }
+
   var id: String
   var steps: [NodStep]
-  /// The turn is still running and nothing came after these steps.
-  var isLatest = false
+  var startedAt: Date?
+  var now: Now?
+  var isTurnOver = false
 
   var finished: [NodStep] { steps.filter { !$0.isRunning } }
 
+  /// A thought that left no text has nothing to show.
+  var canOpen: Bool {
+    steps.contains { step in
+      if case .thought(let thought) = step.kind { return !thought.isSilent } else { return true }
+    }
+  }
+
+  var line: String { now?.text ?? parts.map(\.text).joined(separator: ", ") }
+
   /// `Read 3 files, ran 2 commands, 1 failed, 18s`, in the order the kinds first appeared.
-  var line: String {
+  var parts: [Part] {
+    var parts = done.map { Part(text: $0) }
+    let failed = finished.count { $0.isFailed }
+    if failed > 0 { parts.append(Part(text: "\(failed) failed", isFailure: true)) }
+    let outcomes = finished.compactMap { $0.isRefused ? .refused : $0.editsOutcome }
+    for (outcome, word) in [
+      (NodStep.EditsOutcome.refused, "refused"), (.undone, "undone"), (.undecided, "not decided"),
+    ] {
+      let count = outcomes.count { $0 == outcome }
+      if count > 0 { parts.append(Part(text: "\(count) \(word)")) }
+    }
+    if parts.isEmpty { return [Part(text: alone)] }
+    if let seconds, seconds >= 1 {
+      parts.append(Part(text: NodChatPresentation.elapsed(seconds: Int(seconds.rounded()))))
+    }
+    parts[0].text = parts[0].text.prefix(1).uppercased() + parts[0].text.dropFirst()
+    return parts
+  }
+
+  private var done: [String] {
     var kinds: [NodToolVerb] = []
     var counts: [NodToolVerb: Int] = [:]
     var files: [NodToolVerb: Set<String>] = [:]
-    var failed = 0
-    for step in finished {
+    for step in finished where !step.isRefused && step.editsOutcome == nil {
       let verb: NodToolVerb
       var file: String?
       switch step.kind {
-      case .allowed: continue
+      case .thought, .permission: continue
+      case .sent: verb = .send
+      case .answered: verb = .ask
       case .edit:
         verb = .edit
         file = step.edits.first.map { ($0.staged.file as NSString).lastPathComponent }
       case .tool(let card):
         verb = NodToolVerb(card.call)
         file = NodStepText(card.call).subject
-        if card.status == .error { failed += 1 }
       }
       if !kinds.contains(verb) { kinds.append(verb) }
       counts[verb, default: 0] += 1
       if let file { files[verb, default: []].insert(file) }
     }
-    var parts = kinds.map { verb in
+    let commands = finished.filter { step in
+      if case .thought = step.kind { return false } else { return true }
+    }
+    if commands.count == 1, !kinds.isEmpty, let purpose = commands[0].tool?.call.purpose {
+      return [purpose]
+    }
+    return kinds.map { verb in
       verb.counted(
         verb == .read || verb == .edit
           ? files[verb]?.count ?? counts[verb] ?? 0 : counts[verb] ?? 0)
     }
-    if parts.isEmpty {
-      parts = [
-        steps.contains(where: \.isRunning) ? "stopped before it was done" : "allowed by Auto"
-      ]
+  }
+
+  /// What the line says when nothing was done.
+  private var alone: String {
+    if steps.contains(where: \.isRunning) {
+      return isTurnOver ? "Stopped before it was done" : "Still running"
     }
-    if failed > 0 { parts.append("\(failed) failed") }
-    if let seconds, seconds >= 1 {
-      parts.append(NodChatPresentation.elapsed(seconds: Int(seconds.rounded())))
+    let thoughts = steps.compactMap { step -> TimeInterval? in
+      if case .thought(let thought) = step.kind { return thought.seconds } else { return nil }
     }
-    let line = parts.joined(separator: ", ")
-    return line.prefix(1).uppercased() + line.dropFirst()
+    if !thoughts.isEmpty { return NodTranscript.Thought.words(thoughts.reduce(0, +)) }
+    guard let permission = steps.first?.permissions.first else { return "Nothing done" }
+    let words = permission.words(nil)
+    return words.prefix(1).uppercased() + words.dropFirst()
   }
 
   /// From the first step's start to the last one's end, so steps that ran side by side are
-  /// not counted twice.
+  /// not counted twice, and without the time in which only the person was awaited.
   var seconds: TimeInterval? {
-    let cards = finished.compactMap(\.tool)
-    guard !cards.isEmpty else { return nil }
-    let summed = Double(cards.compactMap(\.result?.durationMs).reduce(0, +)) / 1000
-    let start = cards.compactMap(\.startedAt).min()
-    let end = cards.compactMap(\.endedAt).max()
-    guard let start, let end else { return summed }
-    let longest = Double(cards.compactMap(\.result?.durationMs).max() ?? 0) / 1000
-    return max(end.timeIntervalSince(start), longest)
+    let spans = finished.compactMap(\.span)
+    guard let start = spans.map(\.from).min(), let end = spans.map(\.to).max() else { return nil }
+    let whole = NodSpan(from: start, to: end)
+    let longest = Double(finished.compactMap(\.milliseconds).max() ?? 0) / 1000
+    return max(whole.length - idle(within: whole), longest)
+  }
+
+  /// When the time would have begun, had nobody been asked.
+  var since: Date? {
+    guard let startedAt else { return nil }
+    return startedAt.addingTimeInterval(
+      idle(within: NodSpan(from: startedAt, to: .distantFuture)))
+  }
+
+  private func idle(within whole: NodSpan) -> TimeInterval {
+    let work = steps.filter { !$0.isWaiting }.flatMap { step in
+      NodSpan.subtract(step.waits, from: [step.span].compactMap(\.self))
+    }
+    return NodSpan.subtract(work, from: steps.flatMap(\.waits))
+      .compactMap { NodSpan(from: max($0.from, whole.from), to: Optional(min($0.to, whole.to))) }
+      .map(\.length).reduce(0, +)
   }
 }
 
 enum NodToolVerb: Hashable {
-  case read, search, find, web, fetch, edit, shell, delegate, plan, loops, other
+  case read, search, find, web, fetch, edit, shell, delegate, plan, loops, send, ask, other
 
   init(_ call: NodEvent.ToolCall) {
     switch call.tool.lowercased() {
@@ -136,6 +180,8 @@ enum NodToolVerb: Hashable {
     case .delegate: return "used \(count) helper\(count == 1 ? "" : "s")"
     case .plan: return "updated the to-do list"
     case .loops: return "listed loops"
+    case .send: return "sent \(count) message\(count == 1 ? "" : "s")"
+    case .ask: return "asked \(count) question\(count == 1 ? "" : "s")"
     case .other: return "used \(count) tool\(count == 1 ? "" : "s")"
     }
   }
@@ -168,7 +214,7 @@ struct NodStepText: Equatable {
     case .delegate: self.init("Helper:", "Helper:", after("Delegate"))
     case .plan: self.init("Updated the to-do list", "Updating the to-do list", "")
     case .loops: self.init("Listed loops", "Listing loops", "")
-    case .other: self.init("Used", "Using", after("Use"), isCode: true)
+    case .send, .ask, .other: self.init("Used", "Using", after("Use"), isCode: true)
     }
   }
 
@@ -185,6 +231,7 @@ struct NodStepOutput: Equatable {
   static let lineLimit = 12
   static let failedLineLimit = 6
   static let characterLimit = 200_000
+  static let shortText = 4_000
 
   var text: String
   var hiddenLines = 0
@@ -204,7 +251,7 @@ struct NodStepOutput: Equatable {
       hiddenLines = lines.count - limit
       text = (isFailed ? lines.suffix(limit) : lines.prefix(limit)).joined(separator: "\n")
     }
-    let most = showsAll ? Self.characterLimit : 4_000
+    let most = showsAll ? Self.characterLimit : Self.shortText
     if text.utf8.count > most {
       text = String(isFailed ? text.suffix(most) : text.prefix(most))
       hiddenLines = max(hiddenLines, 1)
@@ -215,84 +262,5 @@ struct NodStepOutput: Equatable {
     guard text.contains("\u{1B}") else { return text }
     return text.replacingOccurrences(
       of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression)
-  }
-}
-
-extension NodChatPresentation {
-  static func blocks(for turn: NodTranscript.Turn) -> [NodTurnBlock] {
-    var blocks: [NodTurnBlock] = []
-    var steps: [NodStep] = []
-    var thoughts: [NodTranscript.Thought] = []
-    var reviewed: Set<String> = []
-
-    func close(isLatest: Bool = false) {
-      if let thinking = NodThinking(thoughts) { blocks.append(.thinking(thinking)) }
-      thoughts = []
-      guard let first = steps.first else { return }
-      blocks.append(.activity(NodActivity(id: "act:\(first.id)", steps: steps, isLatest: isLatest)))
-      steps = []
-    }
-
-    for item in turn.items {
-      if let step = step(item) {
-        add(step, to: &steps)
-        continue
-      }
-      if case .thought(let thought) = item {
-        thoughts.append(thought)
-        continue
-      }
-      if case .text(let message) = item, message.text.allSatisfy(\.isWhitespace) { continue }
-      if case .hunk(let card) = item, card.decision == nil, turn.isRunning {
-        guard reviewed.insert(card.staged.file).inserted else { continue }
-        close()
-        blocks.append(.review(turn.openHunks(from: card)))
-        continue
-      }
-      close()
-      blocks.append(.item(item))
-    }
-    close(isLatest: turn.isRunning)
-    return blocks
-  }
-
-  private static func step(_ item: NodTranscript.Item) -> NodStep? {
-    switch item {
-    case .tool(let card):
-      return NodStep(id: item.id, kind: .tool(card))
-    case .hunk(let card) where card.staged.autoAccepted && card.resolution == nil:
-      return NodStep(id: item.id, kind: .edit, edits: [card])
-    case .autoDecision(let decision) where decision.decided.decision == .allow:
-      return NodStep(id: item.id, kind: .allowed(decision.decided))
-    default:
-      return nil
-    }
-  }
-
-  /// An edit and the tool call that made it are one step, whichever was written first.
-  private static func add(_ step: NodStep, to steps: inout [NodStep]) {
-    func isSameFile(_ tool: NodStep, _ hunk: NodTranscript.HunkCard) -> Bool {
-      guard let call = tool.tool?.call, NodToolVerb(call) == .edit else { return false }
-      return NodStepText(call).subject == (hunk.staged.file as NSString).lastPathComponent
-    }
-    if step.kind == .edit, let hunk = step.edits.first,
-      let index = steps.lastIndex(where: { isSameFile($0, hunk) || $0.edits.isSame(file: hunk) })
-    {
-      steps[index].edits.append(hunk)
-      return
-    }
-    if step.tool != nil, let last = steps.last, last.kind == .edit,
-      last.edits.allSatisfy({ isSameFile(step, $0) })
-    {
-      steps[steps.count - 1] = NodStep(id: step.id, kind: step.kind, edits: last.edits)
-      return
-    }
-    steps.append(step)
-  }
-}
-
-extension [NodTranscript.HunkCard] {
-  fileprivate func isSame(file hunk: NodTranscript.HunkCard) -> Bool {
-    first?.staged.file == hunk.staged.file
   }
 }

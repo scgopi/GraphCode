@@ -90,7 +90,7 @@ export type NodEvent =
       fromNodeID?: string;
     }
   | { type: "assistantText"; turn: number; messageID: string; delta: string; final: boolean }
-  | { type: "toolCall"; turn: number; callID: string; tool: string; title: string }
+  | { type: "toolCall"; turn: number; callID: string; tool: string; title: string; purpose?: string; command?: string }
   | {
       type: "toolResult";
       callID: string;

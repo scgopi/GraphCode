@@ -115,7 +115,13 @@ struct NodWorkRenderTests {
     folded.add("permissionForgotten", ["kind": "shell", "subject": "make clean"])
     for (name, width) in [("always-folded", 940.0), ("always-folded-narrow", 420.0)] {
       try await render(
-        name, width: width, height: 620, pane(folded) { $0.keptAlways = kept })
+        name, width: width, height: 1_700,
+        pane(folded) { state in
+          state.keptAlways = kept
+          state.folds = Dictionary(
+            uniqueKeysWithValues: (["act:ask:p1"] + (1...7).map { "ask:p\($0)" })
+              .map { ("1." + $0, true) })
+        })
     }
     let card = try #require(folded.transcript.permission { $0.ask.askID == "p1" })
     var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased)
@@ -270,7 +276,7 @@ struct NodWorkRenderTests {
     try await render("work-narrow", width: 420, height: 1000, pane(log))
     try await render(
       "work-open", width: 940, height: 1000,
-      pane(log) { $0.folds = ["1.thought:t1": true] })
+      pane(log) { $0.folds = ["1.act:thought:t1": true, "1.thought:t1": true] })
     try await render(
       "queue-edit", width: 940, height: 500,
       pane(log) {
@@ -282,6 +288,83 @@ struct NodWorkRenderTests {
     try await render("work-thinking", width: 940, height: 900, pane(log))
     log.endTurn(1)
     try await render("work-done", width: 940, height: 640, pane(log))
+  }
+
+  /// What a person saw as eighteen lines: commands with their permissions, thoughts, a message.
+  private func steps(isOver: Bool) -> NodLog {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-70))
+    log.session(engine: "antigravity")
+    log.options(commands: NodLog.allCommands + ["stopCommand"])
+    log.user("Is the branch ready to go out?", id: "u1")
+    log.turn(1)
+    log.say("I check the branch, and then the file it changes.", turn: 1, id: "m1")
+    log.think("t1", turn: 1, "", ms: 1_000)
+    let script =
+      "cd app && make test 2>&1 | tail -20; if [ $? = 0 ]; then echo \"all passed\"; fi"
+    log.tool("a", turn: 1, tool: "Bash", title: script, status: nil)
+    log.ask("p1", subject: script, reason: "Runs a program in this folder")
+    log.add("permissionResolved", ["askID": "p1", "decision": "alwaysAllow"])
+    log.pass(8)
+    log.add(
+      "toolResult",
+      [
+        "callID": "a", "status": "ok", "summary": "exit 0", "durationMs": 9_200,
+        "output": "Build complete\nExecuted 214 tests, with 0 failures\nall passed",
+      ])
+    log.think(
+      "t2", turn: 1, "The tests pass, so I look at **Relay.swift** before the push.", ms: 2_000)
+    log.tool("r", turn: 1, tool: "Read", title: "Read Relay.swift", summary: "146 lines", ms: 200)
+    log.tool("e", turn: 1, tool: "Edit", title: "Edit Relay.swift", ms: 100)
+    log.hunk(
+      "h", turn: 1, file: "Sources/Relay.swift", header: "@@ -4,1 +4,1 @@",
+      diff: "-  send(message)\n+  save(message)", added: 1, removed: 1, auto: true)
+    log.tool("n", turn: 1, tool: "Bash", title: "git push --dry-run", status: nil)
+    log.add(
+      "permissionDecided",
+      [
+        "kind": "network", "subject": "git push --dry-run", "decision": "allow",
+        "reason": "It changes nothing", "by": "provider",
+      ])
+    log.add(
+      "toolResult",
+      [
+        "callID": "n", "status": "error", "summary": "exit 128",
+        "output": "fatal: could not read from remote repository", "durationMs": 1_400,
+      ])
+    log.add(
+      "mailSent",
+      ["messageID": "x", "toNodeID": UUID().uuidString, "to": "Release", "text": "Ready."])
+    log.tool(
+      "l", turn: 1, tool: "Bash", title: "make lint", status: nil,
+      purpose: "Final format check before the push")
+    guard isOver else { return log }
+    log.pass(3)
+    log.add(
+      "toolResult", ["callID": "l", "status": "ok", "summary": "exit 0", "durationMs": 3_000])
+    log.say("The tests pass. The push still needs your key.", turn: 1, id: "m2")
+    log.endTurn(1)
+    return log
+  }
+
+  @Test
+  func allStepsInOneLine() async throws {
+    let line = "1.act:thought:t1"
+    let all = ["1.tool:a": true, "1.tool:e": true, "1.tool:n": true, "1.thought:t2": true]
+    let done = steps(isOver: true)
+    let running = steps(isOver: false)
+    for (size, width) in [("wide", 940.0), ("narrow", 420.0)] {
+      try await render("steps-closed-\(size)", width: width, height: 420, pane(done))
+      try await render("steps-running-\(size)", width: width, height: 420, pane(running))
+      try await render(
+        "steps-running-open-\(size)", width: width, height: 760,
+        pane(running) { $0.folds = [line: true] })
+      try await render(
+        "steps-open-\(size)", width: width, height: 760,
+        pane(done) { $0.folds = [line: true] })
+      try await render(
+        "steps-open-all-\(size)", width: width, height: 1_500,
+        pane(done) { $0.folds = all.merging([line: true]) { $1 } })
+    }
   }
 
   @Test

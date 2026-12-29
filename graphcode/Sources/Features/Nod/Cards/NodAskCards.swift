@@ -409,7 +409,6 @@ struct NodAnsweredLines: View {
 
   var body: some View {
     switch item {
-    case .permission(let card): NodSettledLine(symbol(card), words(card))
     case .question(let card):
       if card.isDropped || card.resolved?.stopped == true {
         NodSettledLine("clock", Text("No answer needed, the turn was stopped"))
@@ -427,20 +426,6 @@ struct NodAnsweredLines: View {
       }
     case .conflict(let card): conflict(card)
     default: EmptyView()
-    }
-  }
-
-  private func symbol(_ card: NodTranscript.PermissionCard) -> String {
-    card.isDropped ? "clock" : card.decision == .deny ? "xmark" : "checkmark"
-  }
-
-  private func words(_ card: NodTranscript.PermissionCard) -> Text {
-    if card.isDropped { return Text("No answer needed, the turn was stopped") }
-    let subject = Text.nodCode(NSAttributedString.shortened(card.ask.subject, limit: 60))
-    let time = card.decidedAt.map { ", " + NodMoment.time($0) } ?? ""
-    switch card.decision {
-    case .deny: return Text("You denied \(subject)\(time)")
-    default: return Text("You allowed \(subject) once\(time)")
     }
   }
 

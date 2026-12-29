@@ -208,8 +208,13 @@ export class PermissionGate {
         if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
         return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
       case "edit": {
-        if (isOpen && isInside(this.options.worktree, intent.path)) return { verdict: "open" };
-        if (!isInside(this.options.worktree, intent.path)) {
+        const isIn = isInside(this.options.worktree, intent.path);
+        if (isOpen && (isIn || settings.editsOutsideWorktree !== "never") && this.controlsWhatRuns(intent.path)) {
+          const asked = await this.askPerson("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.", "never");
+          return asked.verdict === "allow" ? { verdict: "stage" } : asked;
+        }
+        if (isOpen && isIn) return { verdict: "open" };
+        if (!isIn) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
         // Shown for review, which is the person's answer.

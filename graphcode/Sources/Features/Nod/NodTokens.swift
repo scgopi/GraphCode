@@ -84,8 +84,8 @@ enum NodTokens {
   }
 
   enum Width {
-    static let paragraph: CGFloat = 740
-    static let block: CGFloat = 860
+    static let block: CGFloat = 740
+    static let paragraph = block
     static let minimumPane: CGFloat = 380
     static let rightPanel: CGFloat = 600
     static let sidebar: CGFloat = 248
@@ -100,7 +100,7 @@ enum NodTokens {
       return width >= compactPaneBelow ? 28 : 16
     }
 
-    /// The centred column that tables, code, cards and the message box may fill.
+    /// The centred column of the chat: text, tables, code, cards and the message box.
     static func column(forPane width: CGFloat) -> CGFloat {
       max(min(block, width - 2 * side(forPane: width)), 120)
     }

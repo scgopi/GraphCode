@@ -19,8 +19,8 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { holdsOneOf, isInOneOf, ownFolders } from "./ownFolders";
-import { PermissionGate, realPath, type ProviderStep } from "./permissions";
+import { holdsOneOf, isInOneOf, ownFolders, providerHomes } from "./ownFolders";
+import { isInside, PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
 import { eachRecord } from "./logLines";
@@ -234,7 +234,7 @@ export class NodRuntime {
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
-      isOwnFile: (path) => isInOneOf(this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)), path),
+      isOwnFile: (path) => isInOneOf(isInside(options.cwd, path) ? this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)) : [...this.ownFolders, ...providerHomes()], path),
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
@@ -956,9 +956,9 @@ export class NodRuntime {
           this.checklist.call(callID, tool, input);
           return;
         }
-        const { title, activity } = describeTool(tool, input);
+        const { title, activity, purpose, command } = describeTool(tool, input);
         this.toolStarts.set(callID, { tool, at: Date.now() });
-        log.append({ type: "toolCall", turn, callID, tool, title });
+        log.append({ type: "toolCall", turn, callID, tool, title, purpose, command });
         log.append({ type: "activity", line: `${capitalize(activity)} · turn ${turn}` });
         void presence.presence("busy", activity);
       },
@@ -1145,11 +1145,13 @@ export class NodRuntime {
     if (!auto && unseen) {
       return { allow: false, message: `The edit of ${basename(unseen.path)} has nothing to show for review. Use a shell command for it, which the human is asked about.` };
     }
+    let isOpen = true;
     for (const { path } of edits) {
       const verdict = await this.authorizeOne({ intent: { kind: "edit", path }, provider });
-      if (verdict) return verdict;
+      if (!verdict.allow) return verdict;
+      isOpen &&= verdict.next === "provider";
     }
-    if (provider?.isUndecided && this.landsEdits && this.providerIsAuto) {
+    if (isOpen) {
       for (const edit of edits) {
         const refused = await this.withOtherChats(edit, turn);
         if (refused) return refused;
@@ -1159,10 +1161,11 @@ export class NodRuntime {
     return this.stage(edits, turn, auto);
   }
 
-  private async authorizeOne(request: ToolRequest): Promise<Authorization | undefined> {
+  private async authorizeOne(request: ToolRequest): Promise<Authorization> {
     this.deciding += 1;
     const verdict = await this.gate.check(request.intent, request.provider).finally(() => (this.deciding -= 1));
-    if (verdict.verdict === "allow" || verdict.verdict === "stage" || verdict.verdict === "open") return undefined;
+    if (verdict.verdict === "open") return { allow: true, next: "provider" };
+    if (verdict.verdict === "allow" || verdict.verdict === "stage") return { allow: true };
     if (verdict.verdict === "fail") this.fail({ kind: "permissionUnavailable", message: verdict.message });
     return { allow: false, message: verdict.message, ...(verdict.verdict === "fail" ? { interrupt: true } : {}) };
   }

@@ -6,7 +6,14 @@ export interface ToolDescription {
   title: string;
   /** The canvas card's live line, in PresenceHooks' activity-script phrasing. */
   activity: string;
+  /** What the agent says the command is for. Its claim, so nothing is decided by it. */
+  purpose?: string;
+  /** The whole command, where the title is not all of it. */
+  command?: string;
 }
+
+const PURPOSE_LIMIT = 120;
+const COMMAND_LIMIT = 20_000;
 
 function field(input: unknown, ...keys: string[]): string {
   if (typeof input !== "object" || input === null) return "";
@@ -21,6 +28,13 @@ function field(input: unknown, ...keys: string[]): string {
 function oneLine(text: string, max = 80): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
+}
+
+/** One line without hidden or direction marks, which could make it read as something else. */
+function purposeOf(input: unknown, command: string): string | undefined {
+  const words = Array.from(field(input, "description").replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, "").trim());
+  const line = words.length > PURPOSE_LIMIT ? words.slice(0, PURPOSE_LIMIT - 1).join("") + "…" : words.join("");
+  return line && line !== command ? line : undefined;
 }
 
 /** Covers both engines' tool names: Claude Code's (`Read`, `Bash`) and Copilot's (`view`, `bash`). */
@@ -41,8 +55,14 @@ export function describeTool(tool: string, input: unknown): ToolDescription {
     case "bash":
     case "shell":
     case "bashoutput": {
-      const command = oneLine(field(input, "command", "fullCommandText"));
-      return { title: command || "Shell", activity: `running ${command}` };
+      const whole = field(input, "command", "fullCommandText");
+      const command = oneLine(whole);
+      return {
+        title: command || "Shell",
+        activity: `running ${command}`,
+        purpose: purposeOf(input, command),
+        command: whole.trim() === command ? undefined : whole.length > COMMAND_LIMIT ? whole.slice(0, COMMAND_LIMIT) + "…" : whole,
+      };
     }
     case "grep":
     case "rg": {

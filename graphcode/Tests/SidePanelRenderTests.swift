@@ -235,10 +235,10 @@ struct SidePanelRenderTests {
       """
       Because long lines are hard to follow back. At 15 px, an 860 px line holds about 120 characters.
 
-      So I would keep two widths:
+      So I would keep one width:
 
-      - **Prose** stops at 740 px.
-      - **Tables and code** use the full 860 px, because people scan them instead of reading across.
+      - **Everything** stops at \(Int(NodTokens.Width.block)) px, so all edges line up.
+      - **Wide tables and long lines of code** scroll sideways inside it.
       """, turn: 1, id: "a1", final: true)
     log.endTurn(1)
     try await renderSplit("split-answer", side: log)

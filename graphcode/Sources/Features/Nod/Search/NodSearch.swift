@@ -145,10 +145,8 @@ extension NodRow {
     case .code(let code): return [code.text.string]
     case .table(let table): return table.searchTexts
     case .prompt(_, _, let text, _, _): return text.blocks.flatMap(\.searchTexts)
-    case .step(let step, _):
-      return [step.title]
-        + [NodStepOutput(step.tool?.result?.output, isFailed: step.isFailed, showsAll: true)?.text]
-        .compactMap(\.self)
+    case .step(let step, _, _):
+      return step.searchTexts()
     default: return []
     }
   }

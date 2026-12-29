@@ -1,4 +1,5 @@
 import AppKit
+import ComposableArchitecture
 import SwiftUI
 import Testing
 
@@ -135,33 +136,6 @@ struct NodMessageListTests {
     controller.bar.make = { _ in AnyView(Color.red.frame(width: 120, height: 28)) }
     controller.submit(input(chat(turns: turns)))
     #expect(await eventually { shows(turns: turns) && abs(distanceToEnd) < 1 })
-  }
-
-  @Test
-  func onlyTheMessageUnderThePointerHasButtonsAndBothHaveThemInOnePlace() async throws {
-    await openWithBar(turns: 30)
-    #expect(controller.bar.host.isHidden, "nothing is shown until the pointer comes")
-    let question = frame("29.prompt")
-    point(question.minY + 5)
-    #expect(controller.bar.row?.id == "29.prompt")
-    #expect(!controller.bar.host.isHidden)
-    let place = bar
-    #expect(abs(place.maxY - question.maxY) < 1)
-    #expect(abs(place.maxX - controller.trailingEdge) < 1)
-
-    point(question.maxY + 20)
-    #expect(controller.bar.row?.id == "29.actions")
-    #expect(bar == place)
-    point(place.midY)
-    #expect(controller.bar.row?.id == "29.actions", "the way to a button keeps the buttons")
-    point(question.minY + 5)
-    #expect(controller.bar.row?.id == "29.prompt")
-    point(place.midY)
-    #expect(controller.bar.row?.id == "29.prompt")
-
-    controller.hover(nil)
-    controller.placeBar()
-    #expect(controller.bar.host.isHidden)
   }
 
   @Test
@@ -303,6 +277,254 @@ struct NodMessageListTests {
     let next = input(chat(turns: 500, last: "One two three"))
     let time = ContinuousClock().measure { _ = builder.update(next) }
     #expect(time < .milliseconds(60))
+  }
+}
+
+extension NodMessageListTests {
+  @Test
+  func aQuestionHasItsButtonsAboveItAndTheAnswerHasThemBetweenTheTwo() async throws {
+    await openWithBar(turns: 30)
+    #expect(controller.bar.host.isHidden, "nothing is shown until the pointer comes")
+    let question = frame("29.prompt")
+    let gap = try #require(controller.rows.first { $0.id == "29.prompt" }).gap
+    point(question.minY + gap + 5)
+    #expect(controller.bar.row?.id == "29.prompt")
+    #expect(!controller.bar.host.isHidden)
+    let above = bar
+    #expect(above.minY >= question.minY)
+    #expect(abs(above.maxY - (question.minY + gap - NodPromptBand.barInset)) < 1)
+    #expect(abs(above.maxX - controller.trailingEdge) < 1)
+    point(above.midY)
+    #expect(controller.bar.row?.id == "29.prompt", "the way to a button keeps the buttons")
+    #expect(bar == above)
+
+    point(question.maxY + 20)
+    #expect(controller.bar.row?.id == "29.actions")
+    let between = bar
+    #expect(abs(between.maxY - question.maxY) < 1)
+    #expect(abs(between.maxX - controller.trailingEdge) < 1)
+    point(between.midY)
+    #expect(controller.bar.row?.id == "29.actions", "the way to a button keeps the buttons")
+
+    controller.hover(nil)
+    controller.placeBar()
+    #expect(controller.bar.host.isHidden)
+  }
+
+  @Test
+  func fromAQuestionToItsAnswerTheButtonsChangePlaceOnce() async throws {
+    await openWithBar(turns: 30)
+    let question = frame("29.prompt")
+    let answer = frame("29.actions")
+    func way(_ places: [CGFloat]) -> [String] {
+      places.reduce(into: []) { seen, place in
+        point(place)
+        let now = controller.bar.host.isHidden ? "none" : controller.bar.row?.id ?? "none"
+        if seen.last != now { seen.append(now) }
+      }
+    }
+    let down = Array(stride(from: question.minY + 1, to: answer.maxY, by: 1))
+    #expect(way(down) == ["29.prompt", "29.actions"])
+    #expect(way(down.reversed()) == ["29.actions", "29.prompt"])
+
+    let edge = question.maxY - NodPromptBand.barHeight
+    point(question.minY + 45)
+    #expect(way([edge - 1, edge + 1, edge - 1, edge + 1]) == ["29.prompt"])
+    point(question.maxY + 20)
+    #expect(way([question.maxY + 1, question.maxY - 1, question.maxY + 1]) == ["29.actions"])
+  }
+
+  @Test
+  func theButtonsOfALongQuestionLeaveWithItsStart() async throws {
+    controller.makeRow = { row in
+      AnyView(Text(row.id).frame(height: row.id == "1.prompt" ? 1200 : 30))
+    }
+    await openWithBar(turns: 1)
+    let question = frame("1.prompt")
+    scroll(to: question.minY)
+    point(question.minY + 300)
+    #expect(controller.bar.row?.id == "1.prompt")
+    #expect(!controller.bar.host.isHidden)
+    #expect(bar.maxY < question.minY + NodTokens.Space.xxxl)
+
+    scroll(to: question.minY + 300)
+    point(question.minY + 400)
+    #expect(controller.bar.host.isHidden, "they would stand on the question's own words")
+  }
+
+  // MARK: What stands under the buttons
+
+  private func picture() throws -> NSBitmapImageRep {
+    window.displayIfNeeded()
+    let view = controller.scroll
+    let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: rep)
+    return rep
+  }
+
+  /// Whether anything is drawn there. The list has no ground of its own.
+  private func isDrawn(_ place: NSRect, in rep: NSBitmapImageRep) -> Bool {
+    let scale = CGFloat(rep.pixelsWide) / controller.scroll.bounds.width
+    let top =
+      controller.scroll.isFlipped ? place.minY : controller.scroll.bounds.height - place.maxY
+    for y in Int(top * scale)..<Int((top + place.height) * scale) {
+      for x in Int(place.minX * scale)..<Int(place.maxX * scale)
+      where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.01 {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func everyKindOfMessage() -> NodLog {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-700))
+    log.session()
+    log.offers("editMessage")
+    let words = String(repeating: "words that reach the right edge of the column ", count: 9)
+    let asked = ["hi", words, "Show me a table", "And the code", "Old"]
+    let said = [
+      "Hi!", words, "| A | B |\n|---|---|\n| 1 | 2 |", "```swift\nlet a = 1\n```", "Old answer",
+    ]
+    for turn in 1...asked.count {
+      log.user(asked[turn - 1], id: "u\(turn)")
+      log.turn(turn)
+      log.say(said[turn - 1], turn: turn, id: "m\(turn)")
+      log.endTurn(turn, mark: "k\(turn)")
+    }
+    log.rewound(from: 5, through: 5)
+    log.user("New words", id: "u6")
+    log.turn(6)
+    log.tool("t1", turn: 6, tool: "Bash", title: "swift test")
+    log.say("All pass.", turn: 6, id: "m6")
+    log.endTurn(6)
+    log.turn(7, origin: "timer")
+    log.say(words, turn: 7, id: "m7")
+    log.endTurn(7)
+    return log
+  }
+
+  @Test(arguments: [("wide", 900.0), ("narrow", 420.0)])
+  func theButtonsStandOnEmptyGround(_ name: String, _ width: Double) async throws {
+    let log = everyKindOfMessage()
+    drawRows(of: log)
+    window.setContentSize(NSSize(width: width, height: 2600))
+    controller.setSize(width: width, scale: 1)
+    controller.submit(input(log))
+    #expect(await eventually { controller.rows.last?.id == "7.actions" })
+    for _ in 0..<6 {
+      controller.table.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(80))
+    }
+    controller.hover(nil)
+    controller.placeBar()
+    let bare = try picture()
+
+    let parts = controller.rows.filter(\.hasBar).map(\.part)
+    #expect(parts.count == 11, "five questions and six answers")
+    for part in parts {
+      controller.hover(part)
+      controller.placeBar()
+      #expect(!controller.bar.host.isHidden)
+      let place = controller.bar.host.frame
+      #expect(place.width > 60 && place.height > 20)
+      #expect(!isDrawn(place, in: bare), "\(part) has something under its buttons")
+      try await Task.sleep(for: .milliseconds(40))
+      let shot = try picture()
+      #expect(isDrawn(place, in: shot), "\(part) shows no buttons")
+      let kind = part.isPrompt ? "question" : "answer"
+      try save(shot, "buttons-\(name)-\(part.turn)-\(kind)")
+    }
+  }
+
+  // MARK: The column
+
+  @Test
+  func theColumnIsAsWideForEverythingAndNarrowPanesAreAsBefore() {
+    #expect(NodTokens.Width.column(forPane: 1600) == 740)
+    #expect(NodTokens.Width.column(forPane: 820) == 740)
+    #expect(NodTokens.Width.column(forPane: 819) == 739)
+    #expect(NodTokens.Width.column(forPane: 600) == 544)
+    #expect(NodTokens.Width.column(forPane: 420) == 388)
+    #expect(NodTokens.Width.paragraph == NodTokens.Width.block)
+  }
+
+  @Test(arguments: [("wide", 1200.0), ("split", 700.0), ("narrow", 420.0)])
+  func nothingStandsOutsideTheColumn(_ name: String, _ width: Double) async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-60))
+    log.session()
+    log.user("Compare them", id: "u1")
+    log.turn(1)
+    let long = String(repeating: "let aLongName = anotherLongName + 1; ", count: 6)
+    log.say(
+      """
+      A paragraph that is long enough to reach the end of its line, so that its edge can be seen \
+      beside the edges of the tables and of the code under it, in every pane.
+
+      | File | Lines | State | Owner | Note |
+      |---|---|---|---|---|
+      | NodWorkCards.swift | 565 | Needs work | Design | Tool calls, edits, plans and approvals \
+      all live here. Split it before the next change. |
+      | NodComposerView.swift | 529 | Fine | Nobody | Already has both menus. |
+
+      | Configuration | Implementation | Responsibility | Synchronization | Representation \
+      | Internationalization | Documentation | Compatibility |
+      |---|---|---|---|---|---|---|---|
+      | Straightforward | Unconditionally | Administration | Simultaneously | Characteristics \
+      | Misunderstanding | Recommendation | Disproportionate |
+
+      ```swift
+      \(long)
+      ```
+
+      ```diff
+      -\(long)
+      +\(long)
+      ```
+      """, turn: 1, id: "m1")
+    log.endTurn(1)
+    drawRows(of: log)
+    window.setContentSize(NSSize(width: width, height: 1500))
+    controller.setSize(width: width, scale: 1)
+    controller.submit(input(log))
+    #expect(await eventually { controller.rows.last?.id == "1.actions" })
+    for _ in 0..<6 {
+      controller.table.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(80))
+    }
+    let shot = try picture()
+    let height = controller.scroll.bounds.height
+    let start = controller.trailingEdge - NodTokens.Width.column(forPane: width)
+    #expect(isDrawn(NSRect(x: start, y: 0, width: 200, height: height), in: shot))
+    #expect(!isDrawn(NSRect(x: 0, y: 0, width: start - 1, height: height), in: shot))
+    let end = controller.trailingEdge + 1
+    #expect(!isDrawn(NSRect(x: end, y: 0, width: width - end, height: height), in: shot))
+    try save(shot, "column-\(name)")
+  }
+
+  private func drawRows(of log: NodLog) {
+    var state = NodChatFeature.State(
+      nodeID: UUID(), stateDirectory: URL(filePath: "/tmp/nod-look-unused"),
+      loopTitle: "Shortcuts", loopType: .sketch)
+    state.transcript = log.transcript
+    let store = Store(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.nodClient = .replaying(log.records)
+      $0.nodFiles.list = { _ in [] }
+    }
+    controller.makeRow = { [model] in
+      AnyView(NodRowView(row: $0, store: store, list: model, projectName: "graphcode"))
+    }
+    controller.bar.make = { [model] in
+      AnyView(NodRowBar(row: $0, store: store, list: model, style: NodMarkdownStyle()))
+    }
+  }
+
+  private func save(_ shot: NSBitmapImageRep, _ name: String) throws {
+    let folder = URL(filePath: "/tmp/nod-chat-renders")
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    try #require(shot.representation(using: .png, properties: [:]))
+      .write(to: folder.appending(path: "\(name).png"))
   }
 }
 

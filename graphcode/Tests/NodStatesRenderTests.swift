@@ -132,7 +132,7 @@ struct NodStatesRenderTests {
       NodComposerView(store: idle, droppedCount: 2)
       NodComposerView(store: running).environment(\.nodPaneFocus, docked)
     }
-    .frame(width: 860)
+    .frame(width: NodTokens.Width.block)
     .padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
@@ -159,7 +159,7 @@ struct NodStatesRenderTests {
       ).padding(.top, 240)
       NodComposerView(store: store(log()) { $0.draft = "Check @zzz" }).padding(.top, 50)
     }
-    .frame(width: 860)
+    .frame(width: NodTokens.Width.block)
     .padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
@@ -286,7 +286,13 @@ struct NodStatesRenderTests {
       NodHandedOnLine(handedOn: NodHandedOn(targets: ["Loops Article"], at: Date()))
       ForEach([false, true], id: \.self) { isOpen in
         if let sent = sent(to: from.id, isUnconfirmed: isOpen) {
-          NodSentLine(sent: sent, title: "Loops Article", isOpen: isOpen, onToggle: {})
+          NodStepRow(
+            step: NodStep(id: "sent", kind: .sent(sent)), isOpen: isOpen, place: NodFramePlace(),
+            store: Store(
+              initialState: NodChatFeature.State(
+                nodeID: UUID(), loopTitle: "Relay", loopType: .goalBased)
+            ) { NodChatFeature() },
+            recipient: "Loops Article", showsAll: .constant(false), onToggle: {})
         }
       }
       if let draft {
@@ -294,7 +300,7 @@ struct NodStatesRenderTests {
         NodMailDraftCardView(draft: draft, isSent: true, onSend: {})
       }
     }
-    .frame(width: 860).padding(40)
+    .frame(width: NodTokens.Width.block).padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
     try await render("cards-loops", width: 940, height: 1240, column)
@@ -326,7 +332,7 @@ struct NodStatesRenderTests {
       NodWordsDivider(text: "Yesterday")
       NodWordsDivider(text: "New since you left, 14:02", isStrong: true)
     }
-    .frame(width: 860)
+    .frame(width: NodTokens.Width.block)
     .padding(40)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
