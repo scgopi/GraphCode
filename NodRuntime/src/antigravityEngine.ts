@@ -62,6 +62,8 @@ export class AntigravityEngine extends AcpEngine {
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
+  /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
+  private lastUsed = 0;
   private planLeft?: NodPlanLeft[];
   private usageSession?: string;
 
@@ -188,6 +190,7 @@ export class AntigravityEngine extends AcpEngine {
     this.choices = configOptions ?? [];
     await this.confirm(sessionId, modes);
     this.session = sessionId;
+    this.lastUsed = 0;
     const usable = this.usable();
     if (usable.length === 0) throw new EngineStop({ kind: "engineUnavailable", message: "Your Antigravity sign-in offers no Gemini model. Choose another model for this chat." });
     const wanted = this.model === "default" ? this.choice("model")?.currentValue : this.model;
@@ -329,6 +332,7 @@ export class AntigravityEngine extends AcpEngine {
   async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
     await this.ready();
     const result = await this.run(callbacks, [{ type: "text", text: "/compact" }], true);
+    this.lastUsed = 0;
     if (!result.failure && !result.interrupted) callbacks.compacted();
     return result;
   }
@@ -344,7 +348,12 @@ export class AntigravityEngine extends AcpEngine {
       if ((this.choice("mode")?.currentValue ?? "default") !== "default") return this.distrust("Antigravity changed to a mode in which it does not ask.");
     }
     if (!turn || turn.isCompacting) return super.hear(update);
-    if (kind === "usage_update") this.spending = tokens(update._meta?.antigravity?.turnUsage);
+    if (kind === "usage_update") {
+      this.spending = tokens(update._meta?.antigravity?.turnUsage);
+      // Antigravity shortens a long conversation by itself and does not say so.
+      if (update.used < this.lastUsed / 2) turn.callbacks.compacted(true);
+      this.lastUsed = update.used ?? this.lastUsed;
+    }
     if (kind === "agent_message_chunk" && turn.message === undefined && /^\s*⚠ /.test(update.content?.text ?? "")) {
       turn.failure ??= { kind: "engineError", message: `Antigravity says: ${update.content.text.replace(/^\s*⚠ /, "").trim()}` };
       return;
