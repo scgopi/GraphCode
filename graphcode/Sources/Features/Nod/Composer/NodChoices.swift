@@ -10,7 +10,7 @@ struct NodChoices: View {
 
   @State private var open: Menu?
 
-  private enum Menu: Hashable { case mode, model, effort }
+  private enum Menu: Hashable { case mode, model, effort, plan }
 
   var body: some View {
     let model = NodChatPresentation.modelLabel(store.model, engine: store.engine)
@@ -26,6 +26,9 @@ struct NodChoices: View {
         }
       }
       choice(.mode, store.state.mode.rawValue, "What Nod may do (⌥⌘P)")
+      if store.engine == .codex, !isCompact {
+        choice(.plan, "Using ChatGPT plan", "Whose plan Codex uses")
+      }
     }
   }
 
@@ -47,6 +50,7 @@ struct NodChoices: View {
       case .mode: NodModeMenu(store: store, onDone: close)
       case .model: NodModelMenu(store: store, showsEffort: isCompact, onDone: close)
       case .effort: NodEffortMenu(store: store, onDone: close)
+      case .plan: NodPlanMenu(store: store, onDone: close)
       }
     }
   }
@@ -126,6 +130,7 @@ struct NodModelMenu: View {
         VStack(alignment: .leading, spacing: 0) {
           NodMenuHeader(title: title(of: store.engine))
           ownModels
+          leftOut(store.engine)
           if store.state.canChangeEngine {
             ForEach(store.engineOffers.filter { $0.engine != store.engine }) { offer in
               NodMenuLine()
@@ -146,6 +151,10 @@ struct NodModelMenu: View {
         NodMenuLine()
         NodMenuHeader(title: "How long it thinks")
         NodEffortRows(store: store, onDone: onDone)
+      }
+      if store.engine == .codex {
+        NodMenuLine()
+        NodPlanRows(store: store, onDone: onDone)
       }
       if let cost {
         NodMenuLine()
@@ -196,7 +205,7 @@ struct NodModelMenu: View {
     switch engine {
     case .claudeAgentSDK: return "Claude, with your API key"
     case .copilotSDK: return "GitHub Copilot"
-    case .codex: return "Codex, with your own sign-in"
+    case .codex: return "Codex, using ChatGPT plan"
     case .openCode: return "OpenCode, with your own sign-in"
     }
   }
@@ -208,6 +217,18 @@ struct NodModelMenu: View {
         store.send(.modelChosen(model.id))
         onDone()
       }
+    }
+  }
+
+  @ViewBuilder
+  private func leftOut(_ engine: NodEngine) -> some View {
+    let models = store.engineOffers.first { $0.engine == engine }?.leftOut ?? []
+    ForEach(models, id: \.id) { model in
+      Text("Not here: \(model.name). \(model.leftOut)")
+        .font(.nod(size: 12.5))
+        .foregroundStyle(NodStyle.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(EdgeInsets(top: 4, leading: NodMenuMetrics.textInset, bottom: 6, trailing: 9))
     }
   }
 
@@ -233,6 +254,7 @@ struct NodModelMenu: View {
         ForEach(offer.models) { model in
           NodChoiceRow(title: model.displayName, isOn: false) { choose(offer.engine, model.id) }
         }
+        leftOut(offer.engine)
       case .notSignedIn, .notInstalled:
         NodChoiceRow(title: "Set up \(offer.title)", isOn: false) { choose(offer.engine, nil) }
       case .unusable, .unknown: EmptyView()
@@ -243,6 +265,57 @@ struct NodModelMenu: View {
   private func choose(_ engine: NodEngine, _ model: String?) {
     store.send(.message(.engineChosen(engine, model: model)))
     onDone()
+  }
+}
+
+/// Whose ChatGPT plan is in use, and where its usage is.
+struct NodPlanRows: View {
+  let store: StoreOf<NodChatFeature>
+  let onDone: () -> Void
+
+  @Environment(\.openURL) private var openURL
+
+  var body: some View {
+    NodMenuRow(
+      symbol: "chart.bar", title: Text("Manage usage").font(NodMenuMetrics.choiceFont)
+    ) {
+      openURL(NodPlan.usagePage)
+      onDone()
+    }
+    NodMenuRow(
+      symbol: "person", title: Text("Change the account").font(NodMenuMetrics.choiceFont)
+    ) {
+      store.send(.settingsTapped)
+      onDone()
+    }
+  }
+}
+
+struct NodPlanMenu: View {
+  let store: StoreOf<NodChatFeature>
+  var readAccount: @Sendable () async -> ChatGPTAccount? = {
+    try? await ChatGPTClient.live.account()
+  }
+  let onDone: () -> Void
+
+  @State private var account: ChatGPTAccount?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      NodMenuHeader(title: "Using ChatGPT plan")
+      if let email = account?.email {
+        Text(email)
+          .font(.nod(size: 12.5))
+          .foregroundStyle(NodStyle.secondary)
+          .padding(.horizontal, 9)
+          .padding(.bottom, 6)
+      }
+      NodPlanRows(store: store, onDone: onDone)
+    }
+    .padding(6)
+    .frame(width: 280)
+    .background(NodTokens.Palette.surfaceMenu)
+    .task { account = await readAccount() }
   }
 }
 

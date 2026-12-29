@@ -114,6 +114,8 @@ export interface ModelListing {
   name: string;
   /** Premium-request multiplier, when the engine bills that way. */
   multiplier?: number;
+  /** Why the person cannot pick it here, in words for them. */
+  leftOut?: string;
 }
 
 export interface Engine {

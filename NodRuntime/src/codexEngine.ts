@@ -599,7 +599,8 @@ export class CodexEngine extends InstalledEngine {
   }
 
   async listModels(): Promise<ModelListing[]> {
-    return this.borrow(async (rpc) => (await this.models(rpc)).map(({ model, displayName }) => ({ id: model, name: displayName })));
+    const listed = await this.borrow(async (rpc) => (await this.models(rpc)).map(({ model, displayName }) => ({ id: model, name: displayName })));
+    return this.signIn.models?.(listed) ?? listed;
   }
 
   /** A question needs no chat: `--print` and the model list ask before one is open. */
@@ -699,7 +700,7 @@ export function turnFailure({ message, codexErrorInfo: info, additionalDetails }
   const code = typeof info === "string" ? info : Object.keys(info ?? {})[0];
   const status = typeof info === "object" ? (Object.values(info ?? {})[0] as Params | undefined)?.httpStatusCode : undefined;
   if (code === "unauthorized" || status === 401) {
-    return { kind: "signInExpired", message: "Your Codex sign-in is no longer valid. Run “codex login” in a terminal, then send your message again." };
+    return { kind: "signInExpired", message: "OpenAI no longer accepts your ChatGPT sign-in. Sign in again under Settings › Agents, then send your message again." };
   }
   const full = [message, additionalDetails].filter(Boolean).join(" ");
   return { kind: code === "contextWindowExceeded" ? "contextFull" : "engineError", message: full };

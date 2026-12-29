@@ -3,8 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { CodexEngine } from "../src/codexEngine";
-import { failureFor, PlanSignIn } from "../src/codexPlan";
-import { findProgram, programs, readVersion, versionFit } from "../src/installedEngine";
+import { failureFor, planModels, PlanSignIn } from "../src/codexPlan";
+import { engineState, findProgram, programs, readVersion, versionFit } from "../src/installedEngine";
 import { chat, folder } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedModel, type Step } from "./scriptedModel";
@@ -167,4 +167,19 @@ describe.skipIf(!fits)("the real Codex on the plan", () => {
     await c.say("again");
     expect(c.of("turnEnded").at(-1)?.summary).toBe("fine");
   }, 60_000);
+});
+
+test("a model the plan cannot use is named with its reason and not offered", async () => {
+  const listed = ["gpt-6-sol", "gpt-5.5", "gpt-9"].map((id) => ({ id, name: id }));
+  const at = { isSwitchedOn: () => true, find: () => "/x/codex", version: async () => programs.codex.tested };
+  const state = await engineState("codex", async () => new PlanSignIn("c", "/none").models(listed), at);
+  expect(state.models.map(({ id }) => id)).toEqual(["gpt-6-sol"]);
+  expect(state.leftOut?.map(({ id }) => id)).toEqual(["gpt-9", "gpt-5.5"]);
+  expect(state.leftOut?.every(({ leftOut }) => leftOut)).toBe(true);
+});
+
+test("graphcoded lets through the same models", () => {
+  const swift = readFileSync(join(import.meta.dir, "../../GraphcodeKit/Sources/ChatGPT/PlanService.swift"), "utf8");
+  const list = /static let models: Set<String> = \[([^\]]*)\]/.exec(swift)![1]!;
+  expect([...list.matchAll(/"([^"]+)"/g)].map(([, id]) => id!).sort()).toEqual([...planModels].sort());
 });

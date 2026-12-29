@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EngineFailure } from "./engine";
+import type { EngineFailure, ModelListing } from "./engine";
 import type { EngineStop } from "./installedEngine";
 import { supportDirectory } from "./settings";
 
@@ -89,6 +89,8 @@ export interface CodexSignIn {
   /** Called when the access ends by itself. Codex would wait for minutes. */
   onLost?: (failure: EngineFailure) => void;
   close?(): void;
+  /** Codex's models as this access can use them. */
+  models?(listed: ModelListing[]): ModelListing[];
   /** Why Codex says that nobody is signed in. */
   missing(program: string): Promise<EngineStop>;
 }

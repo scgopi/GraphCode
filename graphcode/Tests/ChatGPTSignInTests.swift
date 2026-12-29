@@ -759,8 +759,9 @@ private struct Rig {
     defer { desk.close() }
     let openAI = rig.openAI
     await openAI.set { $0.callback = { $0 = ["error": "access_denied", "state": $0["state"]!] } }
+    let browse: @Sendable (URL) async -> Void = { try? await openAI.browse($0) }
     await #expect(throws: ChatGPTError.declined) {
-      try await ChatGPTClient.at(path).signIn(false) { try? await openAI.browse($0) }
+      try await ChatGPTClient.at(path).signIn(false, browse)
     }
   }
 
@@ -782,17 +783,34 @@ private struct Rig {
     await #expect(throws: URLError.self) { try await openAI.browse(opened.value!) }
   }
 
+  @Test func aSecondQuestionEndsTheConnection() async throws {
+    let (rig, path) = (Rig(), path())
+    let desk = try AccountDesk(path: path, session: rig.session(), isApp: { _ in true })
+    defer { desk.close() }
+    let line = PlanLine(try #require(PlanSocket.connect(to: path)), longest: 32_768)
+    line.send(AccountDesk.Asked(signIn: true))
+    var heard = 0
+    for await _ in line.received {
+      heard += 1
+      line.send(AccountDesk.Asked(account: true))
+    }
+    #expect(heard == 1)
+  }
+
   @Test(arguments: ["http://auth.openai.com/x", "https://example.com/x", "file:///x"])
   func aPageThatIsNotOpenAIsStaysClosed(page: String) async throws {
     let path = path()
-    let socket = try PlanSocket(path: path, admits: { _ in true }) { line in
-      line.send(AccountDesk.Reply(page: URL(string: page)))
-      for await _ in line.received {}
-    }
+    let socket = try PlanSocket(
+      path: path, admits: { _ in true },
+      serve: { line in
+        line.send(AccountDesk.Reply(page: URL(string: page)))
+        for await _ in line.received {}
+      })
     defer { socket.close() }
     let opened = Box(false)
+    let open: @Sendable (URL) async -> Void = { _ in opened.value = true }
     await #expect(throws: ChatGPTError.noService) {
-      try await ChatGPTClient.at(path).signIn(false) { _ in opened.value = true }
+      try await ChatGPTClient.at(path).signIn(false, open)
     }
     #expect(!opened.value)
   }

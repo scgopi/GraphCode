@@ -46,26 +46,23 @@
       let line = PlanLine(descriptor, longest: 32_768)
       defer { line.close() }
       line.send(asked)
-      return try await withTaskCancellationHandler {
-        for await data in line.received {
-          guard let reply = try? JSONDecoder().decode(AccountDesk.Reply.self, from: data) else {
+      // A cancelled task ends the loop, and the closed line ends the sign-in at graphcoded.
+      for await data in line.received {
+        guard let reply = try? JSONDecoder().decode(AccountDesk.Reply.self, from: data) else {
+          break
+        }
+        if let page = reply.page {
+          guard page.scheme == "https", page.host() == ChatGPTService.authorize.host() else {
             break
           }
-          if let page = reply.page {
-            guard page.scheme == "https", page.host() == ChatGPTService.authorize.host() else {
-              break
-            }
-            await open(page)
-            continue
-          }
-          if let error = reply.error { throw error }
-          return reply
+          await open(page)
+          continue
         }
-        try Task.checkCancellation()
-        throw ChatGPTError.noService
-      } onCancel: {
-        line.close()
+        if let error = reply.error { throw error }
+        return reply
       }
+      try Task.checkCancellation()
+      throw ChatGPTError.noService
     }
   }
 #endif

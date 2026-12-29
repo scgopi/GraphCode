@@ -37,14 +37,19 @@ struct NodSettingsPane: View {
             .foregroundStyle(settings.engine == engine ? Color.accentColor : .secondary)
           VStack(alignment: .leading, spacing: 1) {
             Text(engine.displayName)
-            Text(NodModelCatalog.familySummary(for: engine))
-              .font(.caption)
-              .foregroundStyle(.secondary)
+            Text(
+              (engine == .codex ? setup.chatGPTAccount?.email : nil)
+                ?? NodModelCatalog.familySummary(for: engine)
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
           }
           Spacer()
           if setup.isSignedIn(engine) {
             Text("signed in").font(.caption).foregroundStyle(NodSetupInk.ok)
-            if !engine.isInstalledProgram {
+            if engine == .codex {
+              Button("Sign out") { Task { await setup.signOutOfChatGPT() } }
+            } else if !engine.isInstalledProgram {
               Button("Sign out") { setup.signOut(engine) }
             }
           } else {

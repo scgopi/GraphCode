@@ -62,6 +62,8 @@ enum NodNotice: Equatable {
   case signInRejected(NodEngine)
   case nearlyFull(percent: Int)
   case spendCap(String?)
+  /// OpenAI's words, with the time when it goes on, if they gave one.
+  case planUsedUp(String)
   case lostConnection(String, engine: NodEngine)
   case failed(String)
   case unavailable(String, engine: NodEngine)
@@ -80,8 +82,10 @@ enum NodNotice: Equatable {
       case .engineUnavailable: self = .unavailable(failure.message, engine: state.engine)
       case .engineError:
         self =
-          Self.isConnection(failure.message)
-          ? .lostConnection(failure.message, engine: state.engine) : .failed(failure.message)
+          state.engine == .codex && failure.message.hasPrefix("Your ChatGPT plan is used up")
+          ? .planUsedUp(failure.message)
+          : Self.isConnection(failure.message)
+            ? .lostConnection(failure.message, engine: state.engine) : .failed(failure.message)
       }
     } else if let used = transcript.usage?.contextUsed,
       used >= NodChatPresentation.contextWarningThreshold, !state.isContextNoticeDismissed
@@ -107,7 +111,7 @@ enum NodNotice: Equatable {
 
   var state: String {
     switch self {
-    case .signInRejected, .unavailable: return "Paused"
+    case .signInRejected, .unavailable, .planUsedUp: return "Paused"
     case .nearlyFull(let percent): return "\(percent)% full"
     case .spendCap(let limit): return limit.map { "Paused at \($0)" } ?? "Paused at its limit"
     case .lostConnection, .failed: return "Stopped by an error"
@@ -126,7 +130,9 @@ enum NodNotice: Equatable {
     switch self {
     case .signInRejected(.claudeAgentSDK): return "Anthropic did not accept the API key"
     case .signInRejected(.copilotSDK): return "GitHub Copilot did not accept the sign-in"
+    case .signInRejected(.codex): return "Codex needs your ChatGPT sign-in"
     case .signInRejected(let engine): return "\(engine.displayName) is not signed in"
+    case .planUsedUp: return "Your ChatGPT plan is used up for now"
     case .unavailable(_, let engine): return "\(engine.displayName) cannot run this chat"
     case .nearlyFull: return "This chat is nearly full"
     case .spendCap(let limit):
@@ -141,6 +147,10 @@ enum NodNotice: Equatable {
 
   var message: String {
     switch self {
+    case .signInRejected(.codex):
+      return "Sign in with ChatGPT and allow GraphCode to use your plan. "
+        + "Your chat is safe, and Nod will carry on from here."
+    case .planUsedUp(let message): return message
     case .signInRejected(let engine) where engine.isInstalledProgram:
       return "Run “\(engine.signInCommand)” in a terminal, then try again. "
         + "Your chat is safe, and Nod will carry on from here."

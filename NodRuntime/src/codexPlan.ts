@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { signInFiles, type CodexSignIn } from "./codexHome";
-import type { EngineFailure } from "./engine";
+import type { EngineFailure, ModelListing } from "./engine";
 import { EngineStop } from "./installedEngine";
 import { supportDirectory } from "./settings";
 
@@ -20,6 +20,19 @@ interface Reply {
   pass?: { address: string; key: string };
   notice?: Notice;
 }
+
+/** The models Nod was tested with through the plan. graphcoded lets no others through. */
+export const planModels = [
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+  "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna",
+];
+
+/** Codex asks for its tool search with this model and has no setting against it. */
+const refusedByOpenAI: ModelListing = {
+  id: "gpt-5.5",
+  name: "GPT-5.5",
+  leftOut: "Codex uses a tool search with it that OpenAI does not allow for ChatGPT plans in other apps.",
+};
 
 const GONE = "GraphCode's background service ended or was updated, and Codex stopped with it. Send your message again to go on.";
 
@@ -78,6 +91,14 @@ export class PlanSignIn implements CodexSignIn {
     this.line = undefined;
     this.notice = undefined;
     line?.close();
+  }
+
+  models(listed: ModelListing[]): ModelListing[] {
+    const known = listed.filter(({ id }) => id !== refusedByOpenAI.id);
+    return [
+      ...known.map((model) => (planModels.includes(model.id) ? model : { ...model, leftOut: "Nod was not tested with it yet." })),
+      refusedByOpenAI,
+    ];
   }
 
   async missing(): Promise<EngineStop> {
