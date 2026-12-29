@@ -195,11 +195,19 @@ struct NodModelPickerView: View {
       ScrollView { rows }
         .scrollBounceBehavior(.basedOnSize)
         .onAppear { if let marked = picker.marked { proxy.scrollTo(marked) } }
-        .onChange(of: picker.marked) { _, marked in
-          if let marked { proxy.scrollTo(marked) }
+        .onChange(of: picker.marked) { before, marked in
+          if let marked { proxy.scrollTo(row(beyond: marked, from: before)) }
         }
     }
     .id(picker.isSearching ? nil : picker.tab)
+  }
+
+  /// The neighbor in the direction of the step, so that what comes next is in sight.
+  private func row(beyond marked: NodModelChoice, from before: NodModelChoice?) -> NodModelChoice {
+    let rows = picker.rows.map(\.choice)
+    guard let here = rows.firstIndex(of: marked) else { return marked }
+    let from = before.flatMap(rows.firstIndex(of:)) ?? here
+    return rows[min(max(here + (here - from).signum(), 0), rows.count - 1)]
   }
 
   // MARK: All providers

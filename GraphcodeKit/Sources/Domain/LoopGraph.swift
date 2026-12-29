@@ -167,6 +167,7 @@ public struct LoopGraph: Identifiable, Codable, Equatable, Sendable {
         goal: node.goal,
         backend: node.backend,
         modelTier: node.modelTier,
+        nodPick: node.nodPick,
         worktreeBinding: node.worktreeBinding,
         // Recursive on purpose: a composite nested inside a composite needs the same
         // treatment, for the same reason.

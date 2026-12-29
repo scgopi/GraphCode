@@ -190,6 +190,35 @@ struct NodModelPickerTests {
     #expect(stored.map { $0["engine"] } == ["claude", "next"])
   }
 
+  // MARK: For one new loop
+
+  @Test
+  func aModelPickedInTheFormIsForThatLoopAlone() throws {
+    var settings = NodSettings()
+    settings.setDefault("haiku", on: .claudeAgentSDK, for: .goalBased)
+    let pick = NodPick(engine: .claudeAgentSDK, model: "opus", level: .max)
+    var draft = NodeDraft(
+      title: "Relay", loopType: .goalBased, backend: .nod, modelTier: .fast, nodPick: pick)
+    draft = try JSONDecoder().decode(NodeDraft.self, from: JSONEncoder().encode(draft))
+    let node = try JSONDecoder().decode(
+      LoopNode.self, from: JSONEncoder().encode(draft.makeNode()))
+    #expect(node.nodPick == pick)
+    let start = settings.start(for: node)
+    #expect(start.model.id == "opus" && start.level == .max && start.reason == .pickedForThisLoop)
+    #expect(settings.start(for: .goalBased).model.id == "haiku")
+    draft.backend = .claudeCode
+    #expect(draft.makeNode().nodPick == nil)
+  }
+
+  @Test
+  func aPickThatCannotRunGivesWayToTheDefault() {
+    let settings = NodSettings()
+    let gone = NodPick(engine: .claudeAgentSDK, model: "gone")
+    #expect(settings.start(for: .goalBased, picked: gone) == settings.start(for: .goalBased))
+    let program = NodPick(engine: .codex, model: "default")
+    #expect(settings.start(for: .timeBased, picked: program) == settings.start(for: .timeBased))
+  }
+
   // MARK: In the chat
 
   private func chat(working: Bool = false) -> NodChatFeature.State {
@@ -276,6 +305,9 @@ struct NodModelPickerTests {
     let field = CGRect(x: 200, y: 600, width: 400, height: 36)
     let below = NodPickerPanel.frame(size: size, beside: field, side: .below, in: window)
     #expect(below.maxY == 592 && below.maxX == 600)
+    let low = CGRect(x: 200, y: 120, width: 400, height: 36)
+    let flipped = NodPickerPanel.frame(size: size, beside: low, side: .below, in: window)
+    #expect(flipped.minY == 164 && flipped.maxX == 600)
   }
 
   @Test
@@ -293,7 +325,8 @@ struct NodModelPickerTests {
             context: nil, characters: words, charactersIgnoringModifiers: words, isARepeat: false,
             keyCode: 0)))
     }
-    #expect(try key("2", .command))
+    let isTaken = try key("2", .command)
+    #expect(isTaken)
     _ = try key("0", .command)
     _ = try key("3", [.command, .shift])
     #expect(numbers == [2])

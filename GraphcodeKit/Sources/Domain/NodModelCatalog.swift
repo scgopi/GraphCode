@@ -314,11 +314,12 @@ public struct NodStart: Equatable, Sendable {
 }
 
 extension NodSettings {
-  /// A `tier` picked for this loop wins, then the model chosen for its type, then what was
+  /// A model or `tier` picked for this loop wins, then the model chosen for its type, then what was
   /// picked last in a chat, then what runs when nobody chose. A chosen model that is not
   /// offered right now is still a choice, so the last pick does not take its place.
   public func start(
-    for loopType: LoopType, tier: ModelTier? = nil, isCompositeChild: Bool = false
+    for loopType: LoopType, tier: ModelTier? = nil, picked: NodPick? = nil,
+    isCompositeChild: Bool = false
   ) -> NodStart {
     func unchosen(on engine: NodEngine) -> NodModel {
       let table = NodModelCatalog.unchosen(on: engine)
@@ -327,6 +328,13 @@ extension NodSettings {
         ?? NodModelCatalog.models(for: engine)[0]
     }
     let unattended = loopType == .timeBased || isCompositeChild
+    if let picked, let id = picked.model,
+      let model = NodModelCatalog.model(id: id, engine: picked.engine),
+      obstacle(to: NodPick(engine: picked.engine, model: id), unattended: unattended) == nil
+    {
+      return NodStart(
+        engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
+    }
     let chosen =
       isCompositeChild
       ? compositeChildModel.map { NodPick(engine: engine, model: $0) } : saved(for: loopType)
@@ -370,7 +378,7 @@ extension NodSettings {
         reason: .keptByAFork)
     }
     return start(
-      for: node.loopType, tier: node.modelTier,
+      for: node.loopType, tier: node.modelTier, picked: node.nodPick,
       isCompositeChild: node.lineage?.kind == .compositeChild)
   }
 

@@ -34,7 +34,11 @@ final class NodPickerPanel {
     self.onClose = onClose
     guard let anchor, let parent = anchor.window else { return }
     let place = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-    let bounds = parent.convertToScreen(parent.contentLayoutRect)
+    // The form is a sheet low in its window, so its menu may reach past it.
+    let bounds =
+      side == .below
+      ? parent.screen?.visibleFrame ?? parent.frame
+      : parent.convertToScreen(parent.contentLayoutRect)
     let scale = max(NodTextSize.shared.scale, 1)
     let size = NodModelPickerView.size(isNarrow: isNarrow, scale: scale)
     let frame = Self.frame(size: size, beside: place, side: side, in: bounds)
@@ -78,17 +82,19 @@ final class NodPickerPanel {
     onClose(byKey)
   }
 
-  /// 8 pt from the anchor and at least 16 from the window's edge; the height gives way first.
+  /// On the other side of the anchor when only that has room; 8 pt from it and at least 16 from the window's edge; the height gives way first.
   static func frame(size: CGSize, beside anchor: CGRect, side: Side, in window: CGRect) -> CGRect {
     let gap: CGFloat = 8
     let edge: CGFloat = 16
-    let room =
-      side == .above
-      ? window.maxY - edge - anchor.maxY - gap : anchor.minY - gap - window.minY - edge
-    let height = min(size.height, max(room, NodModelPickerView.minimumHeight))
+    let above = window.maxY - edge - anchor.maxY - gap
+    let below = anchor.minY - gap - window.minY - edge
+    let (own, other) = side == .above ? (above, below) : (below, above)
+    let flips = own < NodModelPickerView.minimumHeight && other > own
+    let isAbove = (side == .above) != flips
+    let height = min(size.height, max(flips ? other : own, NodModelPickerView.minimumHeight))
     let left = side == .above ? anchor.minX : anchor.maxX - size.width
     let x = max(min(left, window.maxX - edge - size.width), window.minX + edge)
-    let y = side == .above ? anchor.maxY + gap : anchor.minY - gap - height
+    let y = isAbove ? anchor.maxY + gap : anchor.minY - gap - height
     return CGRect(x: x.rounded(), y: y.rounded(), width: size.width, height: height)
   }
 

@@ -94,6 +94,8 @@ struct ProjectFeature {
     var draftAttachments = DraftAttachments()
     var draftBackend: CLISessionBackendKind = .claudeCode
     var draftModelTier: ModelTier?
+    /// Picked in Nod's model menu for this loop alone.
+    var draftNodPick: NodPick?
     var draftWorktree: WorktreeSelection = .none
     var draftBranch = ""
     /// A composite draft's carried sub-graph — empty for a hand-made composite,

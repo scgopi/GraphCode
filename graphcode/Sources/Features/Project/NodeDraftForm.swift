@@ -30,7 +30,8 @@ struct NodeDraftForm: View {
   var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
   private var nodSettings: NodSettings { readNodSettings() }
   private var nodStart: NodStart {
-    nodSettings.start(for: store.draftLoopType, tier: store.draftModelTier)
+    nodSettings.start(
+      for: store.draftLoopType, tier: store.draftModelTier, picked: store.draftNodPick)
   }
 
   /// Whether this graph's repository lives on another machine — see
@@ -150,12 +151,16 @@ struct NodeDraftForm: View {
           label: "Agent", fromTemplate: store.templateSetFields.contains(.backend)
         ) {
           RunsAsAgentMenu(
-            backend: $store.draftBackend, modelTier: $store.draftModelTier,
-            loopType: store.draftLoopType, projectPath: store.graph.project.path,
-            nodSettings: nodSettings, nodSignedIn: nodSignedIn)
+            backend: $store.draftBackend, loopType: store.draftLoopType,
+            projectPath: store.graph.project.path, nodStart: nodStart, nodSignedIn: nodSignedIn)
         }
-        // Nod's model is chosen in the agent menu, where its per-type default is named.
-        if store.draftBackend != .nod {
+        if store.draftBackend == .nod {
+          DraftField(label: "Model") {
+            NodDraftModelField(
+              pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
+              loopType: store.draftLoopType)
+          }
+        } else {
           DraftField(label: "Model") {
             Picker(
               "",
