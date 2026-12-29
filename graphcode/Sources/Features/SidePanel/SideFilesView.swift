@@ -6,15 +6,19 @@ struct SideFilesView: View {
   @Bindable var store: StoreOf<SideFilesFeature>
   let actions: NodContentActions
   var onQuote: (NodQuote) -> Void = { _ in }
+  var livePage: (UUID, String) -> SideBrowserView? = { _, _ in nil }
 
   @FocusState private var isSearching: Bool
   @State private var isLooking = false
 
   var body: some View {
-    if let page = store.page {
+    if let page = store.page, let id = page.livePage, let live = livePage(id, page.path) {
+      live.id(id)
+    } else if let page = store.page {
       SideFilePageView(
         page: page, facts: store.facts, actions: actions, onQuote: onQuote,
-        onSource: { store.send(.sourceShown($0)) }, onBack: { store.send(.backTapped) })
+        onSource: { store.send(.sourceShown($0)) },
+        onPage: { store.send(.pageOpened) }, onBack: { store.send(.backTapped) })
     } else {
       list
     }

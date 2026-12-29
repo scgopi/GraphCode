@@ -8,6 +8,7 @@ struct SideFilePageView: View {
   let actions: NodContentActions
   let onQuote: (NodQuote) -> Void
   let onSource: (Bool) -> Void
+  let onPage: () -> Void
   let onBack: () -> Void
 
   @State private var parsed: Parsed?
@@ -58,6 +59,10 @@ struct SideFilePageView: View {
         SideSegments(titles: ["Page", "Source"], selected: page.showsSource ? 1 : 0) {
           onSource($0 == 1)
         }
+      }
+      if SideFilePage.isPage(page.path), page.content != nil {
+        Button("Open as page", action: onPage)
+          .buttonStyle(NodButtonStyle(weight: .secondary)).fixedSize()
       }
       menu
     }

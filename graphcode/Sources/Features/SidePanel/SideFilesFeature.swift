@@ -14,6 +14,9 @@ struct SideFilesFeature {
     /// `nil` while it is read.
     var content: SideFileContent?
 
+    /// The live page a person opened from this file, in place of its text.
+    var livePage: UUID?
+
     var isDocument: Bool { NodFileReference(path: path).isMarkdown }
   }
 
@@ -48,12 +51,15 @@ struct SideFilesFeature {
     case factsChanged(NodFileFacts, read: [String])
     case loaded(path: String, SideFileContent)
     case sourceShown(Bool)
+    case pageOpened
+    case pageClosed
     case backTapped
   }
 
   private enum CancelID { case load }
 
   @Dependency(\.sideFileClient) var client
+  @Dependency(\.uuid) var uuid
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -115,6 +121,17 @@ struct SideFilesFeature {
 
       case .sourceShown(let shows):
         state.page?.showsSource = shows
+        return .none
+
+      case .pageOpened:
+        guard let page = state.page, page.livePage == nil, SideFilePage.isPage(page.path) else {
+          return .none
+        }
+        state.page?.livePage = uuid()
+        return .none
+
+      case .pageClosed:
+        state.page?.livePage = nil
         return .none
 
       case .backTapped:
