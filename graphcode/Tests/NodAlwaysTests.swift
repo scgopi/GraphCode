@@ -490,6 +490,23 @@ struct NodAlwaysTests {
 
 extension NodAlwaysTests {
   @Test
+  func onlyWhatNodForgotIsShownAsTakenBack() {
+    var log = NodLog.working
+    for (id, kind, subject) in [
+      ("p1", "shell", "make bundle"), ("p2", "shell", "make lint"),
+      ("p3", "network", "make bundle"),
+    ] {
+      log.ask(id, kind: kind, subject: subject, reason: "")
+      log.add("permissionResolved", ["askID": id, "decision": "alwaysAllow"])
+    }
+    log.add("permissionForgotten", ["kind": "shell", "subject": "make bundle"])
+    let forgotten = ["p1", "p2", "p3"].filter { id in
+      log.transcript.permission { $0.ask.askID == id }?.isForgotten == true
+    }
+    #expect(forgotten == ["p1"])
+  }
+
+  @Test
   func aLoopOnAnotherMachineSendsItsRulesThereAndOffersNoUndo() async throws {
     let loop = try #require(NodHostedLoop(projectPath: "ssh://dev@box/srv/app", nodeID: UUID()))
     for (kind, subject, keep) in [

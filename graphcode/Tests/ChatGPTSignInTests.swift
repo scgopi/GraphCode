@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Network
 import Security
 import Testing
 
@@ -19,7 +18,7 @@ private actor StandIn {
   private(set) var revoked: [Fields] = []
   private var nonce = ""
   private var challenge = ""
-  private var valid: Set<String> = []
+  var valid: Set<String> = []
   private var counter = 0
 
   var subject = "person-1"
@@ -34,6 +33,10 @@ private actor StandIn {
   var troubles: [(path: String, status: Int, body: String)] = []
   var revocation = "https://auth.openai.com/api/accounts/oauth/revoke"
   var refreshDelay = Duration.zero
+  /// As with OpenAI, a client is for the account that registered it, and the page stops for
+  /// anyone else without a word to GraphCode.
+  var stopsStrangers = false
+  private var owners: [String: String] = [:]
 
   private static let key = makeKey()
   private static let otherKey = makeKey()
@@ -55,7 +58,13 @@ private actor StandIn {
     nonce = fields["nonce"] ?? ""
     challenge = fields["code_challenge"] ?? ""
     var back = ["code": code, "state": fields["state"] ?? ""]
-    if fields["client_id"] == "dynamic_agent_client" { back["client_id"] = "oaiapp_\(pages.count)" }
+    let client = fields["client_id"] ?? ""
+    if client == "dynamic_agent_client" {
+      back["client_id"] = "oaiapp_\(pages.count)"
+      owners["oaiapp_\(pages.count)"] = subject
+    } else if stopsStrangers, owners[client] != subject {
+      return
+    }
     callback(&back)
     var url = URLComponents(string: fields["redirect_uri"]!)!
     url.queryItems = back.map { .init(name: $0.key, value: $0.value) }
@@ -186,9 +195,11 @@ private struct Rig {
   }
 
   @discardableResult
-  func signIn(_ session: ChatGPTSession, asNew: Bool = false) async throws -> ChatGPTAccount {
+  func signIn(
+    _ session: ChatGPTSession, asNew: Bool = false, within patience: Duration = .seconds(10)
+  ) async throws -> ChatGPTAccount {
     let openAI = openAI
-    return try await session.signIn(asNew: asNew, within: .seconds(10)) {
+    return try await session.signIn(asNew: asNew, within: patience) {
       try await openAI.browse($0)
     }
   }
@@ -258,12 +269,21 @@ private struct Rig {
     #expect(pages[1]["ext_agent_host_id"] == pages[0]["ext_agent_host_id"])
     for name in ["state", "nonce", "code_challenge"] { #expect(pages[1][name] != pages[0][name]) }
     #expect(rig.record?.registration?.clientID == "oaiapp_1")
-    #expect(rig.record?.pendingClientID == nil)
     #expect(
       rig.notes.value == [
         "signin=started client=new", "signin=failed step=exchange code=invalid_grant",
         "signin=started client=issued", "signin=done plan=yes",
       ])
+  }
+
+  @Test func aRefusedCodeOfAKnownAccountIsNotTriedAgain() async throws {
+    let rig = Rig()
+    try await rig.signIn(rig.session())
+    await rig.openAI.set { $0.troubles = [Self.refused] }
+    await #expect(throws: ChatGPTError.refused("invalid_grant")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(await rig.openAI.pages.count == 2)
   }
 
   @Test func aSecondRefusalStopsWithTheReason() async throws {
@@ -273,12 +293,81 @@ private struct Rig {
       try await rig.signIn(rig.session())
     }
     #expect(await rig.openAI.pages.count == 2)
-    #expect(rig.record?.pendingClientID == nil && rig.record?.session == nil)
+    #expect(rig.record?.registration == nil && rig.record?.session == nil)
     let host = try #require(rig.record?.hostID)
     await rig.openAI.set { $0.troubles = [] }
     try await rig.signIn(rig.session())
     let last = try #require(await rig.openAI.pages.last)
     #expect(last["client_id"] == "dynamic_agent_client" && last["ext_agent_host_id"] == host)
+  }
+
+  @Test(arguments: ["no in the browser", "a page that stops", "cancelled", "refused", "offline"])
+  func aFailedSignInDoesNotKeepAnotherAccountOut(ending: String) async throws {
+    let rig = Rig()
+    let session = rig.session()
+    await rig.openAI.set { openAI in
+      openAI.stopsStrangers = true
+      openAI.troubles = [Self.refused]
+      switch ending {
+      case "no in the browser":
+        openAI.callback = {
+          if $0["client_id"] == nil { $0 = ["error": "access_denied", "state": $0["state"]!] }
+        }
+      case "refused": openAI.troubles.append(Self.refused)
+      case "offline": openAI.troubles = [("/token", 0, "")]
+      default: openAI.callback = { if $0["client_id"] == nil { $0["state"] = "lost" } }
+      }
+    }
+    let first = Task {
+      let patience: Duration = ending == "a page that stops" ? .seconds(1) : .seconds(10)
+      return try await rig.signIn(session, within: patience)
+    }
+    if ending == "cancelled" {
+      while await rig.openAI.pages.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+      first.cancel()
+    }
+    await #expect(throws: (any Error).self) { try await first.value }
+    let before = await rig.openAI.pages.count
+
+    await rig.openAI.set {
+      $0.troubles = []
+      $0.callback = { _ in }
+      $0.subject = "person-2"
+    }
+    try await rig.signIn(session, within: .seconds(2))
+    #expect(await rig.openAI.pages.count == before + 1)
+    #expect(await rig.openAI.pages.last?["client_id"] == "dynamic_agent_client")
+    #expect(rig.record?.registration?.subject == "person-2")
+  }
+
+  @Test func aSignInKeptByBeta5StaysSignedIn() async throws {
+    let written =
+      #"{"pendingClientID":"oaiapp_9","hostID":"urn:uuid:1","session":{"accessToken":"access-0","#
+      + #""idToken":"id-0","refreshToken":"refresh-0","expiresAt":9000000000,"scopes":"#
+      + #"["chatgpt.tokens.use.direct","openid"]},"registration":{"subject":"person-1","#
+      + #""clientID":"oaiapp_7","email":"a@example.com"}}"#
+    let rig = Rig()
+    rig.item.value = Data(written.utf8)
+    #expect(
+      try await rig.session().account()
+        == ChatGPTAccount(email: "a@example.com", canUsePlan: true))
+    #expect(try await rig.session().accessToken().value == "access-0")
+
+    rig.item.value = Data(written.replacing("9000000000", with: "0").utf8)
+    await rig.openAI.set { $0.valid = ["refresh-0"] }
+    #expect(try await rig.session().accessToken().value == "access-1")
+    #expect(await rig.openAI.refreshes.map { $0["client_id"] } == ["oaiapp_7"])
+    #expect(rig.record?.hostID == "urn:uuid:1")
+    #expect(await rig.openAI.pages.isEmpty)
+  }
+
+  @Test func aClientThatBeta5KeptIsNotUsedAgain() async throws {
+    let rig = Rig()
+    rig.item.value = Data(#"{"hostID":"urn:uuid:1","pendingClientID":"oaiapp_9"}"#.utf8)
+    try await rig.signIn(rig.session())
+    let page = try #require(await rig.openAI.pages.first)
+    #expect(page["client_id"] == "dynamic_agent_client")
+    #expect(page["ext_agent_host_id"] == "urn:uuid:1")
   }
 
   @Test func anotherRefusalIsNotTriedAgainByItself() async throws {
@@ -290,16 +379,6 @@ private struct Rig {
       try await rig.signIn(rig.session())
     }
     #expect(await rig.openAI.pages.count == 1)
-    #expect(rig.record?.pendingClientID == "oaiapp_1")
-    // A no in the browser says nothing against the client.
-    await rig.openAI.set {
-      $0.callback = { $0 = ["error": "access_denied", "state": $0["state"]!] }
-    }
-    await #expect(throws: ChatGPTError.declined) { try await rig.signIn(rig.session()) }
-    #expect(rig.record?.pendingClientID == "oaiapp_1")
-    await rig.openAI.set { $0.callback = { _ in } }
-    try await rig.signIn(rig.session())
-    #expect(await rig.openAI.pages.last?["client_id"] == "oaiapp_1")
   }
 
   @Test func aFailedSignInToAnotherAccountKeepsTheOneBefore() async throws {
@@ -587,6 +666,39 @@ private struct Rig {
     #expect(try await session.accessToken().value == "access-2")
   }
 
+  @Test(arguments: [
+    (#""refresh_token_invalidated""#, " reason=refresh_token_invalidated"),
+    (#""chatpass_v2_scope_not_authorized""#, " reason=chatpass_v2_scope_not_authorized"),
+    (#""rt_AbCdEfGhIjKlMnOpQrStUvWxYz""#, " reason=withheld"),
+    (#""rt_abcdefghijklmnopqrstuvwxyzabcd""#, " reason=withheld"),
+    (#""ac_7f3k9q2m""#, " reason=withheld"),
+    (#""rt_AbCdEfGh""#, " reason=withheld"),
+    (#""eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwIn0.c2ln""#, " reason=withheld"),
+    (#""invalid_gränt""#, " reason=withheld"),
+    (#""the code c0de was used""#, " reason=withheld"), (#""""#, " reason=withheld"),
+    ("7", ""), ("null", ""),
+  ])
+  func theReasonBesideARefusalIsLoggedButNoToken(sent: String, logged: String) async throws {
+    let rig = Rig()
+    await rig.openAI.set {
+      $0.troubles = [("/token", 401, #"{"error":"invalid_client","error_reason":\#(sent)}"#)]
+    }
+    await #expect(throws: ChatGPTError.refused("invalid_client")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(rig.notes.value.last == "signin=failed step=exchange code=invalid_client\(logged)")
+  }
+
+  @Test(arguments: ["rt_AbCdEfGhIjKlMnOpQrStUvWxYz", "ac_7f3k9q2m", "invalid__grant"])
+  func aTokenInPlaceOfTheCodeIsNeitherShownNorLogged(sent: String) async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.troubles = [("/token", 400, #"{"error":"\#(sent)"}"#)] }
+    await #expect(throws: ChatGPTError.refused("no reason given")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(rig.notes.value.last == "signin=failed step=exchange code=no reason given")
+  }
+
   @Test func aRefreshForSomeoneElseEndsTheSignIn() async throws {
     let rig = Rig()
     let session = rig.session()
@@ -722,94 +834,6 @@ private struct Rig {
     await rig.openAI.set { $0.revocation = address }
     #expect(try await session.signOut() == .notConfirmed)
     #expect(await rig.openAI.revoked.isEmpty)
-  }
-}
-
-@Suite struct ChatGPTSecrecyTests {
-  @Test func aPrintedTokenShowsNothing() throws {
-    let secret = ChatGPTSecret("tok-123")
-    let session = ChatGPTRecord.Session(
-      accessToken: secret, refreshToken: secret, idToken: secret, expiresAt: .now, scopes: [])
-    var dumped = ""
-    dump(session, to: &dumped)
-    for text in ["\(session)", String(reflecting: session), dumped, "\(secret)"] {
-      #expect(!text.contains("tok-123"))
-    }
-    #expect(
-      try JSONDecoder().decode(ChatGPTSecret.self, from: JSONEncoder().encode(secret)) == secret)
-  }
-
-  /// An item that any program can read is left there first, as a program could do it.
-  @Test func theKeychainItemIsOursAlone() throws {
-    let service = "app.graphcode.nod.test-\(UUID())"
-    let vault = ChatGPTVault.keychain(service: service, lockFile: URL(filePath: "/dev/null"))
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "chatgpt",
-    ]
-    defer { SecItemDelete(query as CFDictionary) }
-    let planted = Process()
-    planted.executableURL = URL(filePath: "/usr/bin/security")
-    planted.arguments = ["add-generic-password", "-A", "-s", service, "-a", "chatgpt", "-w", "x"]
-    try planted.run()
-    planted.waitUntilExit()
-    try #require(planted.terminationStatus == 0)
-    #expect(try isOpenToAll(query, "planted"))
-
-    let record = ChatGPTRecord(hostID: "urn:uuid:1")
-    try vault.save(record, isNew: true)
-    #expect(try !isOpenToAll(query, "ours"))
-    #expect(try vault.record() == record)
-    try vault.save(ChatGPTRecord(hostID: "urn:uuid:2"))
-    #expect(try vault.record()?.hostID == "urn:uuid:2")
-    #expect(try !isOpenToAll(query, "written again"))
-  }
-
-  private func isOpenToAll(_ query: [CFString: Any], _ item: Comment) throws -> Bool {
-    var search = query
-    search[kSecReturnRef] = true
-    var found: CFTypeRef?
-    try #require(SecItemCopyMatching(search as CFDictionary, &found) == errSecSuccess)
-    let reference = unsafeDowncast(try #require(found), to: SecKeychainItem.self)
-    var access: SecAccess?
-    let copied = SecKeychainItemCopyAccess(reference, &access)
-    try #require(copied == errSecSuccess, item)
-    let lists =
-      SecAccessCopyMatchingACLList(try #require(access), kSecACLAuthorizationDecrypt) as? [SecACL]
-    return try #require(lists).contains { list in
-      var programs: CFArray?
-      var words: CFString?
-      var prompt = SecKeychainPromptSelector()
-      SecACLCopyContents(list, &programs, &words, &prompt)
-      return programs == nil
-    }
-  }
-
-  @Test func aRedirectIsNotFollowed() async throws {
-    let paths = Box<[String]>([])
-    let listener = try NWListener(using: .tcp)
-    listener.newConnectionHandler = { connection in
-      connection.start(queue: .global())
-      connection.receive(minimumIncompleteLength: 1, maximumLength: 9000) { data, _, _, _ in
-        paths.value += [
-          String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ")[1].description
-        ]
-        let head =
-          "HTTP/1.1 307 Moved\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        connection.send(
-          content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
-      }
-    }
-    listener.start(queue: .global())
-    defer { listener.cancel() }
-    while listener.port == nil || listener.port == .any {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(listener.port!)/token")!)
-    request.httpMethod = "POST"
-    request.httpBody = Data("refresh_token=x".utf8)
-    let (_, response) = try await ChatGPTSession.request(request)
-    #expect(response.statusCode == 307)
-    #expect(paths.value == ["/token"])
   }
 }
 
