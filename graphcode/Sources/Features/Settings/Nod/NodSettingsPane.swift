@@ -198,24 +198,8 @@ struct NodSettingsPane: View {
   }
 
   private func allowed(_ pattern: String, project: String? = nil) -> some View {
-    HStack {
-      let line = NodAlwaysRule.line(pattern)
-      Text(line ?? pattern).font(.system(.body, design: .monospaced))
-        .lineLimit(2).truncationMode(.middle).help(line ?? pattern)
-      if line != nil { Text("only this").foregroundStyle(.secondary) }
-      if let project {
-        Text("in \((project as NSString).lastPathComponent)")
-          .foregroundStyle(.secondary)
-          .help(project)
-      }
-      Spacer()
-      Button {
-        settings.removeAllowlistPattern(pattern, project: project)
-      } label: {
-        Image(systemName: "minus.circle")
-      }
-      .buttonStyle(.borderless)
-      .help("Remove \(NodAlwaysRule.line(pattern) ?? pattern)")
+    NodAllowedRow(pattern: pattern, project: project) {
+      settings.removeAllowlistPattern(pattern, project: project)
     }
   }
 

@@ -282,7 +282,13 @@ do {
     try runAndPrintGraph(projectPath: projectPath, .stopNode(nodeID))
 
   case .restartNode(let projectPath, let nodeID):
-    try runAndPrintGraph(projectPath: projectPath, .restartNode(nodeID))
+    let before = try openProject(projectPath)
+    if let after = try carryOut(.restartNode(nodeID), in: projectPath) {
+      print(GraphcodeCommand.render(after, mailroomReader: mailroomReader))
+      if let note = GraphcodeCommand.restartNote(nodeID, before: before, after: after) {
+        print(note)
+      }
+    }
 
   case .openNode(let projectPath, let nodeID, let how):
     guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }

@@ -126,6 +126,7 @@ describe("starting fresh", () => {
     await runtime.handle({ type: "startFresh" });
     await until(() => all("compacted").length === 1);
     expect(engine.restarts).toBe(1);
+    expect(all("sessionStarted").map((r) => r.sameRun)).toEqual([undefined, true]);
     expect(all("compacted").at(-1)).toMatchObject({ fromTurn: 1, throughTurn: 1 });
     expect(all("turnStarted").length).toBe(1);
     expect(kept().note).toContain("We renamed Foo.");

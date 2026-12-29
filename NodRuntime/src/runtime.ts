@@ -394,6 +394,9 @@ export class NodRuntime {
       case "resolvePermission":
         this.gate.resolve(command.askID, command.decision);
         return;
+      case "forgetPermission":
+        this.gate.forget(command.kind, command.subject);
+        return;
       case "runPlan":
         this.runPlan(command);
         return;
@@ -590,7 +593,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);

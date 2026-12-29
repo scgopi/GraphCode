@@ -442,9 +442,11 @@ check-packaged-daemon:
 			|| { echo "graphcoded is no longer signed as 'graphcoded'"; exit 1; }; \
 	fi
 
-# The other companies' programs in the app must still carry those companies' signatures.
+# The other companies' programs in the app must still carry those companies' signatures, and the
+# app their licence texts.
 check-packaged-nod:
 	@sh NodRuntime/scripts/check-vendors.sh "$(APP)/Contents/Helpers/nod"
+	@sh Tools/check-licenses.sh "$(APP)"
 
 release-dmg: generate build-zmx build-nod
 	@set -e; \

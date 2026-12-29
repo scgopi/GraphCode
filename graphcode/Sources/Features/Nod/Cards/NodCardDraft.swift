@@ -17,6 +17,8 @@ struct NodCardDraft: Equatable {
   /// The rule "Always allow" would keep, once that was pressed.
   var rule: Int?
   var showsReason = false
+  /// The script a rule stands for is shown in full.
+  var showsCommand = false
 
   /// Which of the edits that wait is shown.
   var change = 0
@@ -28,6 +30,16 @@ struct NodCardDraft: Equatable {
 
   /// Words to send back about a plan.
   var changes: String?
+}
+
+/// The key that answered a permission. For a moment it means nothing to the card after it, which
+/// may be there before the finger is up.
+struct NodAnswerKey: Equatable {
+  static let rest: TimeInterval = 0.6
+
+  var key: NodCardKey
+  var card: String
+  var at: Date
 }
 
 /// A key pressed while the message box is empty.
@@ -47,6 +59,10 @@ enum NodCardAction: Equatable {
   case ruleAccepted
   case ruleCancelled
   case reasonToggled
+  case commandToggled
+  case alwaysKept(String, NodKeptAlways)
+  case alwaysUndoTapped(String)
+  case alwaysTakenBack(String, NodKeptAlways.Undo)
   case conflictDecided(NodConflictDecision)
   case changeMoved(Int)
   case allAccepted
@@ -88,7 +104,9 @@ enum NodChatMode: String, CaseIterable, Identifiable {
 
 /// What "Always allow" would let run without asking.
 struct NodAlwaysRule: Equatable {
-  var title: String
+  enum Reach: Equatable { case command, address, start }
+
+  var reach = Reach.command
   var command: String
   var patterns: [String]
 
@@ -108,7 +126,7 @@ struct NodAlwaysRule: Equatable {
     guard !command.isEmpty else { return [] }
     if ask.kind == .network, command.hasPrefix("http") {
       return [
-        NodAlwaysRule(title: "Only this address", command: command, patterns: [exactly + command])
+        NodAlwaysRule(reach: .address, command: command, patterns: [exactly + command])
       ]
     }
     let isWords = ["`", "$(", "<(", ">(", "*"].allSatisfy { !command.contains($0) }
@@ -117,7 +135,7 @@ struct NodAlwaysRule: Equatable {
       .map { $0.trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }
     let rule = NodAlwaysRule(
-      title: "Only this command", command: command,
+      command: command,
       patterns: isWords && !spacesMatter(in: command) && parts == [command]
         ? [command] : [exactly + command])
     return [rule] + (isWords ? [wider(than: parts)].compactMap(\.self) : [])
@@ -152,7 +170,7 @@ struct NodAlwaysRule: Equatable {
       }
     }
     return open.map {
-      NodAlwaysRule(title: "Any command that starts with", command: $0, patterns: patterns)
+      NodAlwaysRule(reach: .start, command: $0, patterns: patterns)
     }
   }
 

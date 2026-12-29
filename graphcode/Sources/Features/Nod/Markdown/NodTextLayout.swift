@@ -407,7 +407,10 @@ final class NodTextView: NSTextView {
       .foregroundColor: NodInk.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
       .cursor: NSCursor.pointingHand,
     ]
-    view.selectedTextAttributes = [.backgroundColor: NodInk.selected]
+    // Links and the colours of code are too faint on it.
+    view.selectedTextAttributes = [
+      .backgroundColor: NodInk.selected, .foregroundColor: NodInk.strong,
+    ]
     // The system's own storage reference is unowned here, so the view keeps it alive.
     view.ownedStorage = storage
     return view

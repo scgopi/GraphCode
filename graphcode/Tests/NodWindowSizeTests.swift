@@ -148,7 +148,7 @@ struct NodWindowSizeTests {
     #expect(bench.window.frame.size == size, "the sign-in screen")
   }
 
-  enum Card: String, CaseIterable { case signIn, outside, missing, sendError }
+  enum Card: String, CaseIterable { case signIn, outside, missing, sendError, lostHost }
 
   @Test(
     arguments: Card.allCases, [CGSize(width: 380, height: 330), CGSize(width: 1100, height: 360)])
@@ -170,6 +170,11 @@ struct NodWindowSizeTests {
     }
     let bench = try await open(log, in: root, size: size) { state in
       if card == .sendError { state.nodChat?.sendError = "The message could not be sent." }
+      if card == .lostHost {
+        state.nodChat?.hosted = NodHostedLoop(
+          projectPath: "ssh://dev@build-box/srv/app", nodeID: UUID())
+        state.nodChat?.hostAway = "the connection was lost"
+      }
     }
     defer { bench.window.close() }
     if card == .outside || card == .missing { try await click("the notes", bench) }
@@ -189,6 +194,7 @@ struct NodWindowSizeTests {
     #expect(bench.view.frame.contains(frame), "the card is in view: \(frame)")
     #expect(frame.height >= 16)
     let whole = try #require(above.documentView)
+    #expect(!(whole is NSTableView), "a card stands over the message box, not the messages")
     whole.scroll(NSPoint(x: 0, y: whole.isFlipped ? whole.bounds.maxY : 0))
     try await bench.settle(100)
     let end = whole.isFlipped ? above.documentVisibleRect.maxY : above.documentVisibleRect.minY

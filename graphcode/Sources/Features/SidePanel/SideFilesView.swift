@@ -222,7 +222,7 @@ private struct SideFileLine: View {
       Image(systemName: "chevron.right")
         .font(.system(size: 9, weight: .medium))
         .rotationEffect(.degrees(row.isOpen ? 90 : 0))
-        .foregroundStyle(NodStyle.muted)
+        .foregroundStyle(isSelected ? NodStyle.body : NodStyle.muted)
         .opacity(row.isFolder ? 1 : 0)
         .frame(width: 12)
       Image(systemName: symbol).font(.system(size: 12))
@@ -235,7 +235,8 @@ private struct SideFileLine: View {
         .lineLimit(1).truncationMode(.head)
       Spacer(minLength: 0)
       if let change = row.change {
-        NodChangeCount(added: change.added, removed: change.removed).fixedSize()
+        NodChangeCount(added: change.added, removed: change.removed, isOnSelected: isSelected)
+          .fixedSize()
       }
     }
     .font(.system(size: 13))

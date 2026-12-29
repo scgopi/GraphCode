@@ -54,15 +54,49 @@ extension NodChatFeature {
   /// makes it outlive the run. What is no command has no list to land in.
   func persistAlwaysAllow(_ command: NodCommand, _ state: inout State) -> Effect<Action> {
     guard case .resolvePermission(let resolved) = command, resolved.decision == .alwaysAllow,
-      state.transcript.ask(id: resolved.askID) != nil
+      let card = state.transcript.permission(where: { $0.ask.askID == resolved.askID })
     else { return .none }
     let patterns = rulesToKeep(after: command, state)
     state.rulesToKeep.removeValue(forKey: resolved.askID)
-    // A host keeps its own list, and has been sent these with the command.
+    // A host keeps its own list, and has been sent these with the command. What it added is not
+    // known here, so there is nothing to offer to undo.
     guard state.hosted == nil else { return .none }
-    return .run { [project = state.projectPath] _ in
-      for pattern in patterns { await nodSettings.addAllowlistPattern(pattern, project) }
+    let rules = NodAlwaysRule.rules(for: card.ask)
+    var kept = NodKeptAlways(rule: rules.first { $0.patterns == patterns })
+    return .run { [project = state.projectPath] send in
+      for pattern in patterns {
+        if let receipt = await nodSettings.addAllowlistPattern(pattern, project) {
+          kept.receipts.append(receipt)
+        }
+      }
+      await send(.card(.alwaysKept(card.key, kept)))
     }
+  }
+
+  func commandFailed(_ command: NodCommand, _ error: NodControlError, _ state: inout State)
+    -> Effect<Action>
+  {
+    state.isStartingRuntime = false
+    if case .rejected = error, Self.gatedCommands.contains(command.type) {
+      state.unavailableCommands.insert(command.type)
+      return .none
+    }
+    if case .send(let unsent) = command {
+      state.messagesExpected -= 1
+      restore(unsent, in: &state)
+    }
+    if case .editMessage = command {
+      state.messagesExpected -= 1
+      state.editingMessage?.isSending = false
+    }
+    if case .holdQueued = command { state.endQueuedEdit() }
+    if case .sendDraft(let draft) = command { state.sentDrafts[draft.draftID] = nil }
+    if case .resolvePermission(let resolved) = command {
+      state.rulesToKeep[resolved.askID] = nil
+    }
+    state.card.answered = nil
+    state.sendError = error.localizedDescription
+    return .none
   }
 
   func rulesToKeep(after command: NodCommand, _ state: State) -> [String] {

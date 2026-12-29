@@ -279,6 +279,29 @@ describe("NodRuntime", () => {
     expect(verdict).toEqual({ allow: true });
   });
 
+  test("forgetPermission takes an always back while the loop runs", async () => {
+    const engine = new FakeEngine();
+    const verdicts: unknown[] = [];
+    engine.queueTurn(async (cb) => {
+      for (let i = 0; i < 3; i++) verdicts.push(await cb.authorize({ intent: { kind: "shell", command: "make" } }));
+      return { lastMessage: "" };
+    });
+    const { runtime, records } = setup(engine);
+    const asks = () => records.filter((r) => r.type === "permissionAsked");
+    const asked = () => asks().length;
+    await runtime.start("go");
+    await until(() => asked() === 1);
+    await runtime.handle({ type: "resolvePermission", askID: asks()[0]!.askID, decision: "alwaysAllow" });
+    await runtime.handle({ type: "forgetPermission", kind: "shell", subject: "make" });
+    await until(() => asked() === 2);
+    await runtime.handle({ type: "resolvePermission", askID: asks()[1]!.askID, decision: "deny" });
+    await until(() => asked() === 3);
+    await runtime.handle({ type: "resolvePermission", askID: asks()[2]!.askID, decision: "allowOnce" });
+    await runtime.whenIdle();
+    expect(verdicts).toMatchObject([{ allow: true }, { allow: false }, { allow: true }]);
+    expect(records.find((r) => r.type === "options")).toMatchObject({ commands: expect.arrayContaining(["forgetPermission"]) });
+  });
+
   test("an unattended loop fails the run with permissionUnavailable instead of waiting", async () => {
     const engine = new FakeEngine();
     let verdict: unknown;

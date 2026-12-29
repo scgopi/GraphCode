@@ -26,6 +26,7 @@ struct NodChatFeatureTests {
     let store = TestStore(initialState: state) {
       NodChatFeature()
     } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000))
       $0.nodClient.send = { _, command in
         if let send { try await send(command) } else { await sink.append(command) }
       }
@@ -340,7 +341,7 @@ struct NodChatFeatureTests {
     await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
     #expect(store.state.sentDrafts["d1"] != nil)
     await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
-    await store.receive(\.commandFinished)
+    await store.finish()
     await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
     await store.finish()
     #expect(await sink.commands == [.sendDraft(.init(draftID: "d1", text: "hello"))])
@@ -370,7 +371,10 @@ struct NodChatFeatureTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodClient.send = { _, _ in }
-      $0.nodSettings.addAllowlistPattern = { command, _ in saved.withValue { $0.append(command) } }
+      $0.nodSettings.addAllowlistPattern = { command, _ in
+        saved.withValue { $0.append(command) }
+        return nil
+      }
     }
     store.exhaustivity = .off
 
