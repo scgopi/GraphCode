@@ -73,6 +73,8 @@ export interface ProviderReview {
   intent: ToolIntent;
   allow: boolean;
   reason: string;
+  /** What an Allow of the person does after a refusal, in words for them. */
+  ifAllowed?: string;
 }
 
 export type Authorization =
