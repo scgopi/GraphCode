@@ -26,6 +26,7 @@ let package = Package(
       path: "Sources/GraphcodePortableDomain",
       exclude: [
         "BackendCommand.swift",
+        "GitLook.swift",
         "RemoteProjectLocation.swift",
         "RemoteProjectLocation+Codespace.swift",
         "SessionBriefing.swift",
