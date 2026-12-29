@@ -96,8 +96,6 @@ enum NodChatMode: String, CaseIterable, Identifiable {
   func detail(on engine: NodEngine) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
-    case .auto where engine == .antigravity:
-      return "Edits files here on its own, asks you about the rest"
     case .auto: return "Works on its own, asks only when a step is risky"
     case .plan: return "Reads only, and proposes steps to approve"
     }

@@ -148,11 +148,9 @@ struct NodChatGPTTests {
   }
 
   @Test
-  func autoSaysWhatItDoesWithAntigravity() {
-    let words = NodChatMode.auto.detail(on: .antigravity)
-    #expect(words.contains("asks you about the rest"))
-    for engine in NodEngine.allCases where engine != .antigravity {
-      #expect(NodChatMode.auto.detail(on: engine) != words)
+  func autoPromisesNoQuestionAboutEveryCommand() {
+    for engine in NodEngine.allCases {
+      #expect(NodChatMode.auto.detail(on: engine).contains("asks only when a step is risky"))
     }
   }
 
