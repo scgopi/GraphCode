@@ -276,7 +276,7 @@ private struct SideDiffNote: ViewModifier {
       .padding(.vertical, 9)
       .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceMenu))
       .overlay(
-        RoundedRectangle(cornerRadius: 8).stroke(NodStyle.action, lineWidth: isEditing ? 2 : 0)
+        RoundedRectangle(cornerRadius: 8).stroke(NodStyle.typing, lineWidth: isEditing ? 1 : 0)
       )
       .padding(EdgeInsets(top: 4, leading: 64, bottom: 8, trailing: 14))
   }

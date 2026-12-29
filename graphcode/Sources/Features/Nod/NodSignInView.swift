@@ -137,8 +137,7 @@ struct NodSignInView: View {
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
           .stroke(
-            engine == value ? NodStyle.action : NodTokens.Palette.lineStrong,
-            lineWidth: engine == value ? 2 : 1)
+            engine == value ? NodStyle.secondary : NodTokens.Palette.lineStrong, lineWidth: 1)
       )
       .contentShape(Rectangle())
     }
@@ -168,8 +167,7 @@ struct NodSignInView: View {
           .overlay(
             RoundedRectangle(cornerRadius: 8)
               .stroke(
-                isKeyFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
-                lineWidth: isKeyFocused ? 2 : 1))
+                isKeyFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
         Button(model.isCheckingKey ? "Checking" : "Check and save", action: check)
           .buttonStyle(NodButtonStyle(weight: .primary))
           .disabled(model.isCheckingKey)

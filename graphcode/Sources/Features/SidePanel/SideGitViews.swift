@@ -183,8 +183,7 @@ private struct SideField: View {
         .overlay(
           RoundedRectangle(cornerRadius: 7)
             .stroke(
-              isFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
-              lineWidth: isFocused ? 2 : 1))
+              isFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
     }
   }
 }

@@ -4,7 +4,7 @@ import Testing
 
 @testable import graphcode
 
-/// The blues, and that the words on them can be read.
+/// The colours of what a person can press or type in, and that the words on them can be read.
 @MainActor
 struct NodColorsTests {
   private typealias Palette = NodTokens.Palette
@@ -31,17 +31,31 @@ struct NodColorsTests {
   }
 
   @Test
-  func theBluesAreTheDesigns() throws {
-    let blues = [
+  func nothingIsBlue() throws {
+    let colours = [
       Palette.actionFill, Palette.textLink, Palette.surfaceSelected, Palette.surfaceTinted,
-      Palette.actionFillHover, Palette.actionFillPressed,
+      Palette.actionFillHover, Palette.actionFillPressed, Palette.actionOnFill,
+      Palette.lineTyping, Palette.focusRing,
     ]
-    #expect(
-      try blues.map(hex) == ["4DA6FF", "8FCBFF", "1F5FA6", "1A4068", "6FB8FF", "93CAFF"])
+    for colour in colours {
+      let levels = try parts(NSColor(colour))
+      let highest = try #require(levels.max())
+      let lowest = try #require(levels.min())
+      #expect(highest - lowest < 0.05, "\(try hex(colour)) has a colour")
+    }
+  }
+
+  /// WCAG 2 asks 3 to 1 of a line that says where the keyboard is.
+  @Test
+  func theKeyboardCanBeFound() throws {
+    for fill in [Palette.surfaceGround, Palette.surfaceRaised, Palette.surfaceMenu] {
+      #expect(try contrast(NSColor(Palette.lineTyping), NSColor(fill)) >= 3)
+      #expect(try contrast(NSColor(Palette.focusRing), NSColor(fill)) >= 3)
+    }
   }
 
   @Test
-  func wordsOnBlueCanBeRead() throws {
+  func wordsOnAFillCanBeRead() throws {
     let pairs: [(String, Color, Color)] = [
       ("name on a marked row", Palette.textStrong, Palette.surfaceSelected),
       ("small words and the arrow on a marked row", Palette.textBody, Palette.surfaceSelected),
@@ -88,9 +102,9 @@ struct NodColorsTests {
     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: image)
 
-    let letters = try count(NSColor(Palette.textStrong), in: image)
-    let links = try count(NSColor(Palette.textLink), in: image)
-    #expect(letters > 100 && links == 0)
+    // A link has the colour of strong words, so only the system's blue can be told apart.
+    #expect(try count(NSColor(Palette.textStrong), in: image) > 100)
+    #expect(try count(.linkColor, in: image, under: view.effectiveAppearance) == 0)
   }
 
   /// Also in one that is cut.

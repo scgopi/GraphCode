@@ -18,7 +18,7 @@ struct NodRowView: View {
       .overlay {
         if list.keyRow == row.id, !isPrompt {
           RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-            .stroke(NodStyle.action, lineWidth: 2)
+            .stroke(NodStyle.focus, lineWidth: 2)
             .padding(.horizontal, -6)
         }
       }
