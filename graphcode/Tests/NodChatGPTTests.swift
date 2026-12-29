@@ -68,6 +68,7 @@ struct NodChatGPTTests {
       chatGPT.isRevoked = false
       await second.signOutOfChatGPT()
       #expect(!second.isSignedIn(.codex) && second.chatGPTAccount == nil)
+      #expect(second.offersAnotherChatGPT)
       guard case .failed(let words) = second.chatGPTPhase else {
         Issue.record("an end OpenAI did not confirm is not said")
         return
@@ -92,6 +93,7 @@ struct NodChatGPTTests {
       model.cancelChatGPTSignIn()
       await model.waitForChatGPTSignIn()
       #expect(opened.value == ["1", "2"] && model.chatGPTPhase == .idle)
+      #expect(model.offersAnotherChatGPT)
     }
   }
 
@@ -100,6 +102,7 @@ struct NodChatGPTTests {
     try await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {
       let chatGPT = StandIn()
       let model = Self.setup(.notSignedIn, box: .init(), chatGPT: chatGPT)
+      #expect(!model.offersAnotherChatGPT)
       chatGPT.answer = .failure(.declined)
       model.startChatGPTSignIn()
       await model.waitForChatGPTSignIn()

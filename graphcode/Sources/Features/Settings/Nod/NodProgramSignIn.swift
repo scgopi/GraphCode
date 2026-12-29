@@ -90,7 +90,7 @@ struct NodProgramSignIn<Other: View>: View {
         Button("Continue with ChatGPT") { model.startChatGPTSignIn() }
           .buttonStyle(NodButtonStyle(weight: .primary))
       }
-      if model.chatGPTAccount != nil || model.chatGPTPhase != .idle {
+      if model.offersAnotherChatGPT {
         HStack(spacing: 8) {
           Button("Use another account") { model.startChatGPTSignIn(asNew: true) }
           if model.chatGPTAccount != nil {

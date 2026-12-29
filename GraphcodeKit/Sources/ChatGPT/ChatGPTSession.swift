@@ -82,45 +82,47 @@
       } else if let known = before?.registration {
         client = .known(known, idToken: before?.session?.idToken)
       } else {
-        client = before?.pendingClientID.map(Client.issued) ?? .new
+        client = .new
       }
+      var trail = Trail()
       do {
-        return try await signIn(with: client, within: patience, open: open)
+        return try await signIn(with: client, within: patience, trail: &trail, open: open)
       } catch ChatGPTError.refused("invalid_grant") {
-        guard case .new = client, let issued = try current()?.pendingClientID else {
+        // The issued client is for this attempt only. It belongs to one account, and OpenAI's
+        // page stops for any other, so a later attempt registers anew.
+        guard case .new = client, let issued = trail.issued else {
           throw ChatGPTError.refused("invalid_grant")
         }
-        return try await signIn(with: .issued(issued), within: patience, open: open)
+        trail = Trail()
+        return try await signIn(with: .issued(issued), within: patience, trail: &trail, open: open)
       }
     }
 
     private struct Trail {
       var step = "start"
       var reason: String?
+      var issued: String?
     }
 
     private func signIn(
-      with client: Client, within patience: Duration, open: @Sendable (URL) async throws -> Void
+      with client: Client, within patience: Duration, trail: inout Trail,
+      open: @Sendable (URL) async throws -> Void
     ) async throws -> ChatGPTAccount {
-      var trail = Trail()
       note([("signin", "started"), ("client", client.id == nil ? "new" : "issued")])
       do {
-        let account = try await signIn(with: client, within: patience, trail: &trail, open: open)
+        let account = try await follow(client, within: patience, trail: &trail, open: open)
         note([("signin", "done"), ("plan", account.canUsePlan ? "yes" : "no")])
         return account
       } catch {
         note(
           [("signin", "failed"), ("step", trail.step), ("code", Self.logged(error))]
             + (trail.reason.map { [("reason", $0)] } ?? []))
-        if case .issued = client, case .refused = error as? ChatGPTError {
-          try? await vault.locked { try await self.setPending(nil) }
-        }
         throw error
       }
     }
 
-    private func signIn(
-      with client: Client, within patience: Duration, trail: inout Trail,
+    private func follow(
+      _ client: Client, within patience: Duration, trail: inout Trail,
       open: @Sendable (URL) async throws -> Void
     ) async throws -> ChatGPTAccount {
       let before = try current()
@@ -162,11 +164,7 @@
       guard let clientID = answer["client_id"] ?? client.id,
         clientID != ChatGPTService.newClient, client.id == nil || clientID == client.id
       else { throw ChatGPTError.refused("client") }
-      if client.id == nil {
-        trail.step = "keychain"
-        try await vault.locked { try await self.setPending(clientID) }
-      }
-
+      trail.issued = clientID
       trail.step = "exchange"
       let reply = try await token([
         "grant_type": "authorization_code", "client_id": clientID, "code": answer["code"] ?? "",
@@ -206,13 +204,6 @@
     private func begin(_ hostID: String) throws {
       guard try current() == nil else { return }
       try vault.save(ChatGPTRecord(hostID: hostID), isNew: true)
-    }
-
-    private func setPending(_ clientID: String?) throws {
-      guard var record = try current(), record.pendingClientID != clientID else { return }
-      record.pendingClientID = clientID
-      try vault.save(record)
-      unsaved = nil
     }
 
     /// Which reason, and nothing that came with it.

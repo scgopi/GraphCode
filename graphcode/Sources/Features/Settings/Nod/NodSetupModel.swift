@@ -47,6 +47,9 @@ final class NodSetupModel {
 
   var chatGPTPhase: ChatGPTPhase = .idle
   var chatGPTAccount: ChatGPTAccount?
+  private var wasChatGPTTried = false
+  /// OpenAI's page can refuse an account without telling GraphCode, so also after Cancel.
+  var offersAnotherChatGPT: Bool { chatGPTAccount != nil || wasChatGPTTried }
   /// Said once, after the first sign-in: whose plan Codex uses from now on.
   var showsPlanNote = false
 
@@ -227,6 +230,7 @@ final class NodSetupModel {
   func startChatGPTSignIn(asNew: Bool = false) {
     chatGPTTask?.cancel()
     chatGPTPhase = .opening
+    wasChatGPTTried = true
     let chatGPT = chatGPT
     chatGPTTask = Task { [weak self] in
       do {
@@ -264,6 +268,7 @@ final class NodSetupModel {
   func signOutOfChatGPT() async {
     chatGPTTask?.cancel()
     chatGPTPhase = .idle
+    wasChatGPTTried = true
     do {
       if try await chatGPT.signOut() == .notConfirmed {
         chatGPTPhase = .failed(
