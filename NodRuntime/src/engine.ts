@@ -110,7 +110,7 @@ export interface TurnCallbacks {
   /** Edits the provider's Auto let through, already on disk. Returns what the agent has to know about them. */
   edited(files: EditedFile[]): string | void;
   /** Resolves to true when the provider refused a step and the person allows it after all. */
-  reviewed(review: ProviderReview): Promise<boolean>;
+  reviewed(review: ProviderReview): Promise<boolean | "bySetting">;
   /** Steer text waiting for the next tool boundary, consumed by the call. */
   takeSteer(): string | undefined;
 }

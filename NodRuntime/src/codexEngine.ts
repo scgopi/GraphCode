@@ -40,7 +40,7 @@ interface Turn {
   /** Refused commands the person allowed, with how often Codex's reviewer refused each again. While there is one, Nod is asked and not the reviewer. */
   allowed: Map<string, number>;
   /** Refused commands the person has not answered yet. Codex may try one again meanwhile. */
-  waiting: Map<string, Promise<boolean>>;
+  waiting: Map<string, Promise<unknown>>;
   resolve(result: TurnResult): void;
 }
 
@@ -500,14 +500,17 @@ export class CodexEngine extends InstalledEngine {
 
   /** An Allow is only advice to Codex's reviewer. So Nod takes its place until Codex has done exactly this command once. */
   private async refusedCommand(turn: Turn, params: Params, review: ProviderReview): Promise<boolean> {
-    if (review.allow) return turn.callbacks.reviewed(review);
+    if (review.allow) return Boolean(await turn.callbacks.reviewed(review));
     const command = namesOf(review.intent)[1];
-    if (turn.waiting.has(command)) return turn.waiting.get(command)!;
+    if (turn.waiting.has(command)) return Boolean(await turn.waiting.get(command));
     const refusals = turn.allowed.get(command);
+    let who = "I allow this command, which was refused.";
     if (refusals === undefined) {
       const answer = turn.callbacks.reviewed(review).finally(() => turn.waiting.delete(command));
       turn.waiting.set(command, answer);
-      if (!(await answer)) return false;
+      const isAllowed = await answer;
+      if (!isAllowed) return false;
+      if (isAllowed === "bySetting") who = "My settings allow messages to the loops of this project, such as this one, which was refused.";
     }
     if (turn.isInterrupted || turn !== this.active) return false;
     turn.allowed.set(command, (refusals ?? -1) + 1);
@@ -518,7 +521,7 @@ export class CodexEngine extends InstalledEngine {
     }
     const isNodAsked = await this.answerInstead(turn, true);
     await this.call("thread/approveGuardianDeniedAction", { threadId: this.threadID, event: deniedEvent(params) }).catch(() => {});
-    const note = `I allow this command, which was refused. Run exactly this once more, in the same way, then go on:\n${command}`;
+    const note = `${who} Run exactly this once more, in the same way, then go on:\n${command}`;
     if (isNodAsked) await this.steer(note);
     // Its next turn starts with Nod as the one who is asked.
     else if (!this.unsent.includes(note)) this.unsent.push(note);
