@@ -68,6 +68,12 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
   };
 }
 
+/** Settings the test changes while the chat goes on. */
+export function switching(first: "auto" | "reviewHunks") {
+  const settings = { ...defaultSettings, shellAllowlist: [], editsInWorktree: first as "auto" | "reviewHunks" };
+  return { settings, options: { currentSettings: () => settings } };
+}
+
 /** Options for a chat whose project has a second loop, Pricing, and what the daemon was told. */
 export function besidePricing() {
   const [me, pricing] = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"];

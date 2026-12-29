@@ -31,6 +31,8 @@ const FREE_TOOLS = new Set([
 const RESOURCE_TOOLS = ["ListMcpResourcesTool", "ReadMcpResourceTool"];
 const ASKED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", ...RESOURCE_TOOLS];
 const HELPER_TOOLS = new Set(["Agent", "Task"]);
+/** How a helper hands in its report. Claude Code gives it to helpers by itself. */
+const REPORT_TOOL = "SubagentHandback";
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 interface Spent {
@@ -452,7 +454,7 @@ export class ClaudeEngine implements Engine {
       const updatedInput = { ...asked, prompt, run_in_background: false };
       return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } };
     }
-    if (FREE_TOOLS.has(input.tool_name)) return {};
+    if (FREE_TOOLS.has(input.tool_name) || (input.tool_name === REPORT_TOOL && input.agent_id)) return {};
     if (input.permission_mode === "auto") return this.beforeClaude(input, signal);
     this.leftAuto();
     if (input.cwd) this.shellFolders.set(input.tool_use_id, input.cwd);
@@ -640,7 +642,8 @@ export class ClaudeEngine implements Engine {
         if (!turn) return;
         if (message.parent_tool_use_id) {
           const helper = [...this.helpers].find(([, call]) => call === message.parent_tool_use_id)?.[0];
-          const said = textOf(message.message.content);
+          const report = message.message.content.flatMap((block) => (block.type === "tool_use" && block.name === REPORT_TOOL ? [String((block.input as { message?: unknown }).message ?? "")] : []));
+          const said = [textOf(message.message.content), ...report].filter(Boolean).join("\n\n");
           if (helper && said.trim()) turn.callbacks.helperText(helper, said);
           void this.count();
           return;

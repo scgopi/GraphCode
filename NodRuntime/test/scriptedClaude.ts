@@ -10,6 +10,7 @@ interface Tokens {
 
 /** Dollars for a million tokens, from Anthropic's list. */
 const prices: [RegExp, Tokens][] = [
+  [/haiku-4-5/, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 }],
   // For a prompt of at most 100,000 tokens.
   [/haiku-5-5/, { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }],
   [/sonnet-5-[56]/, { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 }],
@@ -67,6 +68,9 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
   });
   return { url: `http://127.0.0.1:${server.port}`, requests, keys, billed: () => billed, stop: () => void server.stop(true) };
 }
+
+/** Whether Claude Code asks its own judge about a step, and not the chat's model. */
+export const isJudge = ({ stream, tools }: any): boolean => !stream && !tools?.length;
 
 /** What the human's side of a request says, newest last, without what Claude Code adds. */
 export function humanWords(request: any): string[] {
