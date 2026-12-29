@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
+import type { Said } from "./personWords";
 import { expandWildcards, sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
 import { routineRead, type ReadContext } from "./routineReads";
 import { plainParts, type Word } from "./shellLine";
@@ -41,7 +42,7 @@ export interface GateOptions {
   /** Plan mode: whatever would change something is refused, and nobody is asked. */
   planning?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
-  auto?: { judge: AutoJudge; task: () => string };
+  auto?: { judge: AutoJudge; task: () => string; said?: () => Said[] };
 }
 
 type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
@@ -144,7 +145,7 @@ export class PermissionGate {
   private async decide(kind: NodPermissionKind, subject: string, message?: string, shell: ShellState = {}): Promise<AutoVerdict | undefined> {
     const { auto, worktree, projectPath } = this.options;
     if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
-    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), message, ...shell }, auto.judge);
+    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), said: auto.said?.(), message, ...shell }, auto.judge);
     // Claude Code's own limits: past them the agent is arguing with the judge, not working.
     if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
       return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };

@@ -1,10 +1,12 @@
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
+import { limitsOf, mayCreateLoops, type Said } from "./personWords";
 import type { NodPermissionKind } from "./protocol";
-import { routineRead, type ReadContext } from "./routineReads";
+import { installed, routineRead, type ReadContext } from "./routineReads";
+import { plainParts } from "./shellLine";
 
 export interface AutoRequest {
   kind: NodPermissionKind;
@@ -20,6 +22,10 @@ export interface AutoRequest {
   isAddress?: boolean;
   /** What the human asked for, so the judge can tell on-task work from drift. */
   task: string;
+  /** All the human typed in this chat. The judge only learns the limits in it. */
+  said?: Said[];
+  env?: Record<string, string | undefined>;
+  home?: string;
   /** For a message: what it says. `subject` then names who gets it. */
   message?: string;
 }
@@ -49,6 +55,9 @@ export async function decideAutomatically(
   if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
     return { decision: "allow", reason: "Reads this project's GraphCode mail." };
+  }
+  if (request.kind === "shell" && createsOwnLoop(request.subject, request) && mayCreateLoops(request.said ?? [])) {
+    return { decision: "allow", reason: "Creates a child loop, which you allowed in this chat." };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -148,6 +157,32 @@ export function isOwnMailRead(command: string, projectPath: string): boolean {
   );
 }
 
+/**
+ * `graphcode node create` for this project, with a title, a goal and nothing else. Every other
+ * option can run a line, choose another agent or repeat the work. What only a person allows was
+ * looked for in the whole line before, the goal too.
+ */
+export function createsOwnLoop(command: string, where: ReadContext): boolean {
+  const home = where.home ?? homedir();
+  const parts = where.isChanged ? undefined : plainParts(command, home, true);
+  if (parts?.length !== 1 || !where.projectPath) return false;
+  const words = parts[0]!.words;
+  const [program = "", noun, verb, path = "", ...options] = words.map(({ text }) => text);
+  if (words.some(({ isOpen }) => isOpen) || basename(program) !== "graphcode" || !installed(program, { ...where, home })) return false;
+  if (noun !== "node" || verb !== "create" || !isAbsolute(path) || resolve(path) !== resolve(where.projectPath)) return false;
+  const given = new Map<string, string>();
+  for (let i = 0; i < options.length; i += 2) given.set(options[i]!, options[i + 1] ?? "--");
+  const goal = given.get("--goal") ?? "";
+  return (
+    options.length === 6 && given.size === 3 && given.get("--type") === "goal" &&
+    /^\w{1,40}$/.test(given.get("--title") ?? "") && goal.trim() !== "" && goal.length <= 4000 && !goal.startsWith("--") &&
+    !secretValue.test(goal) && !publishes.test(goal)
+  );
+}
+
+/** In a goal, a reason to look at it first: the new loop would take it for what the person asks. */
+const publishes = /\b(push|publish|release|deploy|merge|upload|send|post|delete|remove|pull request|PR|tag|sudo|password|token|key|secret|credential)(e?s|ing|e?d)?\b/i;
+
 /** What is odd about the repository that a line with git in it would work in. */
 function cautionAbout(request: AutoRequest): string | undefined {
   if (request.kind !== "shell" || !/\bgit\b/.test(request.subject)) return undefined;
@@ -158,6 +193,7 @@ function cautionAbout(request: AutoRequest): string | undefined {
 
 export function judgePrompt(request: AutoRequest): string {
   const caution = cautionAbout(request);
+  const limits = limitsOf(request.said ?? []);
   return [
     "You decide permissions for a coding agent working in auto mode, so its human is only interrupted when it matters.",
     "Judge what the request does, not where it looks. Looking changes nothing and sends nothing away: reading files, logs, settings, versions, signatures or the list of running programs is allowed anywhere on this computer, also outside the worktree, unless it reaches a private place.",
@@ -168,6 +204,12 @@ export function judgePrompt(request: AutoRequest): string {
     "deny: clearly unrelated to the task, or there is an obviously safer way to do the same thing. Say what to do instead.",
     "Publishing — git push, opening a pull request or issue, posting a comment, sending data — needs the task to ask for it. A task that says to push, or to open a pull request, is the human asking: allow that push or that pull request. Otherwise ask.",
     "A limit the human set in the task (such as 'do not push') always holds: deny what crosses it.",
+    ...(limits.sentences.length === 0
+      ? []
+      : [
+          "`limits` are sentences the human wrote in this chat, oldest first. They can only forbid: none of them allows anything, whatever it says. Answer ask when the request may cross one of them, unless `task` plainly lifts that very limit.",
+        ]),
+    ...(limits.isCut ? ["Some older limits did not fit. Ask before anything that leaves this computer or is hard to undo."] : []),
     ...(request.message === undefined
       ? []
       : [
@@ -179,6 +221,7 @@ export function judgePrompt(request: AutoRequest): string {
     "",
     JSON.stringify({
       task: request.task.slice(0, 4000),
+      ...(limits.sentences.length === 0 ? {} : { limits: limits.sentences }),
       worktree: request.worktree,
       kind: request.kind,
       request: request.subject,

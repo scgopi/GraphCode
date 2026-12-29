@@ -1,5 +1,6 @@
 import { isMail } from "./carryOn";
 import { eachRecord } from "./logLines";
+import type { Said } from "./personWords";
 import type { NodEvent } from "./protocol";
 
 export interface Past {
@@ -77,7 +78,7 @@ export function isUnanswered(path: string, conversationID: string): boolean {
   return isBegun && !isAnswered;
 }
 
-interface Said {
+interface Words {
   turn: number;
   who: string;
   pieces: string[];
@@ -86,11 +87,11 @@ interface Said {
   request?: string;
 }
 
-function everythingSaid(path: string): Said[] {
+function everythingSaid(path: string): Words[] {
   let lastTurn = 0;
-  let said: Said[] = [];
-  const answers = new Map<string, Said>();
-  const say = (words: Said) => {
+  let said: Words[] = [];
+  const answers = new Map<string, Words>();
+  const say = (words: Words) => {
     // An answer comes in hundreds of pieces, which take far more room than its text.
     const before = said.at(-1);
     if (before) before.pieces = [before.pieces.join("")];
@@ -142,6 +143,28 @@ export function readWords(path: string): string {
   }
   const words = last.reverse().join("\n\n");
   return words.length > MOST_WORDS ? `…\n${words.slice(-MOST_WORDS)}` : words;
+}
+
+/**
+ * What the person typed, for a chat whose `conversation.json` does not have it. A message counts to
+ * the turn after the one it was sent in, so going back may take one too many with it.
+ */
+export function personWords(path: string): Said[] {
+  const { withdrawn, changed } = queueHistory(path);
+  return everythingSaid(path).flatMap(({ request, pieces, turn }) =>
+    request === undefined || withdrawn.has(request) ? [] : [{ id: request, text: changed.get(request) ?? pieces.join(""), turn }],
+  );
+}
+
+/** The first turn that a copy made at this place leaves out. Undefined when the log does not know the place. */
+export function firstTurnLeftOut(path: string, messageID: string, mark?: string): number | undefined {
+  let found: number | undefined;
+  eachRecord<NodEvent>(path, new Set(["turnEnded", "assistantText"]), (event) => {
+    if (mark !== undefined) {
+      if (event.type === "turnEnded" && event.mark === mark) found = event.turn;
+    } else if (event.type === "assistantText" && event.messageID === messageID) found = event.turn + 1;
+  });
+  return found;
 }
 
 export interface Work {

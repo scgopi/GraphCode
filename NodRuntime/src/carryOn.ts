@@ -1,5 +1,6 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import type { Said } from "./personWords";
 import type { NodAttachment, NodTurnOrigin } from "./protocol";
 
 export interface Pending {
@@ -16,6 +17,8 @@ export interface Pending {
 }
 
 export interface Steer {
+  /** The `userMessage` it came from; absent for what the runtime adds itself. */
+  id?: string;
   text: string;
   attachments: NodAttachment[];
 }
@@ -39,7 +42,10 @@ export interface Waiting {
   checking?: boolean;
   /** Nothing starts before the person says something. */
   paused?: boolean;
+  /** The newest request of the person. */
   lastRequest?: string;
+  /** All that the person typed in this chat, for Auto. */
+  said?: Said[];
   goalMet?: { goal: string; turn: number };
 }
 
@@ -47,6 +53,11 @@ const FILE = "conversation.json";
 
 export function readWaiting(stateDir: string): Waiting {
   return (readSaved(stateDir).waiting ?? {}) as Waiting;
+}
+
+/** What the person typed in the chat of this folder. Undefined when it is gone, or saved by 0.1.94-beta4 or before. */
+export function readSaid(stateDir: string): Said[] | undefined {
+  return readWaiting(stateDir).said;
 }
 
 /** Whole or not at all, also when the process or the Mac ends in the middle of it. */

@@ -58,6 +58,8 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
     stateDir,
     path,
     of: <T extends NodEventRecord["type"]>(type: T) => records.filter((record) => record.type === type) as Of<T>[],
+    /** `conversation.json` as it is now. */
+    kept: () => JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")),
     has: (name: string) => existsSync(path(name)),
     read: (name: string) => readFileSync(path(name), "utf8"),
     async say(text: string) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
@@ -20,7 +20,8 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { eachRecord } from "./logLines";
-import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
+import { firstTurnLeftOut, isUnanswered, personWords, readPast, readWords, readWork, type Past } from "./past";
+import { kept as keptWords, limitsOf, type Said } from "./personWords";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
 import {
@@ -40,7 +41,7 @@ import {
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
-import { carryOnText, isMail, readWaiting, saveConversation, type Current, type Pending, type Steer, type Waiting } from "./carryOn";
+import { carryOnText, isMail, readSaid, readWaiting, saveConversation, type Current, type Pending, type Steer, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
@@ -166,6 +167,8 @@ export class NodRuntime {
   private readonly unattended: boolean;
   private readonly settings: () => NodSettings;
   private lastRequest = "";
+  /** What the person typed, for Auto. Going back in the chat takes the messages with it. */
+  private said: Said[] = [];
   private readonly graph: GraphcodeToolContext;
   /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
   private drafts = new Map<string, string>();
@@ -197,6 +200,7 @@ export class NodRuntime {
       auto: {
         judge: (prompt) => options.engine.ask(prompt, options.engine.kind === "claude" ? "haiku" : undefined),
         task: () => [this.goal?.goal, this.lastRequest].filter(Boolean).join("\n\n"),
+        said: () => this.said,
       },
       projectPath: options.projectPath,
       worktree: cwd,
@@ -292,9 +296,11 @@ export class NodRuntime {
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
+    if (!this.options.resume) this.said = this.saidElsewhere();
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
+    for (const { id, text, fromNodeID } of first) if (!isFromOthers(text, fromNodeID)) this.said.push({ id, text });
     this.queue.push(...first);
-    this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
+    this.lastRequest = first.findLast(({ text, fromNodeID }) => !isFromOthers(text, fromNodeID))?.text ?? this.lastRequest;
     if (engine.waitsForPerson) {
       for (const { text } of this.queue.filter(({ text, fromNodeID }) => isFromOthers(text, fromNodeID))) this.keepForPerson(text);
       this.queue = this.queue.filter(({ text, fromNodeID }) => !isFromOthers(text, fromNodeID));
@@ -329,13 +335,32 @@ export class NodRuntime {
     ];
   }
 
+  /** A fork goes on from what was said in its source. A side chat only keeps to the limits set there. */
+  private saidElsewhere(): Said[] {
+    const { inherit, sideChat, stateDir } = this.options;
+    const brief = sideChat ?? (inherit?.kind === "fork" ? inherit : undefined);
+    if (!brief?.fromNodeID) return [];
+    const source = join(dirname(stateDir), brief.fromNodeID);
+    const log = join(source, "events.jsonl");
+    try {
+      const said = readSaid(source) ?? personWords(log);
+      const end = brief.fork?.messageID ? firstTurnLeftOut(log, brief.fork.messageID, brief.fork.mark) : undefined;
+      const isWhole = !sideChat && end !== undefined;
+      const before = said.filter(({ turn }) => end === undefined || (turn !== undefined && turn < end));
+      return (isWhole ? before : before.map((each) => ({ ...each, text: limitsOf([each]).sentences.join("\n") })).filter(({ text }) => text)).map((each) => ({ ...each, turn: 0 }));
+    } catch {
+      return [];
+    }
+  }
+
   private takeWaiting(waiting: Waiting): void {
     this.queue = waiting.queue ?? [];
     this.steerBuffer = waiting.steers ?? [];
     this.current = waiting.current;
     this.checking = waiting.checking ?? false;
     this.paused = waiting.paused ?? false;
-    this.lastRequest = waiting.lastRequest ?? "";
+    this.lastRequest = waiting.lastRequest && !isMail(waiting.lastRequest) ? waiting.lastRequest : "";
+    this.said = waiting.said ?? personWords(this.options.log.path);
     // A goal that was changed since has not been met.
     if (waiting.goalMet && waiting.goalMet.goal === this.options.goal) {
       this.goalMet = true;
@@ -451,12 +476,14 @@ export class NodRuntime {
         queued.text = command.text;
         queued.attachments = command.attachments;
         queued.held = false;
+        for (const each of this.said) if (each.id === command.id) each.text = command.text;
         this.sayQueue();
         this.pump();
         return;
       }
       case "removeQueued":
         this.queue.splice(this.queue.indexOf(this.queued(command.id)), 1);
+        this.said = this.said.filter(({ id }) => id !== command.id);
         this.sayQueue();
         this.pump();
         return;
@@ -503,6 +530,7 @@ export class NodRuntime {
       const session = await this.alone(() => engine.rewind(mark));
       log.append({ type: "rewound", fromTurn: turn, throughTurn: this.turn });
       for (const later of [...this.marks.keys()]) if (later >= turn) this.marks.delete(later);
+      this.said = this.said.filter((each) => each.turn === undefined || each.turn < turn);
       if (turn === 1) this.tellSideChat();
       if (session) this.adopt(session, true);
       if (this.goalMetAt >= turn) this.goalMet = false;
@@ -633,20 +661,23 @@ export class NodRuntime {
       return;
     }
     const steers = delivery === "steer" && this.busy;
-    const before = { queue: [...this.queue], paused: this.paused };
+    const before = { queue: [...this.queue], paused: this.paused, said: this.said, lastRequest: this.lastRequest };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
     const isAnswer = this.paused && !isFromOthers(text, fromNodeID);
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
-    if (steers) this.steerBuffer.push({ text, attachments });
+    if (steers) this.steerBuffer.push({ id, text, attachments });
     else {
       const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}) };
       if (isNext) this.queue.unshift(pending);
       else this.queue.push(pending);
       if (isNext) this.paused = false;
     }
-    if (!fromNodeID) this.lastRequest = text;
+    if (!isFromOthers(text, fromNodeID)) {
+      this.lastRequest = text;
+      this.said = [...this.said.filter((each) => each.id !== insteadOf?.id), { id, text }];
+    }
     this.goalContinuations = 0;
     try {
       this.writeConversation();
@@ -686,6 +717,8 @@ export class NodRuntime {
 
   async stop(): Promise<void> {
     const hadQueue = this.queue.some((q) => q.id);
+    const dropped = new Set([...this.queue, ...this.steerBuffer].map(({ id }) => id));
+    this.said = this.said.filter(({ id }) => !dropped.has(id));
     this.queue = [];
     this.steerBuffer = [];
     this.paused = false;
@@ -744,6 +777,8 @@ export class NodRuntime {
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
     const { note } = this;
+    const waiting = new Set(this.queue.map(({ id }) => id));
+    for (const each of this.said) if (!waiting.has(each.id)) each.turn ??= turn;
     this.current = { turn, message: { ...pending }, note, costBaseline: this.runCostBaseline };
     this.note = undefined;
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
@@ -928,7 +963,9 @@ export class NodRuntime {
       },
       authorize: (request) => this.authorize(request, turn),
       takeSteer: () => {
-        const text = this.steerBuffer.splice(0).map((s) => steerText(s, this.options.cwd)).join("\n\n");
+        const steers = this.steerBuffer.splice(0);
+        for (const each of this.said) if (steers.some(({ id }) => id === each.id)) each.turn = turn;
+        const text = steers.map((s) => steerText(s, this.options.cwd)).join("\n\n");
         if (text && this.current) {
           this.current.message.text += `\n\nWhile you worked, this was added: ${text}`;
           this.writeConversation();
@@ -1286,6 +1323,7 @@ export class NodRuntime {
       ...(this.checking ? { checking: true } : {}),
       ...(this.paused ? { paused: true } : {}),
       ...(this.lastRequest ? { lastRequest: this.lastRequest } : {}),
+      ...(this.said.length > 0 ? { said: (this.said = keptWords(this.said)) } : {}),
       ...(this.goalMet && this.options.goal ? { goalMet: { goal: this.options.goal, turn: this.goalMetAt } } : {}),
     };
     if (!this.started) return saveConversation(this.options.stateDir, { waiting }, true);

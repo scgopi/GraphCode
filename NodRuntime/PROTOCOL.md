@@ -158,6 +158,12 @@ sent again.
 at work. It is saved before a command is answered and before a record says so, and a message leaves
 the queue in the same write that names it as the turn at work. A new loop's first messages (`--prompt`,
 the goal, the brief) are saved before `sessionStarted`, as a resume does not bring them again.
+`waiting` has two more things for Auto: `lastRequest`, the person's newest request, and `said`, what
+the person typed in this chat, each message with its turn. Mail, tool output and the agent's words are
+never in it. Auto's model gets only the sentences of `said` that forbid something. What they allow
+counts only where a fixed rule in `autoDecider.ts` says so. Going back takes the messages with it. A
+fork starts with those up to its place, a side chat with the limits of the main chat.
+
 On `--resume`:
 
 - What waited is in the queue as it was, held messages too. `queueChanged` says so.
