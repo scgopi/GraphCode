@@ -24,6 +24,7 @@ tar -xzf "$artifact_dir/$name.tar.gz" -C "$root"
 (cd "$root/$name" && sha256sum -c SHA256SUMS)
 grep -q 'Copyright GitHub' "$root/$name/LICENSE-copilot.txt"
 grep -q 'Andrew Gallant' "$root/$name/LICENSE-copilot.txt"
+cmp "$(dirname "${BASH_SOURCE[0]}")/licenses/bun.md" "$root/$name/LICENSE-bun.md"
 
 export HOME="$root/home" GRAPHCODE_SUPPORT_DIR="$root/home/.graphcode"
 mkdir -p "$GRAPHCODE_SUPPORT_DIR"

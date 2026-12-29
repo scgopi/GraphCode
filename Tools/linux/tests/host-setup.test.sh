@@ -75,8 +75,8 @@ make_nod() { # NAME [COMMANDS run inside the unpacked folder]
   local at="$work/nod-$1"
   mkdir -p "$at/u/$nod_folder"
   (cd "$at/u/$nod_folder" && cp "$(command -v sleep)" graphcode-nod && echo "$1" >copilot-runtime \
-    && echo runtime >runtime.node && echo terms >LICENSE-copilot.txt && mkdir -p "${nod_rg%/*}" && echo rg >"$nod_rg" \
-    && sha256sum graphcode-nod copilot-runtime runtime.node "$nod_rg" LICENSE-copilot.txt >SHA256SUMS && eval "${2:-}")
+    && echo runtime >runtime.node && echo terms >LICENSE-copilot.txt && echo terms >LICENSE-bun.md && mkdir -p "${nod_rg%/*}" && echo rg >"$nod_rg" \
+    && sha256sum graphcode-nod copilot-runtime runtime.node "$nod_rg" LICENSE-copilot.txt LICENSE-bun.md >SHA256SUMS && eval "${2:-}")
   tar -czf "$at/$nod_folder.tar.gz" -C "$at/u" "$nod_folder"
   (cd "$at" && sha256sum "$nod_folder.tar.gz" >SHA256SUMS-nod)
 }
@@ -87,9 +87,10 @@ make_nod extra 'echo more >graphcoded'
 make_nod searchless 'rm -r ripgrep'
 make_nod wrong-search 'mkdir -p "${other_rg%/*}"; mv "$nod_rg" "$other_rg"; rmdir "${nod_rg%/*}"'
 make_nod unlicensed 'rm LICENSE-copilot.txt'
+make_nod bun-unlicensed 'rm LICENSE-bun.md'
 make_nod changed 'echo something else >copilot-runtime'
 make_nod broken 'printf "#!/bin/sh\necho no such library >&2\nexit 3\n" >graphcode-nod
-  sha256sum graphcode-nod copilot-runtime runtime.node "$nod_rg" LICENSE-copilot.txt >SHA256SUMS'
+  sha256sum graphcode-nod copilot-runtime runtime.node "$nod_rg" LICENSE-copilot.txt LICENSE-bun.md >SHA256SUMS'
 nod_sum() { cut -d' ' -f1 "$work/nod-$1/SHA256SUMS-nod"; }
 
 sed -n '/#"""$/,/"""#$/p' "$source_file" | sed '1d;$d;s/^    //' >"$work/host.sh"
@@ -188,7 +189,7 @@ nod_beside() { # ID of the running version. Leaves a Nod running from its folder
   expect "with Nod off nothing of it is sent" "$(nod_there "$id")" ""
   has "a host without Nod says so" "$(drive status)" '^done=yes$'
   expect "by leaving it out" "$(value nod "$(drive status)")" ""
-  for name in link extra searchless wrong-search unlicensed changed; do
+  for name in link extra searchless wrong-search unlicensed bun-unlicensed changed; do
     has "an archive with something else in it is refused ($name)" \
       "$(with_nod_on drive nod "$work/nod-$name" "$id")" '^code=bad-archive$'
   done
