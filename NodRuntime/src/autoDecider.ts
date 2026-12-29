@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
+import { isInstalledGraphcode } from "./graphcodeLine";
 import type { NodPermissionKind } from "./protocol";
 import { routineRead, type ReadContext } from "./routineReads";
 
@@ -144,9 +145,8 @@ export function isOwnMailRead(command: string, projectPath: string): boolean {
   if (!quoted.every((word) => /^("[^"]*"|'[^']*'|[^"']+)$/.test(word))) return false;
   const words = quoted.map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
   const [program = "", noun, verb = "", path = "", ...rest] = words;
-  const installed = join(homedir(), ".graphcode", "bin", "graphcode");
   return (
-    ["graphcode", "~/.graphcode/bin/graphcode", installed].includes(program) &&
+    isInstalledGraphcode(program, { projectPath, worktree: projectPath }) &&
     noun === "mail" &&
     ["inbox", "read", "list"].includes(verb) &&
     path.startsWith("/") &&

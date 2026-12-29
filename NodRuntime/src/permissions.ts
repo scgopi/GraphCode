@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { askIDs } from "./askIDs";
 import { decideAutomatically, isPlainRead, isProtected, type AutoJudge, type AutoVerdict } from "./autoDecider";
 import type { EventLog } from "./eventLog";
+import { onlySendsMessages } from "./graphcodeLine";
 import { expandWildcards, sensitivePath, touchesPrivate, type Where } from "./privatePlaces";
 import { routineRead, type ReadContext } from "./routineReads";
 import { plainParts, type Word } from "./shellLine";
@@ -80,6 +81,7 @@ export class PermissionGate {
   async check(intent: ToolIntent): Promise<GateVerdict> {
     const settings = this.options.settings();
     const shell = this.shellFor(intent);
+    if (this.sendsMessages(intent, settings, shell)) return settings.messagesOtherLoops === "send" ? { verdict: "allow" } : deny("messageLoop", "graphcode node send");
     if (this.options.planning?.() && changesSomething(intent, { ...this.options, ...shell })) {
       return {
         verdict: "deny",
@@ -121,6 +123,13 @@ export class PermissionGate {
         if (settings.messagesOtherLoops === "never") return deny("messageLoop", intent.subject);
         return this.ask("messageLoop", intent.subject, "Sends a message to another loop.");
     }
+  }
+
+  /** The same as Nod's own message tools, whichever way the agent takes. Where the human wants to see messages first, the line is asked about like any other. */
+  private sendsMessages(intent: ToolIntent, settings: NodSettings, shell: ShellState): boolean {
+    const { projectPath, worktree } = this.options;
+    if (intent.kind !== "shell" || !projectPath || shell.isChanged) return false;
+    return settings.shell !== "never" && settings.messagesOtherLoops !== "draftForMe" && onlySendsMessages(intent.command, { projectPath, worktree });
   }
 
   private shellFor(intent: ToolIntent): ShellState {
