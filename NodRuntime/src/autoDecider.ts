@@ -1,11 +1,12 @@
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { programsBehindGit, repositoryAt } from "./gitSettings";
 import { shown, withoutText } from "./commandText";
 import { foundWord, privateWord, sensitivePath } from "./privatePlaces";
 import { limitsOf, mayCreateLoops, type Said } from "./personWords";
 import type { NodPermissionKind } from "./protocol";
 import { installed, routineRead, type ReadContext } from "./routineReads";
+import { isInScratch, onlyPassesOn, scratchPrograms, withoutScratch } from "./scratch";
 import { plainParts } from "./shellLine";
 
 export interface AutoRequest {
@@ -18,6 +19,8 @@ export interface AutoRequest {
   cwd?: string;
   isAstray?: boolean;
   isChanged?: boolean;
+  /** This chat's own temporary folder. */
+  scratch?: string;
   /** `subject` is a web address and not a command. */
   isAddress?: boolean;
   /** What the human asked for, so the judge can tell on-task work from drift. */
@@ -30,7 +33,9 @@ export interface AutoRequest {
   message?: string;
 }
 
-export type AutoVerdict = { decision: "allow" | "deny" | "ask"; reason: string };
+export type AutoVerdict = { decision: "allow" | "deny" | "ask"; reason: string; by?: "rule" | "judge" };
+
+const byRule = (decision: AutoVerdict["decision"], reason: string): AutoVerdict => ({ decision, reason, by: "rule" });
 
 /** A one-shot question to a model with no tools — the engine's `ask`. */
 export type AutoJudge = (prompt: string) => Promise<string>;
@@ -47,17 +52,27 @@ export async function decideAutomatically(
   judge: AutoJudge,
   timeoutMs = judgeTimeoutMs,
 ): Promise<AutoVerdict> {
+  const { kind, subject } = request;
+  const inScratch = isLine(request) ? withoutScratch(subject, request) : undefined;
+  const isPassedOn = inScratch !== undefined && (inScratch.outputs.length === 0 || onlyPassesOn(inScratch.rest, request.home));
   const risk =
-    needsHuman(request.kind, request.subject, request) ??
+    needsHuman(kind, (isPassedOn ? inScratch.rest : inScratch?.told) ?? subject, request, subject) ??
+    (isLine(request) ? riskInScratch(request) : undefined) ??
     (request.message !== undefined && secretValue.test(request.message) ? "Looks like it contains a secret." : undefined);
-  if (risk) return { decision: "ask", reason: risk };
-  const read = request.kind === "shell" ? routineRead(request.subject, request) : undefined;
-  if (read) return { decision: "allow", reason: `By rule, it only reads: ${read}.` };
+  if (risk) return byRule("ask", risk);
+  const read = kind === "shell" ? routineRead(subject, request) : undefined;
+  if (read) return byRule("allow", `By rule, it only reads: ${read}.`);
+  if (kind === "shell" && isPassedOn && isHarmless(inScratch.rest, request)) {
+    return byRule("allow", "By rule, it changes only this chat's temporary folder.");
+  }
+  if (kind === "editOutsideWorktree" && request.scratch && isInScratch(request.scratch, subject) && !isProtected(relative(request.scratch, subject))) {
+    return byRule("allow", "By rule, it is a file in this chat's temporary folder.");
+  }
   if (request.kind === "shell" && request.projectPath && isOwnMailRead(request.subject, request.projectPath)) {
-    return { decision: "allow", reason: "Reads this project's GraphCode mail." };
+    return byRule("allow", "Reads this project's GraphCode mail.");
   }
   if (request.kind === "shell" && createsOwnLoop(request.subject, request) && mayCreateLoops(request.said ?? [])) {
-    return { decision: "allow", reason: "Creates a child loop, which you allowed in this chat." };
+    return byRule("allow", "Creates a child loop, which you allowed in this chat.");
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -67,12 +82,28 @@ export async function decideAutomatically(
         timer = setTimeout(() => reject(new Error("timed out")), timeoutMs);
       }),
     ]);
-    return parseAutoVerdict(answer);
+    return { ...parseAutoVerdict(answer), by: "judge" };
   } catch {
-    return { decision: "ask", reason: "Nod couldn't check this one itself." };
+    return { decision: "ask", reason: "Nod couldn't check this one itself.", by: "judge" };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** `true` stands where a part changed only the temporary folder. */
+const isHarmless = (rest: string, request: AutoRequest) => rest.split(/&&|\|\||;|\n/).every((part) => /^\s*(true\s*)?$/.test(part)) || routineRead(rest, request) !== undefined;
+const isLine = ({ kind, isAddress }: AutoRequest) => (kind === "shell" || kind === "network") && !isAddress;
+
+/** A file in the temporary folder that the line runs is read as if it stood in the line. */
+function riskInScratch(request: AutoRequest): string | undefined {
+  for (const { path, text } of scratchPrograms(request.subject, request)) {
+    const name = `“${basename(path)}” in the temporary folder`;
+    if (text === undefined) return `${name} is too long for Nod to check before it runs.`;
+    if (secretValue.test(text)) return `${name} looks like it contains a secret.`;
+    const risk = needsHuman("shell", text);
+    if (risk) return `${name}: ${risk}`;
+  }
+  return undefined;
 }
 
 const privateReason = (word: string) => `“${word.length > 80 ? `${word.slice(0, 79)}…` : word}” can hold sign-ins or other private data.`;
@@ -109,7 +140,7 @@ const humanCommands: [RegExp, string][] = [
 ];
 
 /** Why a human has to answer this one, or undefined when Nod may decide it. */
-export function needsHuman(kind: NodPermissionKind, subject: string, where?: ReadContext & { isAddress?: boolean }): string | undefined {
+export function needsHuman(kind: NodPermissionKind, subject: string, where?: ReadContext & { isAddress?: boolean }, original = subject): string | undefined {
   const isCommand = (kind === "shell" || kind === "network") && !where?.isAddress;
   const quiet = where && isCommand ? withoutText(subject, where) : { places: subject, programs: subject, pipelines: [] };
   const place = foundWord(quiet.places, sensitivePath) ?? (where && namesPlaces(kind) ? privateWord(quiet.places, where) : undefined);
@@ -117,9 +148,9 @@ export function needsHuman(kind: NodPermissionKind, subject: string, where?: Rea
   if (!isCommand) return undefined;
   for (const [pattern, does] of humanCommands) {
     const found = pattern.exec(quiet.programs);
-    if (found) return `“${shown(subject, found.index, found.index + found[0].length)}” ${does}.`;
+    if (found) return `“${shown(original, found.index, found.index + found[0].length)}” ${does}.`;
     const hidden = quiet.pipelines.find(({ text }) => pattern.test(text));
-    if (hidden) return `“${shown(subject, hidden.start, hidden.end)}” ${does}.`;
+    if (hidden) return `“${shown(original, hidden.start, hidden.end)}” ${does}.`;
   }
   return undefined;
 }
@@ -194,6 +225,8 @@ function cautionAbout(request: AutoRequest): string | undefined {
 export function judgePrompt(request: AutoRequest): string {
   const caution = cautionAbout(request);
   const limits = limitsOf(request.said ?? []);
+  const outputs = isLine(request) ? (withoutScratch(request.subject, request)?.outputs ?? []) : [];
+  const scripts = isLine(request) ? scratchPrograms(request.subject, request) : [];
   return [
     "You decide permissions for a coding agent working in auto mode, so its human is only interrupted when it matters.",
     "Judge what the request does, not where it looks. Looking changes nothing and sends nothing away: reading files, logs, settings, versions, signatures or the list of running programs is allowed anywhere on this computer, also outside the worktree, unless it reaches a private place.",
@@ -217,6 +250,8 @@ export function judgePrompt(request: AutoRequest): string {
         ]),
     "ask: hard to undo, changes anything outside the worktree and the normal tool caches, sends the project's content anywhere, reads private places, spends money, acts as the human, or you are not sure.",
     ...(caution === undefined ? [] : ["`caution` is what Nod itself found out. Ask, unless the task is plainly about just that."]),
+    ...(outputs.length === 0 ? [] : ["Nod checked that `outputs`, the files this line sends its output to, lie in the chat's own temporary folder. That they are outside the worktree is no reason to ask. Judge everything else the line does as always."]),
+    ...(scripts.length === 0 ? [] : ["`scripts` is the text of files that the request may run. Judge what they do as a part of the request."]),
     "Private places are sign-ins, keys and tokens, browser profiles, mail and messages, password managers, shell history, and the arguments or environment of other programs.",
     "",
     JSON.stringify({
@@ -225,6 +260,8 @@ export function judgePrompt(request: AutoRequest): string {
       worktree: request.worktree,
       kind: request.kind,
       request: request.subject,
+      ...(outputs.length === 0 ? {} : { outputs }),
+      ...(scripts.length === 0 ? {} : { scripts }),
       ...(caution === undefined ? {} : { caution }),
       ...(request.message === undefined ? {} : { message: request.message.slice(0, 8000) }),
     }),

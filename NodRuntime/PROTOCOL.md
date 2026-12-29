@@ -91,9 +91,9 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `toolResult` | `callID`, `status` (`running` `ok` `error`), `summary`, `output?`, `durationMs?` | |
 | `hunkStaged` | `turn`, `hunkID`, `file`, `header`, `diff`, `added`, `removed`, `autoAccepted` | written to disk only on accept |
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
-| `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
-| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
-| `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
+| `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard`, `by?` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
+| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`), `by?` | `by` is `person`, and absent when a stopped turn took the question with it |
+| `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason`, `by?` | auto mode answered instead of a human; nothing waits on it. `by` says who: `rule`, `savedApproval` or `judge`. In `permissionAsked` it says who sent the question to the person. `scripts/count-decisions.ts` counts them for one log. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
 | `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1), `planLeft?` | running totals for the run, so the newest one is the answer. `planLeft` is a list of `{window: "fiveHours"\|"week", left (0…1), resetsAt?}`: what is left of the plan the person signed in with |
@@ -163,6 +163,12 @@ the person typed in this chat, each message with its turn. Mail, tool output and
 never in it. Auto's model gets only the sentences of `said` that forbid something. What they allow
 counts only where a fixed rule in `autoDecider.ts` says so. Going back takes the messages with it. A
 fork starts with those up to its place, a side chat with the limits of the main chat.
+
+Each chat has a temporary folder of its own, only for this user (`0700`). `scratch` in the state
+directory names it, the agent gets it as `TMPDIR` and in its instructions, and a restart finds it
+again. In auto mode a rule allows writing and deleting strictly inside it, not through a link and only
+where the line names it in full. Nod never deletes the folder: the system clears it like everything
+else in its temporary folder (macOS after about three days without use).
 
 On `--resume`:
 

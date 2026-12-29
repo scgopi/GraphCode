@@ -15,6 +15,8 @@ export interface ReadContext {
   isAstray?: boolean;
   /** A shell in which a name may stand for something else by now. */
   isChanged?: boolean;
+  /** The chat's own temporary folder. */
+  scratch?: string;
   env?: Record<string, string | undefined>;
   home?: string;
 }

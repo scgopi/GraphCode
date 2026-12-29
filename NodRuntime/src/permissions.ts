@@ -43,6 +43,8 @@ export interface GateOptions {
   planning?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string; said?: () => Said[] };
+  /** The chat's own temporary folder. */
+  scratch?: () => string | undefined;
 }
 
 type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
@@ -80,7 +82,7 @@ export class PermissionGate {
   async check(intent: ToolIntent): Promise<GateVerdict> {
     const settings = this.options.settings();
     const shell = this.shellFor(intent);
-    if (this.options.planning?.() && changesSomething(intent, { ...this.options, ...shell })) {
+    if (this.options.planning?.() && changesSomething(intent, { worktree: this.options.worktree, projectPath: this.options.projectPath, ...shell })) {
       return {
         verdict: "deny",
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
@@ -100,7 +102,7 @@ export class PermissionGate {
         return this.byPolicy(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path,
           "Edits a file outside this loop's worktree.");
       case "shell": {
-        if (matchesAllowlist(intent.command, settings.shellAllowlist, { ...this.options, ...shell })) return { verdict: "allow" };
+        if (matchesAllowlist(intent.command, settings.shellAllowlist, { worktree: this.options.worktree, ...shell })) return this.approvedBefore("shell", intent.command);
         const network = usesNetwork(intent.command);
         if (network) {
           if (settings.shell === "never") return deny("shell", intent.command);
@@ -110,7 +112,7 @@ export class PermissionGate {
         return this.byPolicy(settings.shell, "shell", intent.command, "Not in this project's allowlist.", shell);
       }
       case "fetch":
-        if (settings.network !== "never" && settings.shellAllowlist.includes(exactly(intent.url))) return { verdict: "allow" };
+        if (settings.network !== "never" && settings.shellAllowlist.includes(exactly(intent.url))) return this.approvedBefore("network", intent.url);
         return this.byPolicy(settings.network, "network", intent.url, "Fetches a URL.", { isAddress: true });
       case "mcp":
         // graphcode's own tools apply messagesOtherLoops themselves, as drafts or refusals.
@@ -145,27 +147,34 @@ export class PermissionGate {
   private async decide(kind: NodPermissionKind, subject: string, message?: string, shell: ShellState = {}): Promise<AutoVerdict | undefined> {
     const { auto, worktree, projectPath } = this.options;
     if (!auto || this.options.settings().editsInWorktree !== "auto") return undefined;
-    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, task: auto.task(), said: auto.said?.(), message, ...shell }, auto.judge);
+    const verdict = await decideAutomatically({ kind, subject, worktree, projectPath, scratch: this.options.scratch?.(), task: auto.task(), said: auto.said?.(), message, ...shell }, auto.judge);
     // Claude Code's own limits: past them the agent is arguing with the judge, not working.
     if (verdict.decision === "deny" && (this.declinedInARow >= 3 || this.declinedInAll >= 20)) {
-      return { decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };
+      return { ...verdict, decision: "ask", reason: `Auto keeps declining: ${verdict.reason}` };
     }
     return verdict;
   }
 
-  private logDecision(kind: NodPermissionKind, subject: string, { decision, reason }: AutoVerdict): void {
+  private logDecision(kind: NodPermissionKind, subject: string, { decision, reason, by }: AutoVerdict): void {
     if (decision === "ask") return;
     this.declinedInARow = decision === "deny" ? this.declinedInARow + 1 : 0;
     if (decision === "deny") this.declinedInAll += 1;
-    this.options.log.append({ type: "permissionDecided", kind, subject, decision, reason });
+    this.options.log.append({ type: "permissionDecided", kind, subject, decision, reason, ...(by ? { by } : {}) });
   }
 
-  resolve(askID: string, decision: NodPermissionDecision): void {
+  private approvedBefore(kind: NodPermissionKind, subject: string): GateVerdict {
+    if (this.options.auto && this.options.settings().editsInWorktree === "auto") {
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: "You approved this before.", by: "savedApproval" });
+    }
+    return { verdict: "allow" };
+  }
+
+  resolve(askID: string, decision: NodPermissionDecision, by?: "person"): void {
     const ask = this.asks.get(askID);
     if (!ask) throw new Error(`no open ask ${askID}`);
     this.asks.delete(askID);
     if (decision === "alwaysAllow") this.sessionAllowed.add(key(ask.kind, ask.subject));
-    this.options.log.append({ type: "permissionResolved", askID, decision });
+    this.options.log.append({ type: "permissionResolved", askID, decision, ...(by ? { by } : {}) });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
   }
@@ -183,7 +192,7 @@ export class PermissionGate {
   }
 
   private async ask(kind: NodPermissionKind, subject: string, reason: string, shell?: ShellState): Promise<GateVerdict> {
-    if (this.sessionAllowed.has(key(kind, subject))) return { verdict: "allow" };
+    if (this.sessionAllowed.has(key(kind, subject))) return this.approvedBefore(kind, subject);
     const stops = this.stops;
     const verdict = await this.decide(kind, subject, undefined, shell);
     if (stops !== this.stops) return { verdict: "deny", message: "The turn was stopped." };
@@ -211,6 +220,7 @@ export class PermissionGate {
         kind,
         subject,
         reason,
+        ...(verdict?.by ? { by: verdict.by } : {}),
         answerableFromCard: kind === "shell" && isReadOnlyCommand(subject),
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);

@@ -44,6 +44,7 @@ import { Checklist, isChecklistTool } from "./checklist";
 import { carryOnText, isMail, readSaid, readWaiting, saveConversation, type Current, type Pending, type Steer, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
+import { openScratch, scratchEnvironment, scratchNote } from "./scratch";
 import type { NodSettings } from "./settings";
 import { describeTool } from "./tools";
 
@@ -169,6 +170,8 @@ export class NodRuntime {
   private lastRequest = "";
   /** What the person typed, for Auto. Going back in the chat takes the messages with it. */
   private said: Said[] = [];
+  /** The chat's own temporary folder. */
+  private scratch?: string;
   private readonly graph: GraphcodeToolContext;
   /** `mailDraft` id → the loop it is addressed to, for `sendDraft`. */
   private drafts = new Map<string, string>();
@@ -202,6 +205,7 @@ export class NodRuntime {
         task: () => [this.goal?.goal, this.lastRequest].filter(Boolean).join("\n\n"),
         said: () => this.said,
       },
+      scratch: () => this.scratch,
       projectPath: options.projectPath,
       worktree: cwd,
       planning: () => this.mode === "plan",
@@ -270,10 +274,12 @@ export class NodRuntime {
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
+    this.scratch = openScratch(this.options.stateDir);
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
         ANSWER_FORMAT,
+        this.scratch ? scratchNote(this.scratch) : undefined,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}` : undefined,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
@@ -288,6 +294,7 @@ export class NodRuntime {
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
+        environment: scratchEnvironment(this.scratch),
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
@@ -404,7 +411,7 @@ export class NodRuntime {
         this.stager.resolve(command.hunkID, command.decision, command.note);
         return;
       case "resolvePermission":
-        this.gate.resolve(command.askID, command.decision);
+        this.gate.resolve(command.askID, command.decision, "person");
         return;
       case "runPlan":
         this.runPlan(command);
@@ -763,6 +770,7 @@ export class NodRuntime {
 
   private async runTurn(pending: Pending): Promise<void> {
     const { log, presence, engine } = this.options;
+    this.scratch = openScratch(this.options.stateDir);
     if (pending.origin !== "goalCheck" && pending.origin !== "steer") {
       this.runCostBaseline = this.costSoFar;
       this.runTokenBaseline = this.tokensSoFar;

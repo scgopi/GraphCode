@@ -156,7 +156,7 @@ export class CopilotEngine implements Engine {
       workingDirectory: cwd,
       logLevel: "error",
       ...(this.options.githubToken ? { gitHubToken: this.options.githubToken, useLoggedInUser: false } : { useLoggedInUser: true }),
-      ...(this.options.env ? { env: this.options.env } : {}),
+      ...(this.options.env || this.start_?.environment ? { env: { ...(this.options.env ?? process.env), ...this.start_?.environment } } : {}),
       ...(path ? { connection: RuntimeConnection.forStdio({ path }) } : {}),
     };
     return this.options.client ? this.options.client(options) : new CopilotClient(options);

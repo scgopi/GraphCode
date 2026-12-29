@@ -105,7 +105,7 @@ export class AntigravityEngine extends AcpEngine {
       this.program,
       ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null"],
       home.empty,
-      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
+      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment, ...this.start_.environment },
     );
     const commands = new Commands(rpc.child.pid ?? -1);
     const running: Running = {

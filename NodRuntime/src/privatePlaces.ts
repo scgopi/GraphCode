@@ -189,7 +189,7 @@ function searchedPrivate(words: string[], folders: string[], homely: (word: stri
 }
 
 /** Every word of a line with its quotes gone, however the line is built. */
-function looseWords(line: string): string[] {
+export function looseWords(line: string): string[] {
   const words: string[] = [];
   let word = "";
   let quote = "";

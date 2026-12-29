@@ -8,6 +8,8 @@ export type NodDelivery = "queue" | "steer";
 export type NodTurnOrigin = "user" | "queue" | "steer" | "handoff" | "mail" | "timer" | "goalCheck";
 export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "messageLoop" | "mcpTool";
 export type NodPermissionDecision = "allowOnce" | "alwaysAllow" | "deny";
+/** Who a decision came from: a fixed rule, something the person approved before, the model, or the person now. */
+export type NodDecisionSource = "rule" | "savedApproval" | "judge" | "person";
 export type NodHunkDecision = "accept" | "reject" | "comment";
 export type NodToolStatus = "running" | "ok" | "error";
 export type NodFailureKind =
@@ -125,14 +127,16 @@ export type NodEvent =
       subject: string;
       reason: string;
       answerableFromCard: boolean;
+      by?: NodDecisionSource;
     }
-  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision; by?: NodDecisionSource }
   | {
       type: "permissionDecided";
       kind: NodPermissionKind;
       subject: string;
       decision: "allow" | "deny";
       reason: string;
+      by?: NodDecisionSource;
     }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
   | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; cut?: boolean; mark?: string; endMark?: string }

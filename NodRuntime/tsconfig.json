@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": false
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "scripts/count-decisions.ts"]
 }

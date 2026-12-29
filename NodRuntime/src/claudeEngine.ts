@@ -198,7 +198,7 @@ export class ClaudeEngine implements Engine {
   }
 
   private environment() {
-    return claudeEnvironment(this.options.apiKey ?? "", this.options.configDir, process.env, this.options.baseURL);
+    return { ...claudeEnvironment(this.options.apiKey ?? "", this.options.configDir, process.env, this.options.baseURL), ...this.start_?.environment };
   }
 
   private open(conversation: Partial<Options>): void {

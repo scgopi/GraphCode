@@ -22,6 +22,8 @@ export interface EngineStart {
   systemAppend?: string;
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
+  /** Set for the agent and all it starts, over what Nod itself was started with. */
+  environment?: Record<string, string>;
 }
 
 export interface EngineSession {
