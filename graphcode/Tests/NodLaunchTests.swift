@@ -78,6 +78,24 @@ struct NodSessionFoldTests {
   }
 
   @Test
+  func aPlanStillWaitsForThePersonAfterARestart() {
+    func presence(resumed: Bool) -> Presence? {
+      NodSessionFold(
+        records: records([
+          started, .turnStarted(.init(turn: 1, origin: .user)),
+          .planProposed(.init(planID: "p1", title: "Add the cap", steps: [])),
+          .turnEnded(.init(turn: 1, filesChanged: 0, added: 0, removed: 0, summary: nil)),
+          .sessionStarted(
+            .init(
+              engine: .claudeAgentSDK, model: "sonnet", conversationID: "conv-1", resumed: resumed)),
+        ])
+      ).presence
+    }
+    #expect(presence(resumed: true) == .awaitingInput)
+    #expect(presence(resumed: false) == .idle)
+  }
+
+  @Test
   func failuresAreNeedsYouExceptAFullContext() {
     func presence(after kind: NodFailureKind) -> Presence? {
       NodSessionFold(

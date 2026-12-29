@@ -47,7 +47,7 @@ struct NodTableLayout {
       return layout
     }
     header = table.columns.enumerated().map { place($0.element.title, $0.offset, 0) }
-    headerHeight = Self.rowHeight(header, minimum: 21)
+    headerHeight = Self.rowHeight(header, minimum: 20)
     cells = table.rows.enumerated().map { row, cells in
       cells.enumerated().map { column, text in
         let cell = place(text, column, opened.contains(row) ? 0 : Self.cutAfter)
@@ -55,7 +55,7 @@ struct NodTableLayout {
         return cell
       }
     }
-    heights = cells.map { Self.rowHeight($0, minimum: 21) }
+    heights = cells.map { Self.rowHeight($0, minimum: 20) }
   }
 
   private static func rowHeight(_ cells: [NodTextLayout], minimum: CGFloat) -> CGFloat {

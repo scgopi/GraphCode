@@ -69,7 +69,7 @@ struct NodModelPickerView: View {
     }
     .padding(.horizontal, 9)
     .frame(height: 32)
-    .nodRing(model.stop == .search, radius: 7)
+    .nodRing(model.stop == .search, radius: 7, isTyping: true)
     .padding(6)
     .frame(height: 43)
   }

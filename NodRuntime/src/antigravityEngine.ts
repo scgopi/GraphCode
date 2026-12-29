@@ -6,7 +6,7 @@ import { AntigravityHome, isGuarded, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
-import { EngineStop, programs, signedOut, versionFit, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
+import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
 import { Commands } from "./processes";
@@ -55,6 +55,7 @@ export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
   readonly canFork = true;
   readonly waitsForPerson = true;
+  readonly keepsMail: boolean = true;
   private running?: Running;
   private tools?: McpEndpoint;
   private choices: Params[] = [];
@@ -160,7 +161,7 @@ export class AntigravityEngine extends AcpEngine {
       const sessions = can?.sessionCapabilities ?? {};
       const missing = [
         protocolVersion !== 1 && "the protocol",
-        versionFit(agentInfo?.version, programs.antigravity) !== "tested" && "the version",
+        fitOf("antigravity", agentInfo?.version, this.options.at) !== "tested" && "the version",
         !(sessions.resume && sessions.close && sessions.fork) && "conversations",
         !can?.mcpCapabilities?.http && "tool servers",
         !can?._meta?.antigravity?.systemPrompt?.append && "instructions",
@@ -188,6 +189,7 @@ export class AntigravityEngine extends AcpEngine {
     const words = [
       systemAppend,
       REFUSALS,
+      `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
       projectWords(cwd, forAntigravity) || projectWords(cwd),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];

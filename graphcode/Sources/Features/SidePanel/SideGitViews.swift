@@ -173,7 +173,7 @@ private struct SideField: View {
       TextField(title, text: Binding(get: { text }, set: onChange), axis: .vertical)
         .labelsHidden()
         .textFieldStyle(.plain)
-        .font(.system(size: 14))
+        .font(.system(size: 13))
         .foregroundStyle(NodStyle.ink)
         .lineLimit(lines)
         .focused($isFocused)
@@ -183,8 +183,7 @@ private struct SideField: View {
         .overlay(
           RoundedRectangle(cornerRadius: 7)
             .stroke(
-              isFocused ? NodStyle.action : NodTokens.Palette.lineStrong,
-              lineWidth: isFocused ? 2 : 1))
+              isFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
     }
   }
 }
@@ -192,7 +191,7 @@ private struct SideField: View {
 private struct SideGitTitle: View {
   let text: String
   var body: some View {
-    Text(text).font(.system(size: 16, weight: .semibold)).foregroundStyle(NodStyle.ink)
+    Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(NodStyle.ink)
   }
 }
 
@@ -335,7 +334,7 @@ private struct SideGitFailureForm: View {
       SideGitTitle(text: failure.title)
     }
     Text(failure.message)
-      .font(.system(size: 14)).lineSpacing(4).foregroundStyle(NodStyle.body)
+      .font(.system(size: 13)).lineSpacing(4).foregroundStyle(NodStyle.body)
       .fixedSize(horizontal: false, vertical: true)
     if !failure.words.isEmpty {
       Button {

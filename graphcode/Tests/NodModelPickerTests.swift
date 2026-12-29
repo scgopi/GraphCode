@@ -351,11 +351,13 @@ struct NodModelPickerTests {
 extension NodModelPickerTests {
   // MARK: Providers that are switched off
 
-  /// The menu as beta5 gives it to people who used Codex and Antigravity before.
+  /// The menu of people who used Codex and Antigravity before both were switched off.
   private func factsWithTwoSwitchedOff() -> NodPickerFacts {
+    let off = FeatureRamps.Configuration(
+      features: ["nodCodexPlan": ["beta": 0], "nodAntigravity": ["beta": 0]])
     let engines = NodEngine.allCases.filter { engine in
       engine.ramp.map {
-        FeatureRamps.isEnabled($0, configuration: nil, channel: "beta", installID: "one")
+        FeatureRamps.isEnabled($0, configuration: off, channel: "beta", installID: "one")
       } ?? true
     }
     var facts = facts(offers: NodEngineOffers.offers(engines, programs: [:]) { _ in true })

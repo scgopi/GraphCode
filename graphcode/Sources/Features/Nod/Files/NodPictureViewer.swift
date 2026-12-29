@@ -172,8 +172,7 @@ struct NodPictureViewer: View {
   @ViewBuilder
   private func mark(in shown: CGSize) -> some View {
     if let area, area.width > 4, area.height > 4 {
-      RoundedRectangle(cornerRadius: 6)
-        .stroke(NodStyle.action, lineWidth: 2)
+      NodPickFrame(radius: 6)
         .frame(width: area.width, height: area.height)
         .offset(x: area.minX, y: area.minY)
       if !isDragging {
@@ -191,7 +190,7 @@ struct NodPictureViewer: View {
     HStack(spacing: 8) {
       TextField("Ask about this area", text: $question)
         .textFieldStyle(.plain)
-        .font(.nod(size: 14))
+        .font(.nod(size: 13))
         .foregroundStyle(NodStyle.ink)
         .focused($isAsking)
         .onSubmit(ask)

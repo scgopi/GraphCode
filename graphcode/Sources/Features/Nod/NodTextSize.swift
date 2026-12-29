@@ -21,6 +21,8 @@ final class NodTextSize {
 
   var scale: CGFloat { points / Self.usual }
 
+  func scaled(_ size: CGFloat) -> CGFloat { size.nodScaled(by: scale) }
+
   init(defaults: UserDefaults?) {
     self.defaults = defaults
     let kept = CGFloat(defaults?.double(forKey: Self.key) ?? 0)
@@ -41,7 +43,15 @@ extension Font {
   static func nod(
     size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default
   ) -> Font {
-    .system(size: size * NodTextSize.shared.scale, weight: weight, design: design)
+    .system(size: NodTextSize.shared.scaled(size), weight: weight, design: design)
+  }
+}
+
+extension CGFloat {
+  /// A size from the design at `scale`. Words stop at 12 points, and what the design draws
+  /// smaller, as an icon, stops at its own size.
+  func nodScaled(by scale: CGFloat) -> CGFloat {
+    Swift.max(self * scale, Swift.min(self, NodTokens.Typography.smallest))
   }
 }
 
@@ -49,8 +59,8 @@ extension NodTokens.TextStyle {
   func scaled(by scale: CGFloat) -> Self {
     guard scale != 1 else { return self }
     var style = self
-    style.size *= scale
-    style.lineHeight = (style.lineHeight * scale).rounded()
+    style.size = size.nodScaled(by: scale)
+    style.lineHeight = (lineHeight * style.size / size).rounded()
     return style
   }
 

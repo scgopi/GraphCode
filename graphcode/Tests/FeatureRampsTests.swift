@@ -126,32 +126,34 @@ struct NodRampTests {
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
     // 0.1.94-beta3 would use the sign-in of the person's own Codex.
     #expect(configuration.features["nodCodex"] == ["beta": 0, "stable": 0])
-    for channel in ["beta", "stable"] {
-      #expect(
-        !FeatureRamps.isEnabled(
-          .nodCodexPlan, configuration: configuration, channel: channel,
-          installID: UUID().uuidString))
-    }
     #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
-    for channel in ["beta", "stable"] {
-      for _ in 0..<20 {
-        #expect(
-          !FeatureRamps.isEnabled(
-            .nodAntigravity, configuration: configuration, channel: channel,
-            installID: UUID().uuidString))
-      }
-    }
+    // An entry would also turn them on or off in the releases before 0.1.94-beta6.
+    #expect(configuration.features["nodCodexPlan"] == nil)
+    #expect(configuration.features["nodAntigravity"] == nil)
   }
 
   @Test
-  func anEngineOfTheirsIsOffWithoutTheWebsite() {
-    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodOpenCode, .nodAntigravity] {
-      for channel in ["beta", "stable"] {
-        #expect(
-          !FeatureRamps.isEnabled(
-            feature, configuration: nil, channel: channel, installID: UUID().uuidString))
-      }
+  func codexAndAntigravityAreOnInBetaUntilTheWebsiteSaysNo() {
+    func isOn(
+      _ feature: FeatureRamps.Feature, _ channel: String, _ live: [String: [String: Int]]?
+    ) -> Set<Bool> {
+      Set(
+        (0..<20).map { _ in
+          FeatureRamps.isEnabled(
+            feature, configuration: live.map { .init(features: $0) }, channel: channel,
+            installID: UUID().uuidString)
+        })
     }
+    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodAntigravity] {
+      // Never fetched, or kept from a release before them.
+      for live in [nil, ["nod": ["beta": 100, "stable": 0]]] {
+        #expect(isOn(feature, "beta", live) == [true])
+        #expect(isOn(feature, "stable", live) == [false])
+      }
+      #expect(isOn(feature, "beta", [feature.rawValue: ["beta": 0, "stable": 0]]) == [false])
+      #expect(isOn(feature, "beta", [feature.rawValue: ["beta": 0]]) == [false])
+    }
+    for channel in ["beta", "stable"] { #expect(isOn(.nodOpenCode, channel, nil) == [false]) }
     #expect(NodEngine.claudeAgentSDK.ramp == nil && NodEngine.copilotSDK.ramp == nil)
     #expect(NodEngine.antigravity.ramp == .nodAntigravity)
     #expect(NodRuntimeLocator.engineFlag(.antigravity).lastPathComponent == "antigravity.on")
@@ -192,9 +194,10 @@ struct NodRampTests {
     // The name 0.1.94-beta3 looks for.
     #expect(
       !FileManager.default.fileExists(atPath: root.appendingPathComponent("nod/codex.on").path))
-    #expect(!FileManager.default.fileExists(atPath: antigravity))
+    #expect(FileManager.default.fileExists(atPath: antigravity))
     await refresh("0.2.0", codex: 100)
     #expect(!FileManager.default.fileExists(atPath: codex))
+    #expect(!FileManager.default.fileExists(atPath: antigravity))
     await refresh("0.2.0-beta1", codex: 100)
     await refresh("0.2.0-beta1", codex: 0)
     #expect(!FileManager.default.fileExists(atPath: codex))

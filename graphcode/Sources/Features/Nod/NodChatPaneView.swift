@@ -420,8 +420,8 @@ struct NodSideIntro: View {
       .foregroundStyle(NodStyle.secondary)
       .padding(.top, 10)
     }
-    .font(NodTokens.Typography.bodyNarrow.scaledFont)
-    .lineSpacing(NodTokens.Typography.bodyNarrow.scaledLineSpacing)
+    .font(NodTokens.Typography.body.scaledFont)
+    .lineSpacing(NodTokens.Typography.body.scaledLineSpacing)
     .foregroundStyle(NodStyle.body)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: 460, alignment: .leading)

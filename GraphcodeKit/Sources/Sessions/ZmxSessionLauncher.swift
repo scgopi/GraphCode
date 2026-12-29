@@ -1214,9 +1214,10 @@ public enum ZmxSessionLauncher {
   /// die — relaunching on top of it is how two agents end up on one name.
   ///
   /// The relaunch is `start`, detached: the ensure a reboot runs, resume-or-fresh with
-  /// the same husk check, and it settles for seconds a caller need not wait on. Only an
-  /// unattended loop is relaunched here; an attended one resumes when a human opens it,
-  /// exactly as after a reboot.
+  /// the same husk check, and it settles for seconds a caller need not wait on. An attended
+  /// loop resumes when a human opens it, exactly as after a reboot. Except Nod's: its chat
+  /// has no terminal whose attach would start it, so it is resumed here, and never launched
+  /// afresh, which would send its first message again.
   static func restart(_ node: LoopNode, projectPath: String? = nil) async -> Bool {
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
@@ -1234,6 +1235,8 @@ public enum ZmxSessionLauncher {
     DialLog.record(session: name, dial: "restart", event: "killed")
     if node.runsUnattended {
       Task.detached { await start(node, projectPath: projectPath) }
+    } else if node.backend == .nod {
+      Task.detached { await start(node, projectPath: projectPath, resumeOnly: true) }
     }
     return true
   }

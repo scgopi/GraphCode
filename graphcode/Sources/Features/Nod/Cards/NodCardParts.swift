@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The frame of everything that waits for an answer. A blue edge says that single keys
-/// answer it now.
+/// The frame of everything that waits for an answer. A lighter edge says that single
+/// keys answer it now.
 struct NodAskCard<Content: View>: View {
   let label: String
   var isActive = false
@@ -19,7 +19,7 @@ struct NodAskCard<Content: View>: View {
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
           .stroke(
-            isActive ? NodStyle.action : NodTokens.Palette.lineStrong, lineWidth: isActive ? 2 : 1)
+            isActive ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1)
       )
       .padding(2)
       .accessibilityElement(children: .contain)
@@ -49,7 +49,7 @@ struct NodCardWords: View {
 
   var body: some View {
     Text(text)
-      .font(.nod(size: 14))
+      .font(.nod(size: 13))
       .lineSpacing(4)
       .foregroundStyle(NodStyle.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -148,7 +148,7 @@ struct NodCardLink: View {
   var body: some View {
     Button(action: action) {
       Text(title)
-        .font(.nod(size: 12.5))
+        .font(.nod(size: 12.5, weight: .medium))
         .foregroundStyle(NodStyle.actionInk)
         .padding(.horizontal, 6)
         .frame(minHeight: 24)
@@ -201,7 +201,7 @@ struct NodCardField: View {
   var body: some View {
     TextField(placeholder, text: $text, axis: .vertical)
       .textFieldStyle(.plain)
-      .font(.nod(size: 15))
+      .font(.nod(size: 14))
       .lineLimit(1...8)
       .foregroundStyle(NodStyle.ink)
       .focused($isFocused)

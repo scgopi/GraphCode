@@ -58,7 +58,8 @@ extension NSAttributedString {
     isBold: Bool
   ) -> NSAttributedString {
     var attributes = base
-    let codeSize = max(12, size * NodTokens.Typography.inlineCodeScale)
+    let codeSize = max(
+      NodTokens.Typography.smallest, size * NodTokens.Typography.inlineCodeScale)
     attributes[.font] = NSFont.monospacedSystemFont(
       ofSize: codeSize, weight: isBold ? .semibold : .regular)
     attributes[.foregroundColor] = file.place == .missing ? NodInk.secondary : NodInk.strong

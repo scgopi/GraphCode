@@ -124,9 +124,14 @@ struct RemoteCLIShimTests {
     #expect(run.commands.dropFirst().first == .openProject(path: "/home/dev/somewhere-else"))
   }
 
-  @Test(arguments: [LoopType.sketch, .turnBased, .goalBased, .timeBased])
-  func aRestartSaysHowALoopThatOnlyAPersonStartsComesBack(type: LoopType) throws {
-    let node = LoopNode(title: "Pricing", loopType: type)
+  @Test(
+    arguments: [LoopType.sketch, .turnBased, .goalBased, .timeBased],
+    [CLISessionBackendKind.claudeCode, .nod])
+  func aRestartSaysHowALoopThatOnlyAPersonStartsComesBack(
+    type: LoopType, backend: CLISessionBackendKind
+  ) throws {
+    var node = LoopNode(title: "Pricing", loopType: type)
+    node.backend = backend
     let before = LoopGraph(
       project: ProjectRef(path: Self.project, name: "widget"), nodes: [node])
     var after = before
@@ -137,8 +142,12 @@ struct RemoteCLIShimTests {
     #expect(GraphcodeCommand.restartNote(node.id, before: before, after: before) == nil)
     let run = try runShim(["node", "restart", Self.project, node.id.uuidString], graph: before)
     #expect(run.status == 0)
-    #expect(run.stdout.contains("has ended") == (note != nil))
-    if let note { #expect(run.stdout.hasSuffix(note + "\n")) }
+    if let note {
+      #expect(note.contains("is starting again") == (backend == .nod))
+      #expect(run.stdout.hasSuffix(note + "\n"))
+    } else {
+      #expect(!run.stdout.contains("is starting again") && !run.stdout.contains("has ended"))
+    }
   }
 
   // MARK: - Harness

@@ -82,6 +82,20 @@ public enum NodRuntimeLocator {
     return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
   }
 
+  /// The copy `graphcoded` starts chats with, which the app installs from its bundle.
+  public static func daemonBinaryURL() -> URL? {
+    guard isRampedOn else { return nil }
+    if let binary = binaryHere ?? binaryOverride { return binary }
+    if let path = NodRuntimeLocation.developmentOverride {
+      return URL(fileURLWithPath: path)
+    }
+    guard !isTestHost else { return nil }
+    let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"
+    let binary = SupportDirectory.binDirectory
+      .appendingPathComponent("\(installedDirectory)/\(name)")
+    return FileManager.default.isExecutableFile(atPath: binary.path) ? binary : nil
+  }
+
   /// `HostSetupScript` puts Nod beside the daemon it belongs to.
   static func binaryOnHost(in directory: URL) -> URL? {
     let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"

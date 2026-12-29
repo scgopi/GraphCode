@@ -8,7 +8,7 @@ import Testing
 @MainActor
 @Suite
 struct NodComposerHeightTests {
-  private let line: CGFloat = 26
+  private let line: CGFloat = 22
 
   /// Lines as the box shows them: the last one has no space under it.
   private func tall(_ lines: Int) -> CGFloat {
@@ -21,7 +21,7 @@ struct NodComposerHeightTests {
   func theBoxGrowsLineByLineUpToItsShareOfThePane() {
     func height(_ used: CGFloat) -> CGFloat {
       NodComposerTextView.height(
-        forUsedHeight: used, style: NodTokens.Typography.body, maximum: 135)
+        forUsedHeight: used, style: NodTokens.Typography.body, maximum: 115)
     }
     #expect(height(0) == tall(1))
     #expect(height(tall(3)) == tall(3))
@@ -35,7 +35,7 @@ struct NodComposerHeightTests {
     var body: some View {
       NodComposerTextView(
         text: $draft, placeholder: "", onReturn: {}, onSteer: {}, onEscape: {},
-        onTab: { false }, maximumHeight: 135
+        onTab: { false }, maximumHeight: 115
       )
       .frame(width: 320)
       .fixedSize(horizontal: false, vertical: true)

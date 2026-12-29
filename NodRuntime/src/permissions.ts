@@ -100,9 +100,9 @@ interface OpenAsk {
 export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
-  /** What an earlier command may have left behind in a shell that goes on. */
   /** The worktrees this chat made by rule, and their branches. */
   private readonly made = new Map<string, string>();
+  /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
   private stops = 0;

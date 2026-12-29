@@ -337,20 +337,40 @@ struct NodMessageEditingTests {
 // MARK: Text size, bubbles, sources, links, tables
 
 extension NodMessageEditingTests {
+  /// The smallest text a person can choose makes the answer smaller, not the hints under it.
+  @Test
+  func wordsNeverGoUnderTwelvePoints() {
+    let scale = NodMarkdownStyle.bodyRange.lowerBound / NodTextSize.usual
+    let typography = NodTokens.Typography.self
+    for style in [
+      typography.heading3, typography.body, typography.tableCell, typography.tableHeader,
+      typography.activity, typography.hint, typography.code,
+    ] {
+      let small = style.scaled(by: scale)
+      #expect(small.size >= 12)
+      #expect(small.lineHeight >= small.size + 4)
+    }
+    let answer = NodMarkdownStyle(scale: scale)
+    #expect(answer.body.size == 12 && answer.header.size == 12 && answer.code.size == 12)
+    // An icon keeps the size it was drawn at, and everything still grows.
+    #expect(CGFloat(9).nodScaled(by: scale) == 9)
+    #expect(CGFloat(12).nodScaled(by: 1.5) == 18)
+  }
+
   @Test
   func theTextSizeStaysInItsRangeAndIsKept() throws {
     let name = "dev.graphcode.tests.nod-text-size"
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let size = NodTextSize(defaults: defaults)
-    #expect(size.points == 16 && size.scale == 1)
+    #expect(size.points == 14 && size.scale == 1)
     for _ in 0..<20 { size.step(by: 1) }
     #expect(size.points == 24)
     #expect(NodTextSize(defaults: defaults).points == 24)
     for _ in 0..<20 { size.step(by: -1) }
     #expect(size.points == 12)
     size.reset()
-    #expect(size.points == 16)
+    #expect(size.points == 14)
   }
 
   @Test(arguments: [false, true])

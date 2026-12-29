@@ -68,7 +68,7 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
     }
     .background(NodStyle.paneBackground)
     .overlay(alignment: .top) {
-      Rectangle().fill(NodStyle.action).frame(height: 2)
+      Rectangle().fill(NodStyle.secondary).frame(height: 2)
         .opacity(store.isSideFocused ? 1 : 0)
     }
   }
@@ -203,7 +203,7 @@ struct SidePanelMenu: View {
       if !closedChats.isEmpty {
         Divider().padding(.vertical, 4)
         Text("Closed side chats")
-          .font(.system(size: 10.5)).foregroundStyle(NodStyle.muted).padding(.horizontal, 8)
+          .font(.system(size: 12)).foregroundStyle(NodStyle.muted).padding(.horizontal, 8)
         ForEach(closedChats.prefix(5)) { chat in
           SidePanelMenuRow(
             symbol: "clock.arrow.circlepath", title: chat.title ?? "Side chat", key: nil
@@ -256,7 +256,7 @@ private struct SidePanelMenuRow: View {
         Text(title).foregroundStyle(NodStyle.ink).lineLimit(1)
         Spacer(minLength: 8)
         if let key {
-          Text(key).font(.system(size: 11, design: .monospaced))
+          Text(key).font(.system(size: 12, design: .monospaced))
             .foregroundStyle(isChosen ? NodStyle.body : NodStyle.muted)
         }
       }

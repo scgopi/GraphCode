@@ -646,6 +646,36 @@ private struct Rig {
     #expect(try await session.account() == nil)
   }
 
+  /// The refusal many report an hour after the sign-in, seen from Codex.
+  @Test func aChatHearsThatItsSignInWasNotRenewed() async throws {
+    let rig = Rig()
+    let session = rig.session()
+    try await rig.signIn(session)
+    let relay = PlanRelay(
+      token: { try await session.accessToken(rejected: $0) }, models: ["m"],
+      service: URL(string: "http://127.0.0.1:9")!)
+    let notices = Box<[PlanNotice]>([])
+    let pass = try await relay.open(limit: 0) { notices.value.append($0) }
+    func status() async throws -> Int? {
+      var request = URLRequest(url: URL(string: "\(pass.address)/responses")!)
+      request.httpMethod = "POST"
+      request.setValue("Bearer \(pass.key)", forHTTPHeaderField: "Authorization")
+      request.httpBody = Data(#"{"model":"m"}"#.utf8)
+      let (_, response) = try await URLSession.shared.data(for: request)
+      return (response as? HTTPURLResponse)?.statusCode
+    }
+    rig.pass(4000)
+    await rig.openAI.set { $0.valid = [] }
+    #expect(try await status() == 401)
+    #expect(notices.value.map(\.problem) == [.signedOut])
+    #expect(rig.notes.value.last == "renewal=failed code=refresh_token_reused")
+
+    try await rig.signIn(session)
+    await relay.beginRun(pass.key, limit: 0)
+    #expect(try await status() == 502)
+    #expect(notices.value.map(\.problem) == [.signedOut, .unreachable])
+  }
+
   @Test func aRefusalThatIsNoEndKeepsTheSignIn() async throws {
     let rig = Rig()
     let session = rig.session()

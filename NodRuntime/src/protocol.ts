@@ -78,8 +78,9 @@ export interface NodQueued {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean }
-  | { type: "turnStarted"; turn: number; origin: NodTurnOrigin }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string }
+  /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
+  | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {
       type: "userMessage";
       id: string;
@@ -171,7 +172,8 @@ export type NodEvent =
       ownLines?: NodLines;
     }
   | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
-  | { type: "queueChanged"; items: NodQueued[] }
+  /** `forPerson` starts no turn: it goes along with what the person says next. */
+  | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[] }
   | {
       type: "options";
       model?: string;
