@@ -587,6 +587,39 @@ private struct Rig {
     #expect(try await session.accessToken().value == "access-2")
   }
 
+  @Test(arguments: [
+    (#""refresh_token_invalidated""#, " reason=refresh_token_invalidated"),
+    (#""chatpass_v2_scope_not_authorized""#, " reason=chatpass_v2_scope_not_authorized"),
+    (#""rt_AbCdEfGhIjKlMnOpQrStUvWxYz""#, " reason=withheld"),
+    (#""rt_abcdefghijklmnopqrstuvwxyzabcd""#, " reason=withheld"),
+    (#""ac_7f3k9q2m""#, " reason=withheld"),
+    (#""rt_AbCdEfGh""#, " reason=withheld"),
+    (#""eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwIn0.c2ln""#, " reason=withheld"),
+    (#""invalid_gränt""#, " reason=withheld"),
+    (#""the code c0de was used""#, " reason=withheld"), (#""""#, " reason=withheld"),
+    ("7", ""), ("null", ""),
+  ])
+  func theReasonBesideARefusalIsLoggedButNoToken(sent: String, logged: String) async throws {
+    let rig = Rig()
+    await rig.openAI.set {
+      $0.troubles = [("/token", 401, #"{"error":"invalid_client","error_reason":\#(sent)}"#)]
+    }
+    await #expect(throws: ChatGPTError.refused("invalid_client")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(rig.notes.value.last == "signin=failed step=exchange code=invalid_client\(logged)")
+  }
+
+  @Test(arguments: ["rt_AbCdEfGhIjKlMnOpQrStUvWxYz", "ac_7f3k9q2m", "invalid__grant"])
+  func aTokenInPlaceOfTheCodeIsNeitherShownNorLogged(sent: String) async throws {
+    let rig = Rig()
+    await rig.openAI.set { $0.troubles = [("/token", 400, #"{"error":"\#(sent)"}"#)] }
+    await #expect(throws: ChatGPTError.refused("no reason given")) {
+      try await rig.signIn(rig.session())
+    }
+    #expect(rig.notes.value.last == "signin=failed step=exchange code=no reason given")
+  }
+
   @Test func aRefreshForSomeoneElseEndsTheSignIn() async throws {
     let rig = Rig()
     let session = rig.session()
