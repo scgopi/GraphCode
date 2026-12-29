@@ -48,7 +48,7 @@ struct LoopWorkspaceView: View {
         SummaryGutter(node: store.node, now: now) { store.send(.railToggled) }
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .paneFloor(width: NodTokens.Width.minimumPane, height: 320)
     .onGeometryChange(for: CGFloat.self, of: \.size.width) { totalWidth = $0 }
     .overlay { expandedBoard }
     .onReceive(CanvasClock.tick) { now = $0 }

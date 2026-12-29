@@ -21,6 +21,7 @@ struct NodChatPaneView: View {
   @State private var question: NodLinkQuestion?
   @State private var links = NodLinkHandler()
   @State private var size = CGSize(width: 900, height: 600)
+  @State private var boxHeight: CGFloat = 100
   @State private var droppedCount = 0
   @State private var leftAt: Date?
   @State private var focusReturns = 0
@@ -33,15 +34,19 @@ struct NodChatPaneView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      slots.goalLine?()
+      slots.goalLine?().scrolls(past: size.height / 2)
       if search.isOpen { NodSearchBar(search: search, isNarrow: isNarrow, onClose: closeSearch) }
       if store.isSigningIn {
-        signIn
+        GeometryReader { pane in
+          ScrollView { signIn.frame(minHeight: pane.size.height) }
+            .scrollBounceBehavior(.basedOnSize)
+        }
       } else {
         messages
         bottom
       }
     }
+    .paneFloor(alignment: .bottom)
     .environment(\.nodMarkdownStyle, style)
     .background(NodStyle.paneBackground)
     .background { NodPaneClicks(onClick: focus.onFocused) }
@@ -280,6 +285,34 @@ struct NodChatPaneView: View {
       {
         NodStatusLine(text: step, since: turn.startedAt)
       }
+      if hasCards { cards.scrolls(past: max(size.height - boxHeight - 90, 90)) }
+      NodComposerView(
+        store: store, projectName: projectName, pane: size, droppedCount: droppedCount,
+        onMove: move, onLeave: leave, isRingElsewhere: isRingElsewhere,
+        isCardKey: { list.keyRow == nil && store.state.takes($0) },
+        onEditing: { isBoxFocused = $0 }
+      )
+      .environment(\.nodPaneFocus, composerFocus)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        boxHeight = $0
+      }
+    }
+    .frame(maxWidth: NodStyle.columnWidth)
+    .padding(.top, 8)
+    .padding(.bottom, 16)
+    .nodSidePadding()
+    .frame(maxWidth: .infinity)
+  }
+
+  private var hasCards: Bool {
+    slots.aboveComposer != nil || question != nil || NodNotice(store.state) != nil
+      || store.sendError != nil
+  }
+
+  private var cards: some View {
+    VStack(spacing: 12) {
       slots.aboveComposer?()
       if let question {
         NodLinkQuestionCard(question: question, project: facts.project) { answer(question, $0) }
@@ -292,19 +325,9 @@ struct NodChatPaneView: View {
           Button("Dismiss") { store.send(.errorDismissed) }.buttonStyle(NodLinkButtonStyle())
         }
       }
-      NodComposerView(
-        store: store, projectName: projectName, pane: size, droppedCount: droppedCount,
-        onMove: move, onLeave: leave, isRingElsewhere: isRingElsewhere,
-        isCardKey: { list.keyRow == nil && store.state.takes($0) },
-        onEditing: { isBoxFocused = $0 }
-      )
-      .environment(\.nodPaneFocus, composerFocus)
     }
-    .frame(maxWidth: NodStyle.columnWidth)
-    .padding(.top, 8)
-    .padding(.bottom, 16)
-    .nodSidePadding()
-    .frame(maxWidth: .infinity)
+    // The outline of a card is drawn half outside of it.
+    .padding(1)
   }
 
   /// The box takes the keyboard back when a search closes.
