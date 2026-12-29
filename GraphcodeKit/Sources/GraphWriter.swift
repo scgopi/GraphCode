@@ -22,10 +22,21 @@ public final class GraphWriter: @unchecked Sendable {
     var waiting: [@Sendable (Bool) -> Void] = []
   }
   private var pending: [String: Save] = [:]
+  /// Out of `pending` and not yet in the file. One at a time, as the queue is serial.
+  private var writing: LoopGraph?
   private var scheduled = false
+  private let write: @Sendable (LoopGraph, Bool) -> Bool
 
-  public init(persistence: ProjectPersistence) {
+  public convenience init(persistence: ProjectPersistence) {
+    self.init(persistence: persistence) { persistence.saveGraph($0, durably: $1) }
+  }
+
+  /// `write` stands in for the save itself, so a test can hold it back.
+  init(
+    persistence: ProjectPersistence, write: @escaping @Sendable (LoopGraph, Bool) -> Bool
+  ) {
     self.persistence = persistence
+    self.write = write
   }
 
   /// Queues the newest snapshot of a project and returns at once.
@@ -60,17 +71,17 @@ public final class GraphWriter: @unchecked Sendable {
     }
   }
 
-  /// The newest snapshot of a project — the one still queued, if there is one, else
-  /// the file. Every reader of the persisted graph goes through here rather than
+  /// The newest snapshot of a project — the one still queued, else the one being written,
+  /// else the file. Every reader of the persisted graph goes through here rather than
   /// through the file: a save that has left the actor and not yet reached the disk is
   /// otherwise invisible, and a delete of a *closed* project (no live store) that read
   /// the file to find the loops whose sessions it must end would end fewer than exist
   /// and leave the rest running.
   public func load(path: String) -> LoopGraph? {
     lock.lock()
-    let queued = pending[path]?.graph
+    let unsaved = pending[path]?.graph ?? (writing?.project.path == path ? writing : nil)
     lock.unlock()
-    if let queued { return queued }
+    if let unsaved { return unsaved }
     return persistence.loadGraph(path: path)
   }
 
@@ -110,8 +121,12 @@ public final class GraphWriter: @unchecked Sendable {
         return
       }
       pending.removeValue(forKey: path)
+      writing = save.graph
       lock.unlock()
-      let saved = persistence.saveGraph(save.graph, durably: !save.waiting.isEmpty)
+      let saved = write(save.graph, !save.waiting.isEmpty)
+      lock.lock()
+      writing = nil
+      lock.unlock()
       for completion in save.waiting { completion(saved) }
     }
   }

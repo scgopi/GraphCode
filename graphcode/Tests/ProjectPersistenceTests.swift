@@ -1,7 +1,9 @@
 import Foundation
-import GraphcodeKit
+import IdentifiedCollections
 import MailroomKit
 import Testing
+
+@testable import GraphcodeKit
 
 /// Phase 4 (docs/07-roadmap.md#phase-4--projects): each project's graph is now
 /// persisted under Application Support, keyed by folder path. Exercised against a
@@ -260,6 +262,74 @@ struct MailroomPersistenceTests {
     writer.flush()
     #expect(persistence.loadGraph(path: path)?.nodes.count == 3)
     #expect(writer.load(path: "/tmp/never-saved") == nil)
+  }
+
+  /// A write takes as long as the disk does, and a reader in the middle of it must not be
+  /// sent to the older file: what it reads may be saved again.
+  @Test(arguments: [true, false])
+  func aLoadDuringAWriteReturnsWhatIsBeingWritten(theWriteSucceeds: Bool) throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let began = DispatchSemaphore(value: 0)
+    let mayEnd = DispatchSemaphore(value: 0)
+    let writer = GraphWriter(persistence: persistence) { graph, durably in
+      began.signal()
+      mayEnd.wait()
+      return theWriteSucceeds && persistence.saveGraph(graph, durably: durably)
+    }
+    let path = "/tmp/writing-\(UUID().uuidString.prefix(6))"
+    let project = ProjectRef(path: path, name: "writing")
+    func graph(_ titles: String...) -> LoopGraph {
+      LoopGraph(
+        project: project,
+        nodes: IdentifiedArray(uniqueElements: titles.map { LoopNode(title: $0) }))
+    }
+    func titles() -> [String]? { writer.load(path: path)?.nodes.map(\.title) }
+    persistence.saveGraph(graph("One"))
+
+    writer.save(graph("One", "Two"))
+    began.wait()
+    #expect(titles() == ["One", "Two"])
+    #expect(persistence.loadGraph(path: path)?.nodes.count == 1, "the write was not held back")
+    #expect(writer.load(path: "/tmp/another") == nil)
+    writer.save(graph("One", "Two", "Three"))
+    #expect(titles() == ["One", "Two", "Three"], "the queued graph is newer than the written one")
+
+    mayEnd.signal()
+    began.wait()
+    #expect(titles() == ["One", "Two", "Three"])
+    mayEnd.signal()
+    writer.flush()
+    #expect(titles() == (theWriteSucceeds ? ["One", "Two", "Three"] : ["One"]))
+  }
+
+  /// `forget` waits for a write it can no longer call back, so the file can go after it.
+  @Test
+  func forgettingDuringAWriteWaitsForItAndLeavesNothingToLoad() throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let began = DispatchSemaphore(value: 0)
+    let mayEnd = DispatchSemaphore(value: 0)
+    let writer = GraphWriter(persistence: persistence) { graph, durably in
+      began.signal()
+      mayEnd.wait()
+      return persistence.saveGraph(graph, durably: durably)
+    }
+    let path = "/tmp/forgotten-\(UUID().uuidString.prefix(6))"
+    writer.save(LoopGraph(project: ProjectRef(path: path, name: "forgotten")))
+    began.wait()
+    let forgotten = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      writer.forget(path: path)
+      forgotten.signal()
+    }
+    #expect(forgotten.wait(timeout: .now() + 0.1) == .timedOut)
+    mayEnd.signal()
+    forgotten.wait()
+    persistence.deleteGraph(path: path)
+    #expect(writer.load(path: path) == nil)
   }
 
   /// The digest cache is process-wide while one project path is a different room file in
