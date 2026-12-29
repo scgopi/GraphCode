@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isInside, realPath } from "./permissions";
@@ -22,7 +22,7 @@ export function ownFolders(home = homedir(), support = supportDirectory()): stri
  */
 export function holdsOneOf(folders: string[], project: string): boolean {
   const wanted = identity(project);
-  return wanted !== undefined && folders.some((folder) => [resolve(folder), realOr(folder)].some((path) => above(path).some((each) => identity(each) === wanted)));
+  return wanted !== undefined && folders.some((folder) => [resolve(folder), realPath(resolve(folder))].some((path) => above(path).some((each) => identity(each) === wanted)));
 }
 
 /** Where GraphCode and providers keep their settings unless told otherwise, besides those Nod knows by name in any place. */
@@ -41,12 +41,4 @@ function identity(path: string): string | undefined {
 
 function above(path: string): string[] {
   return dirname(path) === path ? [path] : [path, ...above(dirname(path))];
-}
-
-function realOr(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
 }

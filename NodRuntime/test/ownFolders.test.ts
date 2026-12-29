@@ -70,6 +70,13 @@ describe("a file in a folder of settings", () => {
     for (const [, path, isIn] of inOtherLetters) expect(isInOneOf([settings], path)).toBe(isIn);
   });
 
+  test("is known behind a link to a new file in it", () => {
+    symlinkSync(join(make("Home", ".gemini"), "new.json"), join(home, "work", "loose"));
+    expect(isInOneOf([settings], join(home, "work", "loose"))).toBe(true);
+    symlinkSync("far/later", join(root, "support-link"));
+    expect(holdsOneOf([join(root, "support-link")], make("far"))).toBe(true);
+  });
+
   test("that is a link counts by both of its names", () => {
     symlinkSync(make("elsewhere"), join(home, ".copilot"));
     for (const path of [join(home, ".copilot", "x.json"), join(root, "elsewhere", "x.json")]) expect(isInOneOf([join(home, ".copilot")], path)).toBe(true);
