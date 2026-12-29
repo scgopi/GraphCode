@@ -94,11 +94,13 @@ struct LostSessionGuardTests {
   func nothingStartsBesideAnAgentThatOutlivesItsSession() async throws {
     let rig = try LostSessionRig()
     let agent = try LostSessionRig()
+    // No system gives a process such a number: a real one would count as living.
+    let (login, launcher) = (4_999_990, 4_999_991)
     try rig.addProcess(
       """
-      90 \(rig.pid) 90 ttys001 bash -bash
-      91 90 91 ttys001 node node codex
-      \(agent.pid) 91 91 ttys001 codex codex
+      \(login) \(rig.pid) \(login) ttys001 bash -bash
+      \(launcher) \(login) \(launcher) ttys001 node node codex
+      \(agent.pid) \(launcher) \(launcher) ttys001 codex codex
       """)
     try ensure(rig)
     #expect(!rig.isAlive)
