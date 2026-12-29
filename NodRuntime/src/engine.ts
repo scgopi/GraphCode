@@ -76,7 +76,7 @@ export interface ProviderReview {
 }
 
 export type Authorization =
-  | { allow: true; byPerson?: boolean }
+  | { allow: true; byPerson?: boolean; /** The engine asked before its provider did, which decides now. */ next?: "provider" }
   /** `interrupt` ends the turn too — an unattended loop that hit a question it can't ask. */
   | { allow: false; message: string; interrupt?: boolean };
 
