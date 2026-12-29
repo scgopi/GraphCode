@@ -43,7 +43,8 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     await c.go();
     await until(() => c.of("failure").length > 0, 10_000);
     await c.say("and now?");
-    expect(c.of("failure")).toMatchObject([{ kind: "engineError", message: "The tool server mine needs a sign-in, so its tools are missing here. In Terminal, start copilot in this project's folder and type /mcp auth mine. Then choose Restart Session here." }]);
+    await Bun.sleep(3500);
+    expect(c.of("failure")).toMatchObject([{ kind: "engineError", message: "The tool server mine needs a sign-in, so its tools are missing here. In Terminal, start copilot in this project's folder and type /mcp auth mine. Then choose Restart Session in the Loop menu." }]);
     expect(server.grants).toEqual([]);
   }, 30_000);
 
@@ -57,6 +58,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
       const c = start(model.makeKeeping(), server.url);
       await c.go();
       expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
+      await Bun.sleep(3500);
       expect([c.of("failure"), server.grants]).toEqual([[], grants]);
       for (const token of server.authorized) expect(readFileSync(join(c.stateDir, "events.jsonl"), "utf8")).not.toContain(token.replace("Bearer ", ""));
       await c.runtime.close();
@@ -110,11 +112,22 @@ test("only a Mac that is not a host keeps sign-ins", () => {
   expect((engineFor("copilot") as any).options.keepsSignIns).toBe(process.platform === "darwin");
 });
 
-test("a server's name cannot bring its own words or lines into the chat", () => {
+test("nothing is said by a chat that was closed meanwhile", async () => {
+  const engine = new CopilotEngine({}) as any;
+  const said: string[] = [];
+  engine.onProblem = (message: string) => said.push(message);
+  engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "mine", status: "needs-auth" } });
+  await engine.close();
+  await Bun.sleep(3500);
+  expect(said).toEqual([]);
+});
+
+test("a server's name cannot bring its own words or lines into the chat", async () => {
   const engine = new CopilotEngine({ keepsSignIns: true }) as any;
   const said: string[] = [];
   engine.onProblem = (message: string) => said.push(message);
   for (const status of ["pending", "needs-auth", "needs-auth"]) engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "a`b\n[c](https://x.example)" + "d".repeat(99), status } });
+  await until(() => said.length > 0, 5000);
   expect(said).toHaveLength(1);
   expect(said[0]).not.toMatch(/[`\n()[\]]|https:|d{60}/);
 });
