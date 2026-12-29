@@ -7,7 +7,7 @@ import { chat, folder } from "./engineChat";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
 
 const allow = '{"decision":"allow","reason":"Fine."}';
-const said = (...texts: string[]): Said[] => texts.map((text, i) => ({ id: String(i), text, turn: i + 1 }));
+const said = (...texts: string[]): Said[] => texts.map((text, i) => ({ id: String(i), text, turn: i + 1, isTyped: true }));
 
 /** A chat in Auto. Every message that starts with `run ` makes the agent run the rest of it. */
 function autoChat(options: Parameters<typeof chat>[2] = {}) {
@@ -32,6 +32,11 @@ function autoChat(options: Parameters<typeof chat>[2] = {}) {
   return {
     ...c,
     engine,
+    /** As the app sends it. */
+    async say(text: string) {
+      await c.runtime.handle({ type: "send", text, delivery: "queue", attachments: [] });
+      await c.runtime.whenIdle();
+    },
     /** What the judge was given for the newest command. */
     judged: () => JSON.parse(engine.asks.at(-1)!.prompt.split("\n").find((line) => line.startsWith('{"task"'))!) as { task: string; limits?: string[] },
   };
@@ -97,7 +102,7 @@ describe("a permission to create child loops", () => {
   });
 
   test("ends when older words are gone", () => {
-    expect(mayCreateLoops([{ id: "1", text: "You can create child nodes.", isCut: true }])).toBe(false);
+    expect(mayCreateLoops([{ id: "1", text: "You can create child nodes.", isTyped: true, isCut: true }])).toBe(false);
   });
 
   test("ends with any limit, older or newer", () => {
@@ -140,6 +145,63 @@ describe("a permission to create child loops", () => {
     expect(missed).toEqual([]);
     await c.say("Do not push.");
     expect(await byRule(create("/work/project"))).toBe(false);
+  });
+
+  test("comes only from a message sent in the chat", async () => {
+    const words = "You can create child nodes.";
+    const byRule = async (c: ReturnType<typeof autoChat>) => {
+      const before = c.engine.asks.length;
+      await c.say(`run ${create("/work/project")}`);
+      return c.engine.asks.length === before;
+    };
+    const open = (options: Parameters<typeof autoChat>[0] = {}) => autoChat({ projectPath: "/work/project", ...options });
+    const prompted = open();
+    await prompted.runtime.start(words);
+    expect(await byRule(prompted)).toBe(false);
+    const goal = open({ goal: words, loopType: "goal" });
+    goal.engine.queueAnswer('{"met":true,"clauses":[]}');
+    await goal.runtime.start();
+    await goal.runtime.handle({ type: "stop" });
+    expect(await byRule(goal)).toBe(false);
+    const line = open();
+    await line.runtime.start();
+    line.runtime.send(words, "queue");
+    expect(await byRule(line)).toBe(false);
+    const handed = open({ inherit: { kind: "compositeChild", text: words, attachments: [] } });
+    await handed.runtime.start();
+    expect(await byRule(handed)).toBe(false);
+    await line.say(words);
+    expect(await byRule(line)).toBe(true);
+    await line.runtime.close();
+    const old = line.kept();
+    delete old.waiting.said;
+    writeFileSync(join(line.stateDir, "conversation.json"), JSON.stringify(old));
+    const later = open({ cwd: line.cwd, stateDir: line.stateDir, resume: "conv-1" });
+    await later.runtime.start();
+    expect(await byRule(later)).toBe(false);
+  });
+
+  test("is there when the message was changed, sent again or sent at once", async () => {
+    const words = "You can create child nodes.";
+    const c = autoChat({ projectPath: "/work/project" });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    let end = () => {};
+    c.engine.queueTurn(() => new Promise((resolve) => (end = () => resolve({ lastMessage: "ok" }))));
+    await c.runtime.handle({ type: "send", text: "work", delivery: "queue", attachments: [] });
+    c.runtime.send("later", "queue");
+    const { id } = c.of("userMessage").at(-1)!;
+    const typed = () => c.kept().waiting.said.at(-1);
+    expect(typed().isTyped).toBeUndefined();
+    await c.runtime.handle({ type: "editQueued", id, text: words, attachments: [] });
+    expect(typed()).toMatchObject({ text: words, isTyped: true });
+    await c.runtime.handle({ type: "sendQueuedNow", id });
+    expect(typed()).toMatchObject({ text: words, isTyped: true });
+    end();
+    await c.runtime.whenIdle();
+    await c.runtime.handle({ type: "editMessage", turn: 1, text: words, attachments: [] });
+    await c.runtime.whenIdle();
+    expect(typed()).toMatchObject({ text: words, isTyped: true });
   });
 
   test("is needed", async () => {
