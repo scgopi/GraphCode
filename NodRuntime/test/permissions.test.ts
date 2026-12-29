@@ -330,6 +330,17 @@ describe("an engine whose provider decides", () => {
     }
   });
 
+  test("an edit in the worktree is asked about too when an organisation wants a person", async () => {
+    const { gate: g, asked, records } = gate({ editsInWorktree: "auto" });
+    for (const decision of ["allow", "ask"] as const) {
+      const verdict = g.check({ kind: "edit", path: "x" }, { verdict: { decision, reason: "Looks fine." }, needsPerson: true });
+      await Bun.sleep(0);
+      expect(records.findLast((r) => r.type === "permissionAsked")).toMatchObject({ subject: "x", always: "never", reason: expect.stringContaining("organisation") });
+      g.resolve(asked(), "allowOnce");
+      expect((await verdict).verdict).toBe("stage");
+    }
+  });
+
   test("an \"always\" from an older app about an organisation's step counts for no other", async () => {
     const { gate: g, asked } = gate({ editsInWorktree: "auto" });
     const verdict = g.check(run, { ...no, needsPerson: true });

@@ -179,8 +179,8 @@ export class PermissionGate {
         if (!isInside(this.options.worktree, intent.path)) {
           return decide(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path, "Edits a file outside this loop's worktree.");
         }
-        if (!isAuto || answer?.decision === "allow") return { verdict: "stage" };
-        const asked = await this.askPerson("editOutsideWorktree", intent.path, answer?.reason || "Changes a file.", "never");
+        if (!isAuto || (!needsPerson && answer?.decision === "allow")) return { verdict: "stage" };
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : answer?.reason || "Changes a file.", "never");
         return asked.verdict === "allow" ? { verdict: "stage" } : asked;
       }
       case "shell":

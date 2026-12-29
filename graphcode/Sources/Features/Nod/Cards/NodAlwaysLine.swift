@@ -70,7 +70,9 @@ enum NodAlwaysWords {
     let rules = NodAlwaysRule.rules(for: ask)
     guard rules.count < 2 else { return nil }
     guard let rule = rules.first else {
-      return "\(title(ask)) covers \(unlisted(ask)), in this chat only."
+      return ask.kind == .mcpTool
+        ? "Always covers \(unlisted(ask)), in this chat until Nod restarts."
+        : "\(title(ask)) covers \(unlisted(ask)), in this chat only."
     }
     let joined =
       rule.isPartOfOthers ? ", alone or joined with other commands you allow," : ","

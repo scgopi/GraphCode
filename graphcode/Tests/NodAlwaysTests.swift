@@ -573,8 +573,8 @@ extension NodAlwaysTests {
     #expect(NodAlwaysWords.title(ask) == "Always this tool, in this chat")
     #expect(
       NodAlwaysWords.coverage(ask, project: "a")
-        == "Always this tool, in this chat covers every use of this tool, "
-        + "whatever Nod gives it, in this chat only.")
+        == "Always covers every use of this tool, whatever Nod gives it, "
+        + "in this chat until Nod restarts.")
     await rig.press("2")
     #expect(await rig.sent.commands == [always])
     #expect(rig.settings.value.projectAllowlists.isEmpty)
