@@ -84,7 +84,7 @@ struct NodPromptBand: View {
     .overlay {
       if isActive {
         RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
-          .stroke(NodStyle.action, lineWidth: 2)
+          .stroke(NodStyle.focus, lineWidth: 2)
       }
     }
     .accessibilityElement(children: .contain)
@@ -164,7 +164,7 @@ struct NodPromptEditor: View {
         .fill(NodTokens.Palette.surfaceRaised)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(NodStyle.action, lineWidth: 2)
+      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(NodStyle.typing, lineWidth: 1)
     )
     .nodOwnSide(isNarrow: style.isNarrow)
     // The ring is drawn half outside of the box.

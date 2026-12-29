@@ -58,7 +58,7 @@ struct NodSearchBar: View {
     .overlay(
       RoundedRectangle(cornerRadius: 8)
         .stroke(
-          isEditing ? NodStyle.action : NodTokens.Palette.lineStrong, lineWidth: isEditing ? 2 : 1))
+          isEditing ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
   }
 
   private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {

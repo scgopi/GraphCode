@@ -107,7 +107,7 @@ struct NodAttachmentCard: View {
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
           .stroke(
-            isSelected ? NodStyle.action : NodTokens.Palette.lineStrong,
+            isSelected ? NodStyle.focus : NodTokens.Palette.lineStrong,
             lineWidth: isSelected ? 2 : picture == nil ? 0 : 1)
       )
       .overlay(alignment: .topTrailing) {
@@ -225,6 +225,6 @@ struct NodDropTarget: View {
     )
     .overlay(
       RoundedRectangle(cornerRadius: NodTokens.Radius.messageBox)
-        .stroke(NodStyle.action, lineWidth: 2))
+        .stroke(NodStyle.typing, lineWidth: 1))
   }
 }

@@ -286,7 +286,7 @@ final class NodTextLayout {
     show(text)
   }
 
-  /// Without a text view the system draws every link in a blue of its own.
+  /// Without a text view the system draws every link in its own blue.
   private func show(_ text: NSAttributedString) {
     storage.setAttributedString(text)
     let all = NSRange(location: 0, length: storage.length)
@@ -349,6 +349,7 @@ final class NodTextLayout {
       attributes[.nodIcon] = nil
       shown.append(NSAttributedString(string: "…\u{00A0}", attributes: attributes))
       attributes[.foregroundColor] = NodInk.link
+      attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
       shown.append(NSAttributedString(string: "more", attributes: attributes))
       show(shown)
       if shownLength == shown.length { break }

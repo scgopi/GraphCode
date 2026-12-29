@@ -15,6 +15,8 @@ enum NodStyle {
 
   static let action = NodTokens.Palette.actionFill
   static let actionInk = NodTokens.Palette.textLink
+  static let typing = NodTokens.Palette.lineTyping
+  static let focus = NodTokens.Palette.focusRing
   static let attention = NodTokens.Palette.attentionFill
   static let attentionInk = NodTokens.Palette.textNeedsYou
   static let met = NodTokens.Palette.textAdded
@@ -26,7 +28,7 @@ enum NodStyle {
   @MainActor static var mono: Font { .nod(size: 12, design: .monospaced) }
 }
 
-/// The design's three button weights: filled blue for the one thing to do, a quiet
+/// The design's three button weights: filled light for the one thing to do, a quiet
 /// filled one beside it, and bare text for the way out.
 struct NodButtonStyle: ButtonStyle {
   enum Weight { case primary, secondary, plain }
@@ -62,13 +64,24 @@ struct NodButtonStyle: ButtonStyle {
   }
 }
 
-/// A link-weight action in blue ink, as the goal check's "Mark done anyway".
+/// An action in bare words, as the goal check's "Mark done anyway".
 struct NodLinkButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.nod(size: 13))
+      .font(.nod(size: 13, weight: .medium))
       .foregroundStyle(NodStyle.actionInk.opacity(configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
+  }
+}
+
+/// Marks a part of a picture or a page. Dark beside light, as what is under it can be either.
+struct NodPickFrame: View {
+  let radius: CGFloat
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: radius)
+      .stroke(NodStyle.paneBackground, lineWidth: 4)
+      .overlay(RoundedRectangle(cornerRadius: radius).stroke(NodStyle.action, lineWidth: 2))
   }
 }
 
@@ -86,7 +99,7 @@ struct NodChip<Label: View>: View {
   }
 }
 
-/// A blue tint with blue words: the answer's one offer, quieter than a filled button.
+/// A tint under strong words: the answer's one offer, quieter than a filled button.
 struct NodTintedButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
