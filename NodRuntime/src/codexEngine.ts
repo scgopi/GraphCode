@@ -41,7 +41,7 @@ interface Turn {
   /** Refused commands the person allowed, with how often Codex's reviewer refused each again. While there is one, Nod is asked and not the reviewer. */
   allowed: Map<string, number>;
   /** Refused commands the person has not answered yet. Codex may try one again meanwhile. */
-  waiting: Map<string, Promise<boolean>>;
+  waiting: Map<string, Promise<unknown>>;
   /** What the person allowed, for the next part of this turn. It is gone when the turn is. */
   notes: string[];
   resolve(result: TurnResult): void;
@@ -92,6 +92,8 @@ export class CodexEngine extends InstalledEngine {
   private plans = 0;
   private toldProblem?: string;
   private temporaryFolder?: string;
+  /** The model the agent was last told it is. Missing after an opening or a compaction, which may have lost it. */
+  private toldModel?: string;
   private approvals: Approvals = "ask";
   /** What the person was asked about and allowed, until the agent hears of it. */
   private answered: string[] = [];
@@ -239,6 +241,7 @@ export class CodexEngine extends InstalledEngine {
     this.checkHeld(reply);
     this.threadID = reply.thread.id;
     this.model = reply.model;
+    this.toldModel = undefined;
     this.start_.resume = this.threadID;
     return { conversationID: this.threadID, model: this.model };
   }
@@ -298,6 +301,15 @@ export class CodexEngine extends InstalledEngine {
     return this.run(callbacks, () => this.say([...this.answered.splice(0), ...this.unsent.splice(0), text].join("\n\n"), attachments));
   }
 
+  /** Codex tells its agent at the beginning only which family it is of. It names the model itself after a change, and by then the first note is wrong. */
+  private modelNote(): Params[] {
+    if (this.model === "default" || this.model === this.toldModel) return [];
+    const isChange = this.toldModel !== undefined;
+    this.toldModel = this.model;
+    const text = `[graphcode] ${isChange ? "The model of this chat was changed. You are now" : "The model of this chat is"} ${this.model}. That is the answer when you are asked which model you are.`;
+    return [{ type: "text", text }];
+  }
+
   compact(callbacks: TurnCallbacks): Promise<TurnResult> {
     return this.run(callbacks, async () => {
       await this.ready();
@@ -308,7 +320,10 @@ export class CodexEngine extends InstalledEngine {
   private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
     return new Promise((resolve) => {
       this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), notes: [], resolve };
-      begin().catch((error) => this.finish(turnFailure({ message: error.message })));
+      begin().catch((error) => {
+        this.toldModel = undefined;
+        this.finish(turnFailure({ message: error.message }));
+      });
     });
   }
 
@@ -317,11 +332,12 @@ export class CodexEngine extends InstalledEngine {
     if (!active) return;
     // The system may have cleared it. Codex was told one name when it started, so another folder is of no use.
     if (this.temporaryFolder !== this.start_.temporaryFolder?.()) this.temporaryFolder = undefined;
+    const input = [...this.modelNote(), ...turnInput(text, attachments, this.start_.cwd)];
     const begin = async (approvals: Approvals) => {
       active.approvals = approvals;
       const { turn } = await this.call("turn/start", {
         threadId: this.threadID,
-        input: turnInput(text, attachments, this.start_.cwd),
+        input,
         model: this.model === "default" ? undefined : this.model,
         ...(this.effort ? { effort: this.effort } : {}),
         ...approvalsOf(approvals, this.temporaryFolder),
@@ -511,14 +527,17 @@ export class CodexEngine extends InstalledEngine {
 
   /** An Allow is only advice to Codex's reviewer. So Nod takes its place until Codex has done exactly this command once. */
   private async refusedCommand(turn: Turn, params: Params, review: ProviderReview): Promise<boolean> {
-    if (review.allow) return turn.callbacks.reviewed(review);
+    if (review.allow) return Boolean(await turn.callbacks.reviewed(review));
     const command = namesOf(review.intent)[1];
-    if (turn.waiting.has(command)) return turn.waiting.get(command)!;
+    if (turn.waiting.has(command)) return Boolean(await turn.waiting.get(command));
     const refusals = turn.allowed.get(command);
+    let who = "I allow this command, which was refused.";
     if (refusals === undefined) {
       const answer = turn.callbacks.reviewed(review).finally(() => turn.waiting.delete(command));
       turn.waiting.set(command, answer);
-      if (!(await answer)) return false;
+      const isAllowed = await answer;
+      if (!isAllowed) return false;
+      if (isAllowed === "bySetting") who = "My settings allow messages to the loops of this project, such as this one, which was refused.";
     }
     if (!this.isGoing(turn)) return false;
     turn.allowed.set(command, (refusals ?? -1) + 1);
@@ -531,7 +550,7 @@ export class CodexEngine extends InstalledEngine {
     if (!this.isGoing(turn)) return false;
     await this.call("thread/approveGuardianDeniedAction", { threadId: this.threadID, event: deniedEvent(params) }).catch(() => {});
     if (!this.isGoing(turn)) return false;
-    const note = `I allow this command, which was refused. Run exactly this once more, in the same way, then go on:\n${command}`;
+    const note = `${who} Run exactly this once more, in the same way, then go on:\n${command}`;
     if (isNodAsked) await this.steer(undefined, note);
     // Its next turn starts with Nod as the one who is asked.
     else if (!turn.notes.includes(note)) turn.notes.push(note);
@@ -582,6 +601,7 @@ export class CodexEngine extends InstalledEngine {
         if (turn.streamed.has(item.id)) turn.callbacks.thinking(item.id, "", true);
         return;
       case "contextCompaction":
+        this.toldModel = undefined;
         turn.callbacks.compacted();
         return;
     }

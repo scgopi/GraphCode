@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import Observation
 import Testing
 
 @testable import GraphcodeKit
@@ -51,42 +52,57 @@ struct NodLiveCardStateTests {
   }
 
   @Test
-  func theFoldIsRedoneOnlyWhenTheLogMoves() throws {
-    let file = FileManager.default.temporaryDirectory
-      .appendingPathComponent("nod-card-\(UUID().uuidString).jsonl")
-    defer { try? FileManager.default.removeItem(at: file) }
-    let folds = LockIsolated(0)
+  func aCardIsDrawnAgainWhenItsLogSaysSomethingElse() async throws {
+    let state = LockIsolated(NodCardState())
+    let live = NodLiveCardState(fold: { _ in state.value })
+    let node = NodGraphLayerFixture.me
+    let drawn = LockIsolated(0)
+    func draw() -> NodCardDetail? {
+      withObservationTracking {
+        live.cardDetail(for: node)
+      } onChange: {
+        drawn.withValue { $0 += 1 }
+      }
+    }
+
+    #expect(draw() == nil)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(drawn.value == 0)
+
+    state.setValue(NodCardState(goalProgress: NodGoalProgress(met: 1, total: 2)))
+    _ = draw()
+    for _ in 0..<200 where drawn.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(drawn.value > 0)
+    #expect(draw()?.goalMet == 1)
+  }
+
+  @Test
+  func aLogThatMovesWhileItIsReadIsReadAgain() async throws {
+    let looks = LockIsolated(0)
+    let state = LockIsolated(NodCardState())
     let live = NodLiveCardState(
-      eventsFile: { _ in file },
       fold: { _ in
-        folds.withValue { $0 += 1 }
-        let records = NodProtocol.records(fromJSONLines: (try? Data(contentsOf: file)) ?? Data())
-        return NodSessionFold(records: records).cardState
+        let card = state.value
+        looks.withValue { $0 += 1 }
+        Thread.sleep(forTimeInterval: 0.2)
+        return card
       })
     let node = NodGraphLayerFixture.me
-
-    #expect(live.cardDetail(for: node) == nil)
-    #expect(folds.value == 0)
-
-    var log = NodLog()
-    log.session()
-    log.goalCheck(turn: 1, met: false, clauses: [("a", true, nil), ("b", false, nil)])
-    try log.jsonLines.write(to: file)
-    #expect(live.cardDetail(for: node)?.goalMet == 1)
-    #expect(live.cardDetail(for: node)?.goalTotal == 2)
-    #expect(folds.value == 1)
-
-    log.ask("a1", subject: "swift package resolve", reason: "network")
-    try log.jsonLines.write(to: file)
+    _ = live.cardDetail(for: node)
+    for _ in 0..<200 where looks.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    let asking = NodCardState(pendingAsk: Self.ask(answerable: true))
+    state.setValue(asking)
+    for _ in 0..<5 { _ = live.cardDetail(for: node) }
+    try await Task.sleep(for: .milliseconds(700))
+    #expect(looks.value == 2)
     #expect(live.cardDetail(for: node)?.ask?.askID == "a1")
-    #expect(folds.value == 2)
   }
 
   @Test
   func allowOnceResolvesTheAskOverTheLoopsSocket() async {
     let sent = LockIsolated<[(NodCommand, UUID)]>([])
     let live = NodLiveCardState(
-      eventsFile: { _ in URL(fileURLWithPath: "/nonexistent") }, fold: { _ in NodCardState() },
+      fold: { _ in NodCardState() },
       resolve: { command, id in sent.withValue { $0.append((command, id)) } })
     let id = UUID()
     live.allowOnce(nodeID: id, askID: "a1")

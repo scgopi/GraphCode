@@ -50,6 +50,10 @@ struct CLIAgentSettingsPane: View {
     .formStyle(.grouped)
   }
 
+  static let copilotInNod =
+    "Nod follows this in Auto with GitHub Copilot: with YOLO it asks nothing, otherwise Copilot "
+    + "decides when to ask."
+
   @ViewBuilder private var permissionPicker: some View {
     switch backend {
     case .claudeCode:
@@ -60,6 +64,12 @@ struct CLIAgentSettingsPane: View {
     case .copilotCLI:
       picker($settings.copilotPermissions, explanation: settings.copilotPermissions.explanation) {
         $0.displayName
+      }
+      if FeatureRamps.isEnabled(.nod) {
+        Text(Self.copilotInNod)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     case .codex:
       picker($settings.codexApprovals, explanation: settings.codexApprovals.explanation) {

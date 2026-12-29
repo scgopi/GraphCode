@@ -87,9 +87,45 @@ struct RemoteSendScriptTests {
     let sent: [String]
   }
 
+  private struct Hung: Error, CustomStringConvertible {
+    let report: String
+    var description: String { "The script did not end.\n\(report)" }
+  }
+
+  /// A send hung on GitHub once, and the time limit of the test run left no trace of where.
+  private static func whatStillRuns(_ home: URL) async -> String {
+    let report = home.appendingPathComponent("report")
+    let script = """
+      cd \(RemoteProjectLocation.shellQuoted(home.path)); exec >report 2>/dev/null </dev/null
+      echo "pieces typed: $(tr -cd '\\000' <sent | wc -c)"
+      echo "last piece: $(tr '\\000\\r' '\\n^' <sent | tail -n 1 | cut -c1-80)"
+      all=$(ps -axo pid=,ppid=,pgid=,tpgid=,stat=,etime=,wchan=,command= | cut -c1-160)
+      ids=; next=\(getpid())
+      while [ -n "$next" ]; do
+        next=$(printf '%s\\n' "$all" | awk -v of=" $next " -v me=$$ \\
+          '$2 > 0 && index(of, " " $2 " ") && $1 != me {printf "%s ", $1}')
+        ids="$ids$next"
+      done
+      echo "processes:"; printf '%s\\n' "$all" | awk -v of=" $ids" 'index(of, " " $1 " ")'
+      echo "open terminals and pipes:"
+      lsof -nP -w -a -d 0-255 -p "\(getpid()),$(echo $ids | tr ' ' ,)" |
+        grep -E 'ttys|ptmx|PIPE' | cut -c1-140
+      for id in $(echo $ids | cut -d' ' -f1-8); do sample $id 1 -file sample.$id >/dev/null & done
+      wait
+      for id in $ids; do sed -n '/^Call graph/,/^Total number/p' sample.$id | sed 's/^ *//' | tail -n 25; done
+      """
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", script]
+    guard (try? process.run()) != nil else { return "nothing could be started" }
+    for _ in 0..<120 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+    if process.isRunning { process.terminate() }
+    return (try? String(contentsOf: report, encoding: .utf8)) ?? "nothing was written"
+  }
+
   private func run(
     _ statuses: [Int], text: String = "hello", backend: CLISessionBackendKind = .claudeCode,
-    goneAfter: Int = 1000
+    goneAfter: Int = 1000, limit: Duration = .seconds(35)
   ) async throws -> Result {
     let home = FileManager.default.temporaryDirectory
       .appendingPathComponent("remote-send-\(UUID().uuidString)", isDirectory: true)
@@ -121,7 +157,11 @@ struct RemoteSendScriptTests {
     let session = try PTYProcessSession(
       executable: "/bin/zsh", arguments: ["-f", "-c", command],
       extraEnvironment: ["HOME": home.path, "ZDOTDIR": home.path])
-    let (status, output) = await session.waitForExit()
+    guard let (status, output) = await withDeadline(limit, { await session.waitForExit() }) else {
+      let report = await Self.whatStillRuns(home)
+      session.terminate()
+      throw Hung(report: report)
+    }
     let sent = (try? Data(contentsOf: home.appendingPathComponent("sent"))) ?? Data()
     return Result(
       status: status ?? -1, output: output,
@@ -183,6 +223,19 @@ struct RemoteSendScriptTests {
     #expect(result.status == 0, "\(result.output)")
     #expect(
       result.sent == [pieces[0], pieces[0], pieces[1], pieces[1]] + pieces.dropFirst(2) + ["\r"])
+  }
+
+  @Test
+  func aScriptThatHangsSaysWhatStillRuns() async throws {
+    let hung = await #expect(throws: Hung.self) {
+      try await run([0] + Array(repeating: 75, count: 60), limit: .seconds(2))
+    }
+    let report = try #require(hung).report
+    #expect(report.contains("pieces typed: "), "\(report)")
+    #expect(report.contains("last piece: ^"), "\(report)")
+    #expect(report.contains("zsh"), "\(report)")
+    #expect(report.contains("ttys"), "\(report)")
+    #expect(report.contains("(in zsh)"), "\(report)")
   }
 }
 

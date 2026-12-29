@@ -93,14 +93,25 @@ enum NodChatMode: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
-  func detail(on engine: NodEngine) -> String {
+  func detail(on engine: NodEngine, copilotAsksNothing: Bool = false) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
+    case .auto where engine == .copilotSDK && copilotAsksNothing:
+      return "Runs everything without asking. Change that in Settings › Agents › Copilot CLI."
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
       return "Works on its own, \(engine.shortName) decides when to ask"
     case .auto: return "Works on its own, asks only when a step is risky"
     case .plan: return "Reads only, and proposes steps to approve"
     }
+  }
+}
+
+extension GraphcodeSettings {
+  /// The same rule as `asksNothing` in NodRuntime: without one of these, Copilot looks at each
+  /// step or the chat stays on Ask.
+  var copilotAsksNothingInNod: Bool {
+    [.allowEverything, .yoloAutopilot].contains(copilotPermissions)
+      && nod.messagesOtherLoops == .send && nod.shell != .never && nod.network != .never
   }
 }
 

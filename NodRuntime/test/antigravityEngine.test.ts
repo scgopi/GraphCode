@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { planned } from "../src/antigravityEdits";
 import { geminiModels, planLeft } from "../src/antigravityEngine";
 import { openGate } from "../src/antigravityGate";
-import { AntigravityHome, projectServers } from "../src/antigravityHome";
+import { AntigravityHome, isGuarded, projectServers } from "../src/antigravityHome";
 import { EditClaims } from "../src/editClaims";
 import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
@@ -472,7 +472,74 @@ describe("edits", () => {
   test.each(["cwd + '/.agents/mcp_config.json'", "cwd + '/sub/_agent/MCP_config.json'", "home + '/antigravity-cli/settings.json'"])("of %s are refused", async (path) => {
     const turn = new Function(`return async ({ tool, say, cwd, home }) => say(await tool("c1", "write_file", { Path: ${path}, Content: "x", Overwrite: true }))`)() as AgyStandIn["turn"];
     const c = await said(agy({ turn }, allow, { settings: { editsOutsideWorktree: "always" } }));
-    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain("decides what may run without asking");
+    expect(c.of("assistantText").map((t) => t.delta).join("")).toContain("decided what may run without asking");
+  });
+});
+
+describe("the agent's folder for its own notes", () => {
+  const notes = "home + '/antigravity-cli/brain/' + session + '/scratch";
+  const writes = (path: string, more = "") => new Function(`return async ({ tool, say, cwd, home, session }) => {
+    const { mkdirSync, symlinkSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const folder = ${notes}';
+    mkdirSync(folder + "/sub", { recursive: true });
+    symlinkSync(home + "/antigravity-cli/settings.json", folder + "/link.md");
+    symlinkSync(home + "/config", folder + "/config");
+    const path = ${path};
+    say(await tool("c1", "write_file", { Path: path, Content: "note\\n", Overwrite: true }, { write: { [path]: "note\\n" }${more} }));
+  }`)() as AgyStandIn["turn"];
+  const open = [`${notes}/pr-body.md'`, `${notes}/sub/x.md'`];
+
+  const heard = (c: ReturnType<typeof agy>) => c.of("assistantText").map(({ delta }) => delta).join("");
+
+  test.each(open)("%s is written like a file of the project, whatever counts outside it", async (path) => {
+    const settings = { editsOutsideWorktree: "never" } as const;
+    const c = await said(agy({ turn: writes(path) }, allow, { settings }));
+    expect(heard(c)).toBe("done");
+    expect(c.of("hunkStaged")).toMatchObject([{ autoAccepted: false }]);
+    expect(c.of("permissionAsked")).toEqual([]);
+    const refused = await said(agy({ turn: writes(path) }, { hunk: () => "reject" }, { settings }));
+    expect(heard(refused)).toContain("accepted 0 of 1");
+    const free = agy({ offersAuto: true, turn: writes(path, ", isUnasked: true") }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", ...settings } });
+    // As in the app, where Antigravity's home is in the same folder as the chat's own.
+    const stateDir = join(dirname(free.home), "state");
+    mkdirSync(stateDir, { recursive: true });
+    Object.assign((free.runtime as any).options, { stateDir });
+    await said(free);
+    expect(heard(free)).toBe("done");
+    expect(free.of("permissionAsked")).toEqual([]);
+  });
+
+  test("nothing is written there while planning", async () => {
+    const c = agy({ turn: writes(open[0]!) }, allow);
+    await c.runtime.start();
+    await c.runtime.handle({ type: "setMode", mode: "plan" });
+    await c.say("go");
+    expect(heard(c)).toContain("Plan mode reads only");
+  });
+
+  test.each([
+    `${notes}/link.md'`,
+    `${notes}/config/config.json'`,
+    `${notes}/../../../settings.json'`,
+    `${notes}/../notes.md'`,
+    `${notes}/.agents/mcp_config.json'`,
+    "home + '/antigravity-cli/brain/another/scratch/x.md'",
+    "home + '/ANTIGRAVITY-CLI/new.json'",
+    "home.toUpperCase() + '/antigravity-cli/settings.json'",
+  ])("%s stays closed, and the agent hears where its notes go", async (path) => {
+    const c = await said(agy({ turn: writes(path) }, allow, { settings: { editsOutsideWorktree: "always" } }));
+    expect(heard(c)).toContain("decided what may run without asking");
+    expect(heard(c)).toMatch(/Files of your own go into .*\/scratch\.$/);
+  });
+
+  test("a folder that is a link is none", () => {
+    const home = folder("nod-notes-");
+    mkdirSync(join(home, "antigravity-cli/brain/s1"), { recursive: true });
+    mkdirSync(join(home, "config"));
+    symlinkSync(join(home, "config"), join(home, "antigravity-cli/brain/s1/scratch"));
+    for (const [path, session] of [["antigravity-cli/brain/s1/scratch/x", "s1"], ["config/x", "s1"], ["antigravity-cli/brain/../x", ".."], ["antigravity-cli/brain/scratch/x", ""], ["antigravity-cli/brain/s2/scratch", "s2"]] as const) expect(isGuarded(join(home, path), home, session)).toBe(true);
+    expect(isGuarded(join(home, "antigravity-cli/brain/s2/scratch/x"), home, "s2")).toBe(false);
   });
 });
 

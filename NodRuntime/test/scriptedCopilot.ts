@@ -8,7 +8,7 @@ export type Call = [tool: string, input: object];
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine") {
+export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"]) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -56,7 +56,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" },
     });
     const { createSession, resumeSession } = real;
-    real.createSession = (config) => createSession.call(real, { ...config, provider });
+    real.createSession = (config) => createSession.call(real, { ...config, provider, ...(organisation ? { managedSettings: organisation } : {}) });
     real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, provider });
     return real;
   };
