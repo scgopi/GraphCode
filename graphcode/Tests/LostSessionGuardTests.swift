@@ -311,7 +311,7 @@ private final class LostSessionRig {
   let directory: URL
   private let process = Process()
   var pid: Int32 { process.processIdentifier }
-  var isAlive: Bool { process.isRunning }
+  var isAlive: Bool { kill(pid, 0) == 0 }
   var zmx: String { directory.appendingPathComponent("zmx").path }
   var starts: Int { read("starts").split(separator: "\n").count }
   var wasAliveAtStart: Bool? {
@@ -366,7 +366,8 @@ private final class LostSessionRig {
 
   func end() {
     kill(pid, SIGKILL)
-    process.waitUntilExit()
+    // `waitUntilExit` can wait forever after an `await` has changed the thread.
+    while isAlive { usleep(1000) }
   }
 
   func list(_ rows: String, from round: Int) throws {
