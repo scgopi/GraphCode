@@ -6,6 +6,12 @@ interface Row {
   seconds: number;
 }
 
+interface Look {
+  all: Row[];
+  /** When `ps` looked. */
+  at: number;
+}
+
 /** `[[dd-]hh:]mm:ss`, which every `ps` prints. */
 export function elapsedSeconds(text: string): number {
   const [days, clock] = text.includes("-") ? text.split("-") : ["0", text];
@@ -16,6 +22,15 @@ const startedAt = Date.now() - process.uptime() * 1000;
 /** Every `ps` that may be in the answer of another one: they are no part of a command. */
 const ownLooks = new Set<number | undefined>();
 let looking = 0;
+
+/** Undefined when `ps` gave no answer, which is not the same as nothing running. */
+async function look(): Promise<Look | undefined> {
+  const asked = Date.now();
+  const all = await rows();
+  // On a busy Mac `ps` starts late or answers late. The age it gives this process says when it looked.
+  const own = all.find((row) => row.pid === process.pid);
+  return own && { all, at: Math.min(Date.now(), Math.max(asked, startedAt + own.seconds * 1000)) };
+}
 
 function rows(): Promise<Row[]> {
   looking += 1;
@@ -38,12 +53,10 @@ function rows(): Promise<Row[]> {
 
 /** What this process started, directly or not, no earlier than `since`. */
 async function startedSince(since: number, root: number): Promise<number[]> {
-  const asked = Date.now();
-  const all = await rows();
-  // On a busy Mac `ps` starts late or answers late. The age it gives this process says when it looked.
-  const age = all.find((row) => row.pid === process.pid)?.seconds ?? 0;
-  const looked = Math.min(Date.now(), Math.max(asked, startedAt + age * 1000));
-  const oldest = (looked - since) / 1000 + 1;
+  const seen = await look();
+  if (!seen) return [];
+  const { all, at } = seen;
+  const oldest = (at - since) / 1000 + 1;
   const found: number[] = [];
   const visit = (parent: number) => {
     for (const row of all) {
@@ -112,12 +125,13 @@ export class Commands {
   }
 
   private async look(): Promise<void> {
-    const now = Date.now();
-    const all = await rows();
+    const seen = await look();
+    if (!seen) return;
+    const { all, at } = seen;
     const visit = (parent: number) => {
       for (const { pid, parent: of, seconds } of all) {
         if (of !== parent) continue;
-        if (!this.known.some((one) => one.pid === pid)) this.known.push({ pid, at: now - seconds * 1000 });
+        if (!this.known.some((one) => one.pid === pid)) this.known.push({ pid, at: at - seconds * 1000 });
         visit(pid);
       }
     };
@@ -129,8 +143,14 @@ export class Commands {
     clearInterval(this.timer);
     this.timer = undefined;
     const left = async () => {
-      const now = Date.now();
-      const running = new Map((await rows()).map(({ pid, seconds }) => [pid, now - seconds * 1000]));
+      let seen = await look();
+      for (let tries = 1; !seen && tries < 10; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        seen = await look();
+      }
+      if (!seen) return [];
+      const { all, at: now } = seen;
+      const running = new Map(all.map(({ pid, seconds }) => [pid, now - seconds * 1000]));
       // A pid is given out again: the time it began at tells the two apart.
       return this.known.filter(({ pid, at }) => running.has(pid) && Math.abs(running.get(pid)! - at) < 3000).map(({ pid }) => pid);
     };

@@ -618,6 +618,35 @@ describe("only the person starts a turn", () => {
     other.kill();
   });
 
+  test.each([
+    ["fails at first", 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; exit 1; fi; exec /bin/ps "$@"'],
+    ["says nothing at first", 'if [ ! -e "$0.asked" ]; then touch "$0.asked"; exit 0; fi; exec /bin/ps "$@"'],
+    ["starts late", 'sleep 4; exec /bin/ps "$@"'],
+  ])("the commands of a program that is gone are ended when ps %s", async (_, script) => {
+    const at = folder();
+    writeFileSync(join(at, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const program = Bun.spawn(["sh", "-c", `sleep 60 & echo $! > ${at}/pid; wait`]);
+    const commands = new Commands(program.pid);
+    commands.watch();
+    await until(() => (commands as any).known.length > 0, 5000);
+    program.kill("SIGKILL");
+    await program.exited;
+    const path = process.env.PATH;
+    process.env.PATH = `${at}:${path}`;
+    try {
+      await commands.end();
+    } finally {
+      process.env.PATH = path;
+    }
+    const pid = Number(readFileSync(join(at, "pid"), "utf8"));
+    const isRunning = () => { try { return process.kill(pid, 0); } catch { return false; } };
+    try {
+      await until(() => !isRunning(), 3000);
+    } finally {
+      if (isRunning()) process.kill(pid, "SIGKILL");
+    }
+  }, 30_000);
+
   test("Nod's folder is open to nobody else, also one that was", () => {
     const path = join(folder(), "agy");
     mkdirSync(path, { mode: 0o755 });
