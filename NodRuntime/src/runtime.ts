@@ -20,7 +20,7 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { PermissionGate, realPath } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { eachRecord } from "./logLines";
-import { hasAnswer, readPast, readWords, type Past } from "./past";
+import { isUnanswered, readPast, readWords, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { stopProcessesSince } from "./processes";
 import {
@@ -267,7 +267,7 @@ export class NodRuntime {
         model: kept.model ?? this.options.model,
         effort: this.effort,
         resume,
-        ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => !hasAnswer(log.path, resume) } : {}),
+        ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),

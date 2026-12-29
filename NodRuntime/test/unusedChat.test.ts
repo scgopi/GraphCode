@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
+import { isUnanswered } from "../src/past";
 import { chat, folder } from "./engineChat";
 import { humanWords, scriptedClaude } from "./scriptedClaude";
 
@@ -96,15 +97,41 @@ describe("a Claude chat that is restarted before its first message", () => {
   });
 });
 
-test("a conversation that had an answer and is gone is not started over: Nod says so", async () => {
+/** Nod's log after a chat with one answer, whose conversation Claude Code then lost. */
+test.each<[string, (log: string) => string]>([
+  ["shows an answer", (log) => log],
+  ["is lost", () => ""],
+  ["has lost its beginning", (log) => log.slice(log.indexOf('"turnEnded"'))],
+])("a conversation that is gone is not started over when the log %s: Nod says so", async (_, cut) => {
   const { model, configDir, begin, restart } = claude();
   const first = await begin();
   await first.say("one");
   await first.runtime.close();
   rmSync(join(configDir, "projects"), { recursive: true });
+  const log = join(first.stateDir, "events.jsonl");
+  writeFileSync(log, cut(readFileSync(log, "utf8")));
   const asked = model.requests.length;
   const second = await restart(first);
   await second.say("two");
   expect(second.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("no longer has this conversation")]);
   expect(model.requests.length).toBe(asked);
+});
+
+describe("the log shows a conversation without an answer", () => {
+  const begins = (conversationID: string, resumed = false) => ({ type: "sessionStarted", engine: "claude", model: "m", conversationID, resumed });
+  const answer = { type: "assistantText", turn: 1, messageID: "m", delta: "ok", final: true };
+  const back = { type: "rewound", fromTurn: 1, throughTurn: 1 };
+  test.each<[string, object[], boolean]>([
+    ["when it began and was only resumed", [begins("a"), begins("a", true)], true],
+    ["when only an earlier one had an answer", [begins("b"), answer, begins("a")], true],
+    ["when it began by going back to the first message", [begins("b"), answer, back, begins("a", true)], true],
+    ["but not when it had one", [begins("a"), answer, begins("a", true)], false],
+    ["but not when its beginning is missing", [begins("a", true)], false],
+    ["but not when it is another one", [begins("b")], false],
+    ["but not when the log is empty", [], false],
+  ])("%s", (_, events, expected) => {
+    const path = join(folder(), "events.jsonl");
+    writeFileSync(path, events.map((event, seq) => JSON.stringify({ v: 1, seq, at: "2026-12-28T10:00:00Z", ...event }) + "\n").join(""));
+    expect(isUnanswered(path, "a")).toBe(expected);
+  });
 });
