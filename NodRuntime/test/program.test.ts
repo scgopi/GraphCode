@@ -32,3 +32,20 @@ test("another source or another vendor's program is another Nod, and the place o
   expect(made("one")).toBe(made("one"));
   expect(new Set([made("one"), made("two"), made("one", "other lock"), made("one", "lock", "b.ts")]).size).toBe(4);
 });
+
+test("a plan that waited for the person can still be carried out after a restart", async () => {
+  const first = chat(new FakeEngine());
+  await first.runtime.start();
+  await first.say("Plan it");
+  await first.runtime.close();
+  const engine = new FakeEngine();
+  const second = chat(engine, {}, { cwd: first.cwd, stateDir: first.stateDir, resume: "conv-1" });
+  await second.runtime.start();
+  expect(engine.turns).toEqual([]);
+  const step = { id: "1", text: "Add the cap", files: [], editedByHuman: false, doneCheck: false };
+  await second.runtime.handle({ type: "runPlan", planID: "plan-1-1", steps: [step], mode: "here" });
+  await second.runtime.whenIdle();
+  expect(engine.turns.length).toBe(1);
+  expect(engine.turns[0]).toContain("Add the cap");
+  await second.runtime.close();
+});

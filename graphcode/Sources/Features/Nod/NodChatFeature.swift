@@ -97,6 +97,9 @@ struct NodChatFeature {
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
     var isStartingRuntime = false
+    var restartOffer = NodRestartOffer()
+    /// The loop is over, as far as the graph said when the chat was shown.
+    var isFinished = false
     /// `NodCommand.type`s this runtime has refused — their actions show disabled.
     /// No runtime can branch inside a loop yet, so that one is never offered.
     var unavailableCommands: Set<String> = ["fork"]
@@ -199,11 +202,12 @@ struct NodChatFeature {
 
     case card(NodCardAction)
     case message(NodMessageAction)
+    case program(NodProgramAction)
     case commandFinished(NodCommandOutcome)
     case delegate(Delegate)
   }
 
-  enum CancelID { case events }
+  enum CancelID { case events, program, restart }
 
   @Dependency(\.nodClient) var nodClient
   @Dependency(\.nodHostClient) var nodHostClient
@@ -263,9 +267,11 @@ struct NodChatFeature {
           state.isContextNoticeDismissed = false
         }
         // Asks are numbered from the start in each run, so nothing chosen for one may meet another.
-        if transcript.runs != state.transcript.runs {
+        let isNewRun = transcript.runs != state.transcript.runs
+        if isNewRun {
           state.card = NodCardDraft()
           state.rulesToKeep = [:]
+          state.restartOffer = NodRestartOffer()
         }
         state.transcript = transcript
         state.followQueue()
@@ -277,6 +283,7 @@ struct NodChatFeature {
         return .merge(
           hasEnded && !wasReplaying ? readFiles(&state) : .none,
           hasEnded || wasReplaying ? readPullRequests(state) : .none,
+          hasEnded || wasReplaying || isNewRun ? checkProgram(state) : .none,
           news.isEmpty ? .none : .run { _ in for each in news { await nodAnnouncer.say(each) } })
 
       case .draftChanged(let text):
@@ -435,6 +442,9 @@ struct NodChatFeature {
       case .message(let action):
         return messageAction(&state, action)
 
+      case .program(let action):
+        return programAction(&state, action)
+
       case .commandFinished(.waitingForRuntime):
         state.isStartingRuntime = true
         state.sendError = nil
@@ -491,6 +501,8 @@ extension NodChatFeature.Action {
     case mentionsNeeded
     /// Signed in: a runtime that started without a key has to start again to read it.
     case restartNeeded
+    /// The person wants this chat on the Nod that is installed now.
+    case newerNodWanted
     /// Nothing is running behind the pane: ask graphcoded to start or resume the session.
     case runtimeNeeded
   }

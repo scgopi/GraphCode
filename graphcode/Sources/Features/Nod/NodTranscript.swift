@@ -14,6 +14,8 @@ struct NodTranscript: Equatable {
     var engine: NodEngine
     var model: String
     var conversationID: String
+    /// Which Nod it runs. `nil` from releases that did not say.
+    var program: String?
   }
 
   struct Turn: Equatable, Identifiable {
@@ -275,7 +277,8 @@ struct NodTranscript: Equatable {
       usage?.planLeft = nil
     }
     session = Session(
-      engine: started.engine, model: started.model, conversationID: started.conversationID)
+      engine: started.engine, model: started.model, conversationID: started.conversationID,
+      program: started.program)
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 

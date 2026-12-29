@@ -363,6 +363,8 @@ public enum NodEvent: Equatable, Sendable {
     public var resumed: Bool
     /// Another conversation in the process that was running already.
     public var sameRun: Bool?
+    /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
+    public var program: String?
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {

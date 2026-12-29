@@ -63,7 +63,7 @@ extension LoopWorkspaceFeature {
       return .send(.side(.helperOpened(id, title: title)))
 
     case .sideChat, .sideChatReopened, .addToMainChat, .mentionsNeeded, .restartNeeded,
-      .runtimeNeeded:
+      .newerNodWanted, .runtimeNeeded:
       return nodChatRequest(state, delegate)
     }
   }
@@ -120,6 +120,11 @@ extension LoopWorkspaceFeature {
 
     case .restartNeeded:
       return .send(.restartLoopTapped)
+
+    // In place: nothing of the pane belongs to the session, and what is typed stays.
+    case .newerNodWanted:
+      let nodeID = state.node.id
+      return nodGraphEffect(state) { send in try await send(.restartNode(nodeID)) }
 
     case .runtimeNeeded:
       return requestNodSession(state)
