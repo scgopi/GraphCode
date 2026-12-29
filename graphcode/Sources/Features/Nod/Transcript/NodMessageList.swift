@@ -625,7 +625,7 @@ extension NodMessageListController {
     case .table(let table):
       return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
     case .prompt(let message, _, _, _, _):
-      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22 + NodPromptBand.barHeight
+      return CGFloat(1 + message.text.count * 8 / Int(width)) * 26 + 22
     case .rule: return 1
     case .activity, .note, .stopped, .status, .divider, .sources: return 22
     case .changedFiles(let changes):

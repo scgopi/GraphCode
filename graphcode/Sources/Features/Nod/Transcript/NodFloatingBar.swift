@@ -8,10 +8,16 @@ struct NodMessagePart: Equatable {
   var isPrompt: Bool
 }
 
-/// The one set of buttons in the chat, over the list and not in a row: at the right between
-/// a question and its answer, for whichever of the two the pointer is on.
+/// The one set of buttons in the chat, over the list and not in a row: at the top right
+/// of whichever message the pointer is on, whether a question or an answer.
 @MainActor
 final class NodFloatingBar {
+  /// Space kept above a question and above an answer so its buttons sit at the top right
+  /// without covering its words.
+  nonisolated static let room: CGFloat = NodTokens.Space.xxxl
+  /// Space between the buttons and the message below them, and from the edge of the view.
+  nonisolated static let inset: CGFloat = 6
+
   let host = NSHostingView(rootView: AnyView(EmptyView()))
   var make: (NodRow) -> AnyView = { _ in AnyView(EmptyView()) }
   var forking: String?
@@ -72,14 +78,7 @@ extension NodMessageListController {
   func part(at place: NSPoint) -> NodMessagePart? {
     let index = table.row(at: NSPoint(x: 1, y: place.y))
     guard rows.indices.contains(index) else { return nil }
-    let part = rows[index].part
-    // The buttons of both stand here, so on the way to them nothing changes.
-    if part.isPrompt, let now = model.hovered, now.turn == part.turn,
-      place.y > table.rect(ofRow: index).maxY - NodPromptBand.barHeight
-    {
-      return now
-    }
-    return part
+    return rows[index].part
   }
 
   // MARK: Its place
@@ -108,8 +107,9 @@ extension NodMessageListController {
     let span = span(of: index, height: size.height)
     let shown = scroll.contentView.bounds
     let top = min(
-      max(span.top, shown.minY + model.pinnedHeight + 6), span.bottom - size.height,
-      shown.maxY - size.height - 6)
+      max(span.top, shown.minY + model.pinnedHeight + NodFloatingBar.inset),
+      span.bottom - size.height,
+      shown.maxY - size.height - NodFloatingBar.inset)
     guard top + size.height > shown.minY else { return bar.show(nil) }
     let place = NSRect(
       x: trailingEdge - size.width, y: top, width: size.width, height: size.height)
@@ -117,16 +117,18 @@ extension NodMessageListController {
     if bar.host.frame != frame { bar.host.frame = frame }
   }
 
-  /// Where the buttons may stand: from their usual place to the end of the message.
+  /// Where the buttons may stand: above the first line of the message, staying in view
+  /// down to its end.
   private func span(of index: Int, height: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
     let own = table.rect(ofRow: index)
-    if rows[index].part.isPrompt { return (own.maxY - height, own.maxY) }
     var first = index
-    while first > 0, rows[first - 1].part == rows[index].part { first -= 1 }
+    while first > 0, rows[first - 1].part == rows[index].part {
+      if case .divider = rows[first - 1].content { break }
+      first -= 1
+    }
     let start = table.rect(ofRow: first).minY
-    let hasRoomAbove =
-      first > 0 && rows[first - 1].turn == rows[index].turn && !isInbound(rows[first - 1])
-    return (hasRoomAbove ? start - height : start + NodTokens.Space.xs, own.maxY)
+    let top = start + max(rows[first].gap - height - NodFloatingBar.inset, 0)
+    return (top, own.maxY)
   }
 
   /// A message from another loop is drawn by the graph layer, with buttons of its own.

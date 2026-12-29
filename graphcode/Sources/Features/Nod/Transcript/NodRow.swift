@@ -391,6 +391,9 @@ extension NodRowBuilder {
     addPrompt(place, style, to: &made)
     addBlocks(facts, style, to: &made)
     addEnd(place, activity: activity, sources: sources, changes: facts.changes, to: &made)
+    if let first = made.rows.firstIndex(where: { !$0.part.isPrompt }) {
+      made.rows[first].gap = max(made.rows[first].gap, NodFloatingBar.room)
+    }
     return made.rows
   }
 
@@ -403,7 +406,7 @@ extension NodRowBuilder {
       let text = markdown(
         "p." + prompt.id, shown, style, isLive: false, keepsLineBreaks: true, ink: NodInk.strong)
       made.add(
-        "prompt", gap: NodTokens.Space.xl,
+        "prompt", gap: NodFloatingBar.room,
         .prompt(prompt, origin: turn.origin, text: text, at: turn.startedAt, place.version))
     } else if turn.origin == .timer || turn.origin == .goalCheck {
       made.add(

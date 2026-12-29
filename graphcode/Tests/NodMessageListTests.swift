@@ -138,30 +138,78 @@ struct NodMessageListTests {
   }
 
   @Test
-  func onlyTheMessageUnderThePointerHasButtonsAndBothHaveThemInOnePlace() async throws {
+  func onlyTheMessageUnderThePointerHasButtonsAtItsTopRight() async throws {
     await openWithBar(turns: 30)
     #expect(controller.bar.host.isHidden, "nothing is shown until the pointer comes")
     let question = frame("29.prompt")
-    point(question.minY + 5)
+    let questionGap = try #require(controller.rows.first { $0.id == "29.prompt" }).gap
+    #expect(questionGap >= NodFloatingBar.room)
+    point(question.minY + questionGap + 5)
     #expect(controller.bar.row?.id == "29.prompt")
     #expect(!controller.bar.host.isHidden)
-    let place = bar
-    #expect(abs(place.maxY - question.maxY) < 1)
-    #expect(abs(place.maxX - controller.trailingEdge) < 1)
+    let questionBar = bar
+    #expect(questionBar.minY >= question.minY)
+    #expect(abs(questionBar.maxY - (question.minY + questionGap - NodFloatingBar.inset)) < 1)
+    #expect(questionBar.maxY < question.minY + questionGap)
+    #expect(abs(questionBar.maxX - controller.trailingEdge) < 1)
 
-    point(question.maxY + 20)
+    point(questionBar.midY)
+    #expect(controller.bar.row?.id == "29.prompt", "moving onto the buttons keeps them")
+
+    let firstAnswer = try #require(controller.rows.first { $0.turn == 29 && !$0.part.isPrompt })
+    #expect(firstAnswer.gap >= NodFloatingBar.room)
+    let answer = frame(firstAnswer.id)
+    point(answer.minY + firstAnswer.gap + 5)
     #expect(controller.bar.row?.id == "29.actions")
-    #expect(bar == place)
-    point(place.midY)
-    #expect(controller.bar.row?.id == "29.actions", "the way to a button keeps the buttons")
-    point(question.minY + 5)
-    #expect(controller.bar.row?.id == "29.prompt")
-    point(place.midY)
-    #expect(controller.bar.row?.id == "29.prompt")
+    let answerBar = bar
+    #expect(answerBar.minY >= question.maxY)
+    #expect(abs(answerBar.maxY - (answer.minY + firstAnswer.gap - NodFloatingBar.inset)) < 1)
+    #expect(answerBar.maxY < answer.minY + firstAnswer.gap)
+    #expect(answerBar.minY > questionBar.maxY)
+    #expect(abs(answerBar.maxX - controller.trailingEdge) < 1)
+
+    point(answerBar.midY)
+    #expect(controller.bar.row?.id == "29.actions", "moving onto the answer buttons keeps them")
 
     controller.hover(nil)
     controller.placeBar()
     #expect(controller.bar.host.isHidden)
+  }
+
+  @Test
+  func aPromptlessAnswerStillHasRoomForItsButtonsAtTheTopRight() async throws {
+    var log = NodLog()
+    log.session()
+    log.turn(1, origin: "timer")
+    log.say("Checked the build.", turn: 1, id: "m1")
+    log.endTurn(1)
+    controller.bar.make = { _ in AnyView(Color.red.frame(width: 120, height: 28)) }
+    controller.submit(input(log))
+    #expect(await eventually { controller.rows.last?.id == "1.actions" })
+    let first = try #require(controller.rows.first { $0.turn == 1 && !$0.part.isPrompt })
+    #expect(first.gap >= NodFloatingBar.room)
+    let start = frame(first.id)
+    point(start.minY + first.gap + 5)
+    #expect(controller.bar.row?.id == "1.actions")
+    #expect(bar.minY >= start.minY)
+    #expect(abs(bar.maxY - (start.minY + first.gap - NodFloatingBar.inset)) < 1)
+    #expect(abs(bar.maxX - controller.trailingEdge) < 1)
+  }
+
+  @Test
+  func aLongQuestionKeepsItsButtonsInViewAtTheTopRight() async throws {
+    controller.makeRow = { row in
+      AnyView(Text(row.id).frame(height: row.id == "1.prompt" ? 1200 : 30))
+    }
+    await openWithBar(turns: 1)
+    let question = frame("1.prompt")
+    scroll(to: question.minY + 300)
+    let top = place
+    #expect(top > question.minY + NodFloatingBar.room)
+    point(top + 100)
+    #expect(controller.bar.row?.id == "1.prompt")
+    #expect(abs(bar.minY - top - NodFloatingBar.inset) < 1)
+    #expect(abs(bar.maxX - controller.trailingEdge) < 1)
   }
 
   @Test

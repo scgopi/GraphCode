@@ -148,22 +148,16 @@ struct NodRowView: View {
   ) -> some View {
     let turn = row.turn
     if let edit = store.editingMessage, edit.turn == turn {
-      VStack(spacing: 0) {
-        NodPromptEditor(
-          edit: edit, replaces: store.transcript.answers(from: turn),
-          onChange: { store.send(.message(.editChanged($0))) },
-          onSend: { store.send(.message(.editSent)) },
-          onCancel: { store.send(.message(.editCancelled)) })
-        Color.clear.frame(height: NodPromptBand.barHeight)
-      }
+      NodPromptEditor(
+        edit: edit, replaces: store.transcript.answers(from: turn),
+        onChange: { store.send(.message(.editChanged($0))) },
+        onSend: { store.send(.message(.editSent)) },
+        onCancel: { store.send(.message(.editCancelled)) })
     } else {
-      VStack(spacing: 0) {
-        NodPromptBand(
-          message: message, origin: origin, text: text, isOpen: opened(row.id),
-          isActive: list.keyRow == row.id, version: version,
-          onVersion: { store.send(.message(.versionStepped(turn: turn, by: $0))) })
-        Color.clear.frame(height: NodPromptBand.barHeight)
-      }
+      NodPromptBand(
+        message: message, origin: origin, text: text, isOpen: opened(row.id),
+        isActive: list.keyRow == row.id, version: version,
+        onVersion: { store.send(.message(.versionStepped(turn: turn, by: $0))) })
     }
   }
 
