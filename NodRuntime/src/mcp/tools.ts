@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { GraphDaemon, Json } from "./daemon";
+import { MayHaveArrived, type GraphDaemon, type Json } from "./daemon";
 import {
   allNodes,
   brief,
@@ -35,6 +35,8 @@ export interface MailSentEvent {
   to?: string;
   inReplyTo?: string;
   text: string;
+  /** No answer came, so it may not have arrived. */
+  isUnconfirmed?: true;
 }
 
 export interface ToolResult {
@@ -92,11 +94,19 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
       }
       return { text: `Drafted for the human to approve; nothing is sent until they do. To: ${names}.` };
     }
-    for (const target of to) {
-      await sendDraft(ctx, { toNodeID: target.id, text });
-      ctx.emit({ type: "mailSent", messageID: newID(), toNodeID: target.id, to: target.title, inReplyTo, text });
+    const sent: string[] = [];
+    const problems: string[] = [];
+    for (const { id, title } of to) {
+      try {
+        const isUnconfirmed = await sendDraft(ctx, { toNodeID: id, text });
+        ctx.emit({ type: "mailSent", messageID: newID(), toNodeID: id, to: title, inReplyTo, text, isUnconfirmed });
+        if (isUnconfirmed) problems.push(`It is not known whether it arrived at ${title}; do not send it again without asking the human.`);
+        else sent.push(title);
+      } catch (error) {
+        problems.push(`Not sent to ${title}: ${(error as Error).message.replace(/\.$/, "")}.`);
+      }
     }
-    return { text: `Sent to ${names}.` };
+    return { text: [...(sent.length > 0 ? [`Sent to ${sent.join(", ")}.`] : []), ...problems].join(" "), isError: problems.length > 0 || undefined };
   }
 
   return [
@@ -340,15 +350,21 @@ function planTool(propose: (plan: ProposedPlan) => void): GraphcodeTool {
 
 /**
  * Sends one message as this loop — what `sendDraft` on the control socket does once the
- * human approves a draft, and what `ask`/`handoff` do under the Send policy.
+ * human approves a draft, and what `ask`/`handoff` do under the Send policy. True when it
+ * may not have arrived, which is no reason to send it twice.
  */
 export async function sendDraft(ctx: Pick<GraphcodeToolContext, "nodeID" | "projectPath" | "daemon">, draft: {
   toNodeID: string;
   text: string;
-}): Promise<void> {
-  await ctx.daemon.graphCommand(ctx.projectPath, {
-    messageNode: { _0: draft.toNodeID.toUpperCase(), text: draft.text, from: ctx.nodeID.toUpperCase(), followUp: true },
-  });
+}): Promise<true | undefined> {
+  try {
+    await ctx.daemon.graphCommand(ctx.projectPath, {
+      messageNode: { _0: draft.toNodeID.toUpperCase(), text: draft.text, from: ctx.nodeID.toUpperCase(), followUp: true },
+    });
+  } catch (error) {
+    if (error instanceof MayHaveArrived) return true;
+    throw error;
+  }
 }
 
 function formatPost(post: Record<string, Json>): string {

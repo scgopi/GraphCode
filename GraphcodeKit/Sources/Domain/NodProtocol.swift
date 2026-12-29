@@ -601,6 +601,8 @@ public enum NodEvent: Equatable, Sendable {
     public var to: String?
     public var inReplyTo: String?
     public var text: String
+    /// No answer came, so it may not have arrived.
+    public var isUnconfirmed: Bool?
   }
 
   public struct Compacted: Codable, Equatable, Sendable {

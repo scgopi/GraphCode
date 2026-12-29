@@ -108,7 +108,7 @@ const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
-const MESSAGES_NOTE = "To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so.";
+const MESSAGES_NOTE = "To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
 const CONTEXT_COMPACT_AT = 0.95;
 const ENGINE_END_MS = 300;
@@ -1248,8 +1248,8 @@ export class NodRuntime {
     if (!draft) throw new Error(`no mail draft ${draftID}`);
     if (isSent) return;
     const { toNodeID, inReplyTo } = draft;
-    await sendDraft(this.graph, { toNodeID, text });
-    this.options.log.append({ type: "mailSent", messageID: draftID, toNodeID, inReplyTo, text });
+    const isUnconfirmed = await sendDraft(this.graph, { toNodeID, text });
+    this.options.log.append({ type: "mailSent", messageID: draftID, toNodeID, inReplyTo, text, isUnconfirmed });
   }
 
   /** What was chosen in this chat before its process ended. */

@@ -113,7 +113,9 @@ struct NodProtocolTests {
           steps: [.init(id: "1", text: "Move /export", files: ["Routes.swift"], size: .small)])),
       .mailDraft(.init(draftID: "d1", toNodeID: node, inReplyTo: "1174", text: "402")),
       .mailSent(
-        .init(messageID: "d1", toNodeID: node, to: "Pricing", inReplyTo: "1174", text: "402")),
+        .init(
+          messageID: "d1", toNodeID: node, to: "Pricing", inReplyTo: "1174", text: "402",
+          isUnconfirmed: true)),
       .compacted(.init(fromTurn: 1, throughTurn: 9)),
       .activity(.init(line: "Running swift test · turn 4")),
       .failure(.init(kind: .spendCap, message: "hit its $2.00 cap")),

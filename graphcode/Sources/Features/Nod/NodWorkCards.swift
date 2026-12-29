@@ -67,7 +67,9 @@ struct NodSentLine: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       NodFoldLine(
-        text: "Sent to \(title), \(NodMoment.time(sent.at))", isOpen: isOpen, onToggle: onToggle)
+        text: "Sent to \(title), \(NodMoment.time(sent.at))"
+          + (sent.mail.isUnconfirmed == true ? ". Not confirmed, it may not have arrived" : ""),
+        isOpen: isOpen, onToggle: onToggle)
       if isOpen {
         Text(sent.mail.text)
           .font(.nod(size: 14))

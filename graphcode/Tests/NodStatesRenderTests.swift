@@ -284,7 +284,9 @@ struct NodStatesRenderTests {
       ForEach([false, true], id: \.self) { isOpen in
         NodSentLine(
           sent: .init(
-            mail: .init(messageID: "s1", toNodeID: from.id, text: "Yes, it is free."), at: Date()),
+            mail: .init(
+              messageID: "s1", toNodeID: from.id, text: "Yes, it is free.", isUnconfirmed: isOpen),
+            at: Date()),
           title: "Loops Article", isOpen: isOpen, onToggle: {})
       }
       if let draft {

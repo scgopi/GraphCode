@@ -10,7 +10,7 @@ import { ClaudeEngine, toolRequest as claudeToolRequest } from "../src/claudeEng
 import { CopilotEngine, toolRequest as copilotToolRequest } from "../src/copilotEngine";
 import type { ToolRequest, TurnCallbacks } from "../src/engine";
 import { EventLog } from "../src/eventLog";
-import { createGraphcodeTools, type GraphDaemon, type MailDraftEvent, type MailSentEvent, type MessagePolicy } from "../src/mcp";
+import { createGraphcodeTools, MayHaveArrived, type GraphDaemon, type MailDraftEvent, type MailSentEvent, type MessagePolicy } from "../src/mcp";
 import type { Json } from "../src/mcp/daemon";
 import { loadProjectMcpServers, type McpMount } from "../src/mcpServers";
 import { PermissionGate } from "../src/permissions";
@@ -373,7 +373,7 @@ describe("runtime", () => {
     };
     const { rt, records } = runtime(engine, "/work/repo", daemon);
     await rt.start();
-    await expect(tool(engine, "ask").handler({ to: "Pricing", text: "x" })).rejects.toThrow("no such loop");
+    expect(await tool(engine, "ask").handler({ to: "Pricing", text: "x" })).toEqual({ text: "Not sent to Pricing: no such loop.", isError: true });
     expect(records.some((r) => r.type === "mailSent")).toBe(false);
     await rt.close();
   });
@@ -383,6 +383,7 @@ describe("runtime", () => {
     const { rt } = runtime(engine, "/work/repo", new FakeDaemon(), { briefing: "graphcode node send" });
     await rt.start();
     expect(engine.started!.systemAppend).toContain("They send at once, in every mode");
+    expect(engine.started!.systemAppend).toContain("Answer a message only when it asks something");
     expect(tool(engine, "ask").description).toContain("sent at once");
     expect(tool(engine, "handoff").description).toContain("Sent at once");
     await rt.close();
@@ -407,6 +408,24 @@ describe("runtime", () => {
     await again.rt.handle(press);
     expect(daemon.commands).toHaveLength(1);
     await again.rt.close();
+  });
+
+  test("a message that may have arrived is not sent again", async () => {
+    const engine = new FakeEngine();
+    const daemon = new FakeDaemon();
+    let tries = 0;
+    daemon.graphCommand = async () => {
+      tries += 1;
+      throw new MayHaveArrived("graphcoded sent no graphChanged");
+    };
+    const { rt, records } = runtime(engine, "/work/repo", daemon, drafting);
+    await rt.start();
+    await tool(engine, "ask").handler({ to: "Pricing", text: "x" });
+    const { draftID } = records.find((r) => r.type === "mailDraft") as NodEventRecord & { draftID: string };
+    for (let press = 0; press < 2; press += 1) await rt.handle({ type: "sendDraft", draftID, text: "x" });
+    expect(tries).toBe(1);
+    expect(records.filter((r) => r.type === "mailSent")).toMatchObject([{ messageID: draftID, isUnconfirmed: true }]);
+    await rt.close();
   });
 
   test("a draft that could not be sent can be sent again", async () => {

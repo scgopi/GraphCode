@@ -110,7 +110,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `queueChanged` | `items[{id, text, attachments[], held}]` | what waits, in order, after a queue command, a stop or a resume; `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `effort?` (`low` `medium` `high`), `efforts[]`, `commands[]` | at the start and on every change. `efforts` is empty when the model has none. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
-| `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text` | a message to another loop went out. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
+| `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
