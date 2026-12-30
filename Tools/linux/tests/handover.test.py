@@ -653,6 +653,7 @@ class Sender:
             number += 1
             text = f"{self.title} {number:04}"
             step = self.world.mac.step()
+            daemons = self.world.daemons()
             began = time.monotonic()
             done = self.send(text)
             self.calls.append((text, began, time.monotonic(), done.returncode, step, done.text[:80]))
@@ -662,8 +663,9 @@ class Sender:
                 self.first.setdefault(step, text[-4:])
             else:
                 self.failed[text] = f"in {step}, exit {done.returncode}: {done.text[-200:]}"
-                if NOT_SAVED_YET in done.text:
-                    self.unsaved[text] = self.world.daemons()
+                # Another daemon by now means that the one that answered may have ended.
+                if NOT_SAVED_YET in done.text and daemons["Mac"] and daemons == self.world.daemons():
+                    self.unsaved[text] = daemons
 
     def stop(self):
         self.ends.set()
