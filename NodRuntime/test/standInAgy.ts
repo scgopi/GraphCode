@@ -58,7 +58,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const log = (entry: object) => appendFileSync(logFile, JSON.stringify(entry) + "\n");
   const option = (name: string) => process.argv.find((arg) => arg.startsWith(`--${name}=`))!.slice(name.length + 3);
   const home = option("gemini-dir");
-  log({ started: process.argv.slice(2), cwd: process.cwd(), env: process.env, settings: JSON.parse(readFileSync(join(home, "antigravity-cli", process.argv.find((arg) => arg.startsWith("--cli_dir_name="))?.split("=")[1] ?? "", "settings.json"), "utf8")) });
+  log({ started: process.argv.slice(2), pid: process.pid, cwd: process.cwd(), env: process.env, settings: JSON.parse(readFileSync(join(home, "antigravity-cli", process.argv.find((arg) => arg.startsWith("--cli_dir_name="))?.split("=")[1] ?? "", "settings.json"), "utf8")) });
   if (setup.breaksInAuto && process.argv.includes("--sandbox")) process.exit(3);
 
   /** A file in the project wins over the one in Nod's folder. */
