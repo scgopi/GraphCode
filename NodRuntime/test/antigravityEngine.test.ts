@@ -14,7 +14,7 @@ import { RpcChild } from "../src/rpc";
 import { NodRuntime } from "../src/runtime";
 import { besidePricing, chat, folder, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
-import { standInAgy, type AgyStandIn } from "./standInAgy";
+import { standInAgy, type AgyStandIn, type AgyTurn } from "./standInAgy";
 
 const open: { runtime: { close(): Promise<unknown> } }[] = [];
 afterEach(async () => {
@@ -898,6 +898,51 @@ describe("its own Auto", () => {
     await c.say("go");
     expect([rules(c), modes(c)]).toEqual([["own", "strict"], []]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+  });
+
+  test("a step that comes before Auto has begun is the person's to allow, though the chat is open for it", async () => {
+    const step = ({ tool, cwd }: AgyTurn) => tool("c1", "run_command", { CommandLine: "touch ran" }, { isUnasked: true, write: { [`${cwd}/ran`]: "" } });
+    const early = agy({ offersAuto: true, turn: step }, { permission: () => "deny" }, auto);
+    // As if Auto never answered: the turn begins while the chat is only open for it.
+    early.engine.setApprovals = async () => "Auto is not on.";
+    await said(early);
+    expect([rules(early), modes(early)]).toEqual([["own"], []]);
+    expect([early.has("ran"), early.of("permissionAsked").map(({ subject }) => subject)]).toEqual([false, ["touch ran"]]);
+  });
+
+  test("before the first message no step is taken at all", async () => {
+    const c = agy({ offersAuto: true }, allow, auto);
+    await c.runtime.start();
+    const [{ env }] = c.received();
+    const call = { hookEventName: "PreToolUse", conversationId: "session-1", cwd: c.cwd, toolCall: { id: "c1", name: "run_command", args: { CommandLine: "touch x" } } };
+    const answer = await fetch(env.NOD_GATE_URL, { method: "POST", headers: { authorization: env.NOD_GATE_KEY }, body: JSON.stringify(call) });
+    expect(await answer.json()).toMatchObject({ decision: "deny" });
+  });
+
+  test("Ask chosen while the chat still opens for Auto holds from the first message on", async () => {
+    const { settings, options } = switching("auto");
+    const c = agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, { permission: () => "deny" }, options);
+    const opening = c.runtime.start("go");
+    settings.editsInWorktree = "reviewHunks";
+    await opening;
+    await c.runtime.whenIdle();
+    expect([rules(c), modes(c)]).toEqual([["own", "strict"], []]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+  });
+
+  test("a program lost before the first message comes back with the strict rules first", async () => {
+    const c = agy({ offersAuto: true, turn: ({ say }) => say("hi") }, {}, auto);
+    await c.runtime.start();
+    process.kill(c.received()[0].pid, "SIGKILL");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await c.say("go");
+    expect(rules(c)).toEqual(["own", "strict", "own"]);
+  });
+
+  test("a start for Auto that fails is a strict start before anything is sent", async () => {
+    const c = agy({ offersAuto: true, breaksInAuto: true }, {}, auto);
+    await c.runtime.start();
+    expect([rules(c), c.engine.isReady]).toEqual([["own", "strict"], true]);
   });
 
   test("where it cannot be switched on, the chat goes on in Ask without the sandbox", async () => {

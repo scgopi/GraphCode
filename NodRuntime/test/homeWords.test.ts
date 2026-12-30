@@ -144,7 +144,9 @@ describe("the person's own instructions", () => {
     mkdirSync(cwd);
     const { text, read } = homeWords(at);
     expect(text).not.toContain("TOO LATE");
-    expect(projectWords(cwd, undefined, read)).toBe("");
+    // Not compared with nothing: folders above the temporary one may hold a CLAUDE.md too.
+    expect(projectWords(cwd)).toContain("TOO LATE");
+    expect(projectWords(cwd, undefined, read)).not.toContain("TOO LATE");
   });
 
   test("a workspace with an AGENTS.md of its own has that one, any other the one of ~/.graphcode", () => {
@@ -384,5 +386,5 @@ test("the project's words leave out what is already sent", () => {
   const cwd = join(at.home, "work");
   mkdirSync(cwd);
   expect(projectWords(cwd)).toContain("FOR CLAUDE");
-  expect(projectWords(cwd, undefined, homeWords(at).read)).toBe("");
+  expect(projectWords(cwd, undefined, homeWords(at).read)).not.toContain("FOR CLAUDE");
 });
