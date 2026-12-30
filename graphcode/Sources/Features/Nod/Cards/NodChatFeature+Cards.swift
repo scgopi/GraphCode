@@ -47,6 +47,8 @@ extension NodChatFeature {
       return setMode(state, modes[(index + 1) % modes.count])
     case .effortChosen(let effort):
       return command(.setEffort(.init(effort: effort)), state)
+    case .signInServer(let id, let step):
+      return command(.signInServer(.init(id: id, step: step)), state)
     }
   }
 

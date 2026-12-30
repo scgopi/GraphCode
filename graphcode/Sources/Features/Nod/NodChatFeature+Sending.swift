@@ -81,6 +81,8 @@ extension NodChatFeature {
       state.unavailableCommands.insert(command.type)
       return .none
     }
+    // The list of servers says how it is by now.
+    if case .rejected = error, case .signInServer = command { return .none }
     if case .send(let unsent) = command {
       state.messagesExpected -= 1
       restore(unsent, in: &state)

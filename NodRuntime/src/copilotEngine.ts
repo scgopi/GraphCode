@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -26,8 +27,9 @@ import type {
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
-import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft } from "./protocol";
+import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
 import { comingLine, ServerStart, type ServerStartOptions } from "./serverStart";
+import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
 import { summarizeResult } from "./tools";
 
 interface ActiveTurn {
@@ -50,6 +52,9 @@ export interface CopilotEngineOptions {
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverLimits?: ServerStartOptions["limits"];
+  /** Opens a sign-in page. */
+  openPage?: (address: string) => void;
+  signInWaits?: ToolServersOptions["waits"];
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -87,8 +92,12 @@ export class CopilotEngine implements Engine {
   private starting?: ServerStart;
   /** Which server a tool belongs to, by the name the model calls it. */
   private servers = new Map<string, string>();
+  private toolServers?: ToolServers;
+  private readonly putAwayServers = new Set<string>();
+  /** When a sign-in made elsewhere was last looked for. */
   mark?: string;
   planLeft?: NodPlanLeft[];
+  onToolServers?: (servers: NodToolServer[]) => void;
 
   constructor(private readonly options: CopilotEngineOptions) {}
 
@@ -148,6 +157,18 @@ export class CopilotEngine implements Engine {
 
   private use(session: CopilotSession): void {
     this.session = session;
+    this.toolServers?.close();
+    this.toolServers = new ToolServers({
+      login: async (name) => (await session.rpc.mcp.oauth.login({ serverName: name, clientName: "GraphCode", callbackSuccessMessage: "You can go back to GraphCode." })).authorizationUrl,
+      source: (name) => this.sourceOf(session, name),
+      open: this.options.openPage ?? openInBrowser,
+      report: (servers) => this.onToolServers?.(servers),
+      start: (name) => this.starting?.again(name),
+      isClosed: !this.options.keepsSignIns || this.start_?.isUnattended === true,
+      isUnattended: this.start_?.isUnattended === true,
+      putAway: this.start_?.putAwayServers ?? this.putAwayServers,
+      waits: this.options.signInWaits,
+    });
     session.on((event) => {
       if (this.session === session) this.onEvent(event);
     });
@@ -159,6 +180,7 @@ export class CopilotEngine implements Engine {
     const starting = new ServerStart(names, {
       start: (serverName) => mcp.enable({ serverName }),
       stop: (serverName) => mcp.stopServer({ serverName }),
+      gaveUp: (name) => this.toolServers?.didNotStart(name),
       limits: this.options.serverLimits,
     });
     this.starting = starting;
@@ -169,6 +191,28 @@ export class CopilotEngine implements Engine {
   /** Tool servers whose tools may still come by themselves. */
   get serversComing(): string[] {
     return this.starting?.coming ?? [];
+  }
+
+  signInServer(id: string, step: NodSignInStep): void {
+    if (!this.toolServers) throw new Error("Copilot session is not running.");
+    this.toolServers.signIn(id, step);
+  }
+
+  /** Copilot's list does not say it. Only what is surely the person's own counts as that. */
+  private async sourceOf(session: CopilotSession, name: string): Promise<ServerSource> {
+    const project = this.start_?.mcp?.servers[name];
+    if (project) return { from: "project", ...("url" in project ? { url: project.url } : {}) };
+    const client = this.client!;
+    const [{ servers: listed }, { servers: found }, { servers: own }] = await Promise.all([
+      session.rpc.mcp.list(),
+      client.rpc.mcp.discover({ workingDirectory: this.start_!.cwd }),
+      client.rpc.mcp.config.list(),
+    ]);
+    const server = listed.find((one) => one.name === name);
+    if (server?.sourcePlugin || server?.owned || server?.source === "plugin") return { from: "plugin" };
+    const places = found.filter((one) => one.name === name);
+    const { url } = (own[name] ?? {}) as { url?: string };
+    return places.length === 1 && places[0]!.source === "user" && url ? { from: "settings", url } : { from: "unknown" };
   }
 
   private async copy(client: CopilotClient, sessionId: string, toEventId?: string): Promise<string> {
@@ -341,6 +385,7 @@ export class CopilotEngine implements Engine {
 
   async close(): Promise<void> {
     this.starting?.close();
+    this.toolServers?.close();
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
   }
@@ -397,6 +442,7 @@ export class CopilotEngine implements Engine {
       case "session.mcp_server_status_changed": {
         const { serverName, status } = event.data;
         this.starting?.heard(serverName, status);
+        this.toolServers?.heard(serverName, status);
         // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
         if (status === "pending" && !this.starting?.has(serverName)) void this.session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
         return;
@@ -522,6 +568,12 @@ async function serversToStart(client: CopilotClient, cwd: string, mounted: strin
   } catch {
     return [];
   }
+}
+
+
+/** The address goes to nobody but the browser: it is in no log and no event. */
+function openInBrowser(address: string): void {
+  spawn("/usr/bin/open", [address], { stdio: "ignore" }).on("error", () => {}).unref();
 }
 
 /** Only a clear yes counts. A judge that failed, or an organisation that wants a person, is a question. */

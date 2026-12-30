@@ -83,6 +83,7 @@ enum NodCardAction: Equatable {
   case modeChosen(NodChatMode)
   case modeStepped
   case effortChosen(NodEffort)
+  case signInServer(id: String, NodCommand.SignInServer.Step)
 }
 
 /// What Nod may do in this chat, in the order ⌥⌘P steps through.

@@ -70,7 +70,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
   };
   const make = () => new CopilotEngine({ client });
   const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
-    new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home), ...options });
+    new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
   return { home, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
 }
 
