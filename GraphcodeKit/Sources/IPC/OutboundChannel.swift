@@ -792,8 +792,12 @@ struct FileIdentity: Equatable {
     }
 
     public func sendFrame(_ data: Data) async throws {
+      try await sendFrame(data, supersedingKey: nil)
+    }
+
+    public func sendFrame(_ data: Data, supersedingKey: String?) async throws {
       guard fileDescriptor >= 0 else { return }
-      guard OutboundChannels.send(data, toConnectionID: id) else {
+      guard OutboundChannels.send(data, toConnectionID: id, supersedingKey: supersedingKey) else {
         throw FramedMessageIO.IOError.connectionClosed
       }
     }

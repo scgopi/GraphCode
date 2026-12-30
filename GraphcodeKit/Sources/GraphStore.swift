@@ -6607,7 +6607,7 @@ public actor GraphStore {
     guard let channel = connections[connectionID] else { return false }
     do {
       if case .v1 = channel.mode, let encodedV1 {
-        try await channel.sendEncodedV1Event(encodedV1)
+        try await channel.sendEncodedV1Event(encodedV1, supersedingKey: supersedingKey(of: event))
       } else if let envelope {
         try await channel.sendEvent(envelope: envelope)
       } else {
@@ -6618,6 +6618,14 @@ public actor GraphStore {
       evictConnection(connectionID)
       return false
     }
+  }
+
+  /// A snapshot holds the whole graph, so one that still waits has nothing left to say once a
+  /// newer one follows. Per graph, as one connection can have several projects open. Clients
+  /// with numbered events get all of them, or their numbers would have gaps.
+  private func supersedingKey(of event: DaemonEvent) -> String? {
+    guard case .graphChanged(let graph) = event else { return nil }
+    return "graphChanged:\(graph.id)"
   }
 
   public final class GoalEvaluationCache: @unchecked Sendable {

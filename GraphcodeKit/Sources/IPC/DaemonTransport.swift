@@ -19,9 +19,14 @@ public protocol DaemonConnection: Sendable {
 
   func receiveFrame() async throws -> Data
   func sendFrame(_ data: Data) async throws
+  /// `supersedingKey` replaces a frame with the same key that still waits, where frames wait.
+  func sendFrame(_ data: Data, supersedingKey: String?) async throws
   func close() async throws
 }
 extension DaemonConnection {
+  public func sendFrame(_ data: Data, supersedingKey: String?) async throws {
+    try await sendFrame(data)
+  }
   public var isFromApp: Bool { false }
 }
 public protocol DaemonListener: Sendable {
