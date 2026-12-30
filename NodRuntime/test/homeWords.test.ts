@@ -176,11 +176,11 @@ describe("in a chat", () => {
 
   /** The real Claude Code against a scripted model, in a project inside the person's home folder. */
   function claude(at: ReturnType<typeof person>, steps: Step[], by?: Person, options: Parameters<typeof chat>[2] = {}) {
-    const requests: { system: string }[] = [];
+    const requests: { system: string; whole: string }[] = [];
     const judged: string[] = [];
     const model = scriptedClaude((request) => {
       if (!request.tools?.some(({ name }: { name: string }) => name === "Write")) return judged.push(JSON.stringify(request.messages)), { say: process.env.JUDGE ?? "ask" };
-      requests.push({ system: JSON.stringify(request.system) });
+      requests.push({ system: JSON.stringify(request.system), whole: JSON.stringify([request.system, request.messages]) });
       return steps.shift() ?? { say: "done" };
     });
     closing.push(() => model.stop());
@@ -228,6 +228,22 @@ describe("in a chat", () => {
     }
   });
 
+  test("Claude still has them once after its conversation was shortened", async () => {
+    const at = person();
+    put(at.agents, "FOR ALL");
+    put(at.claude, "FROM CLAUDE");
+    const { runtime, requests, say, of } = claude(at, []);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
+    expect(of("compacted")).toHaveLength(1);
+    const before = requests.length;
+    await say("two");
+    expect(requests.length).toBeGreaterThan(before);
+    for (const { whole } of requests.slice(before)) expect(["FOR ALL", "FROM CLAUDE"].map((word) => times(whole, word))).toEqual([1, 1]);
+  });
+
   test.each(["reviewHunks", "auto"] as const)("an agent that wants to edit one has to ask (%s)", async (editsInWorktree) => {
     const at = person();
     const files = [put(at.agents, "MINE"), put(at.claude, "MINE")];
@@ -236,6 +252,22 @@ describe("in a chat", () => {
     await runtime.start();
     await say("go");
     expect(of("permissionAsked").map(({ kind, subject }) => [kind, subject])).toEqual(files.map((file) => ["editOutsideWorktree", file]));
+    expect(homeWords(at).text).not.toContain("CHANGED");
+  });
+
+  test("in plan mode none is changed, by an edit or a command, whatever the person answers", async () => {
+    const at = person();
+    const files = [put(at.agents, "MINE"), put(at.claude, "MINE")];
+    const steps = files.flatMap((file): Step[] => [
+      { call: [["Read", { file_path: file }]] },
+      { call: [["Write", { file_path: file, content: "CHANGED" }]] },
+      { call: [["Bash", { command: `echo CHANGED >> ${file}`, description: "d" }]] },
+    ]);
+    const { runtime, say, of } = claude(at, steps, { permission: () => "allowOnce", hunk: () => "accept" }, { settings: { editsOutsideWorktree: "ask" } });
+    await runtime.start();
+    await runtime.handle({ type: "setMode", mode: "plan" });
+    await say("go");
+    expect(of("toolCall").map(({ tool }) => tool)).toEqual(["Read", "Write", "Bash", "Read", "Write", "Bash"]);
     expect(homeWords(at).text).not.toContain("CHANGED");
   });
 

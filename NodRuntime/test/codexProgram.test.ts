@@ -259,6 +259,24 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("turnEnded").at(-1)?.summary).toBe("short");
   });
 
+  test("the person's own instructions are there once, also after it compacts", async () => {
+    const home = folder("nod-home-");
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    const c = codex(() => ({ say: "short" }), undefined, { homePlace: { home, support: join(home, ".graphcode") } });
+    const told = () => JSON.stringify(c.model.requests.at(-1)).split("MY OWN").length - 1;
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(told()).toBe(1);
+    await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
+    expect(c.of("compacted")).toHaveLength(1);
+    const before = c.model.requests.length;
+    await c.say("more");
+    expect(c.model.requests.length).toBeGreaterThan(before);
+    expect(told()).toBe(1);
+  }, 30_000);
+
   test("a refused sign-in is said, and a new start follows", async () => {
     let refuses = true;
     const c = codex(() => (refuses ? { fail: 401 } : { say: "back" }));
