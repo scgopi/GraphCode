@@ -729,7 +729,6 @@ export class NodRuntime {
       ...(waiting && !this.opening ? { stoppedID: waiting.id } : {}),
     });
     successor.failed();
-    process.stderr.write("graphcode-nod: the installed version could not take over, so this one goes on\n");
     await onStaying?.();
     this.options.resume = this.conversationID;
     this.isSameRun = true;

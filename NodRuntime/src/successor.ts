@@ -88,6 +88,7 @@ export class Successor {
   }
 
   failed(): void {
+    process.stderr.write("graphcode-nod: the installed version could not take over, so this one goes on\n");
     this.notBefore = Date.now() + AGAIN_MS;
   }
 

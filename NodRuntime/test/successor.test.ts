@@ -55,7 +55,7 @@ function installed({ isLink = false, args = [] as string[], settings = {}, goal 
     env: { ...process.env, NOD_STATE: state, GRAPHCODE_SUPPORT_DIR: root, ZMX_SESSION: "", ...env },
     stdin: "pipe",
     stdout: "ignore",
-    stderr: "ignore",
+    stderr: Bun.file(join(root, "stderr")),
   });
   started.push(child);
   const log = () => linesOf(join(state, "events.jsonl")).filter((line) => line.endsWith("}")).map((line) => JSON.parse(line) as NodEventRecord);
@@ -170,6 +170,7 @@ test("one that cannot take over is left alone, and the chat goes on", async () =
   await nod.command({ type: "renew" });
   await nod.send("three");
   await nod.turns(3);
+  expect(readFileSync(join(nod.root, "stderr"), "utf8")).toContain("could not take over");
   expect(nod.builds()).toEqual([[OLD, String(nod.child.pid), "new"]]);
   expect(nod.all("sessionStarted").length).toBe(1);
   expect(nod.all("failure")).toEqual([]);
