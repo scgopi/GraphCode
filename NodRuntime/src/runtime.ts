@@ -321,16 +321,16 @@ export class NodRuntime {
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
     const { homePlace } = this.options;
-    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace, cwd) : []);
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
     this.instructionsNow = own?.files.length ? own.files : undefined;
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
-      const notes = [
+      const notes = (words?: string) => [
         ANSWER_FORMAT,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
-        own?.text,
+        words,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
-      ].filter(Boolean);
+      ].filter(Boolean).join("\n\n");
       return engine.start({
         cwd,
         // "default" is what an engine calls a model it was never given.
@@ -340,7 +340,8 @@ export class NodRuntime {
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
-        systemAppend: notes.join("\n\n"),
+        systemAppend: notes(own?.text),
+        ...(own?.text ? { appendBeside: (found: string) => notes(own.textBeside(found)) } : {}),
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),

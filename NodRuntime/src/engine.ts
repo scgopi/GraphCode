@@ -20,6 +20,8 @@ export interface EngineStart {
   resumeMark?: string;
   /** Added to the engine's own system prompt, before the project's instructions, so that those win: the answer format, the briefing, the side chat. */
   systemAppend?: string;
+  /** `systemAppend` without the person's files that the program loaded by itself, which are in `found`. */
+  appendBeside?: (found: string) => string;
   /** Files `systemAppend` holds already, for an engine that reads the project's words itself. */
   alreadyRead?: string[];
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
