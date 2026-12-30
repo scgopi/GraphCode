@@ -79,10 +79,11 @@ export interface NodQueued {
   held: boolean;
 }
 
-/** One of the person's own files, from their home folder. With a `problem` it is not used, or not all of it. */
+/** One of the person's own files, from their home folder. With a `problem` not all of it is used, or none. */
 export interface NodInstructions {
   path: string;
   problem?: string;
+  isUnused?: boolean;
 }
 
 export type NodEvent =

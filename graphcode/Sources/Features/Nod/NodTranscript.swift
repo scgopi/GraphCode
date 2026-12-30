@@ -16,6 +16,7 @@ struct NodTranscript: Equatable {
     var conversationID: String
     /// Which Nod it runs. `nil` from releases that did not say.
     var program: String?
+    var instructions: [NodEvent.Instructions] = []
   }
 
   struct Turn: Equatable, Identifiable {
@@ -290,7 +291,7 @@ struct NodTranscript: Equatable {
     }
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
-      program: started.program)
+      program: started.program, instructions: started.instructions ?? [])
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 

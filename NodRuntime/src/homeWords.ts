@@ -46,14 +46,15 @@ export function homeWords({ home, support }: HomePlace, readByProgram: string[] 
     const add = (file: string, isImport: boolean) => {
       if (!existsSync(file)) return;
       const say = (problem?: string) => void files.push({ path: file, ...(problem ? { problem } : {}) });
+      const leave = (why: string) => void files.push({ path: file, problem: why, isUnused: true });
       try {
         const real = realpathSync(file);
         if (read.has(real)) return;
-        if (!statSync(real).isFile()) return isImport ? undefined : say("Not used: it is not a file.");
-        if (!roots.some((root) => isInside(root, real))) return say("Not used: it lies outside your home folder.");
-        if (isPrivatePath(file, { worktree: support, home })) return say("Not used: it can hold sign-ins or other private data.");
+        if (!statSync(real).isFile()) return isImport ? undefined : leave("Not used: it is not a file.");
+        if (!roots.some((root) => isInside(root, real))) return leave("Not used: it lies outside your home folder.");
+        if (isPrivatePath(file, { worktree: support, home })) return leave("Not used: it can hold sign-ins or other private data.");
         const isSent = readByProgram.includes(file);
-        if (left <= 0 && !isSent) return say("Not used: the files before it are too long.");
+        if (left <= 0 && !isSent) return leave("Not used: the files before it are too long.");
         const { text, isCut } = beginning(real, left);
         read.add(real);
         // Some keep a copy in each place.
@@ -65,7 +66,7 @@ export function homeWords({ home, support }: HomePlace, readByProgram: string[] 
         if (!imports) return;
         for (const [, name] of text.matchAll(/(?:^|\s)@([^\s`]+)/g)) add(name!.startsWith("~/") ? join(home, name!.slice(2)) : resolve(dirname(file), name!), true);
       } catch {
-        say("Not used: it cannot be read.");
+        leave("Not used: it cannot be read.");
       }
     };
     add(first, false);

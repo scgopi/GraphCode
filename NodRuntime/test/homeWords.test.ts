@@ -105,7 +105,7 @@ describe("the person's own instructions", () => {
     const { text, files } = homeWords(at);
     expect(text!.length).toBeLessThan(MOST_CHARACTERS + 1000);
     expect(text).not.toContain("AFTER");
-    expect(files.at(-1)).toEqual({ path: after, problem: "Not used: the files before it are too long." });
+    expect(files.at(-1)).toEqual({ path: after, problem: "Not used: the files before it are too long.", isUnused: true });
   });
 
   test("a file that cannot be read stops nothing, and the chat says so", () => {
@@ -115,7 +115,7 @@ describe("the person's own instructions", () => {
     chmodSync(put(at.copilot, "SHUT"), 0o000);
     const { text, files } = homeWords(at);
     expect(text).toContain("MINE");
-    expect(files).toEqual([{ path: at.agents, problem: "Not used: it is not a file." }, { path: at.claude }, ...(process.getuid?.() === 0 ? [{ path: at.copilot }] : [{ path: at.copilot, problem: "Not used: it cannot be read." }])]);
+    expect(files).toEqual([{ path: at.agents, problem: "Not used: it is not a file.", isUnused: true }, { path: at.claude }, ...(process.getuid?.() === 0 ? [{ path: at.copilot }] : [{ path: at.copilot, problem: "Not used: it cannot be read.", isUnused: true }])]);
   });
 
   test("imports are followed inside the home folder, each once", () => {
@@ -138,10 +138,10 @@ describe("the person's own instructions", () => {
     const { text, files } = homeWords(at);
     expect(text).not.toMatch(/FAR|KEY/);
     expect(files).toEqual([
-      { path: at.agents, problem: "Not used: it lies outside your home folder." },
+      { path: at.agents, problem: "Not used: it lies outside your home folder.", isUnused: true },
       { path: at.claude },
-      { path: outside, problem: "Not used: it lies outside your home folder." },
-      { path: key, problem: "Not used: it can hold sign-ins or other private data." },
+      { path: outside, problem: "Not used: it lies outside your home folder.", isUnused: true },
+      { path: key, problem: "Not used: it can hold sign-ins or other private data.", isUnused: true },
     ]);
   });
 
