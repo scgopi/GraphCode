@@ -184,17 +184,21 @@ extension NodRenewal {
   /// A runtime that gives its process to the installed Nod is away for about a second, and
   /// nothing must take its session for ended. `false` when it is not at that.
   public static func waitForHandOver(at socketPath: String, atMost seconds: Double = 10) -> Bool {
-    let file = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
-      .appendingPathComponent("handover")
-    func isUnderWay() -> Bool {
-      guard let words = try? String(contentsOf: file, encoding: .utf8), let process = Int32(words)
-      else { return false }
-      return kill(process, 0) == 0
-    }
-    guard isUnderWay() else { return false }
-    let end = Date() + seconds
-    while isUnderWay(), Date() < end { usleep(50_000) }
-    return true
+    #if canImport(Darwin) || canImport(Glibc)
+      let file = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
+        .appendingPathComponent("handover")
+      func isUnderWay() -> Bool {
+        guard let words = try? String(contentsOf: file, encoding: .utf8), let process = Int32(words)
+        else { return false }
+        return kill(process, 0) == 0
+      }
+      guard isUnderWay() else { return false }
+      let end = Date() + seconds
+      while isUnderWay(), Date() < end { usleep(50_000) }
+      return true
+    #else
+      return false
+    #endif
   }
 
   public static func process(behind socketPath: String) -> Int32? {

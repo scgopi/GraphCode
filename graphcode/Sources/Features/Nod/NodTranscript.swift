@@ -16,6 +16,8 @@ struct NodTranscript: Equatable {
     var conversationID: String
     /// Which Nod it runs. `nil` from releases that did not say.
     var program: String?
+    /// It takes up the installed Nod itself.
+    var renews = false
     var instructions: [NodEvent.Instructions] = []
   }
 
@@ -309,7 +311,8 @@ struct NodTranscript: Equatable {
     closeServerLines()
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
-      program: started.program, instructions: started.instructions ?? [])
+      program: started.program, renews: started.renews == true,
+      instructions: started.instructions ?? [])
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 

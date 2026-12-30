@@ -179,6 +179,7 @@ struct NodRenewalTests {
     runtime.comesBack.setValue(true)
     runtime.now.withValue { $0 += NodRenewal.secondsUntilNextTry }
     #expect(await runtime.renews(with: renewal))
+    runtime.process.setValue(300)
     runtime.installed.setValue("newer")
     #expect(await runtime.renews(with: renewal))
   }

@@ -25,7 +25,7 @@ enum NodProgramAction: Equatable {
 extension NodChatFeature {
   func checkProgram(_ state: State) -> Effect<Action> {
     guard state.side == nil, state.hosted == nil, let session = state.transcript.session,
-      session.renews != true
+      !session.renews
     else { return .none }
     let (run, directory) = (state.transcript.runs, state.stateDirectory)
     let was = state.restart.isOnEarlierNod
