@@ -292,12 +292,12 @@ struct NodComposerTextView: NSViewRepresentable {
     }
 
     override func copy(_ sender: Any?) {
-      if string.isEmpty, coordinator?.parent.onMove(.copy) == true { return }
+      if selectedRange().length == 0, coordinator?.parent.onMove(.copy) == true { return }
       super.copy(sender)
     }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-      if item.action == #selector(NSText.copy(_:)), string.isEmpty { return true }
+      if item.action == #selector(NSText.copy(_:)), selectedRange().length == 0 { return true }
       // A view for plain text refuses a picture before `paste` is ever asked.
       if item.action == #selector(NSText.paste(_:)) {
         let words: [NSPasteboard.PasteboardType] = [.string, .rtf, .rtfd, .html, .URL]

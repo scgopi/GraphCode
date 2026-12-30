@@ -122,6 +122,66 @@ struct NodCellSource: Hashable {
 }
 
 extension NSAttributedString {
+  /// A part of prose. Each piece carries the Markdown of all its words, so the pieces that
+  /// the ends fall into are cut too.
+  func nodCut(_ range: NSRange) -> NSAttributedString {
+    let cut = NSMutableAttributedString(attributedString: attributedSubstring(from: range))
+    guard range.length > 0 else { return cut }
+    let all = NSRange(location: 0, length: length)
+    for end in [range.location, NSMaxRange(range) - 1] {
+      var run = NSRange()
+      guard
+        var piece = attribute(.nodCellSource, at: end, longestEffectiveRange: &run, in: all)
+          as? NodCellSource, !piece.isImage
+      else { continue }
+      let kept = NSIntersectionRange(run, range)
+      guard kept.length < run.length else { continue }
+      piece.text = attributedSubstring(from: kept).nodPlainText
+      cut.addAttribute(
+        .nodCellSource, value: piece,
+        range: NSRange(location: kept.location - range.location, length: kept.length))
+    }
+    return cut
+  }
+
+  /// Prose as the Markdown it was written in.
+  var nodSourceMarkdown: String {
+    var result = ""
+    var wasList = false
+    (string as NSString).enumerateSubstrings(
+      in: NSRange(location: 0, length: length), options: [.byParagraphs, .substringNotRequired]
+    ) { _, range, _, _ in
+      guard range.length > 0 else { return }
+      let line = self.attributedSubstring(from: range)
+      var marker = ""
+      var words = NSRange(location: 0, length: line.length)
+      var span = NSRange()
+      if let copied = line.attribute(
+        .nodCopyAs, at: 0, longestEffectiveRange: &span, in: words) as? String,
+        line.attribute(.nodCellSource, at: 0, effectiveRange: nil) == nil
+      {
+        marker = copied
+        words = NSRange(location: NSMaxRange(span), length: line.length - NSMaxRange(span))
+      }
+      let isList = !marker.isEmpty
+      if let level = line.attribute(.nodHeadingLevel, at: 0, effectiveRange: nil) as? Int {
+        marker = String(repeating: "#", count: level) + " "
+      }
+      let quotes = line.attribute(.nodQuote, at: 0, effectiveRange: nil) as? Int ?? 0
+      let quote = String(repeating: "> ", count: quotes)
+      if !result.isEmpty { result += isList && wasList ? "\n" : "\n\n" }
+      // Only a cell needs its bars and line breaks written another way.
+      result +=
+        quote + marker
+        + line.attributedSubstring(from: words).nodCellMarkdown
+        .replacingOccurrences(of: "\\|", with: "|")
+        .replacingOccurrences(
+          of: #"(?<!\\)<br>"#, with: "  \n" + quote, options: .regularExpression)
+      wasList = isList
+    }
+    return result
+  }
+
   /// A cell as Markdown, with its links, weights and code.
   var nodCellMarkdown: String {
     var pieces: [NodCellSource] = []

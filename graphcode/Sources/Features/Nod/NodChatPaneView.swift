@@ -360,7 +360,7 @@ struct NodChatPaneView: View {
     case .previousQuestion: list.moveQuestion(-1)
     case .nextQuestion: list.moveQuestion(1)
     case .latest: list.scrollToBottom()
-    case .copy: return copyKeyedRow()
+    case .copy: return copyKeyedRow() || list.copySelection()
     case .look:
       guard list.keyRow != nil else { return false }
       return list.quickLook()
