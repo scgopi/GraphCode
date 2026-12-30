@@ -477,7 +477,7 @@ export class ClaudeEngine implements Engine {
     const { turn } = this;
     if (input.hook_event_name !== "PostToolBatch" || input.agent_id || !turn || turn.interrupted) return {};
     const mail = turn.callbacks.takeSteer("others");
-    turn.next = turn.callbacks.takeSteer("person");
+    turn.next ??= turn.callbacks.takeSteer("person");
     return {
       ...(turn.next ? { continue: false } : {}),
       ...(mail ? { hookSpecificOutput: { hookEventName: "PostToolBatch", additionalContext: mail } } : {}),

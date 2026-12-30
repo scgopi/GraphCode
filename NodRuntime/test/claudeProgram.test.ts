@@ -195,6 +195,14 @@ describe("the real Claude Code", () => {
     },
   );
 
+  test("a second step that ends before the result keeps the message that waits", async () => {
+    const engine = new ClaudeEngine({ configDir: folder() }) as any;
+    const said = ["first", "second"];
+    engine.turn = { callbacks: { takeSteer: (from: string) => (from === "person" ? said.shift() : undefined) } };
+    for (let n = 0; n < 2; n++) expect(await engine.stepOver({ hook_event_name: "PostToolBatch" })).toEqual({ continue: false });
+    expect([engine.turn.next, said]).toEqual(["first", ["second"]]);
+  });
+
   test("several messages one after another each arrive once, in order", async () => {
     const words = [["first", "second"], ["third"]];
     const c = claude((_, i) => {

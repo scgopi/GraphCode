@@ -203,10 +203,10 @@ describe.skipIf(!fits)("the real Codex", () => {
 
   test("a steer reaches the running turn, and a queued message waits for the next", async () => {
     const c = codex([shell("touch a", outside)], {
-      permission: () => {
+      permission: () => "allowOnce",
+      afterPermission: () => {
         c.runtime.send("STEERED", "steer");
         c.runtime.send("QUEUED", "queue");
-        return "allowOnce";
       },
     });
     await c.runtime.start("go");
@@ -220,7 +220,7 @@ describe.skipIf(!fits)("the real Codex", () => {
 
   test("what the person sends while a tool waits is a message in the same turn, once, and mail in it is named as such", async () => {
     const c = codex([shell("touch a", outside), shell("touch b", outside)], {
-      permission: () => (c.of("permissionAsked").length === 1 && (c.runtime.send("STEERED", "steer"), c.runtime.send("[graphcode] letter", "queue")), "allowOnce"),
+      permission: () => "allowOnce", afterPermission: () => c.of("permissionAsked").length === 1 && (c.runtime.send("STEERED", "steer"), c.runtime.send("[graphcode] letter", "queue")),
     });
     await c.runtime.start("go");
     await c.runtime.whenIdle();

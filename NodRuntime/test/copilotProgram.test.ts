@@ -690,7 +690,7 @@ describe("the real Copilot and what is sent to it", () => {
   const times = (texts: string[], words: string) => texts.join("\n").split(words).length - 1;
 
   test.each(["allowOnce", "deny"] as const)("what the person sends while a tool waits is their own message in the same turn, once, and mail is not (%s)", async (answer) => {
-    const c = copilot([shell("true"), "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue"), answer) }, asks);
+    const c = copilot([shell("true"), "done"], undefined, { permission: () => answer, afterPermission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue")) }, asks);
     await go(c);
     const last = c.model.requests.at(-1);
     expect(c.of("turnEnded")).toHaveLength(answer === "allowOnce" ? 1 : 2);
@@ -703,9 +703,8 @@ describe("the real Copilot and what is sent to it", () => {
   }, 60_000);
 
   test("several messages one after another each arrive once, in order", async () => {
-    const say = (...words: string[]) => (words.forEach((text) => c.runtime.send(text, "steer")), "allowOnce" as const);
     const words = [["first", "second"], ["third"]];
-    const c = copilot([shell("echo 1"), shell("echo 2"), "done"], undefined, { permission: () => say(...words.shift()!) }, asks);
+    const c = copilot([shell("echo 1"), shell("echo 2"), "done"], undefined, { permission: () => "allowOnce", afterPermission: () => words.shift()!.forEach((text) => c.runtime.send(text, "steer")) }, asks);
     await go(c);
     const heard = humanWords(c.model.requests.at(-1)).join("\n");
     expect([...heard.matchAll(/first|second|third/g)].map(([word]) => word)).toEqual(["first", "second", "third"]);
@@ -713,7 +712,7 @@ describe("the real Copilot and what is sent to it", () => {
   }, 60_000);
 
   test("a command beside the one that ended is not put into the background by a message", async () => {
-    const c = copilot([[shell("echo quick"), shell("sleep 1.5; echo slow")], "done"], undefined, { permission: () => (c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    const c = copilot([[shell("echo quick"), shell("sleep 1.5; echo slow")], "done"], undefined, { permission: () => "allowOnce", afterPermission: () => c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer") }, asks);
     await go(c);
     const last = c.model.requests.at(-1);
     expect(toolAnswers(last).join("\n")).toContain("slow");
@@ -724,7 +723,7 @@ describe("the real Copilot and what is sent to it", () => {
 
   test("a message that comes while a helper works goes to Copilot and not to the helper", async () => {
     const helper: Call = ["task", { name: "h", description: "h", prompt: "HELP ME", agent_type: "general-purpose", mode: "sync" }];
-    const c = copilot([helper, shell("true"), "helped", "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    const c = copilot([helper, shell("true"), "helped", "done"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
     await go(c);
     const isHelpers = (request: any) => humanWords(request).join().includes("HELP ME");
     const [helpers, own] = [c.model.requests.filter(isHelpers), c.model.requests.filter((request) => !isHelpers(request))];
@@ -760,7 +759,7 @@ describe("the real Copilot and what is sent to it", () => {
 
   test("a message of a turn that is stopped is there once in the next", async () => {
     let isStopped: Promise<void> | undefined;
-    const c = copilot([shell("true"), "after", "later"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    const c = copilot([shell("true"), "after", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
     const { session } = await c.runtime.start().then(() => c.engine as unknown as { session: CopilotSession });
     const send = session.send.bind(session);
     session.send = ((message: { mode?: string }) => {
@@ -778,7 +777,7 @@ describe("the real Copilot and what is sent to it", () => {
   }, 60_000);
 
   test("a message that Copilot does not take is there once in the next turn", async () => {
-    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
     await c.runtime.start();
     const { session } = c.engine as unknown as { session: CopilotSession };
     const send = session.send.bind(session);
@@ -789,7 +788,7 @@ describe("the real Copilot and what is sent to it", () => {
   }, 60_000);
 
   test("going back to before the turn takes the message along", async () => {
-    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
     await go(c);
     await c.runtime.handle({ type: "editMessage", turn: 1, text: "other", attachments: [] });
     await c.runtime.whenIdle();
