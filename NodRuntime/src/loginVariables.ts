@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { supportDirectory } from "./settings";
@@ -10,33 +9,35 @@ type Environment = Record<string, string | undefined>;
 export const GIVEN = "NOD_VARIABLES";
 /** Set where no login shell ran before Nod, so that the variables of this process are not the person's. */
 export const DIRECT = "NOD_DIRECT";
-/** When the launcher read what it gives, in seconds since 1970. */
-export const GIVEN_AT = "NOD_VARIABLES_AT";
-/** Someone who changes their shell's files and starts a chat again wants to see it. */
-const FRESH_S = 60;
 
 /** A shell may hang on a slow disk for minutes, and what it says then is still good for the next chat. */
 export const MOST_MS = 180_000;
-/** The one wait there is: on the very first start, when no copy is kept. */
+/** On the very first start, when no copy is kept, the chat waits this long. With one only its first message does. */
 export const FIRST_MS = 3_000;
+/** Nobody waits for such a loop, and a command of it that misses a key fails. */
+export const ALONE_MS = 30_000;
 
 const isName = (name: string) => /^[A-Za-z_]\w*$/.test(name);
 /** What belongs to this process and not to the shell that was read. */
-const isOwn = (name: string) => /^(NOD_|ZMX_|GRAPHCODE_|XPC_|__CF|TERM|SHELL_SESSION)|^(PWD|OLDPWD|SHLVL|_|COLUMNS|LINES)$/.test(name);
+const isOwn = (name: string) => /^(NOD_|ZMX_|GRAPHCODE_|XPC_|__CF|TERM|SHELL_SESSION)|^(PWD|OLDPWD|SHLVL|_|COLUMNS|LINES)$|TTY$/.test(name);
 
 // MARK: Reading
 
 const END = "\0nod-end\0";
-const TELL = "/usr/bin/env -0 >&3; printf '\\0nod-end\\0' >&3";
+/** An interactive bash closes all below this one. */
+const CHANNEL = 21;
+const TELL = `/usr/bin/env -0 >&${CHANNEL}; printf '\\0nod-end\\0' >&${CHANNEL}`;
 const zsh = () => ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"].find((path) => existsSync(path));
+
+const bash = () => ["/bin/bash", "/usr/bin/bash"].find((path) => existsSync(path));
 
 /** The shells a session goes through: bash as `zmx` starts it, then zsh as every agent is started. Should the first lead nowhere, zsh alone. */
 function shells(): string[][] {
   const inner = zsh();
-  const bash = ["/bin/bash", "/usr/bin/bash"].find((path) => existsSync(path));
-  if (!inner) return bash ? [[bash, "-i", "-l", "-c", TELL]] : [];
+  const outer = bash();
+  if (!inner) return outer ? [[outer, "-i", "-l", "-c", TELL]] : [];
   const alone = [inner, "-i", "-l", "-c", TELL];
-  return bash ? [[bash, "-i", "-l", "-c", 'exec "$0" "$@"', ...alone], alone] : [alone];
+  return outer ? [[outer, "-i", "-l", "-c", 'exec "$0" "$@"', ...alone], alone] : [alone];
 }
 
 /** Undefined when the shell failed, said nothing or took too long. */
@@ -50,46 +51,46 @@ export async function readLoginVariables(limitMs = MOST_MS, env: Environment = p
   return undefined;
 }
 
-function askShell([program, ...args]: string[], limitMs: number, env: Environment): Promise<Variables | undefined> {
-  return new Promise((resolve) => {
-    // In a session of its own: an interactive shell would take the terminal from Nod, or be stopped by it.
-    const child = spawn(program!, args, {
-      stdio: ["ignore", "ignore", "ignore", "pipe"],
-      detached: true,
-      env: Object.fromEntries(Object.entries(env).filter(([name]) => !/^(NOD_|ZMX_SESSION)/.test(name))),
-    });
-    let said = Buffer.alloc(0);
-    const end = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // It is over already.
-      }
-    };
-    // It would go on hanging without Nod.
-    process.once("exit", end);
-    let isOver = false;
-    const finish = (found?: Variables) => {
-      if (isOver) return;
-      isOver = true;
-      clearTimeout(timer);
-      process.off("exit", end);
-      pipe.destroy();
-      end();
-      resolve(found);
-    };
-    const timer = setTimeout(() => finish(), limitMs);
-    const pipe = child.stdio[3] as import("node:stream").Readable;
-    pipe.on("error", () => {});
-    pipe.on("data", (data: Buffer) => {
+/** In a terminal of its own, as start files look for one, and in a session of its own, so that it cannot take the terminal of Nod. */
+async function askShell(way: string[], limitMs: number, env: Environment): Promise<Variables | undefined> {
+  const mover = bash();
+  if (!mover) return undefined;
+  const child = Bun.spawn([mover, "-c", `exec ${CHANNEL}>&3 3>&-; exec "$0" "$@"`, ...way], {
+    stdio: ["ignore", "ignore", "ignore", "pipe"],
+    terminal: { cols: 80, rows: 24, data() {} },
+    env: { TERM: "xterm-256color", ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^(NOD_|ZMX_SESSION)/.test(name))) },
+  });
+  const end = () => {
+    // Closing the terminal ends what the shell started in groups of their own.
+    child.terminal?.close();
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // It is over already.
+    }
+  };
+  // It would go on hanging without Nod.
+  process.once("exit", end);
+  let said = Buffer.alloc(0);
+  const answer = (async () => {
+    for await (const data of Bun.file(child.stdio[3] as number).stream()) {
       said = Buffer.concat([said, data]);
       const text = said.toString("utf8");
-      if (text.endsWith(END)) finish(parse(text.slice(0, -END.length)));
-    });
-    child.on("error", () => finish());
-    // Something the shell left running may hold the pipe open, so its end alone is not waited for.
-    child.on("exit", () => setTimeout(() => finish(), 200));
-  });
+      if (text.endsWith(END)) return parse(text.slice(0, -END.length));
+    }
+    return undefined;
+  })().catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLong = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), limitMs)));
+  // Something the shell left running may hold the channel open, so its end alone is not waited for.
+  const over = child.exited.then(() => Bun.sleep(200)).then(() => undefined);
+  try {
+    return await Promise.race([answer, tooLong, over]);
+  } finally {
+    clearTimeout(timer);
+    process.off("exit", end);
+    end();
+  }
 }
 
 function parse(text: string): Variables | undefined {
@@ -123,15 +124,26 @@ function checked(found: unknown): Variables | undefined {
   return variables.PATH ? variables : undefined;
 }
 
+/** New in every shell although nothing was changed, so no reason to start a program again. */
+const isPerShell = (name: string) => /SESSION_(KEY|ID)$|^FNM_MULTISHELL_PATH$/.test(name);
+const settled = (value?: string) => value?.replace(/\/fnm_multishells\/[^/:]+/g, "/fnm_multishells");
+
 /** Whether it changed anything. The temporary folder stays the one of this process: `zmx` finds its sessions by it. */
 export function apply(variables: Variables, env: Environment = process.env): boolean {
   let isChanged = false;
   for (const [name, value] of Object.entries(variables)) {
     if (isOwn(name) || (name === "TMPDIR" && env.TMPDIR) || env[name] === value) continue;
+    isChanged ||= !isPerShell(name) && settled(env[name]) !== settled(value);
     env[name] = value;
-    isChanged = true;
   }
   return isChanged;
+}
+
+/** The same for an answer of the shell itself, which says all there is: what it does not have is gone. */
+export function applyWhole(variables: Variables, env: Environment = process.env): boolean {
+  const gone = Object.keys(env).filter((name) => env[name] !== undefined && isName(name) && !isOwn(name) && name !== "TMPDIR" && !(name in variables));
+  for (const name of gone) delete env[name];
+  return apply(variables, env) || gone.some((name) => !isPerShell(name));
 }
 
 // MARK: The kept copy
@@ -139,16 +151,26 @@ export function apply(variables: Variables, env: Environment = process.env): boo
 export const keptFile = (support = supportDirectory()) => join(support, "nod", "variables.json");
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|PWD|AUTH|CRED|COOKIE|SESSION|PRIVATE|BEARER|JWT|DSN|LICEN[CS]E|SIGNATURE|WEBHOOK|(^|_)(PIN|PAT|SAS)(_|$)/i;
-const SECRET_VALUE = /(^|[^A-Za-z0-9])(sk-|pk-|rk_|sk_|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|AKIA|ASIA|AIza|ya29\.|eyJ|hf_|npm_|dop_v1_)|-----BEGIN|:\/\/[^/\s]*:[^/\s]*@|(bearer|basic) /i;
+const PLACE_NAME = /^(HOME|SHELL|HOMEBREW_(PREFIX|CELLAR|REPOSITORY)|\w+_(HOME|DIR|ROOT|PREFIX))$/;
+const PLACES_NAME = /^(PATH|MANPATH|INFOPATH)$/;
+const WORD_NAME = /^(USER|LOGNAME|LANG|LANGUAGE|LC_\w+|TZ|EDITOR|VISUAL|PAGER|MANPAGER|CLICOLOR)$/;
+const PROXY_NAME = /^(https?|all|ftp|no)_proxy$/i;
+const isPlace = (value: string) => /^\/(?!\/)[^:?@=]*$/.test(value);
 
-/** A long word of letters and digits is a key more often than anything a program needs. */
-const holdsLongWord = (value: string) => (value.match(/[A-Za-z0-9_+=-]{20,}/g) ?? []).some((word) => /\d/.test(word) && /[A-Za-z]/.test(word));
-
-/** What may lie on the disk. In doubt it does not: Nod gets it from memory a little later. */
+/**
+ * What may lie on the disk: only what is known to be harmless by its name and looks it. Everything
+ * else comes from the shell a moment later.
+ */
 export function withoutSecrets(variables: Variables): Variables {
-  return Object.fromEntries(
-    Object.entries(variables).filter(([name, value]) => !SECRET_VALUE.test(value) && (name === "PATH" || (!SECRET_NAME.test(name) && !holdsLongWord(value)))),
-  );
+  const kept: Variables = {};
+  for (const [name, value] of Object.entries(variables)) {
+    if (PLACES_NAME.test(name)) {
+      const places = value.split(":").filter(isPlace);
+      if (places.length > 0) kept[name] = places.join(":");
+    } else if (SECRET_NAME.test(name)) continue;
+    else if (PLACE_NAME.test(name) ? isPlace(value) : WORD_NAME.test(name) ? /^[\w./ -]{0,60}$/.test(value) : PROXY_NAME.test(name) && /^((https?|socks5h?):\/\/)?[\w.*,:[\]-]*\/?$/.test(value)) kept[name] = value;
+  }
+  return kept;
 }
 
 export function keep(variables: Variables, file = keptFile()): void {
@@ -183,7 +205,7 @@ export function readKept(file = keptFile()): Variables | undefined {
 export interface StartOptions {
   env?: Environment;
   file?: string;
-  read?: () => Promise<Variables | undefined>;
+  read?: (env: Environment) => Promise<Variables | undefined>;
   firstMs?: number;
   /** Called when the wait begins, so that the chat can say what it waits for. */
   onWait?: () => void;
@@ -196,23 +218,24 @@ export interface Start {
 }
 
 /**
- * Gives this process the person's variables before anything reads them. It never waits when there
- * is a copy, however old; a shell that says more later is for the time between two turns.
+ * Gives this process variables to start with, before anything reads them. It never waits when some
+ * were given or kept. The shell is asked in any case, with what this process had before: only its
+ * answer counts, and what was taken out of its files must not come back from an older one.
  */
-export async function takeVariables({ env = process.env, file = keptFile(), read = () => readLoginVariables(MOST_MS, env), firstMs = FIRST_MS, onWait }: StartOptions = {}): Promise<Start> {
+export async function takeVariables({ env = process.env, file = keptFile(), read, firstMs = FIRST_MS, onWait }: StartOptions = {}): Promise<Start> {
   const isDirect = env[DIRECT] !== undefined;
   delete env[DIRECT];
-  const isFresh = Math.abs(Date.now() / 1000 - Number(env[GIVEN_AT])) < FRESH_S;
-  delete env[GIVEN_AT];
   const given = takeGiven(env);
   if (!isDirect) return { from: "shell" };
-  if (given) apply(given, env);
-  if (given && isFresh) return { from: "given" };
-  const later = read().then((found) => {
+  const before = { ...env };
+  const later = (read ?? ((env) => readLoginVariables(MOST_MS, env)))(before).then((found) => {
     if (found) keep(found, file);
     return found;
   }, () => undefined);
-  if (given) return { from: "given", later };
+  if (given) {
+    apply(given, env);
+    return { from: "given", later };
+  }
   const kept = readKept(file);
   if (kept) {
     apply(kept, env);
@@ -221,7 +244,7 @@ export async function takeVariables({ env = process.env, file = keptFile(), read
   onWait?.();
   const first = await Promise.race([later, new Promise<undefined>((resolve) => setTimeout(resolve, firstMs))]);
   if (first) {
-    apply(first, env);
+    applyWhole(first, env);
     return { from: "shell" };
   }
   apply({ PATH: withUsualPlaces(env.PATH ?? "", env.HOME) }, env);

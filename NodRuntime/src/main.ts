@@ -16,7 +16,7 @@ import { EventLog } from "./eventLog";
 import { homePlace } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { withDefaultLevel } from "./level";
-import { apply, keep, readLoginVariables, takeVariables } from "./loginVariables";
+import { ALONE_MS, applyWhole, FIRST_MS, keep, readLoginVariables, takeVariables } from "./loginVariables";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
@@ -278,11 +278,16 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // Ctrl-C in an attached terminal stops the turn first, as Esc does in the chat pane.
   process.on("SIGINT", () => void (runtime.isBusy ? runtime.stop() : shutdown(0)));
 
-  void variables.later?.then((found) => {
-    if (!found || closing) return;
-    times.mark("shellDone");
-    return runtime.renewEngine(() => (apply(found) ? { mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers) } : undefined));
-  });
+  if (variables.later) {
+    const answered = variables.later.then((found) => {
+      if (!found || closing) return;
+      times.mark("shellDone");
+      void runtime.renewEngine(() => (applyWhole(found) ? { mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers) } : undefined));
+    });
+    const isAlone = values.unattended ?? loopType === "timed";
+    // It waited already where nothing was kept.
+    runtime.holdFirstTurn(answered, isAlone ? ALONE_MS : variables.from === "none" ? 0 : FIRST_MS);
+  }
   if (values["instead-of"] && !values.resume) {
     log.append({ type: "failure", kind: "engineError", message: `The model picked for this loop, ${values["instead-of"]}, cannot be used now, so it starts on ${model ?? "the provider's own choice"} instead. You can change it in the model menu.` });
   }

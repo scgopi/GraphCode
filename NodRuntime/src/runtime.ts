@@ -242,6 +242,8 @@ export class NodRuntime {
   /** Undefined until the engine says. */
   private levels?: NodEffort[];
   private settling?: Promise<void>;
+  /** The first message waits for this one: the person's settings may not be what the chat started with. */
+  private shell?: Promise<void>;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
   private readonly putAwayServers = new Set<string>();
@@ -604,6 +606,24 @@ export class NodRuntime {
 
   private refuseWhileWorking(): void {
     if (this.busy || this.running || (this.queue.length > 0 && !this.paused)) throw new Error("Nod is still working. Stop it first.");
+  }
+
+  /** Called before the start. The program starts meanwhile, so most chats lose no time by it. */
+  holdFirstTurn(answered: Promise<unknown>, mostMs: number): void {
+    if (mostMs <= 0) return;
+    const said = mostMs > (this.options.longMs ?? LONG_MS) ? this.sayIfLong("Waiting for your login shell") : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        if (this.opening && !this.closed) this.options.log.append({ type: "activity", line: "Your login shell has not answered yet, so Nod goes on without what it may have to say" });
+        resolve();
+      }, mostMs);
+    });
+    this.shell = Promise.race([answered, tooLong]).then(() => {
+      clearTimeout(timer);
+      said?.();
+      this.shell = undefined;
+    });
   }
 
   /**
@@ -998,10 +1018,11 @@ export class NodRuntime {
       // A message being changed keeps its place, so what is behind it waits too.
       while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
-        if (this.settling) {
+        const waitsFor = this.settling ?? this.shell;
+        if (waitsFor) {
           const first = this.queue[0]!;
           this.opening = first;
-          await Promise.race([this.settling, this.closing.promise]);
+          await Promise.race([waitsFor, this.closing.promise]);
           if (!this.opening) stopped = first;
           continue;
         }

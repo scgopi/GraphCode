@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { apply, keep, keptFile, readKept, readLoginVariables, takeVariables, withoutSecrets, type Variables } from "../src/loginVariables";
+import { apply, applyWhole, keep, keptFile, readKept, readLoginVariables, takeVariables, withoutSecrets, type Variables } from "../src/loginVariables";
 import { isPrivatePath } from "../src/privatePlaces";
 import { chat, folder } from "./engineChat";
 import { FakeEngine, until } from "./fakeEngine";
@@ -14,8 +14,8 @@ afterEach(async () => {
 });
 
 /** A stand-in for the login shell: this script, then what the real one is asked for. */
-const shell = (script: string) => [["/bin/sh", "-c", script]];
-const TELL = "/usr/bin/env -0 >&3; printf '\\0nod-end\\0' >&3";
+const shell = (script: string) => [["/bin/bash", "-c", script]];
+const TELL = "/usr/bin/env -0 >&21; printf '\\0nod-end\\0' >&21";
 const isAlive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -48,7 +48,7 @@ lines"; ${TELL}`));
     await until(() => !pids.some(isAlive));
   });
 
-  test.each([["fails", "exit 3"], ["says nothing", "true"], ["is cut off", "printf 'PATH=/half' >&3"], ["has no PATH", "printf 'A=1\\0nod-end\\0' >&3"]])("one that %s gives nothing", async (_, script) => {
+  test.each([["fails", "exit 3"], ["says nothing", "true"], ["is cut off", "printf 'PATH=/half' >&21"], ["has no PATH", "printf 'A=1\\0nod-end\\0' >&21"]])("one that %s gives nothing", async (_, script) => {
     expect(await readLoginVariables(5000, { PATH: "/usr/bin:/bin" }, shell(script))).toBeUndefined();
   });
 
@@ -57,8 +57,17 @@ lines"; ${TELL}`));
     expect(found).toMatchObject({ WAY: "second" });
   });
 
-  test("the shells of this machine answer", async () => {
-    expect((await readLoginVariables(25_000, { HOME: folder(), PATH: "/usr/bin:/bin" }))?.PATH).toContain("/usr/bin");
+  const hasZsh = ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"].some((path) => existsSync(path));
+  test.skipIf(!hasZsh)("the shells of this machine read the files of both, in a terminal, and nothing is left running", async () => {
+    const home = folder();
+    writeFileSync(join(home, ".bash_profile"), "export A=bash; [ -t 1 ] && export BASH_SAW=terminal\n");
+    writeFileSync(join(home, ".zshrc"), `export B=zsh GPG_TTY=$(tty); [ -t 0 ] && export ZSH_SAW=terminal; sleep 60 & echo $! >> ${home}/pids\n`);
+    const found = await readLoginVariables(25_000, { HOME: home, PATH: "/usr/bin:/bin" });
+    expect(found).toMatchObject({ A: "bash", B: "zsh", BASH_SAW: "terminal", ZSH_SAW: "terminal", PATH: expect.stringContaining("/usr/bin") });
+    expect(found).not.toHaveProperty("GPG_TTY");
+    const pids = readFileSync(join(home, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(pids).toHaveLength(1);
+    await until(() => !pids.some(isAlive));
   });
 });
 
@@ -66,12 +75,15 @@ describe("the kept copy", () => {
   const secrets: Variables = {
     OPENAI_API_KEY: "x", GH_TOKEN: "x", DB_PASSWORD: "x", MYSQL_PWD: "x", MY_SECRET: "x", BASIC_AUTH: "x", AWS_CREDENTIALS: "x", SESSION_COOKIE: "x", SLACK_WEBHOOK: "x", GITLAB_PAT: "x",
     PLAIN_A: "sk-abc", PLAIN_B: "ghp_abc", PLAIN_C: "postgres://me:word@host/db", PLAIN_D: "A1b2C3d4E5f6G7h8I9j0K", PLAIN_E: "-----BEGIN RSA", PLAIN_F: "Bearer abc", PLAIN_G: "a,AKIA123",
+    // Nothing about these says that they are secret, so what is not known to be harmless counts as one.
+    MINE: "plain", STRIPE: "whsec_abcDEF", CLOUDFLARE: "v1.0-abc", WORDS: "abcdefghijklmnopqrstuvwxyzabcdefgh", FEED: "https://h/x?key=abc1", NPM_CONFIG_REGISTRY: "https://r.example.com",
+    HTTPS_PROXY: "http://me:word@proxy:1", ALL_PROXY: "https://abcdefgh@host", DATA_DIR: "https://h/x?key=abc1", OTHER_HOME: "abc123", KEYS_DIR: "/keys", EDITOR: "vim --token=abc",
   };
-  const plain: Variables = { PATH: "/nix/store/0c1gv8m4x5q7z9abcdefgh2j3k4-tool/bin:/usr/bin", EDITOR: "vim", LANG: "en_US.UTF-8", JAVA_HOME: "/Library/Java/Home", MANPAGER: "less -R" };
+  const plain: Variables = { PATH: "/nix/store/0c1gv8m4x5q7z9abcdefgh2j3k4-tool/bin:/opt/sk-tools/bin:/me/Basic Tools/bin:/usr/bin", VISUAL: "code --wait", http_proxy: "http://proxy.local:8080", NO_PROXY: "localhost,127.0.0.1,.local", NVM_DIR: "/me/.nvm", LANG: "en_US.UTF-8", JAVA_HOME: "/Library/Java/Home", MANPAGER: "less -R" };
 
   test("holds no secret, by name or by value", () => {
     expect(withoutSecrets({ ...secrets, ...plain })).toEqual(plain);
-    expect(withoutSecrets({ PATH: "/usr/bin:https://me:word@host" })).toEqual({});
+    expect(withoutSecrets({ PATH: "/usr/bin:https://me:word@host:." })).toEqual({ PATH: "/usr/bin" });
   });
 
   test("is for this person's eyes only, also over an older one that was not", () => {
@@ -111,18 +123,33 @@ describe("the start", () => {
   const never = () => new Promise<undefined>(() => {});
   const direct = (more: Record<string, string> = {}): Record<string, string | undefined> => ({ PATH: "/usr/bin", TMPDIR: "/own/tmp", NOD_DIRECT: "1", ...more });
 
-  test("takes what it was given, asks no shell, and hands the bundle to no program", async () => {
-    const env = direct({ NOD_VARIABLES_AT: `${Date.now() / 1000 - 5}`, NOD_VARIABLES: given({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/other", ZMX_DIR: "/other", NOD_STATE: "/other" }) });
-    const start = await takeVariables({ env, file: keptFile(folder()), read: () => { throw new Error("asked"); } });
-    expect(start).toEqual({ from: "given" });
+  test("takes what it was given at once, asks the shell beside it, and hands the bundle to no program", async () => {
+    const env = direct({ NOD_VARIABLES: given({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/other", ZMX_DIR: "/other", NOD_STATE: "/other" }) });
+    const start = await takeVariables({ env, file: keptFile(folder()), read: async () => ({ PATH: "/newer" }) });
+    expect(start.from).toBe("given");
     expect(env).toEqual({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/own/tmp" });
+    expect(await start.later).toEqual({ PATH: "/newer" });
   });
 
-  test.each([["old", `${Date.now() / 1000 - 3600}`], ["of no known age", undefined], ["from the future", `${Date.now() / 1000 + 3600}`]])("what it was given that is %s is taken at once, and the shell is asked beside it", async (_, at) => {
-    const env = direct({ NOD_VARIABLES: given({ PATH: "/mine" }), ...(at ? { NOD_VARIABLES_AT: at } : {}) });
-    const start = await takeVariables({ env, file: keptFile(folder()), read: async () => ({ PATH: "/newer" }) });
-    expect([start.from, env.PATH, await start.later]).toEqual(["given", "/mine", { PATH: "/newer" }]);
-    expect(Object.keys(env).filter((name) => name.startsWith("NOD_"))).toEqual([]);
+  test.each(["given", "kept"])("the shell is asked with what was there before, not with what was %s", async (how) => {
+    const file = keptFile(folder());
+    const old = { PATH: "/old:/usr/bin", HTTPS_PROXY: "http://old.proxy:1" };
+    if (how === "kept") keep(old, file);
+    const env = direct(how === "given" ? { NOD_VARIABLES: given(old) } : {});
+    const start = await takeVariables({ env, file, read: async (asked) => (await Bun.sleep(20), { ...asked, PATH: `/old:${asked.PATH}` }) as Variables });
+    expect(env).toMatchObject(old);
+    const found = (await start.later)!;
+    expect(found).toEqual({ PATH: "/old:/usr/bin", TMPDIR: "/own/tmp" });
+    expect(applyWhole(found, env)).toBe(true);
+    expect(env).toEqual({ PATH: "/old:/usr/bin", TMPDIR: "/own/tmp" });
+    expect(readKept(file)).toEqual({ PATH: "/old:/usr/bin" });
+  });
+
+  test("a shell that says the same again changes nothing, also where a name is new in every shell", () => {
+    const env: Record<string, string | undefined> = { PATH: "/run/fnm_multishells/1_2/bin:/usr/bin", FNM_MULTISHELL_PATH: "/run/fnm_multishells/1_2", STARSHIP_SESSION_KEY: "1", NOD_STATE: "/mine", TMPDIR: "/own/tmp", GONE: undefined };
+    expect(applyWhole({ PATH: "/run/fnm_multishells/3_4/bin:/usr/bin", FNM_MULTISHELL_PATH: "/run/fnm_multishells/3_4", STARSHIP_SESSION_KEY: "2" }, env)).toBe(false);
+    expect(env).toMatchObject({ PATH: "/run/fnm_multishells/3_4/bin:/usr/bin", NOD_STATE: "/mine", TMPDIR: "/own/tmp" });
+    expect(applyWhole({ PATH: "/run/fnm_multishells/3_4/bin:/bin" }, env)).toBe(true);
   });
 
   test("what belongs to this process stays, whoever says otherwise", () => {
@@ -197,6 +224,53 @@ describe("what the shell says later", () => {
     }
   }
   const servers = { one: { command: "x" } };
+
+  function held(mostMs: number, longMs?: number) {
+    const answer = Promise.withResolvers<void>();
+    const engine = new Renewable();
+    const c = chat(engine, undefined, longMs ? { longMs } : {});
+    closing.push(() => c.runtime.close());
+    c.runtime.holdFirstTurn(answer.promise.then(() => void c.runtime.renewEngine(() => ({ mcpServers: servers }))), mostMs);
+    return { ...c, engine, answer };
+  }
+
+  test("is there before the first message goes out, and the chat is up meanwhile", async () => {
+    const { engine, answer, runtime, of } = held(10_000);
+    await runtime.start("go");
+    await Bun.sleep(80);
+    expect([of("sessionStarted").length, engine.turns.length]).toEqual([1, 0]);
+    answer.resolve();
+    await runtime.whenIdle();
+    expect([engine.renewed, engine.turns]).toEqual([[servers], ["go"]]);
+    expect(of("activity")).toEqual([]);
+  });
+
+  test("is not waited for without end, and the chat says so", async () => {
+    const { engine, answer, runtime, of, say } = held(200, 50);
+    await runtime.start("go");
+    await runtime.whenIdle();
+    expect(engine.turns).toEqual(["go"]);
+    expect(of("activity").map(({ line }) => line)).toEqual(["Waiting for your login shell", "Your login shell has not answered yet, so Nod goes on without what it may have to say"]);
+    answer.resolve();
+    await until(() => engine.renewed.length === 1);
+    await say("two");
+    expect(engine.turns).toEqual(["go", "two"]);
+  });
+
+  test("a chat nobody wrote in says nothing about it", async () => {
+    const { runtime, of } = held(60);
+    await runtime.start();
+    await Bun.sleep(120);
+    expect(of("activity")).toEqual([]);
+  });
+
+  test("a first message that waits for it can be stopped", async () => {
+    const { engine, runtime } = held(10_000);
+    await runtime.start("go");
+    await runtime.stop();
+    await until(() => !runtime.isBusy);
+    expect(engine.turns).toEqual([]);
+  });
 
   test("reaches the program at once while nothing runs", async () => {
     const engine = new Renewable();

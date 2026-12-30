@@ -142,15 +142,13 @@ struct NodDirectStartTests {
   }
 
   @Test
-  func whatTheShellSaidIsHandedOnWithItsTime() async {
+  func whatTheShellSaidIsHandedOn() async {
     let variables = NodLoginVariables {
       Data("a word first\n{\"PATH\":\"/a\",\"KEY\":\"k\"}\n".utf8)
     }
     #expect(variables.environment.isEmpty)
     await variables.read()
     #expect(unpacked(variables.environment) == ["PATH": "/a", "KEY": "k"])
-    let time = variables.environment["NOD_VARIABLES_AT"].flatMap(Double.init) ?? 0
-    #expect(abs(time - Date().timeIntervalSince1970) < 10)
   }
 
   @Test
