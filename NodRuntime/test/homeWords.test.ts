@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { homePlace, homeWords, MOST_CHARACTERS, readByCopilot } from "../src/homeWords";
 import { projectWords } from "../src/projectWords";
 import { chat, folder, type Person } from "./engineChat";
-import { FakeEngine } from "./fakeEngine";
+import { FakeEngine, until } from "./fakeEngine";
 import { scriptedClaude, type Step } from "./scriptedClaude";
 
 setDefaultTimeout(60_000);
@@ -44,7 +44,7 @@ describe("the person's own instructions", () => {
   test("what Copilot reads by itself is named and not sent again, but its imports are sent", () => {
     const at = person();
     put(at.claude, "FROM CLAUDE @more.md");
-    const more = put(join(at.home, ".claude", "more.md"), "MORE");
+    const more = put(join(at.home, ".claude", "more.md"), "MORE @CLAUDE.md");
     put(at.copilot, "FROM COPILOT");
     const inside = homeWords(at, readByCopilot(at, join(at.home, "work")));
     expect(inside.text).toContain("MORE");
@@ -91,10 +91,10 @@ describe("the person's own instructions", () => {
 
   test("a file too long is cut at a line, and the chat says so", () => {
     const at = person();
-    put(at.agents, `${"é".repeat(99)}\n`.repeat(MOST_CHARACTERS / 100 + 5));
+    put(at.agents, `${"é".repeat(98)}\n`.repeat(500));
     const { text, files } = homeWords(at);
-    expect(times(text, "é")).toBe((MOST_CHARACTERS / 100) * 99);
-    expect(files).toEqual([{ path: at.agents, problem: "Too long: only the first 40,000 characters are used." }]);
+    expect(times(text, "é")).toBe(Math.floor(MOST_CHARACTERS / 99) * 98);
+    expect(files).toEqual([{ path: at.agents, problem: "Too long: only the first 39,996 characters are used." }]);
   });
 
   test("a file and its imports have one limit together", () => {
@@ -112,9 +112,10 @@ describe("the person's own instructions", () => {
     const at = person();
     mkdirSync(at.agents, { recursive: true });
     put(at.claude, "MINE");
+    chmodSync(put(at.copilot, "SHUT"), 0o000);
     const { text, files } = homeWords(at);
     expect(text).toContain("MINE");
-    expect(files[0]).toEqual({ path: at.agents, problem: "Not used: it is not a file." });
+    expect(files).toEqual([{ path: at.agents, problem: "Not used: it is not a file." }, { path: at.claude }, ...(process.getuid?.() === 0 ? [{ path: at.copilot }] : [{ path: at.copilot, problem: "Not used: it cannot be read." }])]);
   });
 
   test("imports are followed inside the home folder, each once", () => {
@@ -202,6 +203,7 @@ describe("in a chat", () => {
     await runtime.start();
     expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }]);
     await runtime.handle({ type: "startFresh" });
+    await until(() => of("sessionStarted").some(({ sameRun }) => sameRun), 20_000);
     await runtime.whenIdle();
     expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }, { path: at.claude }]);
   });
@@ -211,10 +213,11 @@ describe("in a chat", () => {
     put(at.agents, "FOR ALL");
     put(at.claude, "FOR CLAUDE");
     put(join(at.home, "work", "CLAUDE.md"), "THE PROJECT");
-    const { runtime, requests, say } = claude(at, []);
+    const { runtime, requests, say, of } = claude(at, []);
     await runtime.start();
     await say("one");
     await runtime.handle({ type: "startFresh" });
+    await until(() => of("sessionStarted").some(({ sameRun }) => sameRun), 20_000);
     await runtime.whenIdle();
     await say("two");
     const told = requests.filter(({ system }) => system.includes("THE PROJECT"));
