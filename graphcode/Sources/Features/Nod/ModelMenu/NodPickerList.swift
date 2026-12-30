@@ -4,6 +4,7 @@ import SwiftUI
 struct NodPickerHeading: View {
   let title: String
   let detail: String
+  var inset: CGFloat = 10
 
   var body: some View {
     HStack(spacing: 8) {
@@ -13,7 +14,7 @@ struct NodPickerHeading: View {
       Text(detail).font(.nod(size: 12)).foregroundStyle(NodStyle.secondary)
     }
     .lineLimit(1)
-    .padding(.horizontal, 10)
+    .padding(.horizontal, inset)
     .frame(minHeight: 28)
   }
 }

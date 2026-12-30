@@ -127,7 +127,9 @@ struct NodModelPickerView: View {
         }
         scroll {
           ForEach(picker.sections) { section in
-            if let title = section.title { NodPickerHeading(title: title, detail: "") }
+            if let title = section.title {
+              NodPickerHeading(title: title, detail: "", inset: 14)
+            }
             rows(section.rows)
           }
         }

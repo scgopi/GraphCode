@@ -48,6 +48,8 @@ struct NodButtonStyle: ButtonStyle {
   }
   var weight: Weight = .secondary
 
+  @Environment(\.isEnabled) private var isEnabled
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.nod(size: 12.5, weight: weight.font))
@@ -62,6 +64,7 @@ struct NodButtonStyle: ButtonStyle {
   }
 
   private var foreground: Color {
+    guard isEnabled else { return NodStyle.muted }
     switch weight {
     case .primary: return NodTokens.Palette.actionOnFill
     case .secondary: return NodStyle.ink
@@ -71,6 +74,7 @@ struct NodButtonStyle: ButtonStyle {
 
   private var background: Color {
     switch weight {
+    case .primary where !isEnabled: return NodTokens.Palette.surfaceControl
     case .primary: return NodStyle.action
     case .secondary: return NodTokens.Palette.surfaceControl
     case .plain: return .clear

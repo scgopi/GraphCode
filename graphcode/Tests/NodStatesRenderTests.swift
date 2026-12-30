@@ -179,6 +179,37 @@ struct NodStatesRenderTests {
   }
 
   @Test
+  func thePersonsOwnInstructions() async throws {
+    let files: [[String: Any]] = [
+      ["path": "/Users/ann/.graphcode/AGENTS.md"],
+      [
+        "path": "/Users/ann/.claude/CLAUDE.md",
+        "problem": "Too long: only the first 40,000 characters are used.",
+      ],
+      [
+        "path": "/Users/ann/.copilot/copilot-instructions.md",
+        "problem": "Not used: it cannot be read.", "isUnused": true,
+      ],
+    ]
+    for (name, files) in [("instructions", Array(files.prefix(1))), ("instructions-odd", files)] {
+      var new = NodLog(startingAt: Date().addingTimeInterval(-740))
+      new.add(
+        "sessionStarted",
+        [
+          "engine": "claude", "model": "claude-opus-5-5", "conversationID": "c", "resumed": false,
+          "instructions": files,
+        ])
+      try await render("\(name)-new", width: 900, height: 600, pane(store(new)))
+      new.user("Is the shortcut free?", id: "u1")
+      new.turn(1)
+      new.say("It is free.", turn: 1, id: "m1")
+      new.endTurn(1)
+      try await render("\(name)-chat", width: 900, height: 600, pane(store(new)))
+      try await render("\(name)-narrow", width: 380, height: 600, pane(store(new)))
+    }
+  }
+
+  @Test
   func aChatThatWasStopped() async throws {
     var stopped = log(ending: false)
     stopped.add(
