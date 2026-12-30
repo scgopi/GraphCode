@@ -561,7 +561,8 @@ def in_graph(node):
             for y in x:
                 if (f := find(y)): return f
     n = find(Link().ask({"openProject": {"path": PROJECT}})) or {}
-    return {k: n.get(k) for k in ("state", "startTrouble", "launchFailure")}
+    state = n.get("state")
+    return {"state": next(iter(state)) if isinstance(state, dict) else state, "startTrouble": n.get("startTrouble"), "launchFailure": n.get("launchFailure")}
 
 
 def banked(node):
