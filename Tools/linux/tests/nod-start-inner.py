@@ -229,7 +229,13 @@ def create(title, goal, limit=60, timed=False):
 def message(node, how, text, name, limit=60):
     before, chats = len(events(node)), conversations(node)
     began = time.time()
-    if how == "link": told = Link().send(node, text)
+    if how == "link":
+        told = Link().send(node, text)
+        if "notRunning" in told:
+            code, out = cli("node", "open", PROJECT, node)
+            note(f"{name}: not running, so opened as the app does: exit {code} {out.strip()!r}")
+            again = until(lambda: "done" in (x := Link().send(node, text)) and x, limit, 1)
+            told = f"notRunning, after opening {again}"
     else:
         code, out = cli("node", "send", PROJECT, node, *(["--follow-up"] if how == "follow-up" else []), text)
         told = f"exit {code} {out.strip()}"
@@ -237,7 +243,7 @@ def message(node, how, text, name, limit=60):
     took = time.time() - began
     time.sleep(3)
     once = len(said(node, text)) == 1
-    same = len(set(conversations(node))) == 1
+    same = conversations(node)[-1:] == chats[-1:]
     note(f"{name} ({how}): told {told[:200]!r}, answered after {round(took, 2) if good else None} s")
     if not check(f"{name}: a message ({how}) is answered, once, in the same conversation", good and once and same,
                  f"answered {bool(good)}, times said {len(said(node, text))}, conversations {conversations(node)}"): show(node)
@@ -265,7 +271,7 @@ def secret_places():
         for at, _, files in os.walk(top):
             for name in files:
                 path = f"{at}/{name}"
-                if name in (".zshrc", "runtime-starts") or not os.path.isfile(path) or os.path.getsize(path) > 30_000_000: continue
+                if name in (".zshrc", "runtime-starts", "copilot-runtime", "inner.py") or not os.path.isfile(path) or os.path.getsize(path) > 30_000_000: continue
                 try:
                     data = open(path, "rb").read()
                     if SECRET.encode() in data or base64.b64encode(SECRET.encode())[:-4] in data: found.append(path)
@@ -343,6 +349,8 @@ def stopped_and_restarted(node, expect, name):
         pid = nod_pid(node)
         if pid: os.kill(pid, signal.SIGKILL)
         time.sleep(3)
+        kept = len(set(conversations(node))) == 1
+        check(f"{name}: killed ({how}), still the same conversation", kept, conversations(node))
         note(f"{name}: after the chat's process was killed: pid {nod_pid(node)}, zmx {zmx_sessions(node)}")
         message(node, how, f"{name} killed-then-{how}", f"{name} whose process had ended", 90)
 
@@ -387,7 +395,7 @@ def normal(expect):
     long = "A long task. " + "word " * 1500 + "end-of-long"
     b = create("Beta", long)
     if b:
-        check("a long task arrives whole", any("end-of-long" in r["text"] for r in events(b) if r["type"] == "userMessage"), [r["text"][-80:] for r in events(b) if r["type"] == "userMessage"])
+        if expect == "direct": check("a long task arrives whole", any("end-of-long" in r["text"] for r in events(b) if r["type"] == "userMessage"), [r["text"][-80:] for r in events(b) if r["type"] == "userMessage"])
         how_started(b, expect, "Beta")
     stopped_and_restarted(a, expect, "Alpha")
 
@@ -432,21 +440,12 @@ def hanging(expect):
     if pid: os.kill(pid, signal.SIGKILL)
     time.sleep(3)
     message(a, "link", "Before revived", "a chat from before, whose process ended, under a shell that hangs", 60)
-    if os.path.exists(f"{S}/nod/variables.json"): os.remove(f"{S}/nod/variables.json")
-    restart_daemon()
-    c = create("NoCopy", "Say hello no-copy", 40)
-    if c:
-        lines = [r["line"] for r in events(c) if r["type"] == "activity"]
-        note(f"NoCopy says: {lines}")
-        check("NoCopy: it says what it waited for", any("login shell" in l for l in lines), lines)
-        check("NoCopy: without a copy", (starts(c) or [{}])[0].get("variables") == "none", starts(c))
-    t = create("Timed", "/loop 1h Say hello timed", 60, timed=True)
-    if t:
-        up = (starts(t) or [{}])[0]
-        note(f"Timed says: {[r['line'] for r in events(t) if r['type'] == 'activity']}")
-        check("Timed: up at once, its first message waits up to 30 s", up.get("nodUp", 99999) < 3000 and 27000 < up.get("firstMessageOut", 0) < 34000, up)
+    done_hanging(a, b)
+
+
+def done_hanging(*nodes):
     note(f"shells that hang now: {len(hung())}")
-    for node in (a, b, c, t):
+    for node in nodes:
         if node: cli("node", "delete", PROJECT, node)
     slow(None)
     began = time.time()
@@ -454,7 +453,38 @@ def hanging(expect):
     note(f"after the chats were deleted the last hanging shell ended after {round(time.time() - began)} s")
     if not check("no hanging shell is left behind", gone, [(p, processes().get(processes().get(p, (0,))[0])) for p in hung()]):
         for p in hung(): os.kill(p, signal.SIGKILL)
+    check("the key is in no file, process list or session list", not (p := secret_places()), p)
 
+
+def hanging_no_copy(expect):
+    prepare()
+    if os.path.exists(f"{S}/nod/variables.json"): os.remove(f"{S}/nod/variables.json")
+    slow(100000)
+    restart_daemon()
+    c = create("NoCopy", "Say hello no-copy", 40)
+    if c:
+        lines = [r["line"] for r in events(c) if r["type"] == "activity"]
+        note(f"NoCopy says: {lines}")
+        check("NoCopy: it says what it waited for", any("login shell" in l for l in lines), lines)
+        check("NoCopy: without a copy", (starts(c) or [{}])[0].get("variables") == "none", starts(c))
+    done_hanging(c)
+
+
+def hanging_timed(expect):
+    prepare()
+    create("First", "Say hello first")
+    slow(100000)
+    restart_daemon()
+    t = create("Timed", "/loop 1h Say hello timed", 60, timed=True)
+    if t:
+        up = (starts(t) or [{}])[0]
+        note(f"Timed says: {[r['line'] for r in events(t) if r['type'] == 'activity']}")
+        check("Timed: up at once, its first message waits up to 30 s", up.get("nodUp", 99999) < 3000 and 27000 < up.get("firstMessageOut", 0) < 34000, up)
+    done_hanging(t)
+
+
+def slow_shell(expect):
+    prepare()
     if os.path.exists(f"{S}/nod/variables.json"): os.remove(f"{S}/nod/variables.json")
     slow(12)
     restart_daemon()

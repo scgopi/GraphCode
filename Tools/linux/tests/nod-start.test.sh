@@ -35,6 +35,9 @@ phase() { ssh -o BatchMode=yes "$1.test" "python3 $work/inner.py $2 $3"; }
 normal() { sudo loginctl enable-linger gnormal; begin gnormal "$files" 1.0.0; phase gnormal normal $direct; }
 detached() { sudo systemctl mask --quiet "user@$(id -u gdetached).service"; begin gdetached "$files" 1.0.0; phase gdetached normal $direct; }
 hang() { begin ghang "$files" 1.0.0; phase ghang hanging $direct; }
+hangnone() { begin ghangnone "$files" 1.0.0; phase ghangnone hanging_no_copy $direct; }
+hangtimed() { begin ghangtimed "$files" 1.0.0; phase ghangtimed hanging_timed $direct; }
+slowshell() { begin gslowshell "$files" 1.0.0; phase gslowshell slow_shell $direct; }
 question() { sudo rm /home/gquestion/.zshenv; sudo touch /home/gquestion/asks; begin gquestion "$files" 1.0.0; phase gquestion asking $direct; }
 oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }
 replaced() { sudo install -o greplaced -m 755 "$old_zmx" /home/greplaced/tools/zmx; sudo install -o greplaced -m 755 "$new_zmx" /home/greplaced/new-zmx; begin greplaced "$files" 1.0.0; phase greplaced zmx_replaced shell; }
@@ -43,7 +46,7 @@ upgrade() {
   put gupgrade "$files" 1.0.0; phase gupgrade upgraded_after shell
   put gupgrade "$files" 1.0.1; phase gupgrade upgraded_empty direct
 }
-names=(normal detached hang question oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang question)
+names=(normal detached hang hangnone hangtimed slowshell question oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang hangnone hangtimed slowshell question)
 [[ -z "${ONLY:-}" ]] || read -ra names <<<"$ONLY"
 for n in "${names[@]}"; do new_user "g$n"; done
 for n in "${names[@]}"; do "$n" >"$work/$n.log" 2>&1 & done; wait
