@@ -29,6 +29,12 @@ struct SideFilePageTests {
         "above.js": "window.above = 1", "outside/linked.js": "window.linked = 1",
         "site/index.html": """
         <!doctype html><title>Report</title><link rel=stylesheet href=style.css>
+        <script>
+        const seen = [];
+        for (const type of ['mousedown', 'mouseup', 'keydown', 'click'])
+          addEventListener(type, e => seen.push([type, e.isTrusted ? 'person' : 'script',
+            e.target.id, Math.round(performance.now() - e.timeStamp) + ' ms'].join(' ')), true);
+        </script>
         <script src=near.js></script><script src=sub/deep.js></script>
         <script src=../above.js></script><script src=link.js></script>
         <script src=folder/linked.js></script><script src=.env></script>
@@ -97,6 +103,17 @@ struct SideFilePageTests {
       await ask(page, "document.readyState === 'complete' && !!document.querySelector('[id]')")
         == "1"
     }
+  }
+
+  private func untilPressed(
+    _ what: String, _ page: SideBrowserPage, _ holds: () async -> Bool
+  ) async throws {
+    for _ in 0..<200 {
+      if await holds() { return }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let seen = await ask(page, "seen.join(', ')")
+    Issue.record("timed out: \(what); the page got: \(seen); it says: \(page.error ?? "nothing")")
   }
 
   private func ask(_ page: SideBrowserPage, _ script: String) async -> String {
@@ -179,6 +196,10 @@ struct SideFilePageTests {
     for script in [
       "document.getElementById('web').click()", "document.getElementById('file').click()",
       "document.getElementById('web').dispatchEvent(new MouseEvent('click', {button: 0}))",
+      "document.body.insertAdjacentHTML('beforeend', '<label id=l>l<input type=checkbox></label>'); "
+        + "document.getElementById('l').click(); document.getElementById('web').click()",
+      "try { webkit.messageHandlers.pressed.postMessage('http://localhost:9/x') } catch {}; "
+        + "document.getElementById('web').click()",
       "location.href = 'http://localhost:9/y'", "location.href = '../above.js'",
       "window.open('http://localhost:9/z')",
     ] {
@@ -189,7 +210,7 @@ struct SideFilePageTests {
     #expect(await ask(page, "document.title") == "Report")
 
     try press(page, in: window)
-    try await until("opened beside it") { !opened.isEmpty }
+    try await untilPressed("opened beside it", page) { !opened.isEmpty }
     #expect(opened == ["http://localhost:9/x"])
     #expect(await ask(page, "document.title") == "Report")
 
@@ -198,9 +219,185 @@ struct SideFilePageTests {
       "document.getElementById('web').onclick = e => { e.preventDefault(); "
         + "document.getElementById('file').click() }; 1")
     try press(page, in: window)
-    try await until("told why not") { page.error != nil }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(opened.count == 1)
+    #expect(page.error != Self.refused)
+
+    _ = await ask(
+      page,
+      "document.getElementById('web').remove(); document.getElementById('file').style = "
+        + "'position:absolute;left:0;top:0;width:200px;height:100px'; 1")
+    try press(page, in: window)
+    try await untilPressed("told why not", page) { page.error == Self.refused }
     #expect(await ask(page, "document.title") == "Report")
     #expect(opened.count == 1)
+  }
+}
+
+extension SideFilePageTests {
+  @Test
+  func aPressCountsFromWhenThePageGetsIt() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+
+    _ = await ask(
+      page,
+      "document.getElementById('web').onclick = e => e.stopPropagation(); "
+        + "setTimeout(() => { \(Self.busy) }, 20); 1")
+    try await Task.sleep(for: .milliseconds(100))
+    try press(page, in: window)
+    try await untilPressed("opened late", page) { !opened.isEmpty }
+    #expect(opened == ["http://localhost:9/x"])
+  }
+
+  @Test
+  func aLinkInADrawingOpensToo() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+    _ = await ask(
+      page,
+      "document.getElementById('web').outerHTML = '<svg width=200 height=100 style="
+        + "position:absolute;left:0;top:0><a href=\"http://localhost:9/a b?q=\u{e9}\">"
+        + "<rect width=200 height=100 /></a></svg>'; 1")
+    try press(page, in: window)
+    try await untilPressed("opened from the drawing", page) { !opened.isEmpty }
+    #expect(opened == ["http://localhost:9/a%20b?q=%E9"])
+  }
+
+  @Test
+  func onlyALinkThatWasPressedOpens() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+    _ = await ask(
+      page,
+      "document.getElementById('web').outerHTML = '<p id=text style=\"position:absolute;left:0;top:0;"
+        + "width:200px;height:100px\">text</p><a id=href href=\"http://localhost:9/x\">x</a>'; "
+        + "document.getElementById('text').onclick = () => document.getElementById('href').click(); 1"
+    )
+    try press(page, in: window)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await ask(page, "seen.some(e => e.startsWith('click person text'))") == "1")
+    #expect(opened.isEmpty)
+  }
+
+  @Test
+  func anAreaOfAPictureOpens() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+    _ = await ask(
+      page,
+      "document.getElementById('web').outerHTML = '<img src=picture.png usemap=\"#m\" width=200 "
+        + "height=100 style=\"position:absolute;left:0;top:0\"><map name=m><area shape=rect "
+        + "coords=\"0,0,200,100\" href=\"http://localhost:9/area\"></map>'; 1")
+    try await Task.sleep(for: .milliseconds(200))
+    try press(page, in: window)
+    try await untilPressed("opened from the picture", page) { !opened.isEmpty }
+    #expect(opened == ["http://localhost:9/area"])
+  }
+
+  @Test
+  func aPressIsGoodForOneLinkAndNotForLong() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened = 0
+    page.onWebLink = { _ in opened += 1 }
+    let follow = "document.getElementById('link').click()"
+    _ = await ask(
+      page,
+      "document.getElementById('web').id = 'link'; document.getElementById('link').onclick = e => { "
+        + "if (!e.isTrusted) return; e.preventDefault(); \(follow); \(follow) }; 1")
+    try press(page, in: window)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(opened == 1)
+
+    _ = await ask(
+      page,
+      "document.getElementById('link').onclick = e => { "
+        + "if (!e.isTrusted) return; e.preventDefault(); setTimeout(() => \(follow), 1300) }; 1")
+    try press(page, in: window)
+    try await Task.sleep(for: .milliseconds(1700))
+    #expect(opened == 1)
+  }
+
+  @Test
+  func theLinkThatWasPressedOpensAndNoOther() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+
+    _ = await ask(
+      page,
+      "setTimeout(() => { const end = Date.now() + 500; while (Date.now() < end) {}; "
+        + "document.getElementById('file').click() }, 20); 1")
+    try await Task.sleep(for: .milliseconds(100))
+    try press(page, in: window)
+    try await untilPressed("opened", page) { !opened.isEmpty || page.error == Self.refused }
+    #expect(opened == ["http://localhost:9/x"])
+    #expect(page.error != Self.refused)
+  }
+
+  @Test
+  func returnOnALinkIsAPressAndAnotherKeyIsNot() async throws {
+    let site = try Site()
+    defer { site.remove() }
+    let (page, window) = try await open(site.page)
+    defer { window.close() }
+    var opened: [String] = []
+    page.onWebLink = { opened.append($0.absoluteString) }
+    window.makeFirstResponder(page.webView)
+    _ = await ask(
+      page,
+      "document.getElementById('web').focus(); addEventListener('keydown', e => { "
+        + "if (e.key === 'a') document.getElementById('web').click() }); 1")
+    try type("a", code: 0, page, in: window)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(opened.isEmpty)
+    try type("\r", code: 36, page, in: window)
+    try await untilPressed("opened by Return", page) { !opened.isEmpty }
+    #expect(opened == ["http://localhost:9/x"])
+  }
+
+  private static let refused =
+    "A page from this Mac cannot open other files. Open them from Files."
+  private static let busy = "const end = Date.now() + 1500; while (Date.now() < end) {}"
+
+  private func type(
+    _ letter: String, code: UInt16, _ page: SideBrowserPage, in window: NSWindow
+  ) throws {
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+      let event = try #require(
+        NSEvent.keyEvent(
+          with: type, location: .zero, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, characters: letter, charactersIgnoringModifiers: letter,
+          isARepeat: false, keyCode: code))
+      if type == .keyDown {
+        page.webView.keyDown(with: event)
+      } else {
+        page.webView.keyUp(with: event)
+      }
+    }
   }
 
   @Test
