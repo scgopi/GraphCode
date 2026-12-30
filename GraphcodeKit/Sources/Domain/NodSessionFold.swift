@@ -52,6 +52,8 @@ public struct NodSessionFold: Equatable, Sendable {
   public private(set) var goalCheck: NodEvent.GoalCheck?
   public private(set) var goalCheckAt: Date?
   public private(set) var lastSeq: Int?
+  /// Messages that go out by themselves. Those that wait for the person are not among them.
+  public private(set) var hasQueued = false
   /// The tool call the live line came from, so its result can clear it. `nil` when the
   /// line came from an `activity` event, which stands until the turn ends.
   private var activityCallID: String?
@@ -108,12 +110,14 @@ public struct NodSessionFold: Equatable, Sendable {
       usageAt = record.at
     case .options(let options):
       if let model = options.model { session?.model = model }
+    case .queueChanged(let queue):
+      hasQueued = !queue.items.isEmpty
     case .goalCheck(let check):
       goalCheck = check
       goalCheckAt = record.at
     case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .mailSent,
       .compacted, .rewound, .permissionDecided, .permissionForgotten, .thinking, .checklist,
-      .helper, .helperText, .queueChanged, .unknown:
+      .helper, .helperText, .unknown:
       break
     }
   }
@@ -153,6 +157,12 @@ public struct NodSessionFold: Equatable, Sendable {
     if let failure, failure.kind != .contextFull { return .awaitingInput }
     if openPlan != nil, turnPresence == .idle { return .awaitingInput }
     return turnPresence
+  }
+
+  /// Between turns with nothing asked. An old failure may still be shown.
+  public var isAtRest: Bool {
+    turnPresence == .idle && openAsks.isEmpty && openQuestions.isEmpty && openPlan == nil
+      && !hasQueued
   }
 
   /// The card's live line: what Nod is doing, or what it is waiting on.

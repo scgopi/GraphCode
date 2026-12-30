@@ -418,6 +418,7 @@ public actor GraphStore {
   private let livenessDeadline: Duration
 
   private let deliveryDeadline: Duration
+  private let renewal: NodRenewal
   private let wakeTiming: WakeTiming
 
   /// How long a drain may hold the queue before another is allowed to take over. Far
@@ -489,6 +490,7 @@ public actor GraphStore {
   public init(
     graph: LoopGraph = LoopGraph(project: ProjectRef(path: "", name: "Untitled")),
     deliveryDeadline: Duration = .seconds(45),
+    renewal: NodRenewal = .shared,
     wakeTiming: WakeTiming = WakeTiming(),
     onGraphChanged: (@Sendable (LoopGraph) -> Void)? = nil,
     onSave: (
@@ -633,6 +635,7 @@ public actor GraphStore {
     self.livenessDeadline = livenessDeadline
     self.mailSaveDeadline = mailSaveDeadline
     self.deliveryDeadline = deliveryDeadline
+    self.renewal = renewal
     self.wakeTiming = wakeTiming
     self.drainLeaseDuration = drainLeaseDuration
     self.followUpPollIntervalOverride = followUpPollInterval
@@ -748,6 +751,9 @@ public actor GraphStore {
   ) async -> DeliveryOutcome {
     guard let onDeliverMessage else { return .failed }
     sessionEndCandidates.remove(target.id)
+    await renewChat(target, because: .message)
+    // The deadline passed meanwhile and the message is kept elsewhere.
+    if Task.isCancelled { return .failed }
     if onSessionLiveness != nil {
       let known: SessionLiveness
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
@@ -3903,7 +3909,34 @@ public actor GraphStore {
       await runInSubGraph(nodeID, .restartSessions, broadcastErrors: false)
       return
     }
+    if await renewal.isRenewing(nodeID) { return }
     await restart([node])
+  }
+
+  private func noteRestart(_ nodeID: UUID) {
+    graph.nodes[id: nodeID]?.sessionRestarts += 1
+    recentRestarts[nodeID] = Date()
+    recordMemory(nodeID, "session restarted in place, resumed from its transcript")
+  }
+
+  @discardableResult
+  private func renewChat(_ node: LoopNode, because reason: NodRenewal.Reason) async -> Bool {
+    guard node.backend == .nod, let onRestartSession else { return false }
+    let path = effectPath
+    return await renewal.renew(node, projectPath: path, because: reason) {
+      guard await onRestartSession(node, path) else { return false }
+      await self.noteRestart(node.id)
+      return true
+    }
+  }
+
+  /// One at most, so an update does not start every chat at once.
+  func renewNextChat() async -> Bool {
+    for node in graph.nodes where await renewChat(node, because: .update) {
+      await broadcast()
+      return true
+    }
+    return false
   }
 
   private func restartSessions() async {
@@ -3944,9 +3977,7 @@ public actor GraphStore {
       if asleep.contains(node.id) {
         graph.nodes[id: node.id]?.sessionRestarts += 1
       } else if confirmed[node.id] == true {
-        graph.nodes[id: node.id]?.sessionRestarts += 1
-        recentRestarts[node.id] = Date()
-        recordMemory(node.id, "session restarted in place, resumed from its transcript")
+        noteRestart(node.id)
       } else {
         announceError("could not restart \(node.title): its session did not die")
       }
@@ -5036,6 +5067,7 @@ public actor GraphStore {
   {
     guard let onDeliverMessage, !targets.isEmpty else { return [:] }
     sessionEndCandidates.subtract(targets.map(\.id))
+    for target in targets { await renewChat(target, because: .message) }
     let path = effectPath
     return await withTaskGroup(of: (UUID, MessageDelivery).self) { group in
       for target in targets {
