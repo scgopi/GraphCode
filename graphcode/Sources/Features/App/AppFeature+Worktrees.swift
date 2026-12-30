@@ -316,10 +316,9 @@ extension AppWorktreesReducer {
   private func allNodes(
     in state: AppFeature.State, replacing path: String? = nil, with graph: LoopGraph? = nil
   ) -> [LoopNode] {
-    state.projects.flatMap { project -> [LoopNode] in
-      if let path, let graph, project.id == path { return Array(graph.nodes) }
-      return Array(project.graph.nodes)
-    }
+    // A project that has just appeared is not in the state yet.
+    let others = state.projects.filter { $0.id != path || graph == nil }
+    return others.flatMap { Array($0.graph.nodes) } + Array(graph?.nodes ?? [])
   }
 
   /// What one broadcast means for hygiene: a project appearing or its binding set
