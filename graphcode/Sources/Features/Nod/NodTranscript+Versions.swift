@@ -104,6 +104,12 @@ extension NodTranscript {
     return result
   }
 
+  /// Messages in this turn besides the one it answers.
+  func otherMessages(inTurn number: Int) -> Int {
+    guard let turn = turns.last(where: { $0.number == number }) else { return 0 }
+    return turn.items.count { if case .steer = $0 { return true } else { return false } }
+  }
+
   /// How many answers sending this turn's message again would replace.
   func answers(from number: Int) -> Int {
     turns.filter { turn in

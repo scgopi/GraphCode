@@ -137,8 +137,9 @@ extension NodRenewal {
   public static func processToRenew(in stateDirectory: URL) async -> Int32? {
     let path = stateDirectory.appendingPathComponent(NodProtocol.controlSocketName).path
     let log = stateDirectory.appendingPathComponent(NodProtocol.eventsFileName)
-    guard !isShortOfMemory, let process = process(behind: path),
-      !runsCommand(below: process, NodSessionLog.fold(ofLogAt: log))
+    let fold = NodSessionLog.fold(ofLogAt: log)
+    guard !isShortOfMemory, !fold.isSigningIn, let process = process(behind: path),
+      !runsCommand(below: process, fold)
     else { return nil }
     return process
   }

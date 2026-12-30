@@ -54,6 +54,8 @@ public struct NodSessionFold: Equatable, Sendable {
   public private(set) var lastSeq: Int?
   /// Messages that go out by themselves. Those that wait for the person are not among them.
   public private(set) var hasQueued = false
+  /// A page to sign in to a tool server is there or on its way. It ends with the process.
+  public private(set) var isSigningIn = false
   /// From the first tool of each turn to the turn's end. What a helper runs is not in the log, so
   /// the times of single tools would not do.
   public private(set) var toolTimes: [ClosedRange<Date>] = []
@@ -109,6 +111,10 @@ public struct NodSessionFold: Equatable, Sendable {
       applyQuestion(record.event)
     case .failure(let failure):
       self.failure = failure
+    case .toolServers(let list):
+      isSigningIn = list.servers.contains {
+        [.pageComing, .pageReady, .pageOpen].contains($0.state)
+      }
     case .helper:
       toolsSince = toolsSince ?? record.at
     case .turnEnded:
@@ -180,7 +186,7 @@ public struct NodSessionFold: Equatable, Sendable {
   /// Between turns with nothing asked. An old failure may still be shown.
   public var isAtRest: Bool {
     turnPresence == .idle && openAsks.isEmpty && openQuestions.isEmpty && openPlan == nil
-      && !hasQueued
+      && !hasQueued && !isSigningIn
   }
 
   /// The card's live line: what Nod is doing, or what it is waiting on.

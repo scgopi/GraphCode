@@ -14,12 +14,14 @@ export interface Pending {
   isPersons?: boolean;
   /** Holds messages that each say who sent them. */
   isSigned?: boolean;
+  /** Sent, and not put into the queue: it goes as soon as it can, with all else that was sent, before the queue. */
+  isSent?: boolean;
+  /** When it was sent, never the same for two. In one turn they stand in this order. */
+  at?: number;
   /** Being changed by the person: it keeps its place and does not start. */
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
   carriesOn?: boolean;
-  /** The mail in `text`, where that holds several messages in one. */
-  holds?: Pending[];
   /** The agent may have seen it in a turn that failed or was cut. */
   isRepeated?: boolean;
 }
@@ -30,6 +32,7 @@ export interface Steer {
   attachments: NodAttachment[];
   fromNodeID?: string;
   fromOthers?: boolean;
+  at?: number;
 }
 
 /** The turn at work. */
@@ -42,6 +45,8 @@ export interface Current {
   heard?: string;
   /** The mail that waited and that the agent got in it. None of it is in `note` or `heard`. */
   mail?: Pending[];
+  /** The messages after it in the queue that went along in this turn. */
+  joined?: Pending[];
   /** What this process had spent when the run began, so a run keeps its cap over a restart. */
   costBaseline: number;
 }
@@ -56,6 +61,8 @@ export interface Waiting {
   current?: Current;
   /** The goal was being judged. */
   checking?: boolean;
+  /** The goal is not judged before a message comes. */
+  goalRests?: boolean;
   /** Nothing starts before the person says something. */
   paused?: boolean;
   lastRequest?: string;

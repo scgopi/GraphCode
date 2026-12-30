@@ -175,7 +175,7 @@ struct NodProgramTests {
     #expect(sent.value == [200])
     #expect(!store.state.restartOffer.isUnderWay)
     #expect(!store.state.isWriting)
-    await store.skipInFlightEffects()
+    await store.finish()
   }
 
   @Test func aMessageGoesOutAtOnceWhenTheChatMayNotBeStartedAgain() async {
@@ -199,7 +199,7 @@ struct NodProgramTests {
       #expect(sent.value == 1)
       #expect(asked.value == (isFinished ? 0 : 1))
       #expect(!store.state.restartOffer.isUnderWay)
-      await store.skipInFlightEffects()
+      await store.finish()
     }
   }
 

@@ -147,9 +147,9 @@ struct NodChatFeature {
     case hostNews(NodHostNews)
 
     case draftChanged(String)
-    /// ⏎ — waits for the running turn to end.
+    /// ⏎ — sent at once, into the running turn if there is one.
     case returnPressed
-    /// ⌘⏎ — lands at the next tool boundary without interrupting.
+    /// ⌘⏎ — a row in the queue, with a turn of its own once Nod is done.
     case commandReturnPressed
     /// esc — closes an open menu first, and only then stops Nod.
     case escapePressed
@@ -298,13 +298,13 @@ struct NodChatFeature {
         if let item = state.menu?.selected, !state.isWholeCommand {
           return .send(.menuItemChosen(item, alternate: false))
         }
-        return submit(&state, delivery: .queue)
+        return submit(&state, delivery: .steer)
 
       case .menuMoved, .menuItemChosen, .mentionsWanted, .mentionsSupplied, .filesRead:
         return menuAction(&state, action)
 
       case .commandReturnPressed:
-        return submit(&state, delivery: .steer)
+        return submit(&state, delivery: .queue)
 
       case .escapePressed:
         if state.forkMenuMessageID != nil {
@@ -329,7 +329,7 @@ struct NodChatFeature {
       case .messageSent(let text):
         state.shownVersions = [:]
         state.expectMessage()
-        return command(.send(.init(text: text, delivery: .queue)), state)
+        return command(.send(.init(text: text, delivery: .steer)), state)
 
       case .startFailed(let message):
         state.sendError = message
@@ -546,7 +546,7 @@ extension NodChatFeature {
       state.shownVersions = [:]
       state.dismissedFailure = state.transcript.failure
       state.expectMessage()
-      return command(.send(.init(text: Self.continueText, delivery: .queue)), state)
+      return command(.send(.init(text: Self.continueText, delivery: .steer)), state)
 
     case .noticeDismissed:
       if let failure = state.transcript.failure {

@@ -108,6 +108,20 @@ struct NodRenewalTests {
     queued.log.withValue { _ = $0.add("queueChanged", ["items": [[String: String]]()]) }
     #expect(await queued.renews())
 
+    for state in ["pageComing", "pageReady", "pageOpen"] {
+      let signingIn = Runtime()
+      func server(_ state: String) {
+        signingIn.log.withValue {
+          _ = $0.add("toolServers", ["servers": [["id": "s", "state": state]]])
+        }
+      }
+      server(state)
+      #expect(await !signingIn.renews())
+      #expect(await !signingIn.renews(.message))
+      server("needsSignIn")
+      #expect(await signingIn.renews())
+    }
+
     let command = Runtime()
     command.runsCommand.setValue(true)
     #expect(await !command.renews())

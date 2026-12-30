@@ -55,11 +55,14 @@ function chat(engine: FakeEngine, options: Partial<RuntimeOptions> & { root?: st
   const root = options.root ?? mkdtempSync(join(tmpdir(), "nod-level-"));
   const log = new EventLog(join(root, "events.jsonl"));
   const said: Said[] = [];
+  const records: NodEventRecord[] = [];
+  log.onRecord((record) => records.push(record));
+  const of = <T extends NodEventRecord["type"]>(type: T) => records.filter((r) => r.type === type) as Extract<NodEventRecord, { type: T }>[];
   log.onRecord((record) => record.type === "options" && said.push(record));
   const presence = new PresenceReporter(undefined, async () => {}, root);
   const runtime = new NodRuntime({ nodeID: "n", cwd: root, stateDir: root, loopType: "main", settings: { ...defaultSettings }, engine, log, presence, model: "full", ...options });
   const saved = () => JSON.parse(readFileSync(join(root, "conversation.json"), "utf8"));
-  return { runtime, root, said, saved };
+  return { runtime, root, said, saved, of };
 }
 
 const offers: Record<string, NodEffort[] | undefined> = { full: efforts, short: ["low", "medium", "high"], none: [], odd: ["low", "high"], silent: undefined };
@@ -196,10 +199,31 @@ describe("a chat", () => {
     const c = chat(engine);
     await c.runtime.start("go");
     await tick();
+    c.runtime.send("next", "queue");
     await c.runtime.stop();
     answer(efforts);
     await c.runtime.whenIdle();
-    expect(engine.sent).toEqual([]);
+    expect(engine.sent).toHaveLength(1);
+    expect(c.of("turnEnded").map(({ stopped }) => stopped === true)).toEqual([true, false]);
+    const said = c.of("userMessage").map(({ id }) => id);
+    expect(c.of("turnStarted").map(({ messageID }) => messageID)).toEqual(said);
+  });
+
+  test("a stop while it waits tells a loop's message once", async () => {
+    const engine = Object.assign(new LevelEngine(offers), { keepsMail: true, mailStartsTurn: true });
+    let answer = (_: NodEffort[]) => {};
+    engine.efforts = () => new Promise((resolve) => (answer = resolve));
+    const c = chat(engine);
+    await c.runtime.start();
+    await tick();
+    c.runtime.send("[graphcode] letter", "queue");
+    await tick();
+    await c.runtime.stop();
+    answer(efforts);
+    await c.runtime.whenIdle();
+    c.runtime.send("next", "steer");
+    await c.runtime.whenIdle();
+    expect(engine.turns.join(" ").split("letter")).toHaveLength(2);
   });
 
   test("closes at once while it waits, and keeps the message for the next start", async () => {

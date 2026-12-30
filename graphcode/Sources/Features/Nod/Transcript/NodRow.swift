@@ -78,6 +78,8 @@ struct NodRow: Equatable, Identifiable {
     case forked(NodForkMark)
     case compacted(NodShortened)
     case queued(NodEvent.UserMessage, afterTurn: Int?)
+    /// Said while Nod worked, by the person or a loop.
+    case sent(NodEvent.UserMessage, NodMarkdown)
     case afterTurn(Int)
     case sideMark(NodSideMark)
     case gitNote(NodGitNote)
@@ -233,7 +235,7 @@ final class NodRowBuilder {
           id: "earlier", turn: last.number, gap: NodTokens.Space.l,
           content: .note("An earlier version. Nod knows only the newest one.")))
     }
-    if !isEarlier { rows += queued(transcript) }
+    if !isEarlier { rows += queued(transcript, input.style) }
     starts = newStarts
     shownTurns = newShown
     let kept = header == self.header ? min(tail, count) : 0
@@ -321,15 +323,27 @@ final class NodRowBuilder {
     return rows
   }
 
-  private func queued(_ transcript: NodTranscript) -> [NodRow] {
-    var rows = transcript.forPerson.map { message in
+  private func sent(_ message: NodEvent.UserMessage, _ style: NodMarkdownStyle) -> NodRow.Content {
+    .sent(
+      message,
+      markdown(
+        "p." + message.id, message.text, style, isLive: false, keepsLineBreaks: true,
+        ink: NodInk.strong))
+  }
+
+  private func queued(_ transcript: NodTranscript, _ style: NodMarkdownStyle) -> [NodRow] {
+    let next = transcript.queued.filter { $0.id == transcript.beginsNext }
+    var rows = (next + transcript.forPerson).map { message in
       NodRow(
         id: "forPerson.\(message.id)", turn: .max, gap: NodTokens.Space.l,
-        content: .queued(message, afterTurn: nil))
+        content: transcript.isHeldBack(message)
+          ? .queued(message, afterTurn: nil) : sent(message, style))
     }
     // While a turn runs, what waits is shown on top of the message box.
     guard !transcript.isRunning, transcript.heldMessage == nil else { return rows }
-    for (index, message) in transcript.queued.enumerated() {
+    for (index, message) in transcript.queued.filter({ $0.id != transcript.beginsNext })
+      .enumerated()
+    {
       rows.append(
         NodRow(
           id: "queued.\(message.id)", turn: .max,
@@ -457,6 +471,9 @@ extension NodRowBuilder {
         made.add(
           id, gap: NodTokens.Space.m,
           .checklist(list, isFinished: !turn.isRunning, isOpen: isOpened(made.prefix + id)))
+        last = nil
+      case .item(.steer(let message)):
+        made.add(block.id, gap: NodTokens.Space.m, sent(message, style))
         last = nil
       case .item(let item):
         made.add(item.id, gap: last == nil ? 10 : NodTokens.Space.m, .item(item))

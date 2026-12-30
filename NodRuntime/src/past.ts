@@ -199,6 +199,9 @@ function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<stri
         break;
       case "queueChanged": {
         const left = new Set(event.items.map(({ id }) => id));
+        // These go along in a turn with the first one.
+        const joined = new Set(event.forPerson?.map(({ id }) => id));
+        queue = queue.filter((id) => !joined.has(id));
         // The first one may have left the queue for a turn that is logged only once its engine is awake.
         for (const id of isBusy ? queue : queue.slice(1)) if (!left.has(id)) withdrawn.add(id);
         for (const { id, text } of event.items) changed.set(id, text);

@@ -35,6 +35,7 @@ extension NodEvent: Codable {
     case .compacted: return "compacted"
     case .rewound: return "rewound"
     case .activity: return "activity"
+    case .toolServers: return "toolServers"
     case .failure: return "failure"
     case .unknown(let type): return type
     }
@@ -76,6 +77,7 @@ extension NodEvent: Codable {
     case "compacted": self = .compacted(try .init(from: decoder))
     case "rewound": self = .rewound(try .init(from: decoder))
     case "activity": self = .activity(try .init(from: decoder))
+    case "toolServers": self = .toolServers(try .init(from: decoder))
     case "failure": self = .failure(try .init(from: decoder))
     default: self = .unknown(type)
     }
@@ -118,6 +120,7 @@ extension NodEvent: Codable {
     case .compacted(let payload): try payload.encode(to: encoder)
     case .rewound(let payload): try payload.encode(to: encoder)
     case .activity(let payload): try payload.encode(to: encoder)
+    case .toolServers(let payload): try payload.encode(to: encoder)
     case .failure(let payload): try payload.encode(to: encoder)
     case .unknown: break
     }
@@ -169,6 +172,7 @@ extension NodCommand: Codable {
     case .undoEdits: return "undoEdits"
     case .stopCommand: return "stopCommand"
     case .startFresh: return "startFresh"
+    case .signInServer: return "signInServer"
     }
   }
 
@@ -201,6 +205,7 @@ extension NodCommand: Codable {
     case "undoEdits": self = .undoEdits(try .init(from: decoder))
     case "stopCommand": self = .stopCommand(try .init(from: decoder))
     case "startFresh": self = .startFresh
+    case "signInServer": self = .signInServer(try .init(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: NodTypeKey.type, in: try decoder.container(keyedBy: NodTypeKey.self),
@@ -232,6 +237,7 @@ extension NodCommand: Codable {
     case .editMessage(let payload): try payload.encode(to: encoder)
     case .undoEdits(let payload): try payload.encode(to: encoder)
     case .stopCommand(let payload): try payload.encode(to: encoder)
+    case .signInServer(let payload): try payload.encode(to: encoder)
     case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh: break
     }
   }

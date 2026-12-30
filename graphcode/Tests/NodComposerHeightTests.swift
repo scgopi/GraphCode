@@ -34,7 +34,7 @@ struct NodComposerHeightTests {
     @State var draft = ""
     var body: some View {
       NodComposerTextView(
-        text: $draft, placeholder: "", onReturn: {}, onSteer: {}, onEscape: {},
+        text: $draft, placeholder: "", onReturn: {}, onCommandReturn: {}, onEscape: {},
         onTab: { false }, maximumHeight: 115
       )
       .frame(width: 320)

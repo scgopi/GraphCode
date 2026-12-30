@@ -25,9 +25,11 @@ function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict,
   return { ...c, engine, model };
 }
 
+/** The script calls a server's tool at once, so its servers are up before the message. */
 async function go(c: ReturnType<typeof copilot>) {
-  await c.runtime.start("go");
-  await c.runtime.whenIdle();
+  await c.runtime.start();
+  await until(() => c.engine.serversComing.length === 0, 10_000);
+  await c.say("go");
   expect(c.of("failure")).toEqual([]);
 }
 
@@ -606,21 +608,39 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
   });
 });
 
-describe("the real Copilot and a stop", () => {
+describe("the real Copilot and what is sent to it", () => {
   test("mail that comes during a turn is there once after a stop", async () => {
     const c = copilot([shell("touch x.txt")], undefined, { permission: () => undefined }, { settings: { editsInWorktree: "reviewHunks" } });
     await c.runtime.start("go");
     await until(() => c.of("permissionAsked").length === 1, 30_000);
     c.runtime.send("[graphcode] letter-1", "queue");
     c.runtime.send("[graphcode] letter-2", "steer");
-    await c.runtime.stop();
-    await c.runtime.whenIdle();
-    const asked = c.model.requests.length;
-    expect(c.of("queueChanged").at(-1)).toMatchObject({ forPerson: [{ text: "[graphcode] letter-1" }, { text: "[graphcode] letter-2" }], waitsBecause: "stopped" });
     expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    const asked = c.model.requests.length;
+    await c.runtime.stop();
+    await until(() => c.model.requests.length > asked, 30_000);
+    await c.runtime.whenIdle();
     await c.say("next");
-    expect(c.model.requests.length).toBeGreaterThan(asked);
     const last = JSON.stringify(c.model.requests.at(-1));
     expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+    expect(c.of("turnEnded").map(({ stopped }) => stopped === true)).toEqual([true, false, false]);
+  }, 60_000);
+
+  test("what is sent while it only writes goes out in one turn, in order, each once", async () => {
+    const c = copilot(["one", "two"]);
+    await c.runtime.start("go");
+    await until(() => c.of("turnStarted").length === 1, 30_000);
+    for (let n = 1; n <= 9; n++) c.runtime.send(n % 3 === 0 ? `letter-${n}` : `[graphcode] letter-${n}`, "steer");
+    await c.runtime.whenIdle();
+    expect(c.of("turnEnded")).toHaveLength(2);
+    expect([...JSON.stringify(c.model.requests.at(-1)).matchAll(/letter-\d/g)].map(([word]) => word)).toEqual(Array.from({ length: 9 }, (_, index) => `letter-${index + 1}`));
+  }, 60_000);
+
+  test("what is sent while a tool runs reaches the model in the same turn", async () => {
+    const c = copilot([shell("true"), "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue"), "allowOnce") }, { settings: { editsInWorktree: "reviewHunks" } });
+    await go(c);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["use tabs", "letter"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
   }, 60_000);
 });

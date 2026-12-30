@@ -46,6 +46,7 @@ import {
   type NodPlanStep,
   type NodQueued,
   type NodQuestion,
+  type NodToolServer,
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
@@ -121,9 +122,13 @@ interface Kept {
   isCopy?: boolean;
   beginning?: string;
   instructions?: NodInstructions[];
+  putAwayServers?: string[];
 }
 
 const APPROVALS_MS = 10_000;
+/** In one turn, where several messages share it. */
+const MOST_TEXT = 64_000;
+const MOST_PICTURES = 10;
 const APPROVALS_LOOK_MS = 500;
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
@@ -148,8 +153,11 @@ export class NodRuntime {
   private instructionsNow?: NodInstructions[];
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
+  private lastSentAt = 0;
   /** What a turn begins with, until the agent gets it. */
   private opening?: Pending;
+  /** What the running turn began with. */
+  private begun?: { text: string; note?: string; messages: Pending[] };
   /** Mail that goes along with the next turn. */
   private forPerson: Pending[] = [];
   /** Mail the running turn brought to the agent. */
@@ -173,7 +181,10 @@ export class NodRuntime {
   private running?: Promise<void>;
   private busy = false;
   private stopRequested = false;
+  /** After a stop nothing goes on towards the goal by itself, until a message comes. */
+  private goalRests = false;
   private compactRequested = false;
+  private compacting?: { isStopped: boolean };
   private runFailed = false;
   private goalContinuations = 0;
   /** Set once the goal holds: later turns are follow-up chat, never sent back to the goal. */
@@ -221,6 +232,7 @@ export class NodRuntime {
   private settling?: Promise<void>;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
+  private readonly putAwayServers = new Set<string>();
   private plans = 0;
   private openPlan?: Plan;
   private lastPlanVersion?: number;
@@ -242,6 +254,7 @@ export class NodRuntime {
     if (options.resume) this.takeWaiting(readWaiting(options.stateDir));
     this.settings = options.currentSettings ?? (() => settings);
     options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
+    options.engine.onToolServers = (servers) => this.sayToolServers(servers);
     this.gate = new PermissionGate({
       settings: this.settings,
       auto: {
@@ -313,6 +326,7 @@ export class NodRuntime {
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
     this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
     this.level = resume ? kept.level : inherit?.fork?.effort;
@@ -344,6 +358,8 @@ export class NodRuntime {
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
+        isUnattended: this.unattended,
+        putAwayServers: this.putAwayServers,
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
@@ -381,7 +397,7 @@ export class NodRuntime {
     void presence.presence("idle");
     for (const { id, text, attachments, fromNodeID } of first) log.append({ type: "userMessage", id, text, delivery: "queue", attachments, fromNodeID });
     if (!this.options.resume && this.forPerson.length > 0) this.sayQueue();
-    if (this.options.resume && firstPrompt?.trim()) this.send(firstPrompt, "queue", [], "user");
+    if (this.options.resume && firstPrompt?.trim()) this.send(firstPrompt, "steer", [], "user");
     if (this.checking && this.queue.length === 0 && this.goal && !this.goalMet) void this.alone(() => this.checkAgain()).then(() => this.pump());
     else this.pump();
   }
@@ -391,7 +407,7 @@ export class NodRuntime {
     const said = prompt?.trim() ? prompt : inherit ? undefined : this.goal?.goal;
     return [
       ...(inherit ? [{ id: randomUUID(), text: inherit.text, attachments: inherit.attachments, origin: "handoff" as const, fromNodeID: inherit.fromNodeID, ...(inherit.kind === "fork" ? { isPersons: true } : {}) }] : []),
-      ...(said ? [{ id: randomUUID(), text: said, attachments: [], origin: "user" as const }] : []),
+      ...(said ? [{ id: randomUUID(), text: said, attachments: [], origin: "user" as const, isSent: !isCommand(said) }] : []),
     ];
   }
 
@@ -404,6 +420,7 @@ export class NodRuntime {
     this.current = waiting.current;
     this.checking = waiting.checking ?? false;
     this.paused = waiting.paused ?? false;
+    this.goalRests = waiting.goalRests ?? false;
     this.lastRequest = waiting.lastRequest ?? "";
     // A goal that was changed since has not been met.
     if (waiting.goalMet && waiting.goalMet.goal === this.options.goal) {
@@ -429,12 +446,17 @@ export class NodRuntime {
     const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
     this.note = [this.note, told && isKnown ? `[graphcode] You may have seen this already, before a restart:\n${told}` : told].filter(Boolean).join("\n\n") || undefined;
     this.runCostBaseline = cut.costBaseline - past.costUSD;
-    if (!isBegun) this.queue.unshift(...(isMailKept ? [] : [cut.message]));
+    const joined = cut.joined ?? [];
+    const asked = [...(isMailKept ? [] : [cut.message]), ...joined];
+    if (!isBegun) this.queue.unshift(...asked);
     else if (isSameConversation && !this.options.sideChat && !this.options.engine.waitsForPerson && !cut.message.carriesOn) {
       const { text, attachments } = cut.message;
-      const asked = [isOthers(cut.message) ? signed(text, true) : text, cut.heard].filter(Boolean).join("\n\n");
-      this.queue.unshift({ text: carryOnText(asked), attachments, origin: "steer", carriesOn: true });
-    } else this.paused = !this.unattended;
+      const [said, sent] = joined.length > 0 ? [this.inOne(asked), pictures(asked)] : [isOthers(cut.message) ? signed(text, true) : text, attachments];
+      this.queue.unshift({ text: carryOnText([said, cut.heard].filter(Boolean).join("\n\n")), attachments: sent, origin: "steer", carriesOn: true });
+    } else {
+      if (joined.length > 0) this.queue.unshift(...asked.map(asRepeated));
+      this.paused = !this.unattended;
+    }
   }
 
   /** Resolves once no turn is running and nothing is queued. */
@@ -459,6 +481,11 @@ export class NodRuntime {
         return;
       case "forgetPermission":
         this.gate.forget(command.kind, command.subject);
+        return;
+      case "signInServer":
+        if (!this.options.engine.signInServer) throw new Error("this engine signs in to no server");
+        this.options.engine.signInServer(command.id, command.step);
+        this.writeConversation();
         return;
       case "runPlan":
         this.runPlan(command);
@@ -587,7 +614,7 @@ export class NodRuntime {
       this.pump();
       throw error;
     }
-    this.send(text, "queue", attachments, "user", undefined, { isNext: true });
+    this.send(text, "steer", attachments, "user", undefined, { isNext: true });
   }
 
   /** Answers at once: writing the summary takes longer than anybody waits for a command. */
@@ -706,11 +733,16 @@ export class NodRuntime {
     const { log } = this.options;
     const { insteadOf } = place;
     const id = randomUUID();
+    this.lastSentAt = Math.max(Date.now(), this.lastSentAt + 1);
+    // A message that is sent again takes the place of the old one, before all that came since.
+    const at = place.isNext ? 0 : this.lastSentAt;
     const { waitsForPerson, keepsMail } = this.options.engine;
     const isPersons = insteadOf?.isPersons;
     const isMessageFromOthers = !isPersons && isFromOthers(text, fromNodeID);
-    if (isMessageFromOthers && keepsMail && !this.busy && !insteadOf) {
-      this.forPerson.push({ id, text, attachments, origin: "mail", ...(fromNodeID ? { fromNodeID } : {}) });
+    this.goalRests = false;
+    if (isMessageFromOthers) this.mailStarts.messageCame();
+    if (isMessageFromOthers && keepsMail && (!this.busy || this.opening) && !insteadOf) {
+      this.forPerson.push({ id, text, attachments, origin: "mail", isSent: true, at, ...(fromNodeID ? { fromNodeID } : {}) });
       try {
         this.writeConversation();
       } catch (error) {
@@ -722,8 +754,11 @@ export class NodRuntime {
       else this.pump();
       return;
     }
-    if (isMessageFromOthers && waitsForPerson && this.busy) delivery = "steer";
-    const steers = delivery === "steer" && this.busy;
+    // What comes while the turn opens still begins with it, and a command has to stand at the beginning.
+    const isSent = (delivery === "steer" || isMessageFromOthers) && !isCommand(text);
+    const steers = isSent && this.busy && !this.opening;
+    // The app makes no row in the queue of what was sent.
+    delivery = isSent && (this.running || this.paused) ? "steer" : "queue";
     if (!isMessageFromOthers) this.mailStarts.personSpoke();
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
@@ -731,10 +766,11 @@ export class NodRuntime {
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
     const isAnswer = this.paused && !isMessageFromOthers;
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
-    if (steers) this.steerBuffer.push({ id, text, attachments, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
+    if (steers) this.steerBuffer.push({ id, text, attachments, at, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
-      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}), ...(isPersons ? { isPersons } : {}) };
+      const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}), ...(isPersons ? { isPersons } : {}), ...(isSent ? { isSent, at } : {}) };
       if (isNext) this.queue.unshift(pending);
+      else if (isSent) this.queue.splice(this.beforeRows, 0, pending);
       else this.queue.push(pending);
       if (isNext) this.paused = false;
     }
@@ -752,6 +788,11 @@ export class NodRuntime {
     if (steers) return;
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
+  }
+
+  private get beforeRows(): number {
+    const row = this.queue.findIndex(isRow);
+    return row < 0 ? this.queue.length : row;
   }
 
   /** Takes the mail that no turn gets any more out of what was meant for the running one. */
@@ -772,11 +813,33 @@ export class NodRuntime {
     return this.paused || this.openPlan ? "waitsForAnswer" : this.mailStarts.hindrance;
   }
 
-  /** The newest mail begins the turn, and the rest goes along with it. */
+  /** Waiting mail begins the turn: the newest that fits in it, and what came before goes along. */
   private callMail(): boolean {
     if (this.forPerson.length === 0 || this.mailHindrance) return false;
-    this.queue.push(this.forPerson.pop()!);
+    this.queue.unshift(...this.forPerson.splice(Math.max(1, thatFit(this.forPerson)) - 1, 1));
     return true;
+  }
+
+  /** What was sent goes before the rows of the queue. */
+  private hasNext(): boolean {
+    const [next] = this.queue;
+    return (next !== undefined && !isRow(next)) || this.callMail() || next !== undefined;
+  }
+
+  /** What was sent as well and could not go into a running turn, the oldest first. */
+  private takeAlong(first: Pending): { mail: Pending[]; joined: Pending[] } {
+    const alone = this.queue.findIndex(({ isSent }) => !isSent);
+    const sent = !first.isSent ? [] : alone < 0 ? this.queue : this.queue.slice(0, alone);
+    const waiting = this.forPerson.filter((one) => one !== first);
+    const all = inOrder([...waiting, ...sent]);
+    // Mail that begins no turn itself goes along whatever its size, or it would never go.
+    const least = !this.options.engine.mailStartsTurn && waiting.includes(all[0]!) ? 1 : 0;
+    const taken = new Set(all.slice(0, Math.max(least, thatFit(all, [first]))));
+    return { mail: inOrder(waiting.filter((one) => taken.has(one))), joined: sent.filter((one) => taken.has(one)) };
+  }
+
+  private inOne(messages: Pending[]): string {
+    return messages.map((one) => repeated(one, signed(steerText(one, this.options.cwd), isOthers(one)))).join("\n\n");
   }
 
   /** A note for the agent at its next tool boundary, without a user-message echo. */
@@ -788,36 +851,34 @@ export class NodRuntime {
   }
 
   private queueLeftoverSteers(): void {
-    if (this.options.engine.keepsMail && this.keepMail() && this.started) this.sayQueue();
+    const hasMail = this.options.engine.keepsMail === true && this.keepMail();
     const leftover = this.steerBuffer.splice(0);
-    if (leftover.length === 0) return;
-    this.queue.unshift({
-      text: together(leftover),
-      ...(needNames(leftover) ? { isSigned: true } : {}),
-      attachments: leftover.flatMap((s) => s.attachments),
-      origin: "steer",
-      ...(needNames(leftover) ? { holds: leftover.filter(({ fromOthers }) => fromOthers).map(asMail) } : {}),
-    });
+    const messages = leftover.filter(({ id }) => id).map(asQueue);
+    const notes = leftover.filter(({ id }) => !id).map(({ text }) => text).join("\n\n");
+    if (notes && (messages.length > 0 || this.stopRequested)) this.addNote(notes);
+    else if (notes) this.queue.unshift({ text: notes, attachments: [], origin: "steer" });
+    this.queue.unshift(...messages);
+    // Once for all of them, or they would trade places in the chat.
+    if ((hasMail || messages.length > 0) && this.started) this.sayQueue();
   }
 
   async stop(): Promise<void> {
-    const hadQueue = this.queue.some((q) => q.id);
-    const { keepsMail } = this.options.engine;
-    const unread = this.opening && !keepsMail ? [this.opening, ...this.queue] : this.queue;
+    const { opening } = this;
     this.opening = undefined;
-    this.forPerson.push(...unread.flatMap((message) => message.holds ?? (isOthers(message) ? [message] : [])));
-    this.mailStarts.stopped();
-    this.queue = [];
-    const hadMail = this.keepMail();
-    this.steerBuffer = [];
+    this.stopRequested = this.busy;
+    this.goalRests = true;
+    // The stop is for the message that was to begin the turn. One of another loop goes along with the next.
+    if (opening && this.forPerson.every((one) => one === opening)) this.mailStarts.stopped();
+    if (opening && isOthers(opening) && !this.forPerson.includes(opening)) this.forPerson.push(opening);
+    this.queue = this.queue.filter(({ origin }) => origin !== "goalCheck").filter((message) => message !== opening || !isOthers(message));
     this.paused = false;
     this.current = undefined;
-    if (hadQueue || hadMail) this.sayQueue();
+    if (opening) this.sayQueue();
     else this.writeConversation();
-    if (this.isStartingFresh) await this.options.engine.interrupt();
-    if (!this.busy) return;
-    this.stopRequested = true;
-    await this.interruptTurn();
+    if (this.compacting) this.compacting.isStopped = true;
+    if (this.isStartingFresh || (this.compacting && !this.busy)) await this.options.engine.interrupt();
+    if (this.busy) await this.interruptTurn();
+    else this.pump();
   }
 
   private async interruptTurn(): Promise<void> {
@@ -832,7 +893,8 @@ export class NodRuntime {
     this.closed = true;
     this.mailStarts.end();
     this.closing.resolve();
-    if (this.busy) await this.interruptTurn();
+    if (this.compacting) this.compacting.isStopped = true;
+    if (this.busy || this.compacting) await this.interruptTurn();
     await this.running;
     await this.options.engine.close();
     await this.options.presence.presence("absent");
@@ -840,18 +902,21 @@ export class NodRuntime {
 
   private pump(): void {
     if (this.running || this.closed || !this.started || this.paused) return;
-    if (this.queue.length === 0 && !this.callMail()) return;
-    if (this.queue[0]!.held) return;
+    if (!this.hasNext() || this.queue[0]!.held) return;
     this.running = (async () => {
+      let stopped: Pending | undefined;
       // A message being changed keeps its place, so what is behind it waits too.
-      while (!this.closed && (this.queue.length > 0 || this.callMail()) && !this.queue[0]!.held) {
+      while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
         if (this.settling) {
+          const first = this.queue[0]!;
+          this.opening = first;
           await Promise.race([this.settling, this.closing.promise]);
+          if (!this.opening) stopped = first;
           continue;
         }
         const next = this.queue.shift()!;
-        await this.runTurn(next);
+        await this.runTurn(next, next === stopped);
       }
       this.running = undefined;
       if (!this.closed) void this.options.presence.presence(this.openPlan ? "awaitingInput" : "idle");
@@ -859,7 +924,7 @@ export class NodRuntime {
     })();
   }
 
-  private async runTurn(pending: Pending): Promise<void> {
+  private async runTurn(pending: Pending, isStopped = false): Promise<void> {
     const { log, presence, engine } = this.options;
     if (pending.origin !== "goalCheck" && pending.origin !== "steer") {
       this.runCostBaseline = this.costSoFar;
@@ -869,7 +934,7 @@ export class NodRuntime {
     this.turn += 1;
     const turn = this.turn;
     this.busy = true;
-    this.stopRequested = false;
+    this.stopRequested = isStopped;
     this.recentTools = [];
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
@@ -887,23 +952,33 @@ export class NodRuntime {
     const isSent = isReached && !this.stopRequested;
     this.opening = undefined;
     const ownNote = this.note;
-    const mail = this.forPerson.filter((one) => one !== pending);
-    const note = [ownNote, ...mail.map((one) => repeated(one, signed(steerText(one, this.options.cwd), true)))].filter(Boolean).join("\n\n") || undefined;
+    const { mail, joined } = isSent ? this.takeAlong(pending) : { mail: [], joined: [] };
+    const waiting = this.forPerson.filter((one) => one !== pending && !mail.includes(one));
+    const all = inOrder([...mail, pending, ...joined]);
+    const isShared = pending.isSent === true && all.length > 1;
+    const note = [ownNote, isShared ? undefined : this.inOne(mail)].filter(Boolean).join("\n\n") || undefined;
     if (isSent) {
-      this.delivered = this.forPerson;
-      this.forPerson = [];
+      this.queue = this.queue.filter((one) => !joined.includes(one));
+      this.delivered = isStartedByMail ? inOrder([...mail, pending]) : mail;
+      this.forPerson = waiting;
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
     const isNods = pending.origin === "goalCheck" || pending.carriesOn;
     const needsName = !isNods && !pending.isSigned && pending.text !== "" && (!isHuman || holdsSigned(note));
-    const message = repeated(pending, needsName ? signed(pending.text, !isHuman) : pending.text);
+    const message = isShared ? this.inOne(all) : repeated(pending, needsName ? signed(pending.text, !isHuman) : pending.text);
     const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, message].filter(Boolean).join("\n\n");
     if (isSent) this.handedOver.set(text, [...this.delivered]);
+    this.begun = isSent ? { text, note: ownNote, messages: isStartedByMail ? joined : [pending, ...joined] } : undefined;
     this.writeConversation();
-    log.append({ type: "turnStarted", turn, origin: pending.origin, ...(pending.id ? { messageID: pending.id } : {}) });
+    if (isShared) this.logQueue(this.queueItems(), all);
+    // The app shows the named one first.
+    const messageID = isShared ? all[0]!.id : pending.id;
+    log.append({ type: "turnStarted", turn, origin: pending.origin, ...(messageID ? { messageID } : {}) });
+    // The app put all that waited into the turn that began.
+    if (isSent && (waiting.length > 0 || this.queue.some((message) => message.isSent))) this.logQueue();
     if (approvalProblem) log.append({ type: "failure", kind: "engineError", message: approvalProblem });
     void presence.presence("busy");
 
@@ -911,7 +986,7 @@ export class NodRuntime {
     // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
-      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, pending.attachments, this.callbacks(turn));
+      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
@@ -923,14 +998,19 @@ export class NodRuntime {
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
     if (result.failure && !isCut) {
       this.fail(result.failure);
-      this.mailStarts.failed(result.failure);
+      if (!this.stopRequested || result.failure.usedUp) this.mailStarts.failed(result.failure);
     } else if (!isCut && isSent && !result.interrupted) this.mailStarts.succeeded();
     if (!isSent && !isCut) {
       const unseen = this.stopRequested || isStartedByMail ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
       this.note = [this.note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
+    const isComingAgain = result.failure !== undefined && !isCut && !this.stopRequested && joined.length > 0;
+    if (isComingAgain) {
+      const again = joined.map(asRepeated);
+      this.queue.unshift(...again);
+    }
     // The start of the turn took it off the list on screen.
-    if (!isCut && this.forPerson.length > 0) this.sayQueue();
+    if (!isCut && (isComingAgain || this.forPerson.length > 0)) this.sayQueue();
 
     // A cut turn keeps its own in `current`.
     this.delivered = [];
@@ -939,7 +1019,7 @@ export class NodRuntime {
     if (mark !== undefined) this.marks.set(turn, mark);
     this.queueLeftoverSteers();
     const checksGoal = () =>
-      this.goal !== undefined && !this.goalMet && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
+      this.goal !== undefined && !this.goalMet && !this.goalRests && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
     if (!isCut) {
       this.current = undefined;
       this.checking = checksGoal();
@@ -1000,6 +1080,7 @@ export class NodRuntime {
     const verdict = await goal.check(turn, { lastMessage, toolResults: this.recentTools.slice(-20) });
     if (this.closed && !verdict.met) return;
     this.checking = false;
+    if (this.goalRests && !verdict.met) return this.writeConversation();
     if (verdict.met) {
       this.holdGoal();
       return;
@@ -1018,13 +1099,16 @@ export class NodRuntime {
   private async compactNow(): Promise<void> {
     const { engine, log } = this.options;
     const throughTurn = this.turn;
+    const compacting = { isStopped: false };
+    this.compacting = compacting;
     let compacted = false;
     const callbacks = { ...this.callbacks(this.turn), compacted: () => (compacted = true) };
     const result = await engine.compact(callbacks).catch((error) => ({
       lastMessage: "",
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
-    if (result.failure) this.fail(result.failure);
+    if (this.compacting === compacting) this.compacting = undefined;
+    if (result.failure && !compacting.isStopped) this.fail(result.failure);
     if (compacted && throughTurn > 0) {
       this.marks.clear();
       log.append({ type: "compacted", fromTurn: 1, throughTurn });
@@ -1105,24 +1189,42 @@ export class NodRuntime {
       notTaken: (text, isSure) => {
         if (!this.options.engine.keepsMail) {
           // A cut turn has it in `current`, and is taken up with it.
-          if (!this.closed || !this.current) this.addNote(text);
+          if (this.closed && this.current) return;
+          if (text !== this.begun?.text) {
+            const messages = this.handedOver.get(text) ?? [];
+            this.handedOver.delete(text);
+            if (messages.length === 0) return this.addNote(text);
+            this.queue.unshift(...messages);
+            this.sayQueue();
+            return;
+          }
+          this.note = [this.begun.note, this.note].filter(Boolean).join("\n\n") || undefined;
+          this.forPerson.push(...this.delivered.splice(0), ...this.begun.messages.filter(isOthers));
+          this.writeConversation();
           return;
         }
-        const mail = (this.handedOver.get(text) ?? []).filter((one) => this.delivered.includes(one));
-        if (mail.length === 0) return;
+        const messages = (this.handedOver.get(text) ?? []).filter((one) => !isOthers(one) || this.delivered.includes(one));
+        this.handedOver.delete(text);
+        if (messages.length === 0) return;
+        const mail = messages.filter(isOthers);
         for (const one of mail) this.delivered.splice(this.delivered.indexOf(one), 1);
-        this.forPerson.push(...(isSure ? mail : mail.map(asRepeated)));
-        this.writeConversation();
+        const again = isSure ? messages : messages.map(asRepeated);
+        this.forPerson.push(...again.filter(isOthers));
+        this.queue.unshift(...again.filter((one) => !isOthers(one)));
+        this.sayQueue();
       },
       takeSteer: () => {
+        // What the agent has not got before a stop goes out after it.
+        if (this.stopRequested) return undefined;
         const steers = this.steerBuffer.splice(0);
         const isHuman = !steers.some(({ fromOthers }) => fromOthers);
-        const mail = this.options.engine.keepsMail ? steers.filter(({ fromOthers }) => fromOthers).map(asMail) : [];
+        const messages = steers.filter(({ id }) => id).map((steer) => (steer.fromOthers ? asMail(steer) : asQueue(steer)));
+        const mail = this.options.engine.keepsMail ? messages.filter(isOthers) : [];
         this.delivered.push(...mail);
         const text = together(steers.map((steer) => ({ ...steer, text: steerText(steer, this.options.cwd) })));
         if (!text) return undefined;
         const said = `${isHuman ? "The human steered while you worked: " : "This came in while you worked:\n\n"}${text}`;
-        this.handedOver.set(said, mail);
+        this.handedOver.set(said, messages);
         if (this.current) {
           const { waitsForPerson, keepsMail } = this.options.engine;
           const heard = keepsMail ? undefined : waitsForPerson ? together(steers.filter(({ fromOthers }) => fromOthers)) : said;
@@ -1329,6 +1431,7 @@ export class NodRuntime {
     this.lastPlanVersion = undefined;
     if (mode === "here") {
       this.mailStarts.personSpoke();
+      this.goalRests = false;
       const text = approvedPlan(steps);
       this.lastRequest = text;
       this.goalContinuations = 0;
@@ -1410,9 +1513,14 @@ export class NodRuntime {
       ...(this.levels ? { levels: this.levels } : {}),
       ...(this.pickedLevel ? { pickedLevel: this.pickedLevel } : {}),
       commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
-        (c) => c !== "setMode" || !this.unattended,
+        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined),
       ),
     });
+  }
+
+  private sayToolServers(servers: NodToolServer[]): void {
+    if (this.closed) return;
+    this.options.log.append({ type: "toolServers", servers });
   }
 
   private queued(id: string): Pending {
@@ -1422,7 +1530,7 @@ export class NodRuntime {
   }
 
   private queueItems(): NodQueued[] {
-    return this.queue.flatMap((q) => (q.id ? [{ id: q.id, text: q.text, attachments: q.attachments, held: q.held === true }] : []));
+    return this.queue.filter(isRow).map(asQueued);
   }
 
   private sayQueue(): void {
@@ -1430,10 +1538,11 @@ export class NodRuntime {
     this.logQueue();
   }
 
-  private logQueue(items = this.queueItems()): void {
-    const forPerson = this.forPerson.map(({ id, text, attachments }) => ({ id: id!, text, attachments, held: false }));
+  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent }) => isSent)])): void {
+    const forPerson = goesAlong.map(asQueued);
     const { keepsMail, mailStartsTurn } = this.options.engine;
-    const waitsBecause = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
+    const hindrance = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
+    const waitsBecause = hindrance === "stopped" ? undefined : hindrance;
     this.options.log.append({ type: "queueChanged", items, ...(keepsMail || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
   }
 
@@ -1604,6 +1713,7 @@ export class NodRuntime {
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
         ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
+        ...(Array.isArray(saved.putAwayServers) ? { putAwayServers: saved.putAwayServers.filter((id): id is string => typeof id === "string") } : {}),
       };
     } catch {
       return {};
@@ -1627,6 +1737,7 @@ export class NodRuntime {
       ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
       ...(forPerson.length > 0 ? { forPerson } : {}),
       ...(this.mailStarts.saved ? { mail: this.mailStarts.saved } : {}),
+      ...(this.goalRests ? { goalRests: true } : {}),
       ...(this.current ? { current: this.current } : {}),
       ...(this.checking ? { checking: true } : {}),
       ...(this.paused ? { paused: true } : {}),
@@ -1645,6 +1756,7 @@ export class NodRuntime {
       ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
+      ...(this.putAwayServers.size > 0 ? { putAwayServers: [...this.putAwayServers] } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
       ...(this.instructions ? { instructions: this.instructions } : {}),
@@ -1658,7 +1770,11 @@ function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
   return fromNodeID !== undefined || isMail(text);
 }
 
-const asMail = ({ id, text, attachments, fromNodeID }: Steer): Pending => ({ id, text, attachments, origin: "mail", ...(fromNodeID ? { fromNodeID } : {}) });
+const asMail = ({ id, text, attachments, fromNodeID, at }: Steer): Pending => ({ id, text, attachments, origin: "mail", isSent: true, at, ...(fromNodeID ? { fromNodeID } : {}) });
+
+const asQueue = (steer: Steer): Pending => ({ ...asMail(steer), origin: "queue" });
+
+const asQueued = ({ id, text, attachments, held }: Pending): NodQueued => ({ id: id!, text, attachments, held: held === true });
 
 const asRepeated = (mail: Pending): Pending => ({ ...mail, isRepeated: true });
 
@@ -1666,6 +1782,23 @@ const repeated = ({ isRepeated }: Pending, text: string): string => (isRepeated 
 
 function isOthers({ text, fromNodeID, isPersons }: Pending): boolean {
   return !isPersons && isFromOthers(text, fromNodeID);
+}
+
+const inOrder = (messages: Pending[]): Pending[] => messages.toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0));
+
+/** The person put it into the queue. */
+const isRow = ({ id, isSent }: Pending): boolean => id !== undefined && !isSent;
+
+/** `/review this`, and not a path. The app has the same rule in `NodSlashCommand.begins`. */
+const isCommand = (text: string): boolean => /^\s*\/[A-Za-z][A-Za-z0-9:_.-]*(\s|$)/.test(text);
+
+const pictures = (messages: Pending[]): NodAttachment[] => messages.flatMap(({ attachments }) => attachments.filter(({ kind }) => kind === "image"));
+
+/** How many of them, from the first on, go into one turn with what is in it already. */
+function thatFit(messages: Pending[], before: Pending[] = []): number {
+  const isTooMuch = (all: Pending[]) => all.reduce((length, { text }) => length + text.length, 0) > MOST_TEXT || pictures(all).length > MOST_PICTURES;
+  const end = messages.findIndex((_, index) => isTooMuch([...before, ...messages.slice(0, index + 1)]));
+  return end < 0 ? messages.length : end;
 }
 
 function approvedPlan(steps: NodPlanStep[]): string {

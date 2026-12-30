@@ -56,6 +56,49 @@ struct NodChatRenderTests {
       NodChatPaneView(store: store(.monetization), projectName: "graphcode"))
   }
 
+  @Test(arguments: [
+    "sent-1-during-a-tool", "sent-2-while-it-writes", "sent-3-two-quickly", "sent-4-of-a-loop",
+    "sent-5-beside-the-queue", "sent-6-a-loop-between-two",
+  ])
+  func whatIsSentLooksSent(_ name: String) async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-90))
+    log.session()
+    log.user("Block the export once the usage cap is reached.", id: "u1")
+    log.turn(1)
+    log.say("I'll look at how the export counts usage first.", turn: 1, id: "a1")
+    log.pass(20)
+    if name == "sent-2-while-it-writes" {
+      log.say(
+        "The export route reads the counter before it writes the file, so", turn: 1, id: "a2",
+        final: false)
+    } else {
+      log.tool("b1", turn: 1, tool: "Bash", title: "swift test --filter UsageCap", status: nil)
+    }
+    if name == "sent-4-of-a-loop" {
+      log.user(
+        "[graphcode] Pricing: the free tier is 50 exports a month now.", id: "m1",
+        delivery: "steer")
+    } else {
+      log.user("Use the **fixture clock**, not `Date()`.", id: "s1", delivery: "steer")
+    }
+    if name == "sent-6-a-loop-between-two" {
+      log.user(
+        "[graphcode] Pricing: the free tier is 50 exports a month now.", id: "m1",
+        delivery: "steer")
+      log.user("Name the tier in the error text.", id: "s2", delivery: "steer")
+    }
+    if name == "sent-3-two-quickly" {
+      log.user("And keep the old error text.", id: "s2", delivery: "steer")
+    }
+    if name == "sent-5-beside-the-queue" {
+      log.user("Then write the release note.", id: "q1")
+      log.user("Then open the pull request.", id: "q2")
+    }
+    try await render(
+      name, width: 900, height: 620,
+      NodChatPaneView(store: store(log), projectName: "graphcode"))
+  }
+
   private func answer(_ text: String, final: Bool = true) -> NodLog {
     var log = NodLog(startingAt: Date().addingTimeInterval(-12))
     log.session()
