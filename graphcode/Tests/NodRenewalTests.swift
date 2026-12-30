@@ -50,7 +50,7 @@ struct NodRenewalTests {
             )
           },
           process: { _ in self.process.value },
-          runsCommand: { _ in self.runsCommand.value },
+          runsCommand: { _, _ in self.runsCommand.value },
           isShortOfMemory: { self.isShortOfMemory.value },
           sayNotBack: { _ in self.told.withValue { $0 += 1 } },
           pause: .milliseconds(1)))
@@ -121,7 +121,7 @@ struct NodRenewalTests {
     hands.chat = { _ in .init(fold: NodSessionFold(records: runtime.log.value.records)) }
     hands.process = { _ in 100 }
     hands.isShortOfMemory = { false }
-    hands.runsCommand = { _ in
+    hands.runsCommand = { _, _ in
       runtime.log.withValue { $0.turn(1) }
       return false
     }
@@ -174,10 +174,98 @@ struct NodRenewalTests {
     #expect(runtime.steps.value.isEmpty)
   }
 
-  @Test func whatRunsBelowTheEngineIsACommand() {
-    #expect(!NodRenewal.runsCommand(below: 10, in: "   10     1\n   11    10\n   20     1\n"))
-    #expect(NodRenewal.runsCommand(below: 10, in: "   10     1\n   11    10\n   12    11\n"))
-    #expect(!NodRenewal.runsCommand(below: 10, in: "   21    20\n   22    21\n   11    10\n"))
+  /// A log whose only turn uses tools from 100 to 200 seconds after `start`.
+  private static let start = Date(timeIntervalSince1970: 1_790_000_000)
+  private func toolTurn(resumedInPlace: Bool = false) throws -> NodSessionFold {
+    var fold = NodSessionFold()
+    var lines = [
+      (
+        0,
+        #""type":"sessionStarted","engine":"codex","model":"m","conversationID":"c","resumed":false"#
+      ),
+      (90, #""type":"turnStarted","turn":1,"origin":"user""#),
+      (100, #""type":"toolCall","turn":1,"callID":"t","tool":"Bash","title":"Serve""#),
+      (110, #""type":"toolResult","callID":"t","status":"ok","summary":"goes on""#),
+      (
+        200, #""type":"turnEnded","turn":1,"filesChanged":0,"added":0,"removed":0,"summary":"Done""#
+      ),
+    ]
+    if resumedInPlace {
+      lines.append(
+        (
+          300,
+          #""type":"sessionStarted","engine":"codex","model":"m","conversationID":"d","resumed":false,"sameRun":true"#
+        ))
+    }
+    for (index, (seconds, words)) in lines.enumerated() {
+      let at = ISO8601DateFormatter().string(from: Self.start + TimeInterval(seconds))
+      let line = #"{"v":1,"seq":\#(index + 1),"at":"\#(at)",\#(words)}"#
+      fold.apply(
+        try NodProtocol.makeDecoder().decode(NodEventRecord.self, from: Data(line.utf8)))
+    }
+    return fold
+  }
+
+  @Test func aToolServerIsNoCommandAndWhatBeganWithTheToolsIsOne() throws {
+    func runs(_ begun: TimeInterval..., in fold: NodSessionFold? = nil) throws -> Bool {
+      let all = [
+        NodRenewal.Running(process: 10, parent: 1, begunAt: Self.start),
+        .init(process: 11, parent: 10, begunAt: Self.start + 150),
+        .init(process: 12, parent: 11, begunAt: Self.start + 2),
+        .init(process: 90, parent: 1, begunAt: Self.start + 150),
+      ]
+      let below = begun.enumerated().map {
+        NodRenewal.Running(
+          process: Int32(20 + $0.offset), parent: $0.offset == 0 ? 11 : 12,
+          begunAt: Self.start + $0.element)
+      }
+      return NodRenewal.runsCommand(below: 10, try fold ?? toolTurn(), among: all + below)
+    }
+    #expect(try !runs())
+    #expect(try !runs(1, 95))
+    #expect(try !runs(400))
+    #expect(try runs(99.5))
+    #expect(try runs(180))
+    #expect(try runs(200.9))
+    #expect(try runs(1, 120))
+    #expect(try runs(120, in: toolTurn(resumedInPlace: true)))
+    #expect(NodRenewal.runsCommand(below: 10, try toolTurn(), among: nil))
+  }
+
+  /// Real programs: a runtime, its engine, and below that a tool server.
+  @Test func aRealServerBelowTheEngineIsToldFromACommandBesideIt() async throws {
+    let runtime = Process()
+    let input = Pipe()
+    runtime.executableURL = URL(fileURLWithPath: "/bin/sh")
+    runtime.arguments = [
+      "-c", "/bin/sh -c '/bin/sleep 60 & read line; /bin/sleep 61 & read line; kill %1 %2'; exit 0",
+    ]
+    runtime.standardInput = input
+    try runtime.run()
+    defer {
+      try? input.fileHandleForWriting.close()
+      runtime.waitUntilExit()
+    }
+    func below() -> [NodRenewal.Running] {
+      let all = NodRenewal.running() ?? []
+      let engines = all.filter { $0.parent == runtime.processIdentifier }.map(\.process)
+      return all.filter { engines.contains($0.parent) }
+    }
+    func until(_ count: Int) async throws {
+      for _ in 0..<200 where below().count != count { try await Task.sleep(for: .milliseconds(20)) }
+      try #require(below().count == count)
+    }
+    try await until(1)
+    try await Task.sleep(for: .seconds(3))
+    var log = NodLog(startingAt: Date() - 2)
+    log.turn(1)
+    log.tool("t", turn: 1, tool: "Bash", title: "Serve", status: "ok", summary: "goes on")
+    log.endTurn(1)
+    let fold = NodSessionFold(records: log.records)
+    #expect(!NodRenewal.runsCommand(below: runtime.processIdentifier, fold))
+    try input.fileHandleForWriting.write(contentsOf: Data("\n".utf8))
+    try await until(2)
+    #expect(NodRenewal.runsCommand(below: runtime.processIdentifier, fold))
   }
 
   @Test func writingCountsOnlyWhileItsAppIsThere() throws {

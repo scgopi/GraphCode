@@ -59,7 +59,9 @@ public actor NodRenewal {
     var process: @Sendable (UUID) -> Int32? = {
       NodRenewal.process(behind: NodRuntimeLocator.controlSocket(forNodeID: $0).path)
     }
-    var runsCommand: @Sendable (Int32) async -> Bool = { await NodRenewal.runsCommand(below: $0) }
+    var runsCommand: @Sendable (Int32, NodSessionFold) -> Bool = {
+      NodRenewal.runsCommand(below: $0, $1)
+    }
     var isShortOfMemory: @Sendable () -> Bool = { NodRenewal.isShortOfMemory }
     var sayNotBack: @Sendable (UUID) -> Void = {
       NodRenewal.sayNotBack(in: NodRuntimeLocator.eventsFile(forNodeID: $0))
@@ -98,7 +100,7 @@ public actor NodRenewal {
   ) async -> Bool {
     guard let installed = await hands.installed(), tried[nodeID] != installed,
       isDue(nodeID, installed, reason), !hands.isShortOfMemory(),
-      let earlier = hands.process(nodeID), await !hands.runsCommand(earlier),
+      let earlier = hands.process(nodeID), !hands.runsCommand(earlier, hands.chat(nodeID).fold),
       // A turn may have begun since.
       isDue(nodeID, installed, reason)
     else { return false }
@@ -134,8 +136,9 @@ extension NodRenewal {
   /// The chat's runtime, when a restart before a message costs nothing.
   public static func processToRenew(in stateDirectory: URL) async -> Int32? {
     let path = stateDirectory.appendingPathComponent(NodProtocol.controlSocketName).path
+    let log = stateDirectory.appendingPathComponent(NodProtocol.eventsFileName)
     guard !isShortOfMemory, let process = process(behind: path),
-      await !runsCommand(below: process)
+      !runsCommand(below: process, NodSessionLog.fold(ofLogAt: log))
     else { return nil }
     return process
   }
@@ -184,24 +187,51 @@ extension NodRenewal {
     #endif
   }
 
-  /// The chat's log does not say that a command goes on after its turn. The engine is a child of
-  /// the runtime, and what runs below the engine may be one. So may a list that cannot be read.
-  static func runsCommand(below process: Int32) async -> Bool {
-    let request = ProcessRequest(
-      executable: URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "pid=,ppid="])
-    guard let result = try? await DefaultProcessRunner().run(request, timeout: .seconds(10)),
-      result.exitCode == 0, let list = String(bytes: result.standardOutput, encoding: .utf8)
-    else { return true }
-    return runsCommand(below: process, in: list)
+  struct Running: Equatable, Sendable {
+    var process: Int32
+    var parent: Int32
+    var begunAt: Date
   }
 
-  static func runsCommand(below process: Int32, in list: String) -> Bool {
-    let pairs = list.split(separator: "\n").compactMap { line -> (child: Int32, parent: Int32)? in
-      let fields = line.split(separator: " ").compactMap { Int32($0) }
-      return fields.count == 2 ? (fields[0], fields[1]) : nil
+  /// The chat's log does not say that a command goes on after its turn. The engine is a child of
+  /// the runtime and has its commands below it, and the chat's tool servers too. Those begin
+  /// before the first tool of a turn.
+  static func runsCommand(
+    below process: Int32, _ fold: NodSessionFold, among all: [Running]? = running()
+  ) -> Bool {
+    guard let all else { return true }
+    let children = Dictionary(grouping: all, by: \.parent)
+    var left = (children[process] ?? []).flatMap { children[$0.process] ?? [] }
+    var seen: Set<Int32> = []
+    while let next = left.popLast() {
+      guard seen.insert(next.process).inserted else { continue }
+      if fold.mayBeCommand(begunAt: next.begunAt) { return true }
+      left += children[next.process] ?? []
     }
-    let engines = Set(pairs.filter { $0.parent == process }.map(\.child))
-    return pairs.contains { engines.contains($0.parent) }
+    return false
+  }
+
+  static func running() -> [Running]? {
+    #if os(macOS)
+      var name = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+      var size = 0
+      guard sysctl(&name, 3, nil, &size, nil, 0) == 0 else { return nil }
+      // Some may start until the second call.
+      size += 100 * MemoryLayout<kinfo_proc>.stride
+      var list = [kinfo_proc](
+        repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride)
+      size = list.count * MemoryLayout<kinfo_proc>.stride
+      guard sysctl(&name, 3, &list, &size, nil, 0) == 0 else { return nil }
+      return list.prefix(size / MemoryLayout<kinfo_proc>.stride).map {
+        let begun = $0.kp_proc.p_un.__p_starttime
+        return Running(
+          process: $0.kp_proc.p_pid, parent: $0.kp_eproc.e_ppid,
+          begunAt: Date(
+            timeIntervalSince1970: Double(begun.tv_sec) + Double(begun.tv_usec) / 1_000_000))
+      }
+    #else
+      return nil
+    #endif
   }
 
   // MARK: Somebody writes
