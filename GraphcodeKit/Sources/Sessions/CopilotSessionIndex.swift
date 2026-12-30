@@ -120,12 +120,22 @@ final class CopilotSessionIndex: @unchecked Sendable {
   }
 
   private func current(_ name: String) -> Lookup {
-    if let newest = newestMatch(for: name),
-      unread.last.map({ newest.modified >= $0.modified }) ?? true
-    {
+    if let newest = newestMatch(for: name), !anyUnread(newerThan: newest) {
       return .found(url(newest.id))
     }
     return unread.isEmpty ? .absent : .notReady
+  }
+
+  /// An unread folder can be resumed after it was listed, so its date is taken again before
+  /// an older one is called the newest.
+  private func anyUnread(newerThan match: Unread) -> Bool {
+    guard let last = unread.last else { return false }
+    if last.modified > match.modified { return true }
+    for place in unread.indices {
+      unread[place].modified = files.stamp(path(unread[place].id))?.modified ?? .max
+    }
+    unread.sort { $0.modified < $1.modified }
+    return unread[unread.count - 1].modified > match.modified
   }
 
   private func serveWaiters() {
