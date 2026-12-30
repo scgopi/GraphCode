@@ -169,7 +169,8 @@ public struct NodSettings: Codable, Equatable, Sendable {
     let loopEngineID = value(.loopEngineID, "")
     loopEngine =
       engine.answersOnlyInChats
-      ? NodEngine(rawValue: loopEngineID).flatMap { $0.answersOnlyInChats ? nil : $0 } ?? olderEngine
+      ? NodEngine(rawValue: loopEngineID).flatMap { $0.answersOnlyInChats ? nil : $0 }
+        ?? olderEngine
       : engine
     unrecognizedEngine = named.first.flatMap { NodEngine(rawValue: $0) == nil ? $0 : nil }
     lastPicked = value(.lastPicked, nil)

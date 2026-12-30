@@ -430,7 +430,8 @@ extension NodModelDefaultsTests {
       #expect(nod.start(for: loopType).engine == .antigravity)
     }
     // An older release reads the same key for its loops, so it is written back unchanged.
-    let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(nod)) as? [String: Any]
+    let written =
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(nod)) as? [String: Any]
     #expect(written?["loopEngineID"] as? String == "copilot")
   }
 }

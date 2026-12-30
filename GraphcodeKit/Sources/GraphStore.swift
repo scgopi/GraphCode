@@ -115,8 +115,7 @@ public actor GraphStore {
   private let onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
   private let onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
   /// A heartbeat by a way of its own, when the session has one; `nil` sends it as a message.
-  private let onDeliverHeartbeat:
-    (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
+  private let onDeliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
   private let onAwaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onCaptureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?

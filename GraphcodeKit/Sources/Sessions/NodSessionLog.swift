@@ -135,7 +135,8 @@ extension NodSessionLog {
   static func deliver(
     _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil
   ) async -> Bool? {
-    switch await NodControlClient.send(.send(.init(text: text, origin: origin)), toNodeID: node.id) {
+    switch await NodControlClient.send(.send(.init(text: text, origin: origin)), toNodeID: node.id)
+    {
     case .success: return true
     case .failure(.unreachable): return nil
     case .failure: return false
