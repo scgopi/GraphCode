@@ -133,6 +133,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       engine: { type: "string" },
       model: { type: "string" },
       level: { type: "string" },
+      "instead-of": { type: "string" },
       "loop-type": { type: "string" },
       "goal-file": { type: "string" },
       briefing: { type: "string" },
@@ -160,7 +161,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   }
   const settings = loadSettings();
   let latestSettings = settings;
-  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
+  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].answersOnlyInChats;
   const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level }, settings);
   const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
@@ -213,7 +214,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
   const { engine: chosen, model, level } = chatStart(stateDir, request, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
-  const engine = makeEngine(chosen, { unattended: values.unattended ?? (loopType === "timed" || (isInstalledKind(chosen) && programs[chosen].onlyChats && loopType !== "main")) });
+  const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
   const runtime = new NodRuntime({
     nodeID,
     cwd,
@@ -256,6 +257,9 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // Ctrl-C in an attached terminal stops the turn first, as Esc does in the chat pane.
   process.on("SIGINT", () => void (runtime.isBusy ? runtime.stop() : shutdown(0)));
 
+  if (values["instead-of"] && !values.resume) {
+    log.append({ type: "failure", kind: "engineError", message: `The model picked for this loop, ${values["instead-of"]}, cannot be used now, so it starts on ${model ?? "the provider's own choice"} instead. You can change it in the model menu.` });
+  }
   await runtime.start(values.prompt);
 
   // A plain line typed into the PTY — a `.message` edge, `graphcode node send` — is a

@@ -60,6 +60,8 @@ let commands: [NodCommand] = [
       planID: "p", steps: [.init(id: "1", text: "do")], mode: .composite, loops: 3,
       nodeID: UUID(uuidString: "9B3408F9-9B16-447F-A439-FC2AA8C02D06"))),
   .forgetPermission(.init(kind: .shell, subject: "a \"b\"\nc")),
+  .send(.init(text: "beat", origin: .timer)),
+  .send(.init(text: "not a beat", origin: .user)),
 ]
 for command in commands {
   print("CMD " + String(decoding: try encoder.encode(command), as: UTF8.self))

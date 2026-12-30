@@ -114,6 +114,8 @@ public actor GraphStore {
   /// stays for the `until`-guard and for every test that stubs a bare yes/no.
   private let onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
   private let onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
+  /// A heartbeat by a way of its own, when the session has one; `nil` sends it as a message.
+  private let onDeliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
   private let onAwaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onCaptureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -510,6 +512,7 @@ public actor GraphStore {
     onEvaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)? = nil,
     onCheckPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)? = nil,
     onDeliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? = nil,
+    onDeliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)? = nil,
     onAwaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onCaptureScript: (@Sendable (ShellPredicate) async -> String?)? = nil,
     onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)? = nil,
@@ -594,6 +597,7 @@ public actor GraphStore {
     self.onEvaluatePredicate = onEvaluatePredicate
     self.onCheckPredicate = onCheckPredicate
     self.onDeliverMessage = onDeliverMessage
+    self.onDeliverHeartbeat = onDeliverHeartbeat
     self.onAwaitRenameWindow = onAwaitRenameWindow
     self.onCaptureScript = onCaptureScript
     self.onReadUsage = onReadUsage
@@ -2024,6 +2028,7 @@ public actor GraphStore {
       onEvaluatePredicate: onEvaluatePredicate,
       onCheckPredicate: onCheckPredicate,
       onDeliverMessage: onDeliverMessage,
+      onDeliverHeartbeat: onDeliverHeartbeat,
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
       onReadSessionTitle: onReadSessionTitle,
@@ -5835,6 +5840,7 @@ public actor GraphStore {
       onEvaluatePredicate: onEvaluatePredicate,
       onCheckPredicate: onCheckPredicate,
       onDeliverMessage: onDeliverMessage,
+      onDeliverHeartbeat: onDeliverHeartbeat,
       onAwaitRenameWindow: onAwaitRenameWindow,
       onCaptureScript: onCaptureScript,
       onReadUsage: onReadUsage,
@@ -6264,8 +6270,13 @@ public actor GraphStore {
     let presence = await presenceReading(of: node)?.presence ?? node.presence?.presence
     guard presence != .busy else { return }
     let task = node.heartbeatTask ?? ""
-    _ = await deliverToSession(
-      node, "[graphcode] Heartbeat — run one pass of your task now: \(task)")
+    let text = "[graphcode] Heartbeat — run one pass of your task now: \(task)"
+    await renewChat(node, because: .message)
+    if let onDeliverHeartbeat, await onDeliverHeartbeat(node, text, effectPath) != nil {
+      sessionEndCandidates.remove(node.id)
+      return
+    }
+    _ = await deliverToSession(node, text)
   }
 
   // MARK: - Time-based session liveness

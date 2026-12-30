@@ -610,7 +610,7 @@ extension LoopWorkspaceFeature {
 
   private func defaultEngine(_ state: State) -> NodEngine {
     let settings = nodSettings.current()
-    return (state.node.loopType == .sketch ? settings : settings.withoutAPerson).engine
+    return settings.engine
   }
 
   private func startSideChat(_ id: UUID, _ state: inout State) -> Effect<Action> {

@@ -54,6 +54,7 @@ public struct DaemonConnectionSession: Sendable {
       copy.capabilities =
         (copy.capabilities ?? []) + [
           ClientCapability.nodV1.rawValue, ClientCapability.nodChatV1.rawValue,
+          ClientCapability.nodModelsV1.rawValue,
         ]
       return copy
     }

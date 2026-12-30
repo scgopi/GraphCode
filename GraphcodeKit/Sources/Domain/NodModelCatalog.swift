@@ -349,11 +349,8 @@ extension NodSettings {
       return NodStart(
         engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
     }
-    if engine.isInstalledProgram, isCompositeChild || loopType == .timeBased {
+    if !engine.runsWithNobodyThere, isCompositeChild || loopType == .timeBased {
       return withNobodyThere.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
-    }
-    if engine.isOnlyForChats, isCompositeChild || loopType != .sketch {
-      return withoutAPerson.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
     }
     let chosen =
       isCompositeChild
@@ -393,9 +390,7 @@ extension NodSettings {
   }
 
   public func start(for node: LoopNode) -> NodStart {
-    if node.lineage?.kind == .fork, let kept = node.lineage?.startsOn,
-      node.loopType == .sketch || !kept.engine.isOnlyForChats
-    {
+    if node.lineage?.kind == .fork, let kept = node.lineage?.startsOn {
       return NodStart(
         engine: kept.engine, model: NodModelCatalog.model(of: kept, for: node.loopType),
         reason: .keptByAFork)
@@ -405,14 +400,21 @@ extension NodSettings {
       isCompositeChild: node.lineage?.kind == .compositeChild)
   }
 
+  /// The model picked for `node`, when `start` is not on it.
+  public func missedPick(of node: LoopNode, startingOn start: NodStart) -> String? {
+    guard let model = node.nodPick?.model, start.reason != .keptByAFork,
+      node.nodPick?.engine != start.engine || model != start.model.id
+    else { return nil }
+    return model
+  }
+
   public func obstacle(
     to pick: NodPick, for loopType: LoopType, isCompositeChild: Bool = false
   ) -> NodStart.Obstacle? {
     let unattended = loopType == .timeBased || isCompositeChild
     if !NodModelCatalog.isOn(pick.engine) { return .off }
     if pick.isSignedOut == true { return .signedOut }
-    if unattended, pick.engine.isInstalledProgram { return .needsAPerson }
-    if loopType != .sketch, pick.engine.isOnlyForChats { return .needsAPerson }
+    if unattended, !pick.engine.runsWithNobodyThere { return .needsAPerson }
     if let model = pick.model, NodModelCatalog.model(id: model, engine: pick.engine) == nil {
       return .modelGone
     }
