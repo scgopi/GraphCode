@@ -237,7 +237,6 @@ describe("a server that did not start", () => {
     s.servers.heard("workiq", "pending");
     s.servers.didNotStart("workiq");
     expect(s.now()).toEqual([{ id: idOf("workiq"), name: "workiq", state: "didNotStart" }]);
-    expect(s.servers.needsSignIn).toBe(false);
     for (const step of ["begin", "open", "putAway"] as const) expect(() => s.servers.signIn(idOf("workiq"), step)).toThrow();
     s.servers.signIn(idOf("workiq"), "start");
     expect(() => s.servers.signIn(idOf("workiq"), "start")).toThrow();

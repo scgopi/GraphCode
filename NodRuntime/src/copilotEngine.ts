@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import {
   CopilotClient,
   RuntimeConnection,
@@ -55,8 +54,6 @@ export interface CopilotEngineOptions {
   serverLimits?: ServerStartOptions["limits"];
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
-  /** Copilot's own folder. */
-  home?: string;
   signInWaits?: ToolServersOptions["waits"];
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
@@ -96,7 +93,6 @@ export class CopilotEngine implements Engine {
   private toolServers?: ToolServers;
   private readonly putAwayServers = new Set<string>();
   /** When a sign-in made elsewhere was last looked for. */
-  private lookedAt = 0;
   mark?: string;
   planLeft?: NodPlanLeft[];
   onToolServers?: (servers: NodToolServer[]) => void;
@@ -160,7 +156,6 @@ export class CopilotEngine implements Engine {
   private use(session: CopilotSession): void {
     this.session = session;
     this.toolServers?.close();
-    this.lookedAt = Date.now();
     this.toolServers = new ToolServers({
       login: async (name) => (await session.rpc.mcp.oauth.login({ serverName: name, clientName: "GraphCode", callbackSuccessMessage: "You can go back to GraphCode." })).authorizationUrl,
       source: (name) => this.sourceOf(session, name),
@@ -269,26 +264,12 @@ export class CopilotEngine implements Engine {
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
     this.mark = undefined;
     this.answered = [];
-    if (this.toolServers?.needsSignIn && !this.toolServers.isPageOpen && this.isSignInNew()) {
-      this.lookedAt = Date.now();
-      void session.rpc.mcp.oauth.authenticationStateChanged({}).catch(() => {});
-    }
     return new Promise<TurnResult>((resolve) => {
       this.turn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
       session
         .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
         .catch((error) => this.finishTurn(classify(error)));
     });
-  }
-
-  /** A sign-in in a terminal is not told to a chat that is open. It writes in this folder when it begins, and may take minutes. */
-  private isSignInNew(): boolean {
-    const folder = join(this.options.home ?? process.env.COPILOT_HOME ?? join(homedir(), ".copilot"), "mcp-oauth-config");
-    try {
-      return readdirSync(folder).some((name) => statSync(join(folder, name)).mtimeMs > this.lookedAt - SIGN_IN_MS);
-    } catch {
-      return false;
-    }
   }
 
   async interrupt(): Promise<void> {
@@ -562,7 +543,6 @@ async function serversToStart(client: CopilotClient, cwd: string, mounted: strin
   }
 }
 
-const SIGN_IN_MS = 600_000;
 
 /** The address goes to nobody but the browser: it is in no log and no event. */
 function openInBrowser(address: string): void {

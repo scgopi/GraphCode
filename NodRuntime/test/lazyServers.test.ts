@@ -219,6 +219,19 @@ describe("starting servers one after the other", () => {
     expect(start.coming).toEqual([]);
   });
 
+  test("one that is tried again on a click waits for the one that is being started", async () => {
+    const did: string[] = [];
+    const first = Promise.withResolvers<void>();
+    const start = new ServerStart(["one"], { start: (name) => (did.push(name), name === "one" ? first.promise : Promise.resolve()), stop: async () => {} });
+    void start.run();
+    start.again("two");
+    await Bun.sleep(20);
+    expect(did).toEqual(["one"]);
+    first.resolve();
+    await until(() => did.length === 2, 1000);
+    expect(did).toEqual(["one", "two"]);
+  });
+
   test("once closed, nothing more is started or stopped", async () => {
     const did: string[] = [];
     const start = new ServerStart(["one", "two"], { start: (name) => (did.push(name), never()), stop: async (name) => did.push(`stop ${name}`) });

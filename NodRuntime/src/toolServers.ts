@@ -55,14 +55,6 @@ export class ToolServers {
     this.waits = { ...usual, ...options.waits };
   }
 
-  get needsSignIn(): boolean {
-    return [...this.entries.values()].some(({ state }) => state !== "signedIn" && !isAboutStarting(state));
-  }
-
-  get isPageOpen(): boolean {
-    return [...this.entries.values()].some(({ state, isFetching }) => state === "pageOpen" || isFetching);
-  }
-
   heard(name: string, status: string): void {
     if (this.isOver) return;
     clearTimeout(this.settling.get(name));
