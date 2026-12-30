@@ -3889,6 +3889,7 @@ public enum ZmxSessionLauncher {
         script: claimedLaunchScript(
           script, claim: launchClaim(forSessionNamed: sessionName), sessionName: sessionName),
         workingDirectory: workingDirectory, deadline: launchDeadline)
+      await LaunchTurns.terminalIsClosed()
       if output == nil {
         DialLog.record(session: sessionName, dial: "ensure", event: "skipped-timeout")
       }

@@ -329,7 +329,13 @@ extension CLISessionBackend {
   /// spawning. Routing through `backend(for:)` is what makes a node's chosen backend
   /// mean something at runtime rather than only in the picker.
   public static let ensureSession: @Sendable (LoopNode, String?) -> Void = { node, path in
-    detached.run(path) { await backend(for: node).launch(node, path) }
+    // A start on another machine opens its terminal there, and may wait long for the machine.
+    let takesTurn =
+      LaunchTurns.isWholeGraph && path.flatMap(RemoteProjectLocation.parse(projectPath:)) == nil
+    detached.run(path) {
+      guard takesTurn else { return await backend(for: node).launch(node, path) }
+      await LaunchTurns.shared.run { await backend(for: node).launch(node, path) }
+    }
   }
 
   public static let restoreRebootedSessions: @Sendable ([LoopNode], String) async -> Void = {

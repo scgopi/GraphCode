@@ -6327,7 +6327,7 @@ public actor GraphStore {
         armGoalPoller(for: node)
       }
       if !node.isResolved { armHeartbeat(for: node) }
-      ensureSession(node)
+      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(node) }
     }
     if reconciledTitles || clearedExpiredHold { await broadcast() }
     await broadcastIfTemplatesRefreshed()
@@ -6379,13 +6379,13 @@ public actor GraphStore {
   private func ensureUnattendedNodesAlive() async {
     for node in graph.nodes
     where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
-      ensureSession(node)
+      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(node) }
     }
     // The children `pilotComposite` started live on the composite's sub-graph, not in
     // `graph.nodes`, and a reboot kills their sessions just the same.
     for child in Self.childrenOfRunningComposites(in: graph.nodes)
     where child.runsUnattended && !child.isResolved {
-      ensureSession(child)
+      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(child) }
     }
     let interrupted = graph.nodesAtAnyDepth.compactMap(Self.rebootRestore)
     if let onRestoreRebootedSessions, !interrupted.isEmpty {
