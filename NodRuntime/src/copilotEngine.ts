@@ -482,8 +482,15 @@ export class CopilotEngine implements Engine {
  */
 async function serversToStart(client: CopilotClient, cwd: string, mounted: string[]): Promise<string[]> {
   try {
-    const [{ servers: own }, { servers: found }] = await Promise.all([client.rpc.mcp.config.list(), client.rpc.mcp.discover({ workingDirectory: cwd })]);
-    const off = new Set(found.filter((one) => !one.enabled).map(({ name }) => name));
+    const [{ servers: own }, { servers: found }, { settings }] = await Promise.all([
+      client.rpc.mcp.config.list(),
+      client.rpc.mcp.discover({ workingDirectory: cwd }),
+      client.rpc.user.settings.get(),
+    ]);
+    // What is found leaves out a name that is switched off and comes only from the project.
+    const named = settings.disabledMcpServers?.value ?? [];
+    if (!Array.isArray(named)) return [];
+    const off = new Set([...named, ...found.filter((one) => !one.enabled).map(({ name }) => name)]);
     return [...new Set([...mounted, ...Object.keys(own)])].filter((name) => !off.has(name));
   } catch {
     return [];

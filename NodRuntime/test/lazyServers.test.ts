@@ -122,15 +122,15 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
 
   test("one that is switched off, or that only lies in the project, is not switched on", async () => {
     const s = setUp(["done", "done"]);
-    const [off, both, stray, on] = ["off", "both", "stray", "on"].map((name) => s.program(name)) as [any, any, any, any];
+    const [off, both, theirs, stray, on] = ["off", "both", "theirs", "stray", "on"].map((name) => s.program(name)) as [any, any, any, any, any];
     const local = ({ entry }: any) => ({ type: "local", command: entry.command, args: entry.args, tools: ["*"] });
-    s.inSettings({ off: local(off), both: local(both), on: local(on) }, { disabledMcpServers: ["off", "both"] });
-    const c = s.begin({ both: both.entry });
+    s.inSettings({ off: local(off), both: local(both), on: local(on) }, { disabledMcpServers: ["off", "both", "theirs"] });
+    const c = s.begin({ both: both.entry, theirs: theirs.entry });
     for (const name of [".mcp.json", ".github/mcp.json", ".vscode/mcp.json"]) await Bun.write(c.path(name), JSON.stringify({ mcpServers: { stray: stray.entry }, servers: { stray: stray.entry } }));
     await c.runtime.start("go");
     await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
     await c.say("again");
-    expect([off, both, stray].map((one) => one.started().length)).toEqual([0, 0, 0]);
+    expect([off, both, theirs, stray].map((one) => one.started().length)).toEqual([0, 0, 0, 0]);
   }, 60_000);
 
   test("a server that Nod could not know of does not hold the message either", async () => {
