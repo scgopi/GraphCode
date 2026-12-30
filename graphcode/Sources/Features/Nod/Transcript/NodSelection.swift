@@ -61,18 +61,24 @@ final class NodSelection {
     return places?[row]
   }
 
-  private var ends: (first: Int, from: Int, last: Int, to: Int)? {
+  private struct Ends {
+    var first: Int
+    var from: Int
+    var last: Int
+    var to: Int
+  }
+
+  private var ends: Ends? {
     guard let range, let anchor = index(of: range.anchor.row), let head = index(of: range.head.row)
     else { return nil }
     if anchor == head {
-      return (
-        anchor, min(range.anchor.lower, range.head.lower), anchor,
-        max(range.anchor.upper, range.head.upper)
-      )
+      return Ends(
+        first: anchor, from: min(range.anchor.lower, range.head.lower),
+        last: anchor, to: max(range.anchor.upper, range.head.upper))
     }
     return anchor < head
-      ? (anchor, range.anchor.lower, head, range.head.upper)
-      : (head, range.head.lower, anchor, range.anchor.upper)
+      ? Ends(first: anchor, from: range.anchor.lower, last: head, to: range.head.upper)
+      : Ends(first: head, from: range.head.lower, last: anchor, to: range.anchor.upper)
   }
 
   func part(of row: String) -> Range<Int>? {
@@ -182,8 +188,11 @@ final class NodSelection {
 
     var last = event
     var hasMoved = isExtending || event.clickCount > 1
-    if hasMoved { extend(from: anchor, to: grown(pressed, clicks: event.clickCount)) }
-    else { (view as? NodTextView)?.setSelectedRange(NSRange(location: pressed.lower, length: 0)) }
+    if hasMoved {
+      extend(from: anchor, to: grown(pressed, clicks: event.clickCount))
+    } else {
+      (view as? NodTextView)?.setSelectedRange(NSRange(location: pressed.lower, length: 0))
+    }
     NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 0.03)
     defer { NSEvent.stopPeriodicEvents() }
     while let next = window.nextEvent(

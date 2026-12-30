@@ -111,16 +111,17 @@ final class NodDragHand {
     #expect(
       await eventually {
         controller.table.layoutSubtreeIfNeeded()
-        return controller.rows.contains { $0.isProse } && controller.rows.indices.allSatisfy {
-          guard
-            let cell = controller.table.view(atColumn: 0, row: $0, makeIfNecessary: false)
-          else { return true }
-          return switch controller.rows[$0].content {
-          case .table: view(NodTableGrid.self, in: cell)?.layoutPlan.cells.isEmpty == false
-          case .code: view(NodTextView.self, in: cell) != nil
-          default: true
+        return controller.rows.contains { $0.isProse }
+          && controller.rows.indices.allSatisfy {
+            guard
+              let cell = controller.table.view(atColumn: 0, row: $0, makeIfNecessary: false)
+            else { return true }
+            return switch controller.rows[$0].content {
+            case .table: view(NodTableGrid.self, in: cell)?.layoutPlan.cells.isEmpty == false
+            case .code: view(NodTextView.self, in: cell) != nil
+            default: true
+            }
           }
-        }
       })
     try await Task.sleep(for: .milliseconds(100))
   }
@@ -223,7 +224,11 @@ final class NodDragHand {
     while let next = NSApp.nextEvent(
       matching: [.leftMouseDragged, .leftMouseUp], until: nil, inMode: .default, dequeue: true)
     {
-      if next.type == .leftMouseUp { view.mouseUp(with: next) } else { view.mouseDragged(with: next) }
+      if next.type == .leftMouseUp {
+        view.mouseUp(with: next)
+      } else {
+        view.mouseDragged(with: next)
+      }
     }
     controller.table.layoutSubtreeIfNeeded()
   }

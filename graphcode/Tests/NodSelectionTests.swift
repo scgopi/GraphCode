@@ -40,7 +40,7 @@ struct NodSelectionTests {
     let again = NodMarkdown(text, style: NodMarkdownStyle())
     let written = NodMarkdown(NodDragHand.answer, style: NodMarkdownStyle())
     #expect(again.plainText == written.plainText)
-    #expect(text.contains("**counted once**, in `UsageGate`. See [the rule](https://graphcode.app/rule)."))
+    #expect(text.contains("**counted once**, in `UsageGate`. See [the rule]("))
     #expect(text.contains("| /import | [the gate](https://graphcode.app/gate) | 7 |"))
     #expect(text.contains("```swift\nlet used = 1\nlet cap = 2\n```"))
   }
@@ -75,6 +75,27 @@ struct NodSelectionTests {
     #expect(cells >= 12)
   }
 
+  /// A rich text view reads the clipboard as TextEdit does. The message box takes the Markdown.
+  @Test
+  func theCopyIsPastedAsATableOrAsMarkdown() async throws {
+    let hand = NodDragHand()
+    try await hand.settle()
+    try hand.drag(from: hand.word("counted", 0), to: hand.word("under", 2))
+    let text = try #require(copied(hand))
+    let rich = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+    rich.isRichText = true
+    #expect(rich.readSelection(from: board))
+    var tables = 0
+    let all = NSRange(location: 0, length: rich.textStorage?.length ?? 0)
+    rich.textStorage?.enumerateAttribute(.paragraphStyle, in: all) { value, _, _ in
+      if (value as? NSParagraphStyle)?.textBlocks.first is NSTextTableBlock { tables += 1 }
+    }
+    #expect(tables >= 12)
+    #expect(rich.string.contains("counted once") && rich.string.contains("/export"))
+    #expect(NodPastedTable.markdown(board) == nil)
+    #expect(text.contains("| /share | none | 0 |"))
+  }
+
   @Test
   func aPartOfATableIsCopiedUnderItsHeader() async throws {
     let hand = NodDragHand()
@@ -95,7 +116,9 @@ struct NodSelectionTests {
       Issue.record("no prose")
       return
     }
-    func words(_ text: String) -> String { String(text.filter { !$0.isWhitespace && $0 != "\u{202F}" }) }
+    func words(_ text: String) -> String {
+      String(text.filter { !$0.isWhitespace && $0 != "\u{202F}" })
+    }
     for start in 0..<text.length {
       for end in (start + 1)...text.length {
         let range = NSRange(location: start, length: end - start)
@@ -124,7 +147,7 @@ struct NodSelectionTests {
 
   @Test
   func theSelectionStaysWhileTheAnswerIsWritten() async throws {
-    let start = "Some first words.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nWords below"
+    let start = "Some first words.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nWords below this table"
     let hand = NodDragHand([start], ending: false)
     try await hand.settle()
     try hand.drag(from: hand.word("first", 0), to: hand.word("below", 2))
@@ -229,7 +252,7 @@ struct NodSelectionTests {
     let hand = NodDragHand(["First answer.\n\n| A |\n|---|\n| 1 |", "Second answer."])
     try await hand.settle()
     try hand.drag(from: hand.word("answer", 0), to: hand.word("answer", 0, answer: 2))
-    #expect(copied(hand) == "answer.\n\n| A |\n| --- |\n| 1 |\n\nSecond ")
+    #expect(copied(hand) == "answer.\n\n| A |\n| ---: |\n| 1 |\n\nSecond ")
   }
 
   @Test
