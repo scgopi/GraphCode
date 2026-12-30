@@ -609,13 +609,13 @@ export class NodRuntime {
   }
 
   /** Called before the start. The program starts meanwhile, so most chats lose no time by it. */
-  holdFirstTurn(answered: Promise<unknown>, mostMs: number): void {
+  holdFirstTurn(answered: Promise<unknown>, mostMs: number, hasKeys = true): void {
     if (mostMs <= 0) return;
     const said = mostMs > (this.options.longMs ?? LONG_MS) ? this.sayIfLong("Waiting for your login shell") : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tooLong = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        if (this.opening && !this.closed) this.options.log.append({ type: "activity", line: "Your login shell has not answered yet, so Nod goes on without what it may have to say" });
+        if (this.opening && !this.closed) this.options.log.append({ type: "activity", line: `Your login shell has not answered yet. Until it does, this chat runs ${hasKeys ? "with the settings and keys it gave before" : "without the keys it sets"}` });
         resolve();
       }, mostMs);
     });

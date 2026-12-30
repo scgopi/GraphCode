@@ -286,7 +286,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     });
     const isAlone = values.unattended ?? loopType === "timed";
     // It waited already where nothing was kept.
-    runtime.holdFirstTurn(answered, isAlone ? ALONE_MS : variables.from === "none" ? 0 : FIRST_MS);
+    runtime.holdFirstTurn(answered, isAlone ? ALONE_MS : variables.from === "none" ? 0 : FIRST_MS, variables.from === "given");
   }
   if (values["instead-of"] && !values.resume) {
     log.append({ type: "failure", kind: "engineError", message: `The model picked for this loop, ${values["instead-of"]}, cannot be used now, so it starts on ${model ?? "the provider's own choice"} instead. You can change it in the model menu.` });

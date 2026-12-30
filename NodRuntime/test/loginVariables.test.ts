@@ -225,12 +225,12 @@ describe("what the shell says later", () => {
   }
   const servers = { one: { command: "x" } };
 
-  function held(mostMs: number, longMs?: number) {
+  function held(mostMs: number, longMs?: number, hasKeys?: boolean) {
     const answer = Promise.withResolvers<void>();
     const engine = new Renewable();
     const c = chat(engine, undefined, longMs ? { longMs } : {});
     closing.push(() => c.runtime.close());
-    c.runtime.holdFirstTurn(answer.promise.then(() => void c.runtime.renewEngine(() => ({ mcpServers: servers }))), mostMs);
+    c.runtime.holdFirstTurn(answer.promise.then(() => void c.runtime.renewEngine(() => ({ mcpServers: servers }))), mostMs, hasKeys);
     return { ...c, engine, answer };
   }
 
@@ -245,12 +245,12 @@ describe("what the shell says later", () => {
     expect(of("activity")).toEqual([]);
   });
 
-  test("is not waited for without end, and the chat says so", async () => {
-    const { engine, answer, runtime, of, say } = held(200, 50);
+  test.each([[false, "without the keys it sets"], [true, "with the settings and keys it gave before"]])("is not waited for without end, and the chat says so (%s)", async (hasKeys, how) => {
+    const { engine, answer, runtime, of, say } = held(200, 50, hasKeys);
     await runtime.start("go");
     await runtime.whenIdle();
     expect(engine.turns).toEqual(["go"]);
-    expect(of("activity").map(({ line }) => line)).toEqual(["Waiting for your login shell", "Your login shell has not answered yet, so Nod goes on without what it may have to say"]);
+    expect(of("activity").map(({ line }) => line)).toEqual(["Waiting for your login shell", `Your login shell has not answered yet. Until it does, this chat runs ${how}`]);
     answer.resolve();
     await until(() => engine.renewed.length === 1);
     await say("two");
@@ -394,9 +394,9 @@ test("a chat says what it waits for only when that takes long", async () => {
 
 /** The whole program, started as `zmx --exec` starts it, with a login shell that hangs. */
 describe("the program itself", () => {
-  function run(env: Record<string, string>, support = folder("nod-home-")) {
+  function run(env: Record<string, string>, support = folder("nod-home-"), more: string[] = []) {
     const state = join(support, "nod", "node");
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "--node", "node", "--cwd", folder(), "--engine", "codex"], {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "--node", "node", "--cwd", folder(), "--engine", "codex", ...more], {
       env: { PATH: "/usr/bin:/bin", HOME: support, GRAPHCODE_SUPPORT_DIR: support, NOD_STATE: state, NOD_DIRECT: "1", ...env },
       stdin: "pipe", stdout: "ignore", stderr: "inherit",
     });
@@ -426,6 +426,19 @@ describe("the program itself", () => {
     await until(() => !pids.some(isAlive));
     expect(JSON.parse(readFileSync(join(c.state, "starts.jsonl"), "utf8"))).toMatchObject({ variables: "kept", nodUp: expect.any(Number), programUp: expect.any(Number) });
   });
+
+  test("the first message waits three seconds where a person waits, and longer in a loop nobody watches", async () => {
+    const lines = await Promise.all(["false", "true"].map(async (unattended) => {
+      const support = folder("nod-home-");
+      hanging(support);
+      keep({ PATH: "/usr/bin:/bin" }, keptFile(support));
+      const c = run({}, support, ["--prompt", "go", ...(unattended === "true" ? ["--unattended"] : [])]);
+      await upWithin(c.log, 4000);
+      await Bun.sleep(4500);
+      return c.log().filter(({ line }) => line?.includes("login shell")).map(({ line }) => line);
+    }));
+    expect(lines).toEqual([["Your login shell has not answered yet. Until it does, this chat runs without the keys it sets"], ["Waiting for your login shell"]]);
+  }, 20_000);
 
   test("with nothing kept it waits three seconds, and the chat says for what", async () => {
     const support = folder("nod-home-");
