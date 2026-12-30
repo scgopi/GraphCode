@@ -14,6 +14,7 @@ struct NodModelChoiceTests {
   }
 
   private func create(_ options: String...) throws -> (NodeDraft, NodWish?) {
+    NodAvailabilityTests.letTasksDecide
     let command = try NodRuntimeLocator.$rampHere.withValue(true) {
       try GraphcodeCommand.parse(
         ["node", "create", "/p", "--title", "A", "--type", "goal", "--goal", "g"] + options)
