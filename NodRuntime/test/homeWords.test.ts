@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
-import { homePlace, homeWords, MOST_CHARACTERS, readByCopilot } from "../src/homeWords";
+import { homePlace, homeWords, MOST_CHARACTERS, opens, readByCopilot } from "../src/homeWords";
 import { projectWords } from "../src/projectWords";
 import { chat, folder, type Person } from "./engineChat";
 import { FakeEngine, until } from "./fakeEngine";
@@ -21,8 +21,7 @@ function put(file: string, text: string) {
   return file;
 }
 
-function person() {
-  const home = folder("nod-home-");
+function person(home = folder("nod-home-")) {
   const support = join(home, ".graphcode");
   return { home, support, agents: join(support, "AGENTS.md"), claude: join(home, ".claude", "CLAUDE.md"), copilot: join(home, ".copilot", "copilot-instructions.md") };
 }
@@ -46,13 +45,15 @@ describe("the person's own instructions", () => {
     put(at.claude, "FROM CLAUDE @more.md");
     const more = put(join(at.home, ".claude", "more.md"), "MORE @CLAUDE.md");
     put(at.copilot, "FROM COPILOT");
-    const inside = homeWords(at, readByCopilot(at, join(at.home, "work")));
-    expect(inside.text).toContain("MORE");
-    expect(inside.text).not.toMatch(/FROM (CLAUDE|COPILOT)/);
+    const inside = homeWords(at, readByCopilot(at));
+    const beside = inside.textBeside("<x>\nFROM CLAUDE @more.md\n</x>");
+    expect(beside).toContain("MORE");
+    expect(beside).not.toMatch(/FROM (CLAUDE|COPILOT)/);
     expect(inside.files).toEqual([{ path: at.claude }, { path: more }, { path: at.copilot }]);
-    const { text } = homeWords(at, readByCopilot(at, folder()));
-    expect(text).toContain("FROM CLAUDE");
-    expect(text).not.toContain("FROM COPILOT");
+    expect(inside.text).toContain("FROM CLAUDE");
+    expect(inside.text).not.toContain("FROM COPILOT");
+    expect(inside.textBeside("They say FROM CLAUDE @more.md here")).toBe(inside.text);
+    expect(inside.textBeside("FROM CLAUDE @more.md\nMORE @CLAUDE.md")).toBeUndefined();
   });
 
   test("the same words in both places are sent once", () => {
@@ -63,7 +64,8 @@ describe("the person's own instructions", () => {
   });
 
   test("nobody who wrote none is told of any", () => {
-    expect(homeWords(person())).toEqual({ files: [], read: [] });
+    expect(homeWords(person())).toMatchObject({ files: [], read: [] });
+    expect(homeWords(person()).text).toBeUndefined();
   });
 
   test("settings and hooks are never read", () => {
@@ -110,10 +112,20 @@ describe("the person's own instructions", () => {
     if (kind === "a link") symlinkSync(at.agents, at.claude);
     else put(at.claude, "SAME WORDS @more.md\n");
     put(join(at.home, ".claude", "more.md"), "MORE");
-    const { text, files } = homeWords(at, readByCopilot(at, join(at.home, "work")));
+    const { textBeside, files } = homeWords(at, readByCopilot(at));
+    const text = textBeside("SAME WORDS @more.md");
     expect(text).not.toContain("SAME WORDS");
     expect(text).toContain("MORE");
-    expect(files.map(({ path }) => path)).toEqual([at.claude, join(at.home, ".claude", "more.md")]);
+    expect(files.map(({ path }) => path)).toEqual([at.agents, join(at.home, ".claude", "more.md")]);
+    expect(times(homeWords(at).text, "SAME WORDS")).toBe(1);
+  });
+
+  test("a link to a file that was too long is not called unused", () => {
+    const at = person();
+    put(at.agents, `${"a".repeat(99)}\n`.repeat(500));
+    mkdirSync(dirname(at.claude));
+    symlinkSync(at.agents, at.claude);
+    expect(homeWords(at).files).toEqual([{ path: at.agents, problem: expect.stringContaining("Too long") }]);
   });
 
   test("a file that only begins as another one is no copy of it", () => {
@@ -121,7 +133,7 @@ describe("the person's own instructions", () => {
     const long = `${"a".repeat(99)}\n`.repeat(2000);
     put(at.agents, `${long}ONE END`);
     put(at.claude, `${long}ANOTHER END`);
-    expect(homeWords(at, readByCopilot(at, join(at.home, "work"))).files.map(({ path }) => path)).toEqual([at.agents, at.claude]);
+    expect(homeWords(at, readByCopilot(at)).files.map(({ path }) => path)).toEqual([at.agents, at.claude]);
   });
 
   test("all files have one limit together, and a project's file they name stays whole", () => {
@@ -144,7 +156,9 @@ describe("the person's own instructions", () => {
     mkdirSync(cwd);
     const { text, read } = homeWords(at);
     expect(text).not.toContain("TOO LATE");
-    expect(projectWords(cwd, undefined, read)).toBe("");
+    // Not compared with nothing: folders above the temporary one may hold a CLAUDE.md too.
+    expect(projectWords(cwd)).toContain("TOO LATE");
+    expect(projectWords(cwd, undefined, read)).not.toContain("TOO LATE");
   });
 
   test("a workspace with an AGENTS.md of its own has that one, any other the one of ~/.graphcode", () => {
@@ -224,6 +238,91 @@ describe("the person's own instructions", () => {
     mkdirSync(at.support, { recursive: true });
     symlinkSync(real, at.agents);
     expect(homeWords(at).text).toContain("LINKED");
+  });
+});
+
+describe("a folder that is itself a link", () => {
+  /** The folder lies on another disk, as it does for a person with a small one inside. */
+  function linked(name = ".claude") {
+    const at = person();
+    const disk = folder("nod-disk-");
+    mkdirSync(join(disk, name));
+    symlinkSync(join(disk, name), join(at.home, name));
+    return { at, disk };
+  }
+
+  test.each([[".claude", "CLAUDE.md"], [".copilot", "copilot-instructions.md"], [".graphcode", "AGENTS.md"]])("%s counts as part of the home folder", (name, file) => {
+    const { at } = linked(name);
+    // A workspace of its own, so that ~/.graphcode is not the folder in use.
+    const place = { home: at.home, support: join(at.home, ".graphcode-own") };
+    const words = put(join(at.home, name, file), "MINE");
+    expect(homeWords(place)).toMatchObject({ text: expect.stringContaining("MINE"), files: [{ path: words }] });
+    expect(homeWords(place).files[0]!.problem).toBeUndefined();
+  });
+
+  test("the files it names are followed in it, not in the folder above it and not by a link out of it", () => {
+    const { at, disk } = linked();
+    const far = put(join(folder(), "far.md"), "FAR");
+    put(join(disk, "above.md"), "ABOVE");
+    put(join(disk, ".claude-other", "near.md"), "NEAR");
+    put(join(disk, ".claude", "deep", "more.md"), "MORE");
+    symlinkSync(far, join(disk, ".claude", "out.md"));
+    symlinkSync(join(disk, "above.md"), join(disk, ".claude", "up.md"));
+    put(join(disk, ".claude", "settings.json"), "SETTING");
+    put(at.claude, `MINE @deep/more.md @out.md @up.md @settings.json @${disk}/above.md @${disk}/.claude-other/near.md @${disk}/.claude/../above.md`);
+    const { text, files } = homeWords(at);
+    expect(text).toMatch(/MINE[^]*MORE/);
+    expect(text).not.toMatch(/FAR|ABOVE|NEAR|SETTING/);
+    expect(files.filter(({ isUnused }) => !isUnused)).toHaveLength(2);
+  });
+
+  test("a CLAUDE.md in it that links out of it is not used", () => {
+    const { at, disk } = linked();
+    symlinkSync(put(join(folder(), "far.md"), "FAR"), join(disk, ".claude", "CLAUDE.md"));
+    const { text, files } = homeWords(at);
+    expect(text).toBeUndefined();
+    expect(files).toEqual([{ path: at.claude, problem: "Not used: it lies outside your home folder.", isUnused: true }]);
+  });
+
+  test.each(["/", "/Users", "/Users/somebody-else", "/home/somebody-else", "/Volumes/Disk", "the folder above the home folder", "the home folder", "a private place", "a private place elsewhere"])("one that leads to %s opens nothing more", (to) => {
+    const elsewhere = folder();
+    mkdirSync(join(elsewhere, "people", "me"), { recursive: true });
+    const at = person(join(elsewhere, "people", "me"));
+    const places: Record<string, string> = {
+      "the folder above the home folder": dirname(at.home), "the home folder": at.home,
+      "a private place": join(at.home, ".ssh"), "a private place elsewhere": join(elsewhere, ".aws"),
+    };
+    const place = places[to] ?? to;
+    if (place !== at.home && to in places) mkdirSync(place, { recursive: true });
+    expect(opens(place, at)).toBe(false);
+    if (!(to in places)) return;
+    symlinkSync(place, join(at.home, ".claude"));
+    const far = put(join(elsewhere, "far.md"), "FAR");
+    if (place !== at.home) put(join(place, "CLAUDE.md"), "PRIVATE");
+    put(at.agents, "MINE");
+    put(at.copilot, "ALSO");
+    if (to === "the home folder") put(join(at.home, "CLAUDE.md"), `HOME @${far}`);
+    const { text } = homeWords(at);
+    expect(text).toMatch(/MINE[^]*ALSO/);
+    expect(text).not.toMatch(/FAR|PRIVATE/);
+  });
+
+  test("one that leads nowhere, or in a circle, is no hindrance", () => {
+    const at = person();
+    symlinkSync(join(at.home, "gone"), join(at.home, ".claude"));
+    symlinkSync(join(at.home, ".copilot"), join(at.home, ".copilot"));
+    put(at.agents, "MINE");
+    expect(homeWords(at)).toMatchObject({ text: expect.stringContaining("MINE"), files: [{ path: at.agents }] });
+  });
+
+  test("a project beside the place it leads to has the words once", () => {
+    const { at, disk } = linked();
+    put(at.claude, "MINE");
+    const cwd = join(disk, "work", "project");
+    mkdirSync(cwd, { recursive: true });
+    const { text, read } = homeWords(at);
+    expect(times(projectWords(cwd), "MINE")).toBe(1);
+    expect(times(text + projectWords(cwd, undefined, read), "MINE")).toBe(1);
   });
 });
 
@@ -384,5 +483,5 @@ test("the project's words leave out what is already sent", () => {
   const cwd = join(at.home, "work");
   mkdirSync(cwd);
   expect(projectWords(cwd)).toContain("FOR CLAUDE");
-  expect(projectWords(cwd, undefined, homeWords(at).read)).toBe("");
+  expect(projectWords(cwd, undefined, homeWords(at).read)).not.toContain("FOR CLAUDE");
 });

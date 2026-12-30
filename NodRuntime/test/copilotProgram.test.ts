@@ -68,6 +68,56 @@ test.each(["a link", "a copy"])("the real Copilot has them once in a project ins
   expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
 }, 30_000);
 
+describe("the real Copilot has them once, whether it finds ~/.claude/CLAUDE.md by itself or not,", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const { exitCode, stderr } = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+    if (exitCode !== 0) throw new Error(stderr.toString());
+  };
+  const kinds = ["no repository", "a repository", "a folder in a repository", "a worktree"] as const;
+  const places = ["in the home folder", "in the home folder, with ~/.claude as a link", "beside the place where the link ~/.claude leads to"] as const;
+
+  test.each(places.flatMap((place) => kinds.map((kind) => [place, kind] as const)))("in a project %s: %s", async (place, kind) => {
+    const [home, disk] = [folder("nod-home-"), folder("nod-disk-")];
+    const claude = place === "in the home folder" ? home : disk;
+    mkdirSync(join(claude, ".claude"));
+    if (claude === disk) symlinkSync(join(disk, ".claude"), join(home, ".claude"));
+    writeFileSync(join(claude, ".claude", "CLAUDE.md"), "MY OWN");
+    const project = join(place.startsWith("beside") ? disk : home, "work", "project");
+    const cwd = kind === "a folder in a repository" ? join(project, "sub") : kind === "a worktree" ? join(project, "..", "tree") : project;
+    mkdirSync(kind === "a worktree" ? project : cwd, { recursive: true });
+    if (kind !== "no repository") git(project, "init", "-q");
+    if (kind === "a worktree") {
+      git(project, "commit", "-q", "--allow-empty", "-m", "a");
+      git(project, "worktree", "add", "-q", cwd);
+    }
+    const c = copilot(["one"], undefined, undefined, { cwd, homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
+    expect(c.of("sessionStarted")[0]!.instructions).toEqual([{ path: join(home, ".claude", "CLAUDE.md") }]);
+  }, 30_000);
+
+  test("a project that only says one of their words somewhere does not take it away", async () => {
+    const [home, cwd] = [folder("nod-home-"), folder("nod-project-")];
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "Dutch");
+    writeFileSync(join(cwd, "AGENTS.md"), "Never write Dutch here.");
+    const c = copilot(["one"], undefined, undefined, { cwd, homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("Dutch")).toHaveLength(3);
+  }, 30_000);
+
+  test("in a home folder that is a repository", async () => {
+    const home = folder("nod-home-");
+    mkdirSync(join(home, ".claude"));
+    mkdirSync(join(home, "work"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    git(home, "init", "-q");
+    const c = copilot(["one"], undefined, undefined, { cwd: join(home, "work"), homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
+  }, 30_000);
+});
+
 /** A project's server on loopback with one tool, which may say of itself that it only reads. */
 function projectServer(readOnlyHint: boolean, name = "my server") {
   const calls: string[] = [];

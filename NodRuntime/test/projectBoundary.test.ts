@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { SectionTransformFn, SessionConfig, SystemMessageCustomizeConfig } from "@github/copilot-sdk";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { CopilotEngine } from "../src/copilotEngine";
@@ -170,7 +170,8 @@ test("Copilot gets Nod's words before the project's, so that those win", async (
   const session = { sessionId: "s", on() {}, getEvents: async () => [] };
   const client = { start: async () => {}, createSession: async (given: SessionConfig) => ((config = given), session) };
   await new CopilotEngine({ client: () => client as never }).start({ cwd: folder(), systemAppend: "WORDS" });
-  expect(config?.systemMessage).toEqual({ mode: "customize", sections: { custom_instructions: { action: "prepend", content: "WORDS\n\n" } } });
+  const { action } = (config?.systemMessage as SystemMessageCustomizeConfig).sections!.custom_instructions!;
+  expect((action as SectionTransformFn)("THE PROJECT'S")).toBe("WORDS\n\nTHE PROJECT'S");
 });
 
 test("Copilot loads no hook files, and refuses a request of a kind it does not know", async () => {
