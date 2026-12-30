@@ -193,6 +193,9 @@ def runtimes():
 def show(node):
     keep = [r for r in events(node) if r["type"] in ("sessionStarted", "turnStarted", "userMessage", "assistantText", "turnEnded", "activity", "failure", "queueChanged")]
     print("     log: " + " | ".join(f"{r['type']}:{r.get('text') or r.get('delta') or r.get('line') or r.get('message') or r.get('resumed') or ''}"[:160] for r in keep[-16:]), flush=True)
+    print("     session: " + run(zmx_path(), "history", f"graphcode-{node}")[1][-1800:], flush=True)
+    print("     folder: " + str(sorted(os.listdir(f"{S}/nod/{node}")) if os.path.isdir(f"{S}/nod/{node}") else "none")
+          + " processes: " + str([(p, q, " ".join(w)[:140]) for p, (q, w) in sorted(processes().items())]), flush=True)
     print(f"     nod pid {nod_pid(node)}, zmx {zmx_sessions(node)}, starts {starts(node)[-3:]}", flush=True)
 
 
