@@ -96,7 +96,7 @@ struct NodChatFeatureTests {
   }
 
   @Test
-  func returnQueuesAndCommandReturnSteersWithTheAttachments() async {
+  func returnSendsAndCommandReturnQueuesWithTheAttachments() async {
     let sink = CommandSink()
     let store = makeStore(log: .monetization, sink: sink)
     let file = NodAttachment(kind: .file, reference: "/repo/UsageGate.swift")
@@ -114,9 +114,19 @@ struct NodChatFeatureTests {
 
     #expect(
       await sink.commands == [
-        .send(.init(text: "also log blocks", delivery: .queue, attachments: [file])),
-        .send(.init(text: "use the fixture clock", delivery: .steer)),
+        .send(.init(text: "also log blocks", delivery: .steer, attachments: [file])),
+        .send(.init(text: "use the fixture clock", delivery: .queue)),
       ])
+  }
+
+  @Test
+  func aCommandWithASlashIsNotSentIntoTheTurn() async {
+    let sink = CommandSink()
+    let store = makeStore(log: .monetization, sink: sink)
+    await store.send(.draftChanged("/review the cap"))
+    await store.send(.returnPressed)
+    await store.receive(\.commandFinished)
+    #expect(await sink.commands == [.send(.init(text: "/review the cap", delivery: .queue))])
   }
 
   @Test

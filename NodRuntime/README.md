@@ -81,10 +81,11 @@ bun src/main.ts -p "hello"     # from source
 
 **How the pieces behave**
 
-- **Turns** run one at a time. `send {queue}` waits for the turn to end; `send {steer}` is
-  delivered at the next tool boundary through the engine's PostToolUse `additionalContext`,
-  and a steer that never meets a tool boundary runs next as a `steer` turn. `stop` interrupts
-  the turn, rejects its pending hunks, denies its open asks and clears the queue.
+- **Turns** run one at a time. `send {steer}` is delivered at the next tool boundary, for
+  Claude and Copilot through PostToolUse `additionalContext`. What meets no tool boundary goes
+  out in the next turn, all of it together. `send {queue}` makes a row with a turn of its own
+  after that. `stop` interrupts the turn, rejects its pending hunks and denies its open asks;
+  then what waits goes out.
 - **Edits** are held until every hunk of the edit has a decision. All accepted, the agent's
   own tool writes the edit; some accepted, the runtime writes those to the file as it is now
   and the tool is refused with the reviewer's notes. In Auto mode hunks arrive accepted; a

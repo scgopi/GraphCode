@@ -119,7 +119,9 @@ extension NodTranscript {
   /// Without a name, as in an older log, it is the first that waits.
   mutating func takePrompt(of started: NodEvent.TurnStarted) -> NodEvent.UserMessage? {
     guard let id = started.messageID else {
-      return started.origin.carriesPrompt && !queued.isEmpty ? queued.removeFirst() : nil
+      guard started.origin.carriesPrompt else { return nil }
+      if !queued.isEmpty { return queued.removeFirst() }
+      return forPerson.firstIndex { !$0.isFromOthers }.map { forPerson.remove(at: $0) }
     }
     if let index = queued.firstIndex(where: { $0.id == id }) { return queued.remove(at: index) }
     return forPerson.firstIndex { $0.id == id }.map { forPerson.remove(at: $0) }
@@ -145,6 +147,12 @@ extension NodTranscript {
       forPerson.removeAll { message in changed.items.contains { $0.id == message.id } }
     }
     queued = Self.messages(changed.items, known: known)
+    beginsNext = nil
+  }
+
+  /// Only a used-up plan, a failure or a plan that waits for an answer holds messages of loops back.
+  func isHeldBack(_ message: NodEvent.UserMessage) -> Bool {
+    message.isFromOthers && waitsBecause != nil && waitsBecause != "stopped"
   }
 
   /// When Nod gets the messages of other loops that wait.

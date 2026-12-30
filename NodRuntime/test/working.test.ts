@@ -152,6 +152,7 @@ describe("plan mode", () => {
     engine.queueTurn(async () => (await propose(engine, { title: "T", steps, changes: ["step 1 is smaller"] }), { lastMessage: "" }));
     engine.queueTurn(async () => (await propose(engine, { title: "Next", steps }), { lastMessage: "" }));
     await runtime.start("a");
+    await runtime.whenIdle();
     runtime.send("smaller", "queue");
     await runtime.whenIdle();
     expect(all("planProposed")[1]).toMatchObject({ version: 2, changes: ["step 1 is smaller"] });
@@ -375,11 +376,12 @@ describe("the queue", () => {
     expect(runtime.handle({ type: "holdQueued", id: ids[3]! })).rejects.toThrow("already gone");
   });
 
-  test("one sent now joins the running turn, and a stop empties the queue in the log too", async () => {
+  test("one sent now joins the running turn, and a stop leaves the queue, whose next one goes out", async () => {
     let finish = () => {};
     let steer: string | undefined;
     const engine = new FakeEngine([
       async (cb) => (await new Promise<void>((r) => (finish = r)), (steer = cb.takeSteer()), { lastMessage: "" }),
+      async () => (await new Promise<void>(() => {}), { lastMessage: "" }),
       async () => (await new Promise<void>(() => {}), { lastMessage: "" }),
     ]);
     const { runtime, all } = chat(engine);
@@ -393,8 +395,11 @@ describe("the queue", () => {
     await until(() => all("turnStarted").length === 2);
     expect(steer).toContain("two");
     runtime.send("four", "queue");
+    runtime.send("five", "queue");
     await runtime.stop();
-    expect(all("queueChanged").at(-1)!.items).toEqual([]);
+    await until(() => all("turnStarted").length === 3);
+    expect(engine.turns).toEqual(["first", "three", "four"]);
+    expect((runtime as any).queue.map(({ text }: { text: string }) => text)).toEqual(["five"]);
   });
 });
 

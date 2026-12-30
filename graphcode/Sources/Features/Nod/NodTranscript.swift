@@ -60,6 +60,7 @@ struct NodTranscript: Equatable {
     case helpers(HelperGroup)
     case question(QuestionCard)
     case conflict(ConflictCard)
+    case serverLine(ServerLine)
 
     var id: String {
       switch self {
@@ -78,6 +79,7 @@ struct NodTranscript: Equatable {
       case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
       case .mailSent(let sent): return "sent:\(sent.mail.messageID)"
+      case .serverLine(let line): return "server:\(line.seq):\(line.server.id)"
       }
     }
   }
@@ -137,6 +139,13 @@ struct NodTranscript: Equatable {
     var at: Date
   }
 
+  struct ServerLine: Equatable {
+    var seq: Int
+    var server: NodToolServer
+    /// The session it speaks of goes on, so it still changes.
+    var isCurrent = true
+  }
+
   private(set) var session: Session?
   private(set) var runs = 0
   var turns: [Turn] = []
@@ -149,6 +158,8 @@ struct NodTranscript: Equatable {
   /// From other loops, and starts no turn: it goes along with the person's next message.
   var forPerson: [NodEvent.UserMessage] = []
   var waitsBecause: String?
+  /// Came while nothing ran and nothing waited, so it begins the next turn and is no row in the queue.
+  var beginsNext: String?
   var waitsUntil: String?
   /// The message of the running turn, when the turn is in the log before it.
   private var awaited: String?
@@ -172,6 +183,7 @@ struct NodTranscript: Equatable {
   private var finishedCostUSD: Double = 0
   private var finishedPremiumRequests = 0
   private(set) var activity: String?
+  var toolServers: [NodToolServer] = []
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
   private(set) var lastAt = Date.distantPast
@@ -217,12 +229,15 @@ struct NodTranscript: Equatable {
   private mutating func applyLifecycle(_ record: NodEventRecord) -> Bool {
     switch record.event {
     case .sessionStarted(let started): startSession(started, at: record.at)
-    case .turnStarted(let started): startTurn(started, at: record.at)
+    case .turnStarted(let started):
+      startTurn(started, at: record.at)
+      replaceToolServers(toolServers)
     case .turnEnded(let ended): endTurn(ended, at: record.at)
     case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
     case .rewound(let rewound): rewind(rewound)
     case .activity(let activity): self.activity = activity.line
+    case .toolServers(let list): replaceToolServers(list.servers)
     case .options(let options): self.options = options
     case .queueChanged(let queue): replaceQueue(queue)
     case .failure(let failure): self.failure = failure
@@ -289,6 +304,7 @@ struct NodTranscript: Equatable {
       forgetMarks()
       usage?.planLeft = nil
     }
+    closeServerLines()
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
       program: started.program, instructions: started.instructions ?? [])
@@ -302,6 +318,9 @@ struct NodTranscript: Equatable {
     awaited = turn.prompt == nil ? started.messageID : nil
     turn.items = forPerson.map { .steer($0) }
     forPerson = []
+    beginsNext = nil
+    waitsBecause = nil
+    waitsUntil = nil
     if turn.prompt != nil {
       if turn.prompt?.id == heldMessage { heldMessage = nil }
       turn.replaces = nextReplaces
@@ -394,9 +413,11 @@ extension NodTranscript {
       awaited = nil
       return
     }
-    if session?.engine == .antigravity, message.isFromOthers {
+    // Sent, so it is no row in the queue.
+    if message.delivery == .steer || session?.engine == .antigravity && message.isFromOthers {
       forPerson.append(message)
     } else {
+      if runningTurnIndex == nil, queued.isEmpty { beginsNext = message.id }
       queued.append(message)
     }
   }

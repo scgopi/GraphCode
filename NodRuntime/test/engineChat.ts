@@ -62,7 +62,7 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
     has: (name: string) => existsSync(path(name)),
     read: (name: string) => readFileSync(path(name), "utf8"),
     async say(text: string) {
-      runtime.send(text, "queue");
+      runtime.send(text, "steer");
       await runtime.whenIdle();
     },
   };

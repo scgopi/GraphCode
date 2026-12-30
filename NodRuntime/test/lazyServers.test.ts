@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CopilotEngineOptions } from "../src/copilotEngine";
+import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 import { comingLine, ServerStart } from "../src/serverStart";
 import { chat } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -54,6 +54,24 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
   return { model, gated, inSettings, finding, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
 }
 
+test("no server is switched on before the session can take it", async () => {
+  const ready = Promise.withResolvers<void>();
+  const switchedOn: string[] = [];
+  const engine = new CopilotEngine({}) as any;
+  engine.config = { disabledMcpServers: ["mine"] };
+  engine.use({
+    on: () => {},
+    rpc: {
+      tools: { initializeAndValidate: () => ready.promise },
+      mcp: { enable: async ({ serverName }: { serverName: string }) => void switchedOn.push(serverName) },
+    },
+  });
+  await Bun.sleep(20);
+  expect(switchedOn).toEqual([]);
+  ready.resolve();
+  await until(() => switchedOn.length === 1, 2000);
+});
+
 describe("a Copilot chat and its tool servers, with the real Copilot", () => {
   test("the first message goes out before a server has answered, and its tools join the running turn", async () => {
     const s = setUp([untilReady, ["mine-look", {}], "done"]);
@@ -99,6 +117,13 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     await c.say("again");
     expect(bad.started()).toHaveLength(2);
     expect(c.tools(3)).toContain("good-look");
+    const told = () => c.of("toolServers").map(({ servers }) => servers.map(({ name, state }) => `${name} ${state}`).join());
+    expect(told()).toEqual(["bad didNotStart"]);
+    await c.runtime.handle({ type: "signInServer", id: c.of("toolServers")[0]!.servers[0]!.id, step: "start" });
+    await until(() => told().length === 3, 20_000);
+    expect(told()).toEqual(["bad didNotStart", "bad starting", "bad didNotStart"]);
+    expect(bad.started()).toHaveLength(3);
+    await until(() => bad.running().length === 0, 20_000);
   }, 90_000);
 
   test("those of the person's own settings start as well, in a resumed chat too, and the settings stay as they are", async () => {
@@ -192,6 +217,19 @@ describe("starting servers one after the other", () => {
     await start.run();
     expect(did).toEqual(["bad", "never", "stop never", "never", "stop never"]);
     expect(start.coming).toEqual([]);
+  });
+
+  test("one that is tried again on a click waits for the one that is being started", async () => {
+    const did: string[] = [];
+    const first = Promise.withResolvers<void>();
+    const start = new ServerStart(["one"], { start: (name) => (did.push(name), name === "one" ? first.promise : Promise.resolve()), stop: async () => {} });
+    void start.run();
+    start.again("two");
+    await Bun.sleep(20);
+    expect(did).toEqual(["one"]);
+    first.resolve();
+    await until(() => did.length === 2, 1000);
+    expect(did).toEqual(["one", "two"]);
   });
 
   test("once closed, nothing more is started or stopped", async () => {

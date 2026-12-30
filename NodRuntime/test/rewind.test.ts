@@ -202,7 +202,7 @@ describe("starting fresh", () => {
     engine.queueTurn(() => new Promise(() => {}));
     await send("three");
     await until(() => all("turnStarted").at(-1)?.origin === "user" && engine.turns.at(-1) === "three");
-    await send("STOPPED");
+    await send("AFTER THE STOP");
     await runtime.handle({ type: "stop" });
     await runtime.whenIdle();
     await say("four");
@@ -210,7 +210,7 @@ describe("starting fresh", () => {
     await runtime.handle({ type: "startFresh" });
     await until(() => all("compacted").length === 1);
     const words = /<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!;
-    expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "four"]);
+    expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "AFTER THE STOP", "four"]);
   });
 
   test("does not tell what was taken back while a loop's message was answered", async () => {
@@ -223,9 +223,9 @@ describe("starting fresh", () => {
     await send("one");
     await until(() => finish.length === 1);
     await send("[graphcode] Pricing: mail");
-    await send("REMOVED");
     finish[0]!();
     await until(() => finish.length === 2);
+    await send("REMOVED");
     await runtime.handle({ type: "removeQueued", id: all("userMessage").at(-1)!.id });
     finish[1]!();
     await runtime.whenIdle();
@@ -233,6 +233,19 @@ describe("starting fresh", () => {
     await runtime.handle({ type: "startFresh" });
     await until(() => all("compacted").length === 1);
     expect(/<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]).toBe("one");
+  });
+
+  test("tells all of what shared one turn", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, kept } = chat(engine);
+    for (const text of ["one", "two", "three"]) runtime.send(text, "steer");
+    await runtime.start();
+    await runtime.whenIdle();
+    expect(engine.turns).toHaveLength(1);
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    expect(/<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!.split("\n\n")).toEqual(["one", "two", "three"]);
   });
 
   test("tells what the agent got while its engine woke up", async () => {
