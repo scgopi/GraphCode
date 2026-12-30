@@ -180,8 +180,7 @@ enum NodNotice: Equatable {
       return "Run “copilot login” in a terminal on \(host), then check again. If that command is "
         + "missing there, install GitHub Copilot CLI first. Your sign-in on this Mac is not copied."
     case .full:
-      return "Nod could not make room to go on. Try again, or start fresh with a summary. "
-        + "All messages stay here."
+      return "Nod could not make room to go on. All messages stay here."
     case .spendCap:
       return "Nod stopped in the middle of a turn. Finished steps are kept. "
         + "The limit is for each run of this loop."

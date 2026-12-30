@@ -232,6 +232,7 @@ struct NodStatesRenderTests {
     var signedOut = log()
     signedOut.failure("signInExpired", "Invalid API key")
     var full = log()
+    full.offers("startFresh")
     full.failure("contextFull", "Nod could not make room in this chat.")
     var cap = log()
     cap.failure("spendCap", "This run reached its $5.00 limit.")
