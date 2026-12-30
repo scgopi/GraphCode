@@ -58,6 +58,23 @@ final class OwnershipCheck: @unchecked Sendable {
     }
   }
 
+  /// `refusal` for a save that failed: whether it may be written, by what is certain. A Mac's
+  /// own handover counts as open until it is over.
+  func right(toWrite path: String) -> GraphWriter.Right {
+    if RemoteProjectLocation.parse(projectPath: path) != nil {
+      if isInHandover(path) { return .unknown }
+      return refusal(path) == nil ? .mine : .gone
+    }
+    guard path != LoopGraphScope.globalPath, RemoteDaemons.isHost(directory: directory) else {
+      return .mine
+    }
+    switch ProjectOwnership.hostVerdict(path: path, in: directory) {
+    case .mine: return .mine
+    case .theirs, .outdated: return .gone
+    case .unknown: return .unknown
+    }
+  }
+
   /// Whether the host still has to say who owns `path`. Only for what can wait.
   func isUnsettled(_ path: String) -> Bool {
     guard isAsked(path), !isInHandover(path) else { return false }
