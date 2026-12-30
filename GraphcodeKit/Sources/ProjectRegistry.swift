@@ -298,6 +298,24 @@ public actor ProjectRegistry {
     }
   }
 
+  /// One chat after another, so an update does not start them all at once.
+  static let chatRenewalInterval: Duration = .seconds(30)
+
+  private func startChatRenewal() {
+    guard chatRenewer == nil, restartSession != nil else { return }
+    chatRenewer = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: Self.chatRenewalInterval)
+        guard !Task.isCancelled else { return }
+        await self?.renewNextChat()
+      }
+    }
+  }
+
+  private func renewNextChat() async {
+    for store in stores.values where await store.renewNextChat() { return }
+  }
+
   /// Waits for every queued save — the daemon's last act on its way out, so a change
   /// applied a moment before `SIGTERM` is on disk when launchd restarts it.
   public nonisolated func flushPersistence() {
@@ -549,6 +567,7 @@ public actor ProjectRegistry {
   private var remoteSweeper: Task<Void, Never>?
   private var remoteSweepTick = 0
   private var condemnedReaper: Task<Void, Never>?
+  private var chatRenewer: Task<Void, Never>?
 
   /// Started by the first remote project this daemon loads and left running: a store is
   /// never removed for being idle, and the sweep costs nothing on a tick where no project
@@ -570,6 +589,7 @@ public actor ProjectRegistry {
   deinit {
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
+    chatRenewer?.cancel()
     recovery?.cancel()
     codespaceWatch?.cancel()
     awakeRecheck?.cancel()
@@ -3318,6 +3338,7 @@ public actor ProjectRegistry {
     // but not a reboot, so something has to restart it, and this is the moment the
     // persisted graph is first seen. Already-running sessions are left untouched.
     await newStore.ensureUnattendedSessions()
+    startChatRenewal()
     if ledger != nil, RemoteProjectLocation.parse(projectPath: path) == nil {
       for id in await newStore.unattendedLoopIDs { ledger?.expect(id) }
     }

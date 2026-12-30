@@ -15,6 +15,14 @@ struct NodClient: Sendable {
   var runsEarlierNod: @Sendable (_ stateDirectory: URL, _ program: String?) async -> Bool = {
     _, _ in false
   }
+  /// The process of a chat that may be started again before a message, `nil` when it may not.
+  var processToRenew: @Sendable (_ stateDirectory: URL) async -> Int32? = { _ in nil }
+  /// The process that answers for the chat now.
+  var process: @Sendable (_ stateDirectory: URL) async -> Int32? = { _ in nil }
+  /// graphcoded leaves a chat alone while something is in its box.
+  var setWriting: @MainActor @Sendable (_ stateDirectory: URL, _ isWriting: Bool) -> Void = {
+    _, _ in
+  }
 }
 
 /// Splits appended bytes into records, holding a torn final line back until the rest of
@@ -166,11 +174,17 @@ extension NodClient: DependencyKey {
       }.value
     },
     runsEarlierNod: { directory, program in
-      let installed = await NodProgram.shared.installed()
+      let installed = await NodInstalledProgram.shared.name()
       guard NodProgram.isAnother(program, than: installed) else { return false }
       let path = directory.appendingPathComponent("control.sock").path
       return await Task.detached { NodControlSocket.isAnswering(at: path) }.value
-    })
+    },
+    processToRenew: { await NodRenewal.processToRenew(in: $0) },
+    process: { directory in
+      let path = directory.appendingPathComponent("control.sock").path
+      return await Task.detached { NodRenewal.process(behind: path) }.value
+    },
+    setWriting: { directory, isWriting in NodRenewal.setWriting(isWriting, in: directory) })
 
   static let testValue = NodClient(
     events: { _ in AsyncStream { $0.finish() } }, send: { _, _ in })

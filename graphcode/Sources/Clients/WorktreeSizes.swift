@@ -19,17 +19,29 @@ final class WorktreeSizes: Sendable {
     case old
   }
 
+  /// Counted, as two times can be equal and the clock can be set back. The time is only for what
+  /// another window measured.
+  private struct Change: Sendable {
+    var number: Int
+    var at: Date
+  }
+
   static let age: TimeInterval = 7 * 24 * 60 * 60
 
   private let folder: URL?
   private let isIdle: @Sendable () async -> Bool
+  private let now: @Sendable () -> Date
   private let memory = OSAllocatedUnfairLock(initialState: [String: Kept]())
-  private let changes = OSAllocatedUnfairLock(initialState: [String: Date]())
+  private let changes = OSAllocatedUnfairLock(initialState: [String: Change]())
 
   /// `isIdle` waits until nobody needs the machine; false means not to measure at all.
-  init(folder: URL? = nil, isIdle: @escaping @Sendable () async -> Bool = { false }) {
+  init(
+    folder: URL? = nil, isIdle: @escaping @Sendable () async -> Bool = { false },
+    now: @escaping @Sendable () -> Date = { Date() }
+  ) {
     self.folder = folder
     self.isIdle = isIdle
+    self.now = now
   }
 
   /// The same folder on two hosts is two worktrees.
@@ -46,9 +58,16 @@ final class WorktreeSizes: Sendable {
 
   /// Stays until it is measured, also when the pass that should have done it is ended.
   func markChanged(_ keys: Set<String>) {
-    let now = Date()
+    let at = now()
     changes.withLock { changes in
-      for key in keys { changes[key] = now }
+      for key in keys { changes[key] = Change(number: (changes[key]?.number ?? 0) + 1, at: at) }
+    }
+  }
+
+  private func settle(_ number: Int?, of key: String, begun: Date) {
+    changes.withLock { changes in
+      guard let change = changes[key] else { return }
+      changes[key] = change.number == number ? nil : Change(number: change.number, at: begun)
     }
   }
 
@@ -70,18 +89,20 @@ final class WorktreeSizes: Sendable {
       guard let turn = await turn() else { return }
       defer { turn.end() }
       guard needs(key, need) else { continue }
-      let begun = Date()
+      let number = changes.withLock { $0[key]?.number }
+      let begun = now()
       let bytes = await size(key)
       guard !Task.isCancelled else { return }
       keep(bytes, for: key, begun: begun)
+      settle(number, of: key, begun: begun)
     }
   }
 
   private func needs(_ key: String, _ need: Need) -> Bool {
     let measuredAt = read()[key]?.measuredAt ?? .distantPast
     switch need {
-    case .changed: return changes.withLock { $0[key] }.map { measuredAt < $0 } ?? false
-    case .old: return Date().timeIntervalSince(measuredAt) > Self.age
+    case .changed: return changes.withLock { $0[key] }.map { measuredAt <= $0.at } ?? false
+    case .old: return now().timeIntervalSince(measuredAt) > Self.age
     }
   }
 

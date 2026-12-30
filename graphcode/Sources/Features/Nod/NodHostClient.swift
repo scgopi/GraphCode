@@ -97,7 +97,7 @@ extension NodHostClient: DependencyKey {
       put: { loop, file in try await copy(file, to: loop, line(loop), clock) },
       runsEarlierNod: { loop, program in
         guard NodProgram.isHostCurrent(loop) else { return false }
-        return NodProgram.isAnother(program, than: await NodProgram.shared.installed())
+        return NodProgram.isAnother(program, than: await NodInstalledProgram.shared.name())
       })
   }
 
