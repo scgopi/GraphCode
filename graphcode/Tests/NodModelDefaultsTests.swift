@@ -526,9 +526,9 @@ struct NodNobodyThereTests {
       #expect(!nod.whatNewLoopsUse.contains("without you"))
       nod.engine = .codex
       #expect(nod.whatNewLoopsUse.contains(words))
+      // Antigravity runs timed loops and composite children itself.
       nod.engine = .antigravity
-      #expect(nod.whatNewLoopsUse.contains("so it uses \(NodEngine.codex.displayName)."))
-      #expect(nod.whatNewLoopsUse.contains(words))
+      #expect(!nod.whatNewLoopsUse.contains("without you"))
     }
   }
 

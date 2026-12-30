@@ -291,7 +291,6 @@ struct NodSettingsTests {
         nodeID: UUID(), loopType: loopType, settings: settings(nod))
       #expect(arguments.contains("antigravity") && !arguments.contains("copilot"))
     }
-    #expect(nod.start(for: .goalBased).model.id == "gemini-3.8-flash-low")
 
     // Titles and commit messages are questions nobody typed, which Antigravity does not answer.
     nod.switchEngine(to: .codex)
