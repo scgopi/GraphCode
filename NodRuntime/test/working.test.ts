@@ -95,6 +95,8 @@ describe("questions", () => {
     await alone.runtime.whenIdle();
     expect(replies[2]).toMatchObject({ message: expect.stringContaining("Nobody is here") });
     expect(alone.all("questionAsked")).toEqual([]);
+    expect(alone.all("questionResolved")).toMatchObject([{ turn: 1, answers: [], unasked: questions }]);
+    expect(alone.labels).not.toContain("presence=awaitingInput");
   });
 });
 

@@ -412,6 +412,16 @@ struct NodAnsweredLines: View {
     case .question(let card):
       if card.isDropped || card.resolved?.stopped == true {
         NodSettledLine("clock", Text("No answer needed, the turn was stopped"))
+      } else if card.isUnasked {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(card.asked.questions, id: \.id) { question in
+            NodSettledLine(
+              "questionmark",
+              Text(question.text + " ")
+                + Text("Nobody was asked, Nod decides")
+                .fontWeight(.semibold).foregroundStyle(NodStyle.ink))
+          }
+        }
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(card.asked.questions, id: \.id) { question in

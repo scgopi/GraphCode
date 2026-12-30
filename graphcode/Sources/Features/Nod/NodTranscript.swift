@@ -253,6 +253,7 @@ struct NodTranscript: Equatable {
     case .hunkResolved(let resolved): resolveHunk(resolved)
     case .permissionResolved(let resolved): resolvePermission(resolved)
     case .permissionForgotten(let forgotten): forgetPermission(forgotten)
+    case .questionResolved(let resolved) where resolved.unasked != nil: return false
     case .planResolved, .questionResolved, .conflictResolved, .helperText: resolveCard(event)
     default: return false
     }
@@ -283,6 +284,7 @@ struct NodTranscript: Equatable {
     case .helper(let helper): updateHelper(helper)
     case .questionAsked(let asked):
       append(.question(QuestionCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
+    case .questionResolved(let resolved): appendUnasked(resolved, inTurn: openTurn)
     case .conflictAsked(let asked):
       append(.conflict(ConflictCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)

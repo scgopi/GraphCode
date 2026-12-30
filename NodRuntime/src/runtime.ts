@@ -1580,7 +1580,10 @@ export class NodRuntime {
 
   private async askQuestions(questions: NodQuestion[], turn: number): Promise<QuestionReply> {
     const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
-    if (this.unattended) return { message: `Nobody is here to answer. ${decide}` };
+    if (this.unattended) {
+      if (questions.length > 0) this.options.log.append({ type: "questionResolved", askID: this.nextAskID("q"), answers: [], turn, unasked: questions });
+      return { message: `Nobody is here to answer. ${decide}` };
+    }
     if (questions.length === 0) return { message: decide };
     const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });

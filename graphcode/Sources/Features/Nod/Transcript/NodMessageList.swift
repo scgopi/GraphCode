@@ -651,6 +651,7 @@ extension NodMessageListController {
     switch item {
     case .permission: return 190
     case .conflict: return 170
+    case .question(let card) where card.isUnasked: return 22
     case .question(let card):
       guard let first = card.asked.questions.first else { return 22 }
       return 150 + CGFloat(first.options.count) * 58

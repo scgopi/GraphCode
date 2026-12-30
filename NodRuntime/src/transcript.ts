@@ -75,6 +75,10 @@ export class Transcript {
         for (const { text, options } of record.questions) this.line(`  ? ${text} ${options.map((o) => o.label).join(" / ")} — Answer in the chat pane.`);
         return;
       case "questionResolved":
+        if ("unasked" in record) {
+          for (const { text } of record.unasked) this.line(`  ? ${text} — Nobody was asked, Nod decides.`);
+          return;
+        }
         if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
         return;
       case "conflictAsked":

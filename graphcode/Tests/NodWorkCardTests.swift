@@ -45,6 +45,15 @@ extension NodLog {
     add("questionAsked", ["turn": turn, "askID": id, "questions": list])
   }
 
+  mutating func unasked(_ id: String, turn: Int, _ texts: [String]) {
+    let questions = texts.enumerated().map { index, text in
+      ["id": "q\(index)", "text": text, "multiple": false, "options": [["label": "Red"]]]
+        as [String: Any]
+    }
+    add(
+      "questionResolved", ["askID": id, "answers": [], "turn": turn, "unasked": questions])
+  }
+
   mutating func conflict(_ id: String, turn: Int, other: String = "main") {
     add(
       "conflictAsked",
@@ -405,6 +414,27 @@ struct NodWorkTranscriptTests {
     #expect(log.transcript.openCard?.id == "q1")
     log.add("questionResolved", ["askID": "q1", "answers": []])
     #expect(log.transcript.openCard == nil)
+  }
+
+  @Test
+  func aQuestionNobodyWasAskedIsALineOfItsOwnAndNeedsNobody() throws {
+    var log = NodLog.working
+    log.tool("a", turn: 1, tool: "Bash", title: "ls")
+    log.unasked("q1", turn: 1, ["Red or blue?"])
+    #expect(log.transcript.openCard == nil)
+    #expect(NodSessionFold(records: log.records).presence == .busy)
+    let turn = try #require(log.transcript.turns.last)
+    let lines = NodChatPresentation.blocks(for: turn).compactMap { block in
+      if case .item(.question(let card)) = block { return card } else { return nil }
+    }
+    #expect(lines.map(\.isUnasked) == [true])
+    #expect(lines.first?.asked.questions.map(\.text) == ["Red or blue?"])
+    log.endTurn(1)
+    guard case .question(let card) = log.transcript.turns.last?.items.last else {
+      Issue.record("no question")
+      return
+    }
+    #expect(!card.isDropped)
   }
 
   @Test
