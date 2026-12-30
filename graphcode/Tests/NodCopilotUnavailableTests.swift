@@ -32,16 +32,16 @@ struct NodCopilotUnavailableTests {
   @Test
   func theyStandAtTheVeryBottomWithTheReason() throws {
     let picker = picker()
-    #expect(picker.sections.map(\.title) == [nil, "Newest", "Older", "Unavailable"])
+    #expect(picker.sections.map(\.title) == [nil, "Newest", "Older", "Not available"])
     let last = try #require(picker.sections.last)
-    #expect(last.detail == "Not available in your Copilot account")
+    #expect(last.detail == "Switched off for your account")
     #expect(ids(last.rows) == ["gpt-7-sol", "gemini-3.8-flash", "gpt-5.6-sol"])
     #expect(
       last.rows.first?.words
-        == "GPT-7 Sol, GitHub Copilot, Not available in your Copilot account")
+        == "GPT-7 Sol, GitHub Copilot, Switched off for your account")
     #expect(Set(picker.sections.map(\.id)).count == 4)
     let short = self.picker(["gpt-6-sol", "auto"])
-    #expect(short.sections.map(\.title) == [nil, "Unavailable"])
+    #expect(short.sections.map(\.title) == [nil, "Not available"])
     #expect(self.picker(unavailable: []).sections.last?.title == "Older")
   }
 
@@ -75,7 +75,7 @@ struct NodCopilotUnavailableTests {
     var picker = picker()
     picker.search("sol")
     #expect(ids(picker.rows) == ["gpt-6-sol", "gpt-5.6-sol", "gpt-7-sol"])
-    #expect(picker.sections.map(\.title) == [nil, "Unavailable"])
+    #expect(picker.sections.map(\.title) == [nil, "Not available"])
     picker.search("gemini")
     #expect(ids(picker.rows) == ["gemini-3.8-flash"])
     #expect(picker.message == nil)
@@ -96,7 +96,7 @@ struct NodCopilotUnavailableTests {
     #expect(ids(picker.rows) == ["gpt-7-sol", "gpt-6-sol"])
     let row = try #require(picker.rows.first)
     #expect(!row.isEnabled && row.isFavorite && row.number == nil && !row.isNew)
-    #expect(row.provider == "GitHub Copilot, not available in your account")
+    #expect(row.provider == "GitHub Copilot, switched off for your account")
     #expect(picker.marked?.model == "gpt-6-sol")
   }
 

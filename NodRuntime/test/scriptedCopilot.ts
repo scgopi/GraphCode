@@ -75,7 +75,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
 }
 
 /** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */
-function withoutKeychain(home: string): string {
+export function withoutKeychain(home: string): string {
   if (process.platform !== "darwin") return copilotRuntime()!;
   const program = join(home, "copilot-runtime");
   const closed = ["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd", "com.apple.security.agent"].map((name) => `(global-name "${name}")`).join(" ");

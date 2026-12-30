@@ -59,7 +59,7 @@ struct NodModelPicker: Equatable {
     var provider: String?
     /// Not long in the person's list.
     var isNew = false
-    /// The person's account cannot use it.
+    /// Switched off for the person's account.
     var isUnavailable = false
 
     var id: NodModelChoice { choice }
@@ -241,7 +241,7 @@ struct NodModelPicker: Equatable {
     guard let model = offer.unavailable.first(where: { $0.id == choice.model }) else { return nil }
     var row = unavailable(model, of: offer)
     row.isFavorite = facts.favorites.contains(choice)
-    row.provider = "\(offer.title), not available in your account"
+    row.provider = "\(offer.title), switched off for your account"
     return row
   }
 
@@ -254,7 +254,7 @@ struct NodModelPicker: Equatable {
 
   private func unavailable(_ models: [NodModel], of offer: NodEngineOffer) -> Section {
     Section(
-      title: "Unavailable", detail: NodPickerWords.unavailable,
+      title: "Not available", detail: NodPickerWords.unavailable,
       rows: models.map { unavailable($0, of: offer) })
   }
 

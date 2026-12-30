@@ -376,7 +376,7 @@ export class CopilotEngine implements Engine {
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
           ...categoryOf(model),
           levels: levelsOf(model),
-          ...(model.policy?.state === "disabled" ? { leftOut: "Not available in your Copilot account." } : {}),
+          ...(model.policy?.state === "disabled" ? { leftOut: "Switched off for your account in GitHub's Copilot settings." } : {}),
         }));
     } finally {
       await client.stop();

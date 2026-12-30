@@ -25,7 +25,7 @@ test("the Copilot engine lists the account's models, and apart from them those i
 
   expect(models).toEqual([
     { id: "claude-sonnet-5", name: "Claude Sonnet 5", multiplier: 1, levels: [] },
-    { id: "gpt-6-sol", name: "GPT-6 Sol", levels: [], leftOut: "Not available in your Copilot account." },
+    { id: "gpt-6-sol", name: "GPT-6 Sol", levels: [], leftOut: "Switched off for your account in GitHub's Copilot settings." },
     { id: "gpt-6-luna", name: "GPT-6 Luna", levels: [] },
     { id: "auto", name: "Auto", levels: [] },
   ]);
