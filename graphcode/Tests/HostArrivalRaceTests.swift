@@ -20,7 +20,7 @@ struct HostArrivalRaceTests: HostArrivalTesting {
         }
       }
     }
-    defer { looks.forEach { $0.cancel() } }
+    defer { for look in looks { look.cancel() } }
     try await body()
   }
 
