@@ -770,7 +770,7 @@ export class NodRuntime {
     const isSent = (delivery === "steer" || isMessageFromOthers) && !isCommand(text) && !isTimer;
     const steers = isSent && this.busy && !this.opening;
     // The app makes no row in the queue of what was sent.
-    delivery = isSent && (this.running || this.paused) ? "steer" : "queue";
+    delivery = (isSent || isTimer) && (this.running || this.paused) ? "steer" : "queue";
     if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
@@ -786,7 +786,7 @@ export class NodRuntime {
       else this.queue.push(pending);
       if (isNext) this.paused = false;
     }
-    if (!fromNodeID && !(isMessageFromOthers && waitsForPerson)) this.lastRequest = text;
+    if (!fromNodeID && !isTimer && !(isMessageFromOthers && waitsForPerson)) this.lastRequest = text;
     this.goalContinuations = 0;
     try {
       this.writeConversation();
@@ -797,13 +797,15 @@ export class NodRuntime {
     }
     if (insteadOf) this.logQueue(others);
     log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
+    // The app moves it out of the turn at work, where a steer would stand.
+    if (isTimer && delivery === "steer") this.logQueue();
     if (steers) return;
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
   }
 
   private get beforeRows(): number {
-    const row = this.queue.findIndex(isRow);
+    const row = this.queue.findIndex((message) => isRow(message) || message.origin === "timer");
     return row < 0 ? this.queue.length : row;
   }
 
@@ -1212,7 +1214,7 @@ export class NodRuntime {
             return;
           }
           this.note = [this.begun.note, this.note].filter(Boolean).join("\n\n") || undefined;
-          this.forPerson.push(...this.delivered.splice(0), ...this.begun.messages.filter(isOthers));
+          this.forPerson.push(...this.delivered.splice(0), ...this.begun.messages.filter(isKeptAsMail));
           this.writeConversation();
           return;
         }
@@ -1556,7 +1558,7 @@ export class NodRuntime {
     this.logQueue();
   }
 
-  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent }) => isSent)])): void {
+  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent, origin }) => isSent || origin === "timer")])): void {
     const forPerson = goesAlong.map(asQueued);
     const { keepsMail, mailStartsTurn } = this.options.engine;
     const hindrance = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;

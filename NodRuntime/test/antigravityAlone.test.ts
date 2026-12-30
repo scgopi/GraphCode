@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../src/eventLog";
@@ -7,7 +7,7 @@ import { PresenceReporter } from "../src/presence";
 import type { NodEventRecord } from "../src/protocol";
 import { defaultSettings } from "../src/settings";
 import { NodRuntime, type LoopType } from "../src/runtime";
-import { FakeEngine, until } from "./fakeEngine";
+import { FakeEngine, tick, until } from "./fakeEngine";
 
 /** What the runtime reads of Antigravity, with turns that are scripts. */
 class AntigravityLike extends FakeEngine {
@@ -174,4 +174,95 @@ describe("a heartbeat turn that did not end well is not kept as mail", () => {
     await d.runtime.whenIdle();
     expect(again.turns.map(onlySecond)).toEqual([[true, false]]);
   });
+});
+
+const engines = [
+  ["Antigravity", () => new AntigravityLike(), "timed"],
+  ["an engine that keeps no mail", () => new FakeEngine(), "turn"],
+] as const;
+
+for (const [name, make, loopType] of engines)
+  describe(`a heartbeat on ${name}`, () => {
+    const never = () => new Promise<never>(() => {});
+    const beats = (engine: FakeEngine) => engine.turns.filter((text) => text.includes("Heartbeat")).length;
+    const saved = (stateDir: string) => readFileSync(join(stateDir, "conversation.json"), "utf8");
+
+    test("behind a question, then Stop: no turn begins and nothing of it is saved", async () => {
+      const engine = make();
+      engine.queueTurn(async (cb) => {
+        await cb.authorize({ intent: { kind: "shell", command: "rm -rf build" } });
+        return { lastMessage: "" };
+      });
+      const c = setup(engine, loopType);
+      await c.runtime.start("tidy");
+      await until(() => c.of("permissionAsked").length === 1);
+      c.runtime.send(BEAT, "queue", [], "timer");
+      await c.runtime.stop();
+      await c.runtime.whenIdle();
+      await tick(50);
+      expect(engine.turns.length).toBe(1);
+      expect(saved(c.stateDir)).not.toContain("Heartbeat");
+    });
+
+    test("two that come during a turn start one turn", async () => {
+      const engine = make();
+      let end = () => {};
+      engine.queueTurn(() => new Promise((resolve) => (end = () => resolve({ lastMessage: "" }))));
+      const c = setup(engine, loopType);
+      await c.runtime.start("tidy");
+      await until(() => engine.turns.length === 1);
+      c.runtime.send(BEAT, "queue", [], "timer");
+      c.runtime.send(BEAT, "queue", [], "timer");
+      end();
+      await c.runtime.whenIdle();
+      expect(beats(engine)).toBe(1);
+    });
+
+    test("is never a row in the queue, and begins its own turn", async () => {
+      const engine = make();
+      let end = () => {};
+      engine.queueTurn(() => new Promise((resolve) => (end = () => resolve({ lastMessage: "" }))));
+      const c = setup(engine, loopType);
+      await c.runtime.start("tidy");
+      await until(() => engine.turns.length === 1);
+      c.runtime.send(BEAT, "queue", [], "timer");
+      const beat = c.of("userMessage").find(({ text }) => text === BEAT)!;
+      expect(beat.delivery).toBe("steer");
+      expect(c.of("queueChanged").at(-1)?.forPerson?.map(({ id }) => id)).toContain(beat.id);
+      end();
+      await c.runtime.whenIdle();
+      expect(c.of("queueChanged").every(({ items }) => items.every(({ id }) => id !== beat.id))).toBe(true);
+      expect(c.of("turnStarted").at(-1)).toMatchObject({ origin: "timer", messageID: beat.id });
+    });
+
+    test("does not put a person's sent message behind it", async () => {
+      const engine = make();
+      let end = () => {};
+      engine.queueTurn(() => new Promise((resolve) => (end = () => resolve({ lastMessage: "" }))));
+      engine.queueTurn(never);
+      const c = setup(engine, loopType);
+      await c.runtime.start("tidy");
+      await until(() => engine.turns.length === 1);
+      await c.runtime.stop();
+      c.runtime.send(BEAT, "queue", [], "timer");
+      c.runtime.send("look at the logs", "steer");
+      await until(() => engine.turns.length >= 2);
+      expect(engine.turns[1]).toContain("look at the logs");
+      expect(engine.turns[1]).not.toContain("Heartbeat");
+    });
+  });
+
+test("after a Stop with a goal, a heartbeat does not bring the goal check back", async () => {
+  const engine = new FakeEngine();
+  engine.queueTurn(() => new Promise<never>(() => {}));
+  const c = setup(engine, "goal", { goal: "It builds" });
+  await c.runtime.start("first");
+  await until(() => engine.turns.length === 1);
+  await c.runtime.stop();
+  await c.runtime.whenIdle();
+  c.runtime.send(BEAT, "queue", [], "timer");
+  await until(() => engine.turns.length === 2);
+  await c.runtime.whenIdle();
+  expect(engine.asks).toEqual([]);
+  expect(c.of("goalCheck")).toEqual([]);
 });
