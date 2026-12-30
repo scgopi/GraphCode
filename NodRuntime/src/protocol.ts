@@ -79,8 +79,15 @@ export interface NodQueued {
   held: boolean;
 }
 
+/** One of the person's own files, from their home folder. With a `problem` not all of it is used, or none. */
+export interface NodInstructions {
+  path: string;
+  problem?: string;
+  isUnused?: boolean;
+}
+
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; instructions?: NodInstructions[] }
   /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {
@@ -195,6 +202,7 @@ export type NodEvent =
   | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string; isUnconfirmed?: true }
   | { type: "compacted"; fromTurn: number; throughTurn: number }
   | { type: "activity"; line: string }
+  | { type: "toolServers"; servers: NodToolServer[] }
   /** `usedUp`: the person's plan has nothing left, until `until` when the provider says. */
   | { type: "failure"; kind: NodFailureKind; message: string; usedUp?: boolean; until?: string };
 
@@ -240,13 +248,32 @@ export type NodCommand =
   | { type: "undoEdits"; turn: number }
   | { type: "stopCommand"; callID: string }
   /** A new conversation that begins with a summary of this one. */
-  | { type: "startFresh" };
+  | { type: "startFresh" }
+  | { type: "signInServer"; id: string; step: NodSignInStep };
+
+/** A tool server that is on its way, or that needs a sign-in. */
+export interface NodToolServer {
+  id: string;
+  /** Missing when it is no plain word. */
+  name?: string;
+  host?: string;
+  from?: "settings" | "project" | "plugin" | "unknown";
+  state: "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn" | "didNotStart" | "starting" | "started";
+  /** Where the sign-in page is, once that is known. */
+  pageHost?: string;
+  /** Nobody can sign in from this chat. */
+  isLineOnly?: true;
+  /** The person put it away in this chat, and `begin` brings it back. */
+  isPutAway?: true;
+}
+
+export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh", "forgetPermission",
+  "startFresh", "forgetPermission", "signInServer",
 ];
 
 /**
@@ -263,6 +290,7 @@ const permissionKinds = new Set(["shell", "network", "editOutsideWorktree", "mes
 const permissionDecisions = new Set(["allowOnce", "alwaysAllow", "deny"]);
 const conflictDecisions = new Set(["wait", "change", "cancel"]);
 const modes = new Set(["work", "plan"]);
+const signInSteps = new Set(["begin", "open", "putAway", "start"]);
 /** From the least to the most. */
 export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
@@ -359,6 +387,8 @@ export function parseCommand(line: string): NodCommand {
       };
     case "forgetPermission":
       return { type: "forgetPermission", kind: oneOf<NodPermissionKind>("kind", permissionKinds), subject: str("subject") };
+    case "signInServer":
+      return { type: "signInServer", id: str("id"), step: oneOf<NodSignInStep>("step", signInSteps) };
     case "runPlan": {
       if (!Array.isArray(o.steps)) throw new Error("runPlan: missing steps");
       const mode = str("mode");

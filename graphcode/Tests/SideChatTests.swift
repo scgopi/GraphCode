@@ -71,10 +71,13 @@ struct SideChatTests {
     try processes.start(launch)
     try processes.start(launch)
     let ran = state.appendingPathComponent("ran")
-    #expect(await until { (try? Data(contentsOf: ran))?.isEmpty == false })
+    let brief = state.appendingPathComponent("side-chat.json")
+    #expect(
+      await until {
+        (try? String(contentsOf: ran, encoding: .utf8))?.contains(brief.path + "\n") == true
+      })
     let lines = try String(contentsOf: ran, encoding: .utf8).split(separator: "\n").map(String.init)
     #expect(Array(lines.prefix(2)) == [launch.parentID.uuidString, "none"])
-    let brief = state.appendingPathComponent("side-chat.json")
     #expect(lines.contains(brief.path))
     #expect(try Data(contentsOf: brief).range(of: Data("sideChat".utf8)) != nil)
     #expect(processes.isRunning(launch.id))

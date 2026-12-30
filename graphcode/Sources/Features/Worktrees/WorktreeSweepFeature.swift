@@ -79,6 +79,7 @@ struct WorktreeSweepFeature {
 
   @Dependency(\.gitClient) var gitClient
   @Dependency(\.remoteGitClient) var remoteGitClient
+  @Dependency(\.worktreeSizes) var worktreeSizes
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -115,13 +116,14 @@ struct WorktreeSweepFeature {
         let unsized = assessments.filter { $0.facts.sizeBytes == nil && !$0.facts.prunable }
         let path = state.projectPath
         guard !unsized.isEmpty else { return .none }
-        return .run { [gitClient, remoteGitClient] send in
+        return .run { [gitClient, remoteGitClient, worktreeSizes] send in
           let location = RemoteProjectLocation.parse(projectPath: path)
           await withTaskGroup(of: Void.self) { group in
             var iterator = unsized.makeIterator()
             func submit() {
-              guard let assessment = iterator.next() else { return }
+              guard !Task.isCancelled, let assessment = iterator.next() else { return }
               group.addTask {
+                let begun = Date()
                 let bytes: Int64?
                 if let location {
                   bytes = await remoteGitClient.worktreeSizeBytes(
@@ -129,6 +131,10 @@ struct WorktreeSweepFeature {
                 } else {
                   bytes = await gitClient.worktreeSizeBytes(assessment.ref.worktreePath)
                 }
+                guard !Task.isCancelled else { return }
+                worktreeSizes.keep(
+                  bytes, for: WorktreeSizes.key(assessment.ref.worktreePath, on: location),
+                  begun: begun)
                 await send(.sizeLoaded(id: assessment.id, bytes: bytes))
               }
             }

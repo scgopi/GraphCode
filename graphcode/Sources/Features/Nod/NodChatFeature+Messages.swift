@@ -161,7 +161,7 @@ extension NodChatFeature {
     state.draft = ""
     guard !words.isEmpty else { return plan }
     let whole = (state.quotes.map(\.markdown) + [words]).joined(separator: "\n\n")
-    let send = NodCommand.Send(text: whole, delivery: .queue, attachments: state.attachments)
+    let send = NodCommand.Send(text: whole, delivery: .steer, attachments: state.attachments)
     state.attachments = []
     state.quotes = []
     state.shownVersions = [:]
@@ -216,7 +216,7 @@ extension NodChatFeature.State {
       let turn = transcript.turns.last(where: { $0.number == number })
     else { return false }
     return turn.ended?.mark != nil && !turn.isCompacted && turn.prompt != nil
-      && turn.prompt?.fromNodeID == nil && (turn.origin == .user || turn.origin == .queue)
+      && turn.prompt?.isFromOthers == false && (turn.origin == .user || turn.origin == .queue)
   }
 
   /// The box closes once the message is in the log again.

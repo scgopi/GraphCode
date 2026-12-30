@@ -31,18 +31,21 @@ export class MailStarts {
     this.set({});
   }
 
+  /** The mail that was to begin a turn when it was stopped begins none itself. */
   stopped(): void {
     this.set({ hold: "stopped" });
   }
 
-  /** A stop holds longer: it may have come while this turn still ran. */
+  messageCame(): void {
+    if (this.state.hold === "stopped") this.set({});
+  }
+
   succeeded(): void {
-    if (this.state.hold !== "stopped") this.set({});
+    this.set({});
   }
 
   /** Nothing is tried again by itself, except once a used-up plan is there again. */
   failed({ usedUp, until }: EngineFailure): void {
-    if (this.state.hold === "stopped") return;
     const at = until ? Date.parse(until) : NaN;
     const isLater = usedUp && at > Date.now();
     this.set({ hold: usedUp ? "usedUp" : "failed", ...(isLater ? { until: new Date(at + AGAIN_AFTER_MS).toISOString() } : {}) });

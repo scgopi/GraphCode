@@ -82,6 +82,8 @@ struct AppWorktreesReducer: Reducer {
   @Dependency(\.gitClient) var gitClient
   @Dependency(\.remoteGitClient) var remoteGitClient
   @Dependency(\.worktreePolicyClient) var worktreePolicyClient
+  @Dependency(\.worktreeSizes) var worktreeSizes
+  @Dependency(\.worktreeFacts) var worktreeFacts
 
   var body: some Reducer<AppFeature.State, AppFeature.Action> {
     Reduce { state, action in
@@ -314,10 +316,9 @@ extension AppWorktreesReducer {
   private func allNodes(
     in state: AppFeature.State, replacing path: String? = nil, with graph: LoopGraph? = nil
   ) -> [LoopNode] {
-    state.projects.flatMap { project -> [LoopNode] in
-      if let path, let graph, project.id == path { return Array(graph.nodes) }
-      return Array(project.graph.nodes)
-    }
+    // A project that has just appeared is not in the state yet.
+    let others = state.projects.filter { $0.id != path || graph == nil }
+    return others.flatMap { Array($0.graph.nodes) } + Array(graph?.nodes ?? [])
   }
 
   /// What one broadcast means for hygiene: a project appearing or its binding set
@@ -336,16 +337,18 @@ extension AppWorktreesReducer {
       node.isResolved && node.worktreeBinding != nil
         && previous?.nodes[id: node.id].map { !$0.isResolved } == true
     }
-    let bindingsChanged =
-      Set((previous?.nodes ?? []).compactMap(\.worktreeBinding?.worktreePath))
-      != Set(changed.compactMap(\.worktreeBinding?.worktreePath))
+    let boundOrFreed = Set((previous?.nodes ?? []).compactMap(\.worktreeBinding?.worktreePath))
+      .symmetricDifference(changed.compactMap(\.worktreeBinding?.worktreePath))
 
     // Bindings come from every project, with the broadcast's graph standing in for
     // the one it is about — state still holds that project's previous graph here.
     let nodes = allNodes(in: state, replacing: path, with: graph)
     var effects: [Effect<AppFeature.Action>] = []
-    if previous == nil || bindingsChanged || !newlyResolved.isEmpty {
+    if previous == nil {
       effects.append(reloadStats(path, nodes: nodes))
+    } else if !boundOrFreed.isEmpty || !newlyResolved.isEmpty {
+      let resolved = newlyResolved.compactMap(\.worktreeBinding?.worktreePath)
+      effects.append(reloadStats(path, nodes: nodes, changed: boundOrFreed.union(resolved)))
     }
     for node in newlyResolved {
       effects.append(resolveMoment(for: node, path: path, nodes: nodes))
@@ -353,40 +356,58 @@ extension AppWorktreesReducer {
     return effects.isEmpty ? .none : .merge(effects)
   }
 
-  private func reloadStats(_ path: String, nodes: [LoopNode]) -> Effect<AppFeature.Action> {
-    .run { [gitClient, remoteGitClient] send in
-      let inspections: [WorktreeInspection]
+  /// With `changed`, git and the disk are asked about those worktrees only.
+  private func reloadStats(
+    _ path: String, nodes: [LoopNode], changed: Set<String> = []
+  ) -> Effect<AppFeature.Action> {
+    .run { [gitClient, remoteGitClient, worktreeSizes, worktreeFacts] send in
       let location = RemoteProjectLocation.parse(projectPath: path)
-      if let location {
-        guard let result = try? await remoteGitClient.inspectWorktrees(location) else { return }
-        inspections = result
-      } else {
-        guard let result = try? await gitClient.inspectWorktrees(path) else { return }
-        inspections = result
+      worktreeSizes.markChanged(Set(changed.map { WorktreeSizes.key($0, on: location) }))
+      worktreeFacts.forget(changed, of: path)
+      let kept = changed.isEmpty ? [:] : worktreeFacts.kept(for: path)
+      let result: [WorktreeInspection]?
+      switch (location, kept.isEmpty) {
+      case (let location?, true): result = try? await remoteGitClient.inspectWorktrees(location)
+      case (let location?, false):
+        result = try? await remoteGitClient.inspectWorktreesReusing(location, kept)
+      case (nil, true): result = try? await gitClient.inspectWorktrees(path)
+      case (nil, false): result = try? await gitClient.inspectWorktreesReusing(path, kept)
       }
+      guard let inspections = result, !Task.isCancelled else { return }
+      worktreeFacts.keep(inspections, for: path)
       let assessments = WorktreeSweepFeature.assessments(inspections, nodes: nodes)
-      func stats(totalBytes: Int64) -> WorktreeFolderStats {
+      let paths = Dictionary(
+        assessments.filter { !$0.facts.prunable }.map {
+          (WorktreeSizes.key($0.ref.worktreePath, on: location), $0.ref.worktreePath)
+        }, uniquingKeysWith: { first, _ in first })
+      let keys = paths.keys.sorted()
+      func stats() -> WorktreeFolderStats {
         WorktreeFolderStats(
           total: assessments.count,
           reclaimable: assessments.filter { $0.tier == .safeToRemove }.count,
-          totalBytes: totalBytes)
+          totalBytes: worktreeSizes.total(keys))
       }
-      // Counts first — they're what the menus and chip text need — then the disk walk
-      // for the byte total that decides the amber threshold. Serial `du` here: this is
-      // a background refresh, and four-wide is reserved for the sweeper a human is
-      // actively looking at.
-      await send(.worktrees(.statsLoaded(projectPath: path, stats(totalBytes: 0))))
-      var totalBytes: Int64 = 0
-      for assessment in assessments where !assessment.facts.prunable {
-        if let location {
-          totalBytes +=
-            await remoteGitClient.worktreeSizeBytes(location, assessment.ref.worktreePath) ?? 0
-        } else {
-          totalBytes += await gitClient.worktreeSizeBytes(assessment.ref.worktreePath) ?? 0
+      var shown = stats()
+      await send(.worktrees(.statsLoaded(projectPath: path, shown)))
+      for need in [WorktreeSizes.Need.changed, .old] {
+        await worktreeSizes.measure(keys, need) { key in
+          guard let worktreePath = paths[key] else { return nil }
+          guard let location else {
+            return await gitClient.worktreeSizeBytesInBackground(worktreePath)
+          }
+          return await remoteGitClient.worktreeSizeBytesInBackground(location, worktreePath)
         }
+        let measured = stats()
+        guard measured != shown else { continue }
+        shown = measured
+        await send(.worktrees(.statsLoaded(projectPath: path, shown)))
       }
-      await send(.worktrees(.statsLoaded(projectPath: path, stats(totalBytes: totalBytes))))
     }
+    .cancellable(id: StatsReload(projectPath: path), cancelInFlight: true)
+  }
+
+  private struct StatsReload: Hashable {
+    var projectPath: String
   }
 
   /// The good moment: the loop just resolved and the human still remembers what its
@@ -403,7 +424,7 @@ extension AppWorktreesReducer {
     let others = nodes.filter { $0.id != node.id }
     let title = node.title
     let nodeID = node.id
-    return .run { [gitClient, remoteGitClient] send in
+    return .run { [gitClient, remoteGitClient, worktreeSizes] send in
       let inspections: [WorktreeInspection]
       let location = RemoteProjectLocation.parse(projectPath: path)
       if let location {
@@ -418,11 +439,14 @@ extension AppWorktreesReducer {
       // One worktree's size is worth the wait here: "312 MB left behind" is half of
       // what makes the card's offer worth answering.
       var facts = inspection.facts
+      let begun = Date()
       if let location {
         facts.sizeBytes = await remoteGitClient.worktreeSizeBytes(location, ref.worktreePath)
       } else {
         facts.sizeBytes = await gitClient.worktreeSizeBytes(ref.worktreePath)
       }
+      worktreeSizes.keep(
+        facts.sizeBytes, for: WorktreeSizes.key(ref.worktreePath, on: location), begun: begun)
       let assessment = WorktreeAssessment(
         ref: inspection.ref,
         facts: facts,

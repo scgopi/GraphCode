@@ -1,4 +1,4 @@
-import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodToolStatus } from "./protocol";
+import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
 import type { ProviderStep, ToolIntent } from "./permissions";
 
@@ -20,15 +20,23 @@ export interface EngineStart {
   resumeMark?: string;
   /** Added to the engine's own system prompt, before the project's instructions, so that those win: the answer format, the briefing, the side chat. */
   systemAppend?: string;
+  /** Files `systemAppend` holds already, for an engine that reads the project's words itself. */
+  alreadyRead?: string[];
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
   /** Makes the chat's own temporary folder where it is missing, for an engine whose sandbox closes the usual one. */
   temporaryFolder?: () => string | undefined;
+  /** Nobody is here to sign in to a tool server. */
+  isUnattended?: boolean;
+  /** Tool servers whose sign-in the person put away in this chat. The engine keeps it up to date. */
+  putAwayServers?: Set<string>;
 }
 
 export interface EngineSession {
   conversationID: string;
   model: string;
+  /** Nothing is in it yet, so it has the instructions of now. */
+  isNew?: boolean;
 }
 
 export interface UsageReport {
@@ -182,6 +190,10 @@ export interface Engine {
   isOwnNote?(path: string): boolean;
   /** Set by the runtime: something the person has to know that no turn is there to say. */
   onProblem?: (message: string) => void;
+  /** Set by the runtime: the tool servers that are on their way or need a sign-in. */
+  onToolServers?: (servers: NodToolServer[]) => void;
+  /** What the person chose for one of them. */
+  signInServer?(id: string, step: NodSignInStep): void;
   start(options: EngineStart): Promise<EngineSession>;
   /** Called before each turn. Returns the session when this opened one that `start` could not. */
   wake?(): Promise<EngineSession | undefined>;

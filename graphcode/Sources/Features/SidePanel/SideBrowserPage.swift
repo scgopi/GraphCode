@@ -53,6 +53,10 @@ final class SideBrowserPage: NSObject {
 
   private static let world = WKContentWorld.world(name: "graphcode")
   private static let pickMessage = "picked"
+  private static let pressMessage = "pressed"
+  /// The link a person pressed, from when the page got the press: on its way there it can wait
+  /// longer than it stays good.
+  @ObservationIgnored private var pressed: (link: String, at: TimeInterval)?
 
   init(dataStore: WKWebsiteDataStore, pictures: URL) {
     self.pictures = pictures
@@ -68,8 +72,14 @@ final class SideBrowserPage: NSObject {
   }
 
   private func follow(_ webView: SideWebView) {
-    webView.configuration.userContentController.add(
-      Relay(self), contentWorld: Self.world, name: Self.pickMessage)
+    let content = webView.configuration.userContentController
+    for name in [Self.pickMessage, Self.pressMessage] {
+      content.add(Relay(self), contentWorld: Self.world, name: name)
+    }
+    content.addUserScript(
+      WKUserScript(
+        source: Self.pressScript, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+        in: Self.world))
     webView.navigationDelegate = self
     webView.uiDelegate = self
     webView.allowsBackForwardNavigationGestures = true
@@ -217,8 +227,33 @@ final class SideBrowserPage: NSObject {
     weak var page: SideBrowserPage?
     init(_ page: SideBrowserPage) { self.page = page }
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
-      page?.received(message.body)
+      if message.name == SideBrowserPage.pressMessage {
+        guard let link = message.body as? String else { return }
+        page?.pressed = (link, ProcessInfo.processInfo.systemUptime)
+      } else {
+        page?.received(message.body)
+      }
     }
+  }
+
+  /// Return on a link is a click as well. Only a person's click is trusted.
+  private static let pressScript = """
+    addEventListener("click", (e) => {
+      const link = e.isTrusted && e.composedPath().find((each) =>
+        each instanceof Element && each.matches("a, area") && each.href);
+      if (!link) return;
+      // Only an HTML link spells its address as WebKit will open it.
+      const to = document.createElement("a");
+      to.href = link.href.baseVal ?? link.href;
+      webkit.messageHandlers.\(pressMessage).postMessage(to.href);
+    }, true);
+    """
+
+  /// Whether a person pressed this very link just now. One press opens it once.
+  private func takePress(of url: URL) -> Bool {
+    guard let pressed, pressed.link == url.absoluteString else { return false }
+    self.pressed = nil
+    return ProcessInfo.processInfo.systemUptime - pressed.at < 1
   }
 
   /// Runs in a world the page cannot reach. Scripts, typed values and anything named like a
@@ -348,7 +383,7 @@ extension SideBrowserPage: WKNavigationDelegate, WKUIDelegate {
       ? url.isFileURL && url.path == file.file.path
       : url.absoluteString.prefix { $0 != "#" } == "about:blank"
     if isSamePage, action.targetFrame != nil { return .allow }
-    guard action.navigationType == .linkActivated, webView.takePress() else { return .cancel }
+    guard action.navigationType == .linkActivated, takePress(of: url) else { return .cancel }
     if ["http", "https"].contains(url.scheme?.lowercased()), SideBrowserAddress.mayOpen(url) {
       onWebLink?(url)
     } else {
@@ -420,7 +455,6 @@ extension SideBrowserPage: WKNavigationDelegate, WKUIDelegate {
 /// in the chat. The keyboard goes back unless a click or a key asked for it.
 final class SideWebView: WKWebView {
   var onClicked: (() -> Void)?
-  private var pressedAt: TimeInterval?
 
   private weak var lastHolder: NSResponder?
   private var focusWatch: NSKeyValueObservation?
@@ -464,24 +498,6 @@ final class SideWebView: WKWebView {
   override func mouseDown(with event: NSEvent) {
     onClicked?()
     super.mouseDown(with: event)
-  }
-
-  override func mouseUp(with event: NSEvent) {
-    pressedAt = ProcessInfo.processInfo.systemUptime
-    super.mouseUp(with: event)
-  }
-
-  override func keyDown(with event: NSEvent) {
-    if [.carriageReturn, .enter].contains(event.specialKey) {
-      pressedAt = ProcessInfo.processInfo.systemUptime
-    }
-    super.keyDown(with: event)
-  }
-
-  /// Whether a person pressed something in the page just now. One press is good for one link.
-  func takePress() -> Bool {
-    defer { pressedAt = nil }
-    return pressedAt.map { ProcessInfo.processInfo.systemUptime - $0 < 1 } ?? false
   }
 }
 

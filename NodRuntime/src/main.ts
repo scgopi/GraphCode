@@ -13,6 +13,7 @@ import { anthropicAPIKey, githubToken, hostCopilotEnvironment } from "./credenti
 import type { Engine } from "./engine";
 import { readBrief } from "./brief";
 import { EventLog } from "./eventLog";
+import { homePlace } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { withDefaultLevel } from "./level";
 import { loadProjectMcpServers } from "./mcpServers";
@@ -226,6 +227,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     level,
     goal: values["goal-file"] ? readFileSync(values["goal-file"], "utf8") : undefined,
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
+    homePlace: homePlace(stateDir),
     resume: values.resume,
     inherit: values.inherit && !values.resume ? readBrief(values.inherit) : undefined,
     sideChat: values["side-chat"] ? readBrief(values["side-chat"]) : undefined,

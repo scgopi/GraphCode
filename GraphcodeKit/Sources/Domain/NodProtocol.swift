@@ -370,6 +370,20 @@ public enum NodEvent: Equatable, Sendable {
     public var sameRun: Bool?
     /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
     public var program: String?
+    /// The person's own files that go along with this chat.
+    public var instructions: [Instructions]?
+  }
+
+  public struct Instructions: Codable, Equatable, Sendable {
+    public var path: String
+    public var problem: String?
+    public var isUnused: Bool?
+
+    public init(path: String, problem: String? = nil, isUnused: Bool? = nil) {
+      self.path = path
+      self.problem = problem
+      self.isUnused = isUnused
+    }
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {
@@ -710,6 +724,28 @@ public enum NodEvent: Equatable, Sendable {
     public var line: String
   }
 
+  /// The tool servers that are on their way or need a sign-in: the whole list on every change.
+  public struct ToolServers: Codable, Equatable, Sendable {
+    public var servers: [NodToolServer]
+
+    public init(servers: [NodToolServer]) {
+      self.servers = servers
+    }
+
+    private enum CodingKeys: String, CodingKey { case servers }
+
+    private struct Known: Decodable {
+      var server: NodToolServer?
+      init(from decoder: Decoder) throws { server = try? NodToolServer(from: decoder) }
+    }
+
+    /// A state only a newer runtime knows is left out, and the other servers still count.
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      servers = try container.decode([Known].self, forKey: .servers).compactMap(\.server)
+    }
+  }
+
   public struct Failure: Codable, Equatable, Sendable {
     public var kind: NodFailureKind
     public var message: String
@@ -750,10 +786,46 @@ public enum NodEvent: Equatable, Sendable {
   case compacted(Compacted)
   case rewound(Rewound)
   case activity(Activity)
+  case toolServers(ToolServers)
   case failure(Failure)
   /// A type this build does not know. Kept rather than thrown, so a newer runtime never
   /// breaks an older app's reader.
   case unknown(String)
+}
+
+public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
+  public enum State: String, Codable, Sendable {
+    case needsSignIn, pageComing, pageReady, pageOpen, didNotFinish, signedIn
+    /// It was given up in this session, is tried again, and is there after that.
+    case didNotStart, starting, started
+  }
+
+  public var id: String
+  /// Missing when it is no plain word: a project chooses it.
+  public var name: String?
+  public var host: String?
+  /// `settings`, `project`, `plugin` or `unknown`.
+  public var from: String?
+  public var state: State
+  public var pageHost: String?
+  /// Nobody can sign in from this chat.
+  public var isLineOnly: Bool?
+  /// The person put it away in this chat, and can take that back.
+  public var isPutAway: Bool?
+
+  public init(
+    id: String, name: String? = nil, host: String? = nil, from: String? = nil, state: State,
+    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.host = host
+    self.from = from
+    self.state = state
+    self.pageHost = pageHost
+    self.isLineOnly = isLineOnly
+    self.isPutAway = isPutAway
+  }
 }
 
 /// One line of `events.jsonl`.
@@ -959,6 +1031,25 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct SignInServer: Codable, Equatable, Sendable {
+    public enum Step: String, Codable, Sendable {
+      /// Opens the page of a server from the person's settings. For any other it only finds it.
+      case begin
+      case open
+      case putAway
+      /// Tries one again that did not start.
+      case start
+    }
+
+    public var id: String
+    public var step: Step
+
+    public init(id: String, step: Step) {
+      self.id = id
+      self.step = step
+    }
+  }
+
   case send(Send)
   case stop
   case resolveHunk(ResolveHunk)
@@ -985,6 +1076,7 @@ public enum NodCommand: Equatable, Sendable {
   case stopCommand(StopCommand)
   /// The chat goes on in an empty conversation that is told a summary of this one.
   case startFresh
+  case signInServer(SignInServer)
 }
 
 // MARK: - Coding
