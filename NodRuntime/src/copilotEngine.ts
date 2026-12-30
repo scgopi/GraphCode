@@ -48,6 +48,8 @@ export interface CopilotEngineOptions {
   env?: Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
+  /** How long the first message waits for the tool servers, in milliseconds. */
+  serverWait?: number;
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -63,6 +65,10 @@ export class CopilotEngine implements Engine {
   readonly canFork = true;
   readonly reportsHelpers = false;
   private client?: CopilotClient;
+  /** The session whose servers were waited for. */
+  private settled?: CopilotSession;
+  /** Ends that wait. */
+  private waiting?: AbortController;
   private session?: CopilotSession;
   private start_?: EngineStart;
   private turn?: ActiveTurn;
@@ -200,7 +206,26 @@ export class CopilotEngine implements Engine {
     });
   }
 
+  /**
+   * The model learns its tools with the message. A server whose sign-in was kept is connected in a second try,
+   * which Copilot does not wait for, so its tools would be missing from the first answer.
+   */
+  async wake(): Promise<undefined> {
+    const session = this.session;
+    if (!session || !this.options.keepsSignIns || this.settled === session) return;
+    const stop = (this.waiting = new AbortController());
+    const over = AbortSignal.any([stop.signal, AbortSignal.timeout(this.options.serverWait ?? 10_000)]);
+    const ended = new Promise<undefined>((resolve) => over.addEventListener("abort", () => resolve(undefined), { once: true }));
+    while (!over.aborted) {
+      const listed = await Promise.race([session.rpc.mcp.list(), ended]);
+      if (!over.aborted && !listed?.servers.some((server) => server.status === "pending")) break;
+      await Promise.race([Bun.sleep(50), ended]);
+    }
+    if (!stop.signal.aborted) this.settled = session;
+  }
+
   async interrupt(): Promise<void> {
+    this.waiting?.abort();
     if (!this.turn) return;
     this.turn.interrupted = true;
     await this.session?.abort().catch(() => {});

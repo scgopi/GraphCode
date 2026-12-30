@@ -61,6 +61,28 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     for (const token of server.authorized) expect(log).not.toContain(token.replace("Bearer ", ""));
   }, 60_000);
 
+  test.each([0, 400, 1500])("the first answer has the tools of a server that takes %i ms for each of its own", async (ms) => {
+    const { server, model } = setUp(["hi", peek, "done"]);
+    await signedIn(model.makeKeeping(), server.url);
+    server.answerAfter(ms);
+    const c = start(model.makeKeeping(), server.url);
+    await c.go();
+    expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
+    expect(model.requests[1].tools.map((tool: any) => tool.function.name)).toContain("mine-peek");
+  }, 60_000);
+
+  test("without a sign-in the first message does not wait out the limit", async () => {
+    const { server, model } = setUp(["hi"]);
+    server.answerAfter(200);
+    const c = start(model.makeKeeping(), server.url);
+    await c.runtime.start();
+    const begun = performance.now();
+    await c.say("go");
+    expect(performance.now() - begun).toBeLessThan(6000);
+    expect(server.authorized).toEqual([]);
+    expect(model.requests).toHaveLength(1);
+  }, 60_000);
+
   test("one that has run out is renewed", async () => {
     const { server, model } = setUp(["hi", "hi", peek, "done"], 2);
     await signedIn(model.makeKeeping(), server.url);

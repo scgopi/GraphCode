@@ -1,5 +1,6 @@
 /** A tool server on loopback that wants a sign-in, and the service that gives it. Its page says yes at once. */
 export function signInServer(seconds = 3600) {
+  let wait = 0;
   const tokens = new Set<string>();
   const grants: string[] = [];
   const authorized: string[] = [];
@@ -9,6 +10,7 @@ export function signInServer(seconds = 3600) {
     port: 0,
     async fetch(request) {
       const { origin, pathname, searchParams } = new URL(request.url);
+      if (wait) await Bun.sleep(wait);
       if (pathname.startsWith("/.well-known/oauth-protected-resource")) return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["look"] });
       if (pathname.startsWith("/.well-known/")) {
         return Response.json({
@@ -39,5 +41,5 @@ export function signInServer(seconds = 3600) {
       return Response.json({ jsonrpc: "2.0", id, result });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}/mcp`, grants, authorized, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}/mcp`, grants, authorized, answerAfter: (ms: number) => void (wait = ms), stop: () => server.stop(true) };
 }
