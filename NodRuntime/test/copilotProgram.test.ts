@@ -25,9 +25,11 @@ function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict,
   return { ...c, engine, model };
 }
 
+/** The script calls a server's tool at once, so its servers are up before the message. */
 async function go(c: ReturnType<typeof copilot>) {
-  await c.runtime.start("go");
-  await c.runtime.whenIdle();
+  await c.runtime.start();
+  await until(() => c.engine.serversComing.length === 0, 10_000);
+  await c.say("go");
   expect(c.of("failure")).toEqual([]);
 }
 

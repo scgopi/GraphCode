@@ -413,7 +413,8 @@ public enum RemoteGraphAccess {
       --goal <text>          required for --type goal
       --predicate <cmd>      optional stop condition for --type goal (exit 0 = met)
       --prompt <text>        required for --type time or turn; a time loop's cadence
-                             goes inside it (/loop 1h ...)
+                             goes inside it (/loop 1h ...). A main loop with one
+                             starts at once, without one it waits to be opened
       --backend <name>       claudeCode | copilotCLI | codex | openCode | pi | antigravity | nod
       --model <tier>         fast | standard | capable. With --backend nod also an exact
                              id from `graphcode models`
@@ -1165,6 +1166,8 @@ public enum RemoteGraphAccess {
             draft["triggerPrompt"] = flags["prompt"]
             if loop_type in ("turnBased", "sketch"):
                 draft["firstInstruction"] = flags["prompt"]
+            if loop_type == "sketch":
+                draft["startsAtOnce"] = True
         if flags.get("goal"):
             direction = flags.get("direction", "maximize")
             if direction not in ("minimize", "maximize"):
