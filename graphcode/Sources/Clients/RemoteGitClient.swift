@@ -19,6 +19,10 @@ struct RemoteGitClient: Sendable {
   var worktreeSizeBytes:
     @Sendable (_ location: RemoteProjectLocation, _ worktreePath: String) async
       -> Int64?
+  /// The same, behind everything else that wants the host's disk or processor.
+  var worktreeSizeBytesInBackground:
+    @Sendable (_ location: RemoteProjectLocation, _ worktreePath: String) async
+      -> Int64? = { _, _ in nil }
   /// Removes a worktree and deletes its branch over SSH.
   var removeWorktreeAndBranch:
     @Sendable (
@@ -68,10 +72,12 @@ extension RemoteGitClient: DependencyKey {
     worktreeSizeBytes: { location, worktreePath in
       let quoted = RemoteProjectLocation.shellQuoted
       let command = "du -sk \(quoted(worktreePath))"
-      return (try? await runSSH(location, command))
-        .flatMap { $0.split(separator: "\t").first }
-        .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-        .map { $0 * 1024 }
+      return (try? await runSSH(location, command, endsWithItsTask: true)).flatMap(measuredBytes)
+    },
+    worktreeSizeBytesInBackground: { location, worktreePath in
+      (try? await runSSH(
+        location, RemoteGitClient.backgroundSizeCommand(worktreePath), endsWithItsTask: true))
+        .flatMap(measuredBytes)
     },
     removeWorktreeAndBranch: { location, worktree, prunable, force in
       let quoted = RemoteProjectLocation.shellQuoted
@@ -125,7 +131,22 @@ extension DependencyValues {
 
 // MARK: - SSH command execution
 
-private func runSSH(_ location: RemoteProjectLocation, _ command: String) async throws -> String {
+extension RemoteGitClient {
+  /// Through `sh`, because the login shell of a host may be one that does not split words.
+  static func backgroundSizeCommand(_ worktreePath: String) -> String {
+    let script = """
+      if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 nice -n 19 du -sk "$1"; fi
+      if command -v taskpolicy >/dev/null 2>&1; then exec taskpolicy -b du -sk "$1"; fi
+      exec nice -n 19 du -sk "$1"
+      """
+    let quoted = RemoteProjectLocation.shellQuoted
+    return "sh -c \(quoted(script)) sh \(quoted(worktreePath))"
+  }
+}
+
+private func runSSH(
+  _ location: RemoteProjectLocation, _ command: String, endsWithItsTask: Bool = false
+) async throws -> String {
   RemoteProjectLocation.prepareControlSocketDirectory()
   let invocation = location.sshInvocation(remoteCommand: command)
   let process = Process()
@@ -145,10 +166,15 @@ private func runSSH(_ location: RemoteProjectLocation, _ command: String) async 
 
   try process.run()
 
-  async let outputData = drainPipe(stdout)
-  async let errorData = drainPipe(stderr)
-  let output = String(bytes: await outputData, encoding: .utf8) ?? ""
-  let errorOutput = String(bytes: await errorData, encoding: .utf8) ?? ""
+  let (outputBytes, errorBytes) = await withTaskCancellationHandler {
+    async let outputData = drainPipe(stdout)
+    async let errorData = drainPipe(stderr)
+    return (await outputData, await errorData)
+  } onCancel: {
+    if endsWithItsTask { process.terminate() }
+  }
+  let output = String(bytes: outputBytes, encoding: .utf8) ?? ""
+  let errorOutput = String(bytes: errorBytes, encoding: .utf8) ?? ""
 
   var status: Int32 = -1
   for await exitStatus in exited { status = exitStatus }

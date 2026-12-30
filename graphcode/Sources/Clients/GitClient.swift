@@ -22,6 +22,10 @@ struct GitClient: Sendable {
   var inspectWorktrees: @Sendable (_ repositoryPath: String) async throws -> [WorktreeInspection]
   /// One worktree's on-disk size, for callers to stream in after the facts.
   var worktreeSizeBytes: @Sendable (_ worktreePath: String) async -> Int64?
+  /// The same, behind everything else that wants the disk or the processor.
+  var worktreeSizeBytesInBackground: @Sendable (_ worktreePath: String) async -> Int64? = { _ in
+    nil
+  }
   /// Removes a worktree and deletes its branch. A prunable entry (admin file, no
   /// directory) is pruned instead of removed. `force` is for a dirty tree the human
   /// explicitly confirmed losing — without it git refuses uncommitted files, which is
@@ -116,10 +120,12 @@ extension GitClient: DependencyKey {
       return inspections.compactMap { $0 }
     },
     worktreeSizeBytes: { worktreePath in
-      (try? await run("du", ["-sk", worktreePath]))
-        .flatMap { $0.split(separator: "\t").first }
-        .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-        .map { $0 * 1024 }
+      (try? await run("du", ["-sk", worktreePath], endsWithItsTask: true)).flatMap(measuredBytes)
+    },
+    worktreeSizeBytesInBackground: { worktreePath in
+      (try? await run(
+        "/usr/sbin/taskpolicy", ["-b", "/usr/bin/du", "-sk", worktreePath], endsWithItsTask: true))
+        .flatMap(measuredBytes)
     },
     removeWorktreeAndBranch: { worktree, prunable, force in
       // The tip, recorded before anything is deleted: `branch -D` takes the branch's
@@ -539,9 +545,13 @@ private func look(_ arguments: [String], in folder: String) async throws -> Stri
 /// that had already exited. The handler is installed before `run()` so the exit can't
 /// be missed, and it resumes a continuation from Foundation's own background queue —
 /// nothing anywhere blocks.
+///
+/// `endsWithItsTask` is only for commands that change nothing: a `git worktree add` that is
+/// ended halfway leaves its half behind.
 @discardableResult
 private func run(
-  _ executable: String, _ arguments: [String], environment: [String: String] = [:]
+  _ executable: String, _ arguments: [String], environment: [String: String] = [:],
+  endsWithItsTask: Bool = false
 ) async throws -> String {
   let process = Process()
   process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
@@ -561,10 +571,15 @@ private func run(
 
   try process.run()
 
-  async let outputData = drain(stdout)
-  async let errorData = drain(stderr)
-  let output = String(bytes: await outputData, encoding: .utf8) ?? ""
-  let errorOutput = String(bytes: await errorData, encoding: .utf8) ?? ""
+  let (outputBytes, errorBytes) = await withTaskCancellationHandler {
+    async let outputData = drain(stdout)
+    async let errorData = drain(stderr)
+    return (await outputData, await errorData)
+  } onCancel: {
+    if endsWithItsTask { process.terminate() }
+  }
+  let output = String(bytes: outputBytes, encoding: .utf8) ?? ""
+  let errorOutput = String(bytes: errorBytes, encoding: .utf8) ?? ""
 
   var status: Int32 = -1
   for await exitStatus in exited { status = exitStatus }
@@ -577,6 +592,12 @@ private func run(
     )
   }
   return output
+}
+
+func measuredBytes(_ output: String) -> Int64? {
+  output.split(separator: "\t").first
+    .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+    .map { $0 * 1024 }
 }
 
 /// Reads a pipe to EOF without occupying a thread while it waits.
