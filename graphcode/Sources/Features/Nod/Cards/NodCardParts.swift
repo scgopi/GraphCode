@@ -13,13 +13,13 @@ struct NodAskCard<Content: View>: View {
       .padding(padding)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
-        RoundedRectangle(cornerRadius: NodTokens.Radius.card).fill(NodTokens.Palette.surfaceRaised)
+        RoundedRectangle(cornerRadius: NodTokens.Radius.card).fill(NodTokens.Palette.surfaceBox)
       )
       .clipShape(RoundedRectangle(cornerRadius: NodTokens.Radius.card))
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
           .stroke(
-            isActive ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1)
+            isActive ? NodStyle.boxTyping : NodTokens.Palette.lineStrong, lineWidth: 1)
       )
       .padding(2)
       .accessibilityElement(children: .contain)

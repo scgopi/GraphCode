@@ -49,7 +49,7 @@ struct NodMailDraftCardView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(12)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.03)))
-    .overlay(RoundedRectangle(cornerRadius: 10).stroke(NodStyle.hairline, lineWidth: 1))
+    .background(RoundedRectangle(cornerRadius: 10).fill(NodTokens.Palette.surfaceBox))
+    .overlay(RoundedRectangle(cornerRadius: 10).stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
   }
 }

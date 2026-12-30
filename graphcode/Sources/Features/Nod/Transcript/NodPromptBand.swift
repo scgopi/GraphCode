@@ -166,10 +166,11 @@ struct NodPromptEditor: View {
     .padding(.vertical, 12)
     .background(
       RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
-        .fill(NodTokens.Palette.surfaceRaised)
+        .fill(NodTokens.Palette.surfaceBox)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(NodStyle.typing, lineWidth: 1)
+      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(
+        NodStyle.boxTyping, lineWidth: 1)
     )
     .nodOwnSide(isNarrow: style.isNarrow)
     // The ring is drawn half outside of the box.

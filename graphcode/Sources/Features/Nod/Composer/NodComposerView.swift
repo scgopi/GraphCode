@@ -88,13 +88,13 @@ struct NodComposerView: View {
     )
     .background(
       RoundedRectangle(cornerRadius: radius)
-        .fill(isDocked ? NodTokens.Palette.surfaceGround : NodTokens.Palette.surfaceRaised)
+        .fill(isDocked ? NodTokens.Palette.surfaceGround : NodTokens.Palette.surfaceBox)
     )
     .overlay(
       RoundedRectangle(cornerRadius: radius)
         .stroke(
           hasRing
-            ? NodStyle.typing
+            ? NodStyle.boxTyping
             : isDocked ? NodTokens.Palette.lineQuiet : NodTokens.Palette.lineStrong,
           lineWidth: 1)
     )

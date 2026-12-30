@@ -167,12 +167,12 @@ struct NodClaudeSignInSection: View {
               .padding(.horizontal, 8)
               .frame(minHeight: NodStyle.buttonHeight)
               .background(
-                RoundedRectangle(cornerRadius: 6).fill(NodTokens.Palette.surfaceRaised)
+                RoundedRectangle(cornerRadius: 6).fill(NodTokens.Palette.surfaceBox)
               )
               .overlay(
                 RoundedRectangle(cornerRadius: 6)
                   .stroke(
-                    isKeyFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1)
+                    isKeyFocused ? NodStyle.boxTyping : NodTokens.Palette.lineStrong, lineWidth: 1)
               )
               .onSubmit { model.saveAPIKey() }
             Button("Save") { model.saveAPIKey() }

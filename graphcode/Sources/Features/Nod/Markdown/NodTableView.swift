@@ -165,7 +165,7 @@ struct NodWideTableView: View {
         .frame(width: 194, height: 28)
         .background(
           RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-            .fill(NodTokens.Palette.surfaceRaised))
+            .fill(NodTokens.Palette.surfaceBox))
         NodCopyButton { NodCopy(shown) }
         Text("Esc closes").font(NodTokens.Typography.hint.scaledFont).foregroundStyle(
           NodStyle.muted)
