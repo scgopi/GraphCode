@@ -57,13 +57,15 @@ struct NodModelPicker: Equatable {
     var number: Int?
     /// Beside the name in Favorites, where the providers are mixed.
     var provider: String?
+    /// Not long in the person's list.
+    var isNew = false
 
     var id: NodModelChoice { choice }
 
     var words: String {
       let parts: [String?] = [
         name, provider ?? choice.engine.title, isInUse ? "in use" : nil,
-        isFavorite ? "favorite" : nil,
+        isNew ? "new" : nil, isFavorite ? "favorite" : nil,
       ]
       return parts.compactMap(\.self).joined(separator: ", ")
     }
@@ -71,9 +73,10 @@ struct NodModelPicker: Equatable {
 
   struct Section: Equatable, Identifiable {
     var engine: NodEngine?
+    var title: String?
     var rows: [Row]
 
-    var id: String { engine?.rawValue ?? "" }
+    var id: String { engine?.rawValue ?? title ?? "" }
   }
 
   enum Sign: Equatable { case plus, attention, cross }
@@ -211,10 +214,9 @@ struct NodModelPicker: Equatable {
         ]
       case .provider(let engine):
         guard isReady(engine), let offer = offer(of: engine) else { return [] }
-        sections = [
-          Section(
-            rows: offer.models.compactMap { row(NodModelChoice(engine: engine, model: $0.id)) })
-        ]
+        sections =
+          engine == .copilotSDK
+          ? copilot(offer) : [Section(rows: offer.models.map { row($0, of: offer) })]
       }
     }
     var number = 0
@@ -231,10 +233,41 @@ struct NodModelPicker: Equatable {
     guard let offer = offer(of: choice.engine),
       let model = offer.models.first(where: { $0.id == choice.model })
     else { return nil }
+    return row(model, of: offer, provider: provider)
+  }
+
+  private func row(_ model: NodModel, of offer: NodEngineOffer, provider: String? = nil) -> Row {
+    let choice = NodModelChoice(engine: offer.engine, model: model.id)
     return Row(
       choice: choice, name: model.displayName, isInUse: choice == facts.inUse,
       isFavorite: facts.favorites.contains(choice), isEnabled: canPick(choice.engine),
-      provider: provider)
+      provider: provider, isNew: offer.newModels.contains(model.id))
+  }
+
+  private func copilot(_ offer: NodEngineOffer) -> [Section] {
+    var models = offer.models.filter { isShown($0, in: offer) }
+    // The chat goes on with its model when the account no longer has it.
+    if offer.engine == facts.engine, !facts.model.isEmpty,
+      !models.contains(where: { $0.id == facts.model })
+    {
+      models.append(NodModelCatalog.copilotModel(id: facts.model))
+    }
+    let menu = NodCopilotMenu(models)
+    func rows(_ models: [NodModel]) -> [Row] { models.map { row($0, of: offer) } }
+    guard !menu.newest.isEmpty, !menu.older.isEmpty else {
+      return [Section(rows: rows(menu.auto + menu.newest + menu.older))]
+    }
+    return [
+      Section(rows: rows(menu.auto)), Section(title: "Newest", rows: rows(menu.newest)),
+      Section(title: "Older", rows: rows(menu.older)),
+    ]
+  }
+
+  /// Nod runs Auto by itself, so it needs no place in the person's list.
+  private func isShown(_ model: NodModel, in offer: NodEngineOffer) -> Bool {
+    guard let account = offer.account, model.id != "auto" else { return true }
+    return account.contains(model.id)
+      || NodModelChoice(engine: offer.engine, model: model.id) == facts.inUse
   }
 
   /// In Favorites a row that cannot be picked says why.
@@ -248,7 +281,10 @@ struct NodModelPicker: Equatable {
     let engines = facts.offers.map(\.engine).filter { isReady($0) }
     return ([facts.engine].filter(engines.contains) + engines.filter { $0 != facts.engine })
       .map { engine in
-        let models = offer(of: engine)?.models ?? []
+        let offer = offer(of: engine)
+        let models = (offer?.models ?? []).filter { model in
+          offer.map { isShown(model, in: $0) } ?? false
+        }
         let found = models.enumerated().compactMap { index, model in
           Self.rank(model, words).map { (rank: $0, index: index, model: model) }
         }

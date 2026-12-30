@@ -46,6 +46,8 @@ export interface CopilotEngineOptions {
   cliPath?: string;
   /** The runtime's environment; this process's when absent. */
   env?: Record<string, string | undefined>;
+  /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
+  keepsSignIns?: boolean;
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -113,6 +115,7 @@ export class CopilotEngine implements Engine {
       ...(start.effort ? { reasoningEffort: start.effort } : {}),
       tools: copilotGraphcodeTools(start.mcp?.graphcode ?? []),
       mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
+      mcpOAuthTokenStorage: this.options.keepsSignIns ? "persistent" : "in-memory",
       hooks: {
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
         onPostToolUse: () => {
@@ -271,6 +274,7 @@ export class CopilotEngine implements Engine {
           id: model.id,
           name: model.name,
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
+          ...categoryOf(model),
           levels: levelsOf(model),
         }));
     } finally {
@@ -524,6 +528,11 @@ function fileAttachments(attachments: NodAttachment[], cwd: string) {
     .map((path) => ({ type: "file" as const, path }));
 }
 
+/** In the answer, but not in the SDK's own type for it. */
+const categoryOf = (model: ModelInfo) => {
+  const { modelPickerCategory: category } = model as { modelPickerCategory?: unknown };
+  return typeof category === "string" ? { category } : {};
+};
 const levelsOf = ({ supportedReasoningEfforts }: ModelInfo) => efforts.filter((effort) => supportedReasoningEfforts?.includes(effort));
 
 const PLAN_MS = 5000;

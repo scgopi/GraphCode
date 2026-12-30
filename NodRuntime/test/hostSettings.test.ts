@@ -77,6 +77,7 @@ test("a host uses Copilot only, and no token from its environment", async () => 
     for (const flag of ["codex-plan.on", "opencode.on", "antigravity.on"]) writeFileSync(join(directory, "nod", flag), "");
     for (const kind of engineKinds.filter((kind) => kind !== "copilot")) {
       expect(engineFor(kind)).toBeInstanceOf(CopilotEngine);
+      expect((engineFor(kind) as any).options.keepsSignIns).toBeUndefined();
       writeFileSync(join(directory, "engine"), kind);
       expect(chosenEngine(directory)).toBeUndefined();
       writeFileSync(join(directory, "conversation.json"), JSON.stringify({ engine: kind }));

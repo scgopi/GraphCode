@@ -125,7 +125,12 @@ struct NodModelPickerView: View {
           line.padding(.horizontal, 10)
           Color.clear.frame(height: 6)
         }
-        scroll { rows(picker.rows) }
+        scroll {
+          ForEach(picker.sections) { section in
+            if let title = section.title { NodPickerHeading(title: title, detail: "") }
+            rows(section.rows)
+          }
+        }
       }
     }
   }

@@ -24,6 +24,8 @@ public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
   public var levels: [NodEffort]?
   /// What it thinks on while nobody picked a level.
   public var defaultLevel: NodEffort?
+  /// Where Copilot itself puts it, when it says so. `tier` is a guess from the name.
+  public var category: ModelTier?
 
   public init(
     id: String, displayName: String, family: Family, tier: ModelTier, levels: [NodEffort]? = nil,
@@ -50,6 +52,7 @@ extension NodModel {
     var model = self
     model.levels = found.levels
     model.defaultLevel = found.defaultLevel
+    model.category = found.category
     return model
   }
 }
@@ -121,6 +124,12 @@ public enum NodModelCatalog {
     set { discovered.lock.withLock { discovered.ofCopilot = newValue } }
   }
 
+  /// The ids in an account's list, or `nil` when it says nothing: for some accounts Copilot names
+  /// only Auto, whatever they can use.
+  public static func account(_ models: [NodModel]) -> Set<String>? {
+    models.contains { $0.id != "auto" } ? Set(models.map(\.id)) : nil
+  }
+
   /// Models Claude Code reported, which only add levels to the built-in ones.
   public static var discoveredClaudeModels: [NodModel] {
     get { discovered.lock.withLock { discovered.ofClaude } }
@@ -133,11 +142,15 @@ public enum NodModelCatalog {
     public var name: String
     public var levels: [String]?
     public var defaultLevel: String?
+    public var category: String?
 
     public var model: NodModel {
       var model = NodModelCatalog.copilotModel(id: id, name: name)
       model.levels = levels?.compactMap(NodEffort.init)
       model.defaultLevel = defaultLevel.flatMap(NodEffort.init)
+      model.category = category.flatMap {
+        ["powerful": .capable, "versatile": .standard, "lightweight": .fast][$0]
+      }
       return model
     }
   }
