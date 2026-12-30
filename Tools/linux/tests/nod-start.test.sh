@@ -62,6 +62,7 @@ hangnone() { begin ghangnone "$files" 1.0.0; phase ghangnone hanging_no_copy $di
 hangtimed() { begin ghangtimed "$files" 1.0.0; phase ghangtimed hanging_timed $direct; }
 slowshell() { begin gslowshell "$files" 1.0.0; phase gslowshell slow_shell $direct; }
 timing() { begin gtiming "$files" 1.0.0; phase gtiming timing $direct; }
+dying() { begin gdying "$files" 1.0.0; phase gdying dying $direct; }
 question() { sudo rm /home/gquestion/.zshenv; sudo touch /home/gquestion/asks; begin gquestion "$files" 1.0.0; phase gquestion asking $direct; }
 oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }
 replaced() { sudo install -o greplaced -m 755 "$old_zmx" /home/greplaced/tools/zmx; sudo install -o greplaced -m 755 "$new_zmx" /home/greplaced/new-zmx; begin greplaced "$files" 1.0.0; phase greplaced zmx_replaced shell; }

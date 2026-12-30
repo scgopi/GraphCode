@@ -542,6 +542,37 @@ def timing(expect):
     check("timed", True)
 
 
+def dying(expect):
+    """One, then two ends of the process, soon after a restart or well after it."""
+    prepare()
+    def new_pid(node, old): return until(lambda: (p := nod_pid(node)) and p != old and p, 90, 0.05)
+    def judged():
+        found = []
+        for at, _, files in os.walk(S):
+            for name in files:
+                if name.endswith((".log", ".jsonl")) and "/nod/" not in at:
+                    try: found += [l.strip()[-160:] for l in open(f"{at}/{name}", errors="replace") if "resume-dead" in l]
+                    except OSError: pass
+        return found
+    for title, pauses in (("OnceSoon", [1]), ("TwiceSoon", [1, 1]), ("TwiceLater", [8, 8])):
+        node = create(title, f"Say hello {title}")
+        if not node: continue
+        time.sleep(6)
+        was, before, pid = conversations(node)[-1], len(judged()), nod_pid(node)
+        cli("node", "restart", PROJECT, node)
+        pid = new_pid(node, pid)
+        for pause in pauses:
+            time.sleep(pause)
+            if not pid: break
+            os.kill(pid, signal.SIGKILL)
+            pid = new_pid(node, pid)
+        time.sleep(7)
+        now = conversations(node)
+        note(f"{title}: judged dead {judged()[before:]}, conversations {now}")
+        message(node, "link", f"{title} afterwards", f"{title} afterwards")
+        check(f"{title}: the conversation is the one from before", now[-1] == was, now)
+
+
 def upgraded_before(expect):
     prepare()
     a = create("Older", "Say hello older")
