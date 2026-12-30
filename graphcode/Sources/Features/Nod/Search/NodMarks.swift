@@ -7,7 +7,7 @@ struct NodMarks: Equatable {
   /// Which match of this row is the current one.
   var current: Int?
 
-  static let hit = NSColor(srgbRed: 0.22, green: 0.31, blue: 0.27, alpha: 1)
+  static let hit = NSColor(srgbRed: 0.29, green: 0.29, blue: 0.29, alpha: 1)
 
   /// The same marks for a part of the row that has `count` matches before it.
   func after(_ count: Int) -> NodMarks {
