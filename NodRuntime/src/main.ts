@@ -269,7 +269,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       // Who finds nobody at the socket waits, and does not start this chat anew.
       writeFileSync(leaving, String(process.pid));
       process.stdin.pause();
-      await control.quiet();
+      return control.quiet();
     },
     onStaying: async () => {
       await control.listen();

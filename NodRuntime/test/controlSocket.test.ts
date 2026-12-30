@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,5 +125,115 @@ describe("ControlSocket", () => {
     await server.quiet();
     expect(await next(1)).toEqual(['{"ok":true}']);
     await expect(client(server.path)).rejects.toThrow();
+  });
+});
+
+describe("before another process listens here", () => {
+  const sender = `
+    const { connect } = require("node:net");
+    const { writeFileSync } = require("node:fs");
+    const [path, note] = process.argv.slice(1);
+    let said = "";
+    const socket = connect({ path, allowHalfOpen: true });
+    socket.write('{"type":"send","text":"one"}\\n', () => writeFileSync(note + ".sent", ""));
+    socket.on("data", (data) => (said += data));
+    socket.on("error", () => {});
+    socket.on("end", () => (writeFileSync(note, said), process.exit()));`;
+
+  test("who connected while this one was at work still gets an answer", async () => {
+    const handled: string[] = [];
+    const server = await serve((command) => void handled.push(command.type));
+    const note = join(mkdtempSync(join("/tmp", "nod-")), "said");
+    const child = Bun.spawn([process.execPath, "-e", sender, server.path, note], { stdio: ["ignore", "ignore", "inherit"] });
+    // The connection and its line wait in the system, and this process has seen neither.
+    while (!existsSync(note + ".sent")) Bun.sleepSync(5);
+    const isQuiet = await server.quiet();
+    await child.exited;
+    expect([handled, readFileSync(note, "utf8"), isQuiet]).toEqual([["send"], '{"ok":true}\n', true]);
+  });
+
+  test("a line that comes too late for an answer is not carried out", async () => {
+    const handled: string[] = [];
+    const server = await serve((command) => void handled.push(command.type));
+    const said: string[] = [];
+    const socket = connect({ path: server.path, allowHalfOpen: true });
+    socket.on("error", () => {});
+    socket.on("data", (data) => said.push(String(data)));
+    await new Promise((resolve) => socket.once("connect", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const quiet = server.quiet(200);
+    socket.once("end", () => socket.write('{"type":"send","text":"late"}\n'));
+    await quiet;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect([handled.length, said.length]).toEqual([0, 0]);
+    socket.destroy();
+  });
+
+  test("who is slow to write is waited for", async () => {
+    const handled: string[] = [];
+    const server = await serve((command) => void handled.push(command.type));
+    const { socket, next } = await client(server.path);
+    const quiet = server.quiet();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.write('{"type":"send","text":"slow"}\n');
+    expect(await next(1)).toEqual(['{"ok":true}']);
+    expect(await quiet).toBe(true);
+    expect(handled).toEqual(["send"]);
+  });
+
+  test("half a line is waited for, and is not carried out when the rest does not come", async () => {
+    const handled: string[] = [];
+    const server = await serve((command) => void handled.push(command.type === "send" ? command.text : ""));
+    const [one, two] = [await client(server.path), await client(server.path)];
+    one.socket.write('{"type":"send","te');
+    two.socket.write('{"type":"send","text":"never whole"');
+    const quiet = server.quiet(300);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    one.socket.write('xt":"whole"}\n');
+    expect(await one.next(1)).toEqual(['{"ok":true}']);
+    expect(await quiet).toBe(true);
+    expect(await two.replies()).toEqual([]);
+    expect(handled).toEqual(["whole"]);
+  });
+
+  test("two messages in one packet both get an answer", async () => {
+    const handled: string[] = [];
+    const server = await serve(async (command) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      handled.push(command.type);
+    });
+    const { socket, next } = await client(server.path);
+    const quiet = server.quiet();
+    socket.write('{"type":"send","text":"one"}\n{"type":"stop"}\n');
+    expect(await next(2)).toEqual(['{"ok":true}', '{"ok":true}']);
+    expect(await quiet).toBe(true);
+    expect(handled).toEqual(["send", "stop"]);
+  });
+
+  test("a place that nobody took is listened at again at once, as often as it happens", async () => {
+    const server = await serve(() => {});
+    for (let round = 0; round < 20; round += 1) {
+      expect(await server.quiet()).toBe(true);
+      await expect(client(server.path)).rejects.toThrow();
+      await server.listen();
+      const { socket, next } = await client(server.path);
+      socket.write('{"type":"stop"}\n');
+      expect(await next(1)).toEqual(['{"ok":true}']);
+      socket.end();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(server.path)).toBe(true);
+  });
+
+  test("it says so when a command has no answer yet", async () => {
+    let finish = () => {};
+    const server = await serve(() => new Promise<void>((resolve) => (finish = resolve)));
+    const { socket, next } = await client(server.path);
+    socket.write('{"type":"compact"}\n');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await server.quiet(100)).toBe(false);
+    finish();
+    expect(await next(1)).toEqual(['{"ok":true}']);
+    socket.end();
   });
 });

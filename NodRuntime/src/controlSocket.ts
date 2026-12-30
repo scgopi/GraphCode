@@ -1,6 +1,6 @@
-import { createServer, type Server, type Socket } from "node:net";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
-import { dirname } from "node:path";
+import { connect, createServer, type Server, type Socket } from "node:net";
+import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseCommand, type NodCommand } from "./protocol";
 
 export type CommandHandler = (command: NodCommand) => Promise<void> | void;
@@ -14,6 +14,9 @@ export class ControlSocket {
   private server: Server | undefined;
   private sockets = new Set<Socket>();
   private answers = new Set<Promise<void>>();
+  /** Connected, and not one whole line yet. */
+  private unheard = new Set<Socket>();
+  private isQuiet = false;
 
   constructor(
     readonly path: string,
@@ -27,6 +30,7 @@ export class ControlSocket {
     if (existsSync(this.path)) unlinkSync(this.path);
     const server = createServer((socket) => this.accept(socket));
     this.server = server;
+    this.isQuiet = false;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.path, () => {
@@ -44,41 +48,65 @@ export class ControlSocket {
     if (existsSync(this.path)) unlinkSync(this.path);
   }
 
-  /** Takes nothing new, and what came has its answer. Another process listens here next. */
-  async quiet(mostMs = 1000): Promise<void> {
+  /**
+   * Another process listens here next. Who has connected still gets an answer, and what gets none
+   * was not carried out, so its sender may send it again. False when an answer takes too long:
+   * then nobody else may take this place.
+   */
+  async quiet(mostMs = 1000): Promise<boolean> {
+    const wait = (ready: Promise<unknown>) => Promise.race([ready, new Promise((resolve) => setTimeout(resolve, mostMs))]);
+    const until = performance.now() + mostMs;
+    await wait(this.takeInTheLast());
     this.server?.close();
     this.server = undefined;
-    if (existsSync(this.path)) unlinkSync(this.path);
-    const gone = [...this.sockets].map((socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())));
-    const settled = (async () => {
-      // Who has just connected may still be writing.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      while (this.answers.size > 0) await Promise.all(this.answers);
-      for (const socket of this.sockets) socket.end();
-      await Promise.all(gone);
-    })();
-    await Promise.race([settled, new Promise((resolve) => setTimeout(resolve, mostMs))]);
+    while (this.answers.size + this.unheard.size > 0 && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    if (this.answers.size > 0) return false;
+    this.isQuiet = true;
+    await wait(Promise.all([...this.sockets].map((socket) => new Promise((resolve) => socket.once("close", resolve).end()))));
+    return true;
+  }
+
+  /** The system lets connections wait in line. One of our own behind them shows when all are in. */
+  private async takeInTheLast(): Promise<void> {
+    const last = join(dirname(this.path), "last.sock");
+    try {
+      renameSync(this.path, last);
+    } catch {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const own = connect(last, () => own.end());
+      own.on("error", () => {});
+      own.on("close", () => resolve());
+    });
+    rmSync(last, { force: true });
   }
 
   private accept(socket: Socket): void {
     this.sockets.add(socket);
+    this.unheard.add(socket);
     socket.setEncoding("utf8");
     let buffered = "";
     let chain = Promise.resolve();
     socket.on("data", (chunk: string) => {
+      if (this.isQuiet) return;
       buffered += chunk;
       let newline: number;
       while ((newline = buffered.indexOf("\n")) >= 0) {
         const line = buffered.slice(0, newline).trim();
         buffered = buffered.slice(newline + 1);
         if (line.length === 0) continue;
+        this.unheard.delete(socket);
         const answer = (chain = chain.then(() => this.reply(socket, line)));
         this.answers.add(answer);
         void answer.finally(() => this.answers.delete(answer));
       }
     });
     socket.on("error", () => socket.destroy());
-    socket.on("close", () => this.sockets.delete(socket));
+    socket.on("close", () => {
+      this.sockets.delete(socket);
+      this.unheard.delete(socket);
+    });
   }
 
   private async reply(socket: Socket, line: string): Promise<void> {

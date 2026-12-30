@@ -395,6 +395,21 @@ test("a system that refuses the handover leaves the chat as it was, and it is no
   expect(it.all("failure")).toEqual([]);
 });
 
+test("while somebody waits for an answer, nothing is handed over", async () => {
+  const steps: string[] = [];
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  const it = chat(engine, {
+    successor: { isThere: () => true, isReady: async () => true, take: () => void steps.push("take"), failed: () => {} },
+    onLeaving: async () => false,
+    onStaying: async () => void steps.push("staying"),
+  });
+  await it.runtime.start();
+  await it.say("one");
+  expect(steps).toEqual(["staying"]);
+  expect(engine.turns).toEqual(["one"]);
+});
+
 test.each(["before it is asked", "during the look at the new one", "while nobody is let in any more"])("shortening an idle chat is not cut: %s", async (when) => {
   const steps: string[] = [];
   let shortened = () => {};

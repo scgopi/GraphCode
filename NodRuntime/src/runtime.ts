@@ -109,8 +109,8 @@ export interface RuntimeOptions {
   mayRenew?: boolean;
   /** The Nod that an update may put in the place of this one. */
   successor?: Pick<Successor, "isThere" | "isReady" | "take" | "failed">;
-  /** Nobody is to reach this process while it hands over. */
-  onLeaving?: () => Promise<void>;
+  /** Nobody is to reach this process while it hands over. False when somebody still waits for an answer. */
+  onLeaving?: () => Promise<boolean | void>;
   onStaying?: () => Promise<void>;
   /** From the program before in this same process. */
   handed?: HandOver;
@@ -741,9 +741,9 @@ export class NodRuntime {
     const waiting = this.opening;
     if (!(await successor.isReady(this.conversationID)) || this.closed || this.compacting) return;
     // First, because a change of model still needs the engine.
-    await onLeaving?.();
+    const isQuiet = await onLeaving?.();
     // Typed in the last moment.
-    if (this.compacting) return onStaying?.();
+    if (isQuiet === false || this.compacting) return onStaying?.();
     // What the engine spends is counted from nothing once it is opened again.
     this.runCostBaseline -= this.costSoFar;
     this.costSoFar = 0;
