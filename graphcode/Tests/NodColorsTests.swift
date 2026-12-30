@@ -14,10 +14,6 @@ struct NodColorsTests {
     return [color.redComponent, color.greenComponent, color.blueComponent].map(Double.init)
   }
 
-  private func hex(_ color: Color) throws -> String {
-    try parts(NSColor(color)).map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
-  }
-
   /// WCAG 2.
   private func contrast(_ words: NSColor, _ fill: NSColor) throws -> Double {
     func light(_ color: NSColor) throws -> Double {
@@ -31,18 +27,21 @@ struct NodColorsTests {
   }
 
   @Test
-  func nothingIsBlue() throws {
-    let colours = [
+  func graysHaveNoTint() throws {
+    let grays = [
+      Palette.textStrong, Palette.textBody, Palette.textSecondary, Palette.textQuiet,
+      Palette.surfaceGround, Palette.surfaceSidebar, Palette.surfaceRaised, Palette.surfaceMenu,
+      Palette.surfaceControl, Palette.surfacePressed, Palette.surfaceQuietHover,
+      Palette.lineQuiet, Palette.lineStrong,
       Palette.actionFill, Palette.textLink, Palette.surfaceSelected, Palette.surfaceTinted,
       Palette.actionFillHover, Palette.actionFillPressed, Palette.actionOnFill,
       Palette.lineTyping, Palette.focusRing,
     ]
-    for colour in colours {
-      let levels = try parts(NSColor(colour))
+    for gray in grays.map({ NSColor($0) }) + [NodMarks.hit] {
+      let levels = try parts(gray)
       let highest = try #require(levels.max())
       let lowest = try #require(levels.min())
-      let name = try hex(colour)
-      #expect(highest - lowest < 0.05, "\(name) has a colour")
+      #expect(highest - lowest < 0.002, "\(levels) has a tint")
     }
   }
 
