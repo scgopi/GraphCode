@@ -321,6 +321,41 @@ describe("a turn", () => {
     expect(c.of("turnEnded")[0]?.summary).toBe("heard");
   }, 30_000);
 
+  test.each([
+    ["refused before a stop", "goes on", true],
+    ["refused before a stop", "is resumed", true],
+    ["never answered before a stop", "is resumed", true],
+    ["refused before the process ended", "is resumed", false],
+  ])("what Codex %s is said once when the chat %s", async (what, how, isStopped) => {
+    const c = codex({
+      ...(what.startsWith("never") ? { silent: ["turn/steer", "turn/interrupt"] } : { refuses: { "turn/steer": "no active turn" } }),
+      turn: async ({ command, sleep, text }) => {
+        if (!/\bgo\b/.test(text)) return;
+        await command("c", "touch a");
+        await sleep(20_000);
+      },
+    }, { permission: () => (c.runtime.send("[graphcode] letter", "steer"), "allowOnce") });
+    await c.runtime.start("go");
+    await until(() => c.sent("turn/steer").length === 1, 10_000);
+    if (isStopped) {
+      await c.runtime.stop();
+      await c.runtime.whenIdle();
+    }
+    let next = c;
+    if (how === "is resumed") {
+      await c.runtime.close();
+      next = codex({}, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
+      await next.runtime.start();
+      await next.runtime.whenIdle();
+      expect(next.sent("turn/start")).toHaveLength(isStopped ? 0 : 1);
+    }
+    const before = next === c ? 1 : 0;
+    await next.say("next");
+    await next.say("and on");
+    const letters = next.sent("turn/start").slice(before).map((sent) => JSON.stringify(sent.input).split("letter").length - 1);
+    expect(letters).toEqual(isStopped ? [1, 0] : [1, 0, 0]);
+  }, 40_000);
+
   test("counts only what this chat used, and never less than before", async () => {
     const c = codex({
       turn: ({ notify }, index) => {
