@@ -24,6 +24,8 @@ export interface EngineStart {
   alreadyRead?: string[];
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
+  /** What the first turn will want, so that an engine which needs a start of its own for Auto starts once. */
+  approvals?: Approvals;
   /** Makes the chat's own temporary folder where it is missing, for an engine whose sandbox closes the usual one. */
   temporaryFolder?: () => string | undefined;
 }

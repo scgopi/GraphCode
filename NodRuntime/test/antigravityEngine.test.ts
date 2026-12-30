@@ -744,7 +744,7 @@ describe("its own Auto", () => {
       await tool("c2", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { isUnasked: true, write: { [`${cwd}/a.txt`]: "new\n" } });
       say("done");
     } }, { hunk: () => undefined }, auto));
-    expect([starts(c), modes(c)]).toEqual([[false, true], ["auto"]]);
+    expect([starts(c), rules(c), modes(c)]).toEqual([[true], ["own"], ["auto"]]);
     expect([c.has("ran.txt"), c.read("a.txt")]).toEqual([true, "new\n"]);
     expect([c.of("permissionAsked"), c.of("failure")]).toEqual([[], []]);
     expect(c.of("hunkStaged").map(({ autoAccepted }) => autoAccepted)).toEqual([true]);
@@ -832,9 +832,9 @@ describe("its own Auto", () => {
     await said(c);
     await c.say("again");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm run slow", "npm test", "npm test"]);
-    expect([starts(c), modes(c)]).toEqual([[false, true, false], ["auto", "default"]]);
-    expect(rules(c)).toEqual(["strict", "own", "strict"]);
-    expect(c.sent("session/resume").map(({ sessionId }) => sessionId)).toEqual(Array(2).fill(c.sent("session/prompt")[0].sessionId));
+    expect([starts(c), modes(c)]).toEqual([[true, false], ["auto", "default"]]);
+    expect(rules(c)).toEqual(["own", "strict"]);
+    expect(c.sent("session/resume").map(({ sessionId }) => sessionId)).toEqual(Array(1).fill(c.sent("session/prompt")[0].sessionId));
     expect(c.of("failure")).toEqual([]);
   });
 
@@ -889,18 +889,29 @@ describe("its own Auto", () => {
     expect(inAsk.of("permissionAsked")).toEqual([]);
   });
 
+  test("nothing runs unasked between its start and the first message, and Ask chosen meanwhile starts it anew with the strict rules", async () => {
+    const { settings, options } = switching("auto");
+    const c = agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, allow, options);
+    await c.runtime.start();
+    expect([rules(c), modes(c)]).toEqual([["own"], []]);
+    settings.editsInWorktree = "reviewHunks";
+    await c.say("go");
+    expect([rules(c), modes(c)]).toEqual([["own", "strict"], []]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+  });
+
   test("where it cannot be switched on, the chat goes on in Ask without the sandbox", async () => {
     const c = agy({ offersAuto: true, refusesAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, allow, auto);
     await said(c);
-    expect([starts(c), modes(c)]).toEqual([[false, true, false], ["auto"]]);
-    expect(rules(c)).toEqual(["strict", "own", "strict"]);
+    expect([starts(c), modes(c)]).toEqual([[true, false], ["auto"]]);
+    expect(rules(c)).toEqual(["own", "strict"]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("not rolled out")]);
   });
 
   test("where it does not start in Auto, the chat goes on in Ask with the strict rules", async () => {
     const c = await said(agy({ offersAuto: true, breaksInAuto: true, turn: ({ tool, say }) => (say("hi"), tool("c1", "run_command", { CommandLine: "npm test" })) }, allow, auto));
-    expect(rules(c)).toEqual(["strict", "own", "strict"]);
+    expect(rules(c)).toEqual(["own", "strict", "own", "strict"]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
     expect(c.of("turnEnded")).toHaveLength(1);
     expect(c.of("failure")).toHaveLength(1);
@@ -910,7 +921,7 @@ describe("its own Auto", () => {
     const c = agy({ offersAuto: true, turn: ({ say }, index) => (index === 0 ? process.exit(1) : say("back")) }, {}, auto);
     await said(c);
     await c.say("again");
-    expect(rules(c)).toEqual(["strict", "own", "strict", "own"]);
+    expect(rules(c)).toEqual(["own", "strict", "own"]);
   });
 
   test("a file that controls what runs, or holds settings, is the person's to allow, once", async () => {

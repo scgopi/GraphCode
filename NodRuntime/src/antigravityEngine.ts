@@ -104,6 +104,17 @@ export class AntigravityEngine extends AcpEngine {
 
   protected async open(start: EngineStart): Promise<EngineSession> {
     if (this.distrusted) throw this.distrusted;
+    // Only once: after a lost program the strict rules come first.
+    const { approvals } = start;
+    delete start.approvals;
+    if (approvals === "auto") {
+      this.wantsSandbox = true;
+      try {
+        return await this.open(start);
+      } catch {
+        await this.shut();
+      }
+    }
     const servers = projectServers(start.cwd);
     if (servers) throw new EngineStop({ kind: "engineUnavailable", message: startsServers(servers) });
     // Only a start that is meant for Auto finds Antigravity's own rules, any later one the strict ones.
