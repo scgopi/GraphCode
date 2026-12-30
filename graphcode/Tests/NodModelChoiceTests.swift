@@ -116,6 +116,24 @@ struct NodModelChoiceTests {
     #expect(settings.missedPick(of: node, startingOn: settings.start(for: node)) == "gone")
   }
 
+  @Test(arguments: [LoopType.sketch, .turnBased, .goalBased, .timeBased])
+  func aLoopStartsOnWhatWasAcceptedAlsoInsideAComposite(_ type: LoopType) throws {
+    var settings = NodSettings()
+    settings.compositeChildModel = "haiku"
+    for engine in ["claude", "copilot", "codex", "antigravity"] {
+      let wish = NodWish(provider: engine, loopType: type)
+      guard let pick = Self.desk(settings).answer(wish).pick else { continue }
+      let inner = NodeDraft(title: "In", loopType: type, backend: .nod, nodPick: pick).makeNode()
+      var graph = LoopGraph(project: ProjectRef(path: "/p", name: "p"))
+      graph.nodes.append(inner)
+      for node in [inner, try #require(graph.reIdentified().nodes.first)] {
+        let start = settings.start(for: node)
+        #expect(start.engine == pick.engine && start.model.id == pick.model)
+        #expect(settings.missedPick(of: node, startingOn: start) == nil)
+      }
+    }
+  }
+
   @Test
   func signInsHoldYesOrNoForTheOwnerAlone() throws {
     let directory = URL(fileURLWithPath: "/tmp/gc-signins-\(UUID().uuidString.prefix(8))")
