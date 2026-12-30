@@ -92,6 +92,17 @@ describe("before Antigravity is told anything", () => {
     expect(c.sent("session/set_config_option")[0]).toMatchObject({ configId: "model", value: "gemini-4-hydrogen" });
   });
 
+  test("the person's own instructions are told once, also for a project inside their home folder", async () => {
+    const home = folder("nod-home-");
+    put(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    const cwd = join(home, "work");
+    put(join(cwd, "CLAUDE.md"), "PROJECT WORDS");
+    const c = await said(agy({}, undefined, { cwd, homePlace: { home, support: join(home, ".graphcode") } }));
+    const { append } = c.sent("session/new")[0]._meta.antigravity.systemPrompt;
+    expect(append.split("MY OWN")).toHaveLength(2);
+    expect(append).toMatch(/MY OWN[^]*PROJECT WORDS/);
+  });
+
   test("it runs in a folder of Nod's, without the project's folder, keys or addresses from outside", async () => {
     process.env.GEMINI_API_KEY = "k";
     process.env.GOOGLE_GEMINI_BASE_URL = "http://elsewhere";

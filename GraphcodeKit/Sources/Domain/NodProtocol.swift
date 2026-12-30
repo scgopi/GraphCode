@@ -365,6 +365,20 @@ public enum NodEvent: Equatable, Sendable {
     public var sameRun: Bool?
     /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
     public var program: String?
+    /// The person's own files that go along with this chat.
+    public var instructions: [Instructions]?
+  }
+
+  public struct Instructions: Codable, Equatable, Sendable {
+    public var path: String
+    public var problem: String?
+    public var isUnused: Bool?
+
+    public init(path: String, problem: String? = nil, isUnused: Bool? = nil) {
+      self.path = path
+      self.problem = problem
+      self.isUnused = isUnused
+    }
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {

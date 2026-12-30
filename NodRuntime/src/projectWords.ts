@@ -15,11 +15,11 @@ export const forAntigravity: Names = { main: "AGENTS.md", files: ["AGENTS.md"], 
  * The CLAUDE.md files Claude Code would load for `cwd`, topmost folder first, with their rules
  * and `@` imports. Nod reads them, because Claude Code only does together with the settings.
  */
-export function projectWords(cwd: string, names = forClaude): string {
+export function projectWords(cwd: string, names = forClaude, alreadyRead: string[] = []): string {
   const folders = [resolve(cwd)];
   while (dirname(folders[0]!) !== folders[0]) folders.unshift(dirname(folders[0]!));
   const repository = folders.findLast((folder) => existsSync(join(folder, ".git"))) ?? resolve(cwd);
-  const seen = new Set<string>();
+  const seen = new Set<string>(alreadyRead);
   const parts: string[] = [];
 
   /** A link may lead anywhere, and these words are sent to the model without a question. */

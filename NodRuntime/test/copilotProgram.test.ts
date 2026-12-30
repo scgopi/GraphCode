@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { CopilotSession } from "@github/copilot-sdk";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
@@ -18,9 +19,10 @@ const yolo = { editsInWorktree: "auto", copilotAsksNothing: true } as const;
 
 function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict, person?: Person, options: Parameters<typeof chat>[2] = {}) {
   const model = scriptedCopilot(calls, judge);
-  const c = chat(model.make(), person, { model: "fake", settings: auto, ...options });
+  const engine = model.make();
+  const c = chat(engine, person, { model: "fake", settings: auto, ...options });
   closing.push(model.stop, () => c.runtime.close());
-  return { ...c, model };
+  return { ...c, engine, model };
 }
 
 async function go(c: ReturnType<typeof copilot>) {
@@ -30,6 +32,39 @@ async function go(c: ReturnType<typeof copilot>) {
 }
 
 const allow: Person = { permission: () => "allowOnce" };
+
+test("the real Copilot has the person's own instructions once, also after it compacts", async () => {
+  const home = folder("nod-home-");
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+  const c = copilot(["FIRST ANSWER", "two", "THE SUMMARY"], undefined, undefined, { homePlace: { home, support: join(home, ".graphcode") } });
+  const told = () => JSON.stringify(c.model.requests.at(-1)).split("MY OWN").length - 1;
+  await go(c);
+  await c.say("more");
+  expect(told()).toBe(1);
+  const { session } = c.engine as unknown as { session: CopilotSession };
+  expect(await session.rpc.history.compact()).toMatchObject({ success: true });
+  const before = c.model.requests.length;
+  await c.say("again");
+  expect(c.model.requests.length).toBeGreaterThan(before);
+  expect(told()).toBe(1);
+  const sent = JSON.stringify(c.model.requests.at(-1));
+  expect(sent).toContain("THE SUMMARY");
+  expect(sent).not.toContain("FIRST ANSWER");
+}, 30_000);
+
+test.each(["a link", "a copy"])("the real Copilot has them once in a project inside the home folder where CLAUDE.md is %s of AGENTS.md", async (kind) => {
+  const home = folder("nod-home-");
+  for (const name of [".claude", ".graphcode", "work"]) mkdirSync(join(home, name));
+  const agents = join(home, ".graphcode", "AGENTS.md");
+  const claude = join(home, ".claude", "CLAUDE.md");
+  writeFileSync(agents, "MY OWN");
+  if (kind === "a link") symlinkSync(agents, claude);
+  else writeFileSync(claude, "MY OWN");
+  const c = copilot(["one"], undefined, undefined, { cwd: join(home, "work"), homePlace: { home, support: join(home, ".graphcode") } });
+  await go(c);
+  expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
+}, 30_000);
 
 /** A project's server on loopback with one tool, which may say of itself that it only reads. */
 function projectServer(readOnlyHint: boolean, name = "my server") {

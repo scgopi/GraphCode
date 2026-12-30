@@ -192,8 +192,9 @@ export class ClaudeEngine implements Engine {
     this.endMark = mark;
     this.settle();
     this.spentBefore = { ...this.spentBefore, cost: 0 };
-    if (this.options.apiKey) this.open(this.opening(mark));
-    return { conversationID: this.conversationID, model: this.model };
+    const opening = this.opening(mark);
+    if (this.options.apiKey) this.open(opening);
+    return { conversationID: this.conversationID, model: this.model, isNew: !opening.resume };
   }
 
   async restart(): Promise<EngineSession> {
@@ -209,7 +210,7 @@ export class ClaudeEngine implements Engine {
     const start = this.start_!;
     this.settle();
     if (conversation.resume) this.totalsAtOpen = undefined;
-    this.words = projectWords(start.cwd);
+    this.words = projectWords(start.cwd, undefined, start.alreadyRead);
     this.inbox = new Inbox();
     const options: Options = {
       cwd: start.cwd,
