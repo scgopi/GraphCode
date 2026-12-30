@@ -335,12 +335,13 @@ describe("a real program whose chat is full after a command goes on with the sam
   });
 
   test.skipIf(!hasCodex).each([1, 9])("Codex: full %p times", async (times) => {
-    let refused = 0;
     let requests = 0;
     const model = scriptedModel((request) => {
       if (/CONTEXT CHECKPOINT/i.test(JSON.stringify(request.input.at(-1)))) return { say: "THE SUMMARY" };
       if (requests++ === 0) return { run: `text(await tools.exec_command(${JSON.stringify({ cmd: command })}))` };
-      return refused++ < times ? { full: true } : { say: "DONE" };
+      // Until it is shortened: Codex may ask again by itself when a note reaches it just then.
+      const isShort = JSON.stringify(request.input).includes(`- ${command} (done`);
+      return !isShort || times > 1 ? { full: true } : { say: "DONE" };
     });
     const engine = new CodexEngine({
       at: { isSwitchedOn: () => true, find: () => codexProgram, version: async () => programs.codex.tested },
