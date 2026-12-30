@@ -704,7 +704,7 @@ export class NodRuntime {
 
   /** Between two turns, asked for while nothing waits. Answers at once. */
   private renewProgram(): void {
-    if (this.busy || this.running || this.undoable !== undefined) return;
+    if (this.busy || this.running || this.undoable !== undefined || (this.queue.length > 0 && !this.paused)) return;
     void this.alone(() => this.makeWay(true)).then(() => this.pump());
   }
 

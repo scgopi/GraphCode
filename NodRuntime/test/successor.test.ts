@@ -213,6 +213,23 @@ test("an open question holds it back until the turn is over", async () => {
   await nod.until("the new one", () => nod.builds().length === 2);
 });
 
+test("asked for while a waiting message is being changed, nothing happens", async () => {
+  const nod = installed();
+  await nod.turns(1);
+  await nod.send("HOLD two");
+  await nod.until("turn 2", () => nod.all("turnStarted").length === 2);
+  await nod.send("three");
+  await nod.command({ type: "holdQueued", id: nod.all("userMessage").find(({ text }) => text === "three")!.id });
+  nod.go();
+  await nod.turns(2);
+  await Bun.sleep(200);
+  nod.put(NEW);
+  await nod.command({ type: "renew" });
+  await Bun.sleep(500);
+  expect(readFileSync(join(nod.root, "stderr"), "utf8")).toBe("");
+  expect(nod.builds().length).toBe(1);
+});
+
 test("what only a beginning needs is not said again", () => {
   expect(resuming(["--node", "n", "--prompt", "Go", "--inherit=/x", "--resume", "old", "--goal-file", "g"], "c")).toEqual(["--node", "n", "--goal-file", "g", "--resume", "c"]);
 });
