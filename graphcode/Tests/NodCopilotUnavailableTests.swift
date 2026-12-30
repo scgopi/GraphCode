@@ -66,8 +66,8 @@ struct NodCopilotUnavailableTests {
     #expect(model.picker.marked == nil)
     _ = model.press(.enter)
     #expect(
-      picked.count == 4
-        && !picked.contains { ["gpt-7-sol", "gemini-3.8-flash"].contains($0.model) })
+      picked.map(\.model) == ["claude-opus-5.5", "gpt-6-sol", "claude-opus-5"],
+      "Auto is in use already")
   }
 
   @Test
