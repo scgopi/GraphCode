@@ -99,6 +99,19 @@ const isCarryOn = (text: string) => text.includes("A restart cut off your last t
 const request = (text: string) => (isCarryOn(text) ? `again:${/<request>\n([\s\S]*?)\n<\/request>/.exec(text)![1]}` : text);
 const signals: NodeJS.Signals[] = ["SIGKILL", "SIGTERM"];
 
+test("a pick that cannot be used is named once, at the first start only", async () => {
+  const nod = loop();
+  const args = ["--model", "sonnet", "--instead-of", "gone-1"];
+  await nod.start({ args });
+  const told = () => nod.all("failure").map((r) => r.message);
+  expect(told()).toEqual([expect.stringMatching(/gone-1, cannot be used now, so it starts on sonnet/)]);
+  await nod.send("one");
+  await nod.quiet();
+  await nod.end("SIGTERM");
+  await nod.start({ args, resume: true });
+  expect(told()).toHaveLength(1);
+});
+
 describe.each(signals)("ended by %s", (signal) => {
   test("during a turn: the turn is carried on once, then what waited follows in order", async () => {
     const nod = loop();
