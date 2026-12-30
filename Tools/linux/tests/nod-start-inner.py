@@ -426,7 +426,7 @@ def hanging(expect):
         lines = [r["line"] for r in events(b) if r["type"] == "activity"]
         note(f"WithCopy says: {lines}")
         check("WithCopy: it says that it runs without the keys", any("without the keys" in l for l in lines), lines)
-        check("WithCopy: the first message waits about 3 s at most", up.get("firstMessageOut", 99999) < 4500, up)
+        check("WithCopy: the first message waits about 3 s at most", up.get("firstMessageOut", 99999) - up.get("nodUp", 0) < 3500, up)
         message(b, "cli", "WithCopy goes-on", "WithCopy under a shell that hangs", 40)
         cli("node", "restart", PROJECT, b)
         time.sleep(4)
