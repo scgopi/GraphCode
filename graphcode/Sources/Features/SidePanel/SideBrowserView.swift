@@ -24,13 +24,13 @@ struct SideBrowserView: View {
       if page.isPicking {
         strip("Click an element to add it to the chat. Esc cancels.", ink: NodStyle.actionInk)
       }
-      if isUnreadable { strip("That isn't a web address.", ink: NodStyle.attentionInk) }
+      if isUnreadable { strip("That isn't a web address.", ink: NodStyle.failed) }
       if page.file?.readsFolder == false {
         strip(
           "Only this file is loaded. Its folder may hold private files, so nothing beside it is.",
           ink: NodStyle.secondary)
       }
-      if let error = page.error { strip(error, ink: NodStyle.attentionInk) }
+      if let error = page.error { strip(error, ink: NodStyle.failed) }
       ZStack {
         SideWebHost(webView: page.webView).opacity(page.address.isEmpty ? 0 : 1)
         if page.address.isEmpty { start }

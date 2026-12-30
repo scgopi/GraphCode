@@ -16,7 +16,7 @@ struct NodAllowedRow: View {
       HStack {
         if let script {
           Text(script.prefix(1).uppercased() + script.dropFirst())
-          Button(isOpen ? "Hide" : "Show") { isOpen.toggle() }.buttonStyle(.link)
+          Button(isOpen ? "Hide" : "Show") { isOpen.toggle() }.buttonStyle(NodLinkButtonStyle())
         } else {
           Text(line ?? pattern).font(.system(.body, design: .monospaced))
             .lineLimit(2).truncationMode(.middle).help(line ?? pattern)
