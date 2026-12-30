@@ -106,6 +106,8 @@ describe("questions", () => {
     await c.runtime.handle({ type: "answerQuestion", askID: c.askID, answers: [{ questionID: "1", choices: ["A"] }] });
     await c.runtime.whenIdle();
     expect(c.reply()).toEqual({ answers: [{ questionID: "1", choices: ["A"] }] });
+    const reached = [...c.steers, ...c.engine.turns.slice(1)].filter((words) => words?.includes(text));
+    expect(reached).toHaveLength(1);
   });
 
   test("a pick right after the message is not lost, and a message right after the pick is not either", async () => {

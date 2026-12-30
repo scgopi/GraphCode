@@ -165,7 +165,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.start();
     await nod.send(text);
     await nod.until("the ask", () => nod.all(asked).length === 1);
-    await nod.send("after");
+    await nod.send("after", { delivery: "queue" });
     await nod.end(signal);
     if (signal === "SIGTERM") expect(nod.all(resolved).length).toBe(1);
     await nod.start({ resume: true });
@@ -182,6 +182,34 @@ describe.each(signals)("ended by %s", (signal) => {
     else await nod.command({ type: "resolvePermission", askID: second, decision: "allowOnce" });
     await nod.quiet();
     expect(nod.received().at(-1)!.text).toBe("after");
+  });
+
+  test("after a restart a message answers the question that is asked again", async () => {
+    const nod = loop();
+    await nod.start();
+    await nod.send("ASK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("asked again", () => nod.all("questionAsked").length === 2);
+    await nod.send("use C");
+    await nod.quiet();
+    const { askID } = nod.all("questionAsked")[1]!;
+    expect(nod.all("questionResolved").filter((r) => r.askID === askID)).toMatchObject([{ answers: [{ questionID: "1", choices: ["use C"] }], inChat: true }]);
+    expect(nod.received()).toHaveLength(2);
+  });
+
+  test("after a message answered a question: the turn that carries on is told the answer once", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("ASK and WORK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    await nod.send("use C");
+    await nod.until("the answer", () => nod.all("questionResolved").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("the second turn", () => nod.received().length === 2);
+    expect(nod.received()[1]!.text.split("The human answered your question in the chat: use C")).toHaveLength(2);
   });
 
   test("during the turn that carries on: it waits for the person, and what was sent before goes along in order", async () => {

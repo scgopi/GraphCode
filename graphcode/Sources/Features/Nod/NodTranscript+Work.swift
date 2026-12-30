@@ -46,6 +46,8 @@ extension NodTranscript {
     var askedAt: Date?
     var resolvedAt: Date?
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     var isOpen: Bool { decision == nil && !isDropped }
   }
 
