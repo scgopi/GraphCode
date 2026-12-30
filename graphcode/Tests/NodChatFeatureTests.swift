@@ -206,9 +206,6 @@ struct NodChatFeatureTests {
     await store.receive(\.commandFinished)
     await store.send(.markGoalDoneTapped)
     await store.receive(\.commandFinished)
-    await store.send(.draftChanged("/compact"))
-    await store.send(.returnPressed)
-    await store.receive(\.commandFinished)
     await store.send(.forkChosen(messageID: "m1", asSibling: false))
     await store.receive(\.commandFinished)
 
@@ -217,7 +214,6 @@ struct NodChatFeatureTests {
         .resolveHunk(.init(hunkID: "h1", decision: .accept)),
         .resolvePermission(.init(askID: "a1", decision: .alwaysAllow)),
         .markGoalDone,
-        .compact,
         .fork(.init(messageID: "m1")),
       ])
   }

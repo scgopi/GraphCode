@@ -102,7 +102,7 @@ final class NodDragHand {
   private func submit() {
     controller.submit(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle()))
   }
 
