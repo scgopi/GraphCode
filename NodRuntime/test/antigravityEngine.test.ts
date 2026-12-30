@@ -1729,13 +1729,13 @@ describe("a conversation Antigravity lost", () => {
   ])("goes on in a new one that is told what was said: %o", async (refusal) => {
     const c = await resumed(refusal);
     expect(c.of("failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
-    expect(c.sent("session/new").length).toBe(1);
-    expect(JSON.stringify(c.sent("session/prompt").at(-1))).toContain("the word is heron");
+    expect(c.of("sessionStarted").at(-1)).toMatchObject({ conversationID: "session-1", resumed: false });
+    expect(c.messages().at(-1)).toContain("the word is heron");
   });
 
   test("a sign-in that ran out leaves the conversation as it is", async () => {
     const c = await resumed({ code: -32000, message: "Authentication required" });
-    expect(c.of("failure").at(-1)?.kind).toBe("signInExpired");
+    expect(c.of("failure").at(-1)?.message).toContain("Authentication required");
     expect(c.sent("session/new")).toEqual([]);
   });
 });
