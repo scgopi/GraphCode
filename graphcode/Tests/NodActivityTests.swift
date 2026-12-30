@@ -309,10 +309,24 @@ extension NodActivityTests {
     log.tool("a", turn: 1, tool: "Bash", title: "make", status: nil)
     log.ask("p1", subject: "make", reason: "")
     log.add("permissionResolved", ["askID": "p1", "decision": "deny", "inChat": true])
+    log.add("toolResult", ["callID": "a", "status": "error", "summary": "refused"])
     #expect(log.transcript.openCard == nil)
+    log.endTurn(1)
+    #expect(try activity(log).parts.first?.text == "1 not done, you sent a message instead")
     let permission = try #require(try activity(log).steps.first?.permissions.first)
     #expect(permission.symbol == "xmark")
-    #expect(permission.words(nil) == "not done, you sent a message instead")
+    #expect(permission.words(nil) == "you sent a message instead")
+  }
+
+  @Test
+  func theLineSaysThatAMessageWasTheAnswer() throws {
+    var log = begun()
+    log.question("q1", turn: 1, [("Which?", false, ["Red"])])
+    log.add(
+      "questionResolved",
+      ["askID": "q1", "answers": [["questionID": "q0", "choices": ["Blue"]]], "inChat": true])
+    log.endTurn(1)
+    #expect(try activity(log).line == "Asked 1 question, answered in your message")
   }
 
   @MainActor

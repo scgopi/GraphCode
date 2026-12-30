@@ -35,6 +35,18 @@ struct NodStep: Equatable, Identifiable {
     return editsOutcome == .refused
   }
 
+  /// The person sent a message instead of answering, so it was not done.
+  var isClosedByMessage: Bool {
+    if case .person(let card) = permissions.last { return card.isInChat && isRefused }
+    if case .answered(.conflict(let card)) = kind { return card.isInChat }
+    return false
+  }
+
+  var isAnsweredInChat: Bool {
+    if case .answered(.question(let card)) = kind { return card.resolved?.inChat == true }
+    return false
+  }
+
   enum EditsOutcome { case refused, undone, undecided }
 
   /// Set when none of the edits is in the file.
@@ -146,7 +158,7 @@ enum NodStepPermission: Equatable {
     switch self {
     case .person(let card):
       if card.isDropped { return "not answered" }
-      if card.isInChat { return "not done, you sent a message instead" }
+      if card.isInChat { return "you sent a message instead" }
       return card.decision == .deny ? "refused by you" : "allowed by you"
     case .auto(let decision):
       let who = decision.decided.by == "provider" ? engine?.shortName ?? "Auto" : "Auto"

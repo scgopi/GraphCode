@@ -394,6 +394,7 @@ extension NodWorkRenderTests {
     inChat.ask("a1", subject: "rm -rf build", reason: "")
     inChat.user("Leave the folder, use a new one.", id: "s1", delivery: "steer")
     inChat.add("permissionResolved", ["askID": "a1", "decision": "deny", "inChat": true])
+    inChat.add("toolResult", ["callID": "a", "status": "error", "summary": "refused"])
     inChat.question("q1", turn: 1, [("Which colour?", false, ["Red"]), ("Where?", false, ["Top"])])
     let words = "Blue, and only on Mondays."
     inChat.user(words, id: "s2", delivery: "steer")
@@ -410,6 +411,15 @@ extension NodWorkRenderTests {
     #expect(inChat.transcript.openCard == nil)
     try await render("answered-in-chat", width: 940, height: 560, pane(inChat))
     try await render("answered-in-chat-narrow", width: 420, height: 680, pane(inChat))
+    let activities = inChat.transcript.turns.flatMap { $0.items }.compactMap { item in
+      switch item {
+      case .tool, .question, .conflict: return "1.act:\(item.id)"
+      default: return nil
+      }
+    }
+    try await render(
+      "answered-in-chat-open", width: 940, height: 760,
+      pane(inChat) { $0.folds = Dictionary(uniqueKeysWithValues: activities.map { ($0, true) }) })
     var alone = NodLog.working
     alone.tool("a", turn: 1, tool: "Bash", title: "ls")
     alone.unasked("q1", turn: 1, ["Red or blue?", "Which file should the new colour go into?"])
