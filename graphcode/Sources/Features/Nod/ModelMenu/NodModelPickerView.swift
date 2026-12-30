@@ -86,6 +86,8 @@ struct NodModelPickerView: View {
           ForEach(picker.sections) { section in
             if let engine = section.engine {
               NodPickerHeading(title: engine.title, detail: NodPickerWords.billed(engine))
+            } else if let title = section.title {
+              NodPickerHeading(title: title, detail: section.detail)
             }
             rows(section.rows)
           }
@@ -128,7 +130,7 @@ struct NodModelPickerView: View {
         scroll {
           ForEach(picker.sections) { section in
             if let title = section.title {
-              NodPickerHeading(title: title, detail: "", inset: 14)
+              NodPickerHeading(title: title, detail: section.detail, inset: 14)
             }
             rows(section.rows)
           }

@@ -134,7 +134,10 @@ public enum NodRuntimeLocator {
     }
     if let data = try? Data(contentsOf: copilot) {
       let models = NodModelCatalog.listedModels(from: data)
-      if !models.isEmpty { NodModelCatalog.discoveredCopilotModels = models }
+      if !models.isEmpty {
+        NodModelCatalog.discoveredCopilotModels = models
+        NodModelCatalog.unavailableCopilotModels = NodModelCatalog.unavailableModels(from: data)
+      }
     }
     if let models = (try? Data(contentsOf: programs)).flatMap(NodModelCatalog.programModels) {
       NodModelCatalog.discoveredProgramModels = models

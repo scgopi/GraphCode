@@ -72,7 +72,9 @@ struct NodPickerRow: View {
     .id(row.choice)
     .accessibilityLabel(row.words)
     .accessibilityAddTraits(isMarked ? .isSelected : [])
-    .accessibilityAction(named: starWords) { model.star(row.choice) }
+    .accessibilityActions {
+      if row.isEnabled || row.isFavorite { Button(starWords) { model.star(row.choice) } }
+    }
   }
 
   private var number: some View {

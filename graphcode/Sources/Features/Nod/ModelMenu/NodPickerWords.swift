@@ -4,6 +4,7 @@ import GraphcodeKit
 /// Every sentence of the model menu that depends on something.
 enum NodPickerWords {
   static let pickAModel = "Pick a model to see its levels."
+  static let unavailable = "Not available in your Copilot account"
 
   static func loops(_ loopType: LoopType) -> String {
     loopType == .sketch ? "chats" : "\(loopType.displayName.lowercased()) loops"

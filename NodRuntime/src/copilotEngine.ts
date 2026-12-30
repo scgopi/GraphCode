@@ -362,7 +362,7 @@ export class CopilotEngine implements Engine {
     }
   }
 
-  /** The SDK's own list for this account, minus models its policy has switched off. */
+  /** The SDK's own list for this account. Models its policy has switched off are left out, with the reason. */
   async listModels(): Promise<ModelListing[]> {
     const client = this.makeClient(process.cwd());
     await client.start();
@@ -370,13 +370,13 @@ export class CopilotEngine implements Engine {
       const [models, planLeft] = await Promise.all([client.listModels(), readPlan(client)]);
       this.planLeft = planLeft;
       return models
-        .filter((model) => model.policy?.state !== "disabled")
         .map((model) => ({
           id: model.id,
           name: model.name,
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
           ...categoryOf(model),
           levels: levelsOf(model),
+          ...(model.policy?.state === "disabled" ? { leftOut: "Not available in your Copilot account." } : {}),
         }));
     } finally {
       await client.stop();

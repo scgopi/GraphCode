@@ -59,6 +59,8 @@ struct NodModelPicker: Equatable {
     var provider: String?
     /// Not long in the person's list.
     var isNew = false
+    /// The person's account cannot use it.
+    var isUnavailable = false
 
     var id: NodModelChoice { choice }
 
@@ -66,6 +68,7 @@ struct NodModelPicker: Equatable {
       let parts: [String?] = [
         name, provider ?? choice.engine.title, isInUse ? "in use" : nil,
         isNew ? "new" : nil, isFavorite ? "favorite" : nil,
+        isUnavailable && provider == nil ? NodPickerWords.unavailable : nil,
       ]
       return parts.compactMap(\.self).joined(separator: ", ")
     }
@@ -74,6 +77,7 @@ struct NodModelPicker: Equatable {
   struct Section: Equatable, Identifiable {
     var engine: NodEngine?
     var title: String?
+    var detail = ""
     var rows: [Row]
 
     var id: String { engine?.rawValue ?? title ?? "" }
@@ -230,10 +234,28 @@ struct NodModelPicker: Equatable {
   }
 
   private func row(_ choice: NodModelChoice, provider: String? = nil) -> Row? {
-    guard let offer = offer(of: choice.engine),
-      let model = offer.models.first(where: { $0.id == choice.model })
-    else { return nil }
-    return row(model, of: offer, provider: provider)
+    guard let offer = offer(of: choice.engine) else { return nil }
+    if let model = offer.models.first(where: { $0.id == choice.model }) {
+      return row(model, of: offer, provider: provider)
+    }
+    guard let model = offer.unavailable.first(where: { $0.id == choice.model }) else { return nil }
+    var row = unavailable(model, of: offer)
+    row.isFavorite = facts.favorites.contains(choice)
+    row.provider = "\(offer.title), not available in your account"
+    return row
+  }
+
+  private func unavailable(_ model: NodModel, of offer: NodEngineOffer) -> Row {
+    let choice = NodModelChoice(engine: offer.engine, model: model.id)
+    return Row(
+      choice: choice, name: model.displayName, isInUse: choice == facts.inUse, isFavorite: false,
+      isEnabled: false, isUnavailable: true)
+  }
+
+  private func unavailable(_ models: [NodModel], of offer: NodEngineOffer) -> Section {
+    Section(
+      title: "Unavailable", detail: NodPickerWords.unavailable,
+      rows: models.map { unavailable($0, of: offer) })
   }
 
   private func row(_ model: NodModel, of offer: NodEngineOffer, provider: String? = nil) -> Row {
@@ -248,18 +270,20 @@ struct NodModelPicker: Equatable {
     var models = offer.models.filter { isShown($0, in: offer) }
     // The chat goes on with its model when the account no longer has it.
     if offer.engine == facts.engine, !facts.model.isEmpty,
-      !models.contains(where: { $0.id == facts.model })
+      !(models + offer.unavailable).contains(where: { $0.id == facts.model })
     {
       models.append(NodModelCatalog.copilotModel(id: facts.model))
     }
     let menu = NodCopilotMenu(models)
     func rows(_ models: [NodModel]) -> [Row] { models.map { row($0, of: offer) } }
+    let off = NodCopilotMenu(offer.unavailable)
+    let unavailable = unavailable(off.newest + off.older, of: offer)
     guard !menu.newest.isEmpty, !menu.older.isEmpty else {
-      return [Section(rows: rows(menu.auto + menu.newest + menu.older))]
+      return [Section(rows: rows(menu.auto + menu.newest + menu.older)), unavailable]
     }
     return [
       Section(rows: rows(menu.auto)), Section(title: "Newest", rows: rows(menu.newest)),
-      Section(title: "Older", rows: rows(menu.older)),
+      Section(title: "Older", rows: rows(menu.older)), unavailable,
     ]
   }
 
@@ -285,14 +309,21 @@ struct NodModelPicker: Equatable {
         let models = (offer?.models ?? []).filter { model in
           offer.map { isShown(model, in: $0) } ?? false
         }
-        let found = models.enumerated().compactMap { index, model in
-          Self.rank(model, words).map { (rank: $0, index: index, model: model) }
-        }
         return Section(
           engine: engine,
-          rows: found.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }
-            .compactMap { row(NodModelChoice(engine: engine, model: $0.model.id)) })
+          rows: found(in: models)
+            .compactMap { row(NodModelChoice(engine: engine, model: $0.id)) })
       }
+      + engines.compactMap(offer(of:)).map { unavailable(found(in: $0.unavailable), of: $0) }
+  }
+
+  private func found(in models: [NodModel]) -> [NodModel] {
+    models.enumerated()
+      .compactMap { index, model in
+        Self.rank(model, words).map { (rank: $0, index: index, model: model) }
+      }
+      .sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }
+      .map(\.model)
   }
 
   /// Smaller is better; `nil` is no match.

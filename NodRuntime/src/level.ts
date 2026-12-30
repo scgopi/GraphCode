@@ -26,3 +26,9 @@ export function withDefaultLevel(model: ModelListing): ModelListing {
   const defaultLevel = levelFor(undefined, model.levels ?? []);
   return { ...model, ...(defaultLevel ? { defaultLevel } : {}) };
 }
+
+/** What `--list-models` says. Apps before 0.1.94-beta8 offer all of `models`, so those the person cannot use stand apart. */
+export function listed(models: ModelListing[] | undefined) {
+  const unavailable = (models ?? []).filter((model) => model.leftOut).map(({ id, name, category }) => ({ id, name, category }));
+  return { models: models?.filter((model) => !model.leftOut).map(withDefaultLevel) ?? null, ...(unavailable.length > 0 ? { unavailable } : {}) };
+}
