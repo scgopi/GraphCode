@@ -134,12 +134,11 @@ struct NodEngineOffersTests {
   }
 
   @Test(arguments: LoopType.allCases)
-  func anEngineThatNeedsThePersonIsOfferedOnlyInAMainChat(loopType: LoopType) async {
+  func antigravityIsOfferedInEveryKindOfLoop(loopType: LoopType) async {
     let asked = LockIsolated(false)
     var state = state(NodLog.working)
     state.loopType = loopType
     state.engineOffers = offers(codex: .signedIn)
-    #expect(state.allows(.antigravity) == (loopType == .sketch) && state.allows(.codex))
     let store = TestStore(initialState: state) {
       NodChatFeature()
     } withDependencies: {
@@ -151,7 +150,7 @@ struct NodEngineOffersTests {
     store.exhaustivity = .off
     await store.send(.message(.engineChosen(.antigravity)))
     await store.finish()
-    #expect(asked.value == (loopType == .sketch))
+    #expect(asked.value)
   }
 
   @Test

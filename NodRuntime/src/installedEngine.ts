@@ -22,8 +22,10 @@ export interface Program {
   tested: string;
   install: string;
   signIn: string;
-  /** Not for loops of any kind, also not one a person watches. */
-  onlyChats?: boolean;
+  /** Answers only what is asked in a chat: titles, commit messages and goal checks go elsewhere. */
+  answersOnlyInChats?: boolean;
+  /** May run timed loops and loops in a group, where its questions wait as "Needs you". */
+  withNobodyThere?: boolean;
 }
 
 export const programs: Record<InstalledKind, Program> = {
@@ -50,7 +52,8 @@ export const programs: Record<InstalledKind, Program> = {
     tested: "1.6.4",
     install: "Install its command line, agy, from antigravity.google, then send your message again.",
     signIn: "agy acp --login",
-    onlyChats: true,
+    answersOnlyInChats: true,
+    withNobodyThere: true,
   },
 };
 
@@ -143,7 +146,7 @@ export async function readiness(kind: InstalledKind, unattended: boolean, at: Su
   const { name, command, oldest, install } = programs[kind];
   const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineUnavailable", message } });
   if (!at.isSwitchedOn(kind)) return refuse(turnedOff(kind));
-  if (unattended) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
+  if (unattended && !programs[kind].withNobodyThere) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
   const program = at.find(command);
   if (!program) return refuse(`${name} is not installed on this Mac. ${install}`);
   const version = await at.version(program);

@@ -174,15 +174,19 @@ struct WorktreeSizesTests {
     #expect(measured.value == ["a", "b"])
   }
 
-  @Test
-  func aChangeDuringTheMeasurementCountsForTheNext() async {
-    let sizes = WorktreeSizes()
+  @Test(arguments: [0, 1, -3600])
+  func aChangeDuringTheMeasurementCountsForTheNext(clockMoves: TimeInterval) async {
+    let clock = LockIsolated(Date(timeIntervalSince1970: 1_790_000_000))
+    let sizes = WorktreeSizes(now: { clock.value })
     let times = LockIsolated(0)
     sizes.markChanged(["a"])
     for _ in 0..<3 {
       await sizes.measure(["a"], .changed) { _ in
         times.withValue { $0 += 1 }
-        if times.value == 1 { sizes.markChanged(["a"]) }
+        if times.value == 1 {
+          clock.withValue { $0 += clockMoves }
+          sizes.markChanged(["a"])
+        }
         return 1
       }
     }

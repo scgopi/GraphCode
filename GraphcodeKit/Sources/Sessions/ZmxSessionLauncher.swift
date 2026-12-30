@@ -1916,10 +1916,12 @@ public enum ZmxSessionLauncher {
   ) -> [String] {
     guard node.backend == .nod else { return [] }
     if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
+    let start =
+      NodAvailability.isHost
+      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
     return node.backend.nodArguments(
-      nodeID: node.id, loopType: node.loopType, settings: settings,
-      start: NodAvailability.isHost
-        ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node),
+      nodeID: node.id, loopType: node.loopType, settings: settings, start: start,
+      missedPick: fresh ? settings.nod.missedPick(of: node, startingOn: start) : nil,
       workingDirectory: workingDirectory(forNode: node, projectPath: projectPath),
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,

@@ -56,6 +56,8 @@ export class AntigravityEngine extends AcpEngine {
   readonly canFork = true;
   readonly waitsForPerson = true;
   readonly keepsMail = true;
+  readonly asksWhenAlone = true;
+  readonly judgesNoGoals = true;
   readonly mailStartsTurn: boolean = true;
   private running?: Running;
   private tools?: McpEndpoint;

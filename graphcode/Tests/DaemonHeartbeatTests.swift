@@ -207,7 +207,7 @@ struct DaemonHeartbeatTests {
       "node", "create", "/tmp/p", "--title", "W", "--type", "time",
       "--prompt", "check reports", "--heartbeat", "300",
     ])
-    guard case .createNode(_, let draft, _) = create else {
+    guard case .createNode(_, let draft, _, _) = create else {
       Issue.record("expected createNode, got \(create)")
       return
     }

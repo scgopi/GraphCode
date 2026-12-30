@@ -280,33 +280,29 @@ struct NodSettingsTests {
   }
 
   @Test
-  func anEngineThatNeedsThePersonIsOnlyForMainChats() throws {
+  func antigravityStartsEveryKindOfLoop() throws {
     var nod = NodSettings(engine: .copilotSDK, modelsByLoopType: ["goalBased": "gpt-6-sol"])
     nod.switchEngine(to: .antigravity)
     nod.modelsByLoopType = ["sketch": "default", "goalBased": "gemini-3.8-flash-low"]
-    #expect(nod.start(for: .sketch).engine == .antigravity)
-    for loopType in LoopType.allCases where loopType != .sketch {
-      #expect(nod.start(for: loopType).engine == .copilotSDK)
+    for loopType in LoopType.allCases {
+      #expect(nod.start(for: loopType).engine == .antigravity)
+      #expect(nod.start(for: loopType, isCompositeChild: true).engine == .antigravity)
       let arguments = CLISessionBackendKind.nod.nodArguments(
         nodeID: UUID(), loopType: loopType, settings: settings(nod))
-      #expect(arguments.contains("copilot") && !arguments.contains("antigravity"))
+      #expect(arguments.contains("antigravity") && !arguments.contains("copilot"))
     }
-    #expect(nod.start(for: .goalBased).model.id == "gpt-6-sol")
-    #expect(nod.start(for: .sketch, isCompositeChild: true).engine == .copilotSDK)
-    let main = CLISessionBackendKind.nod.nodArguments(
-      nodeID: UUID(), loopType: .sketch, settings: settings(nod))
-    #expect(main.contains("antigravity"))
 
+    // Titles and commit messages are questions nobody typed, which Antigravity does not answer.
     nod.switchEngine(to: .codex)
-    #expect(nod.withoutAPerson.engine == .codex)
+    #expect(nod.forQuestions.engine == .codex)
     nod.switchEngine(to: .antigravity)
-    #expect(nod.withoutAPerson.engine == .codex)
+    #expect(nod.forQuestions.engine == .codex)
     let saved = try JSONEncoder().encode(nod)
     #expect(try JSONDecoder().decode(NodSettings.self, from: saved) == nod)
   }
 
   @Test
-  func aForkKeepsAnEngineThatNeedsThePersonOnlyAsAMainChat() {
+  func aForkKeepsAntigravityWhateverItsLoopType() {
     let nod = NodSettings(engine: .copilotSDK)
     func engine(_ loopType: LoopType) -> NodEngine {
       var node = LoopNode(title: "Fork", loopType: loopType, backend: .nod)
@@ -314,8 +310,7 @@ struct NodSettingsTests {
         kind: .fork, sourceNodeID: UUID(), startsOn: NodPick(engine: .antigravity, model: nil))
       return nod.start(for: node).engine
     }
-    #expect(engine(.sketch) == .antigravity)
-    #expect(engine(.goalBased) == .copilotSDK)
+    for loopType in LoopType.allCases { #expect(engine(loopType) == .antigravity) }
   }
 
   private func settings(_ nod: NodSettings) -> GraphcodeSettings {

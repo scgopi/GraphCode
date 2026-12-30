@@ -18,6 +18,8 @@ public final class DaemonExchange {
   private let client: DaemonSocketClient
   private var isTold = false
   private var graph: LoopGraph?
+  /// The answer to `DaemonCommand.nodModels`, once `ask` said `done`.
+  public private(set) var nodModels: NodModelAnswer?
   /// What the daemon said beside its last answer, which is `done`.
   public private(set) var note: String?
 
@@ -31,7 +33,11 @@ public final class DaemonExchange {
     var mailbox: Mailbox?
     var answer: Answer?
     let isOpen = if case .openProject = command { true } else { false }
-    let isRead = if case .mailbox = command { true } else { false }
+    let isRead =
+      switch command {
+      case .mailbox, .nodModels: true
+      default: false
+      }
     try client.send(command, replyID: isTold || isOpen ? id : nil)
     _ = try client.waitForEvent(
       matching: { event in
@@ -49,6 +55,9 @@ public final class DaemonExchange {
         case .mailbox(_, let mail):
           mailbox = mail
           if !isTold, isRead { answer = .done(graph, mail) }
+        case .nodModels(let models):
+          nodModels = models
+          if !isTold, isRead { answer = .done(graph, nil) }
         case .errorOccurred(let reason):
           if !isTold { answer = .refused(reason) }
         default: break

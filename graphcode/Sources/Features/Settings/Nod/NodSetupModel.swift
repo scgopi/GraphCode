@@ -135,6 +135,9 @@ final class NodSetupModel {
     }
     usesCopilotCLISignIn = !isSignedIn(.copilotSDK) && copilotCLISignInFound()
     if usesCopilotCLISignIn { signedIn[.copilotSDK] = true }
+    for (engine, isSignedIn) in signedIn where !engine.isInstalledProgram {
+      NodSignIns.noteFromApp(isSignedIn, engine)
+    }
     if let pick = settings.lastPicked, pick.isSignedOut == true, isSignedIn(pick.engine) {
       settings.notePick(on: pick.engine, isSignedIn: true)
     }

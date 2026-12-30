@@ -34,7 +34,7 @@ struct GraphcodeCommandTests {
       "--prompt", "Read the RFC",
     ])
 
-    guard case .createNode(let path, let draft, _) = command else {
+    guard case .createNode(let path, let draft, _, _) = command else {
       Issue.record("expected createNode, got \(command)")
       return
     }
@@ -54,7 +54,7 @@ struct GraphcodeCommandTests {
       "--goal", "CI passes", "--predicate", "make test",
     ])
 
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       Issue.record("expected createNode")
       return
     }
@@ -83,7 +83,7 @@ struct GraphcodeCommandTests {
       "node", "create", "/tmp/x", "--title", "Research", "--type", "turn",
       "--prompt", "Read the RFC",
     ])
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       Issue.record("expected a createNode command")
       return
     }
@@ -144,7 +144,7 @@ struct GraphcodeCommandTests {
       "node", "create", "/tmp/x", "--title", "Child", "--type", "goal",
       "--goal", "say hi",
     ])
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       return #expect(Bool(false), "expected createNode, got \(command)")
     }
     #expect(draft.backend == nil)
@@ -153,7 +153,7 @@ struct GraphcodeCommandTests {
       "node", "create", "/tmp/x", "--title", "Child", "--type", "goal",
       "--goal", "say hi", "--backend", "copilotCLI",
     ])
-    guard case .createNode(_, let explicitDraft, _) = explicit else {
+    guard case .createNode(_, let explicitDraft, _, _) = explicit else {
       return #expect(Bool(false), "expected createNode, got \(explicit)")
     }
     #expect(explicitDraft.backend == .copilotCLI)
@@ -177,7 +177,7 @@ struct GraphcodeCommandTests {
       "--prompt", "/loop 1h Check", "--model", "capable",
     ])
 
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       Issue.record("expected createNode")
       return
     }
@@ -465,7 +465,7 @@ extension GraphcodeCommandTests {
       "--goal", "Sort the queue", "--into", composite.uuidString,
     ])
 
-    guard case .createNode(_, let draft, let into) = command else {
+    guard case .createNode(_, let draft, let into, _) = command else {
       Issue.record("expected createNode, got \(command)")
       return
     }
@@ -481,7 +481,7 @@ extension GraphcodeCommandTests {
       "node", "create", "/tmp/x", "--title", "Board Visibility", "--type", "goal",
       "--goal", "boards ship",
     ])
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       Issue.record("expected createNode, got \(command)")
       return
     }
@@ -501,7 +501,7 @@ extension GraphcodeCommandTests {
       let command = try GraphcodeCommand.parse([
         "node", "create", "/tmp/x", "--title", "Nightly sweep", "--type", spelling,
       ])
-      guard case .createNode(_, let draft, _) = command else {
+      guard case .createNode(_, let draft, _, _) = command else {
         Issue.record("expected createNode for --type \(spelling), got \(command)")
         return
       }

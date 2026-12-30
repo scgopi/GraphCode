@@ -173,7 +173,7 @@ struct TokenBudgetTests {
       "node", "create", "/tmp/p", "--title", "Sweep", "--type", "goal",
       "--goal", "done", "--budget", "5000",
     ])
-    guard case .createNode(_, let draft, _) = create else {
+    guard case .createNode(_, let draft, _, _) = create else {
       Issue.record("expected createNode, got \(create)")
       return
     }

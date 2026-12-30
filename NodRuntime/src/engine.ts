@@ -182,6 +182,10 @@ export interface Engine {
   readonly countsTokens?: boolean;
   /** Only a person works with this one: a turn that a restart cut is not taken up without them, and mail that comes during a turn is part of it. */
   readonly waitsForPerson?: boolean;
+  /** With nobody there its permission questions still wait for the person, as "Needs you", rather than fail the run. */
+  readonly asksWhenAlone?: boolean;
+  /** Cannot judge a goal: a goal loop on it ends by `graphcode node done` or its check command. */
+  readonly judgesNoGoals?: boolean;
   /** Mail is set aside, and goes along with the next turn. */
   readonly keepsMail?: boolean;
   /** Mail set aside starts a turn of its own while nothing runs, unless `MailStarts` holds it. */

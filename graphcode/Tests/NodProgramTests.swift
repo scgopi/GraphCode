@@ -19,12 +19,14 @@ struct NodProgramTests {
 
   private func makeStore(
     loopType: LoopType = .sketch, side: NodSideContext? = nil, clock: TestClock<Duration> = .init(),
+    isFinished: Bool = false,
     isEarlier: @escaping @Sendable (String?) -> Bool = { $0 != "new" }
   ) -> TestStoreOf<NodChatFeature> {
     var state = NodChatFeature.State(
       nodeID: UUID(), stateDirectory: URL(fileURLWithPath: "/tmp/nod-program"), loopTitle: "M",
       loopType: loopType)
     state.side = side
+    state.isFinished = isFinished
     let store = TestStore(initialState: state) {
       NodChatFeature()
     } withDependencies: {
@@ -139,6 +141,81 @@ struct NodProgramTests {
     #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: true))
   }
 
+  @Test func aMessageToAnEarlierNodStartsTheChatAgainAndGoesOutOnce() async {
+    let clock = TestClock()
+    let process = LockIsolated<Int32?>(100)
+    let sent = LockIsolated<[Int32?]>([])
+    let store = makeStore(clock: clock)
+    store.dependencies.nodClient.processToRenew = { _ in process.value }
+    store.dependencies.nodClient.process = { _ in process.value }
+    store.dependencies.nodClient.send = { _, _ in
+      guard process.value != nil else { throw NodControlError.unreachable("connect") }
+      sent.withValue { $0.append(process.value) }
+    }
+    var log = NodLog()
+    session(&log)
+    await store.send(.eventsReceived(log.records))
+    await store.receive(\.program)
+
+    await store.send(.draftChanged("Go on"))
+    await store.send(.commandReturnPressed)
+    await store.receive(\.delegate.newerNodWanted)
+    #expect(NodNotice(store.state) == nil)
+    #expect(store.state.isWriting)
+    await clock.advance(by: .seconds(1))
+    #expect(sent.value.isEmpty)
+
+    process.setValue(nil)
+    await clock.advance(by: .seconds(1))
+    await store.receive(\.commandFinished)
+    #expect(sent.value.isEmpty)
+    process.setValue(200)
+    await clock.advance(by: .seconds(1))
+    await store.receive(\.commandFinished)
+    #expect(sent.value == [200])
+    #expect(!store.state.restartOffer.isUnderWay)
+    #expect(!store.state.isWriting)
+    await store.finish()
+  }
+
+  @Test func aMessageGoesOutAtOnceWhenTheChatMayNotBeStartedAgain() async {
+    for isFinished in [false, true] {
+      let sent = LockIsolated(0)
+      let asked = LockIsolated(0)
+      let store = makeStore(isFinished: isFinished)
+      store.dependencies.nodClient.processToRenew = { _ in
+        asked.withValue { $0 += 1 }
+        return nil
+      }
+      store.dependencies.nodClient.process = { _ in 100 }
+      store.dependencies.nodClient.send = { _, _ in sent.withValue { $0 += 1 } }
+      var log = NodLog()
+      session(&log)
+      await store.send(.eventsReceived(log.records))
+      await store.receive(\.program)
+      await store.send(.draftChanged("Go on"))
+      await store.send(.returnPressed)
+      await store.receive(\.commandFinished)
+      #expect(sent.value == 1)
+      #expect(asked.value == (isFinished ? 0 : 1))
+      #expect(!store.state.restartOffer.isUnderWay)
+      await store.finish()
+    }
+  }
+
+  @Test func theChatTellsWhenSomethingIsInItsBox() async {
+    let told = LockIsolated<[Bool]>([])
+    let store = makeStore()
+    store.dependencies.nodClient.setWriting = { _, isWriting in
+      told.withValue { $0.append(isWriting) }
+    }
+    await store.send(.draftChanged("H"))
+    await store.send(.draftChanged("He"))
+    await store.send(.draftChanged(""))
+    await store.finish()
+    #expect(told.value == [true, false])
+  }
+
   @Test func onlyAHostWithThisVersionIsKnownToHaveTheSameNod() throws {
     let loop = try #require(NodHostedLoop(projectPath: "ssh://dev@box/srv/app", nodeID: UUID()))
     func isCurrent(_ version: String, problem: String? = nil, host: String = "ssh://dev@box")
@@ -166,19 +243,19 @@ struct NodProgramTests {
       try Data("#!/bin/sh\necho x >>'\(asked.path)'\n\(answer)\n".utf8).write(to: binary)
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
     }
-    let program = NodProgram()
+    let program = NodInstalledProgram()
     try install("echo 0123456789abcdef")
-    #expect(await program.installed(at: binary) == "0123456789abcdef")
-    #expect(await program.installed(at: binary) == "0123456789abcdef")
+    #expect(await program.name(of: binary) == "0123456789abcdef")
+    #expect(await program.name(of: binary) == "0123456789abcdef")
     #expect(try String(contentsOf: asked, encoding: .utf8) == "x\n")
     try install("echo fedcba9876543210")
-    #expect(await program.installed(at: binary) == "fedcba9876543210")
+    #expect(await program.name(of: binary) == "fedcba9876543210")
     // A Nod from before the question ends with an error, and another program is none.
     try install("echo unknown option >&2; exit 1")
-    #expect(await program.installed(at: binary) == nil)
+    #expect(await program.name(of: binary) == nil)
     try install("echo hello")
-    #expect(await program.installed(at: binary) == nil)
-    #expect(await program.installed(at: folder.appendingPathComponent("none")) == nil)
+    #expect(await program.name(of: binary) == nil)
+    #expect(await program.name(of: folder.appendingPathComponent("none")) == nil)
     #expect(!NodProgram.isAnother(nil, than: nil))
     #expect(NodProgram.isAnother(nil, than: "a"))
     #expect(!NodProgram.isAnother("a", than: "a"))
