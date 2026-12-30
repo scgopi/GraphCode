@@ -117,6 +117,8 @@ struct NodTranscript: Equatable {
     var decidedAt: Date?
     /// The turn ended before anybody answered.
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     /// Which run of the runtime asked. Each one counts its asks from the start.
     var run = 0
     /// "Always" was taken back.

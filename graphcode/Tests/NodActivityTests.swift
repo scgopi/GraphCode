@@ -303,6 +303,18 @@ extension NodActivityTests {
     }
   }
 
+  @Test
+  func aStepAMessageClosedWasNotDone() throws {
+    var log = begun()
+    log.tool("a", turn: 1, tool: "Bash", title: "make", status: nil)
+    log.ask("p1", subject: "make", reason: "")
+    log.add("permissionResolved", ["askID": "p1", "decision": "deny", "inChat": true])
+    #expect(log.transcript.openCard == nil)
+    let permission = try #require(try activity(log).steps.first?.permissions.first)
+    #expect(permission.symbol == "xmark")
+    #expect(permission.words(nil) == "not done, you sent a message instead")
+  }
+
   @MainActor
   @Test
   func theLineIsAsHighWhileNodWorksAsAfterIt() throws {

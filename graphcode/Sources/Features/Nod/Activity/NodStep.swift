@@ -146,6 +146,7 @@ enum NodStepPermission: Equatable {
     switch self {
     case .person(let card):
       if card.isDropped { return "not answered" }
+      if card.isInChat { return "not done, you sent a message instead" }
       return card.decision == .deny ? "refused by you" : "allowed by you"
     case .auto(let decision):
       let who = decision.decided.by == "provider" ? engine?.shortName ?? "Auto" : "Auto"

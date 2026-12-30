@@ -98,7 +98,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `hunkStaged` | `turn`, `hunkID`, `file`, `header`, `diff`, `added`, `removed`, `autoAccepted` | written to disk only on accept |
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
 | `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
-| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
+| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`), `inChat?` | `inChat`: the person picked nothing on the card and sent a message instead. Then `decision` is always `deny` |
 | `permissionForgotten` | `kind`, `subject` | an `alwaysAllow` for this was taken back |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
@@ -111,9 +111,9 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `helper` | `turn`, `helperID`, `title`, `line?`, `status` (`running` `done` `failed` `stopped`), `durationMs?` | one agent the turn started and waits for; repeated when its line or status changes |
 | `helperText` | `helperID`, `text` | what a helper wrote |
 | `questionAsked` | `turn`, `askID`, `questions[{id, text, multiple, options[{label, detail?}]}]` | Needs you until resolved |
-| `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?`, `turn?`, `unasked[]?` | no answers: left to Nod, unless `stopped`. `unasked` holds the questions, as in `questionAsked`, when an `--unattended` loop had nobody to ask: no `questionAsked` came before it, and the agent decided |
+| `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?`, `inChat?`, `turn?`, `unasked[]?` | `inChat`: a message the person sent is the answer, the same words for every question. no answers: left to Nod, unless `stopped`. `unasked` holds the questions, as in `questionAsked`, when an `--unattended` loop had nobody to ask: no `questionAsked` came before it, and the agent decided |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
-| `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
+| `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`), `inChat?` | `inChat`: the person sent a message instead. Then `decision` is always `cancel` |
 | `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | `items` is the queue, in order: what was put there with `send {queue}`. `forPerson` is what was sent and that no turn has got yet, in the order in which it was sent; it goes before the queue, all in one turn, and is said right before that turn's `turnStarted`. `waitsBecause` says why messages of other loops start no turn themselves: `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back. Up to 0.1.94-beta7 also `stopped`. `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
@@ -128,7 +128,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields |
 |---|---|
-| `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command |
+| `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command. While a card is open, what the person sends with `steer` closes it: it answers a question, and a step that waits for a yes is not done, whatever the message says. To an open plan it says what should change; only `runPlan` begins it. The queue, other loops and timers close nothing |
 | `stop` | ends the turn at work, or the one that is about to begin. What was sent and not taken goes out at once, then the queue. The goal is not checked again before a message comes |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |

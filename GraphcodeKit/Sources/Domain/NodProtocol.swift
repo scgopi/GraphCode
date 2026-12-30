@@ -485,6 +485,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct PermissionResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodPermissionDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Auto mode answered instead of a human: nothing waits on it, it only says what Nod did.
@@ -615,6 +617,8 @@ public enum NodEvent: Equatable, Sendable {
     public var turn: Int?
     /// Questions nobody was there to be asked, so the agent decided. No `questionAsked` came before.
     public var unasked: [NodQuestion]?
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Another chat is still working on a file this one wants to change.
@@ -634,6 +638,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct ConflictResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodConflictDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   public struct QueueChanged: Codable, Equatable, Sendable {

@@ -389,6 +389,27 @@ extension NodWorkRenderTests {
     answered.question("q2", turn: 1, [("And?", false, ["x"])])
     answered.endTurn(1)
     try await render("answered", width: 940, height: 560, pane(answered))
+    var inChat = NodLog.working
+    inChat.tool("a", turn: 1, tool: "Bash", title: "rm -rf build", status: nil)
+    inChat.ask("a1", subject: "rm -rf build", reason: "")
+    inChat.user("Leave the folder, use a new one.", id: "s1", delivery: "steer")
+    inChat.add("permissionResolved", ["askID": "a1", "decision": "deny", "inChat": true])
+    inChat.question("q1", turn: 1, [("Which colour?", false, ["Red"]), ("Where?", false, ["Top"])])
+    let words = "Blue, and only on Mondays."
+    inChat.user(words, id: "s2", delivery: "steer")
+    inChat.add(
+      "questionResolved",
+      [
+        "askID": "q1", "inChat": true,
+        "answers": ["q0", "q1"].map { ["questionID": $0, "choices": [words]] as [String: Any] },
+      ])
+    inChat.conflict("c1", turn: 1)
+    inChat.add("conflictResolved", ["askID": "c1", "decision": "cancel", "inChat": true])
+    inChat.say("I use blue on Mondays.", turn: 1, id: "m1")
+    inChat.endTurn(1)
+    #expect(inChat.transcript.openCard == nil)
+    try await render("answered-in-chat", width: 940, height: 560, pane(inChat))
+    try await render("answered-in-chat-narrow", width: 420, height: 680, pane(inChat))
     var alone = NodLog.working
     alone.tool("a", turn: 1, tool: "Bash", title: "ls")
     alone.unasked("q1", turn: 1, ["Red or blue?", "Which file should the new colour go into?"])
