@@ -192,13 +192,13 @@ export class AntigravityEngine extends AcpEngine {
 
   private get place(): Params {
     const { url, authorization } = this.tools!;
-    const { cwd, systemAppend, mcp } = this.start_;
+    const { cwd, systemAppend, mcp, alreadyRead } = this.start_;
     const others = Object.keys(mcp?.servers ?? {});
     const words = [
       systemAppend,
       REFUSALS,
       `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
-      projectWords(cwd, forAntigravity) || projectWords(cwd),
+      projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
     return {

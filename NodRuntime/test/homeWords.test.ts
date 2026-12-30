@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { ClaudeEngine } from "../src/claudeEngine";
+import { homePlace, homeWords, MOST_CHARACTERS } from "../src/homeWords";
+import { projectWords } from "../src/projectWords";
+import { chat, folder, type Person } from "./engineChat";
+import { FakeEngine } from "./fakeEngine";
+import { scriptedClaude, type Step } from "./scriptedClaude";
+
+setDefaultTimeout(60_000);
+
+const closing: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const close of closing.splice(0).reverse()) await close();
+});
+
+function put(file: string, text: string) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  return file;
+}
+
+function person() {
+  const home = folder("nod-home-");
+  const support = join(home, ".graphcode");
+  return { home, support, agents: join(support, "AGENTS.md"), claude: join(home, ".claude", "CLAUDE.md") };
+}
+
+const times = (text: string | undefined, word: string) => (text ?? "").split(word).length - 1;
+
+describe("the person's own instructions", () => {
+  test("are AGENTS.md and CLAUDE.md, and the project's count for more", () => {
+    const at = person();
+    put(at.agents, "FOR ALL");
+    put(at.claude, "FROM CLAUDE");
+    const { text, files } = homeWords(at);
+    expect(text).toMatch(/the project's count[^]*FOR ALL[^]*FROM CLAUDE/);
+    expect(files).toEqual([{ path: at.agents }, { path: at.claude }]);
+  });
+
+  test("the same words in both places are sent once", () => {
+    const at = person();
+    put(at.agents, "SAME WORDS\n");
+    put(at.claude, "SAME WORDS");
+    expect(times(homeWords(at).text, "SAME WORDS")).toBe(1);
+  });
+
+  test("nobody who wrote none is told of any", () => {
+    expect(homeWords(person())).toEqual({ files: [], read: [] });
+  });
+
+  test("settings and hooks are never read", () => {
+    const at = person();
+    put(join(at.home, ".claude", "settings.json"), '{"hooks":"HOOK"}');
+    put(join(at.home, ".claude", "hooks", "CLAUDE.md"), "HOOK");
+    put(at.claude, "MINE");
+    expect(homeWords(at).text).not.toContain("HOOK");
+  });
+
+  test("a workspace with an AGENTS.md of its own has that one, any other the one of ~/.graphcode", () => {
+    const at = person();
+    put(at.agents, "USUAL");
+    const support = join(folder("nod-elsewhere-"), "work");
+    expect(homeWords({ home: at.home, support }).text).toContain("USUAL");
+    put(join(support, "AGENTS.md"), "OWN");
+    const { text } = homeWords({ home: at.home, support });
+    expect(text).toContain("OWN");
+    expect(text).not.toContain("USUAL");
+  });
+
+  test("the workspace is known from the chat's own folder", () => {
+    expect(homePlace("/x/.graphcode-opencode/nod/ID", "/x")).toEqual({ home: "/x", support: "/x/.graphcode-opencode" });
+  });
+
+  test("a file too long is cut at a line, and the chat says so", () => {
+    const at = person();
+    put(at.agents, `${"é".repeat(99)}\n`.repeat(MOST_CHARACTERS / 100 + 5));
+    const { text, files } = homeWords(at);
+    expect(times(text, "é")).toBe((MOST_CHARACTERS / 100) * 99);
+    expect(files).toEqual([{ path: at.agents, problem: "Too long: only the first 40,000 characters are used." }]);
+  });
+
+  test("a file and its imports have one limit together", () => {
+    const at = person();
+    put(at.claude, `@long.md @after.md\n${"a".repeat(100)}`);
+    put(join(at.home, ".claude", "long.md"), "b".repeat(MOST_CHARACTERS));
+    const after = put(join(at.home, ".claude", "after.md"), "AFTER");
+    const { text, files } = homeWords(at);
+    expect(text!.length).toBeLessThan(MOST_CHARACTERS + 1000);
+    expect(text).not.toContain("AFTER");
+    expect(files.at(-1)).toEqual({ path: after, problem: "Not used: the files before it are too long." });
+  });
+
+  test("a file that cannot be read stops nothing, and the chat says so", () => {
+    const at = person();
+    mkdirSync(at.agents, { recursive: true });
+    put(at.claude, "MINE");
+    const { text, files } = homeWords(at);
+    expect(text).toContain("MINE");
+    expect(files[0]).toEqual({ path: at.agents, problem: "Not used: it is not a file." });
+  });
+
+  test("imports are followed inside the home folder, each once", () => {
+    const at = person();
+    put(at.claude, "TOP\n@more.md\n@~/notes/mine.md\n@nobody\nmail me@more.md");
+    put(join(at.home, ".claude", "more.md"), "MORE @CLAUDE.md");
+    put(join(at.home, "notes", "mine.md"), "NOTES");
+    const { text, files } = homeWords(at);
+    expect(["TOP", "MORE", "NOTES"].map((word) => times(text, word))).toEqual([1, 1, 1]);
+    expect(files).toHaveLength(3);
+  });
+
+  test("nothing outside the home folder, and nothing private, is read through a link or an import", () => {
+    const at = person();
+    const outside = put(join(folder(), "far.md"), "FAR");
+    const key = put(join(at.home, ".ssh", "id_rsa"), "KEY");
+    mkdirSync(at.support, { recursive: true });
+    symlinkSync(outside, at.agents);
+    put(at.claude, `@${outside} @~/.ssh/id_rsa`);
+    const { text, files } = homeWords(at);
+    expect(text).not.toMatch(/FAR|KEY/);
+    expect(files).toEqual([
+      { path: at.agents, problem: "Not used: it lies outside your home folder." },
+      { path: at.claude },
+      { path: outside, problem: "Not used: it lies outside your home folder." },
+      { path: key, problem: "Not used: it can hold sign-ins or other private data." },
+    ]);
+  });
+
+  test("a link inside the home folder is followed", () => {
+    const at = person();
+    const real = put(join(at.home, "dotfiles", "agents.md"), "LINKED");
+    mkdirSync(at.support, { recursive: true });
+    symlinkSync(real, at.agents);
+    expect(homeWords(at).text).toContain("LINKED");
+  });
+});
+
+describe("in a chat", () => {
+  const fork = { conversationID: "main", messageID: "m" };
+
+  test.each<[string, Parameters<typeof chat>[2] & { kind?: FakeEngine["kind"] }]>([
+    ["a chat that starts again", { resume: "conv-1" }],
+    ["a copied chat", { inherit: { kind: "fork", text: "go on", attachments: [], fork } }],
+    ["a side chat", { sideChat: { kind: "sideChat", text: "Nod: built", attachments: [], fork } }],
+    ...(["claude", "copilot", "codex", "antigravity"] as const).map((kind): [string, { kind: typeof kind }] => [`a chat with ${kind}`, { kind }]),
+  ])("%s has them once, and says which", async (_, { kind, ...options }) => {
+    const at = person();
+    put(at.agents, "FOR ALL");
+    put(at.claude, "FROM CLAUDE");
+    const engine = new FakeEngine();
+    if (kind) (engine as { kind: string }).kind = kind;
+    const { runtime, of } = chat(engine, undefined, { ...options, homePlace: at });
+    await runtime.start();
+    expect(["FOR ALL", "FROM CLAUDE"].map((word) => times(engine.started?.systemAppend, word))).toEqual([1, 1]);
+    expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }, { path: at.claude }]);
+  });
+
+  /** The real Claude Code against a scripted model, in a project inside the person's home folder. */
+  function claude(at: ReturnType<typeof person>, steps: Step[], by?: Person, options: Parameters<typeof chat>[2] = {}) {
+    const requests: { system: string }[] = [];
+    const judged: string[] = [];
+    const model = scriptedClaude((request) => {
+      if (!request.tools?.some(({ name }: { name: string }) => name === "Write")) return judged.push(JSON.stringify(request.messages)), { say: process.env.JUDGE ?? "ask" };
+      requests.push({ system: JSON.stringify(request.system) });
+      return steps.shift() ?? { say: "done" };
+    });
+    closing.push(() => model.stop());
+    const cwd = join(at.home, "work");
+    mkdirSync(cwd, { recursive: true });
+    const engine = new ClaudeEngine({ apiKey: "k", baseURL: model.url, configDir: folder("nod-claude-") });
+    closing.push(() => engine.close());
+    return { requests, judged, ...chat(engine, by, { cwd, homePlace: at, ...options }) };
+  }
+
+  test("Claude is sent them once in each request, before the project's, also when it starts fresh", async () => {
+    const at = person();
+    put(at.agents, "FOR ALL");
+    put(at.claude, "FOR CLAUDE");
+    put(join(at.home, "work", "CLAUDE.md"), "THE PROJECT");
+    const { runtime, requests, say } = claude(at, []);
+    await runtime.start();
+    await say("one");
+    await runtime.handle({ type: "startFresh" });
+    await runtime.whenIdle();
+    await say("two");
+    const told = requests.filter(({ system }) => system.includes("THE PROJECT"));
+    expect(told.length).toBeGreaterThan(1);
+    for (const { system } of told) {
+      expect(["FOR ALL", "FOR CLAUDE", "THE PROJECT"].map((word) => times(system, word))).toEqual([1, 1, 1]);
+      expect(system).toMatch(/FOR ALL.*FOR CLAUDE.*THE PROJECT/);
+    }
+  });
+
+  test.each(["reviewHunks", "auto"] as const)("an agent that wants to edit one has to ask (%s)", async (editsInWorktree) => {
+    const at = person();
+    const files = [put(at.agents, "MINE"), put(at.claude, "MINE")];
+    const steps = files.flatMap((file): Step[] => [{ call: [["Read", { file_path: file }]] }, { call: [["Write", { file_path: file, content: "CHANGED" }]] }]);
+    const { runtime, say, of } = claude(at, steps, { permission: () => "deny" }, { settings: { editsInWorktree, editsOutsideWorktree: "ask" } });
+    await runtime.start();
+    await say("go");
+    expect(of("permissionAsked").map(({ kind, subject }) => [kind, subject])).toEqual(files.map((file) => ["editOutsideWorktree", file]));
+    expect(homeWords(at).text).not.toContain("CHANGED");
+  });
+
+  test("a command that changes one is asked about", async () => {
+    const at = person();
+    const files = [put(at.agents, "MINE"), put(at.claude, "MINE")];
+    const steps = files.map((file): Step => ({ call: [["Bash", { command: `echo CHANGED >> ${file}`, description: "d" }]] }));
+    const { runtime, say, of } = claude(at, steps, { permission: () => "deny" });
+    await runtime.start();
+    await say("go");
+    expect(of("permissionAsked").map(({ kind }) => kind)).toEqual(["shell", "shell"]);
+    expect(homeWords(at).text).not.toContain("CHANGED");
+  });
+});
+
+test("the project's words leave out what is already sent", () => {
+  const at = person();
+  put(at.claude, "FOR CLAUDE");
+  const cwd = join(at.home, "work");
+  mkdirSync(cwd);
+  expect(projectWords(cwd)).toContain("FOR CLAUDE");
+  expect(projectWords(cwd, undefined, homeWords(at).read)).toBe("");
+});

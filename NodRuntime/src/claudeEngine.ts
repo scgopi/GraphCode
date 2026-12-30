@@ -209,7 +209,7 @@ export class ClaudeEngine implements Engine {
     const start = this.start_!;
     this.settle();
     if (conversation.resume) this.totalsAtOpen = undefined;
-    this.words = projectWords(start.cwd);
+    this.words = projectWords(start.cwd, undefined, start.alreadyRead);
     this.inbox = new Inbox();
     const options: Options = {
       cwd: start.cwd,

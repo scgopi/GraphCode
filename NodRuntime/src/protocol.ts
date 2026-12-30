@@ -77,8 +77,14 @@ export interface NodQueued {
   held: boolean;
 }
 
+/** One of the person's own files, from their home folder. With a `problem` it is not used, or not all of it. */
+export interface NodInstructions {
+  path: string;
+  problem?: string;
+}
+
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; instructions?: NodInstructions[] }
   /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {

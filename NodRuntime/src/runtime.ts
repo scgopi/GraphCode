@@ -6,6 +6,7 @@ import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, Fi
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
+import { homeWords, type HomePlace } from "./homeWords";
 import {
   createGraphcodeTools,
   daemonClient,
@@ -39,6 +40,7 @@ import {
   type NodDelivery,
   type NodEffort,
   type NodEvent,
+  type NodInstructions,
   type NodMode,
   type NodPlanStep,
   type NodQueued,
@@ -69,6 +71,8 @@ export interface RuntimeOptions {
   level?: NodEffort;
   goal?: string;
   briefing?: string;
+  /** Where the person's own instructions are. Without it none are read. */
+  homePlace?: HomePlace;
   resume?: string;
   /** `--inherit`: sent as turn 1 on a fresh start, never on a resume. */
   inherit?: NodBrief;
@@ -136,6 +140,7 @@ export class NodRuntime {
   readonly gate: PermissionGate;
   readonly stager: HunkStager;
   readonly goal?: GoalEvaluator;
+  private instructions?: NodInstructions[];
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
   /** Mail that starts no turn and goes along with the next one. */
@@ -304,11 +309,14 @@ export class NodRuntime {
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
+    const own = this.options.homePlace ? homeWords(this.options.homePlace) : undefined;
+    this.instructions = own?.files.length ? own.files : undefined;
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
         ANSWER_FORMAT,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
+        own?.text,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
       return engine.start({
@@ -321,6 +329,7 @@ export class NodRuntime {
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),
+        ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
       });
@@ -348,6 +357,7 @@ export class NodRuntime {
       conversationID: session.conversationID,
       resumed: Boolean(resume),
       program,
+      instructions: this.instructions,
     });
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
@@ -628,7 +638,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, instructions: this.instructions });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
