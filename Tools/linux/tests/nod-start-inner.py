@@ -416,7 +416,7 @@ def hanging(expect):
         up = (starts(b) or [{}])[0]
         check("WithCopy: from the kept copy", up.get("variables") == "kept", up)
         got = runtimes()[-1]
-        check("WithCopy: with the shell's variables but without the key", got["shell"] == "yes" and not got["key"], got)
+        check("WithCopy: with the shell's PATH but without the key", f"{HOME}/tools" in got["path"].split(":") and not got["key"], got)
         message(b, "cli", "WithCopy goes-on", "WithCopy under a shell that hangs", 40)
         cli("node", "restart", PROJECT, b)
         time.sleep(4)
@@ -456,6 +456,16 @@ def hanging(expect):
         check("Slow: what the shell said later is taken up, key included", got["late"] == "yes" and got["key"], got)
         check("Slow: and the conversation is still known", seen_by_model() >= 2, seen_by_model())
         check("Slow: once", len(runtimes()) - before <= 1, runtimes()[before:])
+        slow(None)
+        rc = open(f"{HOME}/.zshrc").read()
+        open(f"{HOME}/.zshrc", "w").write(rc.replace(" FROM_SHELL=yes", " NEW_ONE=yes"))
+        old, before = nod_pid(d), len(runtimes())
+        cli("node", "restart", PROJECT, d)
+        until(lambda: (q := nod_pid(d)) and q != old, 60)
+        message(d, "cli", "Slow edited", "Slow after its start file was edited and it was restarted", 60)
+        note(f"Slow: programs started then: {runtimes()[before:]}")
+        check("Slow: a setting taken out of the start file is gone", runtimes()[-1]["shell"] is None, runtimes()[-1])
+        open(f"{HOME}/.zshrc", "w").write(rc)
     check("the key is in no file, process list or session list", not (p := secret_places()), p)
 
 
