@@ -158,13 +158,44 @@ describe("a server that needs a sign-in", () => {
     await Bun.sleep(20);
     await s.needed();
     expect(s.opened).toEqual([]);
-    expect(s.now()).toEqual([]);
+    const line = [{ id, name: "workiq", state: "needsSignIn", isPutAway: true }];
+    expect(s.now()).toEqual(line as NodToolServer[]);
     const later = begin({ putAway: s.putAway });
     await later.needed();
-    expect(later.said).toEqual([]);
+    expect(later.said).toEqual([line as NodToolServer[]]);
     later.servers.heard("workiq", "connected");
     expect(later.now()).toMatchObject([{ state: "signedIn" }]);
     expect([...s.putAway]).toEqual([]);
+  });
+
+  test("a sign-in that was put away goes on with one click, and is back in full", async () => {
+    const s = begin();
+    const id = await s.needed();
+    s.servers.signIn(id, "putAway");
+    s.servers.signIn(id, "begin");
+    await Bun.sleep(20);
+    expect(s.opened).toEqual([page]);
+    expect(s.now()).toMatchObject([{ state: "pageOpen", host: "mcp.example.com" }]);
+    expect(s.now()[0]!.isPutAway).toBeUndefined();
+    expect([...s.putAway]).toEqual([]);
+  });
+
+  test("for a project's server that click only finds the page", async () => {
+    const s = begin(project);
+    const id = await s.needed();
+    s.servers.signIn(id, "putAway");
+    s.servers.signIn(id, "begin");
+    await Bun.sleep(20);
+    expect(s.opened).toEqual([]);
+    expect(s.now()).toMatchObject([{ state: "pageReady", from: "project", pageHost: "login.example.com" }]);
+  });
+
+  test("where nobody can sign in, one that was put away offers nothing", async () => {
+    const s = begin({ isClosed: true, putAway: new Set([idOf("workiq")]) });
+    const id = await s.needed();
+    expect(s.now()).toEqual([{ id, name: "workiq", state: "needsSignIn", isLineOnly: true }]);
+    expect(() => s.servers.signIn(id, "begin")).toThrow();
+    expect([...s.putAway]).toEqual([id]);
   });
 
   test("nothing opens and nothing is said once the session is over", async () => {

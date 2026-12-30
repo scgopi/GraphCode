@@ -6,21 +6,27 @@ extension NodTranscript {
   mutating func replaceToolServers(_ servers: [NodToolServer]) {
     toolServers = servers
     guard let turn = currentTurn?.number ?? turns.last?.number else { return }
-    for server in servers where !updateLine(server) && server.isOnlyALine && !isSaid(server) {
+    for server in servers where !updateLine(server) && server.isOnlyALine && !takeUpLine(server) {
       let line = ServerLine(seq: lastSeq, server: server, isCurrent: !server.isDone)
       append(.serverLine(line), toTurn: turn)
     }
   }
 
-  /// A sign-in that nobody here can make stays the same after a restart, and is said only once.
-  private func isSaid(_ server: NodToolServer) -> Bool {
-    server.state == .needsSignIn
-      && turns.contains { turn in
-        turn.items.contains {
-          guard case .serverLine(let line) = $0 else { return false }
-          return line.server.id == server.id && line.server.state == .needsSignIn
-        }
+  /// A missing sign-in stays the same after a restart, so the line it has counts again.
+  private mutating func takeUpLine(_ server: NodToolServer) -> Bool {
+    guard server.state == .needsSignIn else { return false }
+    for turn in turns.indices.reversed() {
+      for item in turns[turn].items.indices.reversed() {
+        guard case .serverLine(var line) = turns[turn].items[item], line.server.id == server.id,
+          line.server.state == .needsSignIn
+        else { continue }
+        line.server = server
+        line.isCurrent = true
+        turns[turn].items[item] = .serverLine(line)
+        return true
       }
+    }
+    return false
   }
 
   mutating func closeServerLines() {
@@ -62,7 +68,8 @@ extension NodToolServer {
   var isOnlyALine: Bool {
     switch state {
     case .signedIn, .didNotStart, .starting, .started: return true
-    case .needsSignIn, .pageComing, .pageReady, .pageOpen, .didNotFinish: return isLineOnly == true
+    case .needsSignIn, .pageComing, .pageReady, .pageOpen, .didNotFinish:
+      return isLineOnly == true || isPutAway == true
     }
   }
 
@@ -187,6 +194,9 @@ struct NodToolServerLine: View {
       Text(line.server.line)
       if canTryAgain {
         Button("Try again") { onStep(.start) }
+          .buttonStyle(NodLinkButtonStyle())
+      } else if line.isCurrent && line.server.isPutAway == true {
+        Button("Sign in") { onStep(.begin) }
           .buttonStyle(NodLinkButtonStyle())
       }
       Spacer(minLength: 0)

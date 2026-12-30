@@ -116,6 +116,27 @@ struct NodToolServerTests {
   }
 
   @Test
+  func oneThatWasPutAwayStaysALineWithAWayBackAlsoAfterARestart() {
+    var log = log()
+    log.add("toolServers", ["servers": [server("needsSignIn")]])
+    #expect(lines(log).isEmpty)
+    let putAway = ["servers": [server("needsSignIn", ["isPutAway": true])]]
+    log.add("toolServers", putAway)
+    #expect(log.transcript.shownToolServer == nil)
+    #expect(serverLines(log).map(\.isCurrent) == [true])
+    log.session(model: "gpt-5.6-luna", engine: "copilot")
+    #expect(serverLines(log).map(\.isCurrent) == [false])
+    log.add("toolServers", putAway)
+    #expect(serverLines(log).map(\.isCurrent) == [true])
+    #expect(serverLines(log).map(\.server.isPutAway) == [true])
+    log.add("toolServers", ["servers": [server("pageOpen")]])
+    #expect(log.transcript.shownToolServer != nil)
+    #expect(serverLines(log).map(\.server.isPutAway) == [nil])
+    log.add("toolServers", ["servers": [server("signedIn")]])
+    #expect(lines(log) == ["Signed in to workiq. Nod can use its tools now."])
+  }
+
+  @Test
   func oneThatGaveUpBeforeTheFirstMessageIsSaidWithIt() {
     var log = NodLog(startingAt: Date())
     log.session(model: "gpt-5.6-luna", engine: "copilot")
@@ -263,8 +284,11 @@ struct NodToolServerTests {
     alone.add("toolServers", ["servers": [server("needsSignIn", ["isLineOnly": true])]])
     var notStarted = log()
     notStarted.add("toolServers", ["servers": [server("didNotStart")]])
+    var putAway = log()
+    putAway.add("toolServers", ["servers": [server("needsSignIn", ["isPutAway": true])]])
     for (name, log) in [
       ("needed", needed), ("done", done), ("alone", alone), ("notStarted", notStarted),
+      ("putAway", putAway),
     ] {
       let store = Store(initialState: chat(log)) {
         NodChatFeature()

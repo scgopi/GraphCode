@@ -805,10 +805,12 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
   public var pageHost: String?
   /// Nobody can sign in from this chat.
   public var isLineOnly: Bool?
+  /// The person put it away in this chat, and can take that back.
+  public var isPutAway: Bool?
 
   public init(
     id: String, name: String? = nil, host: String? = nil, from: String? = nil, state: State,
-    pageHost: String? = nil, isLineOnly: Bool? = nil
+    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil
   ) {
     self.id = id
     self.name = name
@@ -817,6 +819,7 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
     self.state = state
     self.pageHost = pageHost
     self.isLineOnly = isLineOnly
+    self.isPutAway = isPutAway
   }
 }
 

@@ -262,6 +262,8 @@ export interface NodToolServer {
   pageHost?: string;
   /** Nobody can sign in from this chat. */
   isLineOnly?: true;
+  /** The person put it away in this chat, and `begin` brings it back. */
+  isPutAway?: true;
 }
 
 export type NodSignInStep = "begin" | "open" | "putAway" | "start";

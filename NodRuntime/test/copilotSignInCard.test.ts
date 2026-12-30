@@ -117,13 +117,13 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     await c.go();
     await c.is("needsSignIn");
     await c.click("putAway");
-    expect(c.servers()).toEqual([]);
+    expect(c.servers()).toMatchObject([{ state: "needsSignIn", isPutAway: true }]);
     await c.runtime.close();
     const again = s.begin({ ...s.inProject, cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
     await again.runtime.start();
     await again.say("hi");
     await Bun.sleep(1000);
-    expect(again.of("toolServers")).toEqual([]);
+    expect(again.of("toolServers").flatMap(({ servers }) => servers.map(({ isPutAway }) => isPutAway))).toEqual([true]);
     const fresh = s.begin(s.inProject);
     await fresh.go();
     await fresh.is("needsSignIn");

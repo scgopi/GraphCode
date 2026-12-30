@@ -109,6 +109,7 @@ export class ToolServers {
     }
     if (!this.canSignIn(entry)) throw new Error("nobody can sign in to this server here");
     if (entry.isFetching) return;
+    if (step === "begin") this.options.putAway.delete(id);
     if (step === "open" && entry.state !== "pageReady" && entry.state !== "pageOpen") throw new Error("no page is there to open");
     if (step === "begin" && entry.state !== "needsSignIn" && entry.state !== "didNotFinish") throw new Error("this sign-in has begun already");
     void this.fetchPage(entry, step);
@@ -186,7 +187,10 @@ export class ToolServers {
     const servers: NodToolServer[] = [];
     for (const entry of this.entries.values()) {
       const id = idOf(entry.name);
-      if (this.options.putAway.has(id) && entry.state !== "signedIn") continue;
+      if (this.options.putAway.has(id) && entry.state !== "signedIn") {
+        if (entry.state === "needsSignIn") servers.push({ id, ...named(entry.name), state: entry.state, ...(this.canSignIn(entry) ? { isPutAway: true as const } : { isLineOnly: true as const }) });
+        continue;
+      }
       if (isAboutStarting(entry.state)) {
         servers.push({ id, ...named(entry.name), state: entry.state, ...(this.options.isUnattended ? { isLineOnly: true as const } : {}) });
         continue;
