@@ -57,6 +57,11 @@ actor HandoverGate {
     var description: String { "\(reason) Nothing was changed. Try again afterwards." }
   }
 
+  enum Step: Sendable { case saving, opened }
+
+  /// Lets a test act at the two moments that a command and the end of an arrival can meet in.
+  @TaskLocal static var stepForTests: (@Sendable (Step) async -> Void)?
+
   private struct State {
     var reason: String?
     /// Older messages are still on their way, so new ones are saved. Nothing else waits.
@@ -175,6 +180,7 @@ actor HandoverGate {
   /// would come back for what is saved after the last one.
   @discardableResult
   func saveMessages(_ project: String, if isDue: @Sendable () -> Bool) async -> Bool {
+    await Self.stepForTests?(.saving)
     await load(project)
     guard isDue() else { return false }
     states[project]?.savesMessages = true
@@ -223,6 +229,7 @@ actor HandoverGate {
         states[project]?.reason = nil
         states[project]?.savesMessages = false
         states[project]?.isUnfinished = false
+        await Self.stepForTests?(.opened)
         return
       }
       try await Task.sleep(for: .milliseconds(10))
