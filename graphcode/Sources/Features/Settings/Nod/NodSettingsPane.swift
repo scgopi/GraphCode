@@ -34,7 +34,7 @@ struct NodSettingsPane: View {
       ForEach(NodEngine.offered, id: \.self) { engine in
         HStack(spacing: 10) {
           Image(systemName: settings.engine == engine ? "largecircle.fill.circle" : "circle")
-            .foregroundStyle(settings.engine == engine ? Color.accentColor : .secondary)
+            .foregroundStyle(settings.engine == engine ? NodStyle.action : .secondary)
           VStack(alignment: .leading, spacing: 1) {
             Text(engine.displayName)
             Text(
@@ -46,7 +46,7 @@ struct NodSettingsPane: View {
           }
           Spacer()
           if setup.isSignedIn(engine) {
-            Text("signed in").font(.caption).foregroundStyle(NodSetupInk.ok)
+            Text("signed in").font(.caption).foregroundStyle(NodStyle.met)
             if engine == .codex {
               Button("Sign out") { Task { await setup.signOutOfChatGPT() } }
             } else if !engine.isInstalledProgram {
@@ -260,7 +260,7 @@ struct NodSettingsPane: View {
             Text("always on").font(.caption).foregroundStyle(.secondary)
           case .project:
             if server.needsSignIn {
-              Text("needs sign-in").font(.caption).foregroundStyle(NodSetupInk.warning)
+              Text("needs sign-in").font(.caption).foregroundStyle(NodStyle.attentionInk)
               Button("Connect") {}
                 .disabled(true)
                 .help("Nod runs the server's sign-in the first time it starts in that project.")
@@ -268,6 +268,7 @@ struct NodSettingsPane: View {
             Toggle("", isOn: mcpBinding(server.name))
               .labelsHidden()
               .toggleStyle(.switch)
+              .tint(NodStyle.muted)
               .controlSize(.small)
           }
         }

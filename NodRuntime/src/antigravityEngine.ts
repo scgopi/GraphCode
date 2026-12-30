@@ -55,7 +55,8 @@ export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
   readonly canFork = true;
   readonly waitsForPerson = true;
-  readonly keepsMail: boolean = true;
+  readonly keepsMail = true;
+  readonly mailStartsTurn: boolean = true;
   private running?: Running;
   private tools?: McpEndpoint;
   private choices: Params[] = [];
@@ -283,7 +284,7 @@ export class AntigravityEngine extends AcpEngine {
 
   // MARK: Turns
 
-  protected override run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false): Promise<TurnResult> {
+  protected override run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false, text?: string): Promise<TurnResult> {
     this.mark = this.isEmpty ? BEGINNING : this.endMark;
     this.endMark = undefined;
     this.isEmpty = false;
@@ -291,7 +292,7 @@ export class AntigravityEngine extends AcpEngine {
     // Antigravity takes a message that begins with a slash for one of its own commands.
     const [first, ...rest] = prompt;
     const isCommand = !isCompacting && /^\s*\//.test(first!.text);
-    return super.run(callbacks, isCommand ? [{ ...first, text: `The human wrote: ${first!.text}` }, ...rest] : prompt, isCompacting);
+    return super.run(callbacks, isCommand ? [{ ...first, text: `The human wrote: ${first!.text}` }, ...rest] : prompt, isCompacting, text);
   }
 
   /** Antigravity reads the project's tool servers and its own settings again at each message. */
@@ -316,8 +317,13 @@ export class AntigravityEngine extends AcpEngine {
         // It takes no message while a question of its own is open.
         if (!isBusy || (this.questions === 0 && ++tries > 5)) throw error;
         await new Promise((resolve) => setTimeout(resolve, 300));
+        if (this.active !== turn || turn.isInterrupted) throw error;
       }
     }
+  }
+
+  protected override isRefused(error: unknown): boolean {
+    return error instanceof EngineStop || (error instanceof RpcError && error.message.startsWith("Can't add this prompt"));
   }
 
   protected override answered(_turn: AcpTurn, { usage }: Params): void {
@@ -338,12 +344,22 @@ export class AntigravityEngine extends AcpEngine {
 
   protected override finish(failure?: EngineFailure): void {
     if (!this.active) return;
+    const why = this.active.failure ?? failure;
+    if (why && !this.active.isInterrupted) this.active.failure = this.usedUp(why);
     super.finish(failure);
     this.forgetCalls();
     this.running?.commands.pause();
     if (!this.distrusted && !this.isStale) return;
     this.lost();
     void this.shut();
+  }
+
+  /** Antigravity has no kind for it: what is left of the plan tells, and its words where it could not be asked. */
+  private usedUp(failure: EngineFailure): EngineFailure {
+    const empty = (this.planLeft ?? []).filter(({ left, resetsAt }) => left <= 0 && !(resetsAt && Date.parse(resetsAt) <= Date.now()));
+    if (empty.length === 0 && !USED_UP.test(failure.message)) return failure;
+    const until = empty.map(({ resetsAt }) => resetsAt).sort().at(-1);
+    return { ...failure, usedUp: true, ...(until ? { until } : {}) };
   }
 
   private forgetCalls(): void {
@@ -700,6 +716,7 @@ export class AntigravityEngine extends AcpEngine {
   }
 }
 
+const USED_UP = /RESOURCE_EXHAUSTED|quota|exhausted your capacity|(usage|rate).?limit/i;
 const MAY_STILL_RUN =
   "Antigravity is gone, and Nod could not find out whether a command it started still runs. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const REFUSALS =

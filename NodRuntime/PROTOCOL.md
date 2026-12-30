@@ -112,7 +112,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?` | no answers: left to Nod, unless `stopped` |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
-| `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?` | what waits, in order, after a queue command, a stop or a resume; `forPerson` (Antigravity) starts no turn and goes along with the next one; `id` is the `userMessage`'s |
+| `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | what waits, in order, after a queue command, a stop or a resume; `forPerson` (Antigravity) is mail that goes along with the next turn. `waitsBecause` says why it starts none itself: `stopped`, `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back; `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
 | `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
@@ -180,8 +180,9 @@ On `--resume`:
   person opens them again to ask something. Both wait for the person.
 - A goal is checked when the turn that carries on ends, as after every turn. Only a goal that was
   being judged at the restart is judged again at once, and then no turn is carried on.
-- On an engine that needs the person (Antigravity) nothing is carried on and no mail starts a turn.
-  A turn that was cut waits for the person's next message, and mail and handoffs are told with it.
+- On an engine that needs the person (Antigravity) nothing is carried on. A turn that was cut waits for
+  the person's next message, and its mail is told again with it, attachments as well. Otherwise mail that waits starts one turn, unless
+  `waitsBecause` says why not. That is kept as well, and so is a plan that waits for approval.
 - Open questions and permission requests are gone. The agent asks again if it still needs an answer.
 
 The runtime answers each command line with `{"ok":true}` or `{"ok":false,"error":"…"}`.

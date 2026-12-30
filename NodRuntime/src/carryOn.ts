@@ -1,5 +1,6 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import type { MailState } from "./mailStarts";
 import type { NodAttachment, NodTurnOrigin } from "./protocol";
 
 export interface Pending {
@@ -17,6 +18,8 @@ export interface Pending {
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
   carriesOn?: boolean;
+  /** The agent may have seen it in a turn that failed or was cut. */
+  isRepeated?: boolean;
 }
 
 export interface Steer {
@@ -35,6 +38,8 @@ export interface Current {
   note?: string;
   /** What was handed over while it ran; for an engine that waits for the person, only the mail in it. */
   heard?: string;
+  /** The mail the agent got in it, of an engine that keeps mail. Then none of it is in `note` or `heard`. */
+  mail?: Pending[];
   /** What this process had spent when the run began, so a run keeps its cap over a restart. */
   costBaseline: number;
 }
@@ -43,8 +48,9 @@ export interface Current {
 export interface Waiting {
   queue?: Pending[];
   steers?: Steer[];
-  /** Mail that goes along with the person's next message. */
+  /** Mail that goes along with the next turn. */
   forPerson?: Pending[];
+  mail?: MailState;
   current?: Current;
   /** The goal was being judged. */
   checking?: boolean;

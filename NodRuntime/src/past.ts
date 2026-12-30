@@ -9,6 +9,8 @@ export interface Past {
   endMark?: string;
   /** What the last process spent. */
   costUSD: number;
+  /** Proposed, and nothing came of it yet. */
+  openPlan?: { id: string; version: number };
 }
 
 const MOST_WORDS = 60_000;
@@ -16,7 +18,7 @@ const MOST_REQUESTS = 20_000;
 const MOST_OF_ONE = 5_000;
 const MOST_FILES = 100;
 
-const kept = new Set<NodEvent["type"]>(["turnStarted", "turnEnded", "rewound", "compacted", "sessionStarted", "usage"]);
+const kept = new Set<NodEvent["type"]>(["turnStarted", "turnEnded", "rewound", "compacted", "sessionStarted", "usage", "planProposed", "planResolved"]);
 const edits = new Set<NodEvent["type"]>(["hunkStaged", "hunkResolved"]);
 const queueing = new Set<NodEvent["type"]>(["sessionStarted", "turnStarted", "turnEnded", "userMessage", "queueChanged"]);
 const spoken = new Set<NodEvent["type"]>(["turnStarted", "rewound", "userMessage", "assistantText"]);
@@ -29,6 +31,13 @@ export function readPast(path: string): Past {
     switch (event.type) {
       case "turnStarted":
         past.lastTurn = Math.max(past.lastTurn, event.turn);
+        past.openPlan = undefined;
+        break;
+      case "planProposed":
+        past.openPlan = { id: event.planID, version: event.version ?? 1 };
+        break;
+      case "planResolved":
+        past.openPlan = undefined;
         break;
       case "turnEnded":
         if (event.mark !== undefined) past.marks.set(event.turn, event.mark);

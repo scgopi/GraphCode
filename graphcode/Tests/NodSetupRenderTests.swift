@@ -67,6 +67,22 @@ import Testing
     return seen.count
   }
 
+  /// The chosen engine is marked in the chat's own light gray, not in the app's blue.
+  @Test func theChosenEngineIsNotBlue() throws {
+    let url = try Self.render(
+      NodEngineCard(engine: .claudeAgentSDK, isSelected: true, isSignedIn: false) {},
+      "5a-engine-chosen", size: .init(width: 240, height: 130))
+    let rep = try #require(NSBitmapImageRep(data: Data(contentsOf: url)))
+    var blue = 0
+    for x in 0..<rep.pixelsWide {
+      for y in 0..<rep.pixelsHigh {
+        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+        if c.blueComponent - max(c.redComponent, c.greenComponent) > 0.1 { blue += 1 }
+      }
+    }
+    #expect(blue == 0)
+  }
+
   @Test func setupSheets() throws {
     let claude = Self.setupModel(engine: .claudeAgentSDK)
     claude.showsAPIKeyField = true

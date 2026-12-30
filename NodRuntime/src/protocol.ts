@@ -10,6 +10,8 @@ export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "m
 export type NodPermissionDecision = "allowOnce" | "alwaysAllow" | "deny";
 export type NodHunkDecision = "accept" | "reject" | "comment";
 export type NodToolStatus = "running" | "ok" | "error";
+/** Why mail starts no turn: the person stopped the chat, or has to answer it, the last turn failed, or the plan is used up. */
+export type NodMailWait = "stopped" | "waitsForAnswer" | "failed" | "usedUp";
 export type NodFailureKind =
   | "signInExpired"
   | "contextFull"
@@ -178,8 +180,8 @@ export type NodEvent =
       ownLines?: NodLines;
     }
   | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
-  /** `forPerson` starts no turn: it goes along with what the person says next. */
-  | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[] }
+  /** `forPerson` goes along with the next turn. `waitsBecause` says why it does not start one, and `waitsUntil` when a used-up plan is back, if that is known. */
+  | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[]; waitsBecause?: NodMailWait; waitsUntil?: string }
   | {
       type: "options";
       model?: string;
