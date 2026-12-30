@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * The conversation this turn is in, from the files Codex keeps. The id of a turn is Codex's own, and
+ * The conversation that ended with this turn, from the files Codex keeps. The id of a turn is Codex's own, and
  * a copy of a conversation only names it. Undefined unless exactly one file has it.
  */
 export function conversationOf(turnID: string, home: string): string | undefined {
@@ -33,12 +33,9 @@ function read(path: string, turnID: string): string | undefined {
     if (!bytes.includes(turnID)) return undefined;
     const lines = bytes.toString("utf8").split("\n");
     const { type, payload } = JSON.parse(lines[0]!);
-    const isIn = lines.some((line) => {
-      if (!line.includes(turnID)) return false;
-      const record = JSON.parse(line);
-      return record.type === "turn_context" && record.payload?.turn_id === turnID;
-    });
-    return type === "session_meta" && typeof payload?.id === "string" && isIn ? payload.id : undefined;
+    const last = lines.findLast((line) => line.includes('"turn_context"') && JSON.parse(line).type === "turn_context");
+    const isLast = last !== undefined && JSON.parse(last).payload?.turn_id === turnID;
+    return type === "session_meta" && typeof payload?.id === "string" && isLast ? payload.id : undefined;
   } catch {
     return undefined;
   }

@@ -241,6 +241,42 @@ describe.skipIf(!hasCodex)("a Codex chat that was saved with a wrong id", () => 
     expect(["FIRST WORDS", "answer 0", "LATER WORDS"].map((words) => d.sent.split(words).length - 1)).toEqual([1, 1, 1]);
   });
 
+  test.each(["running", "started again"])("a copy that lost its own never goes on in the original: %s", async (kind) => {
+    const made = real.codex!("true");
+    const cwd = folder();
+    const c = chat(made.engine, allow, { cwd, model: made.model });
+    await c.runtime.start("FIRST WORDS");
+    await c.runtime.whenIdle();
+    await c.runtime.close();
+    const original = c.of("sessionStarted")[0]!.conversationID;
+    const fork = { conversationID: original, messageID: "m", mark: c.of("turnEnded")[0]!.endMark };
+    const copy = chat(made.again(), allow, { cwd, model: made.model, inherit: { kind: "fork", fromNodeID: "node-0", text: "", attachments: [], fork } } as never);
+    closing.push(() => copy.runtime.close());
+    const answered = Promise.withResolvers<void>();
+    copy.runtime.holdFirstTurn(answered.promise, 20_000, true);
+    await copy.runtime.start();
+    const own = copy.of("sessionStarted")[0]!.conversationID;
+    expect(own).not.toBe(original);
+    const files = () => [...new Bun.Glob("sessions/**/*.jsonl").scanSync({ cwd: (made.engine as any).home, absolute: true })];
+    const lose = () => files().filter((file) => file.includes(own)).forEach((file) => rmSync(file));
+    let last = copy;
+    if (kind === "running") {
+      lose();
+      await copy.runtime.renewEngine(later);
+      answered.resolve();
+    } else {
+      answered.resolve();
+      await copy.runtime.close();
+      lose();
+      last = { ...copy, ...chat(made.again(), allow, { cwd, stateDir: copy.stateDir, model: made.model, resume: own }) };
+      closing.push(() => last.runtime.close());
+      await last.runtime.start();
+    }
+    await last.say("LATER WORDS");
+    expect(readFileSync(files().find((file) => file.includes(original))!, "utf8")).not.toContain("LATER WORDS");
+    expect(JSON.parse(readFileSync(join(copy.stateDir, "conversation.json"), "utf8")).conversationID).not.toBe(original);
+  });
+
   test("and is not told again what a restart was about to tell it", async () => {
     const c = await wrong();
     const d = await c.reopen((saved) => (saved.note = "[graphcode] The conversation of this chat was lost. What was said, oldest first:\n\n<earlier>\nHuman: FIRST WORDS\n</earlier>\n\nANOTHER NOTE"));
@@ -248,11 +284,12 @@ describe.skipIf(!hasCodex)("a Codex chat that was saved with a wrong id", () => 
     expect(d.sent).toContain("ANOTHER NOTE");
   });
 
-  test.each(["there is no such file", "two files have it"])("goes on as before when %s", async (kind) => {
+  test.each(["there is no such file", "two files have it", "that conversation went on after it"])("goes on as before when %s", async (kind) => {
     const c = await wrong();
     const [file] = [...new Bun.Glob("sessions/**/*.jsonl").scanSync({ cwd: c.home, absolute: true })];
     if (kind === "two files have it") writeFileSync(file!.replace(c.right, "01a2c855-0000-7000-8000-000000000001"), readFileSync(file!, "utf8").replaceAll(c.right, "01a2c855-0000-7000-8000-000000000001"));
-    else rmSync(file!);
+    else if (kind === "there is no such file") rmSync(file!);
+    else writeFileSync(file!, `${readFileSync(file!, "utf8")}${JSON.stringify({ type: "turn_context", payload: { turn_id: "01a2c855-0000-7000-8000-000000000002" } })}\n`);
     const d = await c.reopen();
     expect(d.of("failure")).toMatchObject([{ message: expect.stringContaining("no longer has the conversation") }]);
     expect(d.sent).toContain("<earlier>");

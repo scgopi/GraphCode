@@ -218,12 +218,12 @@ export class CodexEngine extends InstalledEngine {
     } catch (error) {
       // Codex keeps no conversation that nobody has written in yet.
       if (!this.isLost(error)) throw error;
-      const last = this.endMark ?? mark;
-      if (!last) return this.begin();
-      // Until 0.1.94-beta9 Nod could keep the id of another, empty conversation.
-      const found = conversationOf(last, this.home);
+      if (!this.endMark && !mark) return this.begin();
+      // Until 0.1.94-beta9 Nod could save the id of another, empty conversation. While this process runs the id is
+      // right, and the last turn of a copy may be one of the chat it was copied from.
+      const found = this.endMark || !mark ? undefined : conversationOf(mark, this.home);
       if (!found || found === threadId) throw error;
-      return this.resume(found, last);
+      return this.resume(found, mark);
     }
   }
 
