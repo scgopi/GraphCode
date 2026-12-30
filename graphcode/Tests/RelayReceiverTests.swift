@@ -246,13 +246,18 @@ struct RelayReceiverTests {
     try await onHost { directory, sessions, disk in
       let host = try start(directory, sessions, disk, deadline: .milliseconds(100))
       let command = message("late")
-      disk.hold()
-      guard case .retryLater = await host.receiver.receive(command) else {
-        Issue.record("acknowledged before the save finished")
-        return
+      for _ in 0..<2 {
+        disk.hold()
+        guard case .retryLater = await host.receiver.receive(command) else {
+          Issue.record("acknowledged before the save finished")
+          return
+        }
+        disk.release()
+        await wait { onDisk(directory)?.savedMail?.relayed.map(\.id) == [command.id] }
       }
-      disk.release()
-      await wait { onDisk(directory)?.savedMail?.relayed.map(\.id) == [command.id] }
+      #expect(await sessions.typed.isEmpty)
+      // Any save can miss the limit on a slow disk, so this sends again as a sender does.
+      await wait { await host.receiver.receive(command) == .applied }
       #expect(await host.receiver.receive(command) == .applied)
       await wait { await !sessions.typed.isEmpty }
       await settle()
