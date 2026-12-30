@@ -4,7 +4,7 @@ import SwiftUI
 enum NodStyle {
   static let paneBackground = NodTokens.Palette.surfaceGround
   static let cardBackground = NodTokens.Palette.surfaceRaised
-  static let composerBackground = NodTokens.Palette.surfaceRaised
+  static let composerBackground = NodTokens.Palette.surfaceBox
   static let bubble = NodTokens.Palette.surfaceRaised
   static let hairline = NodTokens.Palette.lineQuiet
 
@@ -16,6 +16,7 @@ enum NodStyle {
   static let action = NodTokens.Palette.actionFill
   static let actionInk = NodTokens.Palette.textLink
   static let typing = NodTokens.Palette.lineTyping
+  static let boxTyping = NodTokens.Palette.lineBoxTyping
   static let focus = NodTokens.Palette.focusRing
   static let attention = NodTokens.Palette.attentionFill
   static let attentionInk = NodTokens.Palette.textNeedsYou

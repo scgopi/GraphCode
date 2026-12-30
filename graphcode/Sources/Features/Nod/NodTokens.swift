@@ -9,7 +9,7 @@ enum NodTokens {
     static let textStrong = Color(nodHex: 0xF3F3F3)
     static let textBody = Color(nodHex: 0xE3E3E3)
     static let textSecondary = Color(nodHex: 0xA9A9A9)
-    static let textQuiet = Color(nodHex: 0x909090)
+    static let textQuiet = Color(nodHex: 0x9C9C9C)
     static let textLink = Color(nodHex: 0xF3F3F3)
     static let textNeedsYou = Color(nodHex: 0xFFBE5C)
     static let textAdded = Color(nodHex: 0xA6F0B8)
@@ -21,17 +21,21 @@ enum NodTokens {
     static let codeType = Color(nodHex: 0xE0CD9E)
     static let surfaceGround = Color(nodHex: 0x0C0C0C)
     static let surfaceSidebar = Color(nodHex: 0x121212)
-    static let surfaceRaised = Color(nodHex: 0x181818)
-    static let surfaceMenu = Color(nodHex: 0x202020)
-    static let surfaceControl = Color(nodHex: 0x292929)
-    static let surfaceAdded = Color(nodHex: 0x142F1E)
-    static let surfaceRemoved = Color(nodHex: 0x40201E)
-    static let surfaceTinted = Color(nodHex: 0x3E3E3E)
-    static let surfaceSelected = Color(nodHex: 0x4F4F4F)
-    static let lineQuiet = Color(nodHex: 0x292929)
-    static let lineStrong = Color(nodHex: 0x3E3E3E)
-    /// Around a box the person types in, or a card their keys answer.
-    static let lineTyping = Color(nodHex: 0x737373)
+    /// Three steps up from the ground: what was said and code, a box to answer or type in, a menu.
+    static let surfaceRaised = Color(nodHex: 0x1E1E1E)
+    static let surfaceBox = Color(nodHex: 0x242424)
+    static let surfaceMenu = Color(nodHex: 0x2C2C2C)
+    static let surfaceControl = Color(nodHex: 0x333333)
+    static let surfaceAdded = Color(nodHex: 0x1A3A26)
+    static let surfaceRemoved = Color(nodHex: 0x4F2725)
+    static let surfaceTinted = Color(nodHex: 0x464646)
+    static let surfaceSelected = Color(nodHex: 0x5A5A5A)
+    static let lineQuiet = Color(nodHex: 0x363636)
+    static let lineStrong = Color(nodHex: 0x383838)
+    /// Around a `surfaceBox` the person types in, or whose question their keys answer.
+    static let lineBoxTyping = Color(nodHex: 0x616161)
+    /// Around a field inside of a box or a menu while the person types in it.
+    static let lineTyping = Color(nodHex: 0x7E7E7E)
     /// Around anything else that has the keyboard, and what is chosen among several.
     static let focusRing = Color(nodHex: 0xD9D9D9)
     static let actionFill = Color(nodHex: 0xF3F3F3)
@@ -40,8 +44,8 @@ enum NodTokens {
     static let actionFillPressed = Color(nodHex: 0xD9D9D9)
     static let attentionFill = Color(nodHex: 0xFF9F0A)
     static let attentionOnFill = Color(nodHex: 0x241703)
-    static let surfacePressed = Color(nodHex: 0x343434)
-    static let surfaceQuietHover = Color(nodHex: 0x4F4F4F)
+    static let surfacePressed = Color(nodHex: 0x3E3E3E)
+    static let surfaceQuietHover = Color(nodHex: 0x5A5A5A)
   }
 
   struct TextStyle: Equatable {

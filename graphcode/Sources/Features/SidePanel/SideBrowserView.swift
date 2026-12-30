@@ -96,11 +96,11 @@ struct SideBrowserView: View {
       .frame(height: 28)
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-          .fill(NodTokens.Palette.surfaceRaised)
+          .fill(NodTokens.Palette.surfaceBox)
       )
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.button)
-          .stroke(NodStyle.typing, lineWidth: isEditing ? 1 : 0)
+          .stroke(NodStyle.boxTyping, lineWidth: isEditing ? 1 : 0)
       )
       .padding(.horizontal, 4)
       Button(action: page.togglePicking) {
