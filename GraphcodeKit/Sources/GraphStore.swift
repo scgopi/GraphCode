@@ -1583,7 +1583,7 @@ public actor GraphStore {
       if holdsInitialLaunch {
         armTitleLaunchHold(for: node.id, duration: titleLaunchHoldDuration)
       } else {
-        launchCreatedNode(node)
+        launchCreatedNode(node, atOnce: draft.startsAtOnce == true)
       }
 
     case .createEdge(let from, let to, let spec):
@@ -2539,8 +2539,10 @@ public actor GraphStore {
     return Double(components.seconds) + Double(components.attoseconds) / 1e18
   }
 
-  private func launchCreatedNode(_ node: LoopNode) {
-    if node.runsUnattended {
+  private func launchCreatedNode(_ node: LoopNode, atOnce: Bool = false) {
+    let hasNote =
+      node.firstInstruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    if node.runsUnattended || (atOnce && node.loopType == .sketch && hasNote) {
       // Start it now rather than waiting for someone to open it — the loop is supposed
       // to run whether or not the app is up, which is the whole reason `graphcoded`
       // exists (docs/03-architecture.md#background-daemons).

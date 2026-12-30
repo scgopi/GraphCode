@@ -280,6 +280,19 @@ struct RemoteCLIShimTests {
   }
 }
 
+extension RemoteCLIShimTests {
+  @Test(arguments: [("main", true), ("turn", false)])
+  func onlyAMainLoopWithATaskAsksToStartAtOnce(_ type: String, _ starts: Bool) throws {
+    let run = try runShim(
+      ["node", "create", Self.project, "--title", "A", "--type", type, "--prompt", "Go"])
+    guard case .graphCommand(_, .createNode(let draft)) = try #require(run.commands.last) else {
+      Issue.record("\(run.commands)")
+      return
+    }
+    #expect((draft.startsAtOnce == true) == starts)
+  }
+}
+
 /// The board verbs, split into their own extension: `RemoteCLIShimTests` sits at
 /// swiftlint's 350-line `type_body_length` error without them.
 extension RemoteCLIShimTests {

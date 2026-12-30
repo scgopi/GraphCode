@@ -194,6 +194,8 @@ public enum SessionBriefing {
         nothing runs until a person opens its terminal. Create one only when a human really
         is the thing standing between turns; otherwise you will have made a loop that sits
         in the sidebar doing nothing.
+      - `--type main --prompt <first task>` — a chat that starts on its task at once and stays
+        open for the person. Without `--prompt` it waits until somebody opens it.
 
       Worked examples, since the wording of the request is the whole signal:
 
