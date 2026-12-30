@@ -635,6 +635,10 @@ public enum PresenceHooks {
 
   /// What the last remote resume of this node's ID was, for the next ensure to judge
   /// (`ZmxSessionLauncher.resumeOrFreshScript`).
+  public static func remoteSessionHistoryExpression(forNodeID nodeID: UUID) -> String {
+    "\(remoteSessionsExpression)/\"\(nodeID.uuidString).history\""
+  }
+
   static func remoteResumeAttemptExpression(forNodeID nodeID: UUID) -> String {
     "\(remoteSessionsExpression)/\"\(nodeID.uuidString).resume\""
   }

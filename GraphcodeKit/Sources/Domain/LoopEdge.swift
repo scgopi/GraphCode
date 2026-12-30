@@ -18,6 +18,8 @@ public struct LoopEdge: Identifiable, Codable, Equatable, Sendable {
   /// How many times this edge has fired. A plain edge only ever reaches 1; a guarded
   /// cyclic edge counts up, and that count is what `CycleGuard.maxIterations` bounds.
   public var fireCount: Int
+  /// Why the last firing of a `.spawn` started nothing.
+  public var spawnRefusal: String?
 
   /// Kept as the name every call site and the canvas already use. Now derived rather
   /// than stored, so there's no second source of truth to drift from `fireCount`.
@@ -69,7 +71,7 @@ public struct LoopEdge: Identifiable, Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, from, to, kind, condition, payloadTransform, cycleGuard
-    case spawnTargetProjectPath, fireCount
+    case spawnTargetProjectPath, fireCount, spawnRefusal
     /// Pre-`PayloadTransform` edges stored a plain description here. Still read (never
     /// written) so a graph persisted before the edge editor existed keeps decoding
     /// instead of silently dropping the whole project's saved loops.
@@ -92,6 +94,7 @@ public struct LoopEdge: Identifiable, Codable, Equatable, Sendable {
     cycleGuard = try container.decodeIfPresent(CycleGuard.self, forKey: .cycleGuard)
     spawnTargetProjectPath = try container.decodeIfPresent(
       String.self, forKey: .spawnTargetProjectPath)
+    spawnRefusal = try container.decodeIfPresent(String.self, forKey: .spawnRefusal)
 
     if let count = try container.decodeIfPresent(Int.self, forKey: .fireCount) {
       fireCount = count
@@ -125,5 +128,6 @@ public struct LoopEdge: Identifiable, Codable, Equatable, Sendable {
     try container.encodeIfPresent(cycleGuard, forKey: .cycleGuard)
     try container.encodeIfPresent(spawnTargetProjectPath, forKey: .spawnTargetProjectPath)
     try container.encode(fireCount, forKey: .fireCount)
+    try container.encodeIfPresent(spawnRefusal, forKey: .spawnRefusal)
   }
 }

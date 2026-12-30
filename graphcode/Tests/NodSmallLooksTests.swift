@@ -106,7 +106,7 @@ struct NodSmallLooksTests {
     log.add(
       "queueChanged",
       [
-        "items": [], "waitsBecause": "stopped",
+        "items": [], "waitsBecause": "usedUp",
         "forPerson": [
           ["id": "loop1", "text": text, "attachments": [], "held": false] as [String: Any]
         ],
@@ -122,9 +122,9 @@ struct NodSmallLooksTests {
       .environment(\.nodGraphSlots, NodGraphSlots(loops: { _ in [] }))
     let picture = try await draw("waiting-mail", CGSize(width: 940, height: 460), pane)
     let starts = picture.starts(
-      CGRect(x: 0, y: 40, width: 940, height: 280), brighterThan: 0.45)
-    // In points, as displays differ. The answer above alone has 13, and with the heading 25.
-    #expect(CGFloat(starts.count) / picture.scale > 30)
+      CGRect(x: 0, y: 40, width: 940, height: 316), brighterThan: 0.45)
+    // In points, as displays differ. All of it has 48, without the message's own words 36.
+    #expect(CGFloat(starts.count) / picture.scale > 42)
     // Some lines of points only touch the top or the tail of a later letter.
     #expect(starts.filter { $0 < 140 }.count * 3 > starts.count * 2)
   }

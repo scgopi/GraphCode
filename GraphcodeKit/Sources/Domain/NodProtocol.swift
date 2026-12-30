@@ -599,6 +599,12 @@ public enum NodEvent: Equatable, Sendable {
     public var turn: Int
     public var askID: String
     public var questions: [NodQuestion]
+
+    public init(turn: Int, askID: String, questions: [NodQuestion]) {
+      self.turn = turn
+      self.askID = askID
+      self.questions = questions
+    }
   }
 
   /// No answers means it was left to Nod, unless `stopped`.
@@ -606,6 +612,9 @@ public enum NodEvent: Equatable, Sendable {
     public var askID: String
     public var answers: [NodQuestionAnswer]
     public var stopped: Bool?
+    public var turn: Int?
+    /// Questions nobody was there to be asked, so the agent decided. No `questionAsked` came before.
+    public var unasked: [NodQuestion]?
   }
 
   /// Another chat is still working on a file this one wants to change.

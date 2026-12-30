@@ -52,7 +52,7 @@ export function readPast(path: string): Past {
         break;
       case "sessionStarted":
         // The marks before this name places in a conversation another provider holds.
-        if (engine && engine !== event.engine) past.marks.clear();
+        if ((engine && engine !== event.engine) || !event.resumed) past.marks.clear();
         engine = event.engine;
         past.costUSD = 0;
         break;
@@ -84,6 +84,15 @@ export function isUnanswered(path: string, conversationID: string): boolean {
     isRewound = event.type === "rewound";
   });
   return isBegun && !isAnswered;
+}
+
+/** The newest failure, if no session has started after it. */
+export function failureSinceStart(path: string): string | undefined {
+  let message: string | undefined;
+  eachRecord<NodEvent>(path, new Set(["failure", "sessionStarted"]), (event) => {
+    message = event.type === "failure" ? event.message : undefined;
+  });
+  return message;
 }
 
 interface Said {

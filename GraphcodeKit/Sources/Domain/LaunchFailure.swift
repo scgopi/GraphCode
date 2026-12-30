@@ -1,4 +1,4 @@
-/// Why the daemon stopped a loop whose backend CLI the launch shell could not find.
+/// Why the daemon stopped a loop whose session it could not start.
 import Foundation
 
 public struct LaunchFailure: Codable, Equatable, Sendable {
@@ -7,15 +7,18 @@ public struct LaunchFailure: Codable, Equatable, Sendable {
   public var occurredAt: Date
   /// Set when the agent cannot run where the loop is, so there is nothing to install.
   public var reason: String?
+  /// Set when the loop has a conversation that did not open, and that a restart tries again.
+  public var keepsConversation: Bool?
 
   public init(
     executable: String, backend: CLISessionBackendKind, occurredAt: Date = Date(),
-    reason: String? = nil
+    reason: String? = nil, keepsConversation: Bool? = nil
   ) {
     self.executable = executable
     self.backend = backend
     self.occurredAt = occurredAt
     self.reason = reason
+    self.keepsConversation = keepsConversation
   }
 
   public var title: String {
@@ -27,6 +30,10 @@ public struct LaunchFailure: Codable, Equatable, Sendable {
   }
 
   public var message: String {
+    if keepsConversation == true {
+      return "Its conversation is kept, and nothing was started in its place. Restart the loop to "
+        + "try again."
+    }
     if reason != nil {
       return "It was stopped instead of left looking as if it runs. To do this work here, make "
         + "a new loop with another agent."

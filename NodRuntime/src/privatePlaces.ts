@@ -17,7 +17,7 @@ const homePlaces = [
   ".password-store", ".local/share/keyrings", ".config/1Password", ".config/Bitwarden",
   ".claude.json", ".claude/.credentials.json", ".codex/auth.json", ".copilot/config.json", ".config/github-copilot",
   ".local/share/opencode/auth.json", ".gemini/oauth_creds.json", ".pi/agent/auth.json", ".config/anthropic",
-  ".graphcode*/ssh", ".graphcode*/nod/codex/auth.json", ".graphcode*/nod/claude/.claude.json",
+  ".graphcode*/ssh", ".graphcode*/nod/variables.json", ".graphcode*/nod/codex/auth.json", ".graphcode*/nod/claude/.claude.json",
   ".mozilla", ".thunderbird", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".config/vivaldi",
   ".zsh_sessions", ".history", ".local/share/fish/fish_history",
   "Library/Keychains", "Library/Mail", "Library/Messages", "Library/Cookies", "Library/Safari", "Library/Calendars", "Library/Reminders",

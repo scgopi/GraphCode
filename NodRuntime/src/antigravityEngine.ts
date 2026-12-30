@@ -68,6 +68,16 @@ export class AntigravityEngine extends AcpEngine {
   /** The turn whose model calls the hook has announced. */
   private announced?: AcpTurn;
   private asked = new Set<string>();
+  /** What the turn at work has said and done so far, by id. */
+  private heard = new Set<string>();
+  /** The same of the turns stopped in this program, which may still send something of them. */
+  private readonly ofStopped = new Set<string>();
+  /** Calls a stopped turn left behind, which were refused. */
+  private readonly refusedLate = new Set<string>();
+  /** From a stopped turn until the next one is announced. */
+  private isAfterStop = false;
+  /** The turn before whose announcement something was said. */
+  private unplaced?: AcpTurn;
   private approved = new Map<string, Approval>();
   /** Undefined until Antigravity was asked for its Auto. */
   private offersAuto?: boolean;
@@ -142,7 +152,10 @@ export class AntigravityEngine extends AcpEngine {
     home.prepare();
     const gate = openGate({
       thinks: (conversation) => {
-        if (this.running?.gate === gate && conversation === this.session) this.announced = this.active;
+        if (this.running?.gate === gate && conversation === this.session) {
+          this.announced = this.active;
+          if (this.active) this.isAfterStop = false;
+        }
       },
       tool: async (call) => (this.running?.gate === gate ? this.decide(call) : NO_TOOLS),
     });
@@ -229,6 +242,10 @@ export class AntigravityEngine extends AcpEngine {
     return this.opened(reply.sessionId, reply);
   }
 
+  protected isLost(error: unknown, conversationID: string): boolean {
+    return error instanceof RpcError && (error.code === -32002 || error.message.includes(`Session not found: ${conversationID}`));
+  }
+
   private async fork(from: string, mark?: string): Promise<EngineSession> {
     const place = this.place;
     const at = mark ? { jetbrains: { air: { fork: { messageId: mark } } } } : {};
@@ -270,6 +287,9 @@ export class AntigravityEngine extends AcpEngine {
     this.tools = undefined;
     this.usageSession = undefined;
     this.isStale = false;
+    this.isAfterStop = false;
+    this.ofStopped.clear();
+    this.refusedLate.clear();
     this.forgetCalls();
     try {
       await super.shut();
@@ -282,11 +302,22 @@ export class AntigravityEngine extends AcpEngine {
 
   /** A chat that waited may find its surroundings changed. It opens again, or says why not, before anything is sent. */
   override async wake(): Promise<EngineSession | undefined> {
-    if (this.isReady && !this.active && this.hindrance()) {
+    if (this.isReady && !this.active && (this.hindrance() || (this.isAfterStop && !(await this.isAwake())))) {
       this.lost();
       await this.shut();
     }
     return super.wake();
+  }
+
+  /** It has answered the stop, and may hang all the same. The next message would then wait for good. */
+  private async isAwake(): Promise<boolean> {
+    try {
+      // The mode it is in already: of what it answers at once, this one goes to the conversation itself.
+      await this.call("session/set_mode", { sessionId: this.session, modeId: this.approvals === "auto" ? "auto" : "default" }, AWAKE_MS);
+      return true;
+    } catch (error) {
+      return error instanceof RpcError && error.code !== undefined;
+    }
   }
 
   private hindrance(): string | undefined {
@@ -349,16 +380,30 @@ export class AntigravityEngine extends AcpEngine {
   protected async settle(): Promise<void> {
     const turn = this.active!;
     if (!turn.isInterrupted && !turn.failure && !turn.isCompacting) this.endMark = this.lastSaid;
-    const left = await Promise.race([this.readPlan(), new Promise<undefined>((resolve) => setTimeout(resolve, 3000))]);
+    const left = turn.isInterrupted ? undefined : await Promise.race([this.readPlan(), turn.stopped.promise, new Promise<undefined>((resolve) => setTimeout(resolve, 3000))]);
+    if (turn.isInterrupted) await this.endCommands(turn);
+    else if (this.unplaced === turn && this.announced !== turn) this.distrust(UNCHECKED);
     if (!left) return;
     this.planLeft = left;
     this.report();
+  }
+
+  /** Antigravity ends the commands it knows of. One that runs on without its parent is known only here. */
+  private async endCommands({ commandsSince }: AcpTurn): Promise<void> {
+    const { running } = this;
+    if (commandsSince === undefined || !running) return;
+    // Where that cannot be told, the whole program ends, which says so to the person.
+    if (!(await running.commands.end(this.options.patienceMs, commandsSince))) this.isStale = true;
   }
 
   protected override finish(failure?: EngineFailure): void {
     if (!this.active) return;
     const why = this.active.failure ?? failure;
     if (why && !this.active.isInterrupted) this.active.failure = this.usedUp(why);
+    if (this.active.isInterrupted) {
+      this.isAfterStop = true;
+      for (const id of [...this.heard, ...this.asked]) this.ofStopped.add(id);
+    }
     super.finish(failure);
     this.forgetCalls();
     this.running?.commands.pause();
@@ -379,6 +424,7 @@ export class AntigravityEngine extends AcpEngine {
     for (const timer of this.overdue.values()) clearTimeout(timer);
     this.overdue.clear();
     this.asked.clear();
+    this.heard.clear();
     this.approved.clear();
     this.answers = [];
   }
@@ -431,20 +477,36 @@ export class AntigravityEngine extends AcpEngine {
       if (update.used < this.lastUsed / 2) turn.callbacks.compacted(true);
       this.lastUsed = update.used ?? this.lastUsed;
     }
+    const isWords = kind === "agent_message_chunk" || kind === "agent_thought_chunk";
+    const id: string | undefined = isWords ? update.messageId : kind === "tool_call" || kind === "tool_call_update" ? update.toolCallId : undefined;
+    if (id !== undefined && kind !== "tool_call" && this.ofStopped.has(id) && !this.asked.has(id)) return;
+    if (id !== undefined && this.refusedLate.has(id) && !this.asked.has(id) && update.status !== "completed") return;
     if (kind === "agent_message_chunk" && turn.message === undefined && /^\s*⚠ /.test(update.content?.text ?? "")) {
       turn.failure ??= { kind: "engineError", message: `Antigravity says: ${update.content.text.replace(/^\s*⚠ /, "").trim()}` };
       return;
     }
-    const isWork = kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call";
-    if (isWork && this.announced !== turn) return this.distrust("Antigravity went to work without Nod’s check in place.");
+    if (id !== undefined && this.isAfterStop && this.announced !== turn) {
+      if (!isWords) return this.startAnew();
+      // Of the stopped turn, unless this one ends without having been announced.
+      this.unplaced = turn;
+      return;
+    }
+    if ((isWords || kind === "tool_call") && this.announced !== turn) return this.distrust(UNCHECKED);
+    if (id !== undefined) this.heard.add(id);
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
     if (kind === "tool_call") {
       this.lastSaid = undefined;
       if (wasNeverStarted(update)) return;
       this.expect(update);
     }
-    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
+    if (isWords) return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
     super.hear(kind === "tool_call_update" ? { ...update, content: this.output(update) } : update);
+  }
+
+  /** A step from before the stop that nobody can place: the program ends with it, the chat goes on. */
+  private startAnew(): void {
+    this.isStale = true;
+    this.finish({ kind: "engineError", message: "Antigravity was still at a step of what you stopped, so Nod ended it. Send your message again to go on." });
   }
 
   /** Antigravity says that one of Nod's own tools is done, but not what it answered. */
@@ -489,7 +551,11 @@ export class AntigravityEngine extends AcpEngine {
   /** The hook asks this before every tool. */
   private async decide({ conversation, id, tool, args }: GatedCall): Promise<Refusal> {
     const turn = this.active;
-    if (!turn || turn.isInterrupted || conversation !== this.session) return NO_TOOLS;
+    // A call that a stopped turn left behind comes before the model of this one was asked.
+    if (!turn || turn.isInterrupted || conversation !== this.session || this.announced !== turn) {
+      if (conversation === this.session && (this.isAfterStop || turn?.isInterrupted)) this.refusedLate.add(id);
+      return NO_TOOLS;
+    }
     this.asked.add(id);
     clearTimeout(this.overdue.get(id));
     if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args, this.start_.cwd));
@@ -552,6 +618,7 @@ export class AntigravityEngine extends AcpEngine {
     if (sessionId !== this.session || !this.active || this.active.isInterrupted) return "deny";
     const turn = this.active;
     const approval = this.approved.get(toolCall.toolCallId);
+    if (!approval && (this.ofStopped.has(toolCall.toolCallId) || this.refusedLate.has(toolCall.toolCallId))) return "deny";
     if (!approval || !Bun.deepEquals(approval.args, toolCall.rawInput ?? {})) {
       this.distrust(`Antigravity wanted to do “${toolCall.title}”, which is not what Nod was asked about.`);
       return "deny";
@@ -686,6 +753,11 @@ export class AntigravityEngine extends AcpEngine {
     this.isEmpty = isEmpty;
   }
 
+  /** In the rules it had, so that Auto needs no second start. */
+  protected override async openAgain(): Promise<void> {
+    await this.reopen(this.running?.isSandboxed === true).catch(() => {});
+  }
+
   async setModel(model: string): Promise<void> {
     if (!this.isReady) this.model = model;
     else {
@@ -738,6 +810,8 @@ const OTHER_MODE = "Antigravity changed to a mode in which it does not ask.";
 const CHANGED = "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
 const IN_ASK = { mode: "ask" } as const;
 const NO_AUTO = "Antigravity does not offer its own Auto to your sign-in, so this chat stays on Ask. Commands that only read, and everyday work with git, still run without a question.";
+const UNCHECKED = "Antigravity went to work without Nod’s check in place.";
+const AWAKE_MS = 3000;
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>

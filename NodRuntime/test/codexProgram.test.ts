@@ -45,6 +45,9 @@ function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<
   return { ...c, engine, model, home, make, outputs: () => model.requests.map((r) => JSON.stringify(r.input.at(-1)?.output ?? "")) };
 }
 
+/** How many steps Codex carried out. It may ask its model more often than that, when a note comes late. */
+const made = ({ model }: { model: { requests: any[] } }): number => model.requests.at(-1).input.filter(({ type }: any) => type === "custom_tool_call").length;
+
 /** Codex may ask its model once more before a note reaches it. */
 const heard = ({ model }: { model: { requests: any[] } }, words: string): boolean => model.requests.some((request) => humanWords(request).join("\n").includes(words));
 
@@ -385,9 +388,9 @@ describe.skipIf(!fits)("the real Codex", () => {
     const before = Bun.spawnSync(["ls", "-A"], { cwd: c.cwd }).stdout.toString();
     await c.runtime.start("go");
     await c.runtime.whenIdle();
-    expect(c.model.requests.length).toBe(tries.length + 1);
     expect(Bun.spawnSync(["ls", "-A"], { cwd: c.cwd }).stdout.toString()).toBe(before);
     expect(c.read("a.txt")).toBe(lines);
+    expect(made(c)).toBe(tries.length);
     expect(c.of("failure")).toEqual([]);
   }, 60_000);
 });

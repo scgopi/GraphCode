@@ -216,10 +216,14 @@ export class CodexEngine extends InstalledEngine {
       return session;
     } catch (error) {
       // Codex keeps no conversation that nobody has written in yet.
-      const isUnused = error instanceof RpcError && /no rollout found/.test(error.message) && !this.endMark && !mark;
+      const isUnused = this.isLost(error) && !this.endMark && !mark;
       if (!isUnused) throw error;
       return this.begin();
     }
+  }
+
+  protected isLost(error: unknown): boolean {
+    return error instanceof RpcError && error.message.includes("no rollout found");
   }
 
   private async fork(threadId: string, lastTurnId?: string): Promise<EngineSession> {

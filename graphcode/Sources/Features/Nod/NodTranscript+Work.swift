@@ -37,6 +37,7 @@ extension NodTranscript {
     var resolvedAt: Date?
     var isDropped = false
     var isOpen: Bool { resolved == nil && !isDropped }
+    var isUnasked: Bool { resolved?.unasked != nil }
   }
 
   struct ConflictCard: Equatable {
@@ -264,6 +265,16 @@ extension NodTranscript {
     } else {
       turns[turn].items.append(.helpers(group))
     }
+  }
+
+  mutating func appendUnasked(_ resolved: NodEvent.QuestionResolved, inTurn openTurn: Int) {
+    let turn = resolved.turn ?? openTurn
+    let asked = NodEvent.QuestionAsked(
+      turn: turn, askID: resolved.askID, questions: resolved.unasked ?? [])
+    append(
+      .question(
+        QuestionCard(asked: asked, resolved: resolved, askedAt: lastAt, resolvedAt: lastAt)),
+      toTurn: turn)
   }
 
   mutating func resolveCard(_ event: NodEvent) {

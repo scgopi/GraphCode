@@ -78,6 +78,8 @@ private struct NodStepGroup {
     case .autoDecision(let decision):
       begin(item, at: nil)
       add(.auto(decision), id: item.id)
+    case .question(let card) where card.isUnasked:
+      return false
     case .question(let card):
       begin(item, at: nil)
       guard !card.isOpen else { return false }

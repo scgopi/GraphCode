@@ -135,7 +135,7 @@ struct NodChatPaneView: View {
           if let side = store.side {
             NodSideIntro(side: side)
           } else if NodChatPhase(store.state) == .starting {
-            NodStatusLine(text: "Starting Nod", since: .distantPast)
+            NodStatusLine(text: store.transcript.activity ?? "Starting Nod", since: .distantPast)
               .frame(maxWidth: NodTokens.Width.block)
               .padding(.bottom, 14)
               .nodSidePadding()

@@ -127,7 +127,7 @@ struct RemoteSendScriptTests {
 
   private func run(
     _ statuses: [Int], text: String = "hello", backend: CLISessionBackendKind = .claudeCode,
-    goneAfter: Int = 1000, limit: Duration = .seconds(35)
+    goneAfter: Int = 1000, hangsAfter piece: String? = nil
   ) async throws -> Result {
     let home = FileManager.default.temporaryDirectory
       .appendingPathComponent("remote-send-\(UUID().uuidString)", isDirectory: true)
@@ -159,15 +159,24 @@ struct RemoteSendScriptTests {
     let session = try PTYProcessSession(
       executable: "/bin/zsh", arguments: ["-f", "-c", command],
       extraEnvironment: ["HOME": home.path, "ZDOTDIR": home.path])
+    if let piece {
+      let end = ContinuousClock.now + .seconds(20)
+      while Self.sent(home).last != piece, ContinuousClock.now < end {
+        try await Task.sleep(for: .milliseconds(100))
+      }
+    }
+    let limit: Duration = piece == nil ? .seconds(35) : .milliseconds(500)
     guard let (status, output) = await withDeadline(limit, { await session.waitForExit() }) else {
       let report = await Self.whatStillRuns(home, of: name)
       session.terminate()
       throw Hung(report: report)
     }
-    let sent = (try? Data(contentsOf: home.appendingPathComponent("sent"))) ?? Data()
-    return Result(
-      status: status ?? -1, output: output,
-      sent: sent.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
+    return Result(status: status ?? -1, output: output, sent: Self.sent(home))
+  }
+
+  private static func sent(_ home: URL) -> [String] {
+    ((try? Data(contentsOf: home.appendingPathComponent("sent"))) ?? Data())
+      .split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
   }
 
   @Test
@@ -230,7 +239,7 @@ struct RemoteSendScriptTests {
   @Test
   func aScriptThatHangsSaysWhatStillRuns() async throws {
     let hung = await #expect(throws: Hung.self) {
-      try await run([0] + Array(repeating: 75, count: 60), limit: .seconds(2))
+      try await run([0] + Array(repeating: 75, count: 60), hangsAfter: "\r")
     }
     let report = try #require(hung).report
     #expect(report.contains("pieces typed: "), "\(report)")

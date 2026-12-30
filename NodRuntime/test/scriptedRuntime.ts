@@ -12,6 +12,16 @@ const stuck = process.env.NOD_TEST_STUCK === "1";
 const received = join(state, "received.jsonl");
 const never = new Promise<never>(() => {});
 
+// A test run that is killed cleans up nothing.
+const parent = process.ppid;
+setInterval(() => {
+  try {
+    process.kill(parent, 0);
+  } catch {
+    process.exit(1);
+  }
+}, 1000).unref();
+
 const [signal, when, nth] = (process.env.NOD_TEST_DIE ?? "").split(" ");
 if (signal) {
   let count = 0;

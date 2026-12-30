@@ -15,7 +15,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnvironment } from "./credentials";
 import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
-import { claudeMcpServers } from "./mcpServers";
+import { claudeMcpServers, type McpMount } from "./mcpServers";
 import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
 import { comingLine } from "./serverStart";
@@ -261,7 +261,7 @@ export class ClaudeEngine implements Engine {
   async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     if (!this.options.apiKey) return { lastMessage: "", failure: { kind: "signInExpired", message: NO_KEY } };
     // A conversation nobody has written in yet does not exist, and cannot be resumed.
-    if (!this.q) this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
+    if (!this.q) this.openAgain();
     this.mark = this.endMark;
     const result = await this.oneTurn(text, attachments, callbacks);
     if (!isNotFound(result)) return result;
@@ -275,6 +275,17 @@ export class ClaudeEngine implements Engine {
     this.open(this.opening(this.endMark));
     const again = await this.oneTurn(text, attachments, callbacks);
     return isNotFound(again) ? gone : again;
+  }
+
+  private openAgain(): void {
+    this.open(this.endMark && !isEntry(this.endMark) ? this.opening(this.endMark) : { resume: this.conversationID });
+  }
+
+  async renew(servers: McpMount["servers"]): Promise<undefined> {
+    if (this.start_?.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
+    if (!this.q) return;
+    await this.close();
+    this.openAgain();
   }
 
   private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {

@@ -622,11 +622,17 @@ def fate(text, kept):
     return f"it is in no file of the {len(kept)} kills"
 
 
+# The daemon has the message, but its disk took longer than the sender waits. Only the end of that
+# daemon may lose it.
+NOT_SAVED_YET = "but not saved to disk"
+
+
 class Sender:
     """Sends numbered messages one after another until it is stopped.
 
-    One that is reported as sent must arrive exactly once and in order. One that is reported as
-    failed may arrive once or not at all.
+    One that is reported as sent must arrive exactly once and in order, and so must one that was
+    not saved yet, while the daemons of that moment live. Any other that is reported as failed may
+    arrive once or not at all.
     """
 
     # A room keeps 200 notices, and two senders share one: it still has the first at the end.
@@ -635,7 +641,7 @@ class Sender:
     def __init__(self, world, title, send, arrived, pause=1.2):
         self.world, self.title, self.send, self.arrived = world, title, send, arrived
         self.pause, self.sent, self.failed, self.steps = pause, [], {}, collections.Counter()
-        self.first, self.calls = {}, []
+        self.first, self.calls, self.unsaved = {}, [], {}
         self.held_come_late = False
         self.ends = threading.Event()
         self.thread = threading.Thread(target=self.go, daemon=True)
@@ -647,6 +653,7 @@ class Sender:
             number += 1
             text = f"{self.title} {number:04}"
             step = self.world.mac.step()
+            daemons = self.world.daemons()
             began = time.monotonic()
             done = self.send(text)
             self.calls.append((text, began, time.monotonic(), done.returncode, step, done.text[:80]))
@@ -656,6 +663,9 @@ class Sender:
                 self.first.setdefault(step, text[-4:])
             else:
                 self.failed[text] = f"in {step}, exit {done.returncode}: {done.text[-200:]}"
+                # Another daemon by now means that the one that answered may have ended.
+                if NOT_SAVED_YET in done.text and daemons["Mac"] and daemons == self.world.daemons():
+                    self.unsaved[text] = daemons
 
     def stop(self):
         self.ends.set()
@@ -699,10 +709,19 @@ class Sender:
                     f"{ended - self.world.started:.2f} with {code} in {step}, place {place[text]}: {words}")
         return "\n      ".join(lines[:60])
 
+    def owed(self):
+        """What has to arrive."""
+        now = self.world.daemons() if self.unsaved else {}
+        kept = [
+            text for text, then in self.unsaved.items()
+            if all(pid is None or now[side] == pid for side, pid in then.items())]
+        return sorted(self.sent + kept)
+
     def judge(self):
-        until(lambda: set(self.sent) <= set(self.got()), 90, 1)
+        owed = self.owed()
+        until(lambda: set(owed) <= set(self.got()), 90, 1)
         got = self.got()
-        lost = [t for t in self.sent if t not in got]
+        lost = [t for t in owed if t not in got]
         faults = {
             "lost": runs(lost),
             "twice": runs(t for t, n in collections.Counter(got).items() if n > 1),
@@ -717,7 +736,7 @@ class Sender:
             f"{len(got)} arrived, once and {order}",
             self.sent and not faults, f"{faults}\nfailed: {self.failed}\nin: {dict(self.steps)}, first in each: {self.first}")
         for text, began, ended, _, step, words in self.calls:
-            if text in self.sent and text not in got:
+            if text in lost:
                 for number, kill in enumerate(self.world.mac.kills, 1):
                     # The client may return long after the daemon that answered it was killed.
                     if kill < began:
@@ -786,8 +805,11 @@ class World:
             memory = re.search(r"VmRSS:\s+(\d+)", run("sudo", "cat", f"/proc/{pid}/status").stdout)
             return (*count, int(memory[1]) // 1024) if memory else None
 
-        pids = {"Mac": self.mac.process and self.mac.process.pid, "host": self.host.daemon()}
-        return {side: pid and of(pid) for side, pid in pids.items()}
+        return {side: pid and of(pid) for side, pid in self.daemons().items()}
+
+    def daemons(self):
+        """By side: the process id, or None without a daemon."""
+        return {"Mac": self.mac.process and self.mac.process.pid, "host": self.host.daemon()}
 
     def make_project(self):
         """Two loops with sessions, one busy and one in a composite, started by the Mac."""
@@ -1166,7 +1188,10 @@ def there_and_back(world):
     world.make_project()
     letter = "a letter that waits for the busy loop"
     sent = world.mac.graphcode("node", "send", world.path, world.busy, "--follow-up", letter)
-    world.expect("a message waits on the Mac for the busy loop", sent.returncode == 0, sent.text)
+    is_late = NOT_SAVED_YET in sent.text
+    world.expect("a message waits on the Mac for the busy loop", sent.returncode == 0 or is_late, sent.text)
+    if is_late:
+        world.say(f"     {world.name}: its save took too long for the sender, so it is only looked for later")
 
     world.preview()
     senders = world.send_all_ways("over")

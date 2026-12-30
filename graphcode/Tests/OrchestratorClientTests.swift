@@ -30,20 +30,11 @@ struct OrchestratorClientTests {
         Data(repeating: 0x41, count: 256 * 1024),
         Data(repeating: 0x42, count: 256 * 1024),
       ]
-      let receiver = Task<[Data], Error> {
-        try await withCheckedThrowingContinuation { continuation in
-          DispatchQueue.global().async {
-            do {
-              continuation.resume(
-                returning: [
-                  try FramedMessageIO.readFrame(from: descriptors[1]),
-                  try FramedMessageIO.readFrame(from: descriptors[1]),
-                ])
-            } catch {
-              continuation.resume(throwing: error)
-            }
-          }
-        }
+      let receiver = Task {
+        [
+          try await FramedMessageIO.nextFrame(from: descriptors[1]),
+          try await FramedMessageIO.nextFrame(from: descriptors[1]),
+        ]
       }
 
       try await withThrowingTaskGroup(of: Void.self) { group in

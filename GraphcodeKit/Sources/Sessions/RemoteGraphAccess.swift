@@ -1238,6 +1238,8 @@ public enum RemoteGraphAccess {
                 levels = model.get("levels")
                 lines.append("  %s%s" % (
                     model["id"], "  [%s]" % " ".join(levels) if levels else ""))
+            for model in provider.get("switchedOff") or []:
+                lines.append("  %s  (switched off for your account)" % model["id"])
         return "\n".join(lines)
 
 

@@ -11,6 +11,7 @@ import type { NodEventRecord } from "../src/protocol";
 import { NodRuntime, type LoopType } from "../src/runtime";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { chat, folder } from "./engineChat";
+import type { EngineSession, EngineStart } from "../src/engine";
 import { FakeEngine, tick, until } from "./fakeEngine";
 
 interface Setup {
@@ -1039,5 +1040,54 @@ describe("an engine whose provider decides", () => {
     await c.runtime.whenIdle();
     expect(c.of("failure").map(({ message }) => message)).toEqual(["Auto could not be switched on or off in time, so Nod asks you."]);
     expect(engine.turns).toEqual(["one"]);
+  });
+});
+
+describe("a conversation the provider has lost", () => {
+  class Forgetful extends FakeEngine {
+    refusal = "Request session.resume failed with message: Failed to load session events: Session not found: conv-1";
+    override async start(options: EngineStart): Promise<EngineSession> {
+      if (options.resume) throw new Error(this.refusal);
+      return { ...(await super.start(options)), conversationID: "conv-2" };
+    }
+  }
+
+  const before = async (words?: string) => {
+    const { runtime, stateDir } = setup(new FakeEngine([() => ({ lastMessage: "ok" })], [], "copilot"));
+    await runtime.start();
+    if (words) {
+      runtime.send(words, "queue");
+      await runtime.whenIdle();
+    }
+    await runtime.close();
+    return stateDir;
+  };
+
+  test("goes on in a new one that is told what was said, and the chat says so", async () => {
+    const engine = new Forgetful([], [], "copilot");
+    const { runtime, records } = setup(engine, { resume: "conv-1", after: await before("the word is heron") });
+    await runtime.start("the first message of the loop");
+    expect(records.find((r) => r.type === "sessionStarted")).toMatchObject({ conversationID: "conv-2", resumed: false });
+    expect(records.filter((r) => r.type === "failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
+    await runtime.whenIdle();
+    runtime.send("and now?", "queue");
+    await runtime.whenIdle();
+    expect(engine.turns[0]).toContain("The conversation of this chat was lost");
+    expect(engine.turns[0]).toContain("the word is heron");
+  });
+
+  test("a chat in which nothing was said has nothing to tell", async () => {
+    const { runtime, records } = setup(new Forgetful([], [], "copilot"), { resume: "conv-1", after: await before() });
+    await runtime.start();
+    expect(records.some((r) => r.type === "sessionStarted")).toBe(true);
+    expect(records.some((r) => r.type === "failure")).toBe(false);
+  });
+
+  test("any other refusal leaves the conversation as it is", async () => {
+    const engine = new Forgetful([], [], "copilot");
+    engine.refusal = "connect ECONNREFUSED";
+    const { runtime, records } = setup(engine, { resume: "conv-1", after: await before("hello") });
+    await expect(runtime.start()).rejects.toThrow("ECONNREFUSED");
+    expect(records.some((r) => r.type === "sessionStarted")).toBe(false);
   });
 });

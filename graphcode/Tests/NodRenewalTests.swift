@@ -256,10 +256,8 @@ struct NodRenewalTests {
     ]
     runtime.standardInput = input
     try runtime.run()
-    defer {
-      try? input.fileHandleForWriting.close()
-      runtime.waitUntilExit()
-    }
+    // Not `waitUntilExit`: after an `await` it can miss the end and never return.
+    defer { try? input.fileHandleForWriting.close() }
     func below() -> [NodRenewal.Running] {
       let all = NodRenewal.running() ?? []
       let engines = all.filter { $0.parent == runtime.processIdentifier }.map(\.process)

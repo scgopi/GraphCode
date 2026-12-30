@@ -67,12 +67,18 @@ public enum NodModelCatalog {
         NodModel(id: "haiku", displayName: "Haiku", family: .claude, tier: .fast),
       ].map { $0.withLevels(from: discoveredClaudeModels) }
     case .copilotSDK:
-      let builtIn = copilotModels.map { $0.withLevels(from: discoveredCopilotModels) }
-      return builtIn
-        + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
+      let unavailable = Set(unavailableCopilotModels.map(\.id))
+      return allCopilotModels.filter { !unavailable.contains($0.id) }
     case .codex, .openCode, .antigravity:
       return [ownChoice(of: engine)] + (discoveredProgramModels[engine] ?? [])
     }
+  }
+
+  /// Also those the account on this Mac cannot use, which another machine's may.
+  public static var allCopilotModels: [NodModel] {
+    let builtIn = copilotModels.map { $0.withLevels(from: discoveredCopilotModels) }
+    return builtIn
+      + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
   }
 
   /// Leaves the model to the installed program's own settings. The runtime calls this
@@ -94,6 +100,7 @@ public enum NodModelCatalog {
     let lock = NSLock()
     var ofPrograms: [NodEngine: [NodModel]] = [:]
     var ofCopilot: [NodModel] = []
+    var unavailable: [NodModel] = []
     var ofClaude: [NodModel] = []
   }
 
@@ -124,10 +131,18 @@ public enum NodModelCatalog {
     set { discovered.lock.withLock { discovered.ofCopilot = newValue } }
   }
 
+  /// Models Copilot named and the account's policy has switched off.
+  public static var unavailableCopilotModels: [NodModel] {
+    get { discovered.lock.withLock { discovered.unavailable } }
+    set { discovered.lock.withLock { discovered.unavailable = newValue } }
+  }
+
   /// The ids in an account's list, or `nil` when it says nothing: for some accounts Copilot names
   /// only Auto, whatever they can use.
-  public static func account(_ models: [NodModel]) -> Set<String>? {
-    models.contains { $0.id != "auto" } ? Set(models.map(\.id)) : nil
+  public static func account(
+    _ models: [NodModel], switchedOff: [NodModel] = []
+  ) -> Set<String>? {
+    models.contains { $0.id != "auto" } || !switchedOff.isEmpty ? Set(models.map(\.id)) : nil
   }
 
   /// Models Claude Code reported, which only add levels to the built-in ones.
@@ -159,6 +174,24 @@ public enum NodModelCatalog {
   public static func listedModels(from data: Data) -> [NodModel] {
     struct Listing: Decodable { var models: [Listed]? }
     return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.models ?? [])
+  }
+
+  /// Takes up what `graphcode-nod --list-models` printed for Copilot, unless it names no model.
+  @discardableResult
+  public static func takeUpCopilotModels(from data: Data) -> [NodModel] {
+    let models = listedModels(from: data)
+    if !models.isEmpty {
+      discoveredCopilotModels = models
+      unavailableCopilotModels = unavailableModels(from: data)
+    }
+    return models
+  }
+
+  /// Those `graphcode-nod --list-models` named apart. Nod runs Auto by itself.
+  static func unavailableModels(from data: Data) -> [NodModel] {
+    struct Listing: Decodable { var unavailable: [Listed]? }
+    return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.unavailable ?? [])
+      .filter { $0.id != "auto" }
   }
 
   /// What `graphcode-nod --engines` printed, or `nil` when that is not what `data` is.
@@ -226,6 +259,11 @@ public enum NodModelCatalog {
 
   public static func model(id: String, engine: NodEngine) -> NodModel? {
     models(for: engine).first { $0.id == id }
+  }
+
+  /// Somebody who names one gets Copilot's own answer, and no other model in its place.
+  static func unavailableModel(id: String, engine: NodEngine) -> NodModel? {
+    engine == .copilotSDK ? unavailableCopilotModels.first { $0.id == id } : nil
   }
 
   /// What `pick` means for a loop of this type, also when its model is not offered right now.
@@ -328,6 +366,14 @@ public struct NodStart: Equatable, Sendable {
   }
 }
 
+extension NodPick {
+  fileprivate var withoutModel: NodPick {
+    var pick = self
+    pick.model = nil
+    return pick
+  }
+}
+
 extension NodSettings {
   /// A model or `tier` picked for this loop wins, then the model chosen for its type, then what was
   /// picked last in a chat, then what runs when nobody chose. A chosen model that is not
@@ -343,8 +389,9 @@ extension NodSettings {
         ?? NodModelCatalog.models(for: engine)[0]
     }
     if let picked, let id = picked.model,
-      let model = NodModelCatalog.model(id: id, engine: picked.engine),
-      obstacle(to: picked, for: loopType, isCompositeChild: isCompositeChild) == nil
+      let model = NodModelCatalog.model(id: id, engine: picked.engine)
+        ?? NodModelCatalog.unavailableModel(id: id, engine: picked.engine),
+      obstacle(to: picked.withoutModel, for: loopType, isCompositeChild: isCompositeChild) == nil
     {
       return NodStart(
         engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)

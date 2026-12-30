@@ -88,14 +88,13 @@ final class SideChatProcesses: @unchecked Sendable {
     if previous == nil {
       try NodProtocol.makeEncoder().encode(launch.brief()).write(to: brief, options: .atomic)
     }
-    guard
-      let invocation = NodRuntimeLocator.loginShellInvocation(
-        arguments: launch.arguments(briefPath: brief.path, previous: previous))
-    else { throw NodControlError.unreachable("Nod is not installed") }
+    guard let binary = NodRuntimeLocator.binaryURL() else {
+      throw NodControlError.unreachable("Nod is not installed")
+    }
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: invocation[0])
-    process.arguments = Array(invocation.dropFirst())
+    process.executableURL = binary
+    process.arguments = launch.arguments(briefPath: brief.path, previous: previous)
     process.currentDirectoryURL = URL(fileURLWithPath: launch.workingDirectory)
     var environment = ProcessInfo.processInfo.environment
     // An app started from inside a loop would pass that loop's session on, and the side chat
@@ -105,7 +104,7 @@ final class SideChatProcesses: @unchecked Sendable {
       NodRuntimeLocator.environment(forNodeID: launch.id, projectPath: launch.projectPath)
     ) { $1 }
     environment[NodProtocol.nodeIDVariable] = launch.parentID.uuidString
-    process.environment = environment
+    process.environment = NodRuntimeLocator.directEnvironment(for: environment)
 
     let lifeline = Pipe()
     let handle = lifeline.fileHandleForWriting

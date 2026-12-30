@@ -26,9 +26,17 @@ extension GhosttyTerminalView {
       inheritFile: fresh ? lineage?.briefPath : nil,
       unattended: loopType == .timeBased || lineage?.kind == .compositeChild)
     let environment = NodRuntimeLocator.environment(forNodeID: nodeID, projectPath: projectPath)
+      .merging([NodDirectStart.directVariable: "1"]) { $1 }
       .sorted { $0.key < $1.key }
       .map { "\($0.key)=\(PresenceHooks.singleQuoted($0.value))" }
     return ["exec", "env"] + environment + [PresenceHooks.singleQuoted(executable)]
       + arguments.map(PresenceHooks.singleQuoted)
+  }
+
+  /// `interactiveLoginShell` for every CLI. Nod needs none (`NodDirectStart`), only a shell that
+  /// reads the quotes and the opening prompt's variable, and `zmx attach` starts that itself.
+  func launchShell(_ parts: [String]) -> [String] {
+    backend == .nod
+      ? ["/bin/sh", "-c", parts.joined(separator: " ")] : Self.interactiveLoginShell(parts)
   }
 }

@@ -171,6 +171,8 @@ export type NodEvent =
   | { type: "questionAsked"; turn: number; askID: string; questions: NodQuestion[] }
   /** No answers: the choice was left to Nod, or the turn was stopped. */
   | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean }
+  /** Nobody was there to ask, so no `questionAsked` came before it: an app would show that as Needs you. */
+  | { type: "questionResolved"; askID: string; answers: []; stopped?: never; turn: number; unasked: NodQuestion[] }
   | {
       type: "conflictAsked";
       turn: number;

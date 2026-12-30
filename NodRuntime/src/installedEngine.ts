@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
+import { ConversationLost, type Engine, type EngineFailure, type EngineSession, type EngineStart, type ModelListing, type TurnCallbacks, type TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
+import type { McpMount } from "./mcpServers";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
 import { listedVersions } from "./testedVersions";
@@ -189,6 +190,7 @@ export abstract class InstalledEngine implements Engine {
   protected program = "";
   private isOpen = false;
   private failure?: EngineFailure;
+  private hasLostConversation = false;
   private waking?: Promise<EngineSession | undefined>;
 
   constructor(protected readonly options: InstalledEngineOptions = {}) {}
@@ -197,6 +199,11 @@ export abstract class InstalledEngine implements Engine {
   protected abstract open(start: EngineStart): Promise<EngineSession>;
   protected abstract shut(): Promise<void>;
   protected abstract turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  /** Whether the provider refused to resume because it does not know the conversation. */
+  protected isLost(_error: unknown, _conversationID: string): boolean {
+    return false;
+  }
+
   abstract rewind(mark: string): Promise<EngineSession | undefined>;
   abstract restart(): Promise<EngineSession>;
   abstract interrupt(): Promise<void>;
@@ -221,6 +228,7 @@ export abstract class InstalledEngine implements Engine {
     const session = await this.wake();
     // A copy that cannot be made is for the caller to know, not something to try again.
     if (start.forkFrom && this.failure?.kind === "engineError") throw new Error(this.failure.message);
+    if (this.hasLostConversation) throw new ConversationLost(this.failure?.message);
     return session ?? { conversationID: resume ?? `${NOTHING_YET}${randomUUID()}`, model: this.model };
   }
 
@@ -247,6 +255,7 @@ export abstract class InstalledEngine implements Engine {
   private async wakeUp(): Promise<EngineSession | undefined> {
     if (this.isOpen) return undefined;
     this.failure = undefined;
+    this.hasLostConversation = false;
     try {
       await this.prepare();
       const session = await this.open(this.start_);
@@ -256,8 +265,23 @@ export abstract class InstalledEngine implements Engine {
     } catch (error) {
       await this.shut().catch(() => {});
       this.failure = failureOf(error);
+      this.hasLostConversation = this.start_.resume !== undefined && this.isLost(error, this.start_.resume);
       return undefined;
     }
+  }
+
+  async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
+    await this.waking;
+    if (this.start_.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
+    if (this.isOpen) await this.openAgain();
+    return undefined;
+  }
+
+  protected async openAgain(): Promise<void> {
+    this.start_.resumeMark = this.endMark;
+    this.lost();
+    await this.shut();
+    await this.wake();
   }
 
   /** The program ended by itself: the next message starts it again, in the same conversation. */
