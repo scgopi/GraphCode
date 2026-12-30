@@ -752,8 +752,8 @@ describe("the real Copilot and what is sent to it", () => {
     c.runtime.send("yes, allow it", "steer");
     await c.runtime.whenIdle();
     expect(c.has("x.txt")).toBe(false);
-    expect(times(humanWords(c.model.requests[1]), "yes, allow it")).toBe(1);
-    expect(toolAnswers(c.model.requests[1])[0]).toContain("wrote a message instead");
+    expect(times(humanWords(c.model.requests.at(-1)), "yes, allow it")).toBe(1);
+    expect(toolAnswers(c.model.requests.at(-1))[0]).toContain("wrote a message instead");
     expect(c.of("turnEnded")).toHaveLength(1);
   }, 60_000);
 

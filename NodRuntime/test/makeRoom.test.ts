@@ -416,13 +416,14 @@ describe("a real program whose chat is full just as the person's message is on i
   });
 
   test.skipIf(!hasCodex)("Codex", async () => {
-    let refused = 0;
+    let isShort = false;
     let requests = 0;
     const model = scriptedModel((request) => {
-      if (/CONTEXT CHECKPOINT/i.test(JSON.stringify(request.input.at(-1)))) return { say: "THE SUMMARY" };
+      if (/CONTEXT CHECKPOINT/i.test(JSON.stringify(request.input.at(-1)))) return (isShort = true), { say: "THE SUMMARY" };
       if (requests === 0) c.runtime.send("STEERED", "steer");
       if (requests++ === 0) return { run: `text(await tools.exec_command(${JSON.stringify({ cmd: command })}))` };
-      return refused++ < 1 ? { full: true } : { say: "DONE" };
+      // Codex drops an answer that the message overtakes, and asks again.
+      return isShort ? { say: "DONE" } : { full: true };
     });
     const engine = new CodexEngine({
       at: { isSwitchedOn: () => true, find: () => codexProgram, version: async () => programs.codex.tested },
