@@ -90,6 +90,8 @@ struct SideFilePageLookTests {
       contentRect: CGRect(x: -3000, y: -3000, width: width, height: 520),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    // The closing animation holds a thread for as long as the display is off.
+    window.animationBehavior = .none
     window.contentView = host
     window.orderFrontRegardless()
     return Bench(store: store, host: host, window: window)

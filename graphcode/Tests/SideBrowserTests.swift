@@ -64,6 +64,8 @@ struct SideBrowserTests {
       contentRect: CGRect(x: -3000, y: -3000, width: 400, height: 300), styleMask: [.borderless],
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    // The closing animation holds a thread for as long as the display is off.
+    window.animationBehavior = .none
     page.webView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
     window.contentView?.addSubview(page.webView)
     // A page in no visible window is not sent clicks. This one is off every screen.
