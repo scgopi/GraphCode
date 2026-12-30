@@ -13,6 +13,29 @@ new_zmx="$(ls "$work"/u/graphcode-linux-*/zmx)" old_zmx="$(ls "$work"/u/old/*/zm
 grep -c -- '-d --exec <path>' "$new_zmx" "$old_zmx"
 direct=direct; [[ "$which" == new ]] || direct=shell
 
+# The stand-in between Nod and GitHub goes into the archive, so that an update brings it too.
+stand_in() { # FOLDER TAG
+  local a name at="/opt/nodreal/$2"
+  a="$(ls "$1"/graphcode-nod-linux-*.tar.gz)"; name="$(basename "$a" .tar.gz)"
+  sudo mkdir -p "$at"; sudo tar -xzf "$a" -C "$at" --strip-components=1; sudo chmod -R a+rX "$at"
+  mkdir "$work/n-$2"; tar -xzf "$a" -C "$work/n-$2"
+  cat >"$work/n-$2/$name/copilot-runtime" <<PY
+#!/usr/bin/python3
+import json, os, sys
+e = os.environ
+home, api = os.path.expanduser("~"), f"http://127.0.0.1:{20000 + os.getuid()}"
+with open(home + "/runtime-starts", "a") as f:
+    f.write(json.dumps({"shell": e.get("FROM_SHELL"), "late": e.get("AFTER_SLOW"), "key": e.get("MY_API_KEY") == "zq7plainwordzq7", "given": sorted(n for n in e if n.startswith("NOD_VAR") or n == "NOD_DIRECT"), "session": e.get("ZMX_SESSION"), "path": e.get("PATH")}) + "\\n")
+e.update(COPILOT_GITHUB_TOKEN="gho_stand_in", COPILOT_API_URL=api, COPILOT_DEBUG_GITHUB_API_URL=api, COPILOT_AUTO_UPDATE="false", COPILOT_HOME=home + "/copilot")
+os.execv("$at/copilot-runtime", ["$at/copilot-runtime"] + sys.argv[1:])
+PY
+  (cd "$work/n-$2/$name" && awk '{print $2}' SHA256SUMS >l && xargs sha256sum <l >s && mv s SHA256SUMS && rm l)
+  tar -I 'gzip -1' -cf "$a" --owner=0 --group=0 -C "$work/n-$2" "$name"
+  (cd "$1" && sha256sum "$name.tar.gz" >SHA256SUMS-nod)
+}
+[[ "$files" == "$old" ]] || stand_in "$old" old
+stand_in "$files" "$which"
+
 new_user() {
   sudo useradd -m -k "$work/skel" -s "$(command -v zsh)" "$1"
   sudo install -d -o "$1" -g "$1" -m 700 "/home/$1/.ssh"
@@ -38,13 +61,14 @@ hang() { begin ghang "$files" 1.0.0; phase ghang hanging $direct; }
 hangnone() { begin ghangnone "$files" 1.0.0; phase ghangnone hanging_no_copy $direct; }
 hangtimed() { begin ghangtimed "$files" 1.0.0; phase ghangtimed hanging_timed $direct; }
 slowshell() { begin gslowshell "$files" 1.0.0; phase gslowshell slow_shell $direct; }
+timing() { begin gtiming "$files" 1.0.0; phase gtiming timing $direct; }
 question() { sudo rm /home/gquestion/.zshenv; sudo touch /home/gquestion/asks; begin gquestion "$files" 1.0.0; phase gquestion asking $direct; }
 oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }
 replaced() { sudo install -o greplaced -m 755 "$old_zmx" /home/greplaced/tools/zmx; sudo install -o greplaced -m 755 "$new_zmx" /home/greplaced/new-zmx; begin greplaced "$files" 1.0.0; phase greplaced zmx_replaced shell; }
 upgrade() {
   begin gupgrade "$old" 0.9.0; phase gupgrade upgraded_before shell
-  put gupgrade "$files" 1.0.0; phase gupgrade upgraded_after shell
-  put gupgrade "$files" 1.0.1; phase gupgrade upgraded_empty direct
+  drive gupgrade update "$files" 1.0.0; phase gupgrade upgraded_after shell
+  drive gupgrade update "$files" 1.0.1; phase gupgrade upgraded_empty direct
 }
 names=(normal detached hang hangnone hangtimed slowshell question oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang hangnone hangtimed slowshell question)
 [[ -z "${ONLY:-}" ]] || read -ra names <<<"$ONLY"

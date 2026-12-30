@@ -250,6 +250,17 @@ def message(node, how, text, name, limit=60):
     return good
 
 
+def changes_after_first_turn(node):
+    """Conversations that took the place of one in which something had been said."""
+    found, last, talked = [], None, False
+    for r in events(node):
+        if r["type"] == "turnStarted": talked = True
+        if r["type"] == "sessionStarted":
+            if last and r["conversationID"] != last and talked: found.append((last, r["conversationID"]))
+            last = r["conversationID"]
+    return found
+
+
 def seen_by_model():
     """How many of the person's messages the model got with the last request."""
     return len(json.loads(open(f"{HOME}/model.log").readlines()[-1]))
@@ -298,22 +309,6 @@ def hung(): return [pid for pid, (_, w) in processes().items() if w[:2] == ["sle
 
 def prepare():
     """Puts the stand-in between Nod and GitHub, and turns Nod on as the Mac does."""
-    nod = os.path.realpath(f"{S}/current/nod")
-    real = f"{HOME}/real-{os.path.basename(os.path.dirname(nod))}"
-    if not os.path.exists(real):
-        shutil.copytree(nod, real)
-        run("chmod", "-R", "u+w", nod)
-        os.remove(f"{nod}/copilot-runtime")
-        with open(f"{nod}/copilot-runtime", "w") as f:
-            f.write(f'''#!/usr/bin/python3
-import json, os, sys
-e = os.environ
-with open("{HOME}/runtime-starts", "a") as f:
-    f.write(json.dumps({{"shell": e.get("FROM_SHELL"), "late": e.get("AFTER_SLOW"), "key": e.get("MY_API_KEY") == "{SECRET}", "given": sorted(n for n in e if n.startswith("NOD_VAR") or n == "NOD_DIRECT"), "session": e.get("ZMX_SESSION"), "path": e.get("PATH")}}) + "\\n")
-e.update(COPILOT_GITHUB_TOKEN="gho_stand_in", COPILOT_API_URL="http://127.0.0.1:{PORT}", COPILOT_DEBUG_GITHUB_API_URL="http://127.0.0.1:{PORT}", COPILOT_AUTO_UPDATE="false", COPILOT_HOME="{HOME}/copilot")
-os.execv("{real}/copilot-runtime", ["{real}/copilot-runtime"] + sys.argv[1:])
-''')
-        os.chmod(f"{nod}/copilot-runtime", 0o755)
     try: socket.create_connection(("127.0.0.1", PORT), 1).close()
     except OSError:
         subprocess.Popen([sys.executable, __file__, "model"], start_new_session=True, stdin=subprocess.DEVNULL,
@@ -346,10 +341,10 @@ def stopped_and_restarted(node, expect, name):
     if new: how_started(node, expect, f"{name} restarted")
 
     for how in ("cli", "link"):
-        pid = nod_pid(node)
+        pid, was = nod_pid(node), conversations(node)[-1]
         if pid: os.kill(pid, signal.SIGKILL)
         time.sleep(3)
-        kept = len(set(conversations(node))) == 1
+        kept = conversations(node)[-1] == was
         check(f"{name}: killed ({how}), still the same conversation", kept, conversations(node))
         note(f"{name}: after the chat's process was killed: pid {nod_pid(node)}, zmx {zmx_sessions(node)}")
         message(node, how, f"{name} killed-then-{how}", f"{name} whose process had ended", 90)
@@ -521,6 +516,32 @@ def asking(expect):
         message(a, "cli", "Asked goes-on", "Asked", 40)
 
 
+def timing(expect):
+    prepare()
+    create("Warm", "Say hello warm")
+    time.sleep(8)
+    rows = {"chat": [], "first chat after a daemon start": []}
+    for i in range(10):
+        kind = "chat" if i % 2 == 0 else "first chat after a daemon start"
+        if i % 2:
+            restart_daemon()
+        node, began = None, time.time()
+        title = f"T{i}"
+        cli("node", "create", PROJECT, "--title", title, "--type", "goal", "--goal", "Say hello", "--backend", "nod")
+        for line in cli("status", PROJECT)[1].splitlines():
+            if line.strip().endswith(title): node = line.split()[0]
+        def at(kind_):
+            return next((r["at"] for r in events(node) if r["type"] == kind_ and (kind_ != "assistantText" or r["delta"])), None)
+        got = until(lambda: at("assistantText"), 60, 0.02)
+        took = time.time() - began
+        rows[kind].append(round(took, 2))
+        note(f"{kind}: first answer {took:.2f} s after the command, times {starts(node)}")
+        cli("node", "delete", PROJECT, node)
+        time.sleep(4)
+    for kind, all_ in rows.items(): note(f"MEDIAN {kind}: {sorted(all_)[len(all_) // 2]} s of {all_}")
+    check("timed", True)
+
+
 def upgraded_before(expect):
     prepare()
     a = create("Older", "Say hello older")
@@ -531,9 +552,12 @@ def upgraded_before(expect):
 def upgraded_after(expect):
     prepare()
     a, pid = open(f"{HOME}/older").read().split()
-    check("the chat outlives the upgrade", nod_pid(a) == int(pid), f"{pid} {nod_pid(a)}")
+    back = until(lambda: nod_pid(a), 60)
+    note(f"after the upgrade: pid {pid} -> {back}, conversations {conversations(a)}")
+    if not check("the chat is there after the upgrade", back): show(a)
     message(a, "cli", "Older after-upgrade", "Older after the upgrade")
-    how_started(a, "shell", "Older")
+    if back: how_started(a, "shell", "Older")
+    check("Older: the model still knows what was said before the upgrade", "Older first" in open(f"{HOME}/model.log").readlines()[-1])
     b = create("Beside", "Say hello beside")
     if b: how_started(b, "shell", "Beside, with the zmx from before")
     stopped_and_restarted(a, "shell", "Older")
@@ -581,6 +605,8 @@ if __name__ == "__main__":
     except Exception:
         import traceback
         print("FAIL the phase broke off\n" + traceback.format_exc())
+    lost = {n: c for n in os.listdir(f"{S}/nod") if (c := changes_after_first_turn(n))} if os.path.isdir(f"{S}/nod") else {}
+    if phase != "timing": check("no chat ever lost a conversation in which something was said", not lost, lost)
     for name in ("host-setup/start.log",):
         text = open(f"{S}/{name}").read()[-1500:] if os.path.exists(f"{S}/{name}") else ""
         if text.strip(): print(f"     {name}: {text}")
