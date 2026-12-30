@@ -196,7 +196,7 @@ describe("where a command in the sandbox may write", () => {
     expect(await gitPartsOf(at.tree, 0, writable(at.tree))).toEqual(partsOf(at));
     expect(await gitPartsOf(at.tree, 0, writable(at.tree, dirname(at.main)))).toEqual([]);
     expect(await gitPartsOf(at.tree, 0, writable(at.tree, at.main))).toEqual([]);
-    expect(await gitPartsOf(at.tree, 0, writable(at.tree, at.shared.toUpperCase()))).toEqual(process.platform === "darwin" ? [] : partsOf(at));
+    expect(await gitPartsOf(at.tree, 0, writable(at.tree, at.shared.toUpperCase()))).toEqual([]);
     const link = join(place(), "link");
     symlinkSync(at.main, link);
     expect(await gitPartsOf(at.tree, 0, writable(at.tree, link))).toEqual([]);
