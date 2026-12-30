@@ -439,7 +439,7 @@ public actor GraphStore {
     for poller in goalPollers.values { poller.cancel() }
     for timer in heartbeatTimers.values { timer.cancel() }
     for hold in pendingTitleLaunches.values { hold.cancel() }
-    for start in laterStarts.values { start.next.cancel() }
+    for start in laterStarts.values { start.next?.cancel() }
     followUpPoller?.cancel()
   }
   /// Guarded edges whose re-fire is waiting on an `until` predicate — see
@@ -825,35 +825,44 @@ public actor GraphStore {
         recordMemory(nodeID, "could not resume: \(failure.title) — its conversation is kept")
         return
       }
+      let liveness = await sessionLiveness(of: node)
       // Something else may have brought it back since.
-      guard await sessionLiveness(of: node) == .absent else { return }
+      guard liveness != .live else { return }
       let tried = laterStarts[nodeID]?.count ?? 0
-      guard tried < Self.laterStarts.count else {
+      // A start that a person or a message asked for in between takes no try away.
+      let isWaiting = laterStarts[nodeID]?.next != nil
+      if !isWaiting, tried >= laterStartDelays.count, liveness == .absent {
         guard stopForMissingProvider(nodeID, failure) else { return }
         break
       }
       graph.nodes[id: nodeID]?.startTrouble = failure
-      laterStarts[nodeID]?.next.cancel()
-      let next = once(after: Self.laterStarts[tried], "a loop being started again") {
-        await $0.startAgain(nodeID)
+      guard !isWaiting, let last = laterStartDelays.indices.last else { break }
+      let next = once(after: laterStartDelays[min(tried, last)], "a loop being started again") {
+        $0.startAgain(nodeID)
       }
       laterStarts[nodeID] = (tried + 1, next)
     }
     await broadcast()
   }
 
-  private var laterStarts: [UUID: (count: Int, next: Task<Void, Never>)] = [:]
+  /// `next` is `nil` while a start this one made is under way.
+  private var laterStarts: [UUID: (count: Int, next: Task<Void, Never>?)] = [:]
+  private var laterStartDelays = GraphStore.laterStarts
+
+  /// Test seam.
+  func setLaterStarts(_ delays: [Duration]) { laterStartDelays = delays }
 
   private func startAgain(_ nodeID: UUID) {
     guard let node = graph.nodes[id: nodeID], !node.isResolved, node.startTrouble != nil else {
       return
     }
+    laterStarts[nodeID]?.next = nil
     ensureSession(node)
   }
 
   @discardableResult
   private func endStartTrouble(_ nodeID: UUID) -> Bool {
-    laterStarts.removeValue(forKey: nodeID)?.next.cancel()
+    laterStarts.removeValue(forKey: nodeID)?.next?.cancel()
     guard graph.nodes[id: nodeID]?.startTrouble != nil else { return false }
     graph.nodes[id: nodeID]?.startTrouble = nil
     return true

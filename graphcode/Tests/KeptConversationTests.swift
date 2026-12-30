@@ -118,34 +118,44 @@ struct KeptConversationTests {
     reason: "Nod ended right after each start", keepsConversation: true)
 
   @Test
-  func theChatIsShownAsStoppedWithTheReasonAndARestartTriesAgain() async throws {
+  func aStartThatKeepsFailingIsTriedTwiceLaterThenStoppedAndRestartTriesAgain() async throws {
     let ensured = LockIsolated(0)
     let ended = LockIsolated(0)
+    let current = LockIsolated<GraphStore?>(nil)
     let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
     let store = GraphStore(
       graph: LoopGraph(project: ProjectRef(path: "/tmp/kept", name: "kept"), nodes: [node]),
-      onEnsureSession: { _, _ in ensured.withValue { $0 += 1 } },
+      onEnsureSession: { node, _ in
+        ensured.withValue { $0 += 1 }
+        Task { await current.value?.noteStart(node.id, .failed(Self.failure)) }
+      },
       onTerminateSession: { _, _ in ended.withValue { $0 += 1 } },
       onSessionLiveness: { _, _ in .absent })
+    current.setValue(store)
+    defer { current.setValue(nil) }
 
-    for start in 1...2 {
-      await store.noteStart(node.id, .failed(Self.failure))
-      let waiting = try #require(await store.graph.nodes[id: node.id])
-      #expect(waiting.state == .idle, "after start \(start)")
-      #expect(waiting.startTrouble == Self.failure)
+    await store.setLaterStarts([.milliseconds(300), .milliseconds(300)])
+    for _ in 1...4 { await store.noteStart(node.id, .failed(Self.failure)) }
+    let waiting = try #require(await store.graph.nodes[id: node.id])
+    #expect(waiting.state == .idle)
+    #expect(waiting.startTrouble == Self.failure)
+
+    for _ in 0..<500 where await store.graph.nodes[id: node.id]?.state != .stopped {
+      try await Task.sleep(for: .milliseconds(10))
     }
-    await store.noteStart(node.id, .failed(Self.failure))
     let stopped = try #require(await store.graph.nodes[id: node.id])
     #expect(stopped.state == .stopped)
     #expect(stopped.launchFailure == Self.failure)
     #expect(stopped.startTrouble == nil)
+    #expect(ensured.value == 2)
     #expect(ended.value == 0)
 
+    current.setValue(nil)
     await store.handle(.restartNode(node.id))
     let again = try #require(await store.graph.nodes[id: node.id])
     #expect(again.state == .idle)
     #expect(again.launchFailure == nil)
-    #expect(ensured.value == 1)
+    #expect(ensured.value == 3)
   }
 
   @Test
@@ -154,7 +164,8 @@ struct KeptConversationTests {
     let store = GraphStore(
       graph: LoopGraph(project: ProjectRef(path: "/tmp/kept", name: "kept"), nodes: [node]),
       onSessionLiveness: { _, _ in .live })
-    for _ in 1...3 { await store.noteStart(node.id, .failed(Self.failure)) }
+    await store.setLaterStarts([])
+    await store.noteStart(node.id, .failed(Self.failure))
     #expect(await store.graph.nodes[id: node.id]?.launchFailure == nil)
   }
 
