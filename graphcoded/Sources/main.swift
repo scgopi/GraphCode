@@ -300,6 +300,7 @@ import GraphcodeKit
   SupportDirectory.prepare()
   NodRuntimeLocator.installAvailability()
   ZmxLocator.warm()
+  NodLoginVariables.warmForSessions()
   let supportDirectory = SupportDirectory.url
 
   let socketURL = DaemonSocketPath.url

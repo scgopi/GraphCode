@@ -168,6 +168,14 @@ public enum NodRuntimeLocator {
     return environment
   }
 
+  /// Runs the runtime itself with what the login shell set, for a caller that starts it as its
+  /// own child. Until the shell answered, Nod asks it and says in the chat that it waits.
+  public static func directEnvironment(for environment: [String: String]) -> [String: String] {
+    NodLoginVariables.shared.renew()
+    return environment.merging(NodLoginVariables.shared.environment) { $1 }
+      .merging([NodDirectStart.directVariable: "1"]) { $1 }
+  }
+
   /// Runs the runtime under the person's login shell, as every session is, so it finds the
   /// same `git`, `node` and CLIs. `nil` when there is no runtime to run.
   public static func loginShellInvocation(arguments: [String]) -> [String]? {

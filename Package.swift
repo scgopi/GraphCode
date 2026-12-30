@@ -72,6 +72,7 @@ import PackageDescription
       "Sessions/NodControlClient.swift",
       "Sessions/NodAvailability.swift",
       "Sessions/NodLogFollower.swift",
+      "Sessions/NodDirectStart.swift",
       "Sessions/NodRuntimeLocator.swift",
       "Sessions/NodSessionLog.swift",
       "Sessions/OrphanedSessionReaper.swift",

@@ -239,7 +239,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
       if let flag = backend.promptFlag { parts.append(flag) }
       parts.append(prompt)
     }
-    return Self.interactiveLoginShell(parts)
+    return launchShell(parts)
   }
 
   /// The words every launch of this surface's agent starts from — executable, version, model,
@@ -341,6 +341,10 @@ struct GhosttyTerminalView: NSViewRepresentable {
   func sessionEnvironment(briefingPath: String?, hooksFile: URL? = nil) -> [String: String] {
     var environment = backend.presenceEnvironment(hooksFile: hooksFile)
       .merging(backend.nameEnvironment(displayName: sessionDisplayName)) { $1 }
+    if backend == .nod, remoteLocation == nil {
+      NodLoginVariables.shared.renew()
+      environment.merge(NodLoginVariables.shared.environment) { $1 }
+    }
     guard var prompt = initialPrompt else { return environment }
     if backend != .claudeCode, backend != .nod,
       backend.briefingEnvironment(briefingPath: briefingPath).isEmpty, let briefingPath

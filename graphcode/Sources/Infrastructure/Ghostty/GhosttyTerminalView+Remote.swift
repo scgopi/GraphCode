@@ -373,7 +373,7 @@ extension GhosttyTerminalView {
     addBriefingEnvironment(briefingPath, to: &parts)
     parts += backend.resumeArguments(
       sessionID: "\"$\(ZmxSessionLauncher.remoteResumeIDVariable)\"")
-    return Self.interactiveLoginShell(parts)
+    return launchShell(parts)
   }
 
   private var remotePresenceSettingsPath: String? {

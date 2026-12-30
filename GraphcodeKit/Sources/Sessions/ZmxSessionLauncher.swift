@@ -409,6 +409,25 @@ public enum ZmxSessionLauncher {
     ] + arguments
   }
 
+  /// What follows `zmx run <name> -d` for a session on this machine or another: Nod itself where
+  /// that is possible (`NodDirectStart`), the login shell everywhere else.
+  static func sessionInvocation(
+    of command: String, arguments: [String], environment: [String: String],
+    scriptSuffix: String = "", backend: CLISessionBackendKind, isRemote: Bool
+  ) -> [String] {
+    if startsDirectly(backend, isRemote: isRemote) {
+      return NodDirectStart.zmxInvocation(
+        of: command, arguments: arguments, environment: environment)
+    }
+    return loginShellInvocation(
+      of: command, arguments: arguments, environment: environment, scriptSuffix: scriptSuffix,
+      usesWindowsShell: !isRemote, shell: isRemote ? ZshLocator.defaultPath : nil)
+  }
+
+  static func startsDirectly(_ backend: CLISessionBackendKind, isRemote: Bool) -> Bool {
+    backend == .nod && !isRemote && NodDirectStart.isPossible()
+  }
+
   /// A bare name like `claude` stays as typed, so every CLI launch is unchanged; a path that
   /// needs it — Nod's runtime inside an app whose name has a space — is single-quoted.
   static func shellWord(_ word: String) -> String {
@@ -1584,7 +1603,10 @@ public enum ZmxSessionLauncher {
     // types with `\r`, and the PTY's line discipline would accept the line early at an
     // embedded one, truncating the prompt. Prompts come from a single-line text field, so
     // this only ever fires on a paste.
-    let singleLine = Self.flattened(prompt)
+    let singleLine =
+      Self.startsDirectly(
+        node.backend, isRemote: projectPath.flatMap(RemoteProjectLocation.parse) != nil)
+      ? prompt : Self.flattened(prompt)
     // What the session is told about the graph it belongs to, so a loop can fan work out
     // into more loops when the work genuinely calls for it (`SessionBriefing`). Written to
     // a file and passed by *path*: the prose itself is far longer than a typed command
@@ -1684,14 +1706,13 @@ public enum ZmxSessionLauncher {
       [
         "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
       ]
-      + Self.loginShellInvocation(
+      + Self.sessionInvocation(
         of: executable, arguments: arguments,
         environment: Self.environment(
           forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
           remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
           displayName: SessionNaming.displayName(forTitle: node.title)),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-        shell: remote == nil ? nil : ZshLocator.defaultPath)
+        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
 
     // `zmx` types this command into the session's shell, and a tty in canonical mode
     // discards everything past `MAX_CANON` (1024 bytes on macOS). Overrunning it does not
@@ -1721,14 +1742,13 @@ public enum ZmxSessionLauncher {
         return [
           "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
         ]
-          + Self.loginShellInvocation(
+          + Self.sessionInvocation(
             of: executable, arguments: arguments,
             environment: Self.environment(
               forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
               remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
               displayName: SessionNaming.displayName(forTitle: node.title)),
-            scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-            shell: remote == nil ? nil : ZshLocator.defaultPath)
+            scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
       }
       let unbriefedCommand = shed(prompt: promptWithMemory, briefingPath: nil, extraPath: nil)
 
@@ -1865,7 +1885,7 @@ public enum ZmxSessionLauncher {
     return [
       "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
     ]
-      + Self.loginShellInvocation(
+      + Self.sessionInvocation(
         of: executable, arguments: resumeArgs,
         environment: Self.environment(
           forBackend: node.backend,
@@ -1874,8 +1894,7 @@ public enum ZmxSessionLauncher {
             settings: settings),
           hooksFile: hooksFile, remoteHooksPath: remoteEnvironmentPath, nodeID: node.id,
           projectPath: projectPath),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-        shell: remote == nil ? nil : ZshLocator.defaultPath)
+        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
   }
 
   /// The binary a node's session runs: the backend's CLI by name, which its login shell
@@ -1916,11 +1935,12 @@ public enum ZmxSessionLauncher {
       return nil
     }
     return ["run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d"]
-      + loginShellInvocation(
+      + sessionInvocation(
         of: executable,
         arguments: nodArguments(forNode: node, projectPath: projectPath, settings: settings),
         environment: environment(
-          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath))
+          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath),
+        backend: .nod, isRemote: false)
   }
 
   /// Stands in for a remote session ID that this machine cannot know: the ID was written
@@ -2033,7 +2053,10 @@ public enum ZmxSessionLauncher {
   /// under `MAX_CANON` because `zmx` shell-quotes every argument before typing it, which
   /// only ever makes the line longer than what's measured here.
   static func fitsInATypedCommandLine(_ command: [String]) -> Bool {
-    command.reduce(0) { $0 + $1.utf8.count + 3 } <= maximumTypedCommandBytes
+    if NodDirectStart.isDirect(command) {
+      return command.reduce(0) { $0 + $1.utf8.count + 3 } <= NodDirectStart.mostBytes
+    }
+    return command.reduce(0) { $0 + $1.utf8.count + 3 } <= maximumTypedCommandBytes
   }
 
   /// 1024 is the kernel's limit; this leaves room for quoting and for `zmx`'s own framing.
@@ -3466,7 +3489,9 @@ public enum ZmxSessionLauncher {
           stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
         try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
         let state = await sessionTaskState(node, fresh: true)
-        if resumeRanAndDied(launched: launched, state: state) { deaths += 1 }
+        let died = resumeRanAndDied(
+          launched: launched, state: state, leavesShell: !NodDirectStart.isDirect(resumeArgs))
+        if died { deaths += 1 }
         verdict = resumeVerdict(state: state, attempt: attempt, deaths: deaths)
       }
       switch verdict {
@@ -3766,13 +3791,15 @@ public enum ZmxSessionLauncher {
   /// And a launch that leaves no session at all never reached the backend: `zmx run` types
   /// the agent into a shell that outlives it, so an agent that ran and died leaves an ended
   /// task (`exited`), not an absence. Windows `zmx` runs the agent directly, so there an
-  /// absence is all a dead one leaves.
-  static func resumeRanAndDied(launched: Bool, state: SessionTaskState) -> Bool {
+  /// absence is all a dead one leaves, and so it is for a Nod that was started directly.
+  static func resumeRanAndDied(
+    launched: Bool, state: SessionTaskState, leavesShell: Bool = true
+  ) -> Bool {
     guard launched, resumeDied(after: state) else { return false }
     #if os(Windows)
       return true
     #else
-      return state != .absent
+      return state != .absent || !leavesShell
     #endif
   }
 
@@ -3883,10 +3910,13 @@ public enum ZmxSessionLauncher {
         zmxPath: zmxPath, sessionName: sessionName, agent: agent,
         run: quotedCommand([zmxPath] + runArguments) + " && echo \(launchedMarker)",
         logFragment: logFragment, stampCommand: stampCommand)
+      let isDirect = NodDirectStart.isDirect(runArguments)
+      if isDirect { NodLoginVariables.shared.renew() }
       let output = await runBounded(
         script: claimedLaunchScript(
           script, claim: launchClaim(forSessionNamed: sessionName), sessionName: sessionName),
-        workingDirectory: workingDirectory, deadline: launchDeadline)
+        workingDirectory: workingDirectory, deadline: launchDeadline,
+        environment: isDirect ? NodLoginVariables.shared.environment : [:])
       if output == nil {
         DialLog.record(session: sessionName, dial: "ensure", event: "skipped-timeout")
       }
@@ -3919,11 +3949,13 @@ public enum ZmxSessionLauncher {
     /// Runs a launch script under `/bin/sh`, waits at most `deadline` for it, and returns
     /// what it printed. `nil` means the deadline passed and the script was terminated.
     static func runBounded(
-      script: String, workingDirectory: String?, deadline: Duration
+      script: String, workingDirectory: String?, deadline: Duration,
+      environment: [String: String] = [:]
     ) async -> String? {
       guard
         let session = try? PTYProcessSession(
-          executable: "/bin/sh", arguments: ["-c", script], workingDirectory: workingDirectory)
+          executable: "/bin/sh", arguments: ["-c", script], workingDirectory: workingDirectory,
+          extraEnvironment: environment)
       else { return "" }
       let result = await withDeadline(deadline) { await session.waitCollectingOutput() }
       guard let result else {

@@ -32,6 +32,7 @@ struct GraphcodeApp: App {
       FeatureRamps.publishNodFlag(enabled: FeatureRamps.isEnabled(.nod))
       FeatureRamps.publishNodEngineFlags()
       NodRuntimeLocator.installAvailability()
+      if NodRuntimeLocator.binaryURL() != nil { NodLoginVariables.shared.renew() }
       NodRuntimeLocator.loadModelLists()
       NodModelDiscovery.refresh()
     }
