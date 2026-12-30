@@ -179,7 +179,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
       --goal <text>        required for --type goal
       --predicate <cmd>    optional stop condition for --type goal (exit 0 = met)
       --prompt <text>      required for --type time; put the cadence in it (/loop 1h …).
-                           For --type main it is the optional starting note
+                           For --type main it is the optional starting note, and the
+                           loop starts on it at once; without one it waits to be opened
       --heartbeat <secs>   for --type time, experimental: the daemon delivers the prompt
                            every interval instead of the prompt carrying /loop. Needs
                            "Daemon heartbeat" enabled in the app's Settings; the prompt
@@ -581,7 +582,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
           tokenBudget: tokenBudget, skipsUnchangedWorkspace: skipsUnchanged)
       },
       backend: backend,
-      modelTier: modelTier)
+      modelTier: modelTier,
+      startsAtOnce: loopType == .sketch && flags["prompt"] != nil ? true : nil)
 
     // The same validation the daemon applies, run early so the CLI can say what's
     // missing instead of exiting 0 on a command that quietly did nothing.
