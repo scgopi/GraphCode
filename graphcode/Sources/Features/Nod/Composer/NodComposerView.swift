@@ -117,7 +117,7 @@ struct NodComposerView: View {
         onEditing($0)
       },
       onReturn: { store.send(.returnPressed) },
-      onSteer: { store.send(.commandReturnPressed) },
+      onCommandReturn: { store.send(.commandReturnPressed) },
       onEscape: escape,
       onTab: chooseOtherAction,
       onMove: move,
@@ -246,7 +246,7 @@ struct NodComposerView: View {
 
   private var hint: String? {
     if store.editingQueued != nil { return "Return puts it back, Escape leaves it as it was" }
-    if store.transcript.isRunning { return "Return queues, ⌘Return sends now" }
+    if store.transcript.isRunning { return "Return sends now, ⌘Return queues" }
     if store.draft.isEmpty { return "@ files and loops, / commands" }
     return "Shift-Return for a new line"
   }

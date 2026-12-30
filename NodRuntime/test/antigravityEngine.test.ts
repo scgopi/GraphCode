@@ -1071,15 +1071,16 @@ describe("who starts a turn", () => {
     expect(c.messages().at(-1)).toBe(`${signed(mail, true)}\n\n${signed("next", false)}`);
   });
 
-  test("a turn names its message, whatever came in between", async () => {
+  test("a turn names the oldest of its messages, and the log says right before which ones share it", async () => {
     const c = await said(keeping(agy({ turn: ({ say }) => say("ok") })));
     c.runtime.send(mail, "queue");
     await c.say("mine");
     c.runtime.send(mail, "queue");
     await c.say("mine too");
-    const ids = c.of("userMessage").filter(({ text }) => text !== mail).map(({ id }) => id);
-    expect(c.of("turnStarted").map(({ messageID }) => messageID)).toEqual(ids);
-    expect(c.of("queueChanged").map(({ items }) => items)).toEqual([[], []]);
+    const [go, ...ids] = c.of("userMessage").map(({ id }) => id);
+    expect(c.of("turnStarted").map(({ messageID }) => messageID)).toEqual([go, ids[0], ids[2]]);
+    const shared = c.of("queueChanged").map(({ items, forPerson }) => [items.length, forPerson?.map(({ id }) => id)]);
+    expect(shared).toEqual([[0, ids.slice(0, 1)], [0, ids.slice(0, 2)], [0, ids.slice(2, 3)], [0, ids.slice(2)]]);
   });
 
   test("when Antigravity cannot be reached the mail still waits", async () => {
@@ -1310,7 +1311,7 @@ describe("who starts a turn", () => {
     expect(heads(again)).toEqual(["mail 2"]);
   }, 20_000);
 
-  test("mail that comes during a turn survives a stop, and starts nothing before the person writes", async () => {
+  test("mail that comes during a turn goes out after a stop, and later mail starts a turn", async () => {
     const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(3000); say("ok"); } });
     await c.runtime.start("mine");
     await until(() => c.messages().length === 1, 5000);
@@ -1319,13 +1320,8 @@ describe("who starts a turn", () => {
     await c.runtime.whenIdle();
     mails(c, 2);
     await c.runtime.whenIdle();
-    expect([heads(c), waits(c), why(c)]).toEqual([["mine"], ["[graphcode] mail 1", "[graphcode] mail 2"], "stopped"]);
-    const again = await restarted(c, { turn: ({ say }) => say("ok") });
-    expect(again.messages()).toEqual([]);
-    await again.say("mine");
-    mails(again, 3);
-    await again.runtime.whenIdle();
-    expect(heads(again)).toEqual(["mail 1 mail 2 mine", "mail 3"]);
+    expect([heads(c), why(c)]).toEqual([["mine", "mail 1", "mail 2"], undefined]);
+    expect(nothingLeft(c)).toEqual([undefined, undefined, undefined]);
   });
 
   /** Holds the chat while Antigravity opens, which it does again for the next message. */
@@ -1349,9 +1345,9 @@ describe("who starts a turn", () => {
         const { isOpening, open: goOn } = opening(c);
         if (starter === "mail") mails(c, 1);
         else {
-          (c.runtime as any).mailStarts.stopped();
+          (c.runtime as any).mailStarts.failed({ kind: "engineError", message: "" });
           mails(c, 1);
-          c.runtime.send("mine", "queue");
+          c.runtime.send("mine", "steer");
         }
         await until(isOpening, 5000);
         mails(c, 2);
@@ -1366,7 +1362,7 @@ describe("who starts a turn", () => {
         }
         await again.runtime.whenIdle();
         const before = again === c ? 1 : 0;
-        expect(again.messages()).toHaveLength(before + (end.startsWith("stop") ? 0 : 1));
+        expect(again.messages()).toHaveLength(before + 1);
         await again.say("mine");
         const told = heads(again).slice(before).join(" ");
         expect(told.match(/mail 1/g)).toHaveLength(1);
@@ -1428,8 +1424,9 @@ describe("who starts a turn", () => {
       expect(heads(again)).toEqual(["mail 1"]);
     }, 20_000);
 
-  test("mail refused in a turn is not tried again once the person stopped it", async () => {
-    const c = agy({ addsNothing: true, turn: async ({ sleep, tool }) => {
+  test("mail refused in a turn goes out once more after a stop", async () => {
+    const c = agy({ addsNothing: true, turn: async ({ sleep, tool, say, text }) => {
+      if (!text.includes("mine")) return say("ok");
       await sleep(300);
       await tool("c1", "view_file", { AbsolutePath: "/x" }, { isUnasked: true });
       await sleep(5000);
@@ -1441,8 +1438,8 @@ describe("who starts a turn", () => {
     await c.runtime.stop();
     await c.runtime.whenIdle();
     await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(heads(c)).toEqual(["mine", "mail 1"]);
-    expect(waits(c)).toEqual(["[graphcode] mail 1"]);
+    expect(heads(c)).toEqual(["mine", "mail 1", "mail 1"]);
+    expect(nothingLeft(c)).toEqual([undefined, undefined, undefined]);
   });
 
   test("mail that begins a turn and is refused was not seen", async () => {
@@ -1456,7 +1453,7 @@ describe("who starts a turn", () => {
     expect(heads(again)).toEqual(["mail 1 mine"]);
   });
 
-  test("a turn that ends well lifts what an earlier failure held, and never a stop", async () => {
+  test("a turn that ends well lifts what an earlier failure held", async () => {
     const c = agy({ turn: async ({ sleep, say }, index) => {
       if (index === 0) { await sleep(400); say("\n⚠ it broke\n"); } else say("ok");
     } });
@@ -1467,11 +1464,6 @@ describe("who starts a turn", () => {
     mails(c, 1);
     await c.runtime.whenIdle();
     expect(heads(c)).toEqual(["mine", "mine", "mail 1"]);
-    const { mailStarts } = c.runtime as any;
-    mailStarts.stopped();
-    mailStarts.succeeded();
-    mailStarts.failed({ kind: "engineError", message: "", usedUp: true, until: new Date(Date.now() + 100).toISOString() });
-    expect(mailStarts.saved).toEqual({ hold: "stopped" });
   });
 
   test("mail keeps its attachments when it is told again after a restart", async () => {
@@ -1502,10 +1494,10 @@ describe("who starts a turn", () => {
       const again = end === "stop, killed" || end === "quit" ? await restarted(c, { turn: ({ say }) => say("ok") }, end !== "quit") : c;
       await again.runtime.whenIdle();
       const before = again.messages().length;
-      if (end === "stop") expect([waits(c), why(c)]).toEqual([["[graphcode] mail 1"], "stopped"]);
       await again.say("mine");
-      const told = { stop: "mail 1 mine", "stop, killed": "seen this already mail 1 mine", quit: "mail 1 mine", "no stop": "mine" }[end];
-      expect(heads(again).slice(before)).toEqual([told]);
+      expect(heads(again).slice(before)).toEqual([end === "quit" ? "mail 1 mine" : "mine"]);
+      const own = again === c ? heads(c).slice(2) : heads(again);
+      expect(own.join(" ")).toBe({ stop: "mail 1 mine", "stop, killed": "seen this already mail 1 mine", quit: "mail 1 mine", "no stop": "mine" }[end]);
     }, 20_000);
 
   test("mail about to start a turn survives a stop too", async () => {
@@ -1516,7 +1508,9 @@ describe("who starts a turn", () => {
     await c.runtime.stop();
     settling.resolve();
     await c.runtime.whenIdle();
-    expect([c.messages().length, waits(c)]).toEqual([1, ["[graphcode] mail 1"]]);
+    expect([c.messages().length, waits(c), why(c)]).toEqual([1, ["[graphcode] mail 1"], undefined]);
+    await c.say("mine");
+    expect(heads(c)).toEqual(["mine", "mail 1 mine"]);
   });
 
   test("a chat whose plan or question waits for an answer is not started", async () => {

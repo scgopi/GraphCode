@@ -53,6 +53,11 @@ enum NodChatPresentation {
 // MARK: - Composer menus
 
 struct NodSlashCommand: Equatable, Identifiable {
+  /// `/review this`, and not a path. The runtime has the same rule in `isCommand`.
+  static func begins(_ text: String) -> Bool {
+    text.prefixMatch(of: #/\s*\/[A-Za-z][A-Za-z0-9:_.\-]*(\s|$)/#) != nil
+  }
+
   enum Group: String, Equatable {
     case thisLoop = "This loop"
     case graph = "The graph"

@@ -127,6 +127,8 @@ struct NodRowView: View {
       } else {
         queuedRow(message, turn)
       }
+    case .sent(let message, let text):
+      sentRow(message, text)
     case .sideMark(let mark):
       sideMark(mark)
     case .gitNote(let note):
@@ -148,6 +150,7 @@ struct NodRowView: View {
       VStack(spacing: 0) {
         NodPromptEditor(
           edit: edit, replaces: store.transcript.answers(from: turn),
+          others: store.transcript.otherMessages(inTurn: turn),
           onChange: { store.send(.message(.editChanged($0))) },
           onSend: { store.send(.message(.editSent)) },
           onCancel: { store.send(.message(.editCancelled)) })
@@ -252,14 +255,8 @@ struct NodRowView: View {
   // swiftlint:disable:next cyclomatic_complexity
   private func itemView(_ item: NodTranscript.Item) -> some View {
     switch item {
-    case .text:
+    case .text, .steer:
       EmptyView()
-    case .steer(let message):
-      if let inbound = list.slots.inboundMessage?(message, .mail) {
-        inbound.environment(\.nodIsOpen, opened(message.id))
-      } else {
-        steerRow(message)
-      }
     case .permission, .question, .conflict:
       askView(item)
     case .helpers(let group):
@@ -272,6 +269,8 @@ struct NodRowView: View {
           ? { store.send(.delegate(.helperOpened($0.id, title: $0.title))) } : nil)
     case .tool, .hunk, .thought, .checklist, .autoDecision, .mailSent:
       EmptyView()
+    case .serverLine(let line):
+      NodToolServerLine(line: line) { store.send(.card(.signInServer(id: line.server.id, $0))) }
     case .goalCheck(let check):
       VStack(alignment: .leading, spacing: 10) {
         NodGoalCheckLine(check: check) {
@@ -330,20 +329,16 @@ extension NodRowView {
     .frame(minHeight: 24)
   }
 
-  private func steerRow(_ message: NodEvent.UserMessage) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text("Added while Nod worked")
-        .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
-      Text(message.text).foregroundStyle(NodStyle.ink)
+  /// Looks the same whether Nod has taken it yet or not.
+  @ViewBuilder
+  private func sentRow(_ message: NodEvent.UserMessage, _ text: NodMarkdown) -> some View {
+    if let inbound = list.slots.inboundMessage?(message, .mail) {
+      inbound.environment(\.nodIsOpen, opened(message.id))
+    } else {
+      NodPromptBand(
+        message: message, origin: message.isFromOthers ? .mail : .user,
+        text: text, isOpen: opened(message.id))
     }
-    .font(NodTokens.Typography.activity.scaledFont)
-    .padding(.horizontal, 16)
-    .padding(.vertical, 8)
-    .background(
-      RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
-        .fill(NodTokens.Palette.surfaceRaised)
-    )
-    .nodOwnSide(isNarrow: style.isNarrow)
   }
 
   private func waitingMail(_ message: NodEvent.UserMessage) -> some View {

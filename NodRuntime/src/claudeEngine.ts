@@ -18,6 +18,7 @@ import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, M
 import { claudeMcpServers } from "./mcpServers";
 import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
+import { comingLine } from "./serverStart";
 import { summarizeResult } from "./tools";
 
 /** Tools that only look, or only keep the agent's own notes. Every other one is asked about. */
@@ -40,6 +41,7 @@ const combine = (a: Spent, b: Spent, sign = 1): Spent => ({ input: a.input + sig
 
 /** Claude Code answers this within milliseconds; one that cannot must not hold up a message. */
 const MOST_WAIT_MS = 10_000;
+const STATUS_MS = 500;
 
 /** An async iterable that is fed from outside: the streaming-input prompt of a long-lived query. */
 class Inbox<T> implements AsyncIterable<T> {
@@ -235,8 +237,10 @@ export class ClaudeEngine implements Engine {
       hooks: {
         PreToolUse: [{ hooks: [this.preToolUse] }],
         PostToolUse: [{ hooks: [this.postToolUse] }],
+        UserPromptSubmit: [{ hooks: [this.serversLine] }],
       },
-      env: this.environment(),
+      // Else the first message waits until every server has answered, or 30 seconds.
+      env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0" },
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
     };
@@ -245,6 +249,14 @@ export class ClaudeEngine implements Engine {
     void this.readWindow();
     this.opened = conversation.resume ? this.readTotalsAtOpen(this.q) : Promise.resolve();
   }
+
+  /** Claude Code does not tell its model about a server that is still starting. */
+  private serversLine: HookCallback = async () => {
+    if (Object.keys(this.start_?.mcp?.servers ?? {}).length === 0) return {};
+    const known = await Promise.race([this.q?.mcpServerStatus().catch(() => []), Bun.sleep(STATUS_MS)]);
+    const additionalContext = comingLine((known ?? []).filter(({ status }) => status === "pending").map(({ name }) => name));
+    return additionalContext ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } } : {};
+  };
 
   async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     if (!this.options.apiKey) return { lastMessage: "", failure: { kind: "signInExpired", message: NO_KEY } };
@@ -271,8 +283,10 @@ export class ClaudeEngine implements Engine {
       this.turn = turn;
       void this.opened.then(() => {
         if (this.turn !== turn) return;
-        if (turn.interrupted) this.finishTurn();
-        else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
+        if (turn.interrupted) {
+          callbacks.notTaken?.(text, true);
+          this.finishTurn();
+        } else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
       });
     });
   }

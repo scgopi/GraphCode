@@ -13,7 +13,7 @@ import Testing
 struct NodSmallLooksTests {
   private struct Picture {
     let rep: NSBitmapImageRep
-    private var scale: CGFloat { CGFloat(rep.pixelsWide) / rep.size.width }
+    var scale: CGFloat { CGFloat(rep.pixelsWide) / rep.size.width }
 
     /// How bright the brightest point is, from 0 to 1.
     func light(_ area: CGRect) -> CGFloat {
@@ -123,7 +123,8 @@ struct NodSmallLooksTests {
     let picture = try await draw("waiting-mail", CGSize(width: 940, height: 460), pane)
     let starts = picture.starts(
       CGRect(x: 0, y: 40, width: 940, height: 280), brighterThan: 0.45)
-    #expect(starts.count > 40)
+    // In points, as displays differ. The answer above alone has 13, and with the heading 25.
+    #expect(CGFloat(starts.count) / picture.scale > 30)
     // Some lines of points only touch the top or the tail of a later letter.
     #expect(starts.filter { $0 < 140 }.count * 3 > starts.count * 2)
   }

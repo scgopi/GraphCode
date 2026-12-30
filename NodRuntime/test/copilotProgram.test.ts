@@ -25,9 +25,11 @@ function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict,
   return { ...c, engine, model };
 }
 
+/** The script calls a server's tool at once, so its servers are up before the message. */
 async function go(c: ReturnType<typeof copilot>) {
-  await c.runtime.start("go");
-  await c.runtime.whenIdle();
+  await c.runtime.start();
+  await until(() => c.engine.serversComing.length === 0, 10_000);
+  await c.say("go");
   expect(c.of("failure")).toEqual([]);
 }
 
@@ -65,6 +67,56 @@ test.each(["a link", "a copy"])("the real Copilot has them once in a project ins
   await go(c);
   expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
 }, 30_000);
+
+describe("the real Copilot has them once, whether it finds ~/.claude/CLAUDE.md by itself or not,", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const { exitCode, stderr } = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+    if (exitCode !== 0) throw new Error(stderr.toString());
+  };
+  const kinds = ["no repository", "a repository", "a folder in a repository", "a worktree"] as const;
+  const places = ["in the home folder", "in the home folder, with ~/.claude as a link", "beside the place where the link ~/.claude leads to"] as const;
+
+  test.each(places.flatMap((place) => kinds.map((kind) => [place, kind] as const)))("in a project %s: %s", async (place, kind) => {
+    const [home, disk] = [folder("nod-home-"), folder("nod-disk-")];
+    const claude = place === "in the home folder" ? home : disk;
+    mkdirSync(join(claude, ".claude"));
+    if (claude === disk) symlinkSync(join(disk, ".claude"), join(home, ".claude"));
+    writeFileSync(join(claude, ".claude", "CLAUDE.md"), "MY OWN");
+    const project = join(place.startsWith("beside") ? disk : home, "work", "project");
+    const cwd = kind === "a folder in a repository" ? join(project, "sub") : kind === "a worktree" ? join(project, "..", "tree") : project;
+    mkdirSync(kind === "a worktree" ? project : cwd, { recursive: true });
+    if (kind !== "no repository") git(project, "init", "-q");
+    if (kind === "a worktree") {
+      git(project, "commit", "-q", "--allow-empty", "-m", "a");
+      git(project, "worktree", "add", "-q", cwd);
+    }
+    const c = copilot(["one"], undefined, undefined, { cwd, homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
+    expect(c.of("sessionStarted")[0]!.instructions).toEqual([{ path: join(home, ".claude", "CLAUDE.md") }]);
+  }, 30_000);
+
+  test("a project that only says one of their words somewhere does not take it away", async () => {
+    const [home, cwd] = [folder("nod-home-"), folder("nod-project-")];
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "Dutch");
+    writeFileSync(join(cwd, "AGENTS.md"), "Never write Dutch here.");
+    const c = copilot(["one"], undefined, undefined, { cwd, homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("Dutch")).toHaveLength(3);
+  }, 30_000);
+
+  test("in a home folder that is a repository", async () => {
+    const home = folder("nod-home-");
+    mkdirSync(join(home, ".claude"));
+    mkdirSync(join(home, "work"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    git(home, "init", "-q");
+    const c = copilot(["one"], undefined, undefined, { cwd: join(home, "work"), homePlace: { home, support: join(home, ".graphcode") } });
+    await go(c);
+    expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
+  }, 30_000);
+});
 
 /** A project's server on loopback with one tool, which may say of itself that it only reads. */
 function projectServer(readOnlyHint: boolean, name = "my server") {
@@ -606,21 +658,39 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
   });
 });
 
-describe("the real Copilot and a stop", () => {
+describe("the real Copilot and what is sent to it", () => {
   test("mail that comes during a turn is there once after a stop", async () => {
     const c = copilot([shell("touch x.txt")], undefined, { permission: () => undefined }, { settings: { editsInWorktree: "reviewHunks" } });
     await c.runtime.start("go");
     await until(() => c.of("permissionAsked").length === 1, 30_000);
     c.runtime.send("[graphcode] letter-1", "queue");
     c.runtime.send("[graphcode] letter-2", "steer");
-    await c.runtime.stop();
-    await c.runtime.whenIdle();
-    const asked = c.model.requests.length;
-    expect(c.of("queueChanged").at(-1)).toMatchObject({ forPerson: [{ text: "[graphcode] letter-1" }, { text: "[graphcode] letter-2" }], waitsBecause: "stopped" });
     expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    const asked = c.model.requests.length;
+    await c.runtime.stop();
+    await until(() => c.model.requests.length > asked, 30_000);
+    await c.runtime.whenIdle();
     await c.say("next");
-    expect(c.model.requests.length).toBeGreaterThan(asked);
     const last = JSON.stringify(c.model.requests.at(-1));
     expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+    expect(c.of("turnEnded").map(({ stopped }) => stopped === true)).toEqual([true, false, false]);
+  }, 60_000);
+
+  test("what is sent while it only writes goes out in one turn, in order, each once", async () => {
+    const c = copilot(["one", "two"]);
+    await c.runtime.start("go");
+    await until(() => c.of("turnStarted").length === 1, 30_000);
+    for (let n = 1; n <= 9; n++) c.runtime.send(n % 3 === 0 ? `letter-${n}` : `[graphcode] letter-${n}`, "steer");
+    await c.runtime.whenIdle();
+    expect(c.of("turnEnded")).toHaveLength(2);
+    expect([...JSON.stringify(c.model.requests.at(-1)).matchAll(/letter-\d/g)].map(([word]) => word)).toEqual(Array.from({ length: 9 }, (_, index) => `letter-${index + 1}`));
+  }, 60_000);
+
+  test("what is sent while a tool runs reaches the model in the same turn", async () => {
+    const c = copilot([shell("true"), "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue"), "allowOnce") }, { settings: { editsInWorktree: "reviewHunks" } });
+    await go(c);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["use tabs", "letter"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
   }, 60_000);
 });
