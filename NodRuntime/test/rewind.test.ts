@@ -378,6 +378,23 @@ describe("forks and side chats", () => {
   });
 });
 
+test("a system that refuses the handover leaves the chat as it was, and it is not tried again at once", async () => {
+  const steps: string[] = [];
+  let isThere = true;
+  const successor = { isThere: () => isThere, isReady: async () => true, take: () => void steps.push("take"), failed: () => void (steps.push("failed"), (isThere = false)) };
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  const it = chat(engine, { successor, onLeaving: async () => void steps.push("leaving"), onStaying: async () => void steps.push("staying") });
+  await it.runtime.start();
+  await it.say("one");
+  await it.say("two");
+  expect(steps).toEqual(["leaving", "close", "take", "failed", "staying"]);
+  expect(engine.turns).toEqual(["one", "two"]);
+  expect(engine.started?.resume).toBe("conv-1");
+  expect(it.all("sessionStarted").map(({ sameRun }) => sameRun)).toEqual([undefined, true]);
+  expect(it.all("failure")).toEqual([]);
+});
+
 describe("undoing a stopped turn", () => {
   async function stopped(setup: (cwd: string) => { file: string; after: string }, options = {}) {
     const engine = new FakeEngine();
