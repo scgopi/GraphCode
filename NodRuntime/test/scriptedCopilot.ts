@@ -62,7 +62,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
     return real;
   };
   const make = () => new CopilotEngine({ client });
-  const makeKeeping = () => new CopilotEngine({ client, keepsSignIns: true, cliPath: withoutKeychain(home) });
+  const makeKeeping = (keepsSignIns = true) => new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home) });
   return { make, makeKeeping, judged, requests, stop: () => server.stop(true) };
 }
 

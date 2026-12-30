@@ -98,8 +98,8 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
 
   test("where sign-ins are not kept, a later chat has none", async () => {
     const { server, model } = setUp(["hi", "hi"]);
-    await signedIn(model.make(), server.url);
-    const c = start(model.make(), server.url);
+    await signedIn(model.makeKeeping(false), server.url);
+    const c = start(model.makeKeeping(false), server.url);
     await c.go();
     expect(await c.status()).toBe("needs-auth");
   }, 60_000);
