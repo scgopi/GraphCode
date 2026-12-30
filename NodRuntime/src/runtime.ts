@@ -404,6 +404,8 @@ export class NodRuntime {
     this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
     this.options.times?.mark("programUp");
     this.conversationID = session.conversationID;
+    // It was not lost after all, so what was to be told of it is known there.
+    if (resume && !session.isNew && session.conversationID !== resume) this.note = this.note?.replace(TOLD_AS_LOST, "").trim() || undefined;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
@@ -800,6 +802,13 @@ export class NodRuntime {
     return parts.length > 0 ? `From Nod's own log:\n\n${parts.join("\n\n")}` : "";
   }
 
+  /** Whatever opened another conversation, its id is kept before anything is said in it. */
+  private keepConversation(): void {
+    const { openConversation, endMark } = this.options.engine;
+    if (!openConversation || openConversation === this.conversationID) return;
+    this.adopt({ conversationID: openConversation, model: this.model, isNew: endMark === undefined }, false);
+  }
+
   /** The engine opened another session, which counts its costs from nothing. */
   private adopt(session: EngineSession, resumed: boolean): void {
     const { engine, log, presence, nodeID, cwd } = this.options;
@@ -1078,6 +1087,7 @@ export class NodRuntime {
     if (engine.wake) await this.wakeEngine();
     const approvalProblem = await this.matchApprovals(true);
     if (this.closed) return;
+    this.keepConversation();
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
     this.opening = undefined;
@@ -2038,6 +2048,8 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
     clearTimeout(timer);
   }
 }
+
+const TOLD_AS_LOST = /\[graphcode\] The conversation of this chat was lost\. What was said, oldest first:\n\n<earlier>\n[\s\S]*\n<\/earlier>/;
 
 function isUnknownConversation(error: unknown, conversationID: string): boolean {
   return error instanceof ConversationLost || (error instanceof Error && error.message.includes(`Session not found: ${conversationID}`));

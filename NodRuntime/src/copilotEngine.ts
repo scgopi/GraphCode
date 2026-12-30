@@ -157,6 +157,10 @@ export class CopilotEngine implements Engine {
     return { conversationID: this.session!.sessionId, model: this.model };
   }
 
+  get openConversation(): string | undefined {
+    return this.session?.sessionId;
+  }
+
   private use(session: CopilotSession): void {
     this.session = session;
     this.toolServers?.close();

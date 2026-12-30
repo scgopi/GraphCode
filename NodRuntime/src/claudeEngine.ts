@@ -204,6 +204,10 @@ export class ClaudeEngine implements Engine {
     return this.rewind(EMPTY);
   }
 
+  get openConversation(): string {
+    return this.conversationID;
+  }
+
   private environment() {
     return claudeEnvironment(this.options.apiKey ?? "", this.options.configDir, process.env, this.options.baseURL);
   }

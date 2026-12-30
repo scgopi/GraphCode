@@ -15,6 +15,7 @@ import { stopProcessesSince } from "./processes";
 import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
 import { temporaryEnvironment } from "./temporaryFolder";
+import { conversationOf } from "./codexFiles";
 import { summarizeResult } from "./tools";
 
 type Params = Record<string, any>;
@@ -216,9 +217,13 @@ export class CodexEngine extends InstalledEngine {
       return session;
     } catch (error) {
       // Codex keeps no conversation that nobody has written in yet.
-      const isUnused = this.isLost(error) && !this.endMark && !mark;
-      if (!isUnused) throw error;
-      return this.begin();
+      if (!this.isLost(error)) throw error;
+      const last = this.endMark ?? mark;
+      if (!last) return this.begin();
+      // Until 0.1.94-beta9 Nod could keep the id of another, empty conversation.
+      const found = conversationOf(last, this.home);
+      if (!found || found === threadId) throw error;
+      return this.resume(found, last);
     }
   }
 

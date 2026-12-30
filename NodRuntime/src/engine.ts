@@ -208,6 +208,8 @@ export interface Engine {
   readonly isReady?: boolean;
   /** Runs one turn to its end. Only one turn runs at a time. */
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  /** The conversation the next turn goes into, once one is open. */
+  readonly openConversation?: string;
   /** Where the conversation stood before the newest turn, and where it stands now, when known. */
   readonly mark?: string;
   readonly endMark?: string;

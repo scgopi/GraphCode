@@ -218,6 +218,10 @@ export abstract class InstalledEngine implements Engine {
     return this.isOpen;
   }
 
+  get openConversation(): string | undefined {
+    return this.isOpen ? this.start_.resume : undefined;
+  }
+
   async stopHelpers(): Promise<void> {}
 
   async start(start: EngineStart): Promise<EngineSession> {
@@ -247,9 +251,10 @@ export abstract class InstalledEngine implements Engine {
   }
 
   /** For what needs the program outside a turn. */
-  protected async ready(): Promise<void> {
-    await this.wake();
+  protected async ready(): Promise<EngineSession | undefined> {
+    const session = await this.wake();
     if (!this.isOpen) throw new EngineStop(this.failure ?? { kind: "engineError", message: `${programs[this.kind].name} is not running.` });
+    return session;
   }
 
   private async wakeUp(): Promise<EngineSession | undefined> {
@@ -273,15 +278,17 @@ export abstract class InstalledEngine implements Engine {
   async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
     await this.waking;
     if (this.start_.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
-    if (this.isOpen) await this.openAgain();
-    return undefined;
+    if (!this.isOpen) return undefined;
+    const before = this.start_.resume;
+    const session = await this.openAgain();
+    return session?.conversationID === before ? undefined : session;
   }
 
-  protected async openAgain(): Promise<void> {
+  protected async openAgain(): Promise<EngineSession | undefined> {
     this.start_.resumeMark = this.endMark;
     this.lost();
     await this.shut();
-    await this.wake();
+    return this.wake();
   }
 
   /** The program ended by itself: the next message starts it again, in the same conversation. */
