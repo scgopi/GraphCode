@@ -202,7 +202,9 @@ public struct NodModelDesk {
         ? start.model
         : NodModelCatalog.model(of: NodPick(engine: engine, model: nil), for: wish.loopType)
     }
-    if let tier = ModelTier(rawValue: id) { return NodModelCatalog.model(for: tier, engine: engine) }
+    if let tier = ModelTier(rawValue: id) {
+      return NodModelCatalog.model(for: tier, engine: engine)
+    }
     if let model = NodModelCatalog.model(id: id, engine: engine) { return model }
     let ids = NodModelCatalog.models(for: engine).map(\.id).joined(separator: ", ")
     var reason = "\(engine.displayName) has no model \(id) here. Possible: \(ids)"
