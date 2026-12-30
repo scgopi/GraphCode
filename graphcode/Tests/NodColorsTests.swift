@@ -45,6 +45,15 @@ struct NodColorsTests {
     }
   }
 
+  /// An answer is read for longer than anything else here, and bold words in it still stand out.
+  @Test
+  func answersAreBright() throws {
+    let answer = try contrast(NSColor(Palette.textBody), NSColor(Palette.surfaceGround))
+    let bold = try contrast(NSColor(Palette.textStrong), NSColor(Palette.surfaceGround))
+    #expect(answer >= 15)
+    #expect(bold >= answer + 2)
+  }
+
   /// WCAG 2 asks 3 to 1 of a line that says where the keyboard is.
   @Test
   func theKeyboardCanBeFound() throws {
