@@ -120,7 +120,9 @@ enum NodEngineOffers {
           models: NodModelCatalog.models(for: engine),
           plan: engine == .copilotSDK ? copilotPlan : [],
           account: engine == .copilotSDK
-            ? NodModelCatalog.account(NodModelCatalog.discoveredCopilotModels) : nil,
+            ? NodModelCatalog.account(
+              NodModelCatalog.discoveredCopilotModels,
+              switchedOff: NodModelCatalog.unavailableCopilotModels) : nil,
           newModels: engine == .copilotSDK ? newCopilotModels : [],
           unavailable: engine == .copilotSDK ? NodModelCatalog.unavailableCopilotModels : [])
       }

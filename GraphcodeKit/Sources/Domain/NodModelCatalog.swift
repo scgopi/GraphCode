@@ -139,8 +139,10 @@ public enum NodModelCatalog {
 
   /// The ids in an account's list, or `nil` when it says nothing: for some accounts Copilot names
   /// only Auto, whatever they can use.
-  public static func account(_ models: [NodModel]) -> Set<String>? {
-    models.contains { $0.id != "auto" } ? Set(models.map(\.id)) : nil
+  public static func account(
+    _ models: [NodModel], switchedOff: [NodModel] = []
+  ) -> Set<String>? {
+    models.contains { $0.id != "auto" } || !switchedOff.isEmpty ? Set(models.map(\.id)) : nil
   }
 
   /// Models Claude Code reported, which only add levels to the built-in ones.
@@ -174,8 +176,19 @@ public enum NodModelCatalog {
     return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.models ?? [])
   }
 
+  /// Takes up what `graphcode-nod --list-models` printed for Copilot, unless it names no model.
+  @discardableResult
+  public static func takeUpCopilotModels(from data: Data) -> [NodModel] {
+    let models = listedModels(from: data)
+    if !models.isEmpty {
+      discoveredCopilotModels = models
+      unavailableCopilotModels = unavailableModels(from: data)
+    }
+    return models
+  }
+
   /// Those `graphcode-nod --list-models` named apart. Nod runs Auto by itself.
-  public static func unavailableModels(from data: Data) -> [NodModel] {
+  static func unavailableModels(from data: Data) -> [NodModel] {
     struct Listing: Decodable { var unavailable: [Listed]? }
     return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.unavailable ?? [])
       .filter { $0.id != "auto" }

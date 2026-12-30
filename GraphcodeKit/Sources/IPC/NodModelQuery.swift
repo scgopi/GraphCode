@@ -30,6 +30,8 @@ public struct NodModelAnswer: Codable, Equatable, Sendable {
     /// `nil` while nobody has looked.
     public var isSignedIn: Bool?
     public var models: [Model]
+    /// Those the person's account has switched off. Absent from daemons up to 0.1.94-beta8.
+    public var switchedOff: [Model]?
   }
 
   public struct Model: Codable, Equatable, Sendable {

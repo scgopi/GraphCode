@@ -156,6 +156,48 @@ struct NodCopilotUnavailableTests {
   }
 
   @Test
+  func theCommandLineSaysThatItIsSwitchedOff() throws {
+    try withLists(listing) {
+      let desk = NodModelDesk(
+        settings: NodSettings(), engines: [.claudeAgentSDK, .copilotSDK], signIns: [:])
+      let refused = desk.answer(NodWish(provider: "copilot", model: "o-off", loopType: .goalBased))
+      #expect(refused.pick == nil)
+      #expect(refused.refusal?.hasPrefix("o-off is switched off for your Copilot account.") == true)
+      let copilot = try #require(refused.providers.last)
+      #expect(!copilot.models.contains { $0.id == "o-off" })
+      #expect(copilot.switchedOff?.map(\.id) == ["o-off"])
+      #expect(refused.providers.first?.switchedOff == nil)
+      #expect(
+        GraphcodeCommand.render(refused).hasSuffix("\n  o-off  (switched off for your account)"))
+    }
+  }
+
+  /// Copilot names only Auto for some accounts whatever they can use, but not when it also names
+  /// what is switched off.
+  @Test
+  func withEverythingSwitchedOffOnlyAutoIsLeft() throws {
+    let all = #"{"models":[{"id":"auto","name":"Auto"}],"unavailable":[{"id":"o-off","name":"O"}]}"#
+    try withLists(Data(all.utf8)) {
+      let offer = try #require(
+        NodEngineOffers.offers([.copilotSDK], programs: [:], isSignedIn: { _ in true }).first)
+      #expect(offer.account == ["auto"])
+      let picker = NodModelPicker(
+        facts: NodPickerFacts(
+          offers: [offer], engine: .copilotSDK, model: "auto", modelName: "Auto"))
+      #expect(ids(picker.rows) == ["auto", "o-off"])
+    }
+  }
+
+  @Test
+  func anAnswerWithoutModelsLeavesTheListAsItWas() throws {
+    try withLists(listing) {
+      let none = #"{"models":[],"unavailable":[{"id":"o-next","name":"O Next"}]}"#
+      #expect(NodModelCatalog.takeUpCopilotModels(from: Data(none.utf8)).isEmpty)
+      #expect(NodModelCatalog.unavailableCopilotModels.map(\.id) == ["o-off"])
+    }
+  }
+
+  @Test
   func aListWithoutThemTakesThemBack() throws {
     try withLists(listing) {
       try withLists(Data(#"{"models":[{"id":"o-off","name":"O Off"}]}"#.utf8)) {

@@ -13,6 +13,12 @@ struct NodModelChoiceTests {
       signIns: signIns)
   }
 
+  static func answerWithOneSwitchedOff(_ wish: NodWish? = nil) -> NodModelAnswer {
+    var answer = desk().answer(wish)
+    answer.providers[1].switchedOff = [.init(id: "o-off", name: "O Off")]
+    return answer
+  }
+
   private func create(_ options: String...) throws -> (NodeDraft, NodWish?) {
     NodAvailabilityTests.letTasksDecide
     let command = try NodRuntimeLocator.$rampHere.withValue(true) {

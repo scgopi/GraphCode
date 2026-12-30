@@ -973,8 +973,12 @@ extension GraphcodeCommand {
         let levels = model.levels.map { $0.isEmpty ? "" : "  [\($0.joined(separator: " "))]" }
         return "  \(model.id)\(levels ?? "")"
       }
-      return (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"] + models)
-        .joined(separator: "\n")
+      let switchedOff = (provider.switchedOff ?? []).map {
+        "  \($0.id)  (switched off for your account)"
+      }
+      return
+        (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"] + models
+        + switchedOff).joined(separator: "\n")
     }.joined(separator: "\n")
   }
 
