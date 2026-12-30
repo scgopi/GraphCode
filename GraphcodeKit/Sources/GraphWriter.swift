@@ -34,16 +34,24 @@ public final class GraphWriter: @unchecked Sendable {
   private var repeatIsScheduled = false
   private var pause: Duration
   private let pauses: ClosedRange<Duration>
-  private let mayRepeat: @Sendable (String) -> Bool
+  private let right: @Sendable (String) -> Right
   private let report: @Sendable (String) -> Void
   private let write: @Sendable (LoopGraph, Bool) -> Bool
 
-  /// `mayRepeat` is asked before a failed save is repeated: the file of a project that has
-  /// gone to another machine is no longer this one's to write.
+  /// Whether a save that failed may still be written.
+  public enum Right: Sendable {
+    case mine
+    /// Another machine runs the project: its file is newer, and the save is dropped.
+    case gone
+    /// Nobody can tell just now. The save is kept, not written, and asked about again.
+    case unknown
+  }
+
+  /// `right` is asked when a save fails and before it is repeated.
   public convenience init(
-    persistence: ProjectPersistence, mayRepeat: @escaping @Sendable (String) -> Bool = { _ in true }
+    persistence: ProjectPersistence, right: @escaping @Sendable (String) -> Right = { _ in .mine }
   ) {
-    self.init(persistence: persistence, mayRepeat: mayRepeat) {
+    self.init(persistence: persistence, right: right) {
       persistence.saveGraph($0, durably: $1)
     }
   }
@@ -51,14 +59,14 @@ public final class GraphWriter: @unchecked Sendable {
   /// `write` stands in for the save itself, so a test can hold it back.
   init(
     persistence: ProjectPersistence, pauses: ClosedRange<Duration> = .seconds(1)...(.seconds(60)),
-    mayRepeat: @escaping @Sendable (String) -> Bool = { _ in true },
+    right: @escaping @Sendable (String) -> Right = { _ in .mine },
     report: @escaping @Sendable (String) -> Void = { DaemonLog.shared.record($0) },
     write: @escaping @Sendable (LoopGraph, Bool) -> Bool
   ) {
     self.persistence = persistence
     self.pauses = pauses
     pause = pauses.lowerBound
-    self.mayRepeat = mayRepeat
+    self.right = right
     self.report = report
     self.write = write
   }
@@ -158,10 +166,11 @@ public final class GraphWriter: @unchecked Sendable {
 
   private func queueFailed() {
     let paths = lock.withLock { Array(failed.keys) }
-    let refused = Set(paths.filter { !mayRepeat($0) })
+    let rights = paths.map(right)
     lock.withLock {
-      for path in paths where pending[path] == nil {
-        if refused.contains(path) { failed[path] = nil } else { pending[path] = failed[path] }
+      for (path, right) in zip(paths, rights) {
+        if right == .gone { failed[path] = nil }
+        if right == .mine, pending[path] == nil { pending[path] = failed[path] }
       }
     }
   }
@@ -201,10 +210,11 @@ public final class GraphWriter: @unchecked Sendable {
       writing = save.graph
       lock.unlock()
       let saved = write(save.graph, save.isDurable)
+      let isKept = !saved && right(path) != .gone
       lock.lock()
       writing = nil
       let hadFailed = failed[path] != nil
-      failed[path] = saved ? nil : Save(graph: save.graph, isDurable: save.isDurable)
+      failed[path] = isKept ? Save(graph: save.graph, isDurable: save.isDurable) : nil
       lock.unlock()
       if saved == hadFailed { report(saved ? "graph-save-recovered" : "graph-save-failed") }
       for completion in save.waiting { completion(saved) }

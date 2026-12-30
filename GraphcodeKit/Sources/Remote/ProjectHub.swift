@@ -85,8 +85,12 @@ actor ProjectHub {
 
   /// `path` as `ProjectRegistry.canonicalize` spells it. Reads the list, so that a handover
   /// counts from the moment it is written down.
-  nonisolated func owner(of path: String) -> Owner {
-    guard RemoteProjectLocation.parse(projectPath: path) != nil, hasList else { return .mac }
+  nonisolated func owner(of path: String) -> Owner { Self.owner(of: path, in: list) }
+
+  static func owner(of path: String, in list: DelegatedProjects) -> Owner {
+    guard RemoteProjectLocation.parse(projectPath: path) != nil,
+      FileManager.default.fileExists(atPath: list.fileURL.path)
+    else { return .mac }
     guard let projects = try? list.read() else { return .unknown }
     return projects.contains { $0.macName == path } ? .host : .mac
   }

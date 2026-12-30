@@ -236,7 +236,14 @@ public actor ProjectRegistry {
       // macOS Foundation names are unverified, so macOS behavior is unchanged.
       persistence.sweepAbandonedTempFiles()
     #endif
-    writer = GraphWriter(persistence: persistence) { [ownership] in ownership.refusal($0) == nil }
+    let delegated = DelegatedProjects(directory: persistenceDirectory)
+    writer = GraphWriter(persistence: persistence) { [ownership] path in
+      switch ProjectHub.owner(of: path, in: delegated) {
+      case .mac: return ownership.right(toWrite: path)
+      case .host: return .gone
+      case .unknown: return .unknown
+      }
+    }
     hostedGraphs = HostedGraphs(directory: persistenceDirectory)
     self.persistsSynchronously = persistsSynchronously
     quickChatStore = QuickChatStore(baseDirectory: persistenceDirectory)
@@ -2339,6 +2346,8 @@ public actor ProjectRegistry {
     }
     await handoverDesk.bringNod()
     for path in now.returned {
+      // What the host left in the file is newer.
+      writer.dropFailed(path: path)
       // Loading a remote project dials its host.
       Task { await self.takeBack(path) }
     }
@@ -2410,7 +2419,7 @@ public actor ProjectRegistry {
   private func letGo(_ path: String) async {
     guard let store = stores.removeValue(forKey: path) else { return }
     letGoPaths.insert(path)
-    writer.dropFailed(path: path)
+    if ownership.right(toWrite: path) == .gone { writer.dropFailed(path: path) }
     invalidateTransfer(path)
     for id in clients(of: path) { await store.removeConnection(id) }
     Task { await store.finishQueuedCommands() }
