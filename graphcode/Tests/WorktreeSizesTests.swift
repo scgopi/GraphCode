@@ -10,7 +10,7 @@ import Testing
 struct WorktreeSizesTests {
   private static let count = 137
 
-  private func folder(_ name: String) throws -> URL {
+  fileprivate func folder(_ name: String) throws -> URL {
     let folder = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(name)-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -46,7 +46,8 @@ struct WorktreeSizesTests {
 
   @MainActor
   private func store(
-    _ path: String, open: Bool, sizes: WorktreeSizes, measured: LockIsolated<[String]>
+    _ path: String, open: Bool, sizes: WorktreeSizes, measured: LockIsolated<[String]>,
+    facts: WorktreeFacts = WorktreeFacts(), known: LockIsolated<[Set<String>]> = LockIsolated([])
   ) -> TestStoreOf<AppFeature> {
     let all = worktrees(of: path)
     let store = TestStore(
@@ -56,7 +57,15 @@ struct WorktreeSizesTests {
       AppFeature()
     } withDependencies: {
       $0.worktreeSizes = sizes
-      $0.gitClient.inspectWorktrees = { _ in all }
+      $0.worktreeFacts = facts
+      $0.gitClient.inspectWorktrees = { _ in
+        known.withValue { $0.append([]) }
+        return all
+      }
+      $0.gitClient.inspectWorktreesReusing = { _, kept in
+        known.withValue { $0.append(Set(kept.keys)) }
+        return all
+      }
       $0.gitClient.worktreeSizeBytes = { path in
         measured.withValue { $0.append(path) }
         return 1000
@@ -77,13 +86,18 @@ struct WorktreeSizesTests {
     let measured = LockIsolated<[String]>([])
     let sizes = WorktreeSizes()
     for each in all { sizes.keep(10, for: each.ref.worktreePath, begun: Date()) }
-    let store = store(path, open: true, sizes: sizes, measured: measured)
+    let facts = WorktreeFacts()
+    let known = LockIsolated<[Set<String>]>([])
+    facts.keep(all, for: path)
+    let store = store(
+      path, open: true, sizes: sizes, measured: measured, facts: facts, known: known)
 
     await store.send(.daemonEvent(.graphChanged(graph(path, bound: [all[5].ref]))))
     await store.skipReceivedActions()
     await store.finish()
 
     #expect(measured.value == [all[5].ref.worktreePath])
+    #expect(known.value == [Set(all.map(\.ref.worktreePath)).subtracting(measured.value)])
     #expect(store.state.worktreeStats[path]?.total == Self.count)
     #expect(store.state.worktreeStats[path]?.totalBytes == Int64(10 * (Self.count - 1) + 1000))
   }
@@ -201,6 +215,42 @@ struct WorktreeSizesTests {
     #expect(windows.map { $0.total(keys) } == [3, 3])
   }
 
+  @Test
+  func gitIsAskedOnlyAboutTheWorktreesThatAreNotKnown() async throws {
+    let root = try folder("asked")
+    func git(_ arguments: String...) throws {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+      process.arguments =
+        ["-C", root.path, "-c", "user.name=t", "-c", "user.email=t@example.com"] + arguments
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      try process.run()
+      process.waitUntilExit()
+      #expect(process.terminationStatus == 0)
+    }
+    try git("init", "-b", "main")
+    try git("commit", "--allow-empty", "-m", "first")
+    for name in ["one", "two"] { try git("worktree", "add", "-b", name, "trees/\(name)") }
+    let before = try await GitClient.liveValue.inspectWorktrees(root.path)
+    #expect(before.map(\.facts.dirtyFileCount) == [0, 0])
+    for each in before {
+      try Data("x".utf8).write(
+        to: URL(fileURLWithPath: each.ref.worktreePath).appendingPathComponent("new"))
+    }
+    try git("worktree", "lock", "trees/one")
+
+    let one = try #require(before.first { $0.ref.branch == "one" })
+    let after = try await GitClient.liveValue.inspectWorktreesReusing(
+      root.path, [one.ref.worktreePath: one.facts])
+    let facts = Dictionary(uniqueKeysWithValues: after.map { ($0.ref.branch, $0.facts) })
+    #expect(facts["one"]?.dirtyFileCount == 0)
+    #expect(facts["one"]?.locked == true)
+    #expect(facts["two"]?.dirtyFileCount == 1)
+  }
+}
+
+extension WorktreeSizesTests {
   @Test
   func theSameFolderOnAHostIsAnotherWorktree() {
     let host = RemoteProjectLocation(user: "me", host: "box", port: 2222, remotePath: "/repo")

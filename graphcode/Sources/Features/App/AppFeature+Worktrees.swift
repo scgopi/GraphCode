@@ -83,6 +83,7 @@ struct AppWorktreesReducer: Reducer {
   @Dependency(\.remoteGitClient) var remoteGitClient
   @Dependency(\.worktreePolicyClient) var worktreePolicyClient
   @Dependency(\.worktreeSizes) var worktreeSizes
+  @Dependency(\.worktreeFacts) var worktreeFacts
 
   var body: some Reducer<AppFeature.State, AppFeature.Action> {
     Reduce { state, action in
@@ -356,20 +357,25 @@ extension AppWorktreesReducer {
     return effects.isEmpty ? .none : .merge(effects)
   }
 
+  /// With `changed`, git and the disk are asked about those worktrees only.
   private func reloadStats(
     _ path: String, nodes: [LoopNode], changed: Set<String> = []
   ) -> Effect<AppFeature.Action> {
-    .run { [gitClient, remoteGitClient, worktreeSizes] send in
+    .run { [gitClient, remoteGitClient, worktreeSizes, worktreeFacts] send in
       let location = RemoteProjectLocation.parse(projectPath: path)
       worktreeSizes.markChanged(Set(changed.map { WorktreeSizes.key($0, on: location) }))
-      let inspections: [WorktreeInspection]
-      if let location {
-        guard let result = try? await remoteGitClient.inspectWorktrees(location) else { return }
-        inspections = result
-      } else {
-        guard let result = try? await gitClient.inspectWorktrees(path) else { return }
-        inspections = result
+      worktreeFacts.forget(changed, of: path)
+      let kept = changed.isEmpty ? [:] : worktreeFacts.kept(for: path)
+      let result: [WorktreeInspection]?
+      switch (location, kept.isEmpty) {
+      case (let location?, true): result = try? await remoteGitClient.inspectWorktrees(location)
+      case (let location?, false):
+        result = try? await remoteGitClient.inspectWorktreesReusing(location, kept)
+      case (nil, true): result = try? await gitClient.inspectWorktrees(path)
+      case (nil, false): result = try? await gitClient.inspectWorktreesReusing(path, kept)
       }
+      guard let inspections = result, !Task.isCancelled else { return }
+      worktreeFacts.keep(inspections, for: path)
       let assessments = WorktreeSweepFeature.assessments(inspections, nodes: nodes)
       let paths = Dictionary(
         assessments.filter { !$0.facts.prunable }.map {

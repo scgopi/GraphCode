@@ -15,6 +15,10 @@ struct RemoteGitClient: Sendable {
   /// `inspectWorktrees`, but each git command is an SSH round trip.
   var inspectWorktrees:
     @Sendable (_ location: RemoteProjectLocation) async throws -> [WorktreeInspection]
+  /// The same, but asks git only about worktrees that `kept` does not know, by their path.
+  var inspectWorktreesReusing:
+    @Sendable (_ location: RemoteProjectLocation, _ kept: [String: WorktreeGitFacts])
+      async throws -> [WorktreeInspection] = { _, _ in [] }
   /// One worktree's on-disk size, run as `du -sk` over SSH.
   var worktreeSizeBytes:
     @Sendable (_ location: RemoteProjectLocation, _ worktreePath: String) async
@@ -35,40 +39,8 @@ struct RemoteGitClient: Sendable {
 
 extension RemoteGitClient: DependencyKey {
   static let liveValue = RemoteGitClient(
-    inspectWorktrees: { location in
-      let listCommand = GitLook.plainCommand(
-        ["worktree", "list", "--porcelain"], in: location.remotePath)
-      let output = try await runSSH(location, listCommand)
-      let repositoryPath = await canonicalRepositoryPath(location)
-      let blocks = parseWorktreeBlocks(output)
-        .filter { RemoteProjectLocation.normalizedPath($0.path) != repositoryPath }
-      let defaultBranch = await discoverDefaultBranch(location)
-      let bases = await remoteLandingBases(defaultBranch, location: location)
-      var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
-      await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
-        var next = 0
-        func submit() {
-          guard next < blocks.count else { return }
-          let index = next
-          let block = blocks[index]
-          next += 1
-          group.addTask {
-            let ref = WorktreeRef(
-              id: block.branch ?? block.path, repositoryPath: location.projectPath,
-              worktreePath: block.path, branch: block.branch ?? "")
-            let facts = await remoteGitFacts(
-              for: block, defaultBranch: defaultBranch, bases: bases, location: location)
-            return (index, WorktreeInspection(ref: ref, facts: facts))
-          }
-        }
-        for _ in 0..<min(6, blocks.count) { submit() }
-        for await result in group {
-          if let (index, inspection) = result { inspections[index] = inspection }
-          submit()
-        }
-      }
-      return inspections.compactMap { $0 }
-    },
+    inspectWorktrees: { try await inspect($0, reusing: [:]) },
+    inspectWorktreesReusing: { try await inspect($0, reusing: $1) },
     worktreeSizeBytes: { location, worktreePath in
       let quoted = RemoteProjectLocation.shellQuoted
       let command = "du -sk \(quoted(worktreePath))"
@@ -130,6 +102,47 @@ extension DependencyValues {
 }
 
 // MARK: - SSH command execution
+
+private func inspect(
+  _ location: RemoteProjectLocation, reusing kept: [String: WorktreeGitFacts]
+) async throws -> [WorktreeInspection] {
+  let listCommand = GitLook.plainCommand(
+    ["worktree", "list", "--porcelain"], in: location.remotePath)
+  let output = try await runSSH(location, listCommand)
+  let repositoryPath = await canonicalRepositoryPath(location)
+  let blocks = parseWorktreeBlocks(output)
+    .filter { RemoteProjectLocation.normalizedPath($0.path) != repositoryPath }
+  let defaultBranch = await discoverDefaultBranch(location)
+  let bases = await remoteLandingBases(defaultBranch, location: location)
+  var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
+  await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
+    var next = 0
+    func submit() {
+      guard next < blocks.count else { return }
+      let index = next
+      let block = blocks[index]
+      next += 1
+      group.addTask {
+        let ref = WorktreeRef(
+          id: block.branch ?? block.path, repositoryPath: location.projectPath,
+          worktreePath: block.path, branch: block.branch ?? "")
+        if let kept = kept[block.path]?.stillHolding(prunable: block.prunable, locked: block.locked)
+        {
+          return (index, WorktreeInspection(ref: ref, facts: kept))
+        }
+        let facts = await remoteGitFacts(
+          for: block, defaultBranch: defaultBranch, bases: bases, location: location)
+        return (index, WorktreeInspection(ref: ref, facts: facts))
+      }
+    }
+    for _ in 0..<min(6, blocks.count) { submit() }
+    for await result in group {
+      if let (index, inspection) = result { inspections[index] = inspection }
+      submit()
+    }
+  }
+  return inspections.compactMap { $0 }
+}
 
 extension RemoteGitClient {
   /// Through `sh`, because the login shell of a host may be one that does not split words.

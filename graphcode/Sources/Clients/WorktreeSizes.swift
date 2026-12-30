@@ -127,6 +127,33 @@ final class WorktreeSizes: Sendable {
   }
 }
 
+/// What git last said about each folder's worktrees, while the app runs. Only for the counts:
+/// whatever removes a worktree asks git again.
+final class WorktreeFacts: Sendable {
+  private let folders = OSAllocatedUnfairLock(initialState: [String: [String: WorktreeGitFacts]]())
+
+  func kept(for projectPath: String) -> [String: WorktreeGitFacts] {
+    folders.withLock { $0[projectPath] ?? [:] }
+  }
+
+  func keep(_ inspections: [WorktreeInspection], for projectPath: String) {
+    let facts = Dictionary(
+      inspections.map { ($0.ref.worktreePath, $0.facts) }, uniquingKeysWith: { first, _ in first })
+    folders.withLock { $0[projectPath] = facts }
+  }
+
+  func forget(_ worktreePaths: Set<String>, of projectPath: String) {
+    folders.withLock { folders in
+      for path in worktreePaths { folders[projectPath]?[path] = nil }
+    }
+  }
+}
+
+extension WorktreeFacts: DependencyKey {
+  static let liveValue = WorktreeFacts()
+  static var testValue: WorktreeFacts { WorktreeFacts() }
+}
+
 extension WorktreeSizes: DependencyKey {
   /// In the caches, not in a workspace's own folder: workspaces share worktrees.
   static let liveValue = WorktreeSizes(
@@ -153,6 +180,11 @@ extension WorktreeSizes: DependencyKey {
 }
 
 extension DependencyValues {
+  var worktreeFacts: WorktreeFacts {
+    get { self[WorktreeFacts.self] }
+    set { self[WorktreeFacts.self] = newValue }
+  }
+
   var worktreeSizes: WorktreeSizes {
     get { self[WorktreeSizes.self] }
     set { self[WorktreeSizes.self] = newValue }
