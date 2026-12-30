@@ -70,8 +70,10 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
 - `graphcode-nod --program` prints which Nod this is: a name made from its sources, the same for
-  the Mac and Linux builds of one release. A chat goes on with the program it was started with, also when a newer
-  one has taken its place on the disk.
+  the Mac and Linux builds of one release. When a newer one has taken its
+  place on the disk, a chat goes over to it between two turns, in the same process.
+- `--check`, with the arguments of a chat, starts nothing. It prints the same name once the program runs and
+  takes these arguments. A chat asks this of the newer one before it goes over.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
