@@ -358,8 +358,6 @@ struct NodStatesRenderTests {
           tableState: { _ in .constant(NodTableState()) }, onAddToMain: {}, onAskOnSide: {},
           onFork: {})
       }
-      NodWordsDivider(
-        text: "Turns 1 to 38 shortened, 09:20 to 10:31", action: ("Show originals", {}))
       NodWordsDivider(text: "Yesterday")
       NodWordsDivider(text: "New since you left, 14:02", isStrong: true)
     }
@@ -387,7 +385,7 @@ extension NodStatesRenderTests {
         + "```swift\nlet works = true\n```", turn: 1, id: "m1")
     chat.endTurn(1)
     let input = NodRowInput(
-      transcript: chat.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: chat.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     search.open(input)
     search.query = "works"
@@ -403,7 +401,7 @@ extension NodStatesRenderTests {
       NodSearchBar(search: search, isNarrow: false, onClose: {})
       NodMessageList(
         input: NodRowInput(
-          transcript: chat.transcript, showsCompacted: false, folds: store.folds,
+          transcript: chat.transcript, folds: store.folds,
           hasAfterTurn: false, style: NodMarkdownStyle()),
         slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
       ) {
@@ -471,7 +469,7 @@ extension NodStatesRenderTests {
     list.hovered = part
     let view = NodMessageList(
       input: NodRowInput(
-        transcript: chat.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: chat.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle()),
       slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
     ) {

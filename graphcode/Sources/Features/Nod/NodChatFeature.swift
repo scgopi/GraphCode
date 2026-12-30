@@ -55,7 +55,6 @@ struct NodChatFeature {
 
     /// What a person opened or folded by hand, which then stays that way.
     var folds: [String: Bool] = [:]
-    var isCompactedExpanded = false
     var isGoalExpanded = false
     var forkMenuMessageID: String?
     var commentingHunkID: String?
@@ -107,7 +106,6 @@ struct NodChatFeature {
     var isMenuDismissed = false
     /// A failure's card that was put away; the next failure shows again.
     var dismissedFailure: NodEvent.Failure?
-    var isContextNoticeDismissed = false
     /// Whether the engine has something to sign in with. Asked once, for a new chat.
     var isSignedIn = true
     /// The sign-in screen covers the chat until it is done or put off.
@@ -173,7 +171,6 @@ struct NodChatFeature {
     case modelMenu(NodModelMenuAction)
 
     case foldChanged(id: String, isOpen: Bool)
-    case compactedToggled
     case goalHeaderToggled
     case openInShellTabTapped(command: String)
     case hunkDecided(hunkID: String, NodHunkDecision)
@@ -189,7 +186,6 @@ struct NodChatFeature {
     /// `steps` are the plan as the human left it; nil runs it as Nod proposed it.
     case runPlanTapped(planID: String, mode: NodCommand.RunPlan.Mode, steps: [NodPlanStep]? = nil)
     case sendDraftTapped(draftID: String, text: String)
-    case compactNowTapped
     case signInTapped
     case settingsTapped
     case raiseCapTapped
@@ -264,9 +260,6 @@ struct NodChatFeature {
           ? []
           : NodAnnouncer.announcements(
             before: state.transcript, after: transcript, records: records)
-        if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
-          state.isContextNoticeDismissed = false
-        }
         // An older Nod numbers its asks from the start in each run: nothing chosen may meet another.
         let isNewRun = transcript.runs != state.transcript.runs
         if isNewRun {
@@ -374,10 +367,6 @@ struct NodChatFeature {
         state.folds[id] = isOpen
         return .none
 
-      case .compactedToggled:
-        state.isCompactedExpanded.toggle()
-        return .none
-
       case .goalHeaderToggled:
         state.isGoalExpanded.toggle()
         return .none
@@ -422,9 +411,6 @@ struct NodChatFeature {
 
       case .sendDraftTapped(let draftID, let text):
         return sendDraft(&state, draftID, text)
-
-      case .compactNowTapped:
-        return command(.compact, state)
 
       case .continueTapped, .noticeDismissed, .signInChecked, .signInDeferred, .signedIn,
         .signInTapped, .settingsTapped:
@@ -551,8 +537,6 @@ extension NodChatFeature {
     case .noticeDismissed:
       if let failure = state.transcript.failure {
         state.dismissedFailure = failure
-      } else {
-        state.isContextNoticeDismissed = true
       }
       return .none
 
@@ -679,8 +663,6 @@ extension NodChatFeature {
 }
 
 extension NodTranscript {
-  fileprivate var hasCompacted: Bool { turns.contains(where: \.isCompacted) }
-
   func ask(id: String) -> NodEvent.PermissionAsked? { permission { $0.ask.askID == id }?.ask }
 
   /// The newest one.

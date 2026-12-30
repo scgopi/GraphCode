@@ -9,7 +9,7 @@ struct NodActivityTests {
   private func rows(_ log: NodLog, folds: [String: Bool] = [:]) -> [NodRow] {
     NodRowBuilder().update(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, folds: folds, hasAfterTurn: false,
+        transcript: log.transcript, folds: folds, hasAfterTurn: false,
         style: NodMarkdownStyle())
     ).rows
   }
@@ -330,7 +330,7 @@ extension NodActivityTests {
       "mailSent", ["messageID": "x", "toNodeID": UUID().uuidString, "text": "One needle, sent"])
     log.say("Done.", turn: 1, id: "m1")
     var input = NodRowInput(
-      transcript: log.transcript, showsCompacted: true, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     input.opensEverything = true
     let matches = NodSearch.find("needle", in: NodRowBuilder().allRows(input))
@@ -376,7 +376,7 @@ extension NodActivityTests {
     log.endTurn(2)
     let builder = NodRowBuilder()
     var input = NodRowInput(
-      transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     let first = builder.update(input).rows
     input.folds = ["2.act:tool:d": true]

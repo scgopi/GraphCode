@@ -720,6 +720,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct Compacted: Codable, Equatable, Sendable {
     public var fromTurn: Int
     public var throughTurn: Int
+    /// Somebody typed `/compact`. Otherwise nobody is told.
+    public var isAsked: Bool?
   }
 
   /// The conversation went back to before `fromTurn`. What takes its place is a new turn.

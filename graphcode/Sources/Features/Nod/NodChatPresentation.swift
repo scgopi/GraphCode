@@ -3,7 +3,6 @@ import GraphcodeKit
 
 enum NodChatPresentation {
   /// Design 8b: the warning shows from here; the runtime compacts on its own at 95%.
-  static let contextWarningThreshold = 0.8
 
   /// What sits beside the model chip: dollars on the Claude engine, premium requests on
   /// Copilot, which bills those instead, and tokens where an engine reports neither.

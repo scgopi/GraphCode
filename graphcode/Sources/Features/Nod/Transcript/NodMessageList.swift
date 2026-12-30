@@ -447,7 +447,6 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
     cell.gap = row.gap
     cell.contentWidth = contentWidth(row)
     cell.leading = max((paneWidth - columnWidth) / 2, 0) + row.indent
-    cell.alphaValue = row.isDimmed ? 0.6 : 1
     if case .prose(let text) = row.content {
       cell.showText(text, links: links)
       cell.showMarks(model.marks(for: row.id))

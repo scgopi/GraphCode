@@ -89,8 +89,8 @@ struct NodNoticeCard: View {
         .buttonStyle(NodButtonStyle(weight: .primary))
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
-    case .nearlyFull:
-      Button("Shorten and continue") { store.send(.compactNowTapped) }
+    case .full:
+      Button("Try again") { store.send(.continueTapped) }
         .buttonStyle(NodButtonStyle(weight: .primary))
       if store.state.offers("startFresh") {
         Button("Start fresh with a summary") { store.send(.message(.startFreshTapped)) }

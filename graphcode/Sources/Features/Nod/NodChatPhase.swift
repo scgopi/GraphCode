@@ -64,7 +64,8 @@ enum NodNotice: Equatable {
   case signInRejected(NodEngine)
   /// On the machine that runs the loop, which only a person can sign in on.
   case signInThere(host: String)
-  case nearlyFull(percent: Int)
+  /// Nod could not make room, in the words it gave.
+  case full(String)
   case spendCap(String?)
   /// OpenAI's words, with the time when it goes on, if they gave one.
   case planUsedUp(String)
@@ -84,7 +85,7 @@ enum NodNotice: Equatable {
         self = .spendCap(
           failure.message.firstMatch(of: /\$\d+(?:\.\d+)?|[\d,]+ tokens/).map { String($0.0) })
       case .contextFull:
-        self = .nearlyFull(percent: Self.percent(transcript.usage?.contextUsed ?? 1))
+        self = .full(failure.message)
       case .permissionUnavailable: self = .failed(failure.message)
       case .engineUnavailable: self = .unavailable(failure.message, engine: state.engine)
       case .engineError:
@@ -94,10 +95,6 @@ enum NodNotice: Equatable {
           : Self.isConnection(failure.message)
             ? .lostConnection(failure.message, engine: state.engine) : .failed(failure.message)
       }
-    } else if let used = transcript.usage?.contextUsed,
-      used >= NodChatPresentation.contextWarningThreshold, !state.isContextNoticeDismissed
-    {
-      self = .nearlyFull(percent: Self.percent(used))
     } else if state.restartOffer.isOnEarlierNod, !state.restartOffer.isPutAway,
       !state.restartOffer.isUnderWay, !state.isLoopOver
     {
@@ -107,8 +104,6 @@ enum NodNotice: Equatable {
     }
   }
 
-  private static func percent(_ fraction: Double) -> Int { Int((fraction * 100).rounded()) }
-
   static func isConnection(_ message: String) -> Bool {
     let message = message.lowercased()
     return [
@@ -117,11 +112,10 @@ enum NodNotice: Equatable {
     ].contains { message.contains($0) }
   }
 
-  /// A nearly full chat goes on working by itself, and so does one on an earlier Nod. The
-  /// others wait.
+  /// A chat on an earlier Nod goes on working by itself. The others wait.
   var needsPerson: Bool {
     switch self {
-    case .nearlyFull, .earlierNod: return false
+    case .earlierNod: return false
     default: return true
     }
   }
@@ -129,7 +123,7 @@ enum NodNotice: Equatable {
   var state: String {
     switch self {
     case .signInRejected, .signInThere, .unavailable, .planUsedUp: return "Paused"
-    case .nearlyFull(let percent): return "\(percent)% full"
+    case .full: return "Full"
     case .spendCap(let limit): return limit.map { "Paused at \($0)" } ?? "Paused at its limit"
     case .lostConnection, .failed: return "Stopped by an error"
     case .earlierNod: return "Runs an earlier Nod"
@@ -153,7 +147,7 @@ enum NodNotice: Equatable {
     case .planUsedUp: return "Your ChatGPT plan is used up for now"
     case .signInThere(let host): return "GitHub Copilot is not signed in on \(host)"
     case .unavailable(_, let engine): return "\(engine.displayName) cannot run this chat"
-    case .nearlyFull: return "This chat is nearly full"
+    case .full: return "This chat is full"
     case .spendCap(let limit):
       guard let limit else { return "This run reached your limit" }
       return limit.hasSuffix("tokens")
@@ -185,9 +179,9 @@ enum NodNotice: Equatable {
     case .signInThere(let host):
       return "Run “copilot login” in a terminal on \(host), then check again. If that command is "
         + "missing there, install GitHub Copilot CLI first. Your sign-in on this Mac is not copied."
-    case .nearlyFull:
-      return "Nod can shorten the older turns and keep the goal and the files it is working on. "
-        + "You can still read the originals."
+    case .full:
+      return "Nod could not make room to go on. Try again, or start fresh with a summary. "
+        + "All messages stay here."
     case .spendCap:
       return "Nod stopped in the middle of a turn. Finished steps are kept. "
         + "The limit is for each run of this loop."
@@ -206,7 +200,8 @@ enum NodNotice: Equatable {
   /// The words the runtime gave, for "What went wrong".
   var detail: String? {
     switch self {
-    case .lostConnection(let message, _), .failed(let message): return message
+    case .lostConnection(let message, _), .failed(let message), .full(let message):
+      return message
     default: return nil
     }
   }

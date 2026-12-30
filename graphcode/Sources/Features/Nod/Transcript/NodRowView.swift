@@ -114,13 +114,6 @@ struct NodRowView: View {
       }
     case .forked(let fork):
       forked(fork)
-    case .compacted(let shortened):
-      NodWordsDivider(
-        text: shortened.words,
-        action: (
-          store.isCompactedExpanded ? "Hide originals" : "Show originals",
-          { store.send(.compactedToggled) }
-        ))
     case .queued(let message, let turn):
       if store.transcript.forPerson.contains(where: { $0.id == message.id }) {
         waitingMail(message)

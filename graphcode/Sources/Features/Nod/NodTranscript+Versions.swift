@@ -84,11 +84,11 @@ extension NodTranscript {
       let index = turns.lastIndex(where: { $0.number == turn.number })
     else { return nil }
     if turn.prompt?.id == messageID {
-      guard let mark = turn.ended?.mark, !turn.isCompacted else { return nil }
+      guard let mark = turn.ended?.mark, !isCompacted(turn) else { return nil }
       return NodForkPlace(messageID: messageID, mark: mark, asked: turn.prompt?.text)
     }
     guard index < turns.count - 1 else { return NodForkPlace(messageID: messageID) }
-    guard let mark = turns[index + 1].ended?.mark, !turns[index + 1].isCompacted else {
+    guard let mark = turns[index + 1].ended?.mark, !isCompacted(turns[index + 1]) else {
       return nil
     }
     return NodForkPlace(messageID: messageID, mark: mark)

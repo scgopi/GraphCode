@@ -96,7 +96,7 @@ struct NodSessionFoldTests {
   }
 
   @Test
-  func failuresAreNeedsYouExceptAFullContext() {
+  func failuresAreNeedsYou() {
     func presence(after kind: NodFailureKind) -> Presence? {
       NodSessionFold(
         records: records([
@@ -109,7 +109,7 @@ struct NodSessionFoldTests {
     #expect(presence(after: .spendCap) == .awaitingInput)
     #expect(presence(after: .permissionUnavailable) == .awaitingInput)
     #expect(presence(after: .engineError) == .awaitingInput)
-    #expect(presence(after: .contextFull) == .busy)
+    #expect(presence(after: .contextFull) == .awaitingInput)
 
     let resumed = NodSessionFold(
       records: records([

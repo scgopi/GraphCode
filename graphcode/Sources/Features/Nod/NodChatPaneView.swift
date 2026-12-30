@@ -93,8 +93,8 @@ struct NodChatPaneView: View {
 
   private var input: NodRowInput {
     NodRowInput(
-      transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
-      folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
+      transcript: store.transcript, folds: store.folds,
+      hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
       sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, forks: slots.forks,
       shownVersions: store.shownVersions, leftAt: leftAt,
       notice: store.side.map { side in
@@ -212,7 +212,6 @@ struct NodChatPaneView: View {
       return
     }
     guard let turn = store.transcript.turn(ofMessage: message) else { return }
-    if turn.isCompacted, !store.isCompactedExpanded { store.send(.compactedToggled) }
     let isPrompt = turn.prompt?.id == message
     let row = "\(turn.number)." + (isPrompt ? "prompt" : "\(message).0")
     // The rows of an older part of the chat are made after this.
@@ -266,7 +265,6 @@ struct NodChatPaneView: View {
   }
 
   private func show(_ match: NodSearch.Match) {
-    if match.isCompacted, !store.isCompactedExpanded { store.send(.compactedToggled) }
     for id in match.opens where store.folds[id] != true {
       store.send(.foldChanged(id: id, isOpen: true))
     }
