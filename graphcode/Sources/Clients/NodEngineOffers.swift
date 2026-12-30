@@ -23,6 +23,10 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   var plan: [NodPlanLeft] = []
   /// Models this engine knows and Nod cannot use, with the reason.
   var leftOut: [NodProgramState.LeftOut] = []
+  /// The models in the person's own list, or `nil` when there is none to go by.
+  var account: Set<String>?
+  /// Those that came into that list not long ago.
+  var newModels: Set<String> = []
 
   /// What a host offers. This Mac's programs and sign-ins say nothing about it.
   static var onHost: NodEngineOffer {
@@ -104,14 +108,18 @@ enum NodEngineOffers {
   /// The menu's groups, in the order it shows them.
   static func offers(
     _ engines: [NodEngine], programs: [NodEngine: NodProgramState],
-    isAsked: Bool = false, copilotPlan: [NodPlanLeft] = [], isSignedIn: (NodEngine) -> Bool
+    isAsked: Bool = false, copilotPlan: [NodPlanLeft] = [], newCopilotModels: Set<String> = [],
+    isSignedIn: (NodEngine) -> Bool
   ) -> [NodEngineOffer] {
     engines.map { engine in
       guard engine.isInstalledProgram else {
         return NodEngineOffer(
           engine: engine, status: isSignedIn(engine) ? .signedIn : .notSignedIn,
           models: NodModelCatalog.models(for: engine),
-          plan: engine == .copilotSDK ? copilotPlan : [])
+          plan: engine == .copilotSDK ? copilotPlan : [],
+          account: engine == .copilotSDK
+            ? NodModelCatalog.account(NodModelCatalog.discoveredCopilotModels) : nil,
+          newModels: engine == .copilotSDK ? newCopilotModels : [])
       }
       guard let program = programs[engine] else {
         return NodEngineOffer(engine: engine, status: isAsked ? .failed : .loading, models: [])
@@ -153,6 +161,7 @@ enum NodEngineOffers {
           continuation.yield(
             offers(
               engines, programs: cachedStates(), isAsked: isAsked, copilotPlan: plan,
+              newCopilotModels: NodNewModels.load()?.new(at: Date()) ?? [],
               isSignedIn: hasCredential))
         }
         tell()

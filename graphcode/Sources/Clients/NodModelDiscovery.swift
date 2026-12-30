@@ -29,6 +29,7 @@ enum NodModelDiscovery {
     let found = models(from: data)
     if !found.isEmpty {
       save(data, to: cacheFile)
+      NodNewModels.remember(found)
       await MainActor.run { NodModelCatalog.discoveredCopilotModels = found }
     }
     return plan(from: data)
