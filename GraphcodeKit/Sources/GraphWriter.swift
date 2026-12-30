@@ -13,6 +13,9 @@ import Foundation
 /// the file is a whole, so nothing older has anything left to say), which turns a burst
 /// of memos into one write. `flush` waits for everything queued — what the daemon calls
 /// on its way out, and what a test calls before reading the file back.
+///
+/// A save that fails is kept and repeated until it, or a newer one of the same project, is
+/// in the file. Whoever waited for it has heard `false` by then.
 public final class GraphWriter: @unchecked Sendable {
   private let persistence: ProjectPersistence
   private let queue = DispatchQueue(label: "dev.graphcode.graphcoded.persist", qos: .utility)
@@ -26,17 +29,37 @@ public final class GraphWriter: @unchecked Sendable {
   /// Out of `pending` and not yet in the file. One at a time, as the queue is serial.
   private var writing: LoopGraph?
   private var scheduled = false
+  /// The newest state of each project whose last save failed.
+  private var failed: [String: Save] = [:]
+  private var repeatIsScheduled = false
+  private var pause: Duration
+  private let pauses: ClosedRange<Duration>
+  private let mayRepeat: @Sendable (String) -> Bool
+  private let report: @Sendable (String) -> Void
   private let write: @Sendable (LoopGraph, Bool) -> Bool
 
-  public convenience init(persistence: ProjectPersistence) {
-    self.init(persistence: persistence) { persistence.saveGraph($0, durably: $1) }
+  /// `mayRepeat` is asked before a failed save is repeated: the file of a project that has
+  /// gone to another machine is no longer this one's to write.
+  public convenience init(
+    persistence: ProjectPersistence, mayRepeat: @escaping @Sendable (String) -> Bool = { _ in true }
+  ) {
+    self.init(persistence: persistence, mayRepeat: mayRepeat) {
+      persistence.saveGraph($0, durably: $1)
+    }
   }
 
   /// `write` stands in for the save itself, so a test can hold it back.
   init(
-    persistence: ProjectPersistence, write: @escaping @Sendable (LoopGraph, Bool) -> Bool
+    persistence: ProjectPersistence, pauses: ClosedRange<Duration> = .seconds(1)...(.seconds(60)),
+    mayRepeat: @escaping @Sendable (String) -> Bool = { _ in true },
+    report: @escaping @Sendable (String) -> Void = { DaemonLog.shared.record($0) },
+    write: @escaping @Sendable (LoopGraph, Bool) -> Bool
   ) {
     self.persistence = persistence
+    self.pauses = pauses
+    pause = pauses.lowerBound
+    self.mayRepeat = mayRepeat
+    self.report = report
     self.write = write
   }
 
@@ -82,14 +105,16 @@ public final class GraphWriter: @unchecked Sendable {
   }
 
   /// The newest snapshot of a project — the one still queued, else the one being written,
-  /// else the file. Every reader of the persisted graph goes through here rather than
-  /// through the file: a save that has left the actor and not yet reached the disk is
-  /// otherwise invisible, and a delete of a *closed* project (no live store) that read
-  /// the file to find the loops whose sessions it must end would end fewer than exist
-  /// and leave the rest running.
+  /// else the one that could not be written, else the file. Every reader of the persisted
+  /// graph goes through here rather than through the file: a save that has left the actor and
+  /// not yet reached the disk is otherwise invisible, and a delete of a *closed* project (no
+  /// live store) that read the file to find the loops whose sessions it must end would end
+  /// fewer than exist and leave the rest running.
   public func load(path: String) -> LoopGraph? {
     lock.lock()
-    let unsaved = pending[path]?.graph ?? (writing?.project.path == path ? writing : nil)
+    let unsaved =
+      pending[path]?.graph ?? (writing?.project.path == path ? writing : nil)
+      ?? failed[path]?.graph
     lock.unlock()
     if let unsaved { return unsaved }
     return persistence.loadGraph(path: path)
@@ -112,14 +137,55 @@ public final class GraphWriter: @unchecked Sendable {
     queue.sync {
       lock.lock()
       let dropped = pending.removeValue(forKey: path)
+      failed[path] = nil
       lock.unlock()
       for completion in dropped?.waiting ?? [] { completion(false) }
     }
   }
 
-  /// Returns once everything queued so far is on disk.
+  /// The project has gone to another machine: what could not be saved here is out of date.
+  func dropFailed(path: String) {
+    lock.withLock { failed[path] = nil }
+  }
+
+  /// Returns once everything queued so far is on disk. What failed before gets one more try.
   public func flush() {
-    queue.sync { drain() }
+    queue.sync {
+      queueFailed()
+      drain()
+    }
+  }
+
+  private func queueFailed() {
+    let paths = lock.withLock { Array(failed.keys) }
+    let refused = Set(paths.filter { !mayRepeat($0) })
+    lock.withLock {
+      for path in paths where pending[path] == nil {
+        if refused.contains(path) { failed[path] = nil } else { pending[path] = failed[path] }
+      }
+    }
+  }
+
+  /// With the lock held.
+  private func scheduleRepeat() {
+    guard !failed.isEmpty else {
+      pause = pauses.lowerBound
+      return
+    }
+    guard !repeatIsScheduled else { return }
+    repeatIsScheduled = true
+    queue.asyncAfter(deadline: .now() + pause.timeInterval) { [weak self] in
+      self?.repeatFailed()
+    }
+  }
+
+  private func repeatFailed() {
+    lock.withLock {
+      repeatIsScheduled = false
+      pause = min(pause * 2, pauses.upperBound)
+    }
+    queueFailed()
+    drain()
   }
 
   private func drain() {
@@ -127,6 +193,7 @@ public final class GraphWriter: @unchecked Sendable {
       lock.lock()
       guard let (path, save) = pending.first else {
         scheduled = false
+        scheduleRepeat()
         lock.unlock()
         return
       }
@@ -136,7 +203,10 @@ public final class GraphWriter: @unchecked Sendable {
       let saved = write(save.graph, save.isDurable)
       lock.lock()
       writing = nil
+      let hadFailed = failed[path] != nil
+      failed[path] = saved ? nil : Save(graph: save.graph, isDurable: save.isDurable)
       lock.unlock()
+      if saved == hadFailed { report(saved ? "graph-save-recovered" : "graph-save-failed") }
       for completion in save.waiting { completion(saved) }
     }
   }

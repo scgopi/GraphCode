@@ -314,6 +314,8 @@ public actor GraphStore {
   /// The mail known to be on the disk, or `nil` once an ordinary save has written something
   /// else over it — see `secureQueuedMail`.
   private var securedMail: SavedMail?
+  /// Logged once, however often it is tried until it works.
+  private var mailSaveHasFailed = false
   /// Mail found in the file is kept and delivered even if the flag has since been turned off.
   private let loadedSavedMail: Bool
   /// The newest post that is not yet in the file.
@@ -5194,7 +5196,9 @@ public actor GraphStore {
     let saved = await withDeadline(mailSaveDeadline) { await attempt.wait() } ?? false
     if saved {
       if writtenMail == mail { securedMail = mail }
-    } else {
+      mailSaveHasFailed = false
+    } else if !mailSaveHasFailed {
+      mailSaveHasFailed = true
       DaemonLog.shared.record(
         "mail-save-failed",
         DaemonRequestContext.fields + [("queued", String(mail.followUps.count))])

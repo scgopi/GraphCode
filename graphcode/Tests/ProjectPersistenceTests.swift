@@ -1,3 +1,4 @@
+import ConcurrencyExtras
 import Foundation
 import IdentifiedCollections
 import MailroomKit
@@ -300,8 +301,11 @@ struct MailroomPersistenceTests {
     began.wait()
     #expect(titles() == ["One", "Two", "Three"])
     mayEnd.signal()
+    // A failed write is tried once more by the flush.
+    mayEnd.signal()
     writer.flush()
-    #expect(titles() == (theWriteSucceeds ? ["One", "Two", "Three"] : ["One"]))
+    #expect(titles() == ["One", "Two", "Three"])
+    #expect(persistence.loadGraph(path: path)?.nodes.count == (theWriteSucceeds ? 3 : 1))
   }
 
   /// `forget` waits for a write it can no longer call back, so the file can go after it.
@@ -440,5 +444,135 @@ struct MailroomPersistenceTests {
     let left = try FileManager.default.contentsOfDirectory(atPath: projects.path)
     #expect(Set(left).isSuperset(of: [".dat.nosync9000.a11111", "notes.txt"]))
     #expect(persistence.loadGraph(path: project.path) != nil)
+  }
+}
+
+/// Saves that fail.
+extension MailroomPersistenceTests {
+  private final class FailingDisk: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failures: Int
+    private var times: [ContinuousClock.Instant] = []
+
+    init(failures: Int) { self.failures = failures }
+
+    var attempts: [ContinuousClock.Instant] { lock.withLock { times } }
+    func repair() { lock.withLock { failures = 0 } }
+    func works() -> Bool {
+      lock.withLock {
+        times.append(.now)
+        failures -= 1
+        return failures < 0
+      }
+    }
+  }
+
+  private func numbered(_ path: String, _ loops: Int) -> LoopGraph {
+    LoopGraph(
+      project: ProjectRef(path: path, name: "failing"),
+      nodes: IdentifiedArray(uniqueElements: (0..<loops).map { LoopNode(title: "\($0)") }))
+  }
+
+  @Test
+  func aFailedSaveIsRepeatedWithGrowingPausesUntilItIsInTheFile() async throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let disk = FailingDisk(failures: 6)
+    let log = LockIsolated<[String]>([])
+    let writer = GraphWriter(
+      persistence: persistence, pauses: .milliseconds(50)...(.milliseconds(200)),
+      report: { line in log.withValue { $0.append(line) } },
+      write: { disk.works() && persistence.saveGraph($0, durably: $1) })
+    writer.save(numbered("/tmp/repeated", 2))
+
+    let deadline = ContinuousClock.now + .seconds(20)
+    while persistence.loadGraph(path: "/tmp/repeated") == nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(persistence.loadGraph(path: "/tmp/repeated")?.nodes.count == 2)
+    let attempts = disk.attempts
+    #expect(attempts.count == 7)
+    let pauses = zip(attempts.dropFirst(), attempts).map { $0 - $1 }
+    for (pause, least) in zip(pauses, [50, 100, 200, 200, 200, 200]) {
+      #expect(pause >= .milliseconds(least))
+    }
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(disk.attempts.count == 7)
+    #expect(log.value == ["graph-save-failed", "graph-save-recovered"])
+  }
+
+  @Test
+  func aSaveThatComesWhileTheFailedOneIsTakenUpAgainWins() throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let disk = FailingDisk(failures: .max)
+    let onRepeat = LockIsolated<@Sendable () -> Void>({})
+    let writer = GraphWriter(
+      persistence: persistence, pauses: .seconds(3600)...(.seconds(3600)),
+      mayRepeat: { _ in
+        onRepeat.value()
+        return true
+      },
+      write: { disk.works() && persistence.saveGraph($0, durably: $1) })
+    writer.save(numbered("/tmp/newer", 1))
+    while disk.attempts.isEmpty { Thread.sleep(forTimeInterval: 0.005) }
+    let newer = numbered("/tmp/newer", 2)
+    onRepeat.setValue { [weak writer] in writer?.save(newer) }
+    disk.repair()
+    writer.flush()
+    onRepeat.setValue {}
+    writer.flush()
+    #expect(persistence.loadGraph(path: "/tmp/newer")?.nodes.count == 2)
+  }
+
+  @Test
+  func theLastFlushTriesAFailedSaveOnceMoreWithoutWaiting() throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let disk = FailingDisk(failures: .max)
+    let writer = GraphWriter(persistence: persistence, pauses: .seconds(3600)...(.seconds(3600))) {
+      disk.works() && persistence.saveGraph($0, durably: $1)
+    }
+    writer.save(numbered("/tmp/last", 1))
+    writer.flush()
+    writer.save(numbered("/tmp/last", 3))
+    writer.flush()
+    #expect(writer.load(path: "/tmp/last")?.nodes.count == 3)
+    let before = disk.attempts.count
+    writer.flush()
+    #expect(disk.attempts.count == before + 1)
+    disk.repair()
+    writer.flush()
+    #expect(persistence.loadGraph(path: "/tmp/last")?.nodes.count == 3)
+  }
+
+  private enum Gone: CaseIterable { case owned, dropped, forgotten }
+
+  @Test(arguments: Gone.allCases)
+  private func aFailedSaveIsNotRepeatedOnceTheProjectIsGone(_ gone: Gone) {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let persistence = ProjectPersistence(baseDirectory: directory)
+    let disk = FailingDisk(failures: .max)
+    let writer = GraphWriter(
+      persistence: persistence, pauses: .seconds(3600)...(.seconds(3600)),
+      mayRepeat: { _ in gone != .owned },
+      write: { disk.works() && persistence.saveGraph($0, durably: $1) })
+    writer.save(numbered("/tmp/gone", 1))
+    writer.flush()
+    persistence.saveGraph(numbered("/tmp/gone", 5))
+    switch gone {
+    case .owned: break
+    case .dropped: writer.dropFailed(path: "/tmp/gone")
+    case .forgotten: writer.forget(path: "/tmp/gone")
+    }
+    disk.repair()
+    writer.flush()
+    #expect(persistence.loadGraph(path: "/tmp/gone")?.nodes.count == 5)
+    #expect(writer.load(path: "/tmp/gone")?.nodes.count == 5)
   }
 }

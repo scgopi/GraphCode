@@ -236,7 +236,7 @@ public actor ProjectRegistry {
       // macOS Foundation names are unverified, so macOS behavior is unchanged.
       persistence.sweepAbandonedTempFiles()
     #endif
-    writer = GraphWriter(persistence: persistence)
+    writer = GraphWriter(persistence: persistence) { [ownership] in ownership.refusal($0) == nil }
     hostedGraphs = HostedGraphs(directory: persistenceDirectory)
     self.persistsSynchronously = persistsSynchronously
     quickChatStore = QuickChatStore(baseDirectory: persistenceDirectory)
@@ -2360,6 +2360,7 @@ public actor ProjectRegistry {
   }
 
   private func move(_ path: String, from store: GraphStore, to project: HostedProject) async {
+    writer.dropFailed(path: path)
     for id in clients(of: path) {
       await store.removeConnection(id)
       await join(id, to: project)
@@ -2409,6 +2410,7 @@ public actor ProjectRegistry {
   private func letGo(_ path: String) async {
     guard let store = stores.removeValue(forKey: path) else { return }
     letGoPaths.insert(path)
+    writer.dropFailed(path: path)
     invalidateTransfer(path)
     for id in clients(of: path) { await store.removeConnection(id) }
     Task { await store.finishQueuedCommands() }

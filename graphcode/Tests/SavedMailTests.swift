@@ -367,6 +367,44 @@ struct SavedMailTests {
   }
 }
 
+extension SavedMailTests {
+  /// What was typed must leave the file even when the save that takes it out fails.
+  @Test(arguments: [false, true])
+  func aTypedFollowUpWhoseSaveFailedIsNotTypedAfterARestart(stops: Bool) async throws {
+    try await withDirectory { directory in
+      try await RemoteDaemons.$rampOverride.withValue(true) {
+        let persistence = ProjectPersistence(baseDirectory: directory)
+        let (world, disk) = (SavedMailWorld(), HeldDisk())
+        let pause: Duration = stops ? .seconds(3600) : .milliseconds(50)
+        let writer = GraphWriter(persistence: persistence, pauses: pause...pause) {
+          disk.write($1) && persistence.saveGraph($0, durably: $1)
+        }
+        let store = GraphStore(
+          graph: graph, onGraphChanged: { writer.save($0) },
+          onSaveDurably: { writer.saveDurably($0, completion: $1) },
+          onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
+          onReadPresence: { _, _ in await world.read() },
+          onMailroomEnabled: { true }, followUpPollInterval: .milliseconds(30))
+        await store.handle(.messageNode(target.id, text: "one", from: nil, followUp: true))
+        await wait { onDisk(directory)?.savedMail?.followUps.count == 1 }
+        disk.fail()
+        await world.set(.idle)
+        await wait { await !world.delivered.isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(onDisk(directory)?.savedMail != nil, "the save did not fail")
+
+        disk.fail(false)
+        if stops { writer.flush() } else { await wait { onDisk(directory)?.savedMail == nil } }
+
+        let next = self.store(directory, world)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await world.delivered == ["[graphcode] one"])
+        #expect(await next.graph.nodes.count == 2)
+      }
+    }
+  }
+}
+
 /// Posts, which are answered once they are in the file.
 extension SavedMailTests {
   private func posting(
@@ -576,7 +614,7 @@ private final class HeldDisk: @unchecked Sendable {
   var isWaiting: Bool { condition.withLock { waiting } }
   var isHeld: Bool { condition.withLock { isHolding } }
   func hold() { condition.withLock { isHolding = true } }
-  func fail() { condition.withLock { isFailing = true } }
+  func fail(_ fails: Bool = true) { condition.withLock { isFailing = fails } }
   func release() {
     condition.withLock {
       isHolding = false
