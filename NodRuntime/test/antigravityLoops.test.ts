@@ -8,7 +8,7 @@ let dir: string;
 const kept = { ...process.env };
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "nod-only-chats-"));
+  dir = mkdtempSync(join(tmpdir(), "nod-agy-loops-"));
   process.env.GRAPHCODE_SUPPORT_DIR = dir;
   process.env.NOD_STATE = join(dir, "state");
 });
@@ -34,8 +34,13 @@ async function asked(...argv: string[]) {
   return seen[0]!;
 }
 
-test.each(["goal", "timed", "turn", "composite"])("a %s loop gets Antigravity as one nobody watches, which it refuses", async (type) => {
-  expect(await asked("--node", "n", "--cwd", dir, "--engine", "antigravity", "--loop-type", type)).toEqual({ kind: "antigravity", unattended: true });
+test.each(["goal", "turn", "composite"])("a %s loop gets Antigravity with the person there, as Claude would be", async (type) => {
+  expect(await asked("--node", "n", "--cwd", dir, "--engine", "antigravity", "--loop-type", type)).toEqual({ kind: "antigravity", unattended: false });
+});
+
+test("a timed loop, or one in a group, gets Antigravity as one nobody watches", async () => {
+  expect(await asked("--node", "n", "--cwd", dir, "--engine", "antigravity", "--loop-type", "timed")).toEqual({ kind: "antigravity", unattended: true });
+  expect(await asked("--node", "n", "--cwd", dir, "--engine", "antigravity", "--loop-type", "goal", "--unattended")).toEqual({ kind: "antigravity", unattended: true });
 });
 
 test("a chat gets Antigravity with the person there", async () => {
@@ -43,7 +48,7 @@ test("a chat gets Antigravity with the person there", async () => {
   expect((await asked("--node", "n", "--cwd", dir, "--engine", "codex", "--loop-type", "goal")).unattended).toBeFalsy();
 });
 
-test("a title is asked of the engine chosen before one that is only for chats", async () => {
+test("a title is asked of the engine chosen before one that answers only in chats", async () => {
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ nod: { engine: "copilot", engineID: "antigravity" } }));
   expect((await asked("-p", "name this")).kind).toBe("copilot");
   expect((await asked("--node", "n", "--cwd", dir)).kind).toBe("antigravity");

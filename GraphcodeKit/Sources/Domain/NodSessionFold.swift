@@ -52,6 +52,14 @@ public struct NodSessionFold: Equatable, Sendable {
   public private(set) var goalCheck: NodEvent.GoalCheck?
   public private(set) var goalCheckAt: Date?
   public private(set) var lastSeq: Int?
+  /// Messages that go out by themselves. Those that wait for the person are not among them.
+  public private(set) var hasQueued = false
+  /// A page to sign in to a tool server is there or on its way. It ends with the process.
+  public private(set) var isSigningIn = false
+  /// From the first tool of each turn to the turn's end. What a helper runs is not in the log, so
+  /// the times of single tools would not do.
+  public private(set) var toolTimes: [ClosedRange<Date>] = []
+  private var toolsSince: Date?
   /// The tool call the live line came from, so its result can clear it. `nil` when the
   /// line came from an `activity` event, which stands until the turn ends.
   private var activityCallID: String?
@@ -73,7 +81,9 @@ public struct NodSessionFold: Equatable, Sendable {
     case .sessionStarted(let started):
       // A plan can still be approved after a restart. What asked in the middle of a turn cannot.
       let plan = started.resumed ? openPlan : nil
+      let tools = started.sameRun == true ? (toolTimes, toolsSince) : ([], nil)
       self = NodSessionFold()
+      (toolTimes, toolsSince) = tools
       lastSeq = record.seq
       openPlan = plan
       session = started
@@ -84,6 +94,7 @@ public struct NodSessionFold: Equatable, Sendable {
       failure = nil
       setActivity(nil)
     case .toolCall(let call):
+      toolsSince = toolsSince ?? record.at
       turnPresence = .busy
       setActivity(call.title, callID: call.callID)
     case .toolResult(let result):
@@ -100,7 +111,15 @@ public struct NodSessionFold: Equatable, Sendable {
       applyQuestion(record.event)
     case .failure(let failure):
       self.failure = failure
+    case .toolServers(let list):
+      isSigningIn = list.servers.contains {
+        [.pageComing, .pageReady, .pageOpen].contains($0.state)
+      }
+    case .helper:
+      toolsSince = toolsSince ?? record.at
     case .turnEnded:
+      if let begun = toolsSince { toolTimes.append(begun...max(begun, record.at)) }
+      toolsSince = nil
       turnPresence = .idle
       setActivity(nil)
     case .usage(let usage):
@@ -108,12 +127,14 @@ public struct NodSessionFold: Equatable, Sendable {
       usageAt = record.at
     case .options(let options):
       if let model = options.model { session?.model = model }
+    case .queueChanged(let queue):
+      hasQueued = !queue.items.isEmpty
     case .goalCheck(let check):
       goalCheck = check
       goalCheckAt = record.at
     case .userMessage, .assistantText, .hunkStaged, .hunkResolved, .mailDraft, .mailSent,
       .compacted, .rewound, .permissionDecided, .permissionForgotten, .thinking, .checklist,
-      .helper, .helperText, .queueChanged, .toolServers, .unknown:
+      .helperText, .unknown:
       break
     }
   }
@@ -153,6 +174,19 @@ public struct NodSessionFold: Equatable, Sendable {
     if let failure, failure.kind != .contextFull { return .awaitingInput }
     if openPlan != nil, turnPresence == .idle { return .awaitingInput }
     return turnPresence
+  }
+
+  /// Whether a process that began then may be a command of the chat. The log has whole seconds, and
+  /// a command can begin just before its record.
+  public func mayBeCommand(begunAt begun: Date) -> Bool {
+    if let toolsSince, begun >= toolsSince - 1 { return true }
+    return toolTimes.contains { ($0.lowerBound - 1...$0.upperBound + 1).contains(begun) }
+  }
+
+  /// Between turns with nothing asked. An old failure may still be shown.
+  public var isAtRest: Bool {
+    turnPresence == .idle && openAsks.isEmpty && openQuestions.isEmpty && openPlan == nil
+      && !hasQueued && !isSigningIn
   }
 
   /// The card's live line: what Nod is doing, or what it is waiting on.

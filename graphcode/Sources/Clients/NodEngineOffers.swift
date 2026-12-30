@@ -212,8 +212,11 @@ enum NodEngineOffers {
   }
 
   private static func hasCredential(_ engine: NodEngine) -> Bool {
-    NodCredentialStore.live.isSignedIn(engine)
+    let isFound =
+      NodCredentialStore.live.isSignedIn(engine)
       || (engine == .copilotSDK && NodCredentialStore.copilotCLISignInFound())
+    NodSignIns.noteFromApp(isFound, engine)
+    return isFound
   }
 
   private static func remember(_ states: [NodEngine: NodProgramState]) {

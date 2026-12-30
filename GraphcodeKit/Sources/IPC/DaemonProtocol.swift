@@ -97,6 +97,9 @@ public enum DaemonCommand: Codable, Sendable, Equatable {
   /// About one Nod loop of a project another machine owns: from the app to the Mac's daemon,
   /// and from there to a host that listed `ClientCapability.nodChatV1`. Protocol v2 only.
   case nod(projectPath: String, nodeID: UUID, request: NodHostRequest)
+  /// What a Nod loop can run on, on the machine that runs the project's loops, or on this one
+  /// without a project. Sent on only to a host that listed `ClientCapability.nodModelsV1`.
+  case nodModels(projectPath: String?, wish: NodWish?)
 }
 
 /// The names a client announces (`DaemonCommand.announce`) — strings on the wire so a
@@ -118,6 +121,8 @@ public enum ClientCapability: String, Sendable {
   case nodV1 = "nod.v1"
   /// Takes `DaemonCommand.nod`. Listed by a host's daemon only.
   case nodChatV1 = "nodChat.v1"
+  /// Takes `DaemonCommand.nodModels`. Listed by a host's daemon only.
+  case nodModelsV1 = "nodModels.v1"
   /// Never announced: `DaemonEvent.reply` goes to whoever sent a `replyID`, frame by frame.
   case replyV1 = "reply.v1"
 }
@@ -133,7 +138,7 @@ extension DaemonEvent {
   /// that never announce; the handshake is how a newer client opts in.
   public var requiredCapability: ClientCapability? {
     switch self {
-    case .recentProjectsListed, .graphChanged, .errorOccurred, .mailbox,
+    case .recentProjectsListed, .graphChanged, .errorOccurred, .mailbox, .nodModels,
       .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity:
       return nil
     case .nodesChanged: return .nodesChanged
@@ -371,4 +376,6 @@ public enum DaemonEvent: Codable, Sendable, Equatable {
   case reply(id: UUID, OwnReply)
   /// The answer to `DaemonCommand.nod`, and never sent by itself.
   case nod(NodHostAnswer)
+  /// The answer to `DaemonCommand.nodModels`, and never sent by itself.
+  case nodModels(NodModelAnswer)
 }

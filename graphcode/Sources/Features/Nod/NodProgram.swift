@@ -3,27 +3,8 @@ import Foundation
 import GraphcodeKit
 
 /// Which Nod is installed. A chat goes on with the one it was started with, also when an update
-/// has put a newer one in its place.
-actor NodProgram {
-  static let shared = NodProgram()
-
-  private var known: (file: String, name: String)?
-
-  /// The name the program gives itself, or `nil` from one that is older than the question.
-  func installed(at binary: URL? = NodRuntimeLocator.daemonBinaryURL()) async -> String? {
-    guard let binary,
-      let facts = try? FileManager.default.attributesOfItem(atPath: binary.path)
-    else { return nil }
-    let file = [FileAttributeKey.systemFileNumber, .size, .modificationDate]
-      .map { "\(facts[$0] ?? "")" }.joined(separator: " ")
-    if let known, known.file == file { return known.name }
-    guard let data = await NodModelDiscovery.output(of: binary, ["--program"]) else { return nil }
-    let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard name.wholeMatch(of: /[0-9a-f]{16}/) != nil else { return nil }
-    known = (file, name)
-    return name
-  }
-
+/// has put a newer one in its place, until `NodRenewal` or the person starts it again.
+enum NodProgram {
   /// Releases up to 0.1.94-beta5 do not name themselves in the chat's log.
   static func isAnother(_ program: String?, than installed: String?) -> Bool {
     installed != nil && program != installed
@@ -81,6 +62,13 @@ extension NodChatFeature {
     .cancellable(id: CancelID.program, cancelInFlight: true)
   }
 
+  func tellWriting(_ state: State) -> Effect<Action> {
+    guard state.hosted == nil, state.side == nil else { return .none }
+    return .run { [directory = state.stateDirectory, isWriting = state.isWriting] _ in
+      await nodClient.setWriting(directory, isWriting)
+    }
+  }
+
   func programAction(_ state: inout State, _ action: NodProgramAction) -> Effect<Action> {
     switch action {
     case .checked(let run, let isOnEarlierNod):
@@ -113,6 +101,11 @@ extension NodChatFeature {
 }
 
 extension NodChatFeature.State {
+  var isWriting: Bool {
+    !draft.isEmpty || !attachments.isEmpty || !quotes.isEmpty || editingQueued != nil
+      || editingMessage != nil || restartOffer.isUnderWay
+  }
+
   /// Between turns nothing is lost: the queue, the conversation and a plan are saved.
   var canRestartNow: Bool {
     restartOffer.isOnEarlierNod && !restartOffer.isUnderWay && !isSending && !transcript.isRunning

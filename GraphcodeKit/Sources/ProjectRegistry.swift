@@ -106,6 +106,7 @@ public actor ProjectRegistry {
   private let evaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)?
   private let checkPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
   private let deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
+  private let deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
   private let awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let captureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let readUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -173,6 +174,8 @@ public actor ProjectRegistry {
       ShellPredicateEvaluator.check,
     deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? =
       CLISessionBackend.deliverMessage,
+    deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)? =
+      CLISessionBackend.deliverHeartbeat,
     awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? =
       CLISessionBackend.awaitRenameWindow,
     captureScript: (@Sendable (ShellPredicate) async -> String?)? = ShellPredicateEvaluator.capture,
@@ -245,6 +248,7 @@ public actor ProjectRegistry {
     self.evaluatePredicate = evaluatePredicate
     self.checkPredicate = checkPredicate
     self.deliverMessage = deliverMessage
+    self.deliverHeartbeat = deliverHeartbeat
     self.awaitRenameWindow = awaitRenameWindow
     self.captureScript = captureScript
     self.readUsage = readUsage
@@ -292,6 +296,24 @@ public actor ProjectRegistry {
         }
       }
     }
+  }
+
+  /// One chat after another, so an update does not start them all at once.
+  static let chatRenewalInterval: Duration = .seconds(30)
+
+  private func startChatRenewal() {
+    guard chatRenewer == nil, restartSession != nil else { return }
+    chatRenewer = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: Self.chatRenewalInterval)
+        guard !Task.isCancelled else { return }
+        await self?.renewNextChat()
+      }
+    }
+  }
+
+  private func renewNextChat() async {
+    for store in stores.values where await store.renewNextChat() { return }
   }
 
   /// Waits for every queued save — the daemon's last act on its way out, so a change
@@ -545,6 +567,7 @@ public actor ProjectRegistry {
   private var remoteSweeper: Task<Void, Never>?
   private var remoteSweepTick = 0
   private var condemnedReaper: Task<Void, Never>?
+  private var chatRenewer: Task<Void, Never>?
 
   /// Started by the first remote project this daemon loads and left running: a store is
   /// never removed for being idle, and the sweep costs nothing on a tick where no project
@@ -566,6 +589,7 @@ public actor ProjectRegistry {
   deinit {
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
+    chatRenewer?.cancel()
     recovery?.cancel()
     codespaceWatch?.cancel()
     awakeRecheck?.cancel()
@@ -1419,6 +1443,13 @@ public actor ProjectRegistry {
       }
       return await answer(request, about: nodeID, in: path, for: channel)
 
+    case .nodModels(let path, let wish):
+      let result = await nodModels(wish, for: path, mode: channel.mode)
+      if case .v1 = channel.mode, let event = result.response {
+        await send(event, to: connectionID)
+      }
+      return result
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1492,7 +1523,7 @@ public actor ProjectRegistry {
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
       .importProjectChecked, .relayedCommand, .nameProjects, .hostHandover, .hostSettings,
-      .followedTemplates, .nod,
+      .followedTemplates, .nod, .nodModels,
       .handover:
       return nil
     }
@@ -2060,6 +2091,41 @@ public actor ProjectRegistry {
       graph?.waitsForHost = waitsForHost
     }
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
+  }
+
+  private func nodModels(
+    _ wish: NodWish?, for path: String?, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    if let path {
+      switch routing(for: path, isSidebar: false) {
+      case .refused(let reason): return ProjectRegistryCommandResult(error: reason)
+      case .project(let project):
+        switch await place(of: project) {
+        case .here: break
+        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .held(let reason):
+          return ProjectRegistryCommandResult(
+            error: HandoverGate.Held(reason: reason).description)
+        case .hosted:
+          let answer = await hub.ask(
+            .nodModels(projectPath: project, wish: wish), about: project,
+            limit: Self.hostLimit(mode), catchesUp: false)
+          switch answer {
+          case .success(.nodModels(let told)?):
+            return ProjectRegistryCommandResult(response: .nodModels(told))
+          case .success: return ProjectRegistryCommandResult(error: "\(project) did not answer")
+          case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
+          }
+        }
+        if let refusal = NodAvailability.refusal(forProjectAt: project) {
+          return ProjectRegistryCommandResult(error: refusal.sentence)
+        }
+      }
+    } else if let refusal = NodAvailability.refusal(forProjectAt: nil) {
+      return ProjectRegistryCommandResult(error: refusal.sentence)
+    }
+    return ProjectRegistryCommandResult(
+      response: .nodModels(NodModelDesk.here(directory: persistenceDirectory).answer(wish)))
   }
 
   private lazy var nodDesk = NodHostDesk(directory: persistenceDirectory)
@@ -3193,6 +3259,7 @@ public actor ProjectRegistry {
       onEvaluatePredicate: evaluatePredicate,
       onCheckPredicate: checkPredicate,
       onDeliverMessage: deliverMessage,
+      onDeliverHeartbeat: deliverHeartbeat,
       onAwaitRenameWindow: awaitRenameWindow,
       onCaptureScript: captureScript,
       onReadUsage: readUsage,
@@ -3271,6 +3338,7 @@ public actor ProjectRegistry {
     // but not a reboot, so something has to restart it, and this is the moment the
     // persisted graph is first seen. Already-running sessions are left untouched.
     await newStore.ensureUnattendedSessions()
+    startChatRenewal()
     if ledger != nil, RemoteProjectLocation.parse(projectPath: path) == nil {
       for id in await newStore.unattendedLoopIDs { ledger?.expect(id) }
     }

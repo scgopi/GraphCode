@@ -63,7 +63,7 @@ enum NodPickerWords {
   }
 
   static func notHere(_ engine: NodEngine, _ loopType: LoopType) -> String {
-    engine.isOnlyForChats ? "only for main chats" : "not for \(loops(loopType))"
+    "not for \(loops(loopType))"
   }
 
   private static func models(_ count: Int) -> String { "\(count) model\(count == 1 ? "" : "s")" }

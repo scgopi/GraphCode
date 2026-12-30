@@ -241,6 +241,7 @@ struct NodChatFeature {
         let engine = state.engine
         let isNew = state.side == nil && !state.transcript.hasTurns
         return .merge(
+          tellWriting(state),
           .run { send in
             for await batch in nodClient.events(directory) {
               await send(.eventsReceived(batch))
@@ -452,6 +453,7 @@ struct NodChatFeature {
 
       case .commandFinished(.sent(let command)):
         state.isStartingRuntime = false
+        state.restartOffer.isUnderWay = false
         state.sendError = nil
         return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 
@@ -461,6 +463,9 @@ struct NodChatFeature {
       case .delegate:
         return .none
       }
+    }
+    .onChange(of: \.isWriting) { _, _ in
+      Reduce { state, _ in tellWriting(state) }
     }
   }
 }

@@ -219,7 +219,8 @@ export interface NodPlanLeft {
 export type NodEventRecord = NodEvent & { v: number; seq: number; at: string };
 
 export type NodCommand =
-  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[] }
+  /** `origin: "timer"` marks a heartbeat; nothing else may claim an origin from outside. */
+  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer" }
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
@@ -331,7 +332,7 @@ export function parseCommand(line: string): NodCommand {
     case "send": {
       const attachments = Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [];
       const delivery = o.delivery === undefined ? "queue" : oneOf<NodDelivery>("delivery", deliveries);
-      return { type: "send", text: str("text"), delivery, attachments };
+      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}) };
     }
     case "stop":
     case "compact":
