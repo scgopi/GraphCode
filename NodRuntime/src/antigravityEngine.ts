@@ -2,7 +2,7 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
-import { AntigravityHome, isGuarded, isNote, notesFolder, OWN_RULES, projectServers } from "./antigravityHome";
+import { AntigravityHome, isGuarded, isNote, notesFolder, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
@@ -13,6 +13,8 @@ import { Commands } from "./processes";
 import { forAntigravity, projectWords } from "./projectWords";
 import { efforts, type NodAnswer, type NodEffort, type NodPlanLeft, type NodQuestion } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
+import { pathForGit } from "./sandboxedGit";
+import { gitPartsOf, writableInSandbox } from "./worktreeGit";
 
 /** Marks the place before the first message. */
 const BEGINNING = "beginning";
@@ -65,6 +67,8 @@ export class AntigravityEngine extends AcpEngine {
   /** Something was done past the gate: this chat does not go on. */
   private distrusted?: EngineStop;
   private isStale = false;
+  /** Whether commands in the sandbox may read what git keeps of this worktree elsewhere. */
+  private showsGit = false;
   /** The turn whose model calls the hook has announced. */
   private announced?: AcpTurn;
   private asked = new Set<string>();
@@ -160,11 +164,12 @@ export class AntigravityEngine extends AcpEngine {
       tool: async (call) => (this.running?.gate === gate ? this.decide(call) : NO_TOOLS),
     });
     const foreign = Object.keys(process.env).filter((name) => /^(GEMINI|GOOGLE_|ANTIGRAVITY|AGY_)/.test(name) && name !== "AGY_CLI_DISABLE_AUTO_UPDATE");
+    const path = isSandboxed ? pathForGit(process.env.PATH) : undefined;
     const rpc = new RpcChild(
       this.program,
-      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${OWN_RULES}`] : [])],
+      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${home.ownRules}`] : [])],
       home.empty,
-      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
+      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment, ...(path ? { PATH: path } : {}) },
     );
     const commands = new Commands(rpc.child.pid ?? -1);
     const running: Running = {
@@ -318,6 +323,16 @@ export class AntigravityEngine extends AcpEngine {
     } catch (error) {
       return error instanceof RpcError && error.code !== undefined;
     }
+  }
+
+  /** Comes last before a command runs, so that whatever is new among git's files counts for it. */
+  private async showGit(): Promise<void> {
+    if (!this.running?.isSandboxed) return;
+    const { home } = this.running;
+    // Git's own work can look strange for a moment. What was shut already is not worth the wait.
+    const parts = await gitPartsOf(this.start_.cwd, this.showsGit ? 1000 : 0, writableInSandbox(this.start_.cwd, home.path));
+    home.show(parts);
+    this.showsGit = parts.length > 0;
   }
 
   private hindrance(): string | undefined {
@@ -560,6 +575,7 @@ export class AntigravityEngine extends AcpEngine {
     clearTimeout(this.overdue.get(id));
     if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args, this.start_.cwd));
     const refusal = await this.judge(turn, id, tool, args);
+    if (refusal === undefined && tool === "run_command") await this.showGit();
     if (turn !== this.active || turn.isInterrupted) return "The human stopped this turn.";
     this.steer(turn);
     return refusal;
@@ -624,7 +640,7 @@ export class AntigravityEngine extends AcpEngine {
       return "deny";
     }
     if (!approval.open) return "allow";
-    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: approval.args.BypassSandbox === true ? "Antigravity wants to run this outside its sandbox, where it can reach everything you can." : "Antigravity asks you about this one." } } });
+    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: "Antigravity asks you about this one." } } });
     if (turn !== this.active || turn.isInterrupted) return "deny";
     if (verdict.allow) {
       if (approval.edit && readOr(approval.edit.path) !== approval.before) {
@@ -632,7 +648,8 @@ export class AntigravityEngine extends AcpEngine {
         return "deny";
       }
       approval.open = undefined;
-      return "allow";
+      if (approval.args.CommandLine !== undefined) await this.showGit();
+      return turn === this.active && !turn.isInterrupted ? "allow" : "deny";
     }
     this.approved.delete(toolCall.toolCallId);
     if (verdict.interrupt) void this.interrupt();

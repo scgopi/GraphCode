@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { holdsOneOf, isInOneOf, ownFolders } from "../src/ownFolders";
+import { holdsOneOf, isInOneOf, ownFolders, personsPlaces } from "../src/ownFolders";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "nod-own-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -80,5 +80,102 @@ describe("a file in a folder of settings", () => {
   test("that is a link counts by both of its names", () => {
     symlinkSync(make("elsewhere"), join(home, ".copilot"));
     for (const path of [join(home, ".copilot", "x.json"), join(root, "elsewhere", "x.json")]) expect(isInOneOf([join(home, ".copilot")], path)).toBe(true);
+  });
+});
+
+describe("the person's own files in a project, reached through links in the home folder", () => {
+  let nth = 0;
+  function kept() {
+    const name = `person${++nth}`;
+    const [home, project] = [make(name, "home"), make(name, "dotfiles")];
+    const link = (from: string, to: string) => {
+      mkdirSync(join(home, from, ".."), { recursive: true });
+      symlinkSync(join(project, to), join(home, from));
+    };
+    return { home, project, link, controls: (file: string, at = project) => isInOneOf(personsPlaces(at, home), join(project, file)) };
+  }
+
+  test.each([".claude", ".codex", ".copilot", ".gemini", ".graphcode", ".agents", ".opencode", ".config/opencode"])("%s counts under any name", (name) => {
+    const { project, link, controls } = kept();
+    mkdirSync(join(project, "mine", "deep"), { recursive: true });
+    link(name, "mine");
+    expect(["mine/settings.json", "mine/deep/new.md", "mine", "readme.md", "mine2/settings.json"].map((file) => controls(file))).toEqual([true, true, true, false, false]);
+  });
+
+  test("single files count, also before they are there", () => {
+    const { project, link, controls } = kept();
+    writeFileSync(join(project, "zshrc"), "");
+    link(".zshrc", "zshrc");
+    link(".claude/settings.json", "claude-settings.json");
+    link(".claude/skills", "skills");
+    expect(["zshrc", "claude-settings.json", "skills/a/SKILL.md", "bashrc"].map((file) => controls(file))).toEqual([true, true, true, false]);
+  });
+
+  test.each(["hooks/guard.sh", "rules/style.md", "commands/ship.md", "agents/one.md", "skills/one/SKILL.md", "skills/one/a/b/c/d/e/f/run.sh", "prompts/a.md", "instructions/a.md", "extensions/a/index.ts", "plugins/a/hooks/x.sh", "command/a.md", "agent/a.md", "plugin/a.ts"])("a link at .claude/%s counts", (from) => {
+    const { project, link, controls } = kept();
+    writeFileSync(join(project, "kept"), "");
+    link(`.claude/${from}`, "kept");
+    expect(["kept", "other"].map((file) => controls(file))).toEqual([true, false]);
+  });
+
+  test("a link in a linked folder counts, and a circle of links comes to an end", () => {
+    const { project, link, controls } = kept();
+    mkdirSync(join(project, "hooks"));
+    link(".claude/hooks", "hooks");
+    symlinkSync(join(project, "guard.sh"), join(project, "hooks", "guard.sh"));
+    for (const name of ["again", "and-again"]) symlinkSync(join(project, "hooks"), join(project, "hooks", name));
+    expect(["guard.sh", "other.sh"].map((file) => controls(file))).toEqual([true, false]);
+  });
+
+  test("a link in a folder outside the project that is linked in turn counts", () => {
+    const { home, project, controls } = kept();
+    const outside = join(home, "..", "outside", "one");
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(join(project, "skill.md"), join(outside, "SKILL.md"));
+    mkdirSync(join(home, ".claude", "skills"), { recursive: true });
+    symlinkSync(outside, join(home, ".claude", "skills", "one"));
+    expect(["skill.md", "other.md"].map((file) => controls(file))).toEqual([true, false]);
+  });
+
+  test("with more in them than can be looked at, every step in the project is asked about", () => {
+    const { home, project, link } = kept();
+    link(".claude/skills/one/SKILL.md", "skill.md");
+    for (let n = 0; n < 10; n++) writeFileSync(join(home, ".claude", "skills", "one", `${n}`), "");
+    const asked = (most: number) => isInOneOf(personsPlaces(project, home, most), join(project, "src", "a.ts"));
+    expect([asked(12), asked(11)]).toEqual([false, true]);
+  });
+
+  test("a link to itself and a folder that cannot be read stop nothing", () => {
+    const { home, link, controls } = kept();
+    mkdirSync(join(home, ".claude", "hooks", "closed"), { recursive: true });
+    for (const self of [join(home, ".claude", "self"), join(home, ".claude", "hooks", "self")]) symlinkSync(self, self);
+    chmodSync(join(home, ".claude", "hooks", "closed"), 0);
+    link(".claude/hooks/guard.sh", "guard.sh");
+    const found = ["guard.sh", "other.sh"].map((file) => controls(file));
+    chmodSync(join(home, ".claude", "hooks", "closed"), 0o700);
+    expect(found).toEqual([true, false]);
+  });
+
+  test.each([["hooks", ["guard.sh", "lib/a.sh"], []], ["rules", ["a.md"], []], ["commands", ["a.md"], []], ["agents", ["a.md"], []], ["skills/one", ["SKILL.md"], ["src/a.ts"]]] as const)("in a project that is the linked .claude/%s, what acts counts", (from, asked, free) => {
+    const { home, project, controls } = kept();
+    mkdirSync(join(home, ".claude", from, ".."), { recursive: true });
+    symlinkSync(project, join(home, ".claude", from));
+    expect([...asked, ...free].map((file) => controls(file))).toEqual([...asked.map(() => true), ...free.map(() => false)]);
+  });
+
+  test("in a project that is such a folder, or lies in it, only what controls something counts", () => {
+    const { home, project, controls } = kept();
+    symlinkSync(project, join(home, ".claude"));
+    const files = ["CLAUDE.md", "settings.json", "settings.local.json", "hooks/check.sh", "rules/a.md", "commands/a.md", "agents/a.md", "skills/a/run.sh", "notes.md", "src/a.ts", "src/settings.json"];
+    const expected = [true, true, true, true, true, true, true, true, false, false, false];
+    expect(files.map((file) => controls(file))).toEqual(expected);
+    const below = make(`person${nth}`, "dotfiles", "src");
+    expect(files.map((file) => controls(file, below))).toEqual(expected);
+  });
+
+  test("a home folder without links makes nothing in a project count", () => {
+    const { home, controls } = kept();
+    mkdirSync(join(home, ".claude"));
+    expect(["CLAUDE.md", "settings.json", "zshrc"].map((file) => controls(file))).toEqual([false, false, false]);
   });
 });

@@ -248,17 +248,18 @@ describe("Nod's folder", () => {
     for (const name of ["config/mcp_config.json", "config/plugins/p", "empty/.agents"]) expect(existsSync(join(path, name))).toBe(false);
   });
 
-  test.each(["antigravity-cli/settings.json", "antigravity-cli/auto/settings.json", "config/config.json", "nod/hooks.json", "nod/gate.sh", "config/agents"])("%s is looked at before each message", (name) => {
+  test.each(["antigravity-cli/settings.json", "antigravity-cli/OWN/settings.json", "config/config.json", "nod/hooks.json", "nod/gate.sh", "config/agents"])("%s is looked at before each message", (named) => {
     const home = new AntigravityHome(join(folder(), "agy"));
+    const name = named.replace("OWN", home.ownRules);
     home.prepare();
     writeFileSync(join(home.path, name === "config/agents" ? `${name}/${home.agent}.md` : name), "{}");
     expect(home.problem()).toContain(name);
   });
 
-  test.each(["config/mcp_config.json", "antigravity-cli/mcp_config.json", "antigravity-cli/auto/mcp_config.json", "antigravity-cli/auto/plugins/p.json", "antigravity-cli/auto/skills/s.md", "config/plugins/p/mcp_config.json", "config/hooks.json", "empty/.agents/mcp_config.json"])("%s must not be there", (name) => {
+  test.each(["config/mcp_config.json", "antigravity-cli/mcp_config.json", "antigravity-cli/OWN/mcp_config.json", "antigravity-cli/OWN/plugins/p.json", "antigravity-cli/OWN/skills/s.md", "config/plugins/p/mcp_config.json", "config/hooks.json", "empty/.agents/mcp_config.json"])("%s must not be there", (name) => {
     const home = new AntigravityHome(join(folder(), "agy"));
     home.prepare();
-    put(join(home.path, name), servers);
+    put(join(home.path, name.replace("OWN", home.ownRules)), servers);
     expect(home.problem()).toContain(home.path);
   });
 
@@ -737,7 +738,9 @@ describe("its own Auto", () => {
   const auto = { settings: { editsInWorktree: "auto" as const } };
   const starts = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ started }) => started.includes("--sandbox"));
   /** The rules each start found: Nod's strict ones, or Antigravity's own. */
-  const rules = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ settings }) => settings.toolPermission ?? (settings.permissions ? "?" : "own"));
+  /** Nothing is allowed but reading what Nod's links lead to. */
+  const isOwn = ({ allow, ...others }: { allow: string[] }) => Object.keys(others).length === 0 && allow.every((rule) => /^read_file\([^()*]+\/nod\/links\/nod-[0-9a-f]{32}\/\d\)$/.test(rule));
+  const rules = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ settings }) => settings.toolPermission ?? (isOwn(settings.permissions) ? "own" : "?"));
   const modes = (c: ReturnType<typeof agy>) => c.sent("session/set_config_option").filter(({ configId }) => configId === "mode").map(({ value }) => value);
 
   test("decides in the place of the person, in its sandbox, and its edits are kept to be undone", async () => {
@@ -881,6 +884,30 @@ describe("its own Auto", () => {
     } }, { permission: () => "alwaysAllow" }, auto));
     const outside = ["npm test", "never", expect.stringContaining("outside its sandbox")];
     expect(c.of("permissionAsked").map(({ subject, always, reason }) => [subject, always, reason])).toEqual([["npm test", "chat", expect.not.stringContaining("sandbox")], outside, outside]);
+  });
+
+  describe("a command outside the sandbox", () => {
+    const run = (more: object, BypassSandbox = true): AgyStandIn["turn"] => new Function(`return async ({ tool, say }) => say(await tool("c1", "run_command", { CommandLine: "npm test", BypassSandbox: ${BypassSandbox} }, ${JSON.stringify(more)}))`)();
+    const decided = (c: ReturnType<typeof agy>) => c.of("permissionDecided").map(({ subject, decision, by, reason }) => [subject, decision, by, reason]);
+
+    test.each(["main", "timed"] as const)("is the person's to allow in a %s loop, once, whether Antigravity would ask or not", async (loopType) => {
+      for (const isUnasked of [true, false]) for (const answer of ["allowOnce", "deny"] as const) {
+        const c = await said(agy({ offersAuto: true, turn: run({ isUnasked, output: "RAN" }) }, { permission: () => answer }, { ...auto, loopType }));
+        expect(c.of("permissionAsked").map(({ subject, always, reason }) => [subject, always, reason])).toEqual([["npm test", "never", expect.stringContaining("outside its sandbox")]]);
+        expect(summary(c)).toEqual(answer === "deny" ? expect.stringContaining("denied") : "RAN");
+        expect(decided(c)).toEqual([]);
+      }
+    });
+
+    test("is not asked about where it stays inside", async () => {
+      const inside = await said(agy({ offersAuto: true, turn: run({ isUnasked: true }, false) }, allow, auto));
+      expect([inside.of("permissionAsked").length, decided(inside)]).toEqual([0, []]);
+    });
+
+    test("that the person's own setting lets out is told as well", async () => {
+      const c = await said(agy({ offersAuto: true, turn: run({}) }, {}, { settings: { ...auto.settings, shell: "always" } }));
+      expect([c.of("permissionAsked").length, decided(c)]).toEqual([0, [["npm test", "allow", undefined, expect.stringMatching(/outside its sandbox.*Your settings allow it/)]]]);
+    });
   });
 
   test("a command may ask to leave the sandbox only where there is one", async () => {

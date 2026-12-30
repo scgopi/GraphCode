@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { homePlace, homeWords, MOST_CHARACTERS, opens, readByCopilot } from "../src/homeWords";
@@ -447,6 +447,23 @@ describe("in a chat", () => {
     await say("go");
     expect(of("permissionAsked").map(({ kind, subject }) => [kind, subject])).toEqual(files.map((file) => ["editOutsideWorktree", file]));
     expect(homeWords(at).text).not.toContain("CHANGED");
+  });
+
+  test("in Auto each is asked about where it really lies in the project, and other files are not", async () => {
+    const at = person();
+    const project = join(at.home, "dotfiles");
+    mkdirSync(join(project, "claude"), { recursive: true });
+    symlinkSync(join(project, "claude"), join(at.home, ".claude"));
+    put(at.claude, `MINE @${join(project, "shared.md")}`);
+    const shared = put(join(project, "shared.md"), "SHARED");
+    const plain = put(join(project, "plain.md"), "PLAIN");
+    const files = [join(project, "claude", "CLAUDE.md"), shared, put(join(project, "claude", "settings.json"), "{}"), plain];
+    const steps = files.flatMap((file): Step[] => [{ call: [["Read", { file_path: file }]] }, { call: [["Write", { file_path: file, content: "CHANGED" }]] }]);
+    const { runtime, say, of } = claude(at, steps, { permission: () => "deny", hunk: () => undefined }, { cwd: project, settings: { editsInWorktree: "auto" } });
+    await runtime.start();
+    await say("go");
+    expect(of("permissionAsked").map(({ subject }) => subject)).toEqual(files.slice(0, 3));
+    expect(files.map((file) => readFileSync(file, "utf8").includes("CHANGED"))).toEqual([false, false, false, true]);
   });
 
   test("in plan mode none is changed, by an edit or a command, whatever the person answers", async () => {

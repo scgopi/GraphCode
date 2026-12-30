@@ -20,7 +20,7 @@ import {
   type ProposedPlan,
 } from "./mcp";
 import type { ProjectMcpServer } from "./mcpServers";
-import { holdsOneOf, isInOneOf, ownFolders, settingsHomes } from "./ownFolders";
+import { holdsOneOf, isInOneOf, ownFolders, personsPlaces, settingsHomes } from "./ownFolders";
 import { isInside, PermissionGate, realPath, type ProviderStep } from "./permissions";
 import { ANSWER_FORMAT } from "./answerFormat";
 import { levelFor, olderLevel, olderLevels } from "./level";
@@ -236,6 +236,8 @@ export class NodRuntime {
   private before?: Promise<Set<number> | undefined>;
   private renewal?: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined;
   private knownToHoldOwnFolder?: boolean;
+  /** The person's instructions this chat goes by, with what they bring in from anywhere. */
+  private wordsInUse: string[] = [];
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
   private level?: NodEffort;
@@ -279,7 +281,7 @@ export class NodRuntime {
       worktree: cwd,
       planning: () => this.mode === "plan",
       isOwnNote: (path) => options.engine.isOwnNote?.(path) === true,
-      isOwnFile: (path) => !options.engine.isOwnNote?.(path) && isInOneOf(isInside(options.cwd, path) ? this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)) : [...this.ownFolders, ...settingsHomes()], path),
+      isOwnFile: (path) => !options.engine.isOwnNote?.(path) && isInOneOf(isInside(options.cwd, path) ? [...this.ownFolders.filter((folder) => holdsOneOf([folder], options.cwd)), ...personsPlaces(options.cwd, options.homePlace?.home), ...this.wordsInUse] : [...this.ownFolders, ...settingsHomes()], path),
       ...(options.engine.setApprovals ? { providerIsAuto: () => this.providerIsAuto } : {}),
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
@@ -367,6 +369,7 @@ export class NodRuntime {
     const { homePlace } = this.options;
     const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
     this.instructionsNow = own?.files.length ? own.files : undefined;
+    this.wordsInUse = own ? [...own.read, ...own.files.filter(({ isUnused }) => !isUnused).map(({ path }) => path)] : [];
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = (words?: string) => [
