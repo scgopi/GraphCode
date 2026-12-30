@@ -149,6 +149,8 @@ struct NodTranscript: Equatable {
   /// From other loops, and starts no turn: it goes along with the person's next message.
   var forPerson: [NodEvent.UserMessage] = []
   var waitsBecause: String?
+  /// Came while nothing ran and nothing waited, so it begins the next turn and is no row in the queue.
+  var beginsNext: String?
   var waitsUntil: String?
   /// The message of the running turn, when the turn is in the log before it.
   private var awaited: String?
@@ -302,6 +304,9 @@ struct NodTranscript: Equatable {
     awaited = turn.prompt == nil ? started.messageID : nil
     turn.items = forPerson.map { .steer($0) }
     forPerson = []
+    beginsNext = nil
+    waitsBecause = nil
+    waitsUntil = nil
     if turn.prompt != nil {
       if turn.prompt?.id == heldMessage { heldMessage = nil }
       turn.replaces = nextReplaces
@@ -394,9 +399,11 @@ extension NodTranscript {
       awaited = nil
       return
     }
-    if session?.engine == .antigravity, message.isFromOthers {
+    // Sent, so it is no row in the queue.
+    if message.delivery == .steer || session?.engine == .antigravity && message.isFromOthers {
       forPerson.append(message)
     } else {
+      if runningTurnIndex == nil, queued.isEmpty { beginsNext = message.id }
       queued.append(message)
     }
   }

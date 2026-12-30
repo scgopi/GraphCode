@@ -151,7 +151,7 @@ describe("NodRuntime", () => {
     expect(labels.at(-1)).toEqual(["set", "graphcode-node-1", "presence=idle", "activity="]);
   });
 
-  test("a queued message waits for the turn to end; each runs as its own turn", async () => {
+  test("a queued message waits for the turn to end", async () => {
     let release!: () => void;
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "one" })]);
     const { runtime, records } = setup(engine);
@@ -227,7 +227,7 @@ describe("NodRuntime", () => {
     });
 
     test("a handoff that is a turn of its own says that it is one", async () => {
-      const { turns } = await during((r) => r.send("the brief", "queue", [], undefined, "node-2"), true);
+      const { turns } = await during((r) => r.send("the brief", "queue", [], undefined, "node-2"), false);
       expect(turns).toEqual(["work", signed("the brief", true)]);
     });
 
@@ -368,8 +368,8 @@ describe("NodRuntime", () => {
     test("a queued one sent now keeps its sender", async () => {
       let id = "";
       const { steered } = await during((r) => {
-        r.send("the brief", "queue", [], undefined, "node-2");
-        id = (r as any).queue[0].id;
+        // As a runtime up to 0.1.94-beta7 left it.
+        (r as any).queue.push({ id: (id = "old"), text: "the brief", origin: "queue", attachments: [], fromNodeID: "node-2" });
         void r.handle({ type: "sendQueuedNow", id });
       }, true);
       expect(steered).toContain(signed("the brief", true));
@@ -414,7 +414,7 @@ describe("NodRuntime", () => {
     expect(attached).toEqual([[], [image]]);
   });
 
-  test("a steer that never met a tool boundary runs next, as a steer turn", async () => {
+  test("a steer that never met a tool boundary runs next", async () => {
     let release!: () => void;
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "" })]);
     const { runtime, records } = setup(engine);
@@ -424,7 +424,7 @@ describe("NodRuntime", () => {
     release();
     await runtime.whenIdle();
     expect(engine.turns).toEqual(["work", "and cover the monthly reset too"]);
-    expect(records.filter((r) => r.type === "turnStarted").at(-1)).toMatchObject({ origin: "steer" });
+    expect(records.filter((r) => r.type === "turnStarted").at(-1)).toMatchObject({ origin: "queue" });
   });
 
   test("an in-worktree edit is staged and held until reviewed; the tool runs only when all accepted", async () => {
@@ -572,7 +572,7 @@ describe("NodRuntime", () => {
     expect(records.at(-1)?.type).toBe("turnEnded");
   });
 
-  test("stop interrupts the turn, rejects pending hunks, denies open asks and clears the queue", async () => {
+  test("stop interrupts the turn, rejects pending hunks, denies open asks and sends what was queued", async () => {
     const engine = new FakeEngine();
     const { runtime, records, cwd } = setup(engine, { goal: "it works", settings: { editsInWorktree: "reviewHunks" } });
     const file = join(cwd, "A.swift");
@@ -592,7 +592,7 @@ describe("NodRuntime", () => {
     expect(engine.interrupted).toBe(1);
     expect(records.find((r) => r.type === "hunkResolved")).toMatchObject({ decision: "reject", note: "the turn was stopped" });
     expect(records.find((r) => r.type === "permissionResolved")).toMatchObject({ decision: "deny" });
-    expect(engine.turns).toEqual(["go"]);
+    expect(engine.turns).toEqual(["go", "queued"]);
     expect(records.find((r) => r.type === "turnEnded")).toMatchObject({ stopped: true });
     expect(records.some((r) => r.type === "goalCheck")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("x\n");

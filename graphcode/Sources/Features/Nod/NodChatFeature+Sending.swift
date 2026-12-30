@@ -42,7 +42,10 @@ extension NodChatFeature {
     let whole = (state.quotes.map(\.markdown) + [text]).filter { !$0.isEmpty }
       .joined(separator: "\n\n")
     state.quotes = []
-    let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
+    // A command has to stand at the beginning of a turn.
+    let send = NodCommand.Send(
+      text: whole, delivery: NodSlashCommand.begins(whole) ? .queue : delivery,
+      attachments: state.attachments)
     state.draft = ""
     state.attachments = []
     state.shownVersions = [:]
