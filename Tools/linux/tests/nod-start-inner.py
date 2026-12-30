@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Runs on the host, as the host's user: python3 nod-start-inner.py PHASE EXPECT(direct|shell)"""
+import base64, glob, json, os, re, shutil, signal, socket, struct, subprocess, sys, time, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+S = f"{HOME}/.graphcode"
+PROJECT = f"{HOME}/proj"
+SECRET = "zq7plainwordzq7"
+PORT = 20000 + os.getuid()
+CLI = f"{S}/bin/graphcode"
+RULES = {"shell": "ask", "network": "ask", "editsInWorktree": "reviewHunks",
+         "editsOutsideWorktree": "never", "messagesOtherLoops": "draftForMe", "spendCapUSD": 0}
+UNIT = None
+
+
+# ---- the stand-in for GitHub's model
+
+MODEL = {"id": "gpt-5-mini", "name": "GPT-5 mini", "object": "model", "vendor": "openai", "version": "gpt-5-mini",
+         "preview": False, "model_picker_enabled": True, "supported_endpoints": ["/chat/completions"],
+         "policy": {"state": "enabled", "terms": ""}, "billing": {"is_premium": False, "multiplier": 0},
+         "capabilities": {"type": "chat", "family": "gpt-5-mini", "object": "model_capabilities", "tokenizer": "o200k_base",
+                          "limits": {"max_context_window_tokens": 128000, "max_prompt_tokens": 128000, "max_output_tokens": 16384},
+                          "supports": {"streaming": True, "tool_calls": True, "parallel_tool_calls": True}}}
+
+
+class Model(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a): pass
+
+    def reply(self, data, kind="application/json", code=200):
+        data = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("content-type", kind)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path.endswith("/models"): return self.reply({"object": "list", "data": [MODEL]})
+        if path.endswith("/user"):
+            return self.reply({"login": "nobody", "id": 1, "copilot_plan": "individual", "chat_enabled": True,
+                               "endpoints": {"api": f"http://127.0.0.1:{PORT}"}})
+        self.reply({}, code=404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        if not self.path.split("?")[0].endswith("/chat/completions"): return self.reply({}, code=404)
+        users = [m for m in body["messages"] if m["role"] == "user"]
+        if body.get("tools"):
+            text = f"answer with {len(users)} user messages seen"
+            with open(f"{HOME}/model.log", "a") as f: f.write(json.dumps([m["content"] for m in users]) + "\n")
+        else: text = "ALLOW: fine"
+        base = {"id": "r", "created": 1, "model": MODEL["id"], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+        message = {"role": "assistant", "content": text}
+        if not body.get("stream"):
+            return self.reply({**base, "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
+        chunk = lambda delta, end: "data: " + json.dumps({**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}) + "\n\n"
+        self.reply((chunk(message, None) + chunk({}, "stop") + "data: [DONE]\n\n").encode(), "text/event-stream")
+
+
+# ---- helpers
+
+def note(text): print("NOTE " + text, flush=True)
+
+
+def check(name, good, detail=""):
+    print(("PASS " if good else "FAIL ") + name + (f" - {str(detail)[:900]}" if not good and detail != "" else ""), flush=True)
+    return bool(good)
+
+
+def until(condition, seconds, pause=0.2):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = condition()
+        if found: return found
+        time.sleep(pause)
+    return condition()
+
+
+def run(*words, limit=90):
+    try:
+        done = subprocess.run(words, capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "no answer"
+
+
+def cli(*words): return run(CLI, *words)
+
+
+class Link:
+    def __init__(self):
+        self.s = None
+        def connected():
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(90)
+            try:
+                s.connect(f"{S}/graphcoded.sock")
+                self.s = s
+                return True
+            except OSError:
+                s.close()
+        if not until(connected, 40): raise SystemExit("FAIL the daemon's socket never answered")
+        self.write({"version": 2, "kind": "hello", "supportedVersions": [2], "clientID": str(uuid.uuid4())})
+        self.read()
+
+    def write(self, message):
+        data = json.dumps(message).encode()
+        self.s.sendall(struct.pack(">I", len(data)) + data)
+
+    def exactly(self, count):
+        data = b""
+        while len(data) < count:
+            part = self.s.recv(count - len(data))
+            if not part: raise ConnectionError("closed")
+            data += part
+        return data
+
+    def read(self): return json.loads(self.exactly(struct.unpack(">I", self.exactly(4))[0]))
+
+    def ask(self, command):
+        name = str(uuid.uuid4()).upper()
+        self.write({"version": 2, "kind": "request", "requestID": name, "command": command})
+        while True:
+            answer = self.read()
+            if answer.get("requestID") == name: return answer
+
+    def send(self, node, text):
+        request = {"command": {"id": str(uuid.uuid4()).upper(), "keep": [],
+                               "_1": {"type": "send", "text": text, "delivery": "queue", "attachments": []}}}
+        answer = self.ask({"nod": {"projectPath": PROJECT, "nodeID": node, "request": request}})
+        return json.dumps((answer.get("event") or {}).get("nod") or answer.get("error") or answer)
+
+
+def processes():
+    found = {}
+    for path in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(path).st_uid != os.getuid(): continue
+            words = open(f"{path}/cmdline", "rb").read().split(b"\0")[:-1]
+            state, parent = open(f"{path}/stat").read().rsplit(")", 1)[1].split()[:2]
+            if state != "Z": found[int(path[6:])] = (int(parent), [w.decode(errors="replace") for w in words])
+        except (OSError, ValueError): pass
+    return found
+
+
+def nod_pid(node):
+    for pid, (_, words) in processes().items():
+        if words and words[0].endswith("graphcode-nod") and node in words: return pid
+    return None
+
+
+def above(pid):
+    all_, names = processes(), []
+    while pid in all_:
+        pid, words = all_[pid]
+        if pid in all_ and all_[pid][1]: names.append(os.path.basename(all_[pid][1][0]))
+    return names
+
+
+def daemon_pid():
+    return next((pid for pid, (_, w) in processes().items() if w and w[0].endswith("/graphcoded")), None)
+
+
+def zmx_path():
+    return f"{S}/bin/zmx" if os.path.exists(f"{S}/bin/zmx") else shutil.which("zmx", path=f"{HOME}/tools:/usr/local/bin")
+
+
+def zmx_sessions(node):
+    return [line for line in run(zmx_path(), "ls")[1].splitlines() if node in line]
+
+
+def events(node):
+    try:
+        with open(f"{S}/nod/{node}/events.jsonl") as f:
+            return [json.loads(l) for l in f if l.endswith("\n")]
+    except OSError: return []
+
+
+def starts(node):
+    try: return [json.loads(l) for l in open(f"{S}/nod/{node}/starts.jsonl")]
+    except OSError: return []
+
+
+def runtimes():
+    try: return [json.loads(l) for l in open(f"{HOME}/runtime-starts")]
+    except OSError: return []
+
+
+def show(node):
+    keep = [r for r in events(node) if r["type"] in ("sessionStarted", "turnStarted", "userMessage", "assistantText", "turnEnded", "activity", "failure", "queueChanged")]
+    print("     log: " + " | ".join(f"{r['type']}:{r.get('text') or r.get('delta') or r.get('line') or r.get('message') or r.get('resumed') or ''}"[:160] for r in keep[-16:]), flush=True)
+    print(f"     nod pid {nod_pid(node)}, zmx {zmx_sessions(node)}, starts {starts(node)[-3:]}", flush=True)
+
+
+def said(node, text): return [i for i, r in enumerate(events(node)) if r["type"] == "userMessage" and text in r["text"]]
+
+
+def answered(node, text):
+    at, log = said(node, text), events(node)
+    if not at: return False
+    rest = log[at[-1]:]
+    return any(r["type"] == "assistantText" and r["final"] for r in rest) and any(r["type"] == "turnEnded" for r in rest)
+
+
+def conversations(node): return [r["conversationID"] for r in events(node) if r["type"] == "sessionStarted"]
+
+
+def create(title, goal, limit=60):
+    began = time.time()
+    code, out = cli("node", "create", PROJECT, "--title", title, "--type", "goal", "--goal", goal, "--backend", "nod")
+    node = None
+    for line in cli("status", PROJECT)[1].splitlines():
+        if line.strip().endswith(title): node = line.split()[0]
+    if not check(f"{title}: made", node, f"{code} {out}"): return None
+    up = until(lambda: nod_pid(node) and time.time() - began, limit, 0.05)
+    ready = until(lambda: any(r["type"] == "turnEnded" for r in events(node)) and time.time() - began, limit)
+    note(f"{title}: process after {up and round(up, 2)} s, first turn over after {ready and round(ready, 2)} s, times {starts(node)}")
+    if not check(f"{title}: it starts and answers its first task", ready): show(node)
+    return node
+
+
+def message(node, how, text, name, limit=60):
+    before, chats = len(events(node)), conversations(node)
+    began = time.time()
+    if how == "link": told = Link().send(node, text)
+    else:
+        code, out = cli("node", "send", PROJECT, node, *(["--follow-up"] if how == "follow-up" else []), text)
+        told = f"exit {code} {out.strip()}"
+    good = until(lambda: answered(node, text), limit)
+    took = time.time() - began
+    time.sleep(3)
+    once = len(said(node, text)) == 1
+    same = len(set(conversations(node))) == 1
+    note(f"{name} ({how}): told {told[:200]!r}, answered after {round(took, 2) if good else None} s")
+    if not check(f"{name}: a message ({how}) is answered, once, in the same conversation", good and once and same,
+                 f"answered {bool(good)}, times said {len(said(node, text))}, conversations {conversations(node)}"): show(node)
+    return good
+
+
+def seen_by_model():
+    """How many of the person's messages the model got with the last request."""
+    return len(json.loads(open(f"{HOME}/model.log").readlines()[-1]))
+
+
+def restart_daemon(kill=False):
+    old = daemon_pid()
+    if kill or not UNIT: os.kill(old, signal.SIGKILL)
+    else: run("systemctl", "--user", "restart", UNIT)
+    new = until(lambda: (p := daemon_pid()) and p != old and p, 40)
+    if not new: check("the daemon comes back", False, f"{old}")
+    Link()
+    return new
+
+
+def secret_places():
+    found = []
+    for top in (HOME, "/tmp", f"/run/user/{os.getuid()}"):
+        for at, _, files in os.walk(top):
+            for name in files:
+                path = f"{at}/{name}"
+                if name in (".zshrc", "runtime-starts") or not os.path.isfile(path) or os.path.getsize(path) > 30_000_000: continue
+                try:
+                    data = open(path, "rb").read()
+                    if SECRET.encode() in data or base64.b64encode(SECRET.encode())[:-4] in data: found.append(path)
+                except OSError: pass
+    found += [f"process {pid} {w[:2]}" for pid, (_, w) in processes().items() if SECRET in " ".join(w)]
+    if SECRET in run(zmx_path(), "ls")[1]: found.append("zmx ls")
+    return found
+
+
+def how_started(node, expect, name):
+    chain = above(nod_pid(node))
+    note(f"{name}: above Nod: {chain}")
+    shells = [n for n in chain[:chain.index('graphcoded')] if n.lstrip('-') in ("zsh", "bash", "sh")] if "graphcoded" in chain else [n for n in chain if n.lstrip("-") in ("zsh", "bash", "sh")]
+    check(f"{name}: started {'without a shell' if expect == 'direct' else 'through the login shell as before'}", bool(shells) == (expect == "shell"), chain)
+
+
+def slow(seconds):
+    if seconds is None: os.path.exists(f"{HOME}/slow") and os.remove(f"{HOME}/slow")
+    else: open(f"{HOME}/slow", "w").write(str(seconds))
+
+
+def hung(): return [pid for pid, (_, w) in processes().items() if w[:2] == ["sleep", "100000"]]
+
+
+def prepare():
+    """Puts the stand-in between Nod and GitHub, and turns Nod on as the Mac does."""
+    nod = os.path.realpath(f"{S}/current/nod")
+    real = f"{HOME}/real-{os.path.basename(os.path.dirname(nod))}"
+    if not os.path.exists(real):
+        shutil.copytree(nod, real)
+        run("chmod", "-R", "u+w", nod)
+        os.remove(f"{nod}/copilot-runtime")
+        with open(f"{nod}/copilot-runtime", "w") as f:
+            f.write(f'''#!/usr/bin/python3
+import json, os, sys
+e = os.environ
+with open("{HOME}/runtime-starts", "a") as f:
+    f.write(json.dumps({{"shell": e.get("FROM_SHELL"), "late": e.get("AFTER_SLOW"), "key": e.get("MY_API_KEY") == "{SECRET}", "given": sorted(n for n in e if n.startswith("NOD_VAR") or n == "NOD_DIRECT"), "session": e.get("ZMX_SESSION"), "path": e.get("PATH")}}) + "\\n")
+e.update(COPILOT_GITHUB_TOKEN="gho_stand_in", COPILOT_API_URL="http://127.0.0.1:{PORT}", COPILOT_DEBUG_GITHUB_API_URL="http://127.0.0.1:{PORT}", COPILOT_AUTO_UPDATE="false", COPILOT_HOME="{HOME}/copilot")
+os.execv("{real}/copilot-runtime", ["{real}/copilot-runtime"] + sys.argv[1:])
+''')
+        os.chmod(f"{nod}/copilot-runtime", 0o755)
+    try: socket.create_connection(("127.0.0.1", PORT), 1).close()
+    except OSError:
+        subprocess.Popen([sys.executable, __file__, "model"], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=open(f"{HOME}/model.out", "a"), stderr=subprocess.STDOUT)
+        until(lambda: subprocess.run(["bash", "-c", f"</dev/tcp/127.0.0.1/{PORT}"], capture_output=True).returncode == 0, 10)
+    link = Link()
+    answer = link.ask({"hostSettings": {"_0": {"nod": RULES}}})
+    check("Nod is turned on", answer.get("error") is None, answer)
+    link.ask({"openProject": {"path": PROJECT}})
+
+
+def stopped_and_restarted(node, expect, name):
+    pid = nod_pid(node)
+    message(node, "cli", f"{name} while-it-runs", f"{name} running")
+    check(f"{name}: by the same process", nod_pid(node) == pid, f"{pid} {nod_pid(node)}")
+    if UNIT:
+        restart_daemon()
+        message(node, "link", f"{name} daemon-restarted", f"{name} after a daemon restart")
+        check(f"{name}: the chat outlives a restart of the daemon", nod_pid(node) == pid, f"{pid} {nod_pid(node)}")
+    restart_daemon(kill=True)
+    message(node, "link", f"{name} daemon-killed", f"{name} after the daemon was killed")
+    check(f"{name}: and its kill", nod_pid(node) == pid, f"{pid} {nod_pid(node)}")
+
+    code, out = cli("node", "restart", PROJECT, node)
+    new = until(lambda: (p := nod_pid(node)) and p != pid and p, 60)
+    if not check(f"{name}: node restart gives a new process", new, f"exit {code} {out}"): show(node)
+    message(node, "cli", f"{name} chat-restarted", f"{name} after its restart")
+    check(f"{name}: the model still knows all that was said", seen_by_model() >= len([r for r in events(node) if r["type"] == "userMessage"]),
+          f"{seen_by_model()}")
+    if new: how_started(node, expect, f"{name} restarted")
+
+    for how in ("cli", "link"):
+        pid = nod_pid(node)
+        if pid: os.kill(pid, signal.SIGKILL)
+        time.sleep(3)
+        note(f"{name}: after the chat's process was killed: pid {nod_pid(node)}, zmx {zmx_sessions(node)}")
+        message(node, how, f"{name} killed-then-{how}", f"{name} whose process had ended", 90)
+
+    run(zmx_path(), "kill", f"graphcode-{node}", "--force")
+    time.sleep(2)
+    note(f"{name}: after zmx kill: pid {nod_pid(node)}, zmx {zmx_sessions(node)}")
+    message(node, "link", f"{name} session-killed", f"{name} whose session was killed", 90)
+
+    code, out = cli("node", "stop", PROJECT, node)
+    time.sleep(3)
+    note(f"{name}: node stop: exit {code} {out.strip()!r}, pid {nod_pid(node)}, zmx {zmx_sessions(node)}")
+    code, out = cli("node", "send", PROJECT, node, f"{name} stopped-then-sent")
+    came = until(lambda: answered(node, f"{name} stopped-then-sent"), 30)
+    note(f"{name}: a message to it after node stop: exit {code} {out.strip()!r}, answered {bool(came)}, said {len(said(node, 'stopped-then-sent'))} times")
+    code, out = cli("node", "open", PROJECT, node)
+    until(lambda: nod_pid(node), 40)
+    note(f"{name}: node open after node stop: exit {code} {out.strip()!r}, pid {nod_pid(node)}")
+    if nod_pid(node): message(node, "link", f"{name} opened-again", f"{name} stopped and opened again")
+
+
+# ---- phases
+
+def normal(expect):
+    prepare()
+    task = "Say hello.\nSecond line with 'quotes', \"more\", $HOME, `id` and ünïcode 🙂"
+    a = create("Alpha", task)
+    if not a: return
+    first = [r["text"] for r in events(a) if r["type"] == "userMessage"][:1]
+    note(f"the first task as it arrived: {first}")
+    check("special characters of the task arrive as they are", first and all(w in first[0] for w in ("'quotes'", '"more"', "$HOME", "`id`", "ünïcode 🙂")), first)
+    how_started(a, expect, "Alpha")
+    got = runtimes()[-1]
+    note(f"the provider's program got: {got}")
+    check("the provider's program has the login shell's variables, key included", got["shell"] == "yes" and got["key"] and got["late"] == "yes", got)
+    check("and its PATH", f"{HOME}/tools" in got["path"].split(":"), got["path"])
+    check("but not Nod's bundle of them", not got["given"], got["given"])
+    check("the key is in no file, process list or session list", not (p := secret_places()), p)
+    kept = f"{S}/nod/variables.json"
+    if expect == "direct":
+        check("the kept copy is there", until(lambda: os.path.exists(kept), 10))
+        check("and only its owner can read it", oct(os.stat(kept).st_mode & 0o777) == "0o600", oct(os.stat(kept).st_mode))
+    long = "A long task. " + "word " * 1500 + "end-of-long"
+    b = create("Beta", long)
+    if b:
+        check("a long task arrives whole", any("end-of-long" in r["text"] for r in events(b) if r["type"] == "userMessage"), [r["text"][-80:] for r in events(b) if r["type"] == "userMessage"])
+        how_started(b, expect, "Beta")
+    stopped_and_restarted(a, expect, "Alpha")
+
+    if b:
+        pids = {n: nod_pid(n) for n in (a, b)}
+        for pid, (_, w) in processes().items():
+            if w and (w[0].endswith("graphcode-nod") or os.path.basename(w[0]) == "zmx" or "copilot-runtime" in w[0]):
+                try: os.kill(pid, signal.SIGKILL)
+                except OSError: pass
+        restart_daemon(kill=True)
+        back = until(lambda: nod_pid(b), 90)
+        note(f"after all sessions and the daemon ended at once, as in a reboot: {pids} -> {nod_pid(a)}, {nod_pid(b)}")
+        check("Beta comes back by itself", back)
+        message(b, "link", "Beta after-reboot", "Beta after everything ended", 90)
+        cli("node", "delete", PROJECT, b)
+        check("a deleted chat leaves no process and no session", until(lambda: not nod_pid(b) and not zmx_sessions(b), 30), f"{nod_pid(b)} {zmx_sessions(b)}")
+    check("and the key is still nowhere", not (p := secret_places()), p)
+
+
+def hanging(expect):
+    prepare()
+    a = create("Before", "Say hello before-the-hang")
+    if not a: return
+    until(lambda: os.path.exists(f"{S}/nod/variables.json"), 10)
+    slow(100000)
+    restart_daemon()
+    b = create("WithCopy", "Say hello with-copy", 40)
+    if b:
+        up = (starts(b) or [{}])[0]
+        check("WithCopy: from the kept copy", up.get("variables") == "kept", up)
+        got = runtimes()[-1]
+        check("WithCopy: with the shell's variables but without the key", got["shell"] == "yes" and not got["key"], got)
+        message(b, "cli", "WithCopy goes-on", "WithCopy under a shell that hangs", 40)
+        cli("node", "restart", PROJECT, b)
+        time.sleep(4)
+        message(b, "cli", "WithCopy restarted", "WithCopy restarted under a shell that hangs", 40)
+    pid = nod_pid(a)
+    if pid: os.kill(pid, signal.SIGKILL)
+    time.sleep(3)
+    message(a, "link", "Before revived", "a chat from before, whose process ended, under a shell that hangs", 60)
+    if os.path.exists(f"{S}/nod/variables.json"): os.remove(f"{S}/nod/variables.json")
+    restart_daemon()
+    c = create("NoCopy", "Say hello no-copy", 40)
+    if c:
+        lines = [r["line"] for r in events(c) if r["type"] == "activity"]
+        note(f"NoCopy says: {lines}")
+        check("NoCopy: it says what it waited for", any("login shell" in l for l in lines), lines)
+        check("NoCopy: without a copy", (starts(c) or [{}])[0].get("variables") == "none", starts(c))
+    note(f"shells that hang now: {len(hung())}")
+    for node in (a, b, c):
+        if node: cli("node", "delete", PROJECT, node)
+    slow(None)
+    began = time.time()
+    gone = until(lambda: not hung(), 230, 2)
+    note(f"after the chats were deleted the last hanging shell ended after {round(time.time() - began)} s")
+    if not check("no hanging shell is left behind", gone, [(p, processes().get(processes().get(p, (0,))[0])) for p in hung()]):
+        for p in hung(): os.kill(p, signal.SIGKILL)
+
+    if os.path.exists(f"{S}/nod/variables.json"): os.remove(f"{S}/nod/variables.json")
+    slow(12)
+    restart_daemon()
+    d = create("Slow", "Say hello slow-shell", 60)
+    if d:
+        before = len(runtimes())
+        note(f"Slow: first program got {runtimes()[-1]}")
+        until(lambda: len(runtimes()) > before or runtimes()[-1]["late"] == "yes", 40)
+        message(d, "cli", "Slow later", "Slow after its shell answered", 60)
+        got = runtimes()[-1]
+        check("Slow: what the shell said later is taken up, key included", got["late"] == "yes" and got["key"], got)
+        check("Slow: and the conversation is still known", seen_by_model() >= 2, seen_by_model())
+        check("Slow: once", len(runtimes()) - before <= 1, runtimes()[before:])
+    check("the key is in no file, process list or session list", not (p := secret_places()), p)
+
+
+def upgraded_before(expect):
+    prepare()
+    a = create("Older", "Say hello older")
+    message(a, "cli", "Older first", "Older before the upgrade")
+    open(f"{HOME}/older", "w").write(f"{a} {nod_pid(a)}")
+
+
+def upgraded_after(expect):
+    prepare()
+    a, pid = open(f"{HOME}/older").read().split()
+    check("the chat outlives the upgrade", nod_pid(a) == int(pid), f"{pid} {nod_pid(a)}")
+    message(a, "cli", "Older after-upgrade", "Older after the upgrade")
+    how_started(a, "shell", "Older")
+    b = create("Beside", "Say hello beside")
+    if b: how_started(b, "shell", "Beside, with the zmx from before")
+    stopped_and_restarted(a, "shell", "Older")
+    for node in (a, b): node and cli("node", "delete", PROJECT, node)
+    until(lambda: not nod_pid(a) and not nod_pid(b), 30)
+
+
+def upgraded_empty(expect):
+    prepare()
+    a = create("Fresh", "Say hello fresh")
+    if a: how_started(a, "direct", "Fresh, with the new zmx")
+    if a: message(a, "cli", "Fresh message", "Fresh")
+
+
+def zmx_replaced(expect):
+    """The owner puts a newer zmx in place while chats run and the daemon stays."""
+    prepare()
+    a = create("Running", "Say hello running")
+    if not a: return
+    how_started(a, "shell", "Running")
+    pid, at = nod_pid(a), zmx_path()
+    shutil.copy(f"{HOME}/new-zmx", at + ".new")
+    os.replace(at + ".new", at)
+    message(a, "cli", "Running new-zmx", "Running under the new zmx")
+    check("Running: by the same process", nod_pid(a) == pid)
+    b = create("After", "Say hello after")
+    if b: how_started(b, "direct", "After, with the new zmx")
+    cli("node", "restart", PROJECT, a)
+    until(lambda: (p := nod_pid(a)) and p != pid, 60)
+    message(a, "cli", "Running restarted", "Running restarted by the new zmx")
+    how_started(a, "direct", "Running restarted")
+
+
+if __name__ == "__main__":
+    phase, expect = sys.argv[1], (sys.argv[2:] or ["direct"])[0]
+    if phase == "model":
+        ThreadingHTTPServer(("127.0.0.1", PORT), Model).serve_forever()
+    os.environ["PATH"] = f"{HOME}/tools:/usr/local/bin:/usr/bin:/bin"
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    units = glob.glob(f"{HOME}/.config/systemd/user/*graphcode*.service")
+    UNIT = os.path.basename(units[0]) if units else None
+    note(f"phase {phase}, service {UNIT}, zmx {zmx_path()}, daemon {daemon_pid()}")
+    try: globals()[phase](expect)
+    except SystemExit as stop: print(stop)
+    except Exception:
+        import traceback
+        print("FAIL the phase broke off\n" + traceback.format_exc())
+    for name in ("host-setup/start.log",):
+        text = open(f"{S}/{name}").read()[-1500:] if os.path.exists(f"{S}/{name}") else ""
+        if text.strip(): print(f"     {name}: {text}")

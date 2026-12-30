@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# usage: nod-start.test.sh DRIVER FILES OLD_FILES new|old
+set -uo pipefail
+[[ "$(uname -s)" == Linux && "${CI:-}" == true ]] || exit 2
+driver="$(realpath "$1")" files="$(realpath "$2")" old="$(realpath "$3")" which="$4"
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d /tmp/gcnod.XXXXXX)"; chmod 711 "$work"; mkdir "$work/skel"
+install -m 755 "$here/nod-start-inner.py" "$work/inner.py"
+sudo sed -i '/^XDG_/d' /etc/environment
+ssh-keygen -q -t ed25519 -N '' -f "$work/key"; mkdir -p ~/.ssh
+mkdir "$work/u"; tar -xzf "$files"/graphcode-linux-*.tar.gz -C "$work/u"; tar -xzf "$old"/graphcode-linux-*.tar.gz -C "$work/u" --one-top-level=old
+new_zmx="$(ls "$work"/u/graphcode-linux-*/zmx)" old_zmx="$(ls "$work"/u/old/*/zmx)"
+grep -c -- '-d --exec <path>' "$new_zmx" "$old_zmx"
+direct=direct; [[ "$which" == new ]] || direct=shell
+
+new_user() {
+  sudo useradd -m -k "$work/skel" -s "$(command -v zsh)" "$1"
+  sudo install -d -o "$1" -g "$1" -m 700 "/home/$1/.ssh"
+  sudo install -o "$1" -g "$1" -m 600 "$work/key.pub" "/home/$1/.ssh/authorized_keys"
+  printf 'Host %s.test\n  HostName 127.0.0.1\n  User %s\n  IdentityFile %s\n  StrictHostKeyChecking no\n  UserKnownHostsFile %s\n' "$1" "$1" "$work/key" "$work/known.$1" >>~/.ssh/config
+  chmod 600 ~/.ssh/config
+  sudo -u "$1" sh -c 'cd && mkdir -p tools proj && printf "%s\n" "export PATH=\$HOME/tools:\$PATH FROM_SHELL=yes MY_API_KEY=zq7plainwordzq7" "echo a talkative startup file" "[ ! -e ~/slow ] || sleep \$(cat ~/slow)" "export AFTER_SLOW=yes" >.zshrc && cd proj && git init -q .'
+}
+drive() { local user="$1"; shift; GRAPHCODE_SUPPORT_DIR="$work/mac-$user" ZMX_DIR="$work/z-$user" "$driver" "ssh://$user.test/home/$user/proj" "$@" 2>&1; }
+begin() { # USER FILES VERSION
+  mkdir -p "$work/mac-$1/nod" "$work/z-$1"; : >"$work/mac-$1/remote-daemons.on"; : >"$work/mac-$1/nod/ramp.on"
+  drive "$1" delegate; put "$@"
+}
+put() {
+  local id; id="$(drive "$1" install "$2" "$3" | sed -n 's/^id=//p')"
+  drive "$1" nod "$2" "$id"; drive "$1" start "$id"
+}
+phase() { ssh -o BatchMode=yes "$1.test" "python3 $work/inner.py $2 $3"; }
+
+normal() { sudo loginctl enable-linger gnormal; begin gnormal "$files" 1.0.0; phase gnormal normal $direct; }
+detached() { sudo systemctl mask --quiet "user@$(id -u gdetached).service"; begin gdetached "$files" 1.0.0; phase gdetached normal $direct; }
+hang() { begin ghang "$files" 1.0.0; phase ghang hanging $direct; }
+oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }
+replaced() { sudo install -o greplaced -m 755 "$old_zmx" /home/greplaced/tools/zmx; sudo install -o greplaced -m 755 "$new_zmx" /home/greplaced/new-zmx; begin greplaced "$files" 1.0.0; phase greplaced zmx_replaced shell; }
+upgrade() {
+  begin gupgrade "$old" 0.9.0; phase gupgrade upgraded_before shell
+  put gupgrade "$files" 1.0.0; phase gupgrade upgraded_after shell
+  put gupgrade "$files" 1.0.1; phase gupgrade upgraded_empty direct
+}
+names=(normal detached hang oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang)
+[[ -z "${ONLY:-}" ]] || read -ra names <<<"$ONLY"
+for n in "${names[@]}"; do new_user "g$n"; done
+for n in "${names[@]}"; do "$n" >"$work/$n.log" 2>&1 & done; wait
+bad=0
+for n in "${names[@]}"; do sed "s/^/$n: /" "$work/$n.log"; done
+echo "=== summary $which"
+for n in "${names[@]}"; do p=$(grep -c '^PASS' "$work/$n.log"); f=$(grep -c '^FAIL' "$work/$n.log"); echo "$n: $p passed, $f failed"; grep '^FAIL' "$work/$n.log" | cut -c1-200 | sed "s/^/   $n: /"; bad=$((bad+f)); [[ $p -gt 0 ]] || bad=$((bad+1)); done
+[[ $bad == 0 ]]
