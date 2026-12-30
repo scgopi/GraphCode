@@ -68,6 +68,8 @@ export class CopilotEngine implements Engine {
   private session?: CopilotSession;
   private start_?: EngineStart;
   private turn?: ActiveTurn;
+  /** The shortening somebody asked for, while it lasts. */
+  private compacting?: Promise<void>;
   private model = "";
   private isModelOpen = false;
   private effort?: NodEffort;
@@ -221,16 +223,26 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      this.turn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
-      session
-        .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
-        .catch((error) => this.finishTurn(classify(error)));
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
+      this.turn = turn;
+      const send = () =>
+        void session
+          .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
+          .catch((error) => this.finishTurn(classify(error)));
+      if (this.compacting) void this.compacting.then(() => this.turn === turn && send());
+      else send();
     });
   }
 
   async interrupt(): Promise<void> {
+    if (this.turn) this.turn.interrupted = true;
+    if (this.compacting) {
+      // Copilot has not got the message that waits for this.
+      this.finishTurn();
+      await this.session?.rpc.history.abortManualCompaction().catch(() => {});
+      return;
+    }
     if (!this.turn) return;
-    this.turn.interrupted = true;
     await this.session?.abort().catch(() => {});
   }
 
@@ -265,8 +277,23 @@ export class CopilotEngine implements Engine {
 
   async stopHelpers(): Promise<void> {}
 
-  compact(callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.runTurn("/compact", [], callbacks);
+  async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    const { session } = this;
+    if (!session) throw new Error("Copilot session is not running.");
+    const over = Promise.withResolvers<void>();
+    this.compacting = over.promise;
+    try {
+      await session.rpc.history.compact();
+      callbacks.compacted();
+      callbacks.usage(this.report());
+    } catch (error) {
+      const message = errorWords(error);
+      if (!/^nothing to compact/i.test(message)) throw new Error(message);
+    } finally {
+      this.compacting = undefined;
+      over.resolve();
+    }
+    return { lastMessage: "" };
   }
 
   async ask(prompt: string, model?: string): Promise<string> {
@@ -450,7 +477,7 @@ export class CopilotEngine implements Engine {
         return;
       }
       case "session.compaction_complete":
-        if (data.success === true) turn?.callbacks.compacted();
+        if (data.success === true && !this.compacting) turn?.callbacks.compacted();
         return;
       case "session.model_change":
         if (typeof data.newModel === "string") this.model = data.newModel;
@@ -564,6 +591,11 @@ function sessionFailure(errorType: string, message: string): EngineFailure {
     default:
       return { kind: "engineError", message };
   }
+}
+
+function errorWords(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Request \S+ failed with message: /, "").replace(/^host-rethrow: /, "");
 }
 
 function classify(error: unknown): EngineFailure {

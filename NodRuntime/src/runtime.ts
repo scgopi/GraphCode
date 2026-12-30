@@ -174,6 +174,7 @@ export class NodRuntime {
   private busy = false;
   private stopRequested = false;
   private compactRequested = false;
+  private compacting?: { isStopped: boolean };
   private runFailed = false;
   private goalContinuations = 0;
   /** Set once the goal holds: later turns are follow-up chat, never sent back to the goal. */
@@ -814,7 +815,8 @@ export class NodRuntime {
     this.current = undefined;
     if (hadQueue || hadMail) this.sayQueue();
     else this.writeConversation();
-    if (this.isStartingFresh) await this.options.engine.interrupt();
+    if (this.compacting) this.compacting.isStopped = true;
+    if (this.isStartingFresh || (this.compacting && !this.busy)) await this.options.engine.interrupt();
     if (!this.busy) return;
     this.stopRequested = true;
     await this.interruptTurn();
@@ -832,7 +834,8 @@ export class NodRuntime {
     this.closed = true;
     this.mailStarts.end();
     this.closing.resolve();
-    if (this.busy) await this.interruptTurn();
+    if (this.compacting) this.compacting.isStopped = true;
+    if (this.busy || this.compacting) await this.interruptTurn();
     await this.running;
     await this.options.engine.close();
     await this.options.presence.presence("absent");
@@ -1018,13 +1021,16 @@ export class NodRuntime {
   private async compactNow(): Promise<void> {
     const { engine, log } = this.options;
     const throughTurn = this.turn;
+    const compacting = { isStopped: false };
+    this.compacting = compacting;
     let compacted = false;
     const callbacks = { ...this.callbacks(this.turn), compacted: () => (compacted = true) };
     const result = await engine.compact(callbacks).catch((error) => ({
       lastMessage: "",
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
-    if (result.failure) this.fail(result.failure);
+    if (this.compacting === compacting) this.compacting = undefined;
+    if (result.failure && !compacting.isStopped) this.fail(result.failure);
     if (compacted && throughTurn > 0) {
       this.marks.clear();
       log.append({ type: "compacted", fromTurn: 1, throughTurn });
