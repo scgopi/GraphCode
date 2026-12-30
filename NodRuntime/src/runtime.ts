@@ -249,7 +249,8 @@ export class NodRuntime {
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       asksNothing: () => this.asksNothing,
-      unattended: this.unattended,
+      // Antigravity would stop at its first command no rule allows; its questions wait as "Needs you".
+      unattended: this.unattended && !options.engine.asksWhenAlone,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
     });
@@ -269,14 +270,18 @@ export class NodRuntime {
     if (options.goal?.trim()) {
       // Copilot has no fixed cheap model to name; its judge runs on the session's default.
       const evaluatorModel = settings.goalEvaluatorModel ?? (options.engine.kind === "claude" ? "haiku" : "default");
+      const judges = !options.engine.judgesNoGoals;
+      if (!judges && !options.resume) {
+        log.append({ type: "activity", line: "Nothing checks this goal: the loop ends with graphcode node done or its check command." });
+      }
       this.goal = new GoalEvaluator(
         options.goal,
-        (prompt, model) =>
+        judges ? (prompt, model) =>
           options.engine.ask(prompt, model === "default" ? undefined : model).catch((error) => {
             // The chosen model may not be offered right now, and a judge that fails reads as "not met".
             if (!settings.goalEvaluatorModel || model === "default") throw error;
             return options.engine.ask(prompt);
-          }),
+          }) : undefined,
         evaluatorModel,
         log,
       );
@@ -430,7 +435,7 @@ export class NodRuntime {
   async handle(command: NodCommand): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments);
+        this.send(command.text, command.delivery, command.attachments, command.origin);
         return;
       case "stop":
         await this.stop();
@@ -686,11 +691,15 @@ export class NodRuntime {
     place: { isNext?: boolean; insteadOf?: Pending } = {},
   ): void {
     const { log } = this.options;
+    // A heartbeat while one already waits, say behind a question, would only pile up.
+    if (origin === "timer" && this.queue.some((pending) => pending.origin === "timer")) return;
     const { insteadOf } = place;
     const id = randomUUID();
     const { waitsForPerson, keepsMail } = this.options.engine;
     const isPersons = insteadOf?.isPersons;
-    const isMessageFromOthers = !isPersons && isFromOthers(text, fromNodeID);
+    // A heartbeat starts its own turn: kept as mail, a timed loop on Antigravity would never run.
+    const isTimer = origin === "timer";
+    const isMessageFromOthers = !isPersons && !isTimer && isFromOthers(text, fromNodeID);
     if (isMessageFromOthers && keepsMail && !this.busy && !insteadOf) {
       this.forPerson.push({ id, text, attachments, origin: "mail", ...(fromNodeID ? { fromNodeID } : {}) });
       try {
@@ -706,12 +715,12 @@ export class NodRuntime {
     }
     if (isMessageFromOthers && waitsForPerson && this.busy) delivery = "steer";
     const steers = delivery === "steer" && this.busy;
-    if (!isMessageFromOthers) this.mailStarts.personSpoke();
+    if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
-    const isAnswer = this.paused && !isMessageFromOthers;
+    const isAnswer = this.paused && !isMessageFromOthers && !isTimer;
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
     if (steers) this.steerBuffer.push({ id, text, attachments, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
@@ -921,7 +930,7 @@ export class NodRuntime {
     if (mark !== undefined) this.marks.set(turn, mark);
     this.queueLeftoverSteers();
     const checksGoal = () =>
-      this.goal !== undefined && !this.goalMet && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
+      this.goal?.judges === true && !this.goalMet && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
     if (!isCut) {
       this.current = undefined;
       this.checking = checksGoal();
