@@ -34,6 +34,12 @@ struct NodToolServerTests {
     }
   }
 
+  private func serverLines(_ log: NodLog) -> [NodTranscript.ServerLine] {
+    log.transcript.turns.flatMap(\.items).compactMap {
+      if case .serverLine(let line) = $0 { return line } else { return nil }
+    }
+  }
+
   private func chat(_ log: NodLog) -> NodChatFeature.State {
     var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "Today", loopType: .sketch)
     state.transcript = log.transcript
@@ -82,6 +88,57 @@ struct NodToolServerTests {
   }
 
   @Test
+  func whatBecomesOfAServerThatDidNotStartIsSaidInItsOneLine() {
+    var log = log()
+    log.add("toolServers", ["servers": [server("didNotStart")]])
+    #expect(log.transcript.shownToolServer == nil)
+    #expect(lines(log) == ["workiq did not start, so Nod works without its tools."])
+    log.add("toolServers", ["servers": [server("starting")]])
+    #expect(lines(log) == ["Starting workiq"])
+    log.add("toolServers", ["servers": [server("started")]])
+    log.add("toolServers", ["servers": []])
+    #expect(lines(log) == ["workiq is ready. Nod can use its tools now."])
+    log.add("toolServers", ["servers": [server("didNotStart")]])
+    #expect(lines(log).count == 2)
+  }
+
+  @Test
+  func oneThatNeedsASignInAfterAllSaysSoInItsLine() {
+    var log = log()
+    for state in ["didNotStart", "starting", "needsSignIn"] {
+      log.add("toolServers", ["servers": [server(state)]])
+    }
+    #expect(log.transcript.shownToolServer != nil)
+    #expect(lines(log) == ["workiq needs a sign-in, so Nod works without its tools."])
+    log.add("toolServers", ["servers": [server("signedIn")]])
+    log.add("toolServers", ["servers": []])
+    #expect(lines(log) == ["Signed in to workiq. Nod can use its tools now."])
+  }
+
+  @Test
+  func oneThatGaveUpBeforeTheFirstMessageIsSaidWithIt() {
+    var log = NodLog(startingAt: Date())
+    log.session(model: "gpt-5.6-luna", engine: "copilot")
+    log.add("toolServers", ["servers": [server("didNotStart")]])
+    #expect(lines(log).isEmpty)
+    log.user("Hello", id: "u1")
+    log.turn(1)
+    log.turn(2)
+    #expect(lines(log).count == 1)
+  }
+
+  @Test
+  func afterARestartTheOldLineOffersNothing() {
+    var log = log()
+    log.add("toolServers", ["servers": [server("didNotStart")]])
+    #expect(serverLines(log).map(\.isCurrent) == [true])
+    log.session(model: "gpt-5.6-luna", engine: "copilot")
+    #expect(serverLines(log).map(\.isCurrent) == [false])
+    log.add("toolServers", ["servers": [server("didNotStart")]])
+    #expect(serverLines(log).map(\.isCurrent) == [false, true])
+  }
+
+  @Test
   func aNewRunStartsWithoutTheOldList() {
     var log = log()
     log.add("toolServers", ["servers": [server("needsSignIn")]])
@@ -122,7 +179,7 @@ struct NodToolServerTests {
       }
     }
     store.exhaustivity = .off
-    for step in [NodCommand.SignInServer.Step.begin, .open, .putAway] {
+    for step in [NodCommand.SignInServer.Step.begin, .open, .putAway, .start] {
       await store.send(.card(.signInServer(id: "a1", step)))
       await store.finish()
     }
@@ -130,6 +187,7 @@ struct NodToolServerTests {
       sent.value == [
         .signInServer(.init(id: "a1", step: .begin)), .signInServer(.init(id: "a1", step: .open)),
         .signInServer(.init(id: "a1", step: .putAway)),
+        .signInServer(.init(id: "a1", step: .start)),
       ])
     isRefused.setValue(true)
     await store.send(.card(.signInServer(id: "a1", .begin)))
@@ -203,8 +261,10 @@ struct NodToolServerTests {
     done.add("toolServers", ["servers": []])
     var alone = log()
     alone.add("toolServers", ["servers": [server("needsSignIn", ["isLineOnly": true])]])
+    var notStarted = log()
+    notStarted.add("toolServers", ["servers": [server("didNotStart")]])
     for (name, log) in [
-      ("needed", needed), ("done", done), ("alone", alone),
+      ("needed", needed), ("done", done), ("alone", alone), ("notStarted", notStarted),
     ] {
       let store = Store(initialState: chat(log)) {
         NodChatFeature()

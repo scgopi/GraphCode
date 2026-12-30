@@ -99,6 +99,13 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     await c.say("again");
     expect(bad.started()).toHaveLength(2);
     expect(c.tools(3)).toContain("good-look");
+    const told = () => c.of("toolServers").map(({ servers }) => servers.map(({ name, state }) => `${name} ${state}`).join());
+    expect(told()).toEqual(["bad didNotStart"]);
+    await c.runtime.handle({ type: "signInServer", id: c.of("toolServers")[0]!.servers[0]!.id, step: "start" });
+    await until(() => told().length === 3, 20_000);
+    expect(told()).toEqual(["bad didNotStart", "bad starting", "bad didNotStart"]);
+    expect(bad.started()).toHaveLength(3);
+    await until(() => bad.running().length === 0, 20_000);
   }, 90_000);
 
   test("those of the person's own settings start as well, in a resumed chat too, and the settings stay as they are", async () => {

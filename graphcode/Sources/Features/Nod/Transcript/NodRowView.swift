@@ -270,8 +270,10 @@ struct NodRowView: View {
         }, onStop: store.state.offers("stopHelpers") ? stopHelpers : nil,
         onOpenBeside: store.side == nil
           ? { store.send(.delegate(.helperOpened($0.id, title: $0.title))) } : nil)
-    case .tool, .hunk, .thought, .checklist, .autoDecision, .mailSent, .serverLine:
+    case .tool, .hunk, .thought, .checklist, .autoDecision, .mailSent:
       EmptyView()
+    case .serverLine(let line):
+      NodToolServerLine(line: line) { store.send(.card(.signInServer(id: line.server.id, $0))) }
     case .goalCheck(let check):
       VStack(alignment: .leading, spacing: 10) {
         NodGoalCheckLine(check: check) {

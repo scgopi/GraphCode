@@ -142,6 +142,8 @@ struct NodTranscript: Equatable {
   struct ServerLine: Equatable {
     var seq: Int
     var server: NodToolServer
+    /// The session it speaks of goes on, so it still changes.
+    var isCurrent = true
   }
 
   private(set) var session: Session?
@@ -225,7 +227,9 @@ struct NodTranscript: Equatable {
   private mutating func applyLifecycle(_ record: NodEventRecord) -> Bool {
     switch record.event {
     case .sessionStarted(let started): startSession(started, at: record.at)
-    case .turnStarted(let started): startTurn(started, at: record.at)
+    case .turnStarted(let started):
+      startTurn(started, at: record.at)
+      replaceToolServers(toolServers)
     case .turnEnded(let ended): endTurn(ended, at: record.at)
     case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
@@ -298,7 +302,7 @@ struct NodTranscript: Equatable {
       forgetMarks()
       usage?.planLeft = nil
     }
-    toolServers = []
+    closeServerLines()
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
       program: started.program, instructions: started.instructions ?? [])

@@ -11,9 +11,13 @@ export interface ToolServersOptions {
   login(name: string): Promise<string | undefined>;
   source(name: string): Promise<ServerSource>;
   open(address: string): void;
+  /** Tries one again that was given up. */
+  start(name: string): void;
   report(servers: NodToolServer[]): void;
   /** Nobody is here to sign in, or it would not be kept. */
   isClosed: boolean;
+  /** Nobody is here at all. */
+  isUnattended?: boolean;
   /** Ids of those the person put away in this chat. */
   putAway: Set<string>;
   waits?: Partial<Waits>;
@@ -52,7 +56,7 @@ export class ToolServers {
   }
 
   get needsSignIn(): boolean {
-    return [...this.entries.values()].some(({ state }) => state !== "signedIn");
+    return [...this.entries.values()].some(({ state }) => state !== "signedIn" && !isAboutStarting(state));
   }
 
   get isPageOpen(): boolean {
@@ -66,8 +70,10 @@ export class ToolServers {
     const entry = this.entries.get(name);
     if (status === "needs-auth") {
       this.settling.set(name, setTimeout(() => void this.settled(name), this.waits.settle));
+    } else if (status === "failed" && entry?.state === "starting") {
+      this.change(entry, "didNotStart");
     } else if (status === "connected" && entry) {
-      this.change(entry, "signedIn");
+      this.change(entry, isAboutStarting(entry.state) ? "started" : "signedIn");
       this.entries.delete(name);
       this.options.putAway.delete(idOf(name));
     } else if ((status === "failed" || status === "disabled") && entry) {
@@ -77,10 +83,25 @@ export class ToolServers {
     }
   }
 
+  didNotStart(name: string): void {
+    if (this.isOver) return;
+    const known = this.entries.get(name);
+    if (known && !isAboutStarting(known.state)) return;
+    const entry: Entry = known ?? { name, source: { from: "unknown" }, state: "didNotStart", step: 0 };
+    this.entries.set(name, entry);
+    this.change(entry, "didNotStart");
+  }
+
   /** An error is for a step that does not fit; what comes of a good one is reported. */
   signIn(id: string, step: NodSignInStep): void {
     const entry = [...this.entries.values()].find(({ name }) => idOf(name) === id);
     if (!entry) throw new Error("this server needs no sign-in");
+    if (step === "start" || isAboutStarting(entry.state)) {
+      if (step !== "start" || entry.state !== "didNotStart" || this.options.isUnattended) throw new Error("this does not fit what the server does now");
+      this.change(entry, "starting");
+      this.options.start(entry.name);
+      return;
+    }
     if (step === "putAway") {
       this.options.putAway.add(id);
       this.change(entry, "needsSignIn");
@@ -102,7 +123,7 @@ export class ToolServers {
   private async settled(name: string): Promise<void> {
     this.settling.delete(name);
     const known = this.entries.get(name);
-    if (known) {
+    if (known && !isAboutStarting(known.state)) {
       if (known.state === "pageOpen" && !known.isFetching) this.change(known, "didNotFinish");
       return;
     }
@@ -112,7 +133,7 @@ export class ToolServers {
     this.say();
   }
 
-  private async fetchPage(entry: Entry, step: "begin" | "open"): Promise<void> {
+  private async fetchPage(entry: Entry, step: NodSignInStep): Promise<void> {
     const shown = entry.pageHost;
     entry.isFetching = true;
     clearTimeout(entry.timer);
@@ -166,6 +187,10 @@ export class ToolServers {
     for (const entry of this.entries.values()) {
       const id = idOf(entry.name);
       if (this.options.putAway.has(id) && entry.state !== "signedIn") continue;
+      if (isAboutStarting(entry.state)) {
+        servers.push({ id, ...named(entry.name), state: entry.state, ...(this.options.isUnattended ? { isLineOnly: true as const } : {}) });
+        continue;
+      }
       const host = hostOf(entry.source.url);
       servers.push({
         id,
@@ -183,6 +208,8 @@ export class ToolServers {
     this.options.report(servers);
   }
 }
+
+const isAboutStarting = (state: NodToolServer["state"]) => state === "didNotStart" || state === "starting" || state === "started";
 
 export function idOf(name: string): string {
   return createHash("sha256").update(name).digest("hex").slice(0, 16);

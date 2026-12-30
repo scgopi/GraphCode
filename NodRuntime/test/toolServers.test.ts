@@ -9,12 +9,14 @@ afterEach(() => open.splice(0).forEach((one) => one.close()));
 function begin(options: Partial<ToolServersOptions> = {}) {
   const said: NodToolServer[][] = [];
   const opened: string[] = [];
+  const started: string[] = [];
   let logins = 0;
   const putAway = options.putAway ?? new Set<string>();
   const servers = new ToolServers({
     source: async () => ({ from: "settings", url: "https://mcp.example.com/a?key=secret-key" }),
     open: (address) => opened.push(address),
     report: (list) => said.push(list),
+    start: (name) => void started.push(name),
     isClosed: false,
     putAway,
     waits: { settle: 20, login: 150, finish: 400 },
@@ -28,7 +30,7 @@ function begin(options: Partial<ToolServersOptions> = {}) {
     await Bun.sleep(40);
     return idOf(name);
   };
-  return { servers, said, opened, now, needed, putAway, states: () => said.map((list) => list.map(({ state }) => state).join()), logins: () => logins };
+  return { servers, said, opened, started, now, needed, putAway, states: () => said.map((list) => list.map(({ state }) => state).join()), logins: () => logins };
 }
 const project = { source: async () => ({ from: "project" as const, url: "https://tickets.example.org/mcp" }) };
 
@@ -195,5 +197,49 @@ describe("a server that needs a sign-in", () => {
 
   test("another one that is not there is an error", () => {
     expect(() => begin().servers.signIn("nothing", "begin")).toThrow("this server needs no sign-in");
+  });
+});
+
+describe("a server that did not start", () => {
+  test("is told, and tried again on a click", async () => {
+    const s = begin();
+    s.servers.heard("workiq", "pending");
+    s.servers.didNotStart("workiq");
+    expect(s.now()).toEqual([{ id: idOf("workiq"), name: "workiq", state: "didNotStart" }]);
+    expect(s.servers.needsSignIn).toBe(false);
+    for (const step of ["begin", "open", "putAway"] as const) expect(() => s.servers.signIn(idOf("workiq"), step)).toThrow();
+    s.servers.signIn(idOf("workiq"), "start");
+    expect(() => s.servers.signIn(idOf("workiq"), "start")).toThrow();
+    s.servers.heard("workiq", "pending");
+    s.servers.heard("workiq", "connected");
+    s.servers.heard("other", "needs-auth");
+    await Bun.sleep(40);
+    expect(s.started).toEqual(["workiq"]);
+    expect(s.states()).toEqual(["didNotStart", "starting", "started", "needsSignIn"]);
+  });
+
+  test("and told again when that did not help either, whichever way it ended", () => {
+    const s = begin();
+    s.servers.didNotStart("workiq");
+    s.servers.signIn(idOf("workiq"), "start");
+    s.servers.heard("workiq", "failed");
+    s.servers.signIn(idOf("workiq"), "start");
+    s.servers.didNotStart("workiq");
+    expect(s.states()).toEqual(["didNotStart", "starting", "didNotStart", "starting", "didNotStart"]);
+  });
+
+  test("it can turn out to need a sign-in", async () => {
+    const s = begin();
+    s.servers.didNotStart("workiq");
+    s.servers.signIn(idOf("workiq"), "start");
+    await s.needed();
+    expect(s.now()).toMatchObject([{ state: "needsSignIn", from: "settings" }]);
+  });
+
+  test("where nobody is there it is only a line", () => {
+    const s = begin({ isUnattended: true });
+    s.servers.didNotStart("workiq");
+    expect(s.now()).toMatchObject([{ state: "didNotStart", isLineOnly: true }]);
+    expect(() => s.servers.signIn(idOf("workiq"), "start")).toThrow();
   });
 });

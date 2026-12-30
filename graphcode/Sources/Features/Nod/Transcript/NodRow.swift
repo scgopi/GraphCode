@@ -458,9 +458,6 @@ extension NodRowBuilder {
           id, gap: NodTokens.Space.m,
           .checklist(list, isFinished: !turn.isRunning, isOpen: isOpened(made.prefix + id)))
         last = nil
-      case .item(.serverLine(let line)):
-        made.add(block.id, gap: NodTokens.Space.m, .note(line.server.line))
-        last = nil
       case .item(let item):
         made.add(item.id, gap: last == nil ? 10 : NodTokens.Space.m, .item(item))
         last = nil

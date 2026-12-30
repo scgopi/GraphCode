@@ -257,14 +257,14 @@ export interface NodToolServer {
   name?: string;
   host?: string;
   from?: "settings" | "project" | "plugin" | "unknown";
-  state: "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn";
+  state: "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn" | "didNotStart" | "starting" | "started";
   /** Where the sign-in page is, once that is known. */
   pageHost?: string;
   /** Nobody can sign in from this chat. */
   isLineOnly?: true;
 }
 
-export type NodSignInStep = "begin" | "open" | "putAway";
+export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
 export const ADDED_COMMANDS: NodCommand["type"][] = [
@@ -287,7 +287,7 @@ const permissionKinds = new Set(["shell", "network", "editOutsideWorktree", "mes
 const permissionDecisions = new Set(["allowOnce", "alwaysAllow", "deny"]);
 const conflictDecisions = new Set(["wait", "change", "cancel"]);
 const modes = new Set(["work", "plan"]);
-const signInSteps = new Set(["begin", "open", "putAway"]);
+const signInSteps = new Set(["begin", "open", "putAway", "start"]);
 /** From the least to the most. */
 export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);

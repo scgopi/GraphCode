@@ -791,6 +791,8 @@ public enum NodEvent: Equatable, Sendable {
 public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
   public enum State: String, Codable, Sendable {
     case needsSignIn, pageComing, pageReady, pageOpen, didNotFinish, signedIn
+    /// It was given up in this session, is tried again, and is there after that.
+    case didNotStart, starting, started
   }
 
   public var id: String
@@ -1020,6 +1022,8 @@ public enum NodCommand: Equatable, Sendable {
       case begin
       case open
       case putAway
+      /// Tries one again that did not start.
+      case start
     }
 
     public var id: String

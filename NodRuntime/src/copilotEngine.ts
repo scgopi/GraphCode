@@ -166,7 +166,9 @@ export class CopilotEngine implements Engine {
       source: (name) => this.sourceOf(session, name),
       open: this.options.openPage ?? openInBrowser,
       report: (servers) => this.onToolServers?.(servers),
+      start: (name) => this.starting?.again(name),
       isClosed: !this.options.keepsSignIns || this.start_?.isUnattended === true,
+      isUnattended: this.start_?.isUnattended === true,
       putAway: this.start_?.putAwayServers ?? this.putAwayServers,
       waits: this.options.signInWaits,
     });
@@ -181,6 +183,7 @@ export class CopilotEngine implements Engine {
     const starting = new ServerStart(names, {
       start: (serverName) => mcp.enable({ serverName }),
       stop: (serverName) => mcp.stopServer({ serverName }),
+      gaveUp: (name) => this.toolServers?.didNotStart(name),
       limits: this.options.serverLimits,
     });
     this.starting = starting;

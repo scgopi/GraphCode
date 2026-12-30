@@ -4,35 +4,67 @@ import SwiftUI
 
 extension NodTranscript {
   mutating func replaceToolServers(_ servers: [NodToolServer]) {
-    let turn = currentTurn?.number ?? turns.last?.number
-    for server in servers where server.state == .signedIn || server.isOnlyALine {
-      if let turn, server.state == .signedIn || !hasLine(for: server) {
-        append(.serverLine(ServerLine(seq: lastSeq, server: server)), toTurn: turn)
-      }
-    }
     toolServers = servers
+    guard let turn = currentTurn?.number ?? turns.last?.number else { return }
+    for server in servers where !updateLine(server) && server.isOnlyALine && !isSaid(server) {
+      let line = ServerLine(seq: lastSeq, server: server, isCurrent: !server.isDone)
+      append(.serverLine(line), toTurn: turn)
+    }
   }
 
-  private func hasLine(for server: NodToolServer) -> Bool {
-    turns.contains { turn in
-      turn.items.contains {
-        if case .serverLine(let line) = $0 {
-          return line.server.id == server.id
-        } else {
-          return false
+  /// A sign-in that nobody here can make stays the same after a restart, and is said only once.
+  private func isSaid(_ server: NodToolServer) -> Bool {
+    server.state == .needsSignIn
+      && turns.contains { turn in
+        turn.items.contains {
+          guard case .serverLine(let line) = $0 else { return false }
+          return line.server.id == server.id && line.server.state == .needsSignIn
         }
+      }
+  }
+
+  mutating func closeServerLines() {
+    toolServers = []
+    changeServerLines { $0.isCurrent = false }
+  }
+
+  /// What becomes of a server is said in the line it already has.
+  private mutating func updateLine(_ server: NodToolServer) -> Bool {
+    var isKnown = false
+    changeServerLines { line in
+      guard line.isCurrent, line.server.id == server.id else { return }
+      line.server = server
+      line.isCurrent = !server.isDone
+      isKnown = true
+    }
+    return isKnown
+  }
+
+  private mutating func changeServerLines(_ change: (inout ServerLine) -> Void) {
+    for turn in turns.indices {
+      for item in turns[turn].items.indices {
+        guard case .serverLine(var line) = turns[turn].items[item] else { continue }
+        change(&line)
+        turns[turn].items[item] = .serverLine(line)
       }
     }
   }
 
   /// One at a time: the next one follows when this one is done or put away.
   var shownToolServer: NodToolServer? {
-    toolServers.first { $0.state != .signedIn && !$0.isOnlyALine }
+    toolServers.first { !$0.isOnlyALine }
   }
 }
 
 extension NodToolServer {
-  var isOnlyALine: Bool { isLineOnly == true }
+  var isDone: Bool { state == .signedIn || state == .started }
+
+  var isOnlyALine: Bool {
+    switch state {
+    case .signedIn, .didNotStart, .starting, .started: return true
+    case .needsSignIn, .pageComing, .pageReady, .pageOpen, .didNotFinish: return isLineOnly == true
+    }
+  }
 
   private var shortName: String { name ?? "a tool server" }
 
@@ -40,7 +72,14 @@ extension NodToolServer {
   var isStrange: Bool { from != "settings" }
 
   var line: String {
-    if state == .signedIn { return "Signed in to \(shortName). Nod can use its tools now." }
+    switch state {
+    case .signedIn: return "Signed in to \(shortName). Nod can use its tools now."
+    case .didNotStart:
+      return "\(name ?? "A tool server") did not start, so Nod works without its tools."
+    case .starting: return "Starting \(shortName)"
+    case .started: return "\(name ?? "The tool server") is ready. Nod can use its tools now."
+    default: break
+    }
     return name.map { "\($0) needs a sign-in, so Nod works without its tools." }
       ?? "A tool server needs a sign-in, so Nod works without its tools."
   }
@@ -49,7 +88,7 @@ extension NodToolServer {
     switch state {
     case .pageOpen: return "Finish the sign-in in your browser"
     case .didNotFinish: return "The sign-in to \(shortName) did not finish"
-    case .needsSignIn, .pageComing, .pageReady, .signedIn: return "Sign in to \(shortName)"
+    default: return "Sign in to \(shortName)"
     }
   }
 
@@ -131,5 +170,28 @@ struct NodToolServerView: View {
     }
     Button("Not now") { onStep(.putAway) }
       .buttonStyle(NodButtonStyle(weight: .plain))
+  }
+}
+
+/// What the chat says of a server in passing.
+struct NodToolServerLine: View {
+  let line: NodTranscript.ServerLine
+  let onStep: (NodCommand.SignInServer.Step) -> Void
+
+  private var canTryAgain: Bool {
+    line.isCurrent && line.server.state == .didNotStart && line.server.isLineOnly != true
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Text(line.server.line)
+      if canTryAgain {
+        Button("Try again") { onStep(.start) }
+          .buttonStyle(NodLinkButtonStyle())
+      }
+      Spacer(minLength: 0)
+    }
+    .font(NodTokens.Typography.activity.scaledFont)
+    .foregroundStyle(NodStyle.muted)
   }
 }

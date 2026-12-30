@@ -2,6 +2,8 @@ export interface ServerStartOptions {
   /** Ends once the server has answered. Only one is started at a time. */
   start(name: string): Promise<unknown>;
   stop(name: string): Promise<unknown>;
+  /** It did not answer in its second try, or in one the person asked for. */
+  gaveUp?(name: string): void;
   /** How long a server may take, and how long in its second try, in milliseconds. */
   limits?: [first: number, second: number];
 }
@@ -13,6 +15,7 @@ export class ServerStart {
   private left: string[];
   private readonly connecting = new Set<string>();
   private readonly over = new AbortController();
+  private last: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly names: string[],
@@ -35,10 +38,15 @@ export class ServerStart {
     else this.connecting.delete(name);
   }
 
-  async run(): Promise<void> {
+  run(): Promise<unknown> {
     const [first, second] = this.options.limits ?? usual;
-    const slow = await this.each([...this.names], first, true);
-    await this.each(slow, second, false);
+    return (this.last = this.each([...this.names], first, true).then((slow) => this.each(slow, second, false)));
+  }
+
+  /** One that was given up, behind whatever is being started now. */
+  again(name: string): void {
+    this.left.push(name);
+    this.last = this.last.then(() => this.each([name], (this.options.limits ?? usual)[1], false));
   }
 
   close(): void {
@@ -55,6 +63,7 @@ export class ServerStart {
         await this.options.stop(name).catch(() => {});
         this.connecting.delete(name);
         if (triesAgain) late.push(name);
+        else this.options.gaveUp?.(name);
       }
       if (isUp || !triesAgain) this.left = this.left.filter((one) => one !== name);
     }
