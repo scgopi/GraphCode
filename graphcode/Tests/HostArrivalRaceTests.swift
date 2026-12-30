@@ -15,11 +15,12 @@ struct HostArrivalRaceTests: HostArrivalTesting {
   ) async throws -> Int {
     let window = await client(registry, .v2(version: 2))
     let openings = Counter()
-    try await HandoverGate.$stepForTests.withValue({ step in
+    let atStep: @Sendable (HandoverGate.Step) async -> Void = { step in
       guard step == .opened else { return }
       openings.add()
       await registry.handle(.openProject(path: host.project), connectionID: window.id)
-    }) { try await body() }
+    }
+    try await HandoverGate.$stepForTests.withValue(atStep) { try await body() }
     return openings.value
   }
 
@@ -62,12 +63,13 @@ struct HostArrivalRaceTests: HostArrivalTesting {
       await registry.handle(post("held", in: host.project), connectionID: loop.id)
       let (isThere, there) = AsyncStream<Void>.makeStream()
       let (mayGoOn, goOn) = AsyncStream<Void>.makeStream()
+      let atStep: @Sendable (HandoverGate.Step) async -> Void = { step in
+        guard step == .saving else { return }
+        there.finish()
+        for await _ in mayGoOn {}
+      }
       let command = Task {
-        await HandoverGate.$stepForTests.withValue({ step in
-          guard step == .saving else { return }
-          there.finish()
-          for await _ in mayGoOn {}
-        }) {
+        await HandoverGate.$stepForTests.withValue(atStep) {
           await registry.handle(.openProject(path: host.project), connectionID: window.id)
         }
       }
