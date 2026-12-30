@@ -306,10 +306,10 @@ struct NodMarkdownBuilder {
         makeCheckbox(isTicked: isTicked)
       }
     }
-    prose.append(
-      inline(
-        text, run, base: baseAttributes(place), size: place.textStyle(style).size,
-        isStrong: place.element.isHeading))
+    let piece = inline(
+      text, run, base: baseAttributes(place), size: place.textStyle(style).size,
+      isStrong: place.element.isHeading)
+    prose.append(Self.marking(piece, from: text, run, at: prose.length))
   }
 
   /// The item's bullet becomes its box, and a finished item steps back.
@@ -545,18 +545,25 @@ extension NodMarkdownBuilder {
     _ piece: NSAttributedString, from text: String, _ run: Run, to cell: NSAttributedString
   ) -> NSAttributedString {
     guard piece.length > 0 else { return cell }
-    var source = NodCellSource(order: cell.length, text: text)
+    return cell.nodAppending(Self.marking(piece, from: text, run, at: cell.length))
+  }
+
+  /// The piece with the Markdown it was drawn from.
+  private static func marking(
+    _ piece: NSAttributedString, from text: String, _ run: Run, at place: Int
+  ) -> NSAttributedString {
+    var source = NodCellSource(order: place, text: text)
     source.intent = run.inlinePresentationIntent ?? []
     source.address = run.link?.relativeString ?? run.imageURL?.relativeString
     source.isImage = run.imageURL != nil
     if source.isImage, text == "\u{FFFC}" { source.text = "" }
-    if source.intent.contains(.inlineHTML), Self.meaning(ofTag: text) == .lineBreak {
+    if source.intent.contains(.inlineHTML), meaning(ofTag: text) == .lineBreak {
       source.intent = .lineBreak
     }
     let marked = NSMutableAttributedString(attributedString: piece)
     marked.addAttribute(
       .nodCellSource, value: source, range: NSRange(location: 0, length: marked.length))
-    return cell.nodAppending(marked)
+    return marked
   }
 
   /// In a cell a picture is at most 40 points tall, and a click opens it.

@@ -15,6 +15,13 @@ struct NodRowView: View {
   var body: some View {
     content
       .environment(\.nodMarks, list.marks(for: row.id))
+      .environment(\.nodSelected, list.selected(in: row.id))
+      .overlay {
+        if isTinted {
+          Rectangle().fill(NodTokens.Palette.surfaceSelected.opacity(0.55))
+            .allowsHitTesting(false)
+        }
+      }
       .overlay {
         if list.keyRow == row.id, !isPrompt {
           RoundedRectangle(cornerRadius: NodTokens.Radius.button)
@@ -22,6 +29,14 @@ struct NodRowView: View {
             .padding(.horizontal, -6)
         }
       }
+  }
+
+  /// Text and tables show a selection themselves.
+  private var isTinted: Bool {
+    switch row.content {
+    case .images, .rule: list.selected(in: row.id) != nil
+    default: false
+    }
   }
 
   private var isPrompt: Bool { if case .prompt = row.content { return true } else { return false } }

@@ -28,6 +28,18 @@ struct NodPicture: Equatable, Sendable, Identifiable {
     }
   }
 
+  var markdown: String {
+    let address =
+      switch source {
+      case .file(let path), .missing(let path), .outside(let path): path
+      case .web(let url): url.absoluteString
+      }
+    let needsMarks = address.contains { " ()<>".contains($0) }
+    let target =
+      needsMarks ? "<\(address.replacingOccurrences(of: ">", with: "%3E"))>" : address
+    return "![\(NodCellSource.escaped(alt))](\(target))"
+  }
+
   /// On a Retina screen: 256 pixels are 128 points.
   var points: CGSize? { size.map { CGSize(width: $0.width / 2, height: $0.height / 2) } }
 

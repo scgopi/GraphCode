@@ -7,7 +7,7 @@ enum NodTokens {
   enum Palette {
     /// The grays have no tint, so that orange, red and green are the only colours of the chat.
     static let textStrong = Color(nodHex: 0xF3F3F3)
-    static let textBody = Color(nodHex: 0xD9D9D9)
+    static let textBody = Color(nodHex: 0xE3E3E3)
     static let textSecondary = Color(nodHex: 0xA9A9A9)
     static let textQuiet = Color(nodHex: 0x909090)
     static let textLink = Color(nodHex: 0xF3F3F3)
