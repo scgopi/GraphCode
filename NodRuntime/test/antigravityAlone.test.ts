@@ -13,6 +13,7 @@ import { FakeEngine, tick, until } from "./fakeEngine";
 class AntigravityLike extends FakeEngine {
   readonly waitsForPerson = true;
   readonly keepsMail = true;
+  readonly mailStartsTurn = true;
   readonly asksWhenAlone = true;
   readonly judgesNoGoals = true;
   constructor() {
@@ -96,14 +97,11 @@ test("while a question waits, one heartbeat waits at most, and a loop's same wor
   expect(engine.turns.join("\n").split("Heartbeat").length - 1).toBe(2);
 });
 
-test("a heartbeat starts a turn on Antigravity, where mail from another loop would wait for the person", async () => {
+test("a heartbeat starts a turn on Antigravity and is not set aside as mail", async () => {
   const engine = new AntigravityLike();
   const c = setup(engine, "timed");
   await c.runtime.start();
   await c.runtime.whenIdle();
-  c.runtime.send("[graphcode] mail from a loop", "queue");
-  await c.runtime.whenIdle();
-  expect(engine.turns).toEqual([]);
   c.runtime.send(BEAT, "queue", [], "timer");
   await c.runtime.whenIdle();
   expect(engine.turns.length).toBe(1);

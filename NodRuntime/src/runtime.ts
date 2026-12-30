@@ -884,11 +884,12 @@ export class NodRuntime {
     // The stop is for the message that was to begin the turn. One of another loop goes along with the next.
     if (opening && this.forPerson.every((one) => one === opening)) this.mailStarts.stopped();
     if (opening && isKeptAsMail(opening) && !this.forPerson.includes(opening)) this.forPerson.push(opening);
+    const hadTimer = this.queue.some(({ origin }) => origin === "timer");
     // A heartbeat that waits would start a turn right after the person stopped one.
     this.queue = this.queue.filter(({ origin }) => origin !== "goalCheck" && origin !== "timer").filter((message) => message !== opening || !isOthers(message));
     this.paused = false;
     this.current = undefined;
-    if (opening) this.sayQueue();
+    if (opening || hadTimer) this.sayQueue(hadTimer);
     else this.writeConversation();
     if (this.compacting) this.compacting.isStopped = true;
     if (this.isStartingFresh || (this.compacting && !this.busy)) await this.options.engine.interrupt();
@@ -993,7 +994,7 @@ export class NodRuntime {
     const messageID = isShared ? all[0]!.id : pending.id;
     log.append({ type: "turnStarted", turn, origin: pending.origin, ...(messageID ? { messageID } : {}) });
     // The app put all that waited into the turn that began.
-    if (isSent && (waiting.length > 0 || this.queue.some((message) => message.isSent))) this.logQueue();
+    if (isSent && (waiting.length > 0 || this.queue.some((message) => message.isSent || message.origin === "timer"))) this.logQueue();
     if (approvalProblem) log.append({ type: "failure", kind: "engineError", message: approvalProblem });
     void presence.presence("busy");
 
@@ -1016,7 +1017,7 @@ export class NodRuntime {
       if (!this.stopRequested || result.failure.usedUp) this.mailStarts.failed(result.failure);
     } else if (!isCut && isSent && !result.interrupted) this.mailStarts.succeeded();
     if (!isSent && !isCut) {
-      const unseen = this.stopRequested || isStartedByMail ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
+      const unseen = this.stopRequested || isStartedByMail || pending.origin === "timer" ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
       this.note = [this.note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
     const isComingAgain = result.failure !== undefined && !isCut && !this.stopRequested && joined.length > 0;
@@ -1553,17 +1554,17 @@ export class NodRuntime {
     return this.queue.filter(isRow).map(asQueued);
   }
 
-  private sayQueue(): void {
+  private sayQueue(isEmptied = false): void {
     this.writeConversation();
-    this.logQueue();
+    this.logQueue(undefined, undefined, isEmptied);
   }
 
-  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent, origin }) => isSent || origin === "timer")])): void {
+  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent, origin }) => isSent || origin === "timer")]), isEmptied = false): void {
     const forPerson = goesAlong.map(asQueued);
     const { keepsMail, mailStartsTurn } = this.options.engine;
     const hindrance = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
     const waitsBecause = hindrance === "stopped" ? undefined : hindrance;
-    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
+    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || isEmptied || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
