@@ -201,13 +201,28 @@ describe("in the middle of a turn", () => {
     expect(c.engine.turns[2]).toBe("later");
   });
 
-  test("a message the program gave back is not sent a second time", async () => {
-    const c = open([(cb, text) => (cb.notTaken?.(text, false), FULL), () => ({ lastMessage: "finished" })]);
+  test("a message the program gave back is not sent a second time, nor what went along with it", async () => {
+    const c = open([
+      (cb) => (cb.notTaken?.("LEFT OVER", true), { lastMessage: "ok" }),
+      (cb, text) => (cb.notTaken?.(text, false), FULL),
+      () => ({ lastMessage: "finished" }),
+    ]);
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.say("ship it");
+    expect(c.engine.turns[1]).toContain("LEFT OVER");
+    expect(c.engine.turns[2]).toContain("LEFT OVER");
+    await c.say("next");
+    expect(c.engine.turns.slice(3)).toEqual(["next"]);
+  });
+
+  test("a shortening that made nothing shorter is a failure, though the program reports none", async () => {
+    const nothing = () => ({ lastMessage: "" });
+    const c = open([() => FULL], [nothing, nothing]);
     await c.runtime.start("ship it");
     await c.runtime.whenIdle();
-    expect(c.engine.turns).toHaveLength(2);
-    await c.say("next");
-    expect(c.engine.turns[2]).toBe("next");
+    expect([c.engine.turns.length, c.engine.shortenings]).toEqual([1, 2]);
+    expect(c.of("failure")).toMatchObject([{ kind: "contextFull", message: expect.stringContaining("nothing left to shorten") }]);
   });
 
   test("full again at once is a failure, and the person hears of it once", async () => {
