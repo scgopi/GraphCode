@@ -11,6 +11,8 @@ import WebKit
 @Suite(.serialized)
 struct SideFilePageTests {
   /// `root/site` is the page's folder, everything else in `root` is outside it.
+  /// Links go to a port that browsers may use: WebKit of macOS 26 drops a press on a link to a
+  /// blocked one, such as 9, before the app is asked.
   struct Site {
     let root: URL
     var folder: URL { root.appendingPathComponent("site") }
@@ -45,7 +47,7 @@ struct SideFilePageTests {
         <script src=".%45NV" onload="window.otherCase = 1"></script>
         <script src="sub/.Keys/a.js" onload="window.folderBelow = 1"></script><script src=.keys/a.js></script>
         <img id=picture src=picture.png>
-        <a id=web href="http://localhost:9/x"
+        <a id=web href="http://localhost:3999/x"
           style="position:absolute;left:0;top:0;width:200px;height:100px">web</a>
         <a id=file href=other.html>file</a><a id=place href="#end">place</a><p id=end>caf\u{e9}</p>
         """,
@@ -95,6 +97,9 @@ struct SideFilePageTests {
     window.orderFrontRegardless()
     page.openFile(path)
     try await loaded(page)
+    let asked = Asked(page)
+    Self.asked = asked
+    page.webView.navigationDelegate = asked
     return (page, window)
   }
 
@@ -105,6 +110,32 @@ struct SideFilePageTests {
     }
   }
 
+  /// Hands every question on to the page and remembers it, for a report of what went wrong.
+  private final class Asked: NSObject, WKNavigationDelegate {
+    let page: SideBrowserPage
+    var questions: [String] = []
+    init(_ page: SideBrowserPage) { self.page = page }
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async
+      -> WKNavigationActionPolicy
+    {
+      let policy = await page.webView(view, decidePolicyFor: action)
+      questions.append(
+        "\(action.request.url?.absoluteString ?? "") type \(action.navigationType.rawValue) "
+          + "policy \(policy.rawValue)")
+      return policy
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+      super.responds(to: selector) || page.responds(to: selector)
+    }
+
+    override func forwardingTarget(for _: Selector!) -> Any? { page }
+  }
+
+  /// The web view does not hold its delegate.
+  private static var asked: Asked?
+
   private func untilPressed(
     _ what: String, _ page: SideBrowserPage, _ holds: () async -> Bool
   ) async throws {
@@ -113,7 +144,12 @@ struct SideFilePageTests {
       try await Task.sleep(for: .milliseconds(50))
     }
     let seen = await ask(page, "seen.join(', ')")
-    Issue.record("timed out: \(what); the page got: \(seen); it says: \(page.error ?? "nothing")")
+    let asked = (page.webView.navigationDelegate as? Asked)?.questions.joined(separator: ", ") ?? ""
+    Issue.record(
+      """
+      timed out: \(what); the page got: \(seen); the app was asked: \(asked); \
+      it says: \(page.error ?? "nothing")
+      """)
   }
 
   private func ask(_ page: SideBrowserPage, _ script: String) async -> String {
@@ -198,10 +234,10 @@ struct SideFilePageTests {
       "document.getElementById('web').dispatchEvent(new MouseEvent('click', {button: 0}))",
       "document.body.insertAdjacentHTML('beforeend', '<label id=l>l<input type=checkbox></label>'); "
         + "document.getElementById('l').click(); document.getElementById('web').click()",
-      "try { webkit.messageHandlers.pressed.postMessage('http://localhost:9/x') } catch {}; "
+      "try { webkit.messageHandlers.pressed.postMessage('http://localhost:3999/x') } catch {}; "
         + "document.getElementById('web').click()",
-      "location.href = 'http://localhost:9/y'", "location.href = '../above.js'",
-      "window.open('http://localhost:9/z')",
+      "location.href = 'http://localhost:3999/y'", "location.href = '../above.js'",
+      "window.open('http://localhost:3999/z')",
     ] {
       _ = await ask(page, script + "; 1")
       try await Task.sleep(for: .milliseconds(150))
@@ -211,7 +247,7 @@ struct SideFilePageTests {
 
     try press(page, in: window)
     try await untilPressed("opened beside it", page) { !opened.isEmpty }
-    #expect(opened == ["http://localhost:9/x"])
+    #expect(opened == ["http://localhost:3999/x"])
     #expect(await ask(page, "document.title") == "Report")
 
     _ = await ask(
@@ -251,7 +287,7 @@ extension SideFilePageTests {
     try await Task.sleep(for: .milliseconds(100))
     try press(page, in: window)
     try await untilPressed("opened late", page) { !opened.isEmpty }
-    #expect(opened == ["http://localhost:9/x"])
+    #expect(opened == ["http://localhost:3999/x"])
   }
 
   @Test
@@ -265,11 +301,11 @@ extension SideFilePageTests {
     _ = await ask(
       page,
       "document.getElementById('web').outerHTML = '<svg width=200 height=100 style="
-        + "position:absolute;left:0;top:0><a href=\"http://localhost:9/a b?q=\u{e9}\">"
+        + "position:absolute;left:0;top:0><a href=\"http://localhost:3999/a b?q=\u{e9}\">"
         + "<rect width=200 height=100 /></a></svg>'; 1")
     try press(page, in: window)
     try await untilPressed("opened from the drawing", page) { !opened.isEmpty }
-    #expect(opened == ["http://localhost:9/a%20b?q=%E9"])
+    #expect(opened == ["http://localhost:3999/a%20b?q=%E9"])
   }
 
   @Test
@@ -283,7 +319,7 @@ extension SideFilePageTests {
     _ = await ask(
       page,
       "document.getElementById('web').outerHTML = '<p id=text style=\"position:absolute;left:0;top:0;"
-        + "width:200px;height:100px\">text</p><a id=href href=\"http://localhost:9/x\">x</a>'; "
+        + "width:200px;height:100px\">text</p><a id=href href=\"http://localhost:3999/x\">x</a>'; "
         + "document.getElementById('text').onclick = () => document.getElementById('href').click(); 1"
     )
     try press(page, in: window)
@@ -304,11 +340,11 @@ extension SideFilePageTests {
       page,
       "document.getElementById('web').outerHTML = '<img src=picture.png usemap=\"#m\" width=200 "
         + "height=100 style=\"position:absolute;left:0;top:0\"><map name=m><area shape=rect "
-        + "coords=\"0,0,200,100\" href=\"http://localhost:9/area\"></map>'; 1")
+        + "coords=\"0,0,200,100\" href=\"http://localhost:3999/area\"></map>'; 1")
     try await Task.sleep(for: .milliseconds(200))
     try press(page, in: window)
     try await untilPressed("opened from the picture", page) { !opened.isEmpty }
-    #expect(opened == ["http://localhost:9/area"])
+    #expect(opened == ["http://localhost:3999/area"])
   }
 
   @Test
@@ -353,7 +389,7 @@ extension SideFilePageTests {
     try await Task.sleep(for: .milliseconds(100))
     try press(page, in: window)
     try await untilPressed("opened", page) { !opened.isEmpty || page.error == Self.refused }
-    #expect(opened == ["http://localhost:9/x"])
+    #expect(opened == ["http://localhost:3999/x"])
     #expect(page.error != Self.refused)
   }
 
@@ -375,7 +411,7 @@ extension SideFilePageTests {
     #expect(opened.isEmpty)
     try type("\r", code: 36, page, in: window)
     try await untilPressed("opened by Return", page) { !opened.isEmpty }
-    #expect(opened == ["http://localhost:9/x"])
+    #expect(opened == ["http://localhost:3999/x"])
   }
 
   private static let refused =
