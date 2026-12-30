@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
@@ -129,7 +129,8 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch in.txt", "touch out.txt"]);
-    expect([c.has("in.txt"), c.has("out.txt")]).toEqual([true, true]);
+    // Codex may end its turn while the command still runs.
+    await until(() => c.has("in.txt") && c.has("out.txt"));
   });
 
   test("reading a file asks nothing", async () => {
@@ -366,6 +367,19 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect([existsSync(other), existsSync(join(mine, `../nod-beside-${process.pid}`))]).toEqual([false, false]);
     expect(c.outputs().join()).not.toContain("couldn't create cache file");
     expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("failure")).toEqual([]);
+  }, 30_000);
+
+  test("its temporary folder is there again when the system cleared it, and nobody else's is taken for it", async () => {
+    const c = await go(inAuto([{ say: "one" }, shell("echo x > $TMPDIR/x.txt"), { say: "two" }, shell("echo y > $TMPDIR/y.txt")], {}, { permission: () => "deny" }));
+    const mine = readFileSync(join(c.stateDir, "temporary-folder"), "utf8").trim();
+    rmSync(mine, { recursive: true });
+    await c.say("again");
+    expect(existsSync(join(mine, "x.txt"))).toBe(true);
+    rmSync(mine, { recursive: true });
+    mkdirSync(mine, { mode: 0o755 });
+    await c.say("again");
+    expect(existsSync(join(mine, "y.txt"))).toBe(false);
     expect(c.of("failure")).toEqual([]);
   }, 30_000);
 
@@ -784,11 +798,11 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     if (then === "plan") await c.runtime.handle({ type: "setMode", mode: "plan" });
     else settings.editsInWorktree = then;
     await c.runtime.handle({ type: "startFresh" });
-    await until(() => c.of("compacted").length + c.of("failure").length > 0);
+    await until(() => c.of("compacted").length + c.of("failure").length > 0, 20_000);
     await c.runtime.whenIdle();
     expect([c.has("x.txt"), c.has("y.txt")]).toEqual([false, false]);
     expect(c.of("failure")).toEqual([]);
-  });
+  }, 30_000);
 
   test.each([["never", "never allow messages"], ["draftForMe", "show you messages"]] as const)("with messages set to %s, it stays on Ask and says why", async (messagesOtherLoops, why) => {
     const graph = besidePricing();
