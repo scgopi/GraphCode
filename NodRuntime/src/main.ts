@@ -159,7 +159,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   }
   const settings = loadSettings();
   let latestSettings = settings;
-  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
+  const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].answersOnlyInChats;
   const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level }, settings);
   const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
@@ -212,7 +212,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
   const { engine: chosen, model, level } = chatStart(stateDir, request, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
-  const engine = makeEngine(chosen, { unattended: values.unattended ?? (loopType === "timed" || (isInstalledKind(chosen) && programs[chosen].onlyChats && loopType !== "main")) });
+  const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
   const runtime = new NodRuntime({
     nodeID,
     cwd,

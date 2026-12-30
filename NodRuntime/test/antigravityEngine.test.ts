@@ -128,11 +128,13 @@ describe("before Antigravity is told anything", () => {
     expect(c.messages().at(-1)).toContain("once more");
   });
 
-  test("loops of any kind are refused, a chat is not", async () => {
+  test("runs with nobody there, where Codex and OpenCode are refused", async () => {
     const at = { isSwitchedOn: () => true, find: () => "/bin/agy", version: async () => programs.antigravity.tested };
-    expect((await readiness("antigravity", true, at)).failure?.message).toContain("chats where you are present");
+    expect((await readiness("antigravity", true, at)).failure).toBeUndefined();
     expect((await readiness("antigravity", false, at)).failure).toBeUndefined();
-    expect(programs.antigravity.onlyChats).toBe(true);
+    const codex = { ...at, version: async () => programs.codex.tested };
+    expect((await readiness("codex", true, codex)).failure?.message).toContain("chats where you are present");
+    expect(programs.antigravity.answersOnlyInChats).toBe(true);
   });
 });
 

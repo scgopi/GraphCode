@@ -93,7 +93,6 @@ extension NodChatFeature {
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
     case .engineChosen(let engine, let model, let level):
-      guard state.allows(engine) else { return .none }
       state.signInModel = model
       // The level a person picked goes along, and the next provider takes the nearest it has.
       state.signInLevel = level ?? state.pickedLevel
@@ -210,9 +209,6 @@ extension NodChatFeature.State {
   /// What the model thinks on, and what a person picked, which it may not offer.
   var level: NodEffort? { transcript.options?.level }
   var pickedLevel: NodEffort? { transcript.options?.pickedLevel }
-
-  /// An engine that needs a person present is only for a Main chat.
-  func allows(_ engine: NodEngine) -> Bool { loopType == .sketch || !engine.isOnlyForChats }
 
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {

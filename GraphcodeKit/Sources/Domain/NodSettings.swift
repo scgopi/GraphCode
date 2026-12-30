@@ -65,12 +65,13 @@ public struct NodSettings: Codable, Equatable, Sendable {
     didSet {
       unrecognizedEngine = nil
       if !engine.isInstalledProgram { olderEngine = engine }
-      if !engine.isOnlyForChats { loopEngine = engine }
+      if !engine.answersOnlyInChats { loopEngine = engine }
     }
   }
   /// What a release without `engine` runs instead.
   private var olderEngine: NodEngine
-  /// What runs every loop but a Main chat while `engine` is only for chats.
+  /// What answers questions nobody typed while `engine` answers only in chats. Older
+  /// releases also run every loop but a Main chat on it, so the key keeps its name.
   private var loopEngine: NodEngine
   /// An engine only a newer build has, kept so that saving here doesn't lose the choice.
   /// Releases up to 0.1.93 reset every setting on an unknown `engine`, so a new engine is
@@ -134,7 +135,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
   ) {
     self.engine = engine
     self.olderEngine = engine.isInstalledProgram ? .claudeAgentSDK : engine
-    self.loopEngine = engine.isOnlyForChats ? .claudeAgentSDK : engine
+    self.loopEngine = engine.answersOnlyInChats ? .claudeAgentSDK : engine
     self.shell = shell
     self.network = network
     self.editsInWorktree = editsInWorktree
@@ -167,8 +168,8 @@ public struct NodSettings: Codable, Equatable, Sendable {
       ?? defaults.engine
     let loopEngineID = value(.loopEngineID, "")
     loopEngine =
-      engine.isOnlyForChats
-      ? NodEngine(rawValue: loopEngineID).flatMap { $0.isOnlyForChats ? nil : $0 } ?? olderEngine
+      engine.answersOnlyInChats
+      ? NodEngine(rawValue: loopEngineID).flatMap { $0.answersOnlyInChats ? nil : $0 } ?? olderEngine
       : engine
     unrecognizedEngine = named.first.flatMap { NodEngine(rawValue: $0) == nil ? $0 : nil }
     lastPicked = value(.lastPicked, nil)
@@ -243,7 +244,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(olderEngine, forKey: .engine)
     try container.encodeIfPresent(
       engine.isInstalledProgram ? engine.rawValue : unrecognizedEngine, forKey: .engineID)
-    if engine.isOnlyForChats { try container.encode(loopEngine, forKey: .loopEngineID) }
+    if engine.answersOnlyInChats { try container.encode(loopEngine, forKey: .loopEngineID) }
     let older = choices(for: olderEngine)
     try container.encode(storedModels, forKey: .modelsByLoopType)
     try container.encodeIfPresent(older.compositeChild, forKey: .compositeChildModel)
@@ -262,23 +263,23 @@ public struct NodSettings: Codable, Equatable, Sendable {
     try container.encode(disabledMCPServers, forKey: .disabledMCPServers)
   }
 
-  /// A loop that goes on without the person runs on the engine chosen before, if the chosen
-  /// one is only for chats.
-  public var withoutAPerson: NodSettings {
-    guard engine.isOnlyForChats else { return self }
+  /// Who answers a question nobody typed, such as a title or a commit message: the engine
+  /// chosen before, if the chosen one answers only in chats.
+  public var forQuestions: NodSettings {
+    guard engine.answersOnlyInChats else { return self }
     var settings = self
     settings.engine = loopEngine
     return settings
   }
 
-  /// A timed loop or a composite child asks nobody, and a program the person installed runs
-  /// only for somebody who answers. So these run on the last engine chosen that needs nobody.
+  /// A timed loop or a composite child asks nobody, so one whose engine may not run there
+  /// runs on the last engine chosen that needs nobody.
   public var withNobodyThere: NodSettings {
-    guard engine.isInstalledProgram else { return self }
+    guard !engine.runsWithNobodyThere else { return self }
     var settings = self
     settings.engine = olderEngine
     settings.savedStarts = savedStarts.filter {
-      savedStart($0.key)?.engine.isInstalledProgram == false
+      savedStart($0.key)?.engine.runsWithNobodyThere == true
     }
     return settings
   }

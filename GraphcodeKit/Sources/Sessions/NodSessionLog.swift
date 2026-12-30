@@ -132,8 +132,10 @@ extension NodSessionLog {
   /// already running. `nil` when the socket is not there to ask, which leaves the caller
   /// to type the line into the PTY instead: the runtime reads a plain line as the same
   /// queued send, so a runtime still starting up loses nothing.
-  static func deliver(_ text: String, to node: LoopNode) async -> Bool? {
-    switch await NodControlClient.send(.send(.init(text: text)), toNodeID: node.id) {
+  static func deliver(
+    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil
+  ) async -> Bool? {
+    switch await NodControlClient.send(.send(.init(text: text, origin: origin)), toNodeID: node.id) {
     case .success: return true
     case .failure(.unreachable): return nil
     case .failure: return false

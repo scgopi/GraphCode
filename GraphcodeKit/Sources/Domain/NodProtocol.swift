@@ -50,8 +50,13 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
   /// Runs a program the person installed and signed in to, rather than one Nod ships.
   public var isInstalledProgram: Bool { [.codex, .openCode, .antigravity].contains(self) }
 
-  /// Works only while a person is present, so no loop that goes on by itself may use it.
-  public var isOnlyForChats: Bool { self == .antigravity }
+  /// Answers only what is asked in a chat, so titles, commit messages and goal checks go
+  /// to another provider.
+  public var answersOnlyInChats: Bool { self == .antigravity }
+
+  /// May run timed loops and loops in a group. Codex and OpenCode stay out of them until
+  /// the person says otherwise; Antigravity waits there as "Needs you" when it has to ask.
+  public var runsWithNobodyThere: Bool { !isInstalledProgram || self == .antigravity }
 }
 
 /// Return queues (waits for the turn to end); ⌘Return steers (lands at the next tool
@@ -771,11 +776,18 @@ public enum NodCommand: Equatable, Sendable {
     public var text: String
     public var delivery: NodDelivery
     public var attachments: [NodAttachment]
+    /// `.timer` for a heartbeat, so the runtime keeps at most one of them waiting. Runtimes
+    /// that know no origin ignore it.
+    public var origin: NodTurnOrigin?
 
-    public init(text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = []) {
+    public init(
+      text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = [],
+      origin: NodTurnOrigin? = nil
+    ) {
       self.text = text
       self.delivery = delivery
       self.attachments = attachments
+      self.origin = origin
     }
   }
 
