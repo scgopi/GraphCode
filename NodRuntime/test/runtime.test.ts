@@ -383,6 +383,34 @@ describe("NodRuntime", () => {
     });
   });
 
+  test("an engine can take the person's words apart from mail, and what it could not deliver comes once, notes and all", async () => {
+    const taken: (string | undefined)[] = [];
+    let isIn = () => {};
+    const ready = new Promise<void>((resolve) => (isIn = resolve));
+    const engine = new FakeEngine([
+      async (cb) => {
+        await ready;
+        taken.push(cb.takeSteer("person"), cb.takeSteer("person"), cb.takeSteer("others"));
+        cb.notTaken!(taken[0]!, false);
+        return { lastMessage: "one" };
+      },
+    ]);
+    const { runtime, stateDir } = setup(engine);
+    await runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    (runtime as any).steer("A NOTE");
+    runtime.send("keep the table", "steer");
+    runtime.send("[graphcode] letter", "steer");
+    isIn();
+    await runtime.whenIdle();
+    expect(taken).toEqual(["The human steered while you worked: A NOTE\n\nkeep the table", undefined, `This came in while you worked:\n\n${signed("[graphcode] letter", true)}`]);
+    expect(engine.turns).toHaveLength(2);
+    expect(engine.turns[1]!.split("keep the table")).toHaveLength(2);
+    expect(engine.turns[1]!.split("A NOTE")).toHaveLength(2);
+    expect(engine.turns[1]).toContain("You may have seen this already");
+    expect(readFileSync(join(stateDir, "conversation.json"), "utf8")).not.toContain("keep the table");
+  });
+
   test("a steer keeps its attachments, at a tool boundary and as a turn of its own", async () => {
     const image = { kind: "image", reference: "shot.png" } as const;
     let steered: string | undefined;

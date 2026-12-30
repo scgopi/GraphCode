@@ -321,6 +321,17 @@ describe("a turn", () => {
     expect(c.of("turnEnded")[0]?.summary).toBe("heard");
   }, 30_000);
 
+  test("a steer that Codex never answers for is said again, as something it may have seen", async () => {
+    const c = codex({ silent: ["turn/steer"], turn: async ({ command, say, text }) => void (text.includes("LATE") ? say("heard") : await command("c", "touch a")) }, {
+      permission: () => (c.runtime.send("LATE", "steer"), "allowOnce"),
+    });
+    await said(c);
+    expect(c.sent("turn/start")).toHaveLength(2);
+    expect(c.sent("turn/start")[1].input.map(({ text }: any) => text).join("\n")).toContain("[graphcode] You may have seen this already:\n");
+    expect(JSON.stringify(c.sent("turn/start")[1].input).split("LATE")).toHaveLength(2);
+    expect(c.of("turnEnded").length).toBe(1);
+  }, 30_000);
+
   test.each([
     ["refused before a stop", "goes on", true],
     ["refused before a stop", "is resumed", true],
