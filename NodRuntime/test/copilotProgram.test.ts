@@ -535,7 +535,8 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
   test("a change of the setting counts from the next step, both ways", async () => {
     const { settings, options } = moving();
     const steps: (Call | string)[] = [shell("touch a.txt"), shell("touch b.txt"), shell("touch c.txt"), shell("touch d.txt"), "done", shell("touch e.txt")];
-    const c = copilot(steps, undefined, { permission: ({ subject }) => {
+    // Copilot may be back in its Assisted mode before the next step or not: the person is asked either way.
+    const c = copilot(steps, () => "REVIEW: not sure", { permission: ({ subject }) => {
       if (subject === "touch b.txt") settings.copilotAsksNothing = true;
       return "allowOnce";
     } }, options);
