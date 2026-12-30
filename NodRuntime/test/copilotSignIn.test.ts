@@ -20,12 +20,18 @@ function start(engine: CopilotEngine, url: string, before: object = {}) {
   closing.push(() => c.runtime.close());
   const mcp = () => (engine as any).session.rpc.mcp;
   const status = async () => (await mcp().list()).servers[0]?.status;
+  const connected = async () => {
+    for (let i = 0; i < 200 && (await status()) !== "connected"; i++) await Bun.sleep(50);
+    expect(await status()).toBe("connected");
+  };
+  /** Copilot connects a server with the first message, while the model may answer already. */
+  const goOn = async () => (await connected(), await c.say("use it"));
   const signIn = async () => {
     const { authorizationUrl } = await mcp().oauth.login({ serverName: "mine" });
     await fetch(authorizationUrl);
-    for (let i = 0; i < 100 && (await status()) !== "connected"; i++) await Bun.sleep(50);
+    await connected();
   };
-  return { ...c, signIn, status, go: async () => (await c.runtime.start("go"), await c.runtime.whenIdle()) };
+  return { ...c, signIn, status, goOn, go: async () => (await c.runtime.start("go"), await c.runtime.whenIdle()) };
 }
 
 async function signedIn(engine: CopilotEngine, url: string) {
@@ -44,10 +50,11 @@ function setUp(calls: (Call | string)[], seconds?: number) {
 
 describe("a tool server that needs a sign-in, with the real Copilot", () => {
   test("a later chat uses the sign-in that was kept, and it is not in the chat's log", async () => {
-    const { server, model } = setUp(["hi", peek, "done"]);
+    const { server, model } = setUp(["hi", "hi", peek, "done"]);
     await signedIn(model.makeKeeping(), server.url);
     const c = start(model.makeKeeping(), server.url);
     await c.go();
+    await c.goOn();
     expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
     expect(server.grants).toEqual(["authorization_code"]);
     const log = readFileSync(join(c.stateDir, "events.jsonl"), "utf8");
@@ -55,24 +62,26 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
   }, 60_000);
 
   test("one that has run out is renewed", async () => {
-    const { server, model } = setUp(["hi", peek, "done"], 2);
+    const { server, model } = setUp(["hi", "hi", peek, "done"], 2);
     await signedIn(model.makeKeeping(), server.url);
     await Bun.sleep(2500);
     const c = start(model.makeKeeping(), server.url);
     await c.go();
+    await c.goOn();
     expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
     expect(server.grants).toContain("refresh_token");
   }, 60_000);
 
   test("a chat that was open during the sign-in has it after a restart", async () => {
-    const { server, model } = setUp(["hi", "hi", peek, "done"]);
+    const { server, model } = setUp(["hi", "hi", "hi", peek, "done"]);
     const open = start(model.makeKeeping(), server.url);
     await open.go();
     await signedIn(model.makeKeeping(), server.url);
     await open.runtime.close();
     const again = start(model.makeKeeping(), server.url, { cwd: open.cwd, stateDir: open.stateDir, resume: open.of("sessionStarted")[0]!.conversationID });
     await again.runtime.start();
-    await again.say("use it");
+    await again.say("hi");
+    await again.goOn();
     expect(again.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
   }, 60_000);
 
