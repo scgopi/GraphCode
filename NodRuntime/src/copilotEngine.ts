@@ -27,6 +27,7 @@ import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft } from "./protocol";
+import { comingLine, ServerStart, type ServerStartOptions } from "./serverStart";
 import { summarizeResult } from "./tools";
 
 interface ActiveTurn {
@@ -48,6 +49,7 @@ export interface CopilotEngineOptions {
   env?: Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
+  serverLimits?: ServerStartOptions["limits"];
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -80,6 +82,7 @@ export class CopilotEngine implements Engine {
   /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
   private verdicts = new WeakMap<object, ProviderVerdict>();
   private config: SessionConfig = {};
+  private starting?: ServerStart;
   /** Which server a tool belongs to, by the name the model calls it. */
   private servers = new Map<string, string>();
   mark?: string;
@@ -93,6 +96,7 @@ export class CopilotEngine implements Engine {
     const client = this.client ?? this.makeClient(start.cwd);
     if (!this.client) await client.start();
     this.client = client;
+    const mcpServers = copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} });
     const config: SessionConfig = {
       model: start.model,
       workingDirectory: start.cwd,
@@ -114,9 +118,15 @@ export class CopilotEngine implements Engine {
       },
       ...(start.effort ? { reasoningEffort: start.effort } : {}),
       tools: copilotGraphcodeTools(start.mcp?.graphcode ?? []),
-      mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
+      mcpServers,
+      // Copilot holds a message until every server has answered, so they are switched on beside it.
+      disabledMcpServers: await serversToStart(client, start.cwd, Object.keys(mcpServers)),
       mcpOAuthTokenStorage: this.options.keepsSignIns ? "persistent" : "in-memory",
       hooks: {
+        onUserPromptSubmitted: () => {
+          const additionalContext = comingLine(this.serversComing);
+          return additionalContext ? { additionalContext } : undefined;
+        },
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
         onPostToolUse: () => {
           const steer = [...this.answered.splice(0), this.turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
@@ -139,6 +149,24 @@ export class CopilotEngine implements Engine {
     session.on((event) => {
       if (this.session === session) this.onEvent(event);
     });
+    this.starting?.close();
+    this.starting = undefined;
+    const names = this.config.disabledMcpServers;
+    if (!names?.length) return;
+    const { mcp, tools } = session.rpc;
+    const starting = new ServerStart(names, {
+      start: (serverName) => mcp.enable({ serverName }),
+      stop: (serverName) => mcp.stopServer({ serverName }),
+      limits: this.options.serverLimits,
+    });
+    this.starting = starting;
+    // Before this Copilot has nothing yet to switch a server on in.
+    void tools.initializeAndValidate().then(() => starting.run()).catch(() => {});
+  }
+
+  /** Tool servers whose tools may still come by themselves. */
+  get serversComing(): string[] {
+    return this.starting?.coming ?? [];
   }
 
   private async copy(client: CopilotClient, sessionId: string, toEventId?: string): Promise<string> {
@@ -244,9 +272,11 @@ export class CopilotEngine implements Engine {
   async ask(prompt: string, model?: string): Promise<string> {
     const client = this.client ?? this.makeClient(this.start_?.cwd ?? process.cwd());
     if (!this.client) await client.start();
+    const cwd = this.start_?.cwd ?? process.cwd();
     const session = await client.createSession({
       model: model || this.model || undefined,
-      workingDirectory: this.start_?.cwd ?? process.cwd(),
+      workingDirectory: cwd,
+      disabledMcpServers: await serversToStart(client, cwd, []),
       availableTools: [],
       enableFileHooks: false,
       onPermissionRequest: () => ({ kind: "reject" }),
@@ -283,6 +313,7 @@ export class CopilotEngine implements Engine {
   }
 
   async close(): Promise<void> {
+    this.starting?.close();
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
   }
@@ -336,6 +367,13 @@ export class CopilotEngine implements Engine {
     // Sub-agent traffic stays inside its parent's card.
     if (typeof data?.parentToolCallId === "string") return;
     switch (event.type) {
+      case "session.mcp_server_status_changed": {
+        const { serverName, status } = event.data;
+        this.starting?.heard(serverName, status);
+        // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
+        if (status === "pending" && !this.starting?.has(serverName)) void this.session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
+        return;
+      }
       case "permission.requested":
         this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
         return;
@@ -435,6 +473,20 @@ export class CopilotEngine implements Engine {
       premiumRequests: Math.round(this.premiumRequests),
       contextUsed: this.contextUsed,
     };
+  }
+}
+
+/**
+ * The servers Copilot would start by itself: those Nod mounts and those of the person's own settings. One that is
+ * switched off there is left out, and is Copilot's to handle.
+ */
+async function serversToStart(client: CopilotClient, cwd: string, mounted: string[]): Promise<string[]> {
+  try {
+    const [{ servers: own }, { servers: found }] = await Promise.all([client.rpc.mcp.config.list(), client.rpc.mcp.discover({ workingDirectory: cwd })]);
+    const off = new Set(found.filter((one) => !one.enabled).map(({ name }) => name));
+    return [...new Set([...mounted, ...Object.keys(own)])].filter((name) => !off.has(name));
+  } catch {
+    return [];
   }
 }
 

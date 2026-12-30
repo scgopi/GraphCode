@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient, type CopilotClientOptions, type SessionConfig } from "@github/copilot-sdk";
 import { copilotRuntime } from "../src/agentRuntimes";
-import { CopilotEngine } from "../src/copilotEngine";
+import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 
 export type Call = [tool: string, input: object];
 export type Verdict = string | { fail: number };
@@ -62,8 +62,9 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
     return real;
   };
   const make = () => new CopilotEngine({ client });
-  const makeKeeping = (keepsSignIns = true) => new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home) });
-  return { make, makeKeeping, judged, requests, stop: () => server.stop(true) };
+  const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
+    new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home), ...options });
+  return { home, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
 }
 
 /** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */
