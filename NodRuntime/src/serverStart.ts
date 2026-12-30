@@ -31,7 +31,7 @@ export class ServerStart {
   }
 
   heard(name: string, status: string): void {
-    if (status === "pending" && this.has(name)) this.connecting.add(name);
+    if (status === "pending") this.connecting.add(name);
     else this.connecting.delete(name);
   }
 
@@ -79,5 +79,5 @@ export function comingLine(names: string[]): string | undefined {
   const known = names.filter((name) => /^[A-Za-z0-9_-]{1,40}$/.test(name));
   const others = names.length - known.length;
   const list = [...known, ...(others ? [`${others} more`] : [])].join(", ");
-  return `Tool servers that were still starting when this message was sent: ${list}. Their tools join while you work, as soon as each is ready.`;
+  return `Tool servers that were still starting when this message was sent: ${list}. Their tools join while you work, as soon as each is ready. If you need one of them, do the rest of the work first. If it is still not there then, say plainly that the server is still starting, not that you have no such tool.`;
 }

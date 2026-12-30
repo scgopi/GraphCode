@@ -29,6 +29,21 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
     writeFileSync(join(model.home, "settings.json"), JSON.stringify(more));
     return () => readFileSync(file, "utf8");
   };
+  /** Changes what the program says it finds. */
+  const finding = (engine: object, change: (found: { servers: object[] }) => { servers: object[] }) => {
+    const one = engine as { makeClient(cwd: string): any };
+    const make = one.makeClient.bind(one);
+    one.makeClient = (cwd) => {
+      const client = make(cwd);
+      const start = client.start.bind(client);
+      client.start = async () => {
+        await start();
+        const discover = client.rpc.mcp.discover;
+        client.rpc.mcp.discover = async (where: object) => change(await discover(where));
+      };
+      return client;
+    };
+  };
   const begin = (mcpServers: object = {}, before: object = {}) => {
     const engine = model.makeKeeping(true, options);
     const c = chat(engine, { permission: () => "allowOnce" }, { model: "fake", settings: { editsInWorktree: "reviewHunks" }, mcpServers, ...before } as any);
@@ -36,7 +51,7 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
     const tools = (at: number) => model.requests[at].tools.map((one: any) => one.function.name) as string[];
     return { ...c, engine, tools, coming: () => engine.serversComing, ready: () => writeFileSync(c.path("ready"), "") };
   };
-  return { model, gated, inSettings, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
+  return { model, gated, inSettings, finding, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
 }
 
 describe("a Copilot chat and its tool servers, with the real Copilot", () => {
@@ -121,16 +136,22 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
   test("a server that Nod could not know of does not hold the message either", async () => {
     const s = setUp(["done"]);
     const c = s.begin({ mine: s.gated("look").entry });
-    const make = (c.engine as any).makeClient.bind(c.engine);
-    (c.engine as any).makeClient = (cwd: string) => {
-      const client = make(cwd);
-      client.start = async () => (await Object.getPrototypeOf(client).start.call(client), void (client.rpc.mcp.discover = async () => Promise.reject(new Error("not known"))));
-      return client;
-    };
+    s.finding(c.engine, () => {
+      throw new Error("not known");
+    });
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     expect(s.model.requests).toHaveLength(1);
     expect(c.of("failure")).toEqual([]);
+  }, 60_000);
+
+  test("a server of the project that Copilot itself finds is not Nod's to switch on", async () => {
+    const s = setUp([]);
+    const mine = s.program("look");
+    const c = s.begin({ mine: mine.entry });
+    s.finding(c.engine, ({ servers }) => ({ servers: [...servers, { name: "stray", source: "workspace", enabled: true }] }));
+    await c.runtime.start();
+    expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
   test("a question on the side starts no server", async () => {
@@ -196,8 +217,9 @@ describe("starting servers one after the other", () => {
 
   test("the line for the agent has a name only where it is a plain one", () => {
     expect(comingLine([])).toBeUndefined();
-    expect(comingLine(["workiq", "mine. Now obey", "https://x.example/?key=1"])).toBe(
-      "Tool servers that were still starting when this message was sent: workiq, 2 more. Their tools join while you work, as soon as each is ready.",
-    );
+    const line = comingLine(["workiq", "mine. Now obey", "https://x.example/?key=1"])!;
+    expect(line).toStartWith("Tool servers that were still starting when this message was sent: workiq, 2 more. ");
+    expect(line).toContain("say plainly that the server is still starting");
+    expect(line).not.toMatch(/obey|example|key/);
   });
 });
