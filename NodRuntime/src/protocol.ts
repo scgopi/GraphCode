@@ -202,7 +202,7 @@ export type NodEvent =
     }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
   | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string; isUnconfirmed?: true }
-  | { type: "compacted"; fromTurn: number; throughTurn: number }
+  | { type: "compacted"; fromTurn: number; throughTurn: number; /** Somebody typed `/compact`. */ isAsked?: boolean }
   | { type: "activity"; line: string }
   | { type: "toolServers"; servers: NodToolServer[] }
   /** `usedUp`: the person's plan has nothing left, until `until` when the provider says. */

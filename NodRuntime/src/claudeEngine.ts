@@ -678,7 +678,7 @@ export class ClaudeEngine implements Engine {
 
   private usageReport() {
     const { input, output, cost } = this.spent();
-    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow) };
+    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow), contextWindow: this.contextWindow };
   }
 }
 

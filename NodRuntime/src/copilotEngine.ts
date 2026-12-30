@@ -24,6 +24,7 @@ import type {
   TurnCallbacks,
   TurnResult,
 } from "./engine";
+import { isTooLong } from "./engine";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
@@ -82,6 +83,7 @@ export class CopilotEngine implements Engine {
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
   private contextUsed = 0;
+  private contextWindow?: number;
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
   private injectedSteer?: string;
@@ -545,6 +547,7 @@ export class CopilotEngine implements Engine {
       }
       case "session.usage_info": {
         const limit = Number(data.tokenLimit ?? 0);
+        if (limit > 0) this.contextWindow = limit;
         if (limit > 0) this.contextUsed = Math.min(1, Number(data.currentTokens ?? 0) / limit);
         turn?.callbacks.usage(this.report());
         return;
@@ -572,6 +575,7 @@ export class CopilotEngine implements Engine {
       outputTokens: this.tokens.output,
       premiumRequests: Math.round(this.premiumRequests),
       contextUsed: this.contextUsed,
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
     };
   }
 }
@@ -668,7 +672,7 @@ function sessionFailure(errorType: string, message: string): EngineFailure {
     case "context_limit":
       return { kind: "contextFull", message };
     default:
-      return { kind: "engineError", message };
+      return { kind: isTooLong(message) ? "contextFull" : "engineError", message };
   }
 }
 

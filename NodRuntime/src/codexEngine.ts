@@ -658,6 +658,7 @@ export class CodexEngine extends InstalledEngine {
       inputTokens: this.used.input,
       outputTokens: this.used.output,
       contextUsed: modelContextWindow ? Math.min(1, last.totalTokens / modelContextWindow) : 0,
+      ...(modelContextWindow ? { contextWindow: modelContextWindow } : {}),
     });
   }
 

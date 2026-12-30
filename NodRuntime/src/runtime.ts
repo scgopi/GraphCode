@@ -50,7 +50,7 @@ import {
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
-import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
+import { carryOnText, type Current, goOnText, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
@@ -144,7 +144,15 @@ const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and
 
 const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them before the `graphcode` command line: `siblings` to see the other loops and what they do, `edges` for who hands off to whom, `handoff_briefs` before you go on with another loop's work, `mailroom` and `mailroom_read` for the project's notices. The command line is for what no tool does. To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
-const CONTEXT_COMPACT_AT = 0.95;
+const SHORTEN_AT = 0.9;
+/** Room for a large turn. In a small window that is more than the last tenth. */
+const ROOM_TOKENS = 30_000;
+const SHORTEN_AT_LEAST = 0.6;
+/** So full that the next message may not fit. */
+const NO_ROOM_AT = 0.95;
+/** Full again after fewer steps than this, a chat gains nothing from being shortened. */
+const STEPS_BETWEEN = 3;
+const MOST_FAILED = 2;
 const ENGINE_END_MS = 300;
 const LEVEL_MS = 5000;
 
@@ -193,11 +201,18 @@ export class NodRuntime {
   private goalRests = false;
   private compactRequested = false;
   private compacting?: { isStopped: boolean };
+  private contextWindow?: number;
+  private failedShortenings = 0;
+  private whyNotShortened = "";
+  private stepsSinceShortened?: number;
+  /** The steps of this turn that are over, in the words of the log. */
+  private stepsDone: string[] = [];
+  private isShortenedInTurn = false;
   private runFailed = false;
   private goalContinuations = 0;
   /** Set once the goal holds: later turns are follow-up chat, never sent back to the goal. */
   private goalMet = false;
-  private toolStarts = new Map<string, { tool: string; at: number }>();
+  private toolStarts = new Map<string, { tool: string; at: number; said: string }>();
   /** Steps whose permission is not settled yet. */
   private deciding = 0;
   private recentTools: string[] = [];
@@ -540,7 +555,7 @@ export class NodRuntime {
       }
       case "compact":
         if (this.busy) this.compactRequested = true;
-        else await this.compactNow();
+        else await this.compactAsked();
         return;
       case "setModel":
         await this.options.engine.setModel(command.model);
@@ -769,9 +784,12 @@ export class NodRuntime {
         });
         const summary = result.lastMessage.trim();
         if (result.interrupted) throw new Error("You stopped it.");
-        if (result.failure || !summary) throw new Error(result.failure?.message ?? "It came back empty.");
+        const isFull = result.failure?.kind === "contextFull";
+        if (!isFull && (result.failure || !summary)) throw new Error(result.failure?.message ?? "It came back empty.");
         const session = await engine.restart();
-        const fresh = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
+        const fresh = isFull
+          ? "[graphcode] This chat was full and was started fresh. There was no room left for a summary."
+          : `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
         this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
         this.instructions = this.instructionsNow;
         this.adopt(session, false);
@@ -1065,6 +1083,8 @@ export class NodRuntime {
     this.busy = true;
     this.stopRequested = isStopped;
     this.recentTools = [];
+    this.stepsDone = [];
+    this.isShortenedInTurn = false;
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
@@ -1117,7 +1137,7 @@ export class NodRuntime {
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
       if (isSent && !this.isAnswered) this.awaitAnswer(turn);
-      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments, this.callbacks(turn));
+      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
@@ -1149,7 +1169,8 @@ export class NodRuntime {
     this.delivered = [];
     const tally = this.stager.tally(turn);
     const { mark, endMark } = engine;
-    if (mark !== undefined) this.marks.set(turn, mark);
+    // After a shortening in the turn it is the place where the turn went on.
+    if (mark !== undefined && !this.isShortenedInTurn) this.marks.set(turn, mark);
     this.queueLeftoverSteers();
     const checksGoal = () =>
       this.goal?.judges === true && !this.goalMet && !this.goalRests && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
@@ -1165,7 +1186,7 @@ export class NodRuntime {
       summary: summaryLine(result.lastMessage),
       ...(this.stopRequested || isCut ? { stopped: true } : {}),
       ...(isCut ? { cut: true } : {}),
-      ...(mark === undefined ? {} : { mark }),
+      ...(mark === undefined || this.isShortenedInTurn ? {} : { mark }),
       ...(endMark === undefined ? {} : { endMark }),
     });
     if (this.stopRequested && tally.filesChanged > 0) this.undoable = turn;
@@ -1175,10 +1196,8 @@ export class NodRuntime {
     this.busy = false;
 
     if (this.closed) return;
-    if (this.compactRequested || (this.lastUsage?.contextUsed ?? 0) >= CONTEXT_COMPACT_AT) {
-      this.compactRequested = false;
-      await this.compactNow();
-    }
+    if (this.compactRequested) await this.compactAsked();
+    else if (this.needsRoom()) await this.makeRoom();
     if (checksGoal()) await this.checkGoal(turn, result.lastMessage);
     else if (this.checking) {
       this.checking = false;
@@ -1229,23 +1248,116 @@ export class NodRuntime {
     this.writeConversation();
   }
 
-  private async compactNow(): Promise<void> {
+  /** A turn that is full in the middle is shortened and goes on. */
+  private async runToEnd(turn: number, text: string, attachments: NodAttachment[]): Promise<TurnResult> {
+    const { engine, log } = this.options;
+    const callbacks = this.callbacks(turn);
+    let sent = text;
+    let isOver = false;
+    let refused: boolean | undefined;
+    const listening: TurnCallbacks = {
+      ...callbacks,
+      notTaken: (said, isSure) => {
+        if (said !== sent || isOver) callbacks.notTaken?.(said === sent ? text : said, isSure);
+        else refused = isSure;
+      },
+    };
+    this.failedShortenings = Math.min(this.failedShortenings, MOST_FAILED - 1);
+    let result = await engine.runTurn(text, attachments, listening);
+    while (result.failure?.kind === "contextFull" && !this.stopRequested && !this.closed && !this.runFailed) {
+      log.append({ type: "activity", line: `Working · turn ${turn}` });
+      let outcome = await this.shorten();
+      if (outcome === "failed" && this.failedShortenings < MOST_FAILED) outcome = await this.shorten();
+      if (outcome === "stopped") result = { lastMessage: "", interrupted: true };
+      else if (outcome === "failed") result = { ...result, failure: this.isFull() };
+      if (outcome !== "done") break;
+      refused = undefined;
+      this.isShortenedInTurn = true;
+      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone);
+      result = await engine.runTurn(sent, this.stepsDone.length > 0 ? [] : attachments, listening);
+    }
+    isOver = true;
+    if (refused !== undefined) callbacks.notTaken?.(text, refused);
+    return result;
+  }
+
+  private isFull(): EngineFailure {
+    return { kind: "contextFull", message: `Nod could not make room in this chat. ${this.whyNotShortened}`.trim() };
+  }
+
+  /** Between two turns, so that it is seldom needed in one. */
+  private needsRoom(): boolean {
+    if (this.stepsSinceShortened !== undefined) this.stepsSinceShortened += 1;
+    const used = this.lastUsage?.contextUsed ?? 0;
+    const room = this.contextWindow ? 1 - ROOM_TOKENS / this.contextWindow : SHORTEN_AT;
+    if (used < Math.min(SHORTEN_AT, Math.max(SHORTEN_AT_LEAST, room))) {
+      this.failedShortenings = 0;
+      return false;
+    }
+    return this.failedShortenings < MOST_FAILED;
+  }
+
+  private async makeRoom(): Promise<void> {
+    if ((await this.shorten()) !== "failed") return;
+    if (this.failedShortenings >= MOST_FAILED && (this.lastUsage?.contextUsed ?? 0) >= NO_ROOM_AT) this.fail(this.isFull());
+  }
+
+  private async shorten(): Promise<"done" | "failed" | "stopped"> {
+    const isFullAtOnce = this.stepsSinceShortened !== undefined && this.stepsSinceShortened < STEPS_BETWEEN;
+    if (isFullAtOnce) {
+      this.failedShortenings += 1;
+      this.whyNotShortened = "It was full again right after it was shortened.";
+      if (this.failedShortenings >= MOST_FAILED) return "failed";
+    }
+    const { failure, isShorter, isStopped } = await this.compactNow();
+    if (isStopped) return "stopped";
+    if (failure || !isShorter) {
+      this.failedShortenings += 1;
+      this.whyNotShortened = failure?.message ?? (this.whyNotShortened || "There was nothing left to shorten.");
+      return "failed";
+    }
+    this.whyNotShortened = "";
+    if (!isFullAtOnce) this.failedShortenings = 0;
+    return "done";
+  }
+
+  private async compactAsked(): Promise<void> {
+    this.compactRequested = false;
+    const { failure, isStopped } = await this.compactNow(true);
+    if (failure && !isStopped) this.fail(failure);
+  }
+
+  private async compactNow(isAsked = false): Promise<{ failure?: EngineFailure; isShorter: boolean; isStopped: boolean }> {
     const { engine, log } = this.options;
     const throughTurn = this.turn;
     const compacting = { isStopped: false };
     this.compacting = compacting;
     let compacted = false;
-    const callbacks = { ...this.callbacks(this.turn), compacted: () => (compacted = true) };
-    const result = await engine.compact(callbacks).catch((error) => ({
+    const nothing = () => {};
+    const callbacks: TurnCallbacks = {
+      ...this.callbacks(this.turn),
+      text: nothing,
+      thinking: nothing,
+      toolCall: nothing,
+      toolResult: nothing,
+      helper: nothing,
+      helperText: nothing,
+      activity: nothing,
+      takeSteer: () => undefined,
+      notTaken: nothing,
+      compacted: () => (compacted = true),
+    };
+    const result: TurnResult = await engine.compact(callbacks).catch((error) => ({
       lastMessage: "",
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
     if (this.compacting === compacting) this.compacting = undefined;
-    if (result.failure && !compacting.isStopped) this.fail(result.failure);
+    if (compacted) this.stepsSinceShortened = 0;
     if (compacted && throughTurn > 0) {
       this.marks.clear();
-      log.append({ type: "compacted", fromTurn: 1, throughTurn });
+      log.append({ type: "compacted", fromTurn: 1, throughTurn, ...(isAsked ? { isAsked } : {}) });
     }
+    return { failure: result.failure, isShorter: compacted, isStopped: compacting.isStopped || result.interrupted === true };
   }
 
   private answerCame = (_by?: "text" | "thinking" | "tool") => {};
@@ -1265,7 +1377,7 @@ export class NodRuntime {
           return;
         }
         const { title, activity, purpose, command } = describeTool(tool, input);
-        this.toolStarts.set(callID, { tool, at: Date.now() });
+        this.toolStarts.set(callID, { tool, at: Date.now(), said: command ?? title });
         log.append({ type: "toolCall", turn, callID, tool, title, purpose, command });
         log.append({ type: "activity", line: `${capitalize(activity)} · turn ${turn}` });
         void presence.presence("busy", activity);
@@ -1282,6 +1394,10 @@ export class NodRuntime {
         if (status !== "running") this.toolStarts.delete(callID);
         const duration = durationMs ?? (start ? Date.now() - start.at : undefined);
         log.append({ type: "toolResult", callID, status, summary, output: truncate(output), durationMs: duration });
+        if (status !== "running") {
+          if (this.stepsSinceShortened !== undefined) this.stepsSinceShortened += 1;
+          this.stepsDone.push(`${(start?.said ?? callID).replace(/\s+/g, " ").slice(0, 300)} (${status === "ok" ? "done" : status}: ${summary.slice(0, 100)})`);
+        }
         if (status !== "running" && start) {
           this.recentTools.push(`${start.tool}: ${status} — ${summary}${output ? `\n${truncate(output, 1500)}` : ""}`);
         }
@@ -1316,6 +1432,7 @@ export class NodRuntime {
       activity: (line) => log.append({ type: "activity", line: `${line} · turn ${turn}` }),
       compacted: (isTurnKept) => {
         this.marks.clear();
+        this.stepsSinceShortened = 0;
         const throughTurn = isTurnKept ? turn - 1 : turn;
         if (throughTurn > 0) log.append({ type: "compacted", fromTurn: 1, throughTurn });
       },
@@ -1791,7 +1908,8 @@ export class NodRuntime {
     else if (!this.closed) void this.options.presence.presence("idle");
   }
 
-  private recordUsage(report: UsageReport): void {
+  private recordUsage({ contextWindow, ...report }: UsageReport): void {
+    this.contextWindow = contextWindow ?? this.contextWindow;
     this.lastUsage = report;
     if (report.costUSD !== undefined) this.costSoFar = report.costUSD;
     this.options.log.append({ type: "usage", ...report });

@@ -55,6 +55,8 @@ export interface UsageReport {
   premiumRequests?: number;
   /** 0…1 of the context window in use. */
   contextUsed: number;
+  /** In tokens. For the runtime, not for the log. */
+  contextWindow?: number;
   /** For an engine that is paid for by a plan and can say. */
   planLeft?: NodPlanLeft[];
 }
@@ -239,4 +241,9 @@ export interface Engine {
   /** What `listModels` learned on the way about the person's plan. */
   readonly planLeft?: NodPlanLeft[];
   close(): Promise<void>;
+}
+
+/** For providers that have no kind of their own for it: the words of Google's, OpenAI's and Anthropic's API and of Copilot. */
+export function isTooLong(message: string): boolean {
+  return /(input|prompt) token count.{0,40}exceed|maximum context length|exceeds? the context window|context_length_exceeded|(prompt|conversation|input) is too long/i.test(message);
 }

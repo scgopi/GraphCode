@@ -6,6 +6,7 @@ import { copilotRuntime } from "../src/agentRuntimes";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 
 export type Call = [tool: string, input: object];
+export const FULL = "\0full";
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
@@ -35,6 +36,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       if (isAgent) {
         requests.push(body);
         const step = calls[next++] ?? "done";
+        if (step === FULL) return Response.json({ error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } }, { status: 400 });
         if (typeof step === "string") message = { role: "assistant", content: step };
         else {
           end = "tool_calls";

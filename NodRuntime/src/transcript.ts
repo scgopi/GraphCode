@@ -94,7 +94,7 @@ export class Transcript {
         if (record.filesChanged > 0) this.line(`  ${record.filesChanged} file${record.filesChanged === 1 ? "" : "s"} · +${record.added} −${record.removed}`);
         return;
       case "compacted":
-        this.line(`  ── compacted turns ${record.fromTurn}–${record.throughTurn} ──`);
+        if (record.isAsked) this.line("  Older messages are summarised for the model.");
         return;
       case "failure":
         this.line(`  ! ${record.message}`);

@@ -5,6 +5,7 @@ import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravity
 import { AntigravityHome, isGuarded, isNote, notesFolder, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
+import { isTooLong } from "./engine";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
@@ -96,6 +97,7 @@ export class AntigravityEngine extends AcpEngine {
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
+  private contextWindow?: number;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];
@@ -414,7 +416,7 @@ export class AntigravityEngine extends AcpEngine {
   protected override finish(failure?: EngineFailure): void {
     if (!this.active) return;
     const why = this.active.failure ?? failure;
-    if (why && !this.active.isInterrupted) this.active.failure = this.usedUp(why);
+    if (why && !this.active.isInterrupted) this.active.failure = isTooLong(why.message) ? { kind: "contextFull", message: why.message } : this.usedUp(why);
     if (this.active.isInterrupted) {
       this.isAfterStop = true;
       for (const id of [...this.heard, ...this.asked]) this.ofStopped.add(id);
@@ -533,8 +535,9 @@ export class AntigravityEngine extends AcpEngine {
     return texts.length > 0 || !answer ? texts : [{ type: "content", content: { type: "text", text: answer.text } }];
   }
 
-  protected override countContext(used: number): void {
+  protected override countContext(used: number, size: number): void {
     this.context = used;
+    this.contextWindow = size;
     this.report();
   }
 
@@ -543,6 +546,7 @@ export class AntigravityEngine extends AcpEngine {
       inputTokens: this.spent.input + this.spending.input,
       outputTokens: this.spent.output + this.spending.output,
       contextUsed: this.context,
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
       ...(this.planLeft ? { planLeft: this.planLeft } : {}),
     });
   }
