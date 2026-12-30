@@ -283,8 +283,10 @@ export class ClaudeEngine implements Engine {
       this.turn = turn;
       void this.opened.then(() => {
         if (this.turn !== turn) return;
-        if (turn.interrupted) this.finishTurn();
-        else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
+        if (turn.interrupted) {
+          callbacks.notTaken?.(text, true);
+          this.finishTurn();
+        } else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
       });
     });
   }

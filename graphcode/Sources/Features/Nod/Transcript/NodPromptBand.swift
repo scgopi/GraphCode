@@ -132,6 +132,8 @@ struct NodPromptEditor: View {
   let edit: NodMessageEdit
   /// How many answers go when it is sent.
   let replaces: Int
+  /// Messages that went to Nod in the same turn, and are taken back with it.
+  var others = 0
   let onChange: (String) -> Void
   let onSend: () -> Void
   let onCancel: () -> Void
@@ -142,7 +144,8 @@ struct NodPromptEditor: View {
     VStack(alignment: .leading, spacing: 12) {
       NodComposerTextView(
         text: Binding(get: { edit.text }, set: onChange), placeholder: "Your message",
-        focus: NodPaneFocus(isActive: true, request: 1), onReturn: onSend, onSteer: onSend,
+        focus: NodPaneFocus(isActive: true, request: 1), onReturn: onSend,
+        onCommandReturn: onSend,
         onEscape: onCancel, onTab: { false }, style: style.body, maximumHeight: 320
       )
       .fixedSize(horizontal: false, vertical: true)
@@ -176,6 +179,11 @@ struct NodPromptEditor: View {
 
   private var note: String {
     let answers = "Replaces \(replaces) answer\(replaces == 1 ? "" : "s"). "
-    return (replaces > 0 ? answers : "") + "File edits stay as they are."
+    let messages =
+      others == 1
+      ? "Takes back 1 other message of this turn. "
+      : "Takes back \(others) other messages of this turn. "
+    return (replaces > 0 ? answers : "") + (others > 0 ? messages : "")
+      + "File edits stay as they are."
   }
 }

@@ -115,6 +115,12 @@ struct NodMessageEditingTests {
     unmarked.endTurn(4)
     state.transcript = unmarked.transcript
     #expect(!state.canEdit(4))
+    var ofLoop = Self.threeTurns()
+    ofLoop.user("[graphcode] Pricing: done", id: "u9")
+    ofLoop.turn(4)
+    ofLoop.endTurn(4, mark: "k4")
+    state.transcript = ofLoop.transcript
+    #expect(!state.canEdit(4))
   }
 
   // MARK: Versions
@@ -200,6 +206,26 @@ struct NodMessageEditingTests {
 
   // MARK: Commands
 
+  @Test(arguments: [
+    ("/review", true), ("/review\nthis", true), ("  /plugin:do-it.now_2 this", true),
+    ("/Users/me/pic.png look at this", false), ("/tmp/a", false), ("/review/this", false),
+    ("/ review", false), ("//", false), ("/2", false), ("look at /review", false),
+  ])
+  func onlyOneWordAfterTheSlashIsACommand(text: String, isCommand: Bool) {
+    #expect(NodSlashCommand.begins(text) == isCommand)
+  }
+
+  @Test
+  func aMessageThatBeginsWithAPathIsSent() async {
+    let sent = LockIsolated<[NodCommand]>([])
+    let store = store(Self.threeTurns(), sent: sent)
+    await store.send(.draftChanged("/Users/me/pic.png look at this"))
+    await store.send(.returnPressed)
+    await store.finish()
+    #expect(
+      sent.value == [.send(.init(text: "/Users/me/pic.png look at this", delivery: .steer))])
+  }
+
   @Test
   func slashPlanChangesTheModeAndSendsTheWords() async {
     let sent = LockIsolated<[NodCommand]>([])
@@ -210,7 +236,7 @@ struct NodMessageEditingTests {
     await store.finish()
     #expect(
       sent.value == [
-        .setMode(.init(mode: .plan)), .send(.init(text: "Move the cap", delivery: .queue)),
+        .setMode(.init(mode: .plan)), .send(.init(text: "Move the cap", delivery: .steer)),
       ])
     #expect(store.state.draft == "")
   }

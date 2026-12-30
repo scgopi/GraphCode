@@ -88,8 +88,8 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | type | fields | notes |
 |---|---|---|
 | `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?`, `instructions?` (`path`, `problem?`, `isUnused?`) | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. When it is not that of the installed program, the app says so and offers a restart. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds. `instructions` are the person's own files that go along with this chat, from their home folder (`AGENTS.md` of GraphCode's folder, `~/.claude/CLAUDE.md` with its imports, `~/.copilot/copilot-instructions.md`); one with a `problem` is not all used, or not at all (`isUnused`). A chat of Claude or Codex goes on with those it began with, and a copy of one names none |
-| `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
-| `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it |
+| `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the first `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
+| `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it. One with `steer` outside a turn was sent and goes along with the next |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
 | `toolCall` | `turn`, `callID`, `tool`, `title`, `purpose?`, `command?` | `title` is the card's one line. `purpose`: what the agent says a command is for, one line of at most 120 characters. It is a claim: a permission always shows the command. `command`: the whole command, where `title` is not all of it |
 | `toolResult` | `callID`, `status` (`running` `ok` `error`), `summary`, `output?`, `durationMs?` | |
@@ -112,7 +112,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?` | no answers: left to Nod, unless `stopped` |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
-| `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | what waits, in order, after a queue command, a stop or a resume; `forPerson` is mail that goes along with the next turn: with Antigravity all that waits, with the others what a stop kept. `waitsBecause` says why it starts none itself: `stopped`, `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back; `id` is the `userMessage`'s |
+| `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | `items` is the queue, in order: what was put there with `send {queue}`. `forPerson` is what was sent and that no turn has got yet, in the order in which it was sent; it goes before the queue, all in one turn, and is said right before that turn's `turnStarted`. `waitsBecause` says why messages of other loops start no turn themselves: `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back. Up to 0.1.94-beta7 also `stopped`. `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
 | `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
@@ -126,8 +126,8 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields |
 |---|---|
-| `send` | `text`, `delivery` (`queue`/`steer`), `attachments[]` |
-| `stop` | |
+| `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command |
+| `stop` | ends the turn at work, or the one that is about to begin. What was sent and not taken goes out at once, then the queue. The goal is not checked again before a message comes |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
 | `signInServer` | `id`, `step` (`begin` `open` `putAway` `start`). `begin` opens the page of a server from the person's settings; for any other it only finds out where the page is, and `open` opens it. `open` also opens it again. `putAway` makes a line of it for this chat, until `begin`. `start` tries one again that `didNotStart` |
@@ -171,11 +171,11 @@ On `--resume`:
 
 - What waited is in the queue as it was, held messages too. `queueChanged` says so.
 - A turn that was named but never got its `turnStarted` never reached the engine. Its message is sent.
-- A turn that was cut is carried on: one turn of origin `steer`, ahead of the queue, repeats what was
-  asked and tells the agent to look at what is done first. Permissions, the mode and the spending cap
+- A turn that was cut is carried on: one turn of origin `steer`, ahead of the queue, repeats all that was
+  asked in it and tells the agent to look at what is done first. Permissions, the mode and the spending cap
   hold as always, and the cap counts what the run had spent before the restart.
 - That happens once. When the turn that carries on is cut too, the chat waits for the person, and the
-  queue waits with it. What the person sends then goes first. Mail joins the queue.
+  queue waits with it. What the person sends then starts it, and goes along with what was sent before.
 - With `--unattended` nobody would come, so there the queue goes on after the second cut.
 - A turn that was stopped, failed or ended is left alone. So is one of a conversation that another
   engine cannot resume, and one of a side chat: the app ends side chats whenever it quits, and the
