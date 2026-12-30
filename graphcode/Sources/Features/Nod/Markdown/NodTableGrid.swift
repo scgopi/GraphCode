@@ -28,7 +28,7 @@ final class NodTableCanvas: NSView {
       bounds.fill()
     }
     if grid.lines != nil {
-      NodInk.selectedCell.setFill()
+      NodInk.selected.setFill()
       NSRect(x: 0, y: 0, width: bounds.width, height: plan.headerHeight - 1).fill()
     }
     NodInk.line.setFill()
@@ -52,7 +52,7 @@ final class NodTableCanvas: NSView {
       for column in columns {
         let x = plan.x(of: column) - offset
         if grid.isSelected(row: row, column: column) {
-          NodInk.selectedCell.setFill()
+          (grid.lines == nil ? NodInk.selectedCell : NodInk.selected).setFill()
           NSRect(x: x, y: y, width: plan.columns[column], height: height - 1).fill()
         }
         let insets = NodTableLayout.insets(column, of: count)

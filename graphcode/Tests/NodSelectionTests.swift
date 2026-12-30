@@ -331,11 +331,12 @@ struct NodSelectionTests {
 
   /// Every selected part is painted alike, though only one view could have the keyboard.
   @Test
-  func theTextAndTheTableBothLookSelected() async throws {
+  func theTextAndTheWholeRowsHaveOneColor() async throws {
     let hand = NodDragHand()
     try await hand.settle()
     let text = try hand.word("counted", 0)
     let table = try hand.cell(1, 2)
+    let header = try hand.cell(-1, 2)
     func color(_ place: NSPoint, dx: CGFloat, dy: CGFloat) throws -> NSColor {
       let picture = try hand.picture()
       let scale = CGFloat(picture.pixelsHigh) / hand.window.frame.height
@@ -347,8 +348,13 @@ struct NodSelectionTests {
     let bareTable = try color(table, dx: 0, dy: 10)
     try hand.drag(from: text, to: table)
     #expect(await eventually { (try? hand.wholeRows()) == [0, 1] })
-    #expect(try color(text, dx: 1, dy: -9) != bareText)
-    #expect(try color(table, dx: 0, dy: 10) != bareTable)
+    let selected = try color(text, dx: 1, dy: -9)
+    #expect(selected != bareText && selected != bareTable)
+    #expect(try color(table, dx: 0, dy: 10) == selected)
+    #expect(try color(header, dx: 0, dy: 12) == selected)
+    try hand.drag(from: hand.cell(0, 0), to: table)
+    let cell = try color(table, dx: 0, dy: 10)
+    #expect(cell != selected && cell != bareTable)
   }
 
   @Test
