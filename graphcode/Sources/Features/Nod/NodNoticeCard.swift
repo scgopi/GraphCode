@@ -12,7 +12,7 @@ struct NodCard<Content: View>: View {
       .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
-          .fill(NodTokens.Palette.surfaceRaised)
+          .fill(NodTokens.Palette.surfaceBox)
       )
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
