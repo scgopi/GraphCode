@@ -14,7 +14,7 @@ struct MainLoopStartTests {
   private func typed(_ options: String...) throws -> NodeDraft {
     let command = try GraphcodeCommand.parse(
       ["node", "create", "/p", "--title", "A"] + options)
-    guard case .createNode(_, let draft, _) = command else {
+    guard case .createNode(_, let draft, _, _) = command else {
       throw GraphcodeCommand.ParseError.invalidDraft
     }
     return try JSONDecoder().decode(NodeDraft.self, from: JSONEncoder().encode(draft))

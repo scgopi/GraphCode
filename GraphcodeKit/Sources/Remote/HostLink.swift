@@ -238,6 +238,9 @@ public actor HostLink {
     if case .nod = command, !understood.contains(ClientCapability.nodChatV1.rawValue) {
       throw LinkError.refused(HostSupplier.tooOldForNod(host))
     }
+    if case .nodModels = command, !understood.contains(ClientCapability.nodModelsV1.rawValue) {
+      throw LinkError.refused(HostSupplier.tooOldForNod(host))
+    }
     if let path = command.projectPath, let reason = hangs(path) { throw LinkError.refused(reason) }
     let answer = try await request(try names.translate(command, to: .host), limit: limit)
     return try answer.map { try names.translate($0, to: .mac) }
@@ -768,7 +771,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred, .handover, .hostsChanged, .reply, .nod:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged, .reply, .nod, .nodModels:
       return nil
     }
   }

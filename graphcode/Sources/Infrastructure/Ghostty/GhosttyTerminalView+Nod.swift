@@ -13,8 +13,13 @@ extension GhosttyTerminalView {
     else { return nil }
     let goalFile = NodRuntimeLocator.stateDirectory(forNodeID: nodeID)
       .appendingPathComponent(NodProtocol.goalFileName).path
+    let start = nodLoop.map(settings.nod.start(for:))
     let arguments = backend.nodArguments(
-      nodeID: nodeID, loopType: loopType, settings: settings,
+      nodeID: nodeID, loopType: loopType, settings: settings, start: start,
+      missedPick: fresh
+        ? nodLoop.flatMap { loop in
+          start.flatMap { settings.nod.missedPick(of: loop, startingOn: $0) }
+        } : nil,
       workingDirectory: effectiveWorkingDirectory,
       goalFile: loopType == .goalBased && FileManager.default.fileExists(atPath: goalFile)
         ? goalFile : nil,

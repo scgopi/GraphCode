@@ -405,6 +405,14 @@ extension NodSettings {
       isCompositeChild: node.lineage?.kind == .compositeChild)
   }
 
+  /// The model picked for `node`, when `start` is not on it.
+  public func missedPick(of node: LoopNode, startingOn start: NodStart) -> String? {
+    guard let model = node.nodPick?.model, start.reason != .keptByAFork,
+      node.nodPick?.engine != start.engine || model != start.model.id
+    else { return nil }
+    return model
+  }
+
   public func obstacle(
     to pick: NodPick, for loopType: LoopType, isCompositeChild: Bool = false
   ) -> NodStart.Obstacle? {

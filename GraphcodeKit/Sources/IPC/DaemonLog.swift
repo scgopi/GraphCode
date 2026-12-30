@@ -282,6 +282,7 @@ extension DaemonCommand {
     case .hostHandover(let command): return "hostHandover." + command.action.rawValue
     case .hostSettings: return "hostSettings"
     case .followedTemplates: return "followedTemplates"
+    case .nodModels: return "nodModels"
     case .nod(_, _, let request): return "nod." + Self.caseName(of: request)
     default: return Self.caseName(of: self)
     }

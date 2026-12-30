@@ -14,7 +14,7 @@ graphcode starts `graphcode-nod` inside the node's zmx session:
 
 ```
 graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode|antigravity --loop-type main|goal|timed|turn|composite
-              [--model <id>] [--goal-file <path>] [--inherit <path>] [--unattended]
+              [--model <id>] [--instead-of <id>] [--goal-file <path>] [--inherit <path>] [--unattended]
               [--briefing <path>] [--prompt <text>] [--resume <conversation-id>]
 ```
 
@@ -27,6 +27,8 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   permission it would have to ask about fails the run (`permissionUnavailable`).
 - `--inherit <path>` hands a fresh composite child or fork the brief it starts from. It is
   never passed on `--resume`.
+- `--instead-of <id>` names the model picked for this loop when `--model` is another one,
+  because the pick cannot be used any more. A fresh start says so in the chat.
 - `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
   only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
   is the model chosen with it. Without them, a chat that was started before stays on the

@@ -692,7 +692,7 @@ public actor DaemonConnectionChannel {
     case .recentProjectsListed:
       return true
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover,
-      .hostsChanged, .reply, .nod:
+      .hostsChanged, .reply, .nod, .nodModels:
       return true
     case .errorOccurred:
       return true
