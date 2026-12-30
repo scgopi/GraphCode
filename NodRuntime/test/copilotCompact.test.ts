@@ -19,6 +19,13 @@ function begin(calls: (Call | string)[], beforeSummary?: () => void | Promise<vo
   return { ...c, engine, model, compact, last, said };
 }
 
+/** The first turn reports that the context is as full as this. */
+function fill({ engine, model }: ReturnType<typeof begin>, currentTokens: number) {
+  const one = engine as unknown as { onEvent(event: object): void };
+  const hear = one.onEvent.bind(one);
+  one.onEvent = (event: any) => hear(event.type === "session.usage_info" && model.requests.length < 2 ? { ...event, data: { ...event.data, currentTokens } } : event);
+}
+
 describe("shortening a Copilot chat, with the real Copilot", () => {
   test("puts a summary in the place of what came before, and says nothing in the chat", async () => {
     const c = begin(["FIRST", "SECOND", "THE SUMMARY", "THIRD"]);
@@ -41,9 +48,7 @@ describe("shortening a Copilot chat, with the real Copilot", () => {
   test("happens by itself after a turn that nearly fills the context", async () => {
     const c = begin(["FIRST", "THE SUMMARY", "SECOND"]);
     await c.runtime.start();
-    const engine = c.engine as unknown as { onEvent(event: object): void };
-    const hear = engine.onEvent.bind(engine);
-    engine.onEvent = (event: any) => hear(event.type === "session.usage_info" && c.model.requests.length < 2 ? { ...event, data: { ...event.data, currentTokens: 127_000 } } : event);
+    fill(c, 127_000);
     await c.say("one");
     expect(c.of("compacted")).toHaveLength(1);
     expect(c.of("usage").at(-1)!.contextUsed).toBeLessThan(0.5);
@@ -70,21 +75,35 @@ describe("shortening a Copilot chat, with the real Copilot", () => {
     expect(c.of("turnEnded")).toHaveLength(2);
   }, 30_000);
 
-  test("lets go of a held message at a stop, which then never reaches Copilot", async () => {
-    const written = Promise.withResolvers<void>();
-    const c = begin(["FIRST", "THE SUMMARY", "THIRD"], () => written.promise);
+  test.each(["with a message that waits", "without one"])("ends at a stop %s, also when the summary never comes, and is no failure", async (kind) => {
+    let summaries = 0;
+    const c = begin(["FIRST", "SECOND"], () => (summaries++, new Promise(() => {})));
     await c.runtime.start("one");
     await c.runtime.whenIdle();
     const over = c.compact();
-    void c.say("NEVER THIS");
-    await until(() => c.of("turnStarted").length === 2);
+    await until(() => summaries === 1, 5000);
+    if (kind === "with a message that waits") {
+      void c.say("NEVER THIS");
+      await until(() => c.of("turnStarted").length === 2);
+    }
     await c.runtime.handle({ type: "stop" });
-    await until(() => c.of("turnEnded").length === 2, 2000);
-    written.resolve();
-    await over;
+    await Promise.race([over, Bun.sleep(5000).then(() => Promise.reject(new Error("it goes on")))]);
+    expect(c.of("failure")).toEqual([]);
+    expect(c.of("compacted")).toEqual([]);
     await c.say("three");
-    expect(c.model.requests).toHaveLength(3);
+    expect(c.last()).toContain("FIRST");
     expect(c.last()).not.toContain("NEVER THIS");
+  }, 30_000);
+
+  test("does not keep the chat from closing when the summary never comes", async () => {
+    let summaries = 0;
+    const c = begin(["FIRST"], () => (summaries++, new Promise(() => {})));
+    await c.runtime.start();
+    fill(c, 127_000);
+    void c.say("one");
+    await until(() => summaries === 1, 10_000);
+    await Promise.race([c.runtime.close(), Bun.sleep(8000).then(() => Promise.reject(new Error("it stays open")))]);
+    expect(c.of("failure")).toEqual([]);
   }, 30_000);
 
   test("leaves a later stop as it is: the command ends", async () => {

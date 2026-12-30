@@ -235,10 +235,14 @@ export class CopilotEngine implements Engine {
   }
 
   async interrupt(): Promise<void> {
+    if (this.turn) this.turn.interrupted = true;
+    if (this.compacting) {
+      // Copilot has not got the message that waits for this.
+      this.finishTurn();
+      await this.session?.rpc.history.abortManualCompaction().catch(() => {});
+      return;
+    }
     if (!this.turn) return;
-    this.turn.interrupted = true;
-    // Copilot has not got the message yet.
-    if (this.compacting) return this.finishTurn();
     await this.session?.abort().catch(() => {});
   }
 
