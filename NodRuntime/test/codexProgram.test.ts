@@ -66,6 +66,23 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
   });
 
+  test("mail that comes during a turn is there once after a stop", async () => {
+    const c = codex([shell("touch /tmp/nod-never", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    c.runtime.send("[graphcode] letter-2", "steer");
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    const asked = c.model.requests.length;
+    expect(c.of("queueChanged").at(-1)).toMatchObject({ forPerson: [{ text: "[graphcode] letter-1" }, { text: "[graphcode] letter-2" }], waitsBecause: "stopped" });
+    expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    await c.say("next");
+    expect(c.model.requests.length).toBeGreaterThan(asked);
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+  }, 60_000);
+
   test("its agent hears its real model, and the new one after a change", async () => {
     const c = codex(() => ({ say: "ok" }));
     await c.runtime.start("one");
@@ -258,6 +275,24 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.say("more");
     expect(c.of("turnEnded").at(-1)?.summary).toBe("short");
   });
+
+  test("the person's own instructions are there once, also after it compacts", async () => {
+    const home = folder("nod-home-");
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    const c = codex(() => ({ say: "short" }), undefined, { homePlace: { home, support: join(home, ".graphcode") } });
+    const told = () => JSON.stringify(c.model.requests.at(-1)).split("MY OWN").length - 1;
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(told()).toBe(1);
+    await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
+    expect(c.of("compacted")).toHaveLength(1);
+    const before = c.model.requests.length;
+    await c.say("more");
+    expect(c.model.requests.length).toBeGreaterThan(before);
+    expect(told()).toBe(1);
+  }, 30_000);
 
   test("a refused sign-in is said, and a new start follows", async () => {
     let refuses = true;

@@ -98,12 +98,15 @@ struct NodModeMenu: View {
   let onDone: () -> Void
 
   var body: some View {
+    let holdsOwnFolder =
+      store.hosted == nil && store.directory.map { NodOwnFolders.lie(in: $0) } == true
     VStack(alignment: .leading, spacing: 0) {
       ForEach(store.state.modes) { mode in
         NodChoiceRow(
           title: mode.rawValue,
           detail: mode.detail(
-            on: store.state.engine, copilotAsksNothing: copilotAsksNothing),
+            on: store.state.engine, copilotAsksNothing: copilotAsksNothing,
+            holdsOwnFolder: holdsOwnFolder),
           detailLines: 2,
           isOn: mode == store.state.mode
         ) {

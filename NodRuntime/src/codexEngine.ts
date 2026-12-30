@@ -206,7 +206,7 @@ export class CodexEngine extends InstalledEngine {
     const session = this.opened(await this.call("thread/start", this.threadParams()));
     this.isEmpty = true;
     this.endMark = undefined;
-    return session;
+    return { ...session, isNew: true };
   }
 
   private async resume(threadId: string, mark?: string): Promise<EngineSession> {
@@ -386,6 +386,8 @@ export class CodexEngine extends InstalledEngine {
       if (turn.isInterrupted) turn.callbacks.toolResult(id, "error", "stopped");
       else turn.callbacks.toolResult(id, "ok", tool === "bash" ? "still running" : "done");
     }
+    // Kept by the runtime, so that it is there also when this process ends before the next message.
+    for (const text of this.unsent.splice(0)) turn.callbacks.notTaken?.(text, true);
     const why = turn.failure ?? (failure && (this.signIn.problem?.() ?? failure));
     turn.resolve({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
     if (why?.kind === "signInExpired") {

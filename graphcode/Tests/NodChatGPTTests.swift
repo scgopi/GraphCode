@@ -181,6 +181,46 @@ struct NodChatGPTTests {
     #expect(NodSettings.EditPolicy.auto.explanation.contains("write outside the worktree"))
   }
 
+  @Test func autoSaysThatItAsksWhereGraphCodesOwnFolderIs() {
+    for engine in [NodEngine.copilotSDK, .codex, .antigravity] {
+      let words = NodChatMode.auto.detail(
+        on: engine, copilotAsksNothing: true, holdsOwnFolder: true)
+      #expect(words == "Asks you in this folder, because GraphCode's own settings are in it")
+    }
+    #expect(
+      NodChatMode.auto.detail(on: .claudeAgentSDK, holdsOwnFolder: true)
+        == NodChatMode.auto.detail(on: .claudeAgentSDK))
+  }
+
+  @Test func aProjectHoldsGraphCodesOwnFolder() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("own-\(UUID())", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let home = root.appendingPathComponent("home").path
+    for folder in ["home/.graphcode-second", "home/project", "home/.graphcoder", "away", "kept"] {
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+    }
+    func holds(_ project: String, support: String = "away/.graphcode") -> Bool {
+      NodOwnFolders.lie(
+        in: root.appendingPathComponent(project).path, home: home,
+        support: root.appendingPathComponent(support).path)
+    }
+    #expect(holds("home"))
+    #expect(holds("home/.graphcode-second"))
+    #expect(holds("away"), "also before it is there")
+    #expect(holds(""))
+    #expect(!holds("home/project"))
+    #expect(!holds("home/.graphcoder"))
+    #expect(!holds("nowhere"))
+
+    try FileManager.default.createSymbolicLink(
+      at: root.appendingPathComponent("home/project/mine"),
+      withDestinationURL: root.appendingPathComponent("kept"))
+    #expect(holds("home/project", support: "home/project/mine"))
+    #expect(holds("kept", support: "home/project/mine"))
+  }
+
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])
   func aRefusalSaysWhatToDoWithTheWrongAccount(_ error: ChatGPTError) async {
     await NodEngine.$offeredOverride.withValue(NodEngine.allCases) {

@@ -6,6 +6,7 @@ import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, Fi
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
+import { homeWords, readByCopilot, type HomePlace } from "./homeWords";
 import {
   createGraphcodeTools,
   daemonClient,
@@ -39,6 +40,7 @@ import {
   type NodDelivery,
   type NodEffort,
   type NodEvent,
+  type NodInstructions,
   type NodMailWait,
   type NodMode,
   type NodPlanStep,
@@ -71,6 +73,8 @@ export interface RuntimeOptions {
   level?: NodEffort;
   goal?: string;
   briefing?: string;
+  /** Where the person's own instructions are. Without it none are read. */
+  homePlace?: HomePlace;
   resume?: string;
   /** `--inherit`: sent as turn 1 on a fresh start, never on a resume. */
   inherit?: NodBrief;
@@ -116,6 +120,7 @@ interface Kept {
   note?: string;
   isCopy?: boolean;
   beginning?: string;
+  instructions?: NodInstructions[];
 }
 
 const APPROVALS_MS = 10_000;
@@ -138,8 +143,13 @@ export class NodRuntime {
   readonly gate: PermissionGate;
   readonly stager: HunkStager;
   readonly goal?: GoalEvaluator;
+  /** What this conversation has, and what a new one would get. */
+  private instructions?: NodInstructions[];
+  private instructionsNow?: NodInstructions[];
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
+  /** What a turn begins with, until the agent gets it. */
+  private opening?: Pending;
   /** Mail that goes along with the next turn. */
   private forPerson: Pending[] = [];
   /** Mail the running turn brought to the agent. */
@@ -310,11 +320,15 @@ export class NodRuntime {
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
+    const { homePlace } = this.options;
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace, cwd) : []);
+    this.instructionsNow = own?.files.length ? own.files : undefined;
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
         ANSWER_FORMAT,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
+        own?.text,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
       ].filter(Boolean);
       return engine.start({
@@ -327,12 +341,15 @@ export class NodRuntime {
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
         systemAppend: notes.join("\n\n"),
+        ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.beginning = resume ? kept.beginning : engine.endMark;
+    // Such an engine goes on with what the conversation began with, whatever the files say now.
+    this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -344,7 +361,7 @@ export class NodRuntime {
     if (engine.keepsMail) {
       this.forPerson.push(...this.queue.filter(isOthers));
       this.queue = this.queue.filter((message) => !isOthers(message));
-    } else this.queue.push(...this.forPerson.splice(0));
+    } else if (isForeign && this.mailStarts.hindrance !== "stopped") this.queue.push(...this.forPerson.splice(0));
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
     this.writeConversation();
@@ -355,6 +372,7 @@ export class NodRuntime {
       conversationID: session.conversationID,
       resumed: Boolean(resume),
       program,
+      instructions: this.instructions,
     });
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
@@ -405,7 +423,7 @@ export class NodRuntime {
     if (!cut) return;
     const isBegun = cut.turn <= past.lastTurn;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
-    const isMailKept = isOthers(cut.message) && (cut.mail !== undefined || this.options.engine.waitsForPerson === true);
+    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isOthers(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
     this.forPerson.unshift(...(isBegun ? mail.map(asRepeated) : mail));
     const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
@@ -610,6 +628,7 @@ export class NodRuntime {
         const session = await engine.restart();
         const fresh = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
         this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
+        this.instructions = this.instructionsNow;
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -642,7 +661,8 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program });
+    if (session.isNew) this.instructions = this.instructionsNow;
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, instructions: this.instructions });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -736,7 +756,6 @@ export class NodRuntime {
 
   /** Takes the mail that no turn gets any more out of what was meant for the running one. */
   private keepMail(): boolean {
-    if (!this.options.engine.keepsMail) return false;
     const mail = this.steerBuffer.filter(({ fromOthers }) => fromOthers);
     this.steerBuffer = this.steerBuffer.filter(({ fromOthers }) => !fromOthers);
     this.forPerson.push(...mail.map(asMail));
@@ -769,7 +788,7 @@ export class NodRuntime {
   }
 
   private queueLeftoverSteers(): void {
-    if (this.keepMail() && this.started) this.sayQueue();
+    if (this.options.engine.keepsMail && this.keepMail() && this.started) this.sayQueue();
     const leftover = this.steerBuffer.splice(0);
     if (leftover.length === 0) return;
     this.queue.unshift({
@@ -777,12 +796,16 @@ export class NodRuntime {
       ...(needNames(leftover) ? { isSigned: true } : {}),
       attachments: leftover.flatMap((s) => s.attachments),
       origin: "steer",
+      ...(needNames(leftover) ? { holds: leftover.filter(({ fromOthers }) => fromOthers).map(asMail) } : {}),
     });
   }
 
   async stop(): Promise<void> {
     const hadQueue = this.queue.some((q) => q.id);
-    if (this.options.engine.keepsMail) this.forPerson.push(...this.queue.filter(isOthers));
+    const { keepsMail } = this.options.engine;
+    const unread = this.opening && !keepsMail ? [this.opening, ...this.queue] : this.queue;
+    this.opening = undefined;
+    this.forPerson.push(...unread.flatMap((message) => message.holds ?? (isOthers(message) ? [message] : [])));
     this.mailStarts.stopped();
     this.queue = [];
     const hadMail = this.keepMail();
@@ -853,6 +876,7 @@ export class NodRuntime {
     this.undoable = undefined;
     const isStartedByMail = engine.keepsMail === true && isOthers(pending);
     // Note and mail stay where they are until the agent gets them, whatever comes in between.
+    this.opening = pending;
     if (isStartedByMail) this.forPerson.push(pending);
     else this.current = { turn, message: { ...pending }, costBaseline: this.runCostBaseline };
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
@@ -861,6 +885,7 @@ export class NodRuntime {
     if (this.closed) return;
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
+    this.opening = undefined;
     const ownNote = this.note;
     const mail = this.forPerson.filter((one) => one !== pending);
     const note = [ownNote, ...mail.map((one) => repeated(one, signed(steerText(one, this.options.cwd), true)))].filter(Boolean).join("\n\n") || undefined;
@@ -868,7 +893,7 @@ export class NodRuntime {
       this.delivered = this.forPerson;
       this.forPerson = [];
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail ? { mail: this.delivered } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
@@ -905,7 +930,7 @@ export class NodRuntime {
       this.note = [this.note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
     // The start of the turn took it off the list on screen.
-    if (engine.keepsMail && !isCut && this.forPerson.length > 0) this.sayQueue();
+    if (!isCut && this.forPerson.length > 0) this.sayQueue();
 
     // A cut turn keeps its own in `current`.
     this.delivered = [];
@@ -1078,6 +1103,11 @@ export class NodRuntime {
       },
       reviewed: (review) => this.gate.heard(review),
       notTaken: (text, isSure) => {
+        if (!this.options.engine.keepsMail) {
+          // A cut turn has it in `current`, and is taken up with it.
+          if (!this.closed || !this.current) this.addNote(text);
+          return;
+        }
         const mail = (this.handedOver.get(text) ?? []).filter((one) => this.delivered.includes(one));
         if (mail.length === 0) return;
         for (const one of mail) this.delivered.splice(this.delivered.indexOf(one), 1);
@@ -1402,8 +1432,9 @@ export class NodRuntime {
 
   private logQueue(items = this.queueItems()): void {
     const forPerson = this.forPerson.map(({ id, text, attachments }) => ({ id: id!, text, attachments, held: false }));
-    const waitsBecause = this.mailHindrance;
-    this.options.log.append({ type: "queueChanged", items, ...(this.options.engine.keepsMail ? { forPerson } : {}), ...(this.options.engine.mailStartsTurn && forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
+    const { keepsMail, mailStartsTurn } = this.options.engine;
+    const waitsBecause = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
+    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
@@ -1572,6 +1603,7 @@ export class NodRuntime {
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
+        ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
       };
     } catch {
       return {};
@@ -1615,6 +1647,7 @@ export class NodRuntime {
       ...(this.note ? { note: this.note } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
+      ...(this.instructions ? { instructions: this.instructions } : {}),
       ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
     saveConversation(this.options.stateDir, conversation);

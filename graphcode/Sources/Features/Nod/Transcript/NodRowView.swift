@@ -361,6 +361,7 @@ extension NodRowView {
           .font(NodTokens.Typography.activity.scaledFont)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func queuedRow(_ message: NodEvent.UserMessage, _ turn: Int?) -> some View {
@@ -485,8 +486,10 @@ struct NodJumpToLatest: View {
         .foregroundStyle(NodStyle.ink)
         .padding(.horizontal, 14)
         .frame(minHeight: 32)
-        .background(Capsule().fill(NodTokens.Palette.surfaceMenu))
-        .overlay(Capsule().stroke(NodTokens.Palette.lineStrong, lineWidth: 1))
+        // The usual style draws a flat line at both ends.
+        .background(Capsule(style: .circular).fill(NodTokens.Palette.surfaceMenu))
+        .overlay(
+          Capsule(style: .circular).strokeBorder(NodTokens.Palette.lineStrong, lineWidth: 1))
       }
       .buttonStyle(.plain)
       .padding(.bottom, 10)

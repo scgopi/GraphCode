@@ -93,14 +93,16 @@ struct RemoteSendScriptTests {
   }
 
   /// A send hung on GitHub once, and the time limit of the test run left no trace of where.
-  private static func whatStillRuns(_ home: URL) async -> String {
+  private static func whatStillRuns(_ home: URL, of session: String) async -> String {
     let report = home.appendingPathComponent("report")
     let script = """
       cd \(RemoteProjectLocation.shellQuoted(home.path)); exec >report 2>/dev/null </dev/null
       echo "pieces typed: $(tr -cd '\\000' <sent | wc -c)"
       echo "last piece: $(tr '\\000\\r' '\\n^' <sent | tail -n 1 | cut -c1-80)"
       all=$(ps -axo pid=,ppid=,pgid=,tpgid=,stat=,etime=,wchan=,command= | cut -c1-160)
-      ids=; next=\(getpid())
+      next=$(ps -axww -o pid=,ppid=,command= | grep -F -- '\(session)' |
+        awk -v of=\(getpid()) -v me=$$ '$2 == of && $1 != me {printf "%s ", $1}')
+      ids=$next; [ -n "$ids" ] || { echo "the script itself has ended"; exit; }
       while [ -n "$next" ]; do
         next=$(printf '%s\\n' "$all" | awk -v of=" $next " -v me=$$ \\
           '$2 > 0 && index(of, " " $2 " ") && $1 != me {printf "%s ", $1}')
@@ -108,7 +110,7 @@ struct RemoteSendScriptTests {
       done
       echo "processes:"; printf '%s\\n' "$all" | awk -v of=" $ids" 'index(of, " " $1 " ")'
       echo "open terminals and pipes:"
-      lsof -nP -w -a -d 0-255 -p "\(getpid()),$(echo $ids | tr ' ' ,)" |
+      lsof -nP -w -a -d 0-255 -p "$(echo $ids | tr ' ' ,)" |
         grep -E 'ttys|ptmx|PIPE' | cut -c1-140
       for id in $(echo $ids | cut -d' ' -f1-8); do sample $id 1 -file sample.$id >/dev/null & done
       wait
@@ -158,7 +160,7 @@ struct RemoteSendScriptTests {
       executable: "/bin/zsh", arguments: ["-f", "-c", command],
       extraEnvironment: ["HOME": home.path, "ZDOTDIR": home.path])
     guard let (status, output) = await withDeadline(limit, { await session.waitForExit() }) else {
-      let report = await Self.whatStillRuns(home)
+      let report = await Self.whatStillRuns(home, of: name)
       session.terminate()
       throw Hung(report: report)
     }
@@ -236,6 +238,10 @@ struct RemoteSendScriptTests {
     #expect(report.contains("zsh"), "\(report)")
     #expect(report.contains("ttys"), "\(report)")
     #expect(report.contains("(in zsh)"), "\(report)")
+    let processes = report.split(separator: "\n").drop { $0 != "processes:" }
+      .prefix { !$0.hasPrefix("open terminals") }.dropFirst()
+    #expect(!processes.isEmpty && processes.allSatisfy { !$0.contains("xctest") }, "\(report)")
+    #expect(processes.first?.contains("zsh") == true, "\(report)")
   }
 }
 
