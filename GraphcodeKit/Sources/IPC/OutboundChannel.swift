@@ -159,10 +159,11 @@ final class OutboundChannel: @unchecked Sendable {
     guard !isClosing, !isFinished else { return false }
 
     if let supersedingKey {
-      pending.removeAll { existing in
-        guard existing.supersedingKey == supersedingKey else { return false }
-        pendingBytes -= existing.data.count
-        return true
+      // An answer speaks of the snapshot before it, so what waits ahead of one stays.
+      let start = pending.lastIndex { $0.supersedingKey == nil }.map { $0 + 1 } ?? 0
+      for index in pending.indices.reversed()
+      where index >= start && pending[index].supersedingKey == supersedingKey {
+        pendingBytes -= pending.remove(at: index).data.count
       }
     }
 

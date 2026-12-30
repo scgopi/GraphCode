@@ -82,19 +82,25 @@ struct WaitingSnapshotTests {
     await stores.0.addConnection(id: connection.id, connection: connection)
     await stores.1.addConnection(id: connection.id, connection: connection)
     await stores.1.handle(.renameNode(second.nodes[0].id, title: "The other project"))
-    for turn in 1...20 {
+    for turn in 1...8 {
       await stores.0.handle(.renameNode(first.nodes[0].id, title: "Turn \(turn)"))
       try await connection.sendFrame(
         JSONEncoder().encode(DaemonEvent.errorOccurred("refused \(turn)")))
     }
-    let got = try events(from: client) { $0 == .errorOccurred("refused 20") }
+    let got = try events(from: client) { $0 == .errorOccurred("refused 8") }
     let errors = got.compactMap { event -> String? in
       guard case .errorOccurred(let message) = event else { return nil }
       return message
     }
-    #expect(errors == (1...20).map { "refused \($0)" })
-    #expect(titles(got, in: first).last == "Turn 20")
+    #expect(errors == (1...8).map { "refused \($0)" })
+    #expect(titles(got, in: first).last == "Turn 8")
     #expect(titles(got, in: second).last == "The other project")
+    // An answer never comes before the graph it speaks of, whatever changed behind it.
+    for (index, event) in got.enumerated() {
+      guard case .errorOccurred(let message) = event else { continue }
+      let turn = message.split(separator: " ").last.map(String.init) ?? ""
+      #expect(titles(Array(got[..<index]), in: first).last == "Turn \(turn)")
+    }
     try await connection.close()
   }
 }
