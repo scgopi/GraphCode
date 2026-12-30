@@ -384,6 +384,16 @@ extension CLISessionBackend {
       await backend(for: node).sendInput(node, text, path)
     }
 
+  /// A heartbeat into a local Nod loop, marked as a timer turn so its runtime keeps one
+  /// waiting at most. `nil` leaves the heartbeat to `deliverMessage`.
+  public static let deliverHeartbeat:
+    @Sendable (LoopNode, String, String?) async -> MessageDelivery? = { node, text, path in
+      guard node.backend == .nod, RemoteProjectLocation.parse(projectPath: path ?? "") == nil,
+        let delivered = await NodSessionLog.deliver(text, to: node, origin: .timer)
+      else { return nil }
+      return delivered ? .typed : .notTyped
+    }
+
   /// The usage-reading hook `GraphStore` is wired with.
   public static let readUsage: @Sendable (LoopNode, String?) async -> UsageSample? = {
     node, path in

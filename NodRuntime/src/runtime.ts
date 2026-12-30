@@ -270,7 +270,8 @@ export class NodRuntime {
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       asksNothing: () => this.asksNothing,
-      unattended: this.unattended,
+      // Antigravity would stop at its first command no rule allows; its questions wait as "Needs you".
+      unattended: this.unattended && !options.engine.asksWhenAlone,
       log,
       onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
     });
@@ -290,14 +291,18 @@ export class NodRuntime {
     if (options.goal?.trim()) {
       // Copilot has no fixed cheap model to name; its judge runs on the session's default.
       const evaluatorModel = settings.goalEvaluatorModel ?? (options.engine.kind === "claude" ? "haiku" : "default");
+      const judges = !options.engine.judgesNoGoals;
+      if (!judges && !options.resume) {
+        log.append({ type: "activity", line: "Nothing checks this goal: the loop ends with graphcode node done or its check command." });
+      }
       this.goal = new GoalEvaluator(
         options.goal,
-        (prompt, model) =>
+        judges ? (prompt, model) =>
           options.engine.ask(prompt, model === "default" ? undefined : model).catch((error) => {
             // The chosen model may not be offered right now, and a judge that fails reads as "not met".
             if (!settings.goalEvaluatorModel || model === "default") throw error;
             return options.engine.ask(prompt);
-          }),
+          }) : undefined,
         evaluatorModel,
         log,
       );
@@ -377,8 +382,8 @@ export class NodRuntime {
     this.queue.push(...first);
     this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
     if (engine.keepsMail) {
-      this.forPerson.push(...this.queue.filter(isOthers));
-      this.queue = this.queue.filter((message) => !isOthers(message));
+      this.forPerson.push(...this.queue.filter(isKeptAsMail));
+      this.queue = this.queue.filter((message) => !isKeptAsMail(message));
     } else if (isForeign && this.mailStarts.hindrance !== "stopped") this.queue.push(...this.forPerson.splice(0));
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
@@ -442,7 +447,7 @@ export class NodRuntime {
     if (!cut) return;
     const isBegun = cut.turn <= past.lastTurn;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
-    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isOthers(cut.message) && this.options.engine.waitsForPerson === true;
+    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isKeptAsMail(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
     this.forPerson.unshift(...(isBegun ? mail.map(asRepeated) : mail));
     const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
@@ -470,7 +475,7 @@ export class NodRuntime {
   async handle(command: NodCommand): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments);
+        this.send(command.text, command.delivery, command.attachments, command.origin);
         return;
       case "stop":
         await this.stop();
@@ -733,6 +738,8 @@ export class NodRuntime {
     place: { isNext?: boolean; insteadOf?: Pending } = {},
   ): void {
     const { log } = this.options;
+    // A heartbeat while one already waits, say behind a question, would only pile up.
+    if (origin === "timer" && this.queue.some((pending) => pending.origin === "timer")) return;
     const { insteadOf } = place;
     const id = randomUUID();
     this.lastSentAt = Math.max(Date.now(), this.lastSentAt + 1);
@@ -740,8 +747,11 @@ export class NodRuntime {
     const at = place.isNext ? 0 : this.lastSentAt;
     const { waitsForPerson, keepsMail } = this.options.engine;
     const isPersons = insteadOf?.isPersons;
-    const isMessageFromOthers = !isPersons && isFromOthers(text, fromNodeID);
-    this.goalRests = false;
+    // A heartbeat starts its own turn: kept as mail, a timed loop on Antigravity would never run.
+    const isTimer = origin === "timer";
+    const isMessageFromOthers = !isPersons && !isTimer && isFromOthers(text, fromNodeID);
+    // A heartbeat is no answer to a Stop.
+    if (!isTimer) this.goalRests = false;
     if (isMessageFromOthers) this.mailStarts.messageCame();
     if (isMessageFromOthers && keepsMail && (!this.busy || this.opening) && !insteadOf) {
       this.forPerson.push({ id, text, attachments, origin: "mail", isSent: true, at, ...(fromNodeID ? { fromNodeID } : {}) });
@@ -757,16 +767,16 @@ export class NodRuntime {
       return;
     }
     // What comes while the turn opens still begins with it, and a command has to stand at the beginning.
-    const isSent = (delivery === "steer" || isMessageFromOthers) && !isCommand(text);
+    const isSent = (delivery === "steer" || isMessageFromOthers) && !isCommand(text) && !isTimer;
     const steers = isSent && this.busy && !this.opening;
     // The app makes no row in the queue of what was sent.
-    delivery = isSent && (this.running || this.paused) ? "steer" : "queue";
-    if (!isMessageFromOthers) this.mailStarts.personSpoke();
+    delivery = (isSent || isTimer) && (this.running || this.paused) ? "steer" : "queue";
+    if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
     const before = { queue: [...this.queue], paused: this.paused };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
-    const isAnswer = this.paused && !isMessageFromOthers;
+    const isAnswer = this.paused && !isMessageFromOthers && !isTimer;
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
     if (steers) this.steerBuffer.push({ id, text, attachments, at, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
@@ -776,7 +786,7 @@ export class NodRuntime {
       else this.queue.push(pending);
       if (isNext) this.paused = false;
     }
-    if (!fromNodeID && !(isMessageFromOthers && waitsForPerson)) this.lastRequest = text;
+    if (!fromNodeID && !isTimer && !(isMessageFromOthers && waitsForPerson)) this.lastRequest = text;
     this.goalContinuations = 0;
     try {
       this.writeConversation();
@@ -787,13 +797,15 @@ export class NodRuntime {
     }
     if (insteadOf) this.logQueue(others);
     log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
+    // The app moves it out of the turn at work, where a steer would stand.
+    if (isTimer && delivery === "steer") this.logQueue();
     if (steers) return;
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
   }
 
   private get beforeRows(): number {
-    const row = this.queue.findIndex(isRow);
+    const row = this.queue.findIndex((message) => isRow(message) || message.origin === "timer");
     return row < 0 ? this.queue.length : row;
   }
 
@@ -871,11 +883,13 @@ export class NodRuntime {
     this.goalRests = true;
     // The stop is for the message that was to begin the turn. One of another loop goes along with the next.
     if (opening && this.forPerson.every((one) => one === opening)) this.mailStarts.stopped();
-    if (opening && isOthers(opening) && !this.forPerson.includes(opening)) this.forPerson.push(opening);
-    this.queue = this.queue.filter(({ origin }) => origin !== "goalCheck").filter((message) => message !== opening || !isOthers(message));
+    if (opening && isKeptAsMail(opening) && !this.forPerson.includes(opening)) this.forPerson.push(opening);
+    const hadTimer = this.queue.some(({ origin }) => origin === "timer");
+    // A heartbeat that waits would start a turn right after the person stopped one.
+    this.queue = this.queue.filter(({ origin }) => origin !== "goalCheck" && origin !== "timer").filter((message) => message !== opening || !isOthers(message));
     this.paused = false;
     this.current = undefined;
-    if (opening) this.sayQueue();
+    if (opening || hadTimer) this.sayQueue(hadTimer);
     else this.writeConversation();
     if (this.compacting) this.compacting.isStopped = true;
     if (this.isStartingFresh || (this.compacting && !this.busy)) await this.options.engine.interrupt();
@@ -941,7 +955,7 @@ export class NodRuntime {
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
-    const isStartedByMail = engine.keepsMail === true && isOthers(pending);
+    const isStartedByMail = engine.keepsMail === true && isKeptAsMail(pending);
     // Note and mail stay where they are until the agent gets them, whatever comes in between.
     this.opening = pending;
     if (isStartedByMail) this.forPerson.push(pending);
@@ -980,7 +994,7 @@ export class NodRuntime {
     const messageID = isShared ? all[0]!.id : pending.id;
     log.append({ type: "turnStarted", turn, origin: pending.origin, ...(messageID ? { messageID } : {}) });
     // The app put all that waited into the turn that began.
-    if (isSent && (waiting.length > 0 || this.queue.some((message) => message.isSent))) this.logQueue();
+    if (isSent && (waiting.length > 0 || this.queue.some((message) => message.isSent || message.origin === "timer"))) this.logQueue();
     if (approvalProblem) log.append({ type: "failure", kind: "engineError", message: approvalProblem });
     void presence.presence("busy");
 
@@ -1003,7 +1017,7 @@ export class NodRuntime {
       if (!this.stopRequested || result.failure.usedUp) this.mailStarts.failed(result.failure);
     } else if (!isCut && isSent && !result.interrupted) this.mailStarts.succeeded();
     if (!isSent && !isCut) {
-      const unseen = this.stopRequested || isStartedByMail ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
+      const unseen = this.stopRequested || isStartedByMail || pending.origin === "timer" ? undefined : pending.carriesOn ? pending.text : `[graphcode] You could not be reached when ${isHuman ? "the human sent this" : "this came in"}, so you have not seen it:\n${message}`;
       this.note = [this.note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
     const isComingAgain = result.failure !== undefined && !isCut && !this.stopRequested && joined.length > 0;
@@ -1021,7 +1035,7 @@ export class NodRuntime {
     if (mark !== undefined) this.marks.set(turn, mark);
     this.queueLeftoverSteers();
     const checksGoal = () =>
-      this.goal !== undefined && !this.goalMet && !this.goalRests && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
+      this.goal?.judges === true && !this.goalMet && !this.goalRests && !this.stopRequested && !result.interrupted && !this.runFailed && this.mode === "work" && this.queue.length === 0;
     if (!isCut) {
       this.current = undefined;
       this.checking = checksGoal();
@@ -1201,7 +1215,7 @@ export class NodRuntime {
             return;
           }
           this.note = [this.begun.note, this.note].filter(Boolean).join("\n\n") || undefined;
-          this.forPerson.push(...this.delivered.splice(0), ...this.begun.messages.filter(isOthers));
+          this.forPerson.push(...this.delivered.splice(0), ...this.begun.messages.filter(isKeptAsMail));
           this.writeConversation();
           return;
         }
@@ -1540,17 +1554,17 @@ export class NodRuntime {
     return this.queue.filter(isRow).map(asQueued);
   }
 
-  private sayQueue(): void {
+  private sayQueue(isEmptied = false): void {
     this.writeConversation();
-    this.logQueue();
+    this.logQueue(undefined, undefined, isEmptied);
   }
 
-  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent }) => isSent)])): void {
+  private logQueue(items = this.queueItems(), goesAlong = inOrder([...this.forPerson, ...this.queue.filter(({ isSent, origin }) => isSent || origin === "timer")]), isEmptied = false): void {
     const forPerson = goesAlong.map(asQueued);
     const { keepsMail, mailStartsTurn } = this.options.engine;
     const hindrance = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
     const waitsBecause = hindrance === "stopped" ? undefined : hindrance;
-    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
+    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || isEmptied || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
@@ -1791,10 +1805,15 @@ function isOthers({ text, fromNodeID, isPersons }: Pending): boolean {
   return !isPersons && isFromOthers(text, fromNodeID);
 }
 
+/** A heartbeat is from GraphCode, but is never kept back for the person: the next one replaces it. */
+function isKeptAsMail(message: Pending): boolean {
+  return isOthers(message) && message.origin !== "timer";
+}
+
 const inOrder = (messages: Pending[]): Pending[] => messages.toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0));
 
-/** The person put it into the queue. */
-const isRow = ({ id, isSent }: Pending): boolean => id !== undefined && !isSent;
+/** The person put it into the queue; a heartbeat is not theirs. */
+const isRow = ({ id, isSent, origin }: Pending): boolean => id !== undefined && !isSent && origin !== "timer";
 
 /** `/review this`, and not a path. The app has the same rule in `NodSlashCommand.begins`. */
 const isCommand = (text: string): boolean => /^\s*\/[A-Za-z][A-Za-z0-9:_.-]*(\s|$)/.test(text);

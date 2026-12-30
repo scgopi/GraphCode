@@ -132,10 +132,15 @@ export class GoalEvaluator {
 
   constructor(
     public goal: string,
-    private readonly judge: Judge,
+    /** `undefined`: nothing judges, and only marking it done meets the goal. */
+    private readonly judge: Judge | undefined,
     readonly model: string,
     private readonly log: EventLog,
   ) {}
+
+  get judges(): boolean {
+    return this.judge !== undefined || this.markedDone;
+  }
 
   markDone(): void {
     this.markedDone = true;
@@ -152,7 +157,7 @@ export class GoalEvaluator {
       verdict = { met: true, clauses: clauses.map((text) => ({ text, met: true, evidence: "marked done by a human" })) };
     } else {
       // A judge that fails reads as "not met", the same as one that answers nonsense.
-      const answer = await this.judge(evaluatorPrompt(clauses, evidence), this.model).catch(() => "");
+      const answer = await (this.judge ?? (async () => ""))(evaluatorPrompt(clauses, evidence), this.model).catch(() => "");
       verdict = parseVerdict(answer, clauses);
     }
     this.log.append({ type: "goalCheck", turn, evaluatorModel: this.model, clauses: verdict.clauses, met: verdict.met });

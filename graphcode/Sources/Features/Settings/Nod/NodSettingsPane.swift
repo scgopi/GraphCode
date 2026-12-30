@@ -82,11 +82,11 @@ struct NodSettingsPane: View {
     }
   }
 
-  private var isOnlyForChats: Bool { settings.engine.isOnlyForChats }
+  private var judgesGoals: Bool { !settings.engine.answersOnlyInChats }
 
   private var modelsSection: some View {
     Section {
-      ForEach(isOnlyForChats ? [.sketch] : LoopType.allCases, id: \.self) { loopType in
+      ForEach(LoopType.allCases, id: \.self) { loopType in
         Picker(loopType.displayName, selection: startBinding(for: loopType)) {
           ForEach(
             NodSavedStartOption.all(for: loopType, in: settings.offering(loopType)), id: \.start
@@ -95,14 +95,14 @@ struct NodSettingsPane: View {
           }
         }
       }
-      if !settings.engine.isInstalledProgram {
+      if settings.engine.runsWithNobodyThere {
         Picker("Composite children", selection: $settings.compositeChildModel) {
           modelOptions(
             stored: settings.compositeChildModel,
             otherwise: settings.wordsWithoutChoice(for: .goalBased, isCompositeChild: true))
         }
       }
-      if !isOnlyForChats {
+      if judgesGoals {
         Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
           modelOptions(
             stored: settings.goalEvaluatorModel,
@@ -116,8 +116,9 @@ struct NodSettingsPane: View {
     } footer: {
       Text(
         "Each provider keeps its own models. A model picked in the new-loop menu wins."
-          + (isOnlyForChats
-            ? ""
+          + (!judgesGoals
+            ? " Antigravity checks no goals: its goal loops end with graphcode node done or "
+              + "their check command."
             : " The goal evaluator checks each clause of a goal every time Nod tries to stop, so "
               + "a fast model is usually enough.")
       )
@@ -360,12 +361,8 @@ extension NodSettings {
     let alone = start(for: .goalBased, isCompositeChild: true).engine
     let whenAlone =
       " Timed loops and composite children run without you, so they use \(alone.displayName)."
-    if engine.isOnlyForChats {
-      return "New Main chats use \(engine.displayName). Every other loop goes on without you, so "
-        + "it uses \(attended.displayName)." + (alone == attended ? "" : whenAlone) + kept
-    }
     return "New loops use the model chosen for them below, then the one used last, then the "
-      + "selected engine." + (engine.isInstalledProgram ? whenAlone : "") + kept
+      + "selected engine." + (alone == attended ? "" : whenAlone) + kept
   }
 
   /// What starts a loop of this type while nothing is chosen for it.

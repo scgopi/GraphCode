@@ -106,6 +106,7 @@ public actor ProjectRegistry {
   private let evaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)?
   private let checkPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
   private let deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
+  private let deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
   private let awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let captureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let readUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -173,6 +174,8 @@ public actor ProjectRegistry {
       ShellPredicateEvaluator.check,
     deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? =
       CLISessionBackend.deliverMessage,
+    deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)? =
+      CLISessionBackend.deliverHeartbeat,
     awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? =
       CLISessionBackend.awaitRenameWindow,
     captureScript: (@Sendable (ShellPredicate) async -> String?)? = ShellPredicateEvaluator.capture,
@@ -245,6 +248,7 @@ public actor ProjectRegistry {
     self.evaluatePredicate = evaluatePredicate
     self.checkPredicate = checkPredicate
     self.deliverMessage = deliverMessage
+    self.deliverHeartbeat = deliverHeartbeat
     self.awaitRenameWindow = awaitRenameWindow
     self.captureScript = captureScript
     self.readUsage = readUsage
@@ -3235,6 +3239,7 @@ public actor ProjectRegistry {
       onEvaluatePredicate: evaluatePredicate,
       onCheckPredicate: checkPredicate,
       onDeliverMessage: deliverMessage,
+      onDeliverHeartbeat: deliverHeartbeat,
       onAwaitRenameWindow: awaitRenameWindow,
       onCaptureScript: captureScript,
       onReadUsage: readUsage,

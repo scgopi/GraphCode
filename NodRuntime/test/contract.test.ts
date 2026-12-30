@@ -78,8 +78,12 @@ test.skipIf(!swiftc)(
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
       "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
       "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
-      "stopCommand", "startFresh", "runPlan", "forgetPermission",
+      "stopCommand", "startFresh", "runPlan", "forgetPermission", "send", "send",
     ]);
+    // Only a heartbeat may name its origin from outside.
+    expect(commands[26]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });
+    expect(commands[27]).toEqual({ type: "send", text: "not a beat", delivery: "queue", attachments: [] });
+    expect(commands[0]).not.toHaveProperty("origin");
     expect(commands[20]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
     expect(commands[21]).toEqual({ type: "undoEdits", turn: 3 });
     expect(commands[22]).toEqual({ type: "stopCommand", callID: "c1" });
