@@ -26,6 +26,7 @@ e = os.environ
 home, api = os.path.expanduser("~"), f"http://127.0.0.1:{20000 + os.getuid()}"
 with open(home + "/runtime-starts", "a") as f:
     f.write(json.dumps({"shell": e.get("FROM_SHELL"), "late": e.get("AFTER_SLOW"), "key": e.get("MY_API_KEY") == "zq7plainwordzq7", "given": sorted(n for n in e if n.startswith("NOD_VAR") or n == "NOD_DIRECT"), "session": e.get("ZMX_SESSION"), "path": e.get("PATH")}) + "\\n")
+if os.path.exists(home + "/broken"): sys.exit("the program is broken")
 e.update(COPILOT_GITHUB_TOKEN="gho_stand_in", COPILOT_API_URL=api, COPILOT_DEBUG_GITHUB_API_URL=api, COPILOT_AUTO_UPDATE="false", COPILOT_HOME=home + "/copilot")
 os.execv("$at/copilot-runtime", ["$at/copilot-runtime"] + sys.argv[1:])
 PY
@@ -62,6 +63,9 @@ hangnone() { begin ghangnone "$files" 1.0.0; phase ghangnone hanging_no_copy $di
 hangtimed() { begin ghangtimed "$files" 1.0.0; phase ghangtimed hanging_timed $direct; }
 slowshell() { begin gslowshell "$files" 1.0.0; phase gslowshell slow_shell $direct; }
 timing() { begin gtiming "$files" 1.0.0; phase gtiming timing $direct; }
+broken() { begin gbroken "$files" 1.0.0; phase gbroken broken $direct; }
+recovers() { begin grecovers "$files" 1.0.0; phase grecovers recovers $direct; }
+lost() { begin glost "$files" 1.0.0; phase glost lost $direct; }
 dying() { begin gdying "$files" 1.0.0; phase gdying dying $direct; }
 question() { sudo rm /home/gquestion/.zshenv; sudo touch /home/gquestion/asks; begin gquestion "$files" 1.0.0; phase gquestion asking $direct; }
 oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }

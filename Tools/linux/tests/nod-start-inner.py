@@ -542,6 +542,108 @@ def timing(expect):
     check("timed", True)
 
 
+def on_disk(conversation):
+    """The provider's own files of a conversation, and how much is in them."""
+    found = {}
+    for at, _, files in os.walk(f"{HOME}/copilot"):
+        if conversation in at:
+            for name in files: found[os.path.relpath(f"{at}/{name}", HOME)] = os.path.getsize(f"{at}/{name}")
+    return found
+
+
+def in_graph(node):
+    """The loop as the daemon tells it to an app."""
+    def find(x):
+        if isinstance(x, dict):
+            if x.get("id") == node and "loopType" in x: return x
+            x = list(x.values())
+        if isinstance(x, list):
+            for y in x:
+                if (f := find(y)): return f
+    n = find(Link().ask({"openProject": {"path": PROJECT}})) or {}
+    return {k: n.get(k) for k in ("state", "startTrouble", "launchFailure")}
+
+
+def banked(node):
+    try: return open(f"{S}/sessions/{node}.id").read().strip()
+    except OSError: return None
+
+
+def with_a_word(title):
+    prepare()
+    node = create(title, f"Say hello {title}")
+    message(node, "link", f"{title} the-word-is-heron", f"{title} a word")
+    return node, conversations(node)[-1]
+
+
+def break_program(node, broken=True):
+    if broken:
+        open(f"{HOME}/broken", "w").close()
+        pid = nod_pid(node)
+        note(f"restart: {cli('node', 'restart', PROJECT, node)}")
+        check("the process before is gone", until(lambda: nod_pid(node) != pid, 20))
+    else: os.remove(f"{HOME}/broken")
+
+
+def back_with_everything(node, was, name):
+    message(node, "link", f"{name} do-you-remember", name)
+    check(f"{name}: the same conversation", conversations(node)[-1] == was, conversations(node))
+    check(f"{name}: the model still gets the word from before", "the-word-is-heron" in open(f"{HOME}/model.log").readlines()[-1])
+
+
+def broken(expect):
+    node, was = with_a_word("Broken")
+    began = time.time()
+    break_program(node)
+    seen = until(lambda: (g := in_graph(node))["startTrouble"] and g, 90, 1)
+    note(f"trouble after {round(time.time() - began)} s: {seen}")
+    check("the trouble shows while it still tries", seen and seen["state"] == "running", in_graph(node))
+    over = until(lambda: (g := in_graph(node))["state"] == "stopped" and g, 1200, 5)
+    note(f"stopped after {round(time.time() - began)} s: {in_graph(node)}")
+    check("it is stopped with the reason", over and over["launchFailure"] and over["launchFailure"]["keepsConversation"], in_graph(node))
+    check("its id is kept", banked(node) == was, f"{banked(node)} {was}")
+    check("the conversation is on the disk", on_disk(was), was)
+    note(f"on the disk: {on_disk(was)}")
+    note("failures in the chat: " + str([r["message"] for r in events(node) if r["type"] == "failure"]))
+    time.sleep(20)
+    check("nothing tries any more", not nod_pid(node))
+    break_program(node, False)
+    note(f"restart: {cli('node', 'restart', PROJECT, node)}")
+    check("Restart starts it", until(lambda: nod_pid(node), 60))
+    back_with_everything(node, was, "after Restart")
+    check("the reason is gone", in_graph(node)["launchFailure"] is None, in_graph(node))
+
+
+def recovers(expect):
+    node, was = with_a_word("Recovers")
+    break_program(node)
+    until(lambda: in_graph(node)["startTrouble"], 90, 1)
+    time.sleep(45)
+    break_program(node, False)
+    began = time.time()
+    check("it comes back by itself", until(lambda: nod_pid(node), 200, 1))
+    note(f"back {round(time.time() - began)} s after the repair")
+    back_with_everything(node, was, "came back by itself")
+    check("the trouble is over", until(lambda: in_graph(node)["startTrouble"] is None, 60, 2), in_graph(node))
+
+
+def lost(expect):
+    node, was = with_a_word("Lost")
+    pid = nod_pid(node)
+    for at in {os.path.dirname(f"{HOME}/{p}") for p in on_disk(was)}: shutil.rmtree(at, ignore_errors=True)
+    check("the provider's files are gone", not on_disk(was), on_disk(was))
+    cli("node", "restart", PROJECT, node)
+    until(lambda: (p := nod_pid(node)) and p != pid and len(conversations(node)) > 1, 90)
+    note(f"conversations {conversations(node)}, failures {[r['message'] for r in events(node) if r['type'] == 'failure']}")
+    check("a new conversation, as the old one is not there", conversations(node)[-1] != was, conversations(node))
+    check("the chat says so", any("no longer has the conversation" in r["message"] for r in events(node) if r["type"] == "failure"))
+    message(node, "link", "Lost do-you-remember", "Lost")
+    check("the new one is told what was said", "the-word-is-heron" in open(f"{HOME}/model.log").readlines()[-1])
+    time.sleep(40)
+    past = f"{S}/sessions/{node}.history"
+    check("the old id is on record", os.path.exists(past) and was in open(past).read(), banked(node))
+
+
 def dying(expect):
     """One, then two ends of the process, soon after a restart or well after it."""
     prepare()
@@ -568,6 +670,8 @@ def dying(expect):
             pid = new_pid(node, pid)
         time.sleep(7)
         now = conversations(node)
+        note(f"{title}: files of the conversation from before: {on_disk(was)}")
+        check(f"{title}: the conversation from before is on the disk", on_disk(was), was)
         note(f"{title}: judged dead {judged()[before:]}, conversations {now}")
         message(node, "link", f"{title} afterwards", f"{title} afterwards")
         check(f"{title}: the conversation is the one from before", now[-1] == was, now)
@@ -637,7 +741,7 @@ if __name__ == "__main__":
         import traceback
         print("FAIL the phase broke off\n" + traceback.format_exc())
     lost = {n: c for n in os.listdir(f"{S}/nod") if (c := changes_after_first_turn(n))} if os.path.isdir(f"{S}/nod") else {}
-    if phase != "timing": check("no chat ever lost a conversation in which something was said", not lost, lost)
+    if phase not in ("timing", "lost"): check("no chat ever lost a conversation in which something was said", not lost, lost)
     for name in ("host-setup/start.log",):
         text = open(f"{S}/{name}").read()[-1500:] if os.path.exists(f"{S}/{name}") else ""
         if text.strip(): print(f"     {name}: {text}")
