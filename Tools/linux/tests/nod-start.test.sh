@@ -28,7 +28,7 @@ begin() { # USER FILES VERSION
 }
 put() {
   local id; id="$(drive "$1" install "$2" "$3" | sed -n 's/^id=//p')"
-  drive "$1" nod "$2" "$id"; drive "$1" start "$id"
+  drive "$1" start "$id"; drive "$1" nod "$2" "$id"
 }
 phase() { ssh -o BatchMode=yes "$1.test" "python3 $work/inner.py $2 $3"; }
 
