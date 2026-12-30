@@ -696,6 +696,8 @@ describe("the real Copilot and what is sent to it", () => {
     expect(c.of("turnEnded")).toHaveLength(answer === "allowOnce" ? 1 : 2);
     expect([times(humanWords(last), "use tabs"), times(toolAnswers(last), "use tabs")]).toEqual([1, 0]);
     expect(JSON.stringify(last).split("letter")).toHaveLength(2);
+    expect(times(humanWords(c.model.requests[1]), "use tabs")).toBe(1);
+    expect(humanWords(c.model.requests[1])).toHaveLength(2);
     if (answer === "allowOnce") expect([times(humanWords(last), "letter"), times(toolAnswers(last), "letter")]).toEqual([0, 1]);
     expect(c.of("toolResult").map(({ output }) => output).join()).not.toMatch(/letter|use tabs/);
   }, 60_000);
@@ -717,6 +719,19 @@ describe("the real Copilot and what is sent to it", () => {
     expect(toolAnswers(last).join("\n")).toContain("slow");
     expect(toolAnswers(last).join("\n")).not.toContain("background");
     expect(times(humanWords(last), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message that comes while a helper works goes to Copilot and not to the helper", async () => {
+    const helper: Call = ["task", { name: "h", description: "h", prompt: "HELP ME", agent_type: "general-purpose", mode: "sync" }];
+    const c = copilot([helper, shell("true"), "helped", "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);
+    await go(c);
+    const isHelpers = (request: any) => humanWords(request).join().includes("HELP ME");
+    const [helpers, own] = [c.model.requests.filter(isHelpers), c.model.requests.filter((request) => !isHelpers(request))];
+    expect(helpers).toHaveLength(2);
+    expect(JSON.stringify(helpers)).not.toContain("use tabs");
+    expect(own).toHaveLength(2);
+    expect(times(humanWords(own[1]), "use tabs")).toBe(1);
     expect(c.of("turnEnded")).toHaveLength(1);
   }, 60_000);
 

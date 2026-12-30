@@ -147,7 +147,7 @@ export class CopilotEngine implements Engine {
         onPostToolUse: ({ sessionId }) => {
           // A helper's tools come here as well, and nothing of this is for a helper.
           const isOwn = sessionId === this.session?.sessionId;
-          if (isOwn && this.tools.size <= 1) this.sayMeanwhile();
+          if (isOwn) this.sayMeanwhile();
           const note = [...this.answered.splice(0), isOwn ? this.turn?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
           if (!note) return undefined;
           this.injected.push(note);
@@ -423,7 +423,7 @@ export class CopilotEngine implements Engine {
     await this.client?.stop().catch(() => {});
   }
 
-  /** Copilot puts a command that still runs into the background when a message comes, so it waits for the last tool. */
+  /** Only once no tool runs: Copilot puts a command into the background when a message comes. Its hook comes after the last of them. */
   private sayMeanwhile(): void {
     const { turn, session } = this;
     const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");

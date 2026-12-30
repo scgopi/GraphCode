@@ -385,6 +385,7 @@ describe("NodRuntime", () => {
 
   test("an engine can take the person's words apart from mail, and what it could not deliver comes once, notes and all", async () => {
     const taken: (string | undefined)[] = [];
+    let waiting: any;
     let isIn = () => {};
     const ready = new Promise<void>((resolve) => (isIn = resolve));
     const engine = new FakeEngine([
@@ -392,6 +393,7 @@ describe("NodRuntime", () => {
         await ready;
         taken.push(cb.takeSteer("person"), cb.takeSteer("person"), cb.takeSteer("others"));
         cb.notTaken!(taken[0]!, false);
+        waiting = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting;
         return { lastMessage: "one" };
       },
     ]);
@@ -408,7 +410,8 @@ describe("NodRuntime", () => {
     expect(engine.turns[1]!.split("keep the table")).toHaveLength(2);
     expect(engine.turns[1]!.split("A NOTE")).toHaveLength(2);
     expect(engine.turns[1]).toContain("You may have seen this already");
-    expect(readFileSync(join(stateDir, "conversation.json"), "utf8")).not.toContain("keep the table");
+    expect(waiting.current.heard).not.toContain("keep the table");
+    expect(waiting.current.heard).toContain("letter");
   });
 
   test("a steer keeps its attachments, at a tool boundary and as a turn of its own", async () => {
