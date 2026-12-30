@@ -52,23 +52,30 @@ def settles(value, wanted, seconds=10):
     return False
 
 
-def refusal(path):
-    """What one more client meets. The length and the text can arrive apart."""
+def whole_answer(client):
+    """The length and the text can arrive apart."""
     answer = b""
+    while len(answer) < 4 or len(answer) < 4 + struct.unpack(">I", answer[:4])[0]:
+        part = client.recv(4096)
+        if not part:
+            raise EOFError(f"closed after {len(answer)} bytes")
+        answer += part
+    return answer
+
+
+def refusal(path):
+    """What one more client meets."""
     try:
         with socket.socket(socket.AF_UNIX) as extra:
             extra.settimeout(2)
             extra.connect(path)
-            while len(answer) < 4 or len(answer) < 4 + struct.unpack(">I", answer[:4])[0]:
-                part = extra.recv(4096)
-                if not part:
-                    return f"closed after {len(answer)} bytes"
-                answer += part
+            return "refused" if b"128 clients" in whole_answer(extra) else "another answer"
     except socket.timeout:
         return "silent"
+    except EOFError as error:
+        return str(error)
     except OSError as error:
         return f"{type(error).__name__} {error.errno}"
-    return "refused" if b"128 clients" in answer else "another answer"
 
 
 def run(serves_hosts):
@@ -106,6 +113,20 @@ def run(serves_hosts):
             time.sleep(0.01)
         time.sleep(0.5)
 
+    def take_the_last_place():
+        """The client before may have left a moment ago, with its place not yet free again."""
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            last = connect()
+            try:
+                if b"128 clients" not in whole_answer(last):
+                    return True
+            except (OSError, EOFError):
+                pass
+            clients.pop().close()
+            time.sleep(0.1)
+        return False
+
     def status():
         began = time.monotonic()
         answer = subprocess.run(
@@ -128,7 +149,7 @@ def run(serves_hosts):
               f"{took:.2f} s, exit {answer.returncode} {answer.stderr.strip()[:120]}")
         check("a quiet client costs few threads", threads(daemon) <= before + 2 * PLACES + 8, str(threads(daemon)))
 
-        fill(PLACES)
+        check("the last place is taken", take_the_last_place())
         answer, took = status()
         check("one too many is told so", answer.returncode != 0 and "128 clients" in answer.stderr and took < 5,
               f"{took:.2f} s, exit {answer.returncode} {answer.stderr.strip()[:160]}")
