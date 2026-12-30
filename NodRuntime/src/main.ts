@@ -16,12 +16,14 @@ import { EventLog } from "./eventLog";
 import { homePlace } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { withDefaultLevel } from "./level";
+import { apply, keep, readLoginVariables, takeVariables } from "./loginVariables";
 import { loadProjectMcpServers } from "./mcpServers";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
 import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
+import { StartTimes } from "./startTimes";
 import { Transcript } from "./transcript";
 
 const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|codex|opencode|antigravity] [--model <id>] [--level low|medium|high|xhigh|max]
@@ -31,6 +33,7 @@ const USAGE = `graphcode-nod --node <uuid> --cwd <dir> [--engine claude|copilot|
 graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode|antigravity] [--model <id>]   # - reads the prompt from the input
 graphcode-nod --list-models [--engine claude|copilot]     # JSON: the models this account may use, their levels, and what is left of its plan
 graphcode-nod --program     # which Nod this is, as in the sessionStarted of its chats
+graphcode-nod --login-variables     # JSON: what the login shell sets, for the launcher to hand on; keeps a copy without secrets
 graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
@@ -108,7 +111,7 @@ export function chatStart(stateDir: string, asked: { engine: NodEngineKind; mode
 
 export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
   // A host offers GitHub Copilot only, whatever it was asked for.
-  if (isHost()) return new CopilotEngine({ cliPath: copilotRuntime(), env: hostCopilotEnvironment() });
+  if (isHost()) return new CopilotEngine({ cliPath: copilotRuntime(), env: () => hostCopilotEnvironment() });
   if (isInstalledKind(kind)) {
     const make = installed[kind];
     if (!make) throw new Error(`this version of Nod cannot run ${programs[kind].name}`);
@@ -143,6 +146,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
       engines: { type: "boolean" },
+      "login-variables": { type: "boolean" },
       program: { type: "boolean" },
       unattended: { type: "boolean" },
       "exit-when-idle": { type: "boolean" },
@@ -158,6 +162,14 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     process.stdout.write(program + "\n");
     return 0;
   }
+  if (values["login-variables"]) {
+    const found = await readLoginVariables();
+    if (!found) return 1;
+    keep(found);
+    await new Promise((resolve) => process.stdout.write(JSON.stringify(found) + "\n", resolve));
+    return 0;
+  }
+  if (values.engines || values["list-models"] || values.print !== undefined) await takeVariables();
   const settings = loadSettings();
   let latestSettings = settings;
   const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].onlyChats;
@@ -206,10 +218,16 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // The launcher always sets NOD_STATE; a launch may not carry GRAPHCODE_SUPPORT_DIR.
   const stateDir = process.env.NOD_STATE || join(supportDirectory(), "nod", nodeID);
   mkdirSync(stateDir, { recursive: true });
+  const times = new StartTimes(stateDir);
+  times.mark("nodUp");
 
   const log = new EventLog(join(stateDir, "events.jsonl"));
   const transcript = new Transcript((text) => process.stdout.write(text));
   log.onRecord((record) => transcript.render(record));
+  const variables = await takeVariables({ onWait: () => log.append({ type: "activity", line: "Waiting for your login shell" }) });
+  times.variables = variables.from;
+  if (variables.from !== "kept" && variables.from !== "none") times.mark("shellDone");
+  if (variables.from === "none") log.append({ type: "activity", line: "Your login shell has not answered yet, so Nod starts without your own settings from it" });
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
   const { engine: chosen, model, level } = chatStart(stateDir, request, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
@@ -236,6 +254,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     currentSettings: () => forEngine((latestSettings = loadSettings(undefined, latestSettings))),
     messagesOtherLoops: () => loadSettings(undefined, latestSettings).messagesOtherLoops,
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
+    times,
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
   await control.listen();
@@ -247,6 +266,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     // An engine that was ended together with this process never answers. What has to outlive it
     // is saved, and a late write would go over that of the next process.
     setTimeout(() => process.exit(code), 3000);
+    times.write();
     await runtime.close().catch(() => {});
     await control.close().catch(() => {});
     process.exit(code);
@@ -256,6 +276,11 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // Ctrl-C in an attached terminal stops the turn first, as Esc does in the chat pane.
   process.on("SIGINT", () => void (runtime.isBusy ? runtime.stop() : shutdown(0)));
 
+  void variables.later?.then((found) => {
+    if (!found || closing) return;
+    times.mark("shellDone");
+    return runtime.renewEngine(() => (apply(found) ? { mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers) } : undefined));
+  });
   await runtime.start(values.prompt);
 
   // A plain line typed into the PTY — a `.message` edge, `graphcode node send` — is a

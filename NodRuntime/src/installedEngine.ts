@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
+import type { McpMount } from "./mcpServers";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
 import { listedVersions } from "./testedVersions";
@@ -255,6 +256,20 @@ export abstract class InstalledEngine implements Engine {
       this.failure = failureOf(error);
       return undefined;
     }
+  }
+
+  async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
+    await this.waking;
+    if (this.start_.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
+    if (this.isOpen) await this.openAgain();
+    return undefined;
+  }
+
+  protected async openAgain(): Promise<void> {
+    this.start_.resumeMark = this.endMark;
+    this.lost();
+    await this.shut();
+    await this.wake();
   }
 
   /** The program ended by itself: the next message starts it again, in the same conversation. */

@@ -1,6 +1,6 @@
 import type { NodEngineKind, NodEventRecord } from "./protocol";
 
-const engineNames: Record<NodEngineKind, string> = {
+export const engineNames: Record<NodEngineKind, string> = {
   claude: "Claude Agent SDK",
   copilot: "GitHub Copilot SDK",
   codex: "Codex",

@@ -61,7 +61,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       ...options,
       baseDirectory: home,
       useLoggedInUser: false,
-      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" },
+      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) },
     });
     const { createSession, resumeSession } = real;
     real.createSession = (config) => createSession.call(real, { ...config, provider, ...(organisation ? { managedSettings: organisation } : {}) });

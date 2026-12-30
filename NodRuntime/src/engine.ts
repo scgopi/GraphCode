@@ -208,6 +208,8 @@ export interface Engine {
   rewind(mark: string): Promise<EngineSession | undefined>;
   /** Leaves the conversation as it is and opens an empty one. */
   restart(): Promise<EngineSession>;
+  /** Starts the program again between two turns, in the same conversation, as this process has other variables now. Returns the session when it is another one. */
+  renew?(servers: McpMount["servers"]): Promise<EngineSession | undefined>;
   interrupt(): Promise<void>;
   setModel(model: string): Promise<void>;
   /** Engines whose provider decides in Auto. Returns why it stays on Ask, in words for the person. */

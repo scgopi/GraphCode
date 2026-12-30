@@ -54,6 +54,8 @@ import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
+import type { StartTimes } from "./startTimes";
+import { engineNames } from "./transcript";
 import { MailStarts, type MailState } from "./mailStarts";
 import { openTemporaryFolder } from "./temporaryFolder";
 import { describeTool } from "./tools";
@@ -101,6 +103,9 @@ export interface RuntimeOptions {
   claimWaitMs?: number;
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
   mcpServers?: Record<string, ProjectMcpServer>;
+  times?: StartTimes;
+  /** After how long the chat says what it waits for. */
+  longMs?: number;
 }
 
 interface Plan {
@@ -130,6 +135,7 @@ const APPROVALS_MS = 10_000;
 const MOST_TEXT = 64_000;
 const MOST_PICTURES = 10;
 const APPROVALS_LOOK_MS = 500;
+const LONG_MS = 3000;
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
@@ -223,6 +229,8 @@ export class NodRuntime {
   /** The provider took Auto and still has it. */
   private providerIsAuto = false;
   private approvalsChange = 0;
+  private isAnswered = false;
+  private renewal?: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined;
   private knownToHoldOwnFolder?: boolean;
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
@@ -364,10 +372,12 @@ export class NodRuntime {
         approvals: this.approvalsNow.wanted,
       });
     };
-    const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
+    const opened = this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
+    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(opened);
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
     this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
+    this.options.times?.mark("programUp");
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -585,6 +595,50 @@ export class NodRuntime {
 
   private refuseWhileWorking(): void {
     if (this.busy || this.running || (this.queue.length > 0 && !this.paused)) throw new Error("Nod is still working. Stop it first.");
+  }
+
+  /**
+   * The provider's program starts again with other variables, once no turn runs. `take` changes
+   * those of this process and is called only then: what Nod checks a command against has to be
+   * what the program runs it with.
+   */
+  async renewEngine(take: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined): Promise<void> {
+    this.renewal = take;
+    if (!this.started || this.busy || this.running || this.closed || (this.queue.length > 0 && !this.paused)) return;
+    await this.alone(() => this.renewNow());
+    this.pump();
+  }
+
+  private async renewNow(): Promise<void> {
+    const { engine, log } = this.options;
+    const take = this.renewal;
+    if (!take) return;
+    const changed = take();
+    this.renewal = undefined;
+    if (!changed || !engine.renew) return;
+    try {
+      const session = await engine.renew(changed.mcpServers);
+      if (session) this.adopt(session, false);
+    } catch (error) {
+      this.renewal = () => changed;
+      log.append({ type: "failure", kind: "engineError", message: errorMessage(error) });
+    }
+  }
+
+  private awaitAnswer(turn: number): void {
+    const { times } = this.options;
+    times?.mark("firstMessageOut");
+    const stop = this.sayIfLong(`Waiting for the first answer · turn ${turn}`);
+    this.answerCame = (isText = false) => {
+      stop();
+      if (isText) times?.mark("firstText");
+    };
+  }
+
+  /** Names what a chat waits for, once that takes so long that a person asks. */
+  private sayIfLong(line: string): () => void {
+    const timer = setTimeout(() => this.options.log.append({ type: "activity", line }), this.options.longMs ?? LONG_MS);
+    return () => clearTimeout(timer);
   }
 
   /** Holds back the queue while the conversation itself is being changed. */
@@ -921,6 +975,7 @@ export class NodRuntime {
         await this.runTurn(next, next === stopped);
       }
       this.running = undefined;
+      if (this.renewal) void this.renewEngine(this.renewal);
       if (!this.closed) void this.options.presence.presence(this.openPlan ? "awaitingInput" : "idle");
       for (const resolve of this.idleWaiters.splice(0)) resolve();
     })();
@@ -947,6 +1002,7 @@ export class NodRuntime {
     if (isStartedByMail) this.forPerson.push(pending);
     else this.current = { turn, message: { ...pending }, costBaseline: this.runCostBaseline };
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
+    await this.renewNow();
     if (engine.wake) await this.wakeEngine();
     const approvalProblem = await this.matchApprovals(true);
     if (this.closed) return;
@@ -988,11 +1044,14 @@ export class NodRuntime {
     // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
+      if (isSent && !this.isAnswered) this.awaitAnswer(turn);
       result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
       clearInterval(watch);
+      this.answerCame();
+      this.isAnswered ||= isSent;
     }
     if (isSent && result.failure) this.keepDelivered();
     // What ends this process often ends its engine a moment earlier, and that is no failure.
@@ -1117,11 +1176,17 @@ export class NodRuntime {
     }
   }
 
+  private answerCame = (_isText = false) => {};
+
   private callbacks(turn: number): TurnCallbacks {
     const { log, presence } = this.options;
     return {
-      text: (messageID, delta, final) => log.append({ type: "assistantText", turn, messageID, delta, final }),
+      text: (messageID, delta, final) => {
+        this.answerCame(true);
+        log.append({ type: "assistantText", turn, messageID, delta, final });
+      },
       toolCall: (callID, tool, input) => {
+        this.answerCame();
         if (this.isQuiet(tool)) {
           this.quietCalls.add(callID);
           this.checklist.call(callID, tool, input);
@@ -1150,6 +1215,7 @@ export class NodRuntime {
         }
       },
       thinking: (thinkingID, delta, final) => {
+        this.answerCame();
         const since = this.thinkingSince.get(thinkingID) ?? Date.now();
         this.thinkingSince.set(thinkingID, since);
         if (final) this.thinkingSince.delete(thinkingID);

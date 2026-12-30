@@ -26,7 +26,7 @@ import type {
 } from "./engine";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
-import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
+import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
 import { comingLine, ServerStart, type ServerStartOptions } from "./serverStart";
 import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
@@ -47,8 +47,8 @@ export interface CopilotEngineOptions {
   githubToken?: string;
   /** The Copilot runtime to spawn; the SDK's bundled one when absent. */
   cliPath?: string;
-  /** The runtime's environment; this process's when absent. */
-  env?: Record<string, string | undefined>;
+  /** The runtime's environment at each start; this process's when absent. */
+  env?: () => Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverLimits?: ServerStartOptions["limits"];
@@ -77,6 +77,7 @@ export class CopilotEngine implements Engine {
   private compacting?: Promise<void>;
   private model = "";
   private isModelOpen = false;
+  private isWrittenIn = false;
   private effort?: NodEffort;
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
@@ -103,6 +104,7 @@ export class CopilotEngine implements Engine {
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
+    this.isWrittenIn ||= start.resume !== undefined || start.forkFrom !== undefined;
     this.effort = start.effort;
     const client = this.client ?? this.makeClient(start.cwd);
     if (!this.client) await client.start();
@@ -240,13 +242,37 @@ export class CopilotEngine implements Engine {
     return { conversationID: session.sessionId, model: this.model };
   }
 
+  async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
+    const { start_: start, isWrittenIn } = this;
+    const resume = this.session?.sessionId ?? start?.resume;
+    if (!resume || !start) return undefined;
+    await this.close();
+    this.client = undefined;
+    this.session = undefined;
+    const again: EngineStart = {
+      ...start,
+      model: this.isModelOpen ? undefined : this.model,
+      effort: this.effort,
+      forkFrom: undefined,
+      ...(start.mcp ? { mcp: { ...start.mcp, servers } } : {}),
+    };
+    try {
+      await this.start({ ...again, resume });
+      return undefined;
+    } catch (error) {
+      // Copilot keeps no conversation that nobody has written in yet. Any other must not be lost: the next message tries again.
+      if (isWrittenIn) throw error;
+      return await this.start({ ...again, resume: undefined });
+    }
+  }
+
   private makeClient(cwd: string): CopilotClient {
     const path = this.options.cliPath;
     const options: CopilotClientOptions = {
       workingDirectory: cwd,
       logLevel: "error",
       ...(this.options.githubToken ? { gitHubToken: this.options.githubToken, useLoggedInUser: false } : { useLoggedInUser: true }),
-      ...(this.options.env ? { env: this.options.env } : {}),
+      ...(this.options.env ? { env: this.options.env() } : {}),
       ...(path ? { connection: RuntimeConnection.forStdio({ path }) } : {}),
     };
     return this.options.client ? this.options.client(options) : new CopilotClient(options);
@@ -264,6 +290,7 @@ export class CopilotEngine implements Engine {
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     const session = this.session;
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
+    this.isWrittenIn = true;
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {

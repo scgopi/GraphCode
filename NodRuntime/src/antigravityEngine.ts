@@ -684,6 +684,11 @@ export class AntigravityEngine extends AcpEngine {
     this.isEmpty = isEmpty;
   }
 
+  /** In the rules it had, so that Auto needs no second start. */
+  protected override async openAgain(): Promise<void> {
+    await this.reopen(this.running?.isSandboxed === true).catch(() => {});
+  }
+
   async setModel(model: string): Promise<void> {
     if (!this.isReady) this.model = model;
     else {
