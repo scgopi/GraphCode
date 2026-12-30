@@ -140,6 +140,8 @@ export class NodRuntime {
   readonly goal?: GoalEvaluator;
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
+  /** What a turn begins with, until the agent gets it. */
+  private opening?: Pending;
   /** Mail that goes along with the next turn. */
   private forPerson: Pending[] = [];
   /** Mail the running turn brought to the agent. */
@@ -344,7 +346,7 @@ export class NodRuntime {
     if (engine.keepsMail) {
       this.forPerson.push(...this.queue.filter(isOthers));
       this.queue = this.queue.filter((message) => !isOthers(message));
-    } else this.queue.push(...this.forPerson.splice(0));
+    } else if (isForeign && this.mailStarts.hindrance !== "stopped") this.queue.push(...this.forPerson.splice(0));
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
     this.writeConversation();
@@ -405,7 +407,7 @@ export class NodRuntime {
     if (!cut) return;
     const isBegun = cut.turn <= past.lastTurn;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
-    const isMailKept = isOthers(cut.message) && (cut.mail !== undefined || this.options.engine.waitsForPerson === true);
+    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isOthers(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
     this.forPerson.unshift(...(isBegun ? mail.map(asRepeated) : mail));
     const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
@@ -736,7 +738,6 @@ export class NodRuntime {
 
   /** Takes the mail that no turn gets any more out of what was meant for the running one. */
   private keepMail(): boolean {
-    if (!this.options.engine.keepsMail) return false;
     const mail = this.steerBuffer.filter(({ fromOthers }) => fromOthers);
     this.steerBuffer = this.steerBuffer.filter(({ fromOthers }) => !fromOthers);
     this.forPerson.push(...mail.map(asMail));
@@ -769,7 +770,7 @@ export class NodRuntime {
   }
 
   private queueLeftoverSteers(): void {
-    if (this.keepMail() && this.started) this.sayQueue();
+    if (this.options.engine.keepsMail && this.keepMail() && this.started) this.sayQueue();
     const leftover = this.steerBuffer.splice(0);
     if (leftover.length === 0) return;
     this.queue.unshift({
@@ -777,12 +778,16 @@ export class NodRuntime {
       ...(needNames(leftover) ? { isSigned: true } : {}),
       attachments: leftover.flatMap((s) => s.attachments),
       origin: "steer",
+      ...(needNames(leftover) ? { holds: leftover.filter(({ fromOthers }) => fromOthers).map(asMail) } : {}),
     });
   }
 
   async stop(): Promise<void> {
     const hadQueue = this.queue.some((q) => q.id);
-    if (this.options.engine.keepsMail) this.forPerson.push(...this.queue.filter(isOthers));
+    const { keepsMail } = this.options.engine;
+    const unread = this.opening && !keepsMail ? [this.opening, ...this.queue] : this.queue;
+    this.opening = undefined;
+    this.forPerson.push(...unread.flatMap((message) => message.holds ?? (isOthers(message) ? [message] : [])));
     this.mailStarts.stopped();
     this.queue = [];
     const hadMail = this.keepMail();
@@ -853,6 +858,7 @@ export class NodRuntime {
     this.undoable = undefined;
     const isStartedByMail = engine.keepsMail === true && isOthers(pending);
     // Note and mail stay where they are until the agent gets them, whatever comes in between.
+    this.opening = pending;
     if (isStartedByMail) this.forPerson.push(pending);
     else this.current = { turn, message: { ...pending }, costBaseline: this.runCostBaseline };
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
@@ -861,6 +867,7 @@ export class NodRuntime {
     if (this.closed) return;
     const isReached = engine.isReady !== false;
     const isSent = isReached && !this.stopRequested;
+    this.opening = undefined;
     const ownNote = this.note;
     const mail = this.forPerson.filter((one) => one !== pending);
     const note = [ownNote, ...mail.map((one) => repeated(one, signed(steerText(one, this.options.cwd), true)))].filter(Boolean).join("\n\n") || undefined;
@@ -868,7 +875,7 @@ export class NodRuntime {
       this.delivered = this.forPerson;
       this.forPerson = [];
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail ? { mail: this.delivered } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
@@ -905,7 +912,7 @@ export class NodRuntime {
       this.note = [this.note, unseen].filter(Boolean).join("\n\n") || undefined;
     }
     // The start of the turn took it off the list on screen.
-    if (engine.keepsMail && !isCut && this.forPerson.length > 0) this.sayQueue();
+    if (!isCut && this.forPerson.length > 0) this.sayQueue();
 
     // A cut turn keeps its own in `current`.
     this.delivered = [];
@@ -1078,6 +1085,11 @@ export class NodRuntime {
       },
       reviewed: (review) => this.gate.heard(review),
       notTaken: (text, isSure) => {
+        if (!this.options.engine.keepsMail) {
+          // A cut turn has it in `current`, and is taken up with it.
+          if (!this.closed || !this.current) this.addNote(text);
+          return;
+        }
         const mail = (this.handedOver.get(text) ?? []).filter((one) => this.delivered.includes(one));
         if (mail.length === 0) return;
         for (const one of mail) this.delivered.splice(this.delivered.indexOf(one), 1);
@@ -1402,8 +1414,9 @@ export class NodRuntime {
 
   private logQueue(items = this.queueItems()): void {
     const forPerson = this.forPerson.map(({ id, text, attachments }) => ({ id: id!, text, attachments, held: false }));
-    const waitsBecause = this.mailHindrance;
-    this.options.log.append({ type: "queueChanged", items, ...(this.options.engine.keepsMail ? { forPerson } : {}), ...(this.options.engine.mailStartsTurn && forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
+    const { keepsMail, mailStartsTurn } = this.options.engine;
+    const waitsBecause = mailStartsTurn ? this.mailHindrance : this.mailStarts.hindrance;
+    this.options.log.append({ type: "queueChanged", items, ...(keepsMail || forPerson.length > 0 ? { forPerson } : {}), ...(forPerson.length > 0 && waitsBecause ? { waitsBecause, ...(waitsBecause === "usedUp" && this.mailStarts.saved?.until ? { waitsUntil: this.mailStarts.saved.until } : {}) } : {}) });
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
