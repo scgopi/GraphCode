@@ -93,9 +93,13 @@ enum NodChatMode: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
-  func detail(on engine: NodEngine, copilotAsksNothing: Bool = false) -> String {
+  func detail(
+    on engine: NodEngine, copilotAsksNothing: Bool = false, holdsOwnFolder: Bool = false
+  ) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
+    case .auto where [.copilotSDK, .codex, .antigravity].contains(engine) && holdsOwnFolder:
+      return "Asks you in this folder, because GraphCode's own settings are in it"
     case .auto where engine == .copilotSDK && copilotAsksNothing:
       return "Runs everything without asking. Change that in Settings › Agents › Copilot CLI."
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
