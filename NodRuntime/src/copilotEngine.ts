@@ -117,7 +117,7 @@ export class CopilotEngine implements Engine {
       // This runtime offers its Assisted mode only with the flag.
       featureFlags: { AUTO_APPROVAL: true },
       // Appended, it would stand after the project's instructions and count for more.
-      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: "prepend", content: `${start.systemAppend}\n\n` } } } : undefined,
+      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (found) => `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}` } } } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
       onUserInputRequest: async ({ question, choices }) => {
         const reply = await this.turn?.callbacks.askQuestions([

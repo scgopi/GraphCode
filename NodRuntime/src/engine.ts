@@ -20,10 +20,14 @@ export interface EngineStart {
   resumeMark?: string;
   /** Added to the engine's own system prompt, before the project's instructions, so that those win: the answer format, the briefing, the side chat. */
   systemAppend?: string;
+  /** `systemAppend` without the person's files that the program loaded by itself, which are in `found`. */
+  appendBeside?: (found: string) => string;
   /** Files `systemAppend` holds already, for an engine that reads the project's words itself. */
   alreadyRead?: string[];
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
+  /** What the first turn will want, so that an engine which needs a start of its own for Auto starts once. */
+  approvals?: Approvals;
   /** Makes the chat's own temporary folder where it is missing, for an engine whose sandbox closes the usual one. */
   temporaryFolder?: () => string | undefined;
   /** Nobody is here to sign in to a tool server. */
