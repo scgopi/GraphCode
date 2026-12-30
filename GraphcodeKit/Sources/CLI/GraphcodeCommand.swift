@@ -896,6 +896,7 @@ extension GraphcodeCommand {
         let toTitle = graph.nodes[id: edge.to]?.title ?? "?"
         lines.append(
           "    \(fromTitle) \(arrow) \(toTitle)  [\(edge.kind.rawValue)/\(edge.condition.rawValue)]"
+            + (edge.spawnRefusal.map { "  not started: \($0)" } ?? "")
         )
       }
     }

@@ -27,7 +27,8 @@ struct LoopLimitTests {
   /// The refusal, or nil when the loop was made.
   private func create(in store: GraphStore, by creator: UUID? = nil) async -> String? {
     let answer = await store.handle(
-      .createNode(NodeDraft(
+      .createNode(
+        NodeDraft(
           title: "New", loopType: .turnBased, checkDescription: "?", firstInstruction: "Work",
           createdBy: creator)))
     guard case .rejected(let message, _) = answer else { return nil }
