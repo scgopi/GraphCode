@@ -113,7 +113,7 @@ describe("a server that needs a sign-in", () => {
     s.servers.signIn(id, "begin");
     s.servers.signIn(id, "begin");
     await Bun.sleep(200);
-    expect(s.states()).toEqual(["needsSignIn", "didNotFinish"]);
+    expect(s.states()).toEqual(["needsSignIn", "pageComing", "didNotFinish"]);
     expect(s.logins()).toBe(1);
     s.servers.signIn(id, "begin");
     expect(s.logins()).toBe(2);
@@ -127,7 +127,7 @@ describe("a server that needs a sign-in", () => {
     await Bun.sleep(10);
     expect(() => refused.servers.signIn(id, "begin")).toThrow();
     await refused.needed();
-    expect(refused.states()).toEqual(["needsSignIn", "pageOpen", "didNotFinish"]);
+    expect(refused.states()).toEqual(["needsSignIn", "pageComing", "pageOpen", "didNotFinish"]);
     const left = begin();
     left.servers.signIn(await left.needed(), "begin");
     await Bun.sleep(300);
@@ -143,7 +143,7 @@ describe("a server that needs a sign-in", () => {
     s.servers.heard("workiq", "connected");
     await Bun.sleep(60);
     expect(s.opened).toEqual([]);
-    expect(s.states()).toEqual(["needsSignIn", "signedIn"]);
+    expect(s.states()).toEqual(["needsSignIn", "pageComing", "signedIn"]);
   });
 
   test("put away, it is quiet in this chat, and an answer that comes later opens nothing", async () => {
@@ -174,7 +174,7 @@ describe("a server that needs a sign-in", () => {
     await Bun.sleep(20);
     s.servers.heard("other", "needs-auth");
     await Bun.sleep(40);
-    expect([s.opened.length, s.said.length]).toEqual([0, 1]);
+    expect([s.opened.length, s.said.length]).toEqual([0, 2]);
   });
 
   test.each([["nobody is here", { isClosed: true }], ["it comes with a plugin", { source: async () => ({ from: "plugin" as const }) }]])("where %s it is only a line", async (_, options) => {

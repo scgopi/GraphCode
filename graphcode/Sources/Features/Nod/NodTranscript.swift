@@ -60,6 +60,7 @@ struct NodTranscript: Equatable {
     case helpers(HelperGroup)
     case question(QuestionCard)
     case conflict(ConflictCard)
+    case serverLine(ServerLine)
 
     var id: String {
       switch self {
@@ -78,6 +79,7 @@ struct NodTranscript: Equatable {
       case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
       case .mailSent(let sent): return "sent:\(sent.mail.messageID)"
+      case .serverLine(let line): return "server:\(line.seq):\(line.server.id)"
       }
     }
   }
@@ -137,6 +139,11 @@ struct NodTranscript: Equatable {
     var at: Date
   }
 
+  struct ServerLine: Equatable {
+    var seq: Int
+    var server: NodToolServer
+  }
+
   private(set) var session: Session?
   private(set) var runs = 0
   var turns: [Turn] = []
@@ -172,6 +179,8 @@ struct NodTranscript: Equatable {
   private var finishedCostUSD: Double = 0
   private var finishedPremiumRequests = 0
   private(set) var activity: String?
+  var toolServers: [NodToolServer] = []
+  var toolServersAt = Date.distantPast
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
   private(set) var lastAt = Date.distantPast
@@ -223,6 +232,7 @@ struct NodTranscript: Equatable {
     case .compacted(let compacted): compact(compacted)
     case .rewound(let rewound): rewind(rewound)
     case .activity(let activity): self.activity = activity.line
+    case .toolServers(let list): replaceToolServers(list.servers)
     case .options(let options): self.options = options
     case .queueChanged(let queue): replaceQueue(queue)
     case .failure(let failure): self.failure = failure
@@ -289,6 +299,7 @@ struct NodTranscript: Equatable {
       forgetMarks()
       usage?.planLeft = nil
     }
+    toolServers = []
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
       program: started.program, instructions: started.instructions ?? [])

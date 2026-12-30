@@ -309,11 +309,6 @@ struct NodChatPaneView: View {
     .frame(maxWidth: .infinity)
   }
 
-  private var hasCards: Bool {
-    slots.aboveComposer != nil || question != nil || NodNotice(store.state) != nil
-      || store.sendError != nil || (store.hosted != nil && store.hostAway != nil)
-  }
-
   private var cards: some View {
     VStack(spacing: 12) {
       slots.aboveComposer?()
@@ -322,6 +317,11 @@ struct NodChatPaneView: View {
       }
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
       hostNotice
+      if let server = store.transcript.shownToolServer {
+        NodToolServerView(server: server, since: store.transcript.toolServersAt) { step in
+          store.send(.card(.signInServer(id: server.id, step)))
+        }
+      }
       if let error = store.sendError {
         HStack(spacing: 8) {
           Text(error).font(.nod(size: 13)).foregroundStyle(NodStyle.failed)
@@ -439,5 +439,13 @@ extension NodChatPaneView {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+  }
+}
+
+extension NodChatPaneView {
+  private var hasCards: Bool {
+    slots.aboveComposer != nil || question != nil || NodNotice(store.state) != nil
+      || store.transcript.shownToolServer != nil || store.sendError != nil
+      || (store.hosted != nil && store.hostAway != nil)
   }
 }

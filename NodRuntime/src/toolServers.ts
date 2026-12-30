@@ -123,6 +123,7 @@ export class ToolServers {
     entry.isFetching = true;
     clearTimeout(entry.timer);
     const mine = ++entry.step;
+    if (step === "begin") this.change(entry, "pageComing");
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer")), this.waits.login)));
     try {
