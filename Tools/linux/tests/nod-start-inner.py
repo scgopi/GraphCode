@@ -209,9 +209,9 @@ def answered(node, text):
 def conversations(node): return [r["conversationID"] for r in events(node) if r["type"] == "sessionStarted"]
 
 
-def create(title, goal, limit=60):
+def create(title, goal, limit=60, timed=False):
     began = time.time()
-    code, out = cli("node", "create", PROJECT, "--title", title, "--type", "goal", "--goal", goal, "--backend", "nod")
+    code, out = cli("node", "create", PROJECT, "--title", title, *(["--type", "time", "--prompt", goal] if timed else ["--type", "goal", "--goal", goal]), "--backend", "nod")
     node = None
     for line in cli("status", PROJECT)[1].splitlines():
         if line.strip().endswith(title): node = line.split()[0]
@@ -417,6 +417,10 @@ def hanging(expect):
         check("WithCopy: from the kept copy", up.get("variables") == "kept", up)
         got = runtimes()[-1]
         check("WithCopy: with the shell's PATH but without the key", f"{HOME}/tools" in got["path"].split(":") and not got["key"], got)
+        lines = [r["line"] for r in events(b) if r["type"] == "activity"]
+        note(f"WithCopy says: {lines}")
+        check("WithCopy: it says that it runs without the keys", any("without the keys" in l for l in lines), lines)
+        check("WithCopy: the first message waits about 3 s at most", up.get("firstMessageOut", 99999) < 4500, up)
         message(b, "cli", "WithCopy goes-on", "WithCopy under a shell that hangs", 40)
         cli("node", "restart", PROJECT, b)
         time.sleep(4)
@@ -433,8 +437,13 @@ def hanging(expect):
         note(f"NoCopy says: {lines}")
         check("NoCopy: it says what it waited for", any("login shell" in l for l in lines), lines)
         check("NoCopy: without a copy", (starts(c) or [{}])[0].get("variables") == "none", starts(c))
+    t = create("Timed", "/loop 1h Say hello timed", 60, timed=True)
+    if t:
+        up = (starts(t) or [{}])[0]
+        note(f"Timed says: {[r['line'] for r in events(t) if r['type'] == 'activity']}")
+        check("Timed: up at once, its first message waits up to 30 s", up.get("nodUp", 99999) < 3000 and 27000 < up.get("firstMessageOut", 0) < 34000, up)
     note(f"shells that hang now: {len(hung())}")
-    for node in (a, b, c):
+    for node in (a, b, c, t):
         if node: cli("node", "delete", PROJECT, node)
     slow(None)
     began = time.time()
