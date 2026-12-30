@@ -16,6 +16,13 @@ struct NodWindowSettlesTests {
     var passes = 0
     var resizes = 0
 
+    /// AppKit's closing animation waits for the display. While that is off it never ends and
+    /// holds a thread, and 64 of them stop every later test.
+    override var animationBehavior: NSWindow.AnimationBehavior {
+      get { .none }
+      set {}
+    }
+
     override func updateConstraintsIfNeeded() {
       passes += 1
       super.updateConstraintsIfNeeded()
@@ -168,6 +175,34 @@ struct NodWindowSettlesTests {
       #expect(window.resizes == 0, "\(name): resized \(window.resizes) times")
       #expect(window.frame.size == size, "\(name): \(window.frame.size)")
     }
+  }
+
+  /// With the display on the animations end by themselves, so this looks at the setting too.
+  @Test
+  func closedWindowsLeaveNoAnimationBehind() async throws {
+    let before = try Self.animations()
+    for _ in 0..<3 {
+      let window = try await open(CGSize(width: 640, height: 480), Choice())
+      #expect(window.animationBehavior == .none)
+      window.close()
+    }
+    try await Task.sleep(for: .seconds(1))
+    #expect(try Self.animations() <= before)
+  }
+
+  /// The threads of this process that wait for an AppKit animation.
+  private static func animations() throws -> Int {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let sample = Process()
+    sample.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+    sample.arguments = ["\(getpid())", "1", "-file", file.path]
+    sample.standardOutput = FileHandle.nullDevice
+    sample.standardError = FileHandle.nullDevice
+    try sample.run()
+    sample.waitUntilExit()
+    return try String(contentsOf: file, encoding: .utf8)
+      .components(separatedBy: "[NSAnimation _runBlocking]").count - 1
   }
 
   @Test(arguments: Chat.allCases)
