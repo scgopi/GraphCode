@@ -1,5 +1,5 @@
 /** A tool server on loopback that wants a sign-in, and the service that gives it. Its page says yes at once. */
-export function signInServer() {
+export function signInServer(seconds = 3600) {
   const tokens = new Set<string>();
   const grants: string[] = [];
   const authorized: string[] = [];
@@ -22,7 +22,7 @@ export function signInServer() {
         grants.push(new URLSearchParams(await request.text()).get("grant_type") ?? "");
         const token = `token-${++next}`;
         tokens.add(token);
-        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: `refresh-${next}`, scope: "look" });
+        return Response.json({ access_token: token, token_type: "Bearer", expires_in: seconds, refresh_token: `refresh-${next}`, scope: "look" });
       }
       const header = request.headers.get("authorization");
       if (header) authorized.push(header);
@@ -39,5 +39,5 @@ export function signInServer() {
       return Response.json({ jsonrpc: "2.0", id, result });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}/mcp`, grants, authorized, expireAll: () => tokens.clear(), stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}/mcp`, grants, authorized, stop: () => server.stop(true) };
 }

@@ -82,9 +82,6 @@ export class CopilotEngine implements Engine {
   private config: SessionConfig = {};
   /** Which server a tool belongs to, by the name the model calls it. */
   private servers = new Map<string, string>();
-  private toldToSignIn = new Set<string>();
-  private signInChecks = new Map<string, ReturnType<typeof setTimeout>>();
-  onProblem?: (message: string) => void;
   mark?: string;
   planLeft?: NodPlanLeft[];
 
@@ -285,7 +282,6 @@ export class CopilotEngine implements Engine {
   }
 
   async close(): Promise<void> {
-    for (const check of this.signInChecks.values()) clearTimeout(check);
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
   }
@@ -342,17 +338,6 @@ export class CopilotEngine implements Engine {
       case "permission.requested":
         this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
         return;
-      case "session.mcp_server_status_changed": {
-        const { serverName: server, status } = event.data;
-        clearTimeout(this.signInChecks.get(server));
-        if (status !== "needs-auth" || this.toldToSignIn.has(server)) return;
-        // It says so for a moment too before it finds a sign-in that was kept.
-        this.signInChecks.set(server, setTimeout(() => {
-          this.toldToSignIn.add(server);
-          this.onProblem?.(signInNeeded(server, this.options.keepsSignIns));
-        }, SIGN_IN_SETTLES_MS));
-        return;
-      }
       case "user.message":
         if (turn) this.mark ??= event.id;
         return;
@@ -471,15 +456,6 @@ function summaryOf(intent: ToolIntent): string {
     case "read": return intent.what ?? `read ${intent.path ?? "a file"}`;
     case "messageLoop": return intent.subject;
   }
-}
-
-const SIGN_IN_SETTLES_MS = 3000;
-
-function signInNeeded(server: string, canKeep = false): string {
-  const name = server.replace(/[^\p{L}\p{N} ._-]+/gu, "").slice(0, 60);
-  return canKeep
-    ? `The tool server ${name} needs a sign-in, so its tools are missing here. In Terminal, start copilot in this project's folder and type /mcp auth ${name}. Then choose Restart Session in the Loop menu.`
-    : `The tool server ${name} needs a sign-in. That is not possible in Nod on this computer, so its tools are missing here.`;
 }
 
 /** GraphCode's own tools reach Copilot as custom tools; the gate lets a server of that name through. */
