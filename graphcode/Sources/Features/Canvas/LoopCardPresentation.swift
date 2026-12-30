@@ -110,6 +110,9 @@ struct LoopCardPresentation: Equatable {
   private static func liveLine(_ node: LoopNode, summarising: Bool) -> String? {
     if node.displayState == .stalled, let why = collapsed(node.stallReason) { return why }
     if node.displayState == .stopped, let failure = node.launchFailure { return failure.title }
+    if !node.isResolved, let trouble = node.startTrouble {
+      return "\(trouble.title) · trying again"
+    }
     if node.isResolved, let resolution = node.resolution {
       if node.displayState == .running, let reported = collapsed(node.activity) {
         return reported

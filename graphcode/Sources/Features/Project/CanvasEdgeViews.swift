@@ -170,6 +170,7 @@ extension LoopEdge {
       // The pass count is the one thing you want at a glance on a running cycle.
       parts.append("loop \(fireCount)/\(cycleGuard.summary)")
     }
+    if let spawnRefusal { parts.append("not started: \(spawnRefusal)") }
     return parts.joined(separator: " · ")
   }
 
@@ -177,6 +178,7 @@ extension LoopEdge {
   /// yet. A guard that has never fired is a bound, not a fact — `"retry ×0"` would be
   /// the canvas reporting something that hasn't happened.
   var cycleLabel: String? {
+    if spawnRefusal != nil { return "not started" }
     guard cycleGuard != nil, fireCount > 0 else { return nil }
     return "retry ×\(fireCount)"
   }

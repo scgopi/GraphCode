@@ -249,7 +249,11 @@ public actor GraphStore {
   /// its queue would be thrown away with it at the end of the command.
   private let followUps: FollowUpSink?
   static let maxSubGraphDepth = 6
-  static let maxNodesPerGraph = 50
+  /// Of the loops that are not finished. Those that are cost nothing but their place in the file.
+  static let maxUnfinishedLoops = 100
+  /// A loop that starts one short loop after another never has many unfinished ones, so what
+  /// loops add is counted with the finished ones too. A person is not stopped by this.
+  static let maxLoopsAddedByLoops = 300
   private var goalPollers: [UUID: Task<Void, Never>] = [:]
   /// Blank-titled Claude loops holding their initial launch briefly for a suggested title.
   private var pendingTitleLaunches: [UUID: Task<Void, Never>] = [:]
@@ -439,6 +443,7 @@ public actor GraphStore {
     for poller in goalPollers.values { poller.cancel() }
     for timer in heartbeatTimers.values { timer.cancel() }
     for hold in pendingTitleLaunches.values { hold.cancel() }
+    for start in laterStarts.values { start.next?.cancel() }
     followUpPoller?.cancel()
   }
   /// Guarded edges whose re-fire is waiting on an `until` predicate — see
@@ -572,6 +577,8 @@ public actor GraphStore {
       !graph.mailroom.contains { $0.id == post.id }
     }
     if !lost.isEmpty { graph.mailroom = Mailroom.pruned(graph.mailroom + lost) }
+    // Nobody tries any more: whoever did ended with the daemon before.
+    for id in graph.nodes.ids { graph.nodes[id: id]?.startTrouble = nil }
     self.graph = graph
     pendingFollowUps = savedMail.followUps.map(PendingFollowUp.init(saved:))
     savedSends = savedMail.sends
@@ -797,11 +804,93 @@ public actor GraphStore {
     track("a look for an agent's program") { await self.stopIfProviderMissing(node) }
   }
 
+  /// For the starts of a whole graph, which wait for each other (`LaunchTurns`).
+  private func ensureSessionInTurn(_ node: LoopNode) {
+    let isStillWanted: @Sendable () async -> Bool = { [weak self] in
+      await self?.isStillToStart(node) ?? false
+    }
+    LaunchTurns.$isStillWanted.withValue(isStillWanted) { ensureSession(node) }
+  }
+
+  /// A finished loop is started with its graph too, so only one that finished since stays away.
+  private func isStillToStart(_ node: LoopNode) -> Bool {
+    guard !isRetired, let now = graph.nodesAtAnyDepth.first(where: { $0.id == node.id }) else {
+      return false
+    }
+    return node.isResolved || !now.isResolved
+  }
+
   /// Whether the node's backend CLI is missing from the launch shell's PATH
   /// (`ProviderPath`). Asked beside the launch rather than before it: `ensureSession` is
   /// synchronous and a login shell takes a moment, and a launch whose CLI is missing
   /// only makes a session that exits at once — which the stop kills anyway.
   private let onFindMissingProvider: (@Sendable (LoopNode, String?) async -> LaunchFailure?)?
+
+  /// How long after a start that gave up the next one comes. A computer that is full or has
+  /// just started may need this long, and a loop stopped at night stays stopped till morning.
+  static let laterStarts: [Duration] = [.seconds(120), .seconds(600)]
+
+  /// How the start of a loop went whose conversation is still there. A loop whose own pane
+  /// resumes it is left to that pane, which asks before it starts over.
+  func noteStart(_ nodeID: UUID, _ report: StartReport) async {
+    guard !isRetired, let node = graph.nodes[id: nodeID], !node.isResolved else { return }
+    switch report {
+    case .took:
+      guard endStartTrouble(nodeID) else { return }
+    case .trouble(let failure):
+      guard node.runsUnattended || launchesWhenOpened(node) else { return }
+      graph.nodes[id: nodeID]?.startTrouble = failure
+    case .notStarted:
+      // Says nothing about the conversation, but a loop in trouble needs its next try.
+      guard let failure = node.startTrouble else { return }
+      return await noteStart(nodeID, .failed(failure))
+    case .failed(let failure):
+      guard node.runsUnattended || launchesWhenOpened(node) else {
+        recordMemory(nodeID, "could not resume: \(failure.title) — its conversation is kept")
+        return
+      }
+      let liveness = await sessionLiveness(of: node)
+      // Something else may have brought it back since.
+      guard liveness != .live else { return }
+      let tried = laterStarts[nodeID]?.count ?? 0
+      // A start that a person or a message asked for in between takes no try away.
+      let isWaiting = laterStarts[nodeID]?.next != nil
+      if !isWaiting, tried >= laterStartDelays.count, liveness == .absent {
+        guard stopForMissingProvider(nodeID, failure) else { return }
+        break
+      }
+      graph.nodes[id: nodeID]?.startTrouble = failure
+      guard !isWaiting, let last = laterStartDelays.indices.last else { break }
+      let next = once(after: laterStartDelays[min(tried, last)], "a loop being started again") {
+        $0.startAgain(nodeID)
+      }
+      laterStarts[nodeID] = (tried + 1, next)
+    }
+    await broadcast()
+  }
+
+  /// `next` is `nil` while a start this one made is under way.
+  private var laterStarts: [UUID: (count: Int, next: Task<Void, Never>?)] = [:]
+  private var laterStartDelays = GraphStore.laterStarts
+
+  /// Test seam.
+  func setLaterStarts(_ delays: [Duration]) { laterStartDelays = delays }
+
+  private func startAgain(_ nodeID: UUID) {
+    guard let node = graph.nodes[id: nodeID], !node.isResolved, node.startTrouble != nil else {
+      return
+    }
+    laterStarts[nodeID]?.next = nil
+    ensureSession(node)
+  }
+
+  @discardableResult
+  private func endStartTrouble(_ nodeID: UUID) -> Bool {
+    laterStarts.removeValue(forKey: nodeID)?.next?.cancel()
+    guard graph.nodes[id: nodeID]?.startTrouble != nil else { return false }
+    graph.nodes[id: nodeID]?.startTrouble = nil
+    return true
+  }
 
   private func stopIfProviderMissing(_ node: LoopNode) async {
     guard let onFindMissingProvider,
@@ -822,6 +911,14 @@ public actor GraphStore {
     cancelGoalPoller(nodeID)
     cancelHeartbeat(nodeID)
     cancelTitleLaunchHold(for: nodeID)
+    // Ending the session for good would forget the conversation too.
+    if failure.keepsConversation == true {
+      recordMemory(
+        nodeID,
+        "stopped: \(failure.title) — its conversation is kept, restart the loop to try again")
+      fireOutgoingEdges(from: nodeID, sourceSucceeded: false)
+      return true
+    }
     recordMemory(
       nodeID,
       "stopped: \(failure.title) — install \(failure.backend.displayName) or add the folder "
@@ -838,7 +935,9 @@ public actor GraphStore {
     graph.nodes[id: node.id]?.sessionRestarts += 1
     setNodeState(node.id, node.runsUnattended ? .running : .idle)
     recordMemory(node.id, "restarted after \(failure.title) — launching again")
-    guard node.runsUnattended, let relaunched = graph.nodes[id: node.id] else { return }
+    guard node.runsUnattended || (failure.keepsConversation == true && node.backend == .nod),
+      let relaunched = graph.nodes[id: node.id]
+    else { return }
     if relaunched.loopType == .goalBased { armGoalPoller(for: relaunched) }
     armHeartbeat(for: relaunched)
     ensureSession(relaunched)
@@ -1511,10 +1610,8 @@ public actor GraphStore {
       // said, which is how a human running Copilot got Copilot loops everywhere except
       // the ones their loops created.
       if draft.backend == nil { draft.backend = onDefaultBackend?() }
-      guard graph.nodes.count < Self.maxNodesPerGraph else {
-        return await reject(
-          "this graph already has \(graph.nodes.count) loops (limit \(Self.maxNodesPerGraph))",
-          broadcastErrors: broadcastErrors)
+      if let refusal = refusalOfMoreLoops(byLoop: draft.createdBy != nil) {
+        return await reject(refusal, broadcastErrors: broadcastErrors)
       }
       if draft.loopType == .composite && subGraphDepth >= Self.maxSubGraphDepth {
         return await reject(
@@ -2411,6 +2508,12 @@ public actor GraphStore {
     var changed = false
     for node in graph.nodes where readsPresence(of: node) && !work.isClosed {
       guard let reading = await presenceReading(of: node) else { continue }
+      // Twice in a row: between two ends a session is there for a moment as well.
+      if Self.isLive(reading), Self.isLive(graph.nodes[id: node.id]?.presence),
+        endStartTrouble(node.id)
+      {
+        changed = true
+      }
       guard graph.nodes[id: node.id]?.presence != reading else { continue }
       graph.nodes[id: node.id]?.presence = reading
       changed = true
@@ -2427,6 +2530,11 @@ public actor GraphStore {
     }
     if refreshActiveDependents() { changed = true }
     return changed
+  }
+
+  private static func isLive(_ reading: PresenceReading?) -> Bool {
+    guard let reading, reading.exitCode == nil else { return false }
+    return reading.presence != .absent && reading.presence != .unknown
   }
 
   private func readsPresence(of node: LoopNode) -> Bool {
@@ -3724,11 +3832,13 @@ public actor GraphStore {
   }
 
   private func prepareImport(_ request: GraphImportRequest) -> PreparedImport {
-    let arriving = request.snapshot.nodes.count
-    guard graph.nodes.count + arriving <= Self.maxNodesPerGraph else {
+    let arriving = request.snapshot.nodes.filter { !$0.isResolved }.count
+    let unfinished = unfinishedLoops
+    guard arriving == 0 || unfinished + arriving <= Self.maxUnfinishedLoops else {
       return .rejected(
-        "import refused: \(arriving) arriving loops would exceed this graph's limit "
-          + "of \(Self.maxNodesPerGraph) (currently \(graph.nodes.count))")
+        "import refused: \(arriving) arriving unfinished loops would exceed this graph's limit "
+          + "of \(Self.maxUnfinishedLoops) (currently \(unfinished)). "
+          + "Stop or remove some first; finished loops do not count")
     }
     if let parent = request.asChildOf, graph.nodes[id: parent] == nil {
       return .rejected("import refused: no loop \(parent) in this graph to import under")
@@ -4203,9 +4313,9 @@ public actor GraphStore {
       case .spawn:
         graph.edges[id: edge.id]?.fireCount += 1
         if let targetProject = edge.spawnTargetProjectPath {
-          spawnIntoProject(targetProject, templateID: edge.to)
+          spawnIntoProject(targetProject, templateID: edge.to, from: edge.from)
         } else {
-          spawnInstance(of: edge.to)
+          spawnInstance(of: edge.to, through: edge.id)
         }
         continue
       case .handoff:
@@ -4254,8 +4364,17 @@ public actor GraphStore {
   /// unit of work, not a new participant in the template's relationships — wiring its
   /// edges up too would make every spawn multiply the graph's structure rather than just
   /// its work.
-  private func spawnInstance(of templateID: UUID) {
+  private func spawnInstance(of templateID: UUID, through edgeID: UUID) {
     guard let template = graph.nodes[id: templateID] else { return }
+    let refusal = refusalOfMoreLoops(byLoop: true)
+    graph.edges[id: edgeID]?.spawnRefusal = refusal
+    if let refusal {
+      if let source = graph.edges[id: edgeID]?.from {
+        recordMemory(source, "did not start another \(template.title): \(refusal)")
+      }
+      DaemonLog.shared.record("spawn-refused", [("edge", edgeID.uuidString), ("reason", refusal)])
+      return
+    }
     let isComposite = template.loopType == .composite
     let instance = LoopNode(
       title: Self.instanceTitle(for: template, existing: graph.nodes.map(\.title)),
@@ -4300,7 +4419,7 @@ public actor GraphStore {
   /// than a `LoopNode` matters: the receiving graph mints its own id and applies its own
   /// validation, so a spawn can't smuggle in a node the target graph would have refused
   /// to create itself.
-  private func spawnIntoProject(_ projectPath: String, templateID: UUID) {
+  private func spawnIntoProject(_ projectPath: String, templateID: UUID, from source: UUID) {
     guard let template = graph.nodes[id: templateID], let onSpawnIntoProject else { return }
     onSpawnIntoProject(
       projectPath,
@@ -4316,7 +4435,25 @@ public actor GraphStore {
         worktree: template.worktreeBinding,
         // The routine travels with the draft; without it the receiving project would
         // get an empty composite that looks right and does nothing.
-        subGraph: template.subGraph))
+        subGraph: template.subGraph,
+        createdBy: source))
+  }
+
+  private var unfinishedLoops: Int { graph.nodes.filter { !$0.isResolved }.count }
+
+  private func refusalOfMoreLoops(byLoop: Bool) -> String? {
+    let unfinished = unfinishedLoops
+    if unfinished >= Self.maxUnfinishedLoops {
+      return "this graph already has \(unfinished) unfinished loops "
+        + "(limit \(Self.maxUnfinishedLoops)). Stop or remove some first; "
+        + "finished loops do not count"
+    }
+    if byLoop, graph.nodes.count >= Self.maxLoopsAddedByLoops {
+      return "this graph already has \(graph.nodes.count) loops with the finished ones, and a loop "
+        + "may add more only below \(Self.maxLoopsAddedByLoops). "
+        + "Remove finished ones first; a person can still add loops"
+    }
+    return nil
   }
 
   /// "Triage2", "Triage3" — a spawned instance needs to be tellable apart from its
@@ -6194,6 +6331,7 @@ public actor GraphStore {
     graph.nodes[id: nodeID]?.state = state
     if state != .stalled { graph.nodes[id: nodeID]?.stallReason = nil }
     if state != .succeeded && state != .failed { graph.nodes[id: nodeID]?.resolution = nil }
+    if graph.nodes[id: nodeID]?.isResolved == true { endStartTrouble(nodeID) }
     if graph.nodes[id: nodeID]?.isResolved == false {
       resolvedSessionEnders.removeValue(forKey: nodeID)?.cancel()
       sessionEndCandidates.remove(nodeID)
@@ -6327,7 +6465,7 @@ public actor GraphStore {
         armGoalPoller(for: node)
       }
       if !node.isResolved { armHeartbeat(for: node) }
-      ensureSession(node)
+      ensureSessionInTurn(node)
     }
     if reconciledTitles || clearedExpiredHold { await broadcast() }
     await broadcastIfTemplatesRefreshed()
@@ -6379,13 +6517,13 @@ public actor GraphStore {
   private func ensureUnattendedNodesAlive() async {
     for node in graph.nodes
     where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
-      ensureSession(node)
+      ensureSessionInTurn(node)
     }
     // The children `pilotComposite` started live on the composite's sub-graph, not in
     // `graph.nodes`, and a reboot kills their sessions just the same.
     for child in Self.childrenOfRunningComposites(in: graph.nodes)
     where child.runsUnattended && !child.isResolved {
-      ensureSession(child)
+      ensureSessionInTurn(child)
     }
     let interrupted = graph.nodesAtAnyDepth.compactMap(Self.rebootRestore)
     if let onRestoreRebootedSessions, !interrupted.isEmpty {
@@ -6607,7 +6745,7 @@ public actor GraphStore {
     guard let channel = connections[connectionID] else { return false }
     do {
       if case .v1 = channel.mode, let encodedV1 {
-        try await channel.sendEncodedV1Event(encodedV1)
+        try await channel.sendEncodedV1Event(encodedV1, supersedingKey: supersedingKey(of: event))
       } else if let envelope {
         try await channel.sendEvent(envelope: envelope)
       } else {
@@ -6618,6 +6756,14 @@ public actor GraphStore {
       evictConnection(connectionID)
       return false
     }
+  }
+
+  /// A snapshot holds the whole graph, so one that still waits has nothing left to say once a
+  /// newer one follows. Per graph, as one connection can have several projects open. Clients
+  /// with numbered events get all of them, or their numbers would have gaps.
+  private func supersedingKey(of event: DaemonEvent) -> String? {
+    guard case .graphChanged(let graph) = event else { return nil }
+    return "graphChanged:\(graph.id)"
   }
 
   public final class GoalEvaluationCache: @unchecked Sendable {

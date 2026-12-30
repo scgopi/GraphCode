@@ -351,7 +351,7 @@ struct RebootRecoveryTests {
   // MARK: - The resume verdict
 
   @Test
-  func aConversationIsCondemnedOnlyByAResumeThatRanAndDiedTwice() {
+  func onlyAResumeThatRanCountsAsDead() {
     typealias Launcher = ZmxSessionLauncher
     let ended = Launcher.SessionTaskState.exited(exitCode: 1)
     #expect(Launcher.resumeRanAndDied(launched: true, state: ended))
@@ -365,8 +365,9 @@ struct RebootRecoveryTests {
     #expect(Launcher.resumeVerdict(state: .alive, attempt: 1, deaths: 0) == .took)
     #expect(Launcher.resumeVerdict(state: ended, attempt: 1, deaths: 1) == .retry)
     #expect(Launcher.resumeVerdict(state: ended, attempt: 2, deaths: 1) == .retry)
-    #expect(Launcher.resumeVerdict(state: ended, attempt: 2, deaths: 2) == .dead)
-    #expect(Launcher.resumeVerdict(state: ended, attempt: 3, deaths: 1) == .notStarted)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 2, deaths: 2) == .retry)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 4, deaths: 4) == .failing)
+    #expect(Launcher.resumeVerdict(state: ended, attempt: 4, deaths: 1) == .notStarted)
     #expect(Launcher.resumeVerdict(state: .absent, attempt: 3, deaths: 0) == .notStarted)
   }
 

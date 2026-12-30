@@ -34,6 +34,12 @@ export interface AgyStandIn {
   /** Whether it ends at a start with its command sandbox. */
   breaksInAuto?: boolean;
   models?: { value: string; name: string }[];
+  /** How long it takes to say what is left of the plan. */
+  usageMs?: number;
+  /** Whether it goes on after a cancel, and never answers. */
+  ignoresCancel?: boolean;
+  /** Whether it answers a cancel and nothing after that. */
+  hangsAfterCancel?: boolean;
   /** Whether the hook does not run before the model is asked. */
   isSilent?: boolean;
   usage?: string;
@@ -79,6 +85,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
     { value: "claude-opus-5-5", name: "Claude Opus" },
   ];
   values.model = models[0]?.value ?? "none";
+  let isHanging = false;
   let counter = 0;
   let steps = 0;
   let turns = 0;
@@ -103,6 +110,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   const run = async (session: string, text: string) => {
     const cwd = cwds[session]!;
     const update = (value: object) => send({ method: "session/update", params: { sessionId: session, update: value } });
+    if (text === "/usage" && setup.usageMs) await new Promise((resolve) => setTimeout(resolve, setup.usageMs));
     if (text === "/usage") return void update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: setup.usage ?? "" } });
     if (text === "/compact") return;
     const [, hooksFile] = /^hooks:\n\s+- (.*)$/m.exec(agentIn(cwd)) ?? [];
@@ -161,8 +169,9 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   createInterface({ input: process.stdin }).on("line", (line) => {
     const { id, method, params, result } = JSON.parse(line);
     log({ method, params, result });
+    if (isHanging) return;
     if (!method) return waiting.get(id)?.(result);
-    if (method === "session/cancel") return void cancelled.add(params.sessionId);
+    if (method === "session/cancel") return void (setup.ignoresCancel || cancelled.add(params.sessionId));
     if (setup.refuses?.[method]) return send({ id, error: setup.refuses[method] });
     const opened = (sessionId: string) => {
       cwds[sessionId] = params.cwd;
@@ -198,7 +207,10 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
           }, 100);
         }
         busy.add(sessionId);
-        run(sessionId, prompt[0].text).finally(() => busy.delete(sessionId)).then(
+        run(sessionId, prompt[0].text).finally(() => {
+          busy.delete(sessionId);
+          if (setup.hangsAfterCancel && cancelled.has(sessionId)) isHanging = true;
+        }).then(
           () => send({ id, result: { stopReason: cancelled.delete(sessionId) ? "cancelled" : "end_turn", usage: { inputTokens: 5, cachedReadTokens: 3, cachedWriteTokens: 1, outputTokens: 3 } } }),
           (error) => send({ id, error: { code: -32603, message: error.message } }),
         );

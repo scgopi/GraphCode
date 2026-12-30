@@ -61,7 +61,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       ...options,
       baseDirectory: home,
       useLoggedInUser: false,
-      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" },
+      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) },
     });
     const { createSession, resumeSession } = real;
     real.createSession = (config) => createSession.call(real, { ...config, provider, ...(organisation ? { managedSettings: organisation } : {}) });
@@ -75,7 +75,7 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
 }
 
 /** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */
-function withoutKeychain(home: string): string {
+export function withoutKeychain(home: string): string {
   if (process.platform !== "darwin") return copilotRuntime()!;
   const program = join(home, "copilot-runtime");
   const closed = ["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd", "com.apple.security.agent"].map((name) => `(global-name "${name}")`).join(" ");

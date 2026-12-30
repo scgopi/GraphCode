@@ -1715,3 +1715,27 @@ describe("who starts a turn", () => {
     await expect(agy().engine.ask()).rejects.toThrow("only what you ask it");
   });
 });
+
+describe("a conversation Antigravity lost", () => {
+  const resumed = async (refusal: { code: number; message: string }) => {
+    const before = await said(agy({ turn: ({ say }) => say("ok") }), "the word is heron");
+    await before.runtime.close();
+    return said(agy({ turn: ({ say }) => say("ok"), refuses: { "session/resume": refusal } }, undefined, { cwd: before.cwd, stateDir: before.stateDir, resume: "session-1" }), "and now?");
+  };
+
+  test.each([
+    { code: -32002, message: "Resource not found" },
+    { code: -32603, message: "Session not found: session-1" },
+  ])("goes on in a new one that is told what was said: %o", async (refusal) => {
+    const c = await resumed(refusal);
+    expect(c.of("failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
+    expect(c.of("sessionStarted").at(-1)).toMatchObject({ conversationID: "session-1", resumed: false });
+    expect(c.messages().at(-1)).toContain("the word is heron");
+  });
+
+  test("a sign-in that ran out leaves the conversation as it is", async () => {
+    const c = await resumed({ code: -32000, message: "Authentication required" });
+    expect(c.of("failure").at(-1)?.message).toContain("Authentication required");
+    expect(c.sent("session/new")).toEqual([]);
+  });
+});

@@ -27,11 +27,13 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   var account: Set<String>?
   /// Those that came into that list not long ago.
   var newModels: Set<String> = []
+  /// Models the provider named and this account cannot use.
+  var unavailable: [NodModel] = []
 
   /// What a host offers. This Mac's programs and sign-ins say nothing about it.
   static var onHost: NodEngineOffer {
     NodEngineOffer(
-      engine: .copilotSDK, status: .signedIn, models: NodModelCatalog.models(for: .copilotSDK))
+      engine: .copilotSDK, status: .signedIn, models: NodModelCatalog.allCopilotModels)
   }
 
   var id: NodEngine { engine }
@@ -118,8 +120,11 @@ enum NodEngineOffers {
           models: NodModelCatalog.models(for: engine),
           plan: engine == .copilotSDK ? copilotPlan : [],
           account: engine == .copilotSDK
-            ? NodModelCatalog.account(NodModelCatalog.discoveredCopilotModels) : nil,
-          newModels: engine == .copilotSDK ? newCopilotModels : [])
+            ? NodModelCatalog.account(
+              NodModelCatalog.discoveredCopilotModels,
+              switchedOff: NodModelCatalog.unavailableCopilotModels) : nil,
+          newModels: engine == .copilotSDK ? newCopilotModels : [],
+          unavailable: engine == .copilotSDK ? NodModelCatalog.unavailableCopilotModels : [])
       }
       guard let program = programs[engine] else {
         return NodEngineOffer(engine: engine, status: isAsked ? .failed : .loading, models: [])

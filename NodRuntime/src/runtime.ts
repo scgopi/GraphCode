@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import { ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -28,7 +28,7 @@ import { eachRecord } from "./logLines";
 import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { program } from "./program";
-import { stopProcessesSince } from "./processes";
+import { hasNewWork, runningBelow, stopProcessesSince } from "./processes";
 import {
   ADDED_COMMANDS,
   efforts,
@@ -54,6 +54,8 @@ import { carryOnText, type Current, holdsSigned, isMail, needNames, type Pending
 import { changedLines, EditClaims, type Claim } from "./editClaims";
 import { sideChatNote, type NodBrief } from "./brief";
 import type { NodSettings } from "./settings";
+import type { StartTimes } from "./startTimes";
+import { engineNames } from "./transcript";
 import { MailStarts, type MailState } from "./mailStarts";
 import { openTemporaryFolder } from "./temporaryFolder";
 import { describeTool } from "./tools";
@@ -101,6 +103,11 @@ export interface RuntimeOptions {
   claimWaitMs?: number;
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
   mcpServers?: Record<string, ProjectMcpServer>;
+  times?: StartTimes;
+  /** Set while the login shell may still say something else, for `renewEngine`. */
+  mayRenew?: boolean;
+  /** After how long the chat says what it waits for. */
+  longMs?: number;
 }
 
 interface Plan {
@@ -130,6 +137,7 @@ const APPROVALS_MS = 10_000;
 const MOST_TEXT = 64_000;
 const MOST_PICTURES = 10;
 const APPROVALS_LOOK_MS = 500;
+const LONG_MS = 3000;
 const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and you will remember nothing of it but what you write now. Write what is needed to carry on: the goal, what was decided and why, what is done, what is left, and the files that matter. Use no tools. Write only the summary.`;
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
@@ -223,6 +231,10 @@ export class NodRuntime {
   /** The provider took Auto and still has it. */
   private providerIsAuto = false;
   private approvalsChange = 0;
+  private isAnswered = false;
+  /** What ran before the first tool step. */
+  private before?: Promise<Set<number> | undefined>;
+  private renewal?: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined;
   private knownToHoldOwnFolder?: boolean;
   private toldAboutApprovals?: string;
   private pickedLevel?: NodEffort;
@@ -230,6 +242,8 @@ export class NodRuntime {
   /** Undefined until the engine says. */
   private levels?: NodEffort[];
   private settling?: Promise<void>;
+  /** The first message waits for this one: the person's settings may not be what the chat started with. */
+  private shell?: Promise<void>;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
   private readonly putAwayServers = new Set<string>();
@@ -318,19 +332,30 @@ export class NodRuntime {
   }
 
   async start(firstPrompt?: string): Promise<void> {
+    try {
+      await this.open(firstPrompt, false);
+    } catch (error) {
+      if (!this.options.resume || !isUnknownConversation(error, this.options.resume)) throw error;
+      await this.options.engine.close().catch(() => {});
+      await this.open(firstPrompt, true);
+    }
+  }
+
+  /** `isGone`: the provider has lost the conversation. What was said is in the log, and is told to the next one. */
+  private async open(firstPrompt: string | undefined, isGone: boolean): Promise<void> {
     const { engine, log, presence, nodeID, cwd } = this.options;
     const { sideChat } = this.options;
     const past = readPast(log.path);
     this.turn = past.lastTurn;
     // A conversation belongs to the engine it was had with. Another one is told what was said.
-    const isForeign = Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind;
+    const isForeign = isGone || (Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind);
     const resume = isForeign ? undefined : this.options.resume;
     const inherit = this.options.resume ? undefined : this.options.inherit;
     const kept: Kept = this.options.resume ? this.kept() : {};
-    if (isForeign) kept.model = undefined;
+    if (isForeign && !isGone) kept.model = undefined;
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
-    this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
@@ -369,10 +394,12 @@ export class NodRuntime {
         approvals: this.approvalsNow.wanted,
       });
     };
-    const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
+    const opened = this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
+    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
     this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
+    this.options.times?.mark("programUp");
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -397,6 +424,9 @@ export class NodRuntime {
       program,
       instructions: this.instructions,
     });
+    if (isGone && said) {
+      log.append({ type: "failure", kind: "engineError", message: "The provider no longer has the conversation of this chat, so Nod started a new one and told it what was said here." });
+    }
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
     void this.settleLevel();
@@ -590,6 +620,84 @@ export class NodRuntime {
 
   private refuseWhileWorking(): void {
     if (this.busy || this.running || (this.queue.length > 0 && !this.paused)) throw new Error("Nod is still working. Stop it first.");
+  }
+
+  /** Called before the start. The program starts meanwhile, so most chats lose no time by it. */
+  holdFirstTurn(answered: Promise<unknown>, mostMs: number, hasKeys = true): void {
+    if (mostMs <= 0) return;
+    const said = mostMs > (this.options.longMs ?? LONG_MS) ? this.sayIfLong("Waiting for your login shell") : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        if (this.opening && !this.closed) this.options.log.append({ type: "activity", line: `Your login shell has not answered yet. Until it does, this chat runs ${hasKeys ? "with the settings and keys it gave before" : "without the keys it sets"}` });
+        resolve();
+      }, mostMs);
+    });
+    this.shell = Promise.race([answered, tooLong]).then(() => {
+      clearTimeout(timer);
+      said?.();
+      this.shell = undefined;
+    });
+  }
+
+  /**
+   * The provider's program starts again with other variables, once no turn runs. `take` changes
+   * those of this process and is called only then: what Nod checks a command against has to be
+   * what the program runs it with.
+   */
+  async renewEngine(take: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined): Promise<void> {
+    this.renewal = take;
+    if (!this.started || this.busy || this.running || this.closed || (this.queue.length > 0 && !this.paused)) return;
+    await this.alone(() => this.renewNow());
+    this.pump();
+  }
+
+  private async renewNow(): Promise<void> {
+    const { engine, log } = this.options;
+    const take = this.renewal;
+    if (!take) return;
+    // A command left running in the background would end with the program.
+    if (this.before && (await hasNewWork(await this.before))) return;
+    const changed = take();
+    this.renewal = undefined;
+    if (!changed || !engine.renew) return;
+    try {
+      const session = await engine.renew(changed.mcpServers);
+      if (session) this.adopt(session, false);
+    } catch (error) {
+      this.renewal = () => changed;
+      log.append({ type: "failure", kind: "engineError", message: errorMessage(error) });
+    }
+  }
+
+  private awaitAnswer(turn: number): void {
+    const { times } = this.options;
+    times?.mark("firstMessageOut");
+    if (this.options.mayRenew) this.before = runningBelow();
+    const stop = this.sayIfLong(`Waiting for the first answer · turn ${turn}`);
+    let isFirst = true;
+    this.answerCame = (by) => {
+      if (stop()) this.options.log.append({ type: "activity", line: `Answering · turn ${turn}` });
+      // Tool servers may start this late. After a tool step it could be a command.
+      if (isFirst && by !== "tool" && by !== undefined && this.before) this.before = runningBelow();
+      isFirst = false;
+      if (by === "text") times?.mark("firstText");
+    };
+  }
+
+  /** Names what a chat waits for, once that takes so long that a person asks. */
+  private sayIfLong(line: string): () => boolean {
+    let isSaid = false;
+    const timer = setTimeout(() => {
+      isSaid = true;
+      this.options.log.append({ type: "activity", line });
+    }, this.options.longMs ?? LONG_MS);
+    return () => {
+      clearTimeout(timer);
+      const wasSaid = isSaid;
+      isSaid = false;
+      return wasSaid;
+    };
   }
 
   /** Holds back the queue while the conversation itself is being changed. */
@@ -924,10 +1032,11 @@ export class NodRuntime {
       // A message being changed keeps its place, so what is behind it waits too.
       while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
-        if (this.settling) {
+        const waitsFor = this.settling ?? this.shell;
+        if (waitsFor) {
           const first = this.queue[0]!;
           this.opening = first;
-          await Promise.race([this.settling, this.closing.promise]);
+          await Promise.race([waitsFor, this.closing.promise]);
           if (!this.opening) stopped = first;
           continue;
         }
@@ -935,6 +1044,7 @@ export class NodRuntime {
         await this.runTurn(next, next === stopped);
       }
       this.running = undefined;
+      if (this.renewal) void this.renewEngine(this.renewal);
       if (!this.closed) void this.options.presence.presence(this.openPlan ? "awaitingInput" : "idle");
       for (const resolve of this.idleWaiters.splice(0)) resolve();
     })();
@@ -961,6 +1071,7 @@ export class NodRuntime {
     if (isStartedByMail) this.forPerson.push(pending);
     else this.current = { turn, message: { ...pending }, costBaseline: this.runCostBaseline };
     // Before the turn is logged: a new session closes the open turn, and a logged turn may have reached the engine.
+    await this.renewNow();
     if (engine.wake) await this.wakeEngine();
     const approvalProblem = await this.matchApprovals(true);
     if (this.closed) return;
@@ -1002,11 +1113,14 @@ export class NodRuntime {
     // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
+      if (isSent && !this.isAnswered) this.awaitAnswer(turn);
       result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await engine.runTurn(text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments, this.callbacks(turn));
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
       clearInterval(watch);
+      this.answerCame();
+      this.isAnswered ||= isSent;
     }
     if (isSent && result.failure) this.keepDelivered();
     // What ends this process often ends its engine a moment earlier, and that is no failure.
@@ -1131,11 +1245,17 @@ export class NodRuntime {
     }
   }
 
+  private answerCame = (_by?: "text" | "thinking" | "tool") => {};
+
   private callbacks(turn: number): TurnCallbacks {
     const { log, presence } = this.options;
     return {
-      text: (messageID, delta, final) => log.append({ type: "assistantText", turn, messageID, delta, final }),
+      text: (messageID, delta, final) => {
+        this.answerCame("text");
+        log.append({ type: "assistantText", turn, messageID, delta, final });
+      },
       toolCall: (callID, tool, input) => {
+        this.answerCame("tool");
         if (this.isQuiet(tool)) {
           this.quietCalls.add(callID);
           this.checklist.call(callID, tool, input);
@@ -1164,6 +1284,7 @@ export class NodRuntime {
         }
       },
       thinking: (thinkingID, delta, final) => {
+        this.answerCame("thinking");
         const since = this.thinkingSince.get(thinkingID) ?? Date.now();
         this.thinkingSince.set(thinkingID, since);
         if (final) this.thinkingSince.delete(thinkingID);
@@ -1580,7 +1701,10 @@ export class NodRuntime {
 
   private async askQuestions(questions: NodQuestion[], turn: number): Promise<QuestionReply> {
     const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
-    if (this.unattended) return { message: `Nobody is here to answer. ${decide}` };
+    if (this.unattended) {
+      if (questions.length > 0) this.options.log.append({ type: "questionResolved", askID: this.nextAskID("q"), answers: [], turn, unasked: questions });
+      return { message: `Nobody is here to answer. ${decide}` };
+    }
     if (questions.length === 0) return { message: decide };
     const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });
@@ -1910,4 +2034,8 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isUnknownConversation(error: unknown, conversationID: string): boolean {
+  return error instanceof ConversationLost || (error instanceof Error && error.message.includes(`Session not found: ${conversationID}`));
 }

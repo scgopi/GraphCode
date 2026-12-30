@@ -337,7 +337,11 @@ struct LoopWorkspaceRail: View {
   /// What has to be true for the handoff to happen, plus whether it already has — a row
   /// that only said "On success" would leave you wondering every time whether it went.
   private func condition(_ edge: LoopEdge) -> String {
-    edge.fired ? "\(edge.condition.displayName.lowercased()) · fired" : edge.condition.displayName
+    if edge.spawnRefusal != nil {
+      return "\(edge.condition.displayName.lowercased()) · not started"
+    }
+    return edge.fired
+      ? "\(edge.condition.displayName.lowercased()) · fired" : edge.condition.displayName
   }
 
   private var footer: some View {

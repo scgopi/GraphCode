@@ -90,7 +90,12 @@ public struct NodModelDesk {
           problem: problem(with: engine, for: loopType), isSignedIn: signIns[engine],
           models: NodModelCatalog.models(for: engine).map {
             .init(id: $0.id, name: $0.displayName, levels: $0.levels?.map(\.rawValue))
-          })
+          },
+          switchedOff: engine == .copilotSDK
+            ? NodModelCatalog.unavailableCopilotModels.map {
+              .init(id: $0.id, name: $0.displayName)
+            }
+            : nil)
       }, pick: nil, refusal: nil, warnings: [])
     guard let wish else { return answer }
     do {
@@ -140,7 +145,9 @@ public struct NodModelDesk {
       warnings.append("whether \(engine.displayName) is signed in is not known here")
     }
     if engine == .copilotSDK,
-      let account = NodModelCatalog.account(NodModelCatalog.discoveredCopilotModels),
+      let account = NodModelCatalog.account(
+        NodModelCatalog.discoveredCopilotModels,
+        switchedOff: NodModelCatalog.unavailableCopilotModels),
       !account.contains(model.id), model.id != "auto"
     {
       warnings.append("your Copilot account did not list \(model.id) when it was last asked")
@@ -161,6 +168,10 @@ public struct NodModelDesk {
     }
     if let model = NodModelCatalog.model(id: id, engine: engine) { return model }
     let ids = NodModelCatalog.models(for: engine).map(\.id).joined(separator: ", ")
+    if NodModelCatalog.unavailableModel(id: id, engine: engine) != nil {
+      throw Refusal(
+        reason: "\(id) is switched off for your Copilot account. Possible: \(ids)")
+    }
     var reason = "\(engine.displayName) has no model \(id) here. Possible: \(ids)"
     let owners = engines.filter { $0 != engine && NodModelCatalog.model(id: id, engine: $0) != nil }
     if !owners.isEmpty {

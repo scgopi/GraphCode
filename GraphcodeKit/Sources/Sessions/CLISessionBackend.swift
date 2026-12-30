@@ -329,7 +329,15 @@ extension CLISessionBackend {
   /// spawning. Routing through `backend(for:)` is what makes a node's chosen backend
   /// mean something at runtime rather than only in the picker.
   public static let ensureSession: @Sendable (LoopNode, String?) -> Void = { node, path in
-    detached.run(path) { await backend(for: node).launch(node, path) }
+    // A start on another machine opens its terminal there, and may wait long for the machine.
+    let isRemote = path.flatMap(RemoteProjectLocation.parse(projectPath:)) != nil
+    let isStillWanted = isRemote ? nil : LaunchTurns.isStillWanted
+    detached.run(path) {
+      guard let isStillWanted else { return await backend(for: node).launch(node, path) }
+      await LaunchTurns.shared.run(if: isStillWanted) {
+        await backend(for: node).launch(node, path)
+      }
+    }
   }
 
   public static let restoreRebootedSessions: @Sendable ([LoopNode], String) async -> Void = {
@@ -340,7 +348,8 @@ extension CLISessionBackend {
   static let recoverSession:
     @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome = {
       node, path, resumeOnly in
-      await ZmxSessionLauncher.start(node, projectPath: path, resumeOnly: resumeOnly)
+      await ZmxSessionLauncher.start(
+        node, projectPath: path, resumeOnly: resumeOnly, isPatient: false)
     }
 
   public static let terminateSession: @Sendable (LoopNode, String?) -> Void = { node, path in

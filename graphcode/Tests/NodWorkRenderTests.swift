@@ -389,6 +389,12 @@ extension NodWorkRenderTests {
     answered.question("q2", turn: 1, [("And?", false, ["x"])])
     answered.endTurn(1)
     try await render("answered", width: 940, height: 560, pane(answered))
+    var alone = NodLog.working
+    alone.tool("a", turn: 1, tool: "Bash", title: "ls")
+    alone.unasked("q1", turn: 1, ["Red or blue?", "Which file should the new colour go into?"])
+    alone.say("I chose Blue.", turn: 1, id: "m1")
+    alone.endTurn(1)
+    try await render("unasked", width: 940, height: 420, pane(alone))
   }
 
   @Test

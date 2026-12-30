@@ -15,3 +15,10 @@ test("the first line names the engine that runs", () => {
     "● Nod · m via OpenCode",
   ]);
 });
+
+test("a question nobody was asked says so, and is not one to answer", () => {
+  let text = "";
+  const questions = [{ id: "q1", text: "Which?", multiple: false, options: [{ label: "A" }] }];
+  new Transcript((more) => (text += more)).render({ v: 1, seq: 1, at: "", type: "questionResolved", askID: "q-1", answers: [], turn: 1, unasked: questions });
+  expect(text.trim()).toBe("? Which? — Nobody was asked, Nod decides.");
+});

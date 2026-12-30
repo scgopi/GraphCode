@@ -448,11 +448,24 @@ describe("a turn", () => {
     expect(c.sent("turn/start").at(-1)).toMatchObject({ threadId: "fork-2" });
   });
 
-  test("a conversation Codex lost is said, not begun anew in silence", async () => {
-    const c = codex({ refuses: { "thread/resume": "no rollout found for thread id x" } }, {}, { resume: "x" });
-    writeFileSync(join(c.stateDir, "events.jsonl"), JSON.stringify({ v: 1, seq: 1, at: "2026-01-01T00:00:00Z", type: "turnEnded", turn: 1, filesChanged: 0, added: 0, removed: 0, summary: "", mark: "beginning", endMark: "turn-9" }) + "\n");
-    await said(c);
-    expect(c.of("failure")[0]?.message).toContain("no rollout found");
+  test("a conversation Codex lost goes on in a new one, and the chat says so", async () => {
+    const before = await said(codex(), "the word is heron");
+    await before.runtime.close();
+    const c = codex({ refuses: { "thread/resume": "no rollout found for thread id thread-1" } }, {}, { cwd: before.cwd, stateDir: before.stateDir, resume: "thread-1" });
+    await said(c, "and now?");
+    expect(c.of("failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
+    expect(c.sent("thread/start").length).toBe(1);
+    expect(c.of("sessionStarted").at(-1)).toMatchObject({ resumed: false });
+    expect(JSON.stringify(c.sent("turn/start").at(-1))).toContain("the word is heron");
+    expect(c.of("turnEnded").length).toBeGreaterThan(0);
+  });
+
+  test("any other refusal leaves the conversation as it is", async () => {
+    const before = await said(codex(), "the word is heron");
+    await before.runtime.close();
+    const c = codex({ refuses: { "thread/resume": "the disk is full" } }, {}, { cwd: before.cwd, stateDir: before.stateDir, resume: "thread-1" });
+    await said(c, "and now?");
+    expect(c.of("failure").at(-1)?.message).toContain("the disk is full");
     expect(c.sent("thread/start")).toEqual([]);
   });
 

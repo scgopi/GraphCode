@@ -248,7 +248,7 @@ struct RemoteCLIShimTests {
             event =
               wish?.model == "too-old"
               ? .errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
-              : .nodModels(NodModelChoiceTests.desk().answer(wish))
+              : .nodModels(NodModelChoiceTests.answerWithOneSwitchedOff(wish))
           default:
             var answer = graph.wireSnapshot()
             if case .graphCommand = command { answer.waitsForHost = waitsForHost }
@@ -337,7 +337,9 @@ extension RemoteCLIShimTests {
   @Test
   func theModelsReadAsInTheSwiftCommandLine() throws {
     let run = try runShim(["models", Self.project])
-    #expect(run.stdout == GraphcodeCommand.render(NodModelChoiceTests.desk().answer(nil)) + "\n")
+    #expect(
+      run.stdout == GraphcodeCommand.render(NodModelChoiceTests.answerWithOneSwitchedOff()) + "\n")
+    #expect(run.stdout.contains("  o-off  (switched off for your account)\n"))
   }
 }
 
