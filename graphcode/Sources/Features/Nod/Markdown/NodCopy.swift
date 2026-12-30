@@ -47,8 +47,11 @@ struct NodCopy {
 
 @MainActor
 enum NodClipboard {
+  /// Tests put one of their own here.
+  static var board = NSPasteboard.general
+
   static func copy(_ text: String) { copy(NodCopy(text)) }
-  static func copy(_ copy: NodCopy) { copy.write(to: .general) }
+  static func copy(_ copy: NodCopy) { copy.write(to: board) }
 }
 
 extension NSAttributedString {

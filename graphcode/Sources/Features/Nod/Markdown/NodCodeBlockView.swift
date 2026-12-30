@@ -217,6 +217,7 @@ struct NodCodeText: NSViewRepresentable {
   func updateNSView(_ scroll: NodSidewaysScrollView, context: Context) {
     guard let view = scroll.documentView as? NodTextView else { return }
     view.set(text)
+    view.share(context.environment.nodSelected)
     view.marks = context.environment.nodMarks
     view.links = links
     scroll.isWrapped = isWrapped

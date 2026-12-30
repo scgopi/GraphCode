@@ -2,6 +2,8 @@ import Foundation
 
 #if canImport(Darwin)
   import Darwin
+#elseif canImport(Glibc)
+  import Glibc
 #endif
 
 /// The name the installed Nod gives itself, asked once for each file.
@@ -32,6 +34,8 @@ public actor NodInstalledProgram {
 }
 
 /// Puts a chat that was open during an update on the installed Nod, once nothing is lost by it.
+/// A Nod that `renews` does it itself before each turn, and is only asked here when it is idle.
+/// An earlier one is ended and started again.
 /// graphcoded proves who asks for the person's plan by the file a program was started from, and
 /// an update replaces that file: an earlier Nod is refused from then on.
 public actor NodRenewal {
@@ -63,16 +67,23 @@ public actor NodRenewal {
       NodRenewal.runsCommand(below: $0, $1)
     }
     var isShortOfMemory: @Sendable () -> Bool = { NodRenewal.isShortOfMemory }
-    var sayNotBack: @Sendable (UUID) -> Void = {
-      NodRenewal.sayNotBack(in: NodRuntimeLocator.eventsFile(forNodeID: $0))
+    var ask: @Sendable (UUID) async -> Bool = {
+      if case .success = await NodControlClient.send(.renew, toNodeID: $0) { true } else { false }
     }
+    var now: @Sendable () -> Date = { Date() }
     var pause: Duration = .seconds(1)
   }
 
   private let hands: Hands
-  /// What was tried, by the program that was to come. A chat that did not come back is left
-  /// alone until the next update.
-  private var tried: [UUID: String] = [:]
+  private struct Try {
+    var installed: String
+    var at: Date
+    var outcome: String
+  }
+
+  static let secondsUntilNextTry: TimeInterval = 600
+
+  private var tried: [UUID: Try] = [:]
   private var underWay: [UUID: Task<Bool, Never>] = [:]
 
   init(hands: Hands = Hands()) { self.hands = hands }
@@ -98,13 +109,17 @@ public actor NodRenewal {
   private func attempt(
     _ nodeID: UUID, _ reason: Reason, _ restart: @Sendable () async -> Bool
   ) async -> Bool {
-    guard let installed = await hands.installed(), tried[nodeID] != installed,
-      isDue(nodeID, installed, reason), !hands.isShortOfMemory(),
-      let earlier = hands.process(nodeID), !hands.runsCommand(earlier, hands.chat(nodeID).fold),
+    guard let installed = await hands.installed(), mayTry(nodeID, installed),
+      isDue(nodeID, installed, reason), !hands.isShortOfMemory()
+    else { return false }
+    if hands.chat(nodeID).fold.session?.renews == true {
+      return reason == .update ? await askToRenew(nodeID, installed) : false
+    }
+    guard let earlier = hands.process(nodeID),
+      !hands.runsCommand(earlier, hands.chat(nodeID).fold),
       // A turn may have begun since.
       isDue(nodeID, installed, reason)
     else { return false }
-    tried[nodeID] = installed
     let isGone = await restart()
     var isBack = false
     // A message holds up the commands of its project.
@@ -113,14 +128,36 @@ public actor NodRenewal {
       try? await Task.sleep(for: hands.pause)
       isBack = hands.process(nodeID).map { $0 != earlier } ?? false
     }
-    if isGone, !isBack, reason == .update { hands.sayNotBack(nodeID) }
+    note(nodeID, installed, reason, isBack ? "renewed" : isGone ? "not-back" : "would-not-end")
+    return isBack
+  }
+
+  private func askToRenew(_ nodeID: UUID, _ installed: String) async -> Bool {
+    let isAsked = await hands.ask(nodeID)
+    var isRenewed = false
+    for _ in 0..<(isAsked ? 15 : 0) where !isRenewed {
+      try? await Task.sleep(for: hands.pause)
+      isRenewed = hands.chat(nodeID).fold.session?.program == installed
+    }
+    note(
+      nodeID, installed, .update,
+      isRenewed ? "renewed" : isAsked ? "stays-for-now" : "not-reached")
+    return isRenewed
+  }
+
+  private func mayTry(_ nodeID: UUID, _ installed: String) -> Bool {
+    guard let last = tried[nodeID], last.installed == installed else { return true }
+    return hands.now().timeIntervalSince(last.at) >= Self.secondsUntilNextTry
+  }
+
+  /// The same outcome again is no news.
+  private func note(_ nodeID: UUID, _ installed: String, _ reason: Reason, _ outcome: String) {
+    let last = tried[nodeID]
+    tried[nodeID] = Try(installed: installed, at: hands.now(), outcome: outcome)
+    guard last?.installed != installed || last?.outcome != outcome else { return }
     DaemonLog.shared.record(
       "nod-renewal",
-      [
-        ("node", nodeID.uuidString), ("because", reason.rawValue),
-        ("outcome", isBack ? "renewed" : isGone ? "not-back" : "would-not-end"),
-      ])
-    return isBack
+      [("node", nodeID.uuidString), ("because", reason.rawValue), ("outcome", outcome)])
   }
 
   private func isDue(_ nodeID: UUID, _ installed: String, _ reason: Reason) -> Bool {
@@ -144,22 +181,24 @@ extension NodRenewal {
     return process
   }
 
-  /// Nothing else writes to the log of a chat whose runtime is gone.
-  static func sayNotBack(in log: URL) {
-    guard let last = NodSessionLog.fold(ofLogAt: log).lastSeq,
-      var line = try? NodProtocol.makeEncoder().encode(
-        NodEventRecord(
-          seq: last + 1, at: Date(),
-          event: .failure(
-            .init(
-              kind: .engineUnavailable,
-              message: "Nod has not started again after the update. Send a message to start it.")))),
-      let file = try? FileHandle(forWritingTo: log)
-    else { return }
-    line.append(UInt8(ascii: "\n"))
-    defer { try? file.close() }
-    guard (try? file.seekToEnd()) != nil else { return }
-    try? file.write(contentsOf: line)
+  /// A runtime that gives its process to the installed Nod is away for about a second, and
+  /// nothing must take its session for ended. `false` when it is not at that.
+  public static func waitForHandOver(at socketPath: String, atMost seconds: Double = 10) -> Bool {
+    #if canImport(Darwin) || canImport(Glibc)
+      let file = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
+        .appendingPathComponent("handover")
+      func isUnderWay() -> Bool {
+        guard let words = try? String(contentsOf: file, encoding: .utf8), let process = Int32(words)
+        else { return false }
+        return kill(process, 0) == 0
+      }
+      guard isUnderWay() else { return false }
+      let end = Date() + seconds
+      while isUnderWay(), Date() < end { usleep(50_000) }
+      return true
+    #else
+      return false
+    #endif
   }
 
   public static func process(behind socketPath: String) -> Int32? {

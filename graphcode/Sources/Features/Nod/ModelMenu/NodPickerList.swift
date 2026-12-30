@@ -230,8 +230,8 @@ struct NodPickerLevels: View {
           NodPickerFill(
             normal: !isOn
               ? .clear
-              : isEnabled ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl,
-            hover: isOn ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl,
+              : isEnabled ? NodTokens.Palette.surfaceTinted : NodTokens.Palette.surfaceControl,
+            hover: isOn ? NodTokens.Palette.surfaceTinted : NodTokens.Palette.surfaceControl,
             radius: 6, hasRing: hasRing && isOn)
         )
         .accessibilityLabel("\(level.title), \(level.detail)")

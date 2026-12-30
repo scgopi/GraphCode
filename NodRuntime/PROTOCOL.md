@@ -70,8 +70,10 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
 - `graphcode-nod --program` prints which Nod this is: a name made from its sources, the same for
-  the Mac and Linux builds of one release. A chat goes on with the program it was started with, also when a newer
-  one has taken its place on the disk.
+  the Mac and Linux builds of one release. When a newer one has taken its
+  place on the disk, a chat goes over to it between two turns, in the same process.
+- `--check`, with the arguments of a chat, starts nothing. It prints the same name once the program runs and
+  takes these arguments. A chat asks this of the newer one before it goes over.
 - `--goal-file` is `$NOD_STATE/goal.md`, the goal's condition as plain text, rewritten on
   every launch.
 - `--resume` is the `conversationID` of an earlier `sessionStarted`. graphcode banks it
@@ -89,7 +91,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?`, `instructions?` (`path`, `problem?`, `isUnused?`) | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. When it is not that of the installed program, the app says so and offers a restart. With `sameRun` the process goes on with another conversation (`startFresh`, `editMessage`), and what was always allowed still holds. `instructions` are the person's own files that go along with this chat, from their home folder (`AGENTS.md` of GraphCode's folder, `~/.claude/CLAUDE.md` with its imports, `~/.copilot/copilot-instructions.md`); one with a `problem` is not all used, or not at all (`isUnused`). A chat of Claude or Codex goes on with those it began with, and a copy of one names none |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?`, `renews?`, `instructions?` (`path`, `problem?`, `isUnused?`) | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. With `renews` this Nod lets the installed one take over its own process between two turns; graphcoded ends and restarts an earlier one while it is idle, and the app does before a message. With `sameRun` the process goes on, with another conversation (`startFresh`, `editMessage`) or another Nod, and what was always allowed still holds. `instructions` are the person's own files that go along with this chat, from their home folder (`AGENTS.md` of GraphCode's folder, `~/.claude/CLAUDE.md` with its imports, `~/.copilot/copilot-instructions.md`); one with a `problem` is not all used, or not at all (`isUnused`). A chat of Claude or Codex goes on with those it began with, and a copy of one names none |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the first `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it. One with `steer` outside a turn was sent and goes along with the next |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |
@@ -98,7 +100,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `hunkStaged` | `turn`, `hunkID`, `file`, `header`, `diff`, `added`, `removed`, `autoAccepted` | written to disk only on accept |
 | `hunkResolved` | `hunkID`, `decision` (`accept` `reject` `comment`), `note?` | |
 | `permissionAsked` | `askID`, `kind` (`shell` `network` `editOutsideWorktree` `messageLoop` `mcpTool`), `subject`, `reason`, `answerableFromCard` | the loop is in Needs you until resolved, or until the next `sessionStarted` |
-| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`) | |
+| `permissionResolved` | `askID`, `decision` (`allowOnce` `alwaysAllow` `deny`), `inChat?` | `inChat`: the person picked nothing on the card and sent a message instead. Then `decision` is always `deny` |
 | `permissionForgotten` | `kind`, `subject` | an `alwaysAllow` for this was taken back |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
@@ -111,14 +113,14 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `helper` | `turn`, `helperID`, `title`, `line?`, `status` (`running` `done` `failed` `stopped`), `durationMs?` | one agent the turn started and waits for; repeated when its line or status changes |
 | `helperText` | `helperID`, `text` | what a helper wrote |
 | `questionAsked` | `turn`, `askID`, `questions[{id, text, multiple, options[{label, detail?}]}]` | Needs you until resolved |
-| `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?`, `turn?`, `unasked[]?` | no answers: left to Nod, unless `stopped`. `unasked` holds the questions, as in `questionAsked`, when an `--unattended` loop had nobody to ask: no `questionAsked` came before it, and the agent decided |
+| `questionResolved` | `askID`, `answers[{questionID, choices[]}]`, `stopped?`, `inChat?`, `turn?`, `unasked[]?` | `inChat`: a message the person sent is the answer, the same words for every question. no answers: left to Nod, unless `stopped`. `unasked` holds the questions, as in `questionAsked`, when an `--unattended` loop had nobody to ask: no `questionAsked` came before it, and the agent decided |
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
-| `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`) | |
+| `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`), `inChat?` | `inChat`: the person sent a message instead. Then `decision` is always `cancel` |
 | `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | `items` is the queue, in order: what was put there with `send {queue}`. `forPerson` is what was sent and that no turn has got yet, in the order in which it was sent; it goes before the queue, all in one turn, and is said right before that turn's `turnStarted`. `waitsBecause` says why messages of other loops start no turn themselves: `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back. Up to 0.1.94-beta7 also `stopped`. `id` is the `userMessage`'s |
 | `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
 | `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
-| `compacted` | `fromTurn`, `throughTurn` | |
+| `compacted` | `fromTurn`, `throughTurn`, `isAsked`? | the model works from a summary of these turns. Nothing is shown of it, except a short answer when the person typed `/compact` (`isAsked`) |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
 | `toolServers` | `servers[{id, name?, host?, from?, state, pageHost?, isLineOnly?, isPutAway?}]` | the whole list on every change, and empty again after a `sessionStarted`. `state`: `needsSignIn`, `pageComing` (Copilot is asked where the sign-in page is), `pageReady` (it is known, not opened), `pageOpen`, `didNotFinish`, `signedIn` (said once), `didNotStart` (it was given up in this session), `starting` (again, on a click), `started` (said once). `from`: `settings` (the person's own), `project`, `plugin`, `unknown`. `name` is missing when it is no plain word. `isLineOnly`: nobody can sign in to it, or start it again, from this chat. `isPutAway`: the person put it away in this chat, so it is only a line with a way back. It is no failure, and nothing waits for the person. The page's address is in no event |
@@ -128,7 +130,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields |
 |---|---|
-| `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command |
+| `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command. While a card is open, what the person sends with `steer` closes it: it answers a question, and a step that waits for a yes is not done, whatever the message says. To an open plan it says what should change; only `runPlan` begins it. The queue, other loops and timers close nothing |
 | `stop` | ends the turn at work, or the one that is about to begin. What was sent and not taken goes out at once, then the queue. The goal is not checked again before a message comes |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
@@ -154,6 +156,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `undoEdits` | `turn`; puts back what the newest turn wrote, once it was stopped. Nothing is written when one of its files has changed since |
 | `stopCommand` | `callID`; ends that command and not the turn. Refused while other steps run beside it |
 | `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
+| `renew` | between two turns: look for an installed Nod to go on with, whatever the file looked like before. Answered at once. When it takes over, `sessionStarted` follows with its `program` |
 
 `setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
 It also keeps `beginning`, where the engine stood when it opened the conversation. Claude Code has

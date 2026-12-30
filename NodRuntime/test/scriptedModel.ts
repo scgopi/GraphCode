@@ -1,5 +1,5 @@
 /** What a scripted model does next: talk, or run JavaScript with Codex's tools. */
-export type Step = { say: string } | { run: string } | { fail: number };
+export type Step = { say: string } | { run: string } | { fail: number } | { full: true };
 
 /** What Codex's reviewer answers. */
 export const review = (outcome: "allow" | "deny", rationale = `It says ${outcome}.`): Step => ({ say: JSON.stringify({ outcome, risk_level: outcome === "deny" ? "high" : "low", user_authorization: "medium", rationale }) });
@@ -48,6 +48,10 @@ export function scriptedModel(script: (request: any, index: number) => Step | Pr
       const index = isReview ? 1000 + reviews.push(body) - 1 : requests.push(body) - 1;
       const step = isReview ? (judge?.(body, index - 1000) ?? { fail: 500 }) : await script(body, index);
       if ("fail" in step) return Response.json({ error: { message: `refused with ${step.fail}` } }, { status: step.fail });
+      if ("full" in step) {
+        const failed = { type: "response.failed", response: { id: `r${index}`, status: "failed", error: { code: "context_length_exceeded", message: "Your input exceeds the context window of this model." } } };
+        return new Response(`event: ${failed.type}\ndata: ${JSON.stringify(failed)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+      }
       return new Response(events(step, index), { headers: { "content-type": "text/event-stream" } });
     },
   });

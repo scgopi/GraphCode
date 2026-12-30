@@ -10,7 +10,7 @@ import { createGraphcodeTools, type ProposedPlan } from "../src/mcp";
 import { claudeGraphcodeTools } from "../src/mcpServers";
 import { PermissionGate } from "../src/permissions";
 import { PresenceReporter } from "../src/presence";
-import type { NodEvent, NodEventRecord } from "../src/protocol";
+import type { NodAttachment, NodEvent, NodEventRecord } from "../src/protocol";
 import { NodRuntime, type RuntimeOptions } from "../src/runtime";
 import { defaultSettings } from "../src/settings";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
@@ -70,6 +70,121 @@ describe("questions", () => {
     expect(reply).toEqual({ answers });
     expect(all("questionResolved")[0]).toMatchObject({ askID, answers });
     expect(runtime.handle({ type: "answerQuestion", askID, answers })).rejects.toThrow("nothing is asked");
+  });
+
+  const open = async (delivery: "steer" | "queue", text: string, attachments: NodAttachment[] = [], origin?: "timer") => {
+    let reply: QuestionReply | undefined;
+    const steers: (string | undefined)[] = [];
+    const engine = new FakeEngine([async (cb) => ((reply = await cb.askQuestions(questions)), steers.push(cb.takeSteer()), { lastMessage: "" })]);
+    const c = chat(engine);
+    await c.runtime.start("go");
+    await until(() => c.all("questionAsked").length === 1);
+    c.runtime.send(text, delivery, attachments, origin);
+    await Bun.sleep(20);
+    return { ...c, engine, steers, askID: c.all("questionAsked")[0]!.askID, reply: () => reply };
+  };
+  const inWords = (words: string) => questions.map(({ id }) => ({ questionID: id, choices: [words] }));
+
+  test("a message the person sends is the answer to all of them, once", async () => {
+    const c = await open("steer", "neither, use C");
+    await c.runtime.whenIdle();
+    expect(c.reply()).toEqual({ answers: inWords("neither, use C") });
+    expect(c.all("questionResolved")).toMatchObject([{ askID: c.askID, answers: inWords("neither, use C"), inChat: true }]);
+    expect([c.steers, c.engine.turns]).toEqual([[undefined], ["go"]]);
+    const order = c.records.map(({ type }) => type).filter((type) => /userMessage|questionResolved/.test(type));
+    expect(order.slice(-2)).toEqual(["userMessage", "questionResolved"]);
+  });
+
+  test("a picture goes along with the answer", async () => {
+    const c = await open("steer", "", [{ kind: "image", reference: "/x/shot.png" }]);
+    expect(c.reply()).toEqual({ answers: inWords("Attached image: /x/shot.png") });
+  });
+
+  test.each([["a message put into the queue", "queue", "later", undefined], ["mail", "steer", "[graphcode] hello", undefined], ["a heartbeat", "steer", "tick", "timer"]] as const)("%s answers nothing", async (_, delivery, text, origin) => {
+    const c = await open(delivery, text, [], origin);
+    expect([c.reply(), c.all("questionResolved")]).toEqual([undefined, []]);
+    await c.runtime.handle({ type: "answerQuestion", askID: c.askID, answers: [{ questionID: "1", choices: ["A"] }] });
+    await c.runtime.whenIdle();
+    expect(c.reply()).toEqual({ answers: [{ questionID: "1", choices: ["A"] }] });
+    const reached = [...c.steers, ...c.engine.turns.slice(1)].filter((words) => words?.includes(text));
+    expect(reached).toHaveLength(1);
+  });
+
+  test("a pick right after the message is not lost, and a message right after the pick is not either", async () => {
+    let finish = () => {};
+    const heard: (string | undefined)[] = [];
+    const replies: QuestionReply[] = [];
+    const engine = new FakeEngine([
+      async (cb) => {
+        for (let n = 0; n < 2; n++) replies.push(await cb.askQuestions(questions));
+        await new Promise<void>((resolve) => (finish = resolve));
+        heard.push(cb.takeSteer());
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    runtime.send("use C", "steer");
+    const pick = [{ questionID: "1", choices: ["B"] }];
+    await runtime.handle({ type: "answerQuestion", askID: all("questionAsked")[0]!.askID, answers: pick });
+    await until(() => all("questionAsked").length === 2);
+    await runtime.handle({ type: "answerQuestion", askID: all("questionAsked")[1]!.askID, answers: pick });
+    runtime.send("and tabs", "steer");
+    await until(() => replies.length === 2);
+    await Bun.sleep(10);
+    finish();
+    await runtime.whenIdle();
+    expect(replies).toEqual([{ answers: inWords("use C") }, { answers: pick }]);
+    expect(heard[0]).toContain("“Which key?” B");
+    expect(heard[0]).toContain("and tabs");
+  });
+
+  test("a turn that is cut after the answer is told of it", async () => {
+    const engine = new FakeEngine([async (cb) => (await cb.askQuestions(questions), new Promise(() => {}))]);
+    const { runtime, all, stateDir } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    runtime.send("use C", "steer");
+    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting.current.heard).toBe("The human answered your question in the chat: use C");
+  });
+
+  test.each([["yes, run it", "steer", true], ["[graphcode] yes, run it", "steer", false], ["yes, run it", "queue", false]] as const)("%s, sent with %s while a step waits for a yes, allows nothing", async (text, delivery, isPersons) => {
+    let answer: unknown;
+    let steer: string | undefined;
+    const engine = new FakeEngine([async (cb) => ((answer = await cb.authorize({ intent: { kind: "shell", command: "make" } })), (steer = cb.takeSteer()), { lastMessage: "" })]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 1);
+    const { askID } = all("permissionAsked")[0]!;
+    runtime.send(text, delivery);
+    await Bun.sleep(20);
+    if (!isPersons) {
+      expect([answer, all("permissionResolved")]).toEqual([undefined, []]);
+      await runtime.handle({ type: "resolvePermission", askID, decision: "deny" });
+      return;
+    }
+    await runtime.whenIdle();
+    expect(answer).toMatchObject({ allow: false, message: expect.stringContaining("wrote a message instead") });
+    expect(all("permissionResolved")).toMatchObject([{ askID, decision: "deny", inChat: true }]);
+    expect(steer).toBe("The human steered while you worked: yes, run it");
+    expect(runtime.handle({ type: "resolvePermission", askID, decision: "alwaysAllow" })).rejects.toThrow("Your message came first");
+  });
+
+  test("a message to an open plan says that the plan is not approved, and mail does not", async () => {
+    const steps = [{ text: "one", files: ["a"] }];
+    const engine = new FakeEngine([]);
+    engine.queueTurn(async () => (await propose(engine, { title: "T", steps }), { lastMessage: "" }));
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await runtime.whenIdle();
+    runtime.send("make it smaller", "steer");
+    await runtime.whenIdle();
+    expect(engine.turns[1]).toMatch(/did not approve it[^]*do not begin the plan's work[^]*make it smaller$/);
+    expect(all("planResolved")).toEqual([]);
+    runtime.send("and now?", "steer");
+    await runtime.whenIdle();
+    expect(engine.turns[2]).toBe("and now?");
   });
 
   test("left to Nod, stopped, or asked with nobody there", async () => {

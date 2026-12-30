@@ -62,6 +62,7 @@ let commands: [NodCommand] = [
   .forgetPermission(.init(kind: .shell, subject: "a \"b\"\nc")),
   .send(.init(text: "beat", origin: .timer)),
   .send(.init(text: "not a beat", origin: .user)),
+  .renew,
 ]
 for command in commands {
   print("CMD " + String(decoding: try encoder.encode(command), as: UTF8.self))

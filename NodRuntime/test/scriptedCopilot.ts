@@ -6,10 +6,14 @@ import { copilotRuntime } from "../src/agentRuntimes";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 
 export type Call = [tool: string, input: object];
+/** Several calls in one step run side by side. */
+export type Step = Call | Call[] | string;
+
+export const FULL = "\0full";
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"], beforeSummary?: () => void | Promise<void>) {
+export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"], beforeSummary?: () => void | Promise<void>) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -35,10 +39,12 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       if (isAgent) {
         requests.push(body);
         const step = calls[next++] ?? "done";
+        if (step === FULL) return Response.json({ error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } }, { status: 400 });
         if (typeof step === "string") message = { role: "assistant", content: step };
         else {
           end = "tool_calls";
-          message = { role: "assistant", content: "", tool_calls: [{ index: 0, id: `call_${next}`, type: "function", function: { name: step[0], arguments: JSON.stringify(step[1]) } }] };
+          const together = (typeof step[0] === "string" ? [step] : step) as Call[];
+          message = { role: "assistant", content: "", tool_calls: together.map(([name, input], index) => ({ index, id: `call_${next}${index ? `_${index}` : ""}`, type: "function", function: { name, arguments: JSON.stringify(input) } })) };
         }
       } else {
         const words = JSON.stringify(body.messages);
@@ -83,3 +89,10 @@ export function withoutKeychain(home: string): string {
   chmodSync(program, 0o755);
   return program;
 }
+
+const wordsOf = (content: any): string => (typeof content === "string" ? content : (content ?? []).map(({ text }: any) => text ?? "").join(""));
+
+/** What the human's side of a request says, newest last. */
+export const humanWords = (request: any): string[] => request.messages.filter(({ role }: any) => role === "user").map(({ content }: any) => wordsOf(content));
+
+export const toolAnswers = (request: any): string[] => request.messages.filter(({ role }: any) => role === "tool").map(({ content }: any) => wordsOf(content));

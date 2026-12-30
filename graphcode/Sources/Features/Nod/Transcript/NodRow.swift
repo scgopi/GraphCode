@@ -30,28 +30,6 @@ struct NodForkMark: Equatable, Identifiable, Sendable {
   var at: Date
 }
 
-/// The turns a shortened chat no longer shows.
-struct NodShortened: Equatable {
-  var first: Int
-  var last: Int
-  var from: Date
-  var to: Date
-
-  init?(_ turns: [NodTranscript.Turn]) {
-    let turns = turns.filter(\.isCompacted)
-    guard let first = turns.first, let last = turns.last else { return nil }
-    self.first = first.number
-    self.last = last.number
-    from = first.startedAt
-    to = last.endedAt ?? last.startedAt
-  }
-
-  var words: String {
-    (first == last ? "Turn \(first)" : "Turns \(first) to \(last)")
-      + " shortened, \(NodMoment.time(from)) to \(NodMoment.time(to))"
-  }
-}
-
 /// One row of the message list: a block of an answer, a card, or a person's message.
 struct NodRow: Equatable, Identifiable {
   enum Content: Equatable {
@@ -76,7 +54,6 @@ struct NodRow: Equatable, Identifiable {
     case status(String, since: Date)
     case sources([NodSource], isOpen: Bool)
     case forked(NodForkMark)
-    case compacted(NodShortened)
     case queued(NodEvent.UserMessage, afterTurn: Int?)
     /// Said while Nod worked, by the person or a loop.
     case sent(NodEvent.UserMessage, NodMarkdown)
@@ -89,7 +66,6 @@ struct NodRow: Equatable, Identifiable {
   var turn: Int
   var gap: CGFloat
   var indent: CGFloat = 0
-  var isDimmed = false
   var content: Content
 
   /// Where the arrow keys stop.
@@ -105,13 +81,20 @@ struct NodRow: Equatable, Identifiable {
     return NodMessagePart(turn: turn, isPrompt: false)
   }
 
+  fileprivate func forking(_ canFork: Bool) -> NodRow {
+    guard case .answerActions(var answer) = content else { return self }
+    answer.canFork = canFork
+    var row = self
+    row.content = .answerActions(answer)
+    return row
+  }
+
   var isProse: Bool { if case .prose = content { return true } else { return false } }
 }
 
 /// What the message list is drawn from. Equal inputs draw equal rows.
 struct NodRowInput: Equatable {
   var transcript: NodTranscript
-  var showsCompacted: Bool
   /// Steps opened or folded by hand, by row.
   var folds: [String: Bool] = [:]
   var opensEverything = false
@@ -157,6 +140,7 @@ final class NodRowBuilder {
   private var sideMarks: [NodSideMark] = []
   private var gitNotes: [NodGitNote] = []
   private var forks: [NodForkMark] = []
+  private var compactAnswers: Set<Int> = []
   private var header: [NodRow] = []
   private struct Parsed {
     var text: String
@@ -188,12 +172,10 @@ final class NodRowBuilder {
     let transcript = input.transcript.showing(input.shownVersions)
     let isEarlier = transcript.turns.last?.number != input.transcript.turns.last?.number
     let versions = input.transcript.versionsByTurn()
-    var turns =
-      input.showsCompacted ? transcript.turns : transcript.turns.filter { !$0.isCompacted }
-    let isPartial = lastTurns.map { $0 < turns.count } ?? false
+    var turns = transcript.turns
     if let lastTurns { turns = turns.suffix(lastTurns) }
 
-    let header = self.header(transcript, notice: input.notice, isPartial: isPartial)
+    let header = self.header(transcript, notice: input.notice)
     var keep: Int?
     var rows = header
     var newStarts: [Int] = []
@@ -203,13 +185,22 @@ final class NodRowBuilder {
       let version = versions[turn.number]
       let next = index + 1 < turns.count ? turns[index + 1] : nil
       let canFork =
-        !isEarlier && (next == nil || (next?.ended?.mark != nil && next?.isCompacted == false))
+        !isEarlier
+        && (next.map { $0.ended?.mark != nil && !transcript.isCompacted($0) } ?? true)
       let activity = isNewest && turn.isRunning ? transcript.activity ?? "" : nil
-      let hit = built[turn.number].flatMap {
+      let before = built[turn.number]
+      var hit = before.flatMap {
         $0.isNewest == isNewest && $0.activity == activity && $0.version == version
-          && $0.canFork == canFork && $0.turn == turn ? $0.rows : nil
+          && $0.turn == turn ? $0.rows : nil
       }
-      if hit == nil || index >= shownTurns.count || shownTurns[index] != turn.number
+      let isSame = hit != nil && before?.canFork == canFork
+      if !isSame, let rows = hit {
+        // A shortened chat changes this for every turn at once.
+        hit = rows.map { $0.forking(canFork) }
+        built[turn.number]?.canFork = canFork
+        built[turn.number]?.rows = hit ?? []
+      }
+      if !isSame || index >= shownTurns.count || shownTurns[index] != turn.number
         || starts[index] != rows.count
       {
         if keep == nil { keep = rows.count }
@@ -263,7 +254,9 @@ final class NodRowBuilder {
     }
     if sideMarks != input.sideMarks || gitNotes != input.gitNotes || forks != input.forks
       || leftAt != input.leftAt || today != input.today
+      || compactAnswers != input.transcript.compactAnswers
     {
+      compactAnswers = input.transcript.compactAnswers
       sideMarks = input.sideMarks
       gitNotes = input.gitNotes
       forks = input.forks
@@ -274,7 +267,7 @@ final class NodRowBuilder {
     }
   }
 
-  private func header(_ transcript: NodTranscript, notice: String?, isPartial: Bool) -> [NodRow] {
+  private func header(_ transcript: NodTranscript, notice: String?) -> [NodRow] {
     var header: [NodRow] = []
     if let notice = notice, !transcript.turns.isEmpty {
       header.append(NodRow(id: "notice", turn: 0, gap: NodTokens.Space.l, content: .note(notice)))
@@ -286,10 +279,6 @@ final class NodRowBuilder {
           id: "instructions", turn: 0, gap: NodTokens.Space.l,
           content: .note(instructions.joined(separator: "\n"))))
     }
-    if let shortened = NodShortened(transcript.turns), !isPartial {
-      header.append(
-        NodRow(id: "compacted", turn: 0, gap: NodTokens.Space.l, content: .compacted(shortened)))
-    }
     return header
   }
 
@@ -298,21 +287,27 @@ final class NodRowBuilder {
     for note in gitNotes where note.turn == turn.number {
       rows.append(
         NodRow(
-          id: "git.\(note.id)", turn: turn.number, gap: 10, isDimmed: turn.isCompacted,
+          id: "git.\(note.id)", turn: turn.number, gap: 10,
           content: .gitNote(note)))
     }
     for fork in forks
     where fork.at >= turn.startedAt && fork.at < (next?.startedAt ?? .distantFuture) {
       rows.append(
         NodRow(
-          id: "fork.\(fork.id)", turn: turn.number, gap: 10, isDimmed: turn.isCompacted,
+          id: "fork.\(fork.id)", turn: turn.number, gap: 10,
           content: .forked(fork)))
     }
     for mark in sideMarks where mark.turn == turn.number {
       rows.append(
         NodRow(
-          id: "side.\(mark.id)", turn: turn.number, gap: 10, isDimmed: turn.isCompacted,
+          id: "side.\(mark.id)", turn: turn.number, gap: 10,
           content: .sideMark(mark)))
+    }
+    if compactAnswers.contains(turn.number) {
+      rows.append(
+        NodRow(
+          id: "\(turn.number).compacted", turn: turn.number, gap: 10,
+          content: .note("Nod now works from a summary of the messages above.")))
     }
     if hasAfterTurn {
       rows.append(
@@ -401,7 +396,7 @@ extension NodRowBuilder {
     mutating func add(_ id: String, gap: CGFloat, indent: CGFloat = 0, _ content: NodRow.Content) {
       rows.append(
         NodRow(
-          id: prefix + id, turn: turn.number, gap: gap, indent: indent, isDimmed: turn.isCompacted,
+          id: prefix + id, turn: turn.number, gap: gap, indent: indent,
           content: content))
     }
   }
@@ -544,7 +539,7 @@ extension NodRowBuilder {
       made.rows.insert(
         NodRow(
           id: made.prefix + "doc." + change.path, turn: turn.number, gap: NodTokens.Space.l,
-          isDimmed: turn.isCompacted, content: .document(document)),
+          content: .document(document)),
         at: made.rows.last.map {
           if case .answerActions = $0.content {
             return made.rows.count - 1
@@ -563,7 +558,7 @@ extension NodRowBuilder {
     let isOpen = isOpened(prefix + activity.id)
     var rows = [
       NodRow(
-        id: prefix + activity.id, turn: turn.number, gap: gap, isDimmed: turn.isCompacted,
+        id: prefix + activity.id, turn: turn.number, gap: gap,
         content: .activity(activity, isOpen: isOpen))
     ]
     guard isOpen, activity.canOpen else { return rows }
@@ -572,7 +567,6 @@ extension NodRowBuilder {
       rows.append(
         NodRow(
           id: id, turn: turn.number, gap: index == 0 ? NodTokens.Space.s : 0,
-          isDimmed: turn.isCompacted,
           content: .step(
             step, isOpen: isOpened(id),
             NodFramePlace(isFirst: index == 0, isLast: index == activity.steps.count - 1))))

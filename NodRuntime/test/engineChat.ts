@@ -13,6 +13,8 @@ type Of<T extends NodEventRecord["type"]> = Extract<NodEventRecord, { type: T }>
 
 export interface Person {
   permission?: (ask: Of<"permissionAsked">) => NodPermissionDecision | undefined;
+  /** Right after that answer. A message sent before it closes the card. */
+  afterPermission?: () => unknown;
   hunk?: (hunk: Of<"hunkStaged">) => NodHunkDecision | undefined;
 }
 
@@ -33,6 +35,7 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
       if (record.type === "permissionAsked") {
         const decision = (person.permission ?? (() => "deny"))(record);
         if (decision) void runtime.handle({ type: "resolvePermission", askID: record.askID, decision });
+        if (decision) person.afterPermission?.();
       }
       if (record.type === "hunkStaged") {
         const decision = (person.hunk ?? (() => "reject"))(record);

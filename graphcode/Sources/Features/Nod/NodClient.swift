@@ -170,7 +170,11 @@ extension NodClient: DependencyKey {
     send: { directory, command in
       let path = directory.appendingPathComponent("control.sock").path
       try await Task.detached(priority: .userInitiated) {
-        try NodControlSocket.send(command, to: path)
+        do {
+          try NodControlSocket.send(command, to: path)
+        } catch NodControlError.unreachable where NodRenewal.waitForHandOver(at: path) {
+          try NodControlSocket.send(command, to: path)
+        }
       }.value
     },
     runsEarlierNod: { directory, program in

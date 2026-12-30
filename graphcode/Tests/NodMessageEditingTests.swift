@@ -128,7 +128,7 @@ struct NodMessageEditingTests {
   private func rows(_ log: NodLog, _ shown: [Int: Int] = [:]) -> [NodRow] {
     NodRowBuilder().allRows(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle(), shownVersions: shown))
   }
 
@@ -198,7 +198,7 @@ struct NodMessageEditingTests {
       id: UUID(), title: "Spike2", at: log.transcript.turns[1].startedAt.addingTimeInterval(1))
     let rows = NodRowBuilder().allRows(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle(), forks: [fork]))
     let index = rows.firstIndex { $0.id == "fork.\(fork.id)" }
     #expect(index.map { rows[$0].turn } == 2)

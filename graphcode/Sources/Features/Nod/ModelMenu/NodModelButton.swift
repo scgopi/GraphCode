@@ -40,8 +40,9 @@ struct NodModelButton: View {
     }
     .buttonStyle(
       NodPickerFill(
-        normal: isOpen ? NodTokens.Palette.lineStrong : .clear,
-        hover: isOpen ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl, radius: 6,
+        normal: isOpen ? NodTokens.Palette.surfaceTinted : .clear,
+        hover: isOpen ? NodTokens.Palette.surfaceTinted : NodTokens.Palette.surfaceControl,
+        radius: 6,
         hasRing: isFocused)
     )
     .focused($isFocused)

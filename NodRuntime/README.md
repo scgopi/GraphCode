@@ -81,8 +81,13 @@ bun src/main.ts -p "hello"     # from source
 
 **How the pieces behave**
 
-- **Turns** run one at a time. `send {steer}` is delivered at the next tool boundary, for
-  Claude and Copilot through PostToolUse `additionalContext`. What meets no tool boundary goes
+- **Turns** run one at a time. `send {steer}` is delivered at the next tool boundary, as a
+  message of the person and never inside a tool's result: Codex, Antigravity and Copilot take
+  one into a running turn, once Copilot runs no other tool. Claude Code would put it into the
+  result, so Nod ends Claude Code's turn after the step (`PostToolBatch`, `continue: false`)
+  and sends the message as the next one, inside the same turn of Nod. Mail of other loops
+  rides `additionalContext` in Claude and Copilot, and is named as mail everywhere. A helper
+  gets none of it: it waits until the helper is done. What meets no tool boundary goes
   out in the next turn, all of it together. `send {queue}` makes a row with a turn of its own
   after that. `stop` interrupts the turn, rejects its pending hunks and denies its open asks;
   then what waits goes out.

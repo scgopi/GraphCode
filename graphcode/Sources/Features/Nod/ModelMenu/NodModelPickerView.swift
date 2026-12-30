@@ -182,7 +182,7 @@ struct NodModelPickerView: View {
       .frame(height: 30)
       .padding(.leading, 16)
       ForEach([92, 118, 104, 132, 86] as [CGFloat], id: \.self) { width in
-        RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.lineStrong)
+        RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.surfaceTinted)
           .frame(width: width, height: 9)
           .frame(height: 30)
           .padding(.leading, 36)

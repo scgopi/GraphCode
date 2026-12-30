@@ -81,6 +81,8 @@ export interface GateOptions {
   asksNothing?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
+  /** Of the program before, when this one took its place in the same run. */
+  memory?: GateMemory;
 }
 
 type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
@@ -93,12 +95,19 @@ const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
 const OUTSIDE = "outside its sandbox, where it can reach everything you can";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
 
+/** What the person allowed until Nod starts again, and what Auto counts. */
+export interface GateMemory {
+  allowed: string[];
+  made: [string, string][];
+  declined: [number, number];
+}
+
 interface OpenAsk {
   kind: NodPermissionKind;
   subject: string;
   /** Whether an "always" may be kept, in memory, until this chat starts again. */
   canKeep: boolean;
-  resolve: (decision: NodPermissionDecision) => void;
+  resolve: (decision: NodPermissionDecision | "message") => void;
 }
 
 /**
@@ -109,15 +118,26 @@ export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
   /** The worktrees this chat made by rule, and their branches. */
-  private readonly made = new Map<string, string>();
+  private readonly made: Map<string, string> = new Map();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
+  private readonly closedByMessage = new Set<string>();
   private stops = 0;
   private declinedInARow = 0;
   private declinedInAll = 0;
 
-  constructor(private readonly options: GateOptions) {}
+  constructor(private readonly options: GateOptions) {
+    const { memory } = options;
+    if (!memory) return;
+    this.sessionAllowed = new Set(memory.allowed);
+    this.made = new Map(memory.made);
+    [this.declinedInARow, this.declinedInAll] = memory.declined;
+  }
+
+  get memory(): GateMemory {
+    return { allowed: [...this.sessionAllowed], made: [...this.made], declined: [this.declinedInARow, this.declinedInAll] };
+  }
 
   get openAsks(): number {
     return this.asks.size;
@@ -315,12 +335,24 @@ export class PermissionGate {
 
   resolve(askID: string, decision: NodPermissionDecision): void {
     const ask = this.asks.get(askID);
-    if (!ask) throw new Error(`no open ask ${askID}`);
+    if (!ask) throw new Error(this.closedByMessage.has(askID) ? "Your message came first, so this was not done." : `no open ask ${askID}`);
     this.asks.delete(askID);
     if (decision === "alwaysAllow" && ask.canKeep) this.sessionAllowed.add(key(ask.kind, ask.subject));
     this.options.log.append({ type: "permissionResolved", askID, decision });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
+  }
+
+  /** The person sent a message instead. Whatever it says, it allows nothing. */
+  closeForMessage(): void {
+    const open = [...this.asks];
+    this.asks.clear();
+    for (const [askID, ask] of open) {
+      this.closedByMessage.add(askID);
+      this.options.log.append({ type: "permissionResolved", askID, decision: "deny", inChat: true });
+      ask.resolve("message");
+    }
+    if (open.length > 0) this.options.onAwaiting?.(false);
   }
 
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
@@ -381,7 +413,7 @@ export class PermissionGate {
       };
     }
     const askID = this.nextID("p");
-    const decision = await new Promise<NodPermissionDecision>((resolve) => {
+    const decision = await new Promise<NodPermissionDecision | "message">((resolve) => {
       this.asks.set(askID, { kind, subject, canKeep: always !== "never", resolve });
       this.options.log.append({
         type: "permissionAsked",
@@ -394,6 +426,9 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
+    if (decision === "message") {
+      return { verdict: "deny", message: `The human was asked to let you ${describe(kind)}, \`${subject}\`, and wrote a message instead. This was not done. Go on with what they wrote.` };
+    }
     if (decision !== "deny") {
       this.declinedInARow = 0;
       this.declinedInAll = 0;

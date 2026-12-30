@@ -172,6 +172,7 @@ extension NodCommand: Codable {
     case .undoEdits: return "undoEdits"
     case .stopCommand: return "stopCommand"
     case .startFresh: return "startFresh"
+    case .renew: return "renew"
     case .signInServer: return "signInServer"
     }
   }
@@ -205,6 +206,7 @@ extension NodCommand: Codable {
     case "undoEdits": self = .undoEdits(try .init(from: decoder))
     case "stopCommand": self = .stopCommand(try .init(from: decoder))
     case "startFresh": self = .startFresh
+    case "renew": self = .renew
     case "signInServer": self = .signInServer(try .init(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
@@ -238,7 +240,7 @@ extension NodCommand: Codable {
     case .undoEdits(let payload): try payload.encode(to: encoder)
     case .stopCommand(let payload): try payload.encode(to: encoder)
     case .signInServer(let payload): try payload.encode(to: encoder)
-    case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh: break
+    case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh, .renew: break
     }
   }
 }

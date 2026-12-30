@@ -87,7 +87,7 @@ export interface NodInstructions {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; instructions?: NodInstructions[] }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; renews?: boolean; instructions?: NodInstructions[] }
   /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {
@@ -130,7 +130,8 @@ export type NodEvent =
       /** What "always" can mean here, when the provider keeps it. Missing where Nod does. */
       always?: "chat" | "never";
     }
-  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  /** `inChat`: the person did not pick on the card but sent a message, which closed it. The same on the two below. */
+  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision; inChat?: boolean }
   /** An "always" was taken back: the next one like it is asked about again. */
   | { type: "permissionForgotten"; kind: NodPermissionKind; subject: string }
   | {
@@ -170,7 +171,7 @@ export type NodEvent =
   | { type: "helperText"; helperID: string; text: string }
   | { type: "questionAsked"; turn: number; askID: string; questions: NodQuestion[] }
   /** No answers: the choice was left to Nod, or the turn was stopped. */
-  | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean }
+  | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean; inChat?: boolean }
   /** Nobody was there to ask, so no `questionAsked` came before it: an app would show that as Needs you. */
   | { type: "questionResolved"; askID: string; answers: []; stopped?: never; turn: number; unasked: NodQuestion[] }
   | {
@@ -182,7 +183,7 @@ export type NodEvent =
       otherLines?: NodLines;
       ownLines?: NodLines;
     }
-  | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
+  | { type: "conflictResolved"; askID: string; decision: NodConflictDecision; inChat?: boolean }
   /** `forPerson` goes along with the next turn. `waitsBecause` says why it does not start one, and `waitsUntil` when a used-up plan is back, if that is known. */
   | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[]; waitsBecause?: NodMailWait; waitsUntil?: string }
   | {
@@ -202,7 +203,7 @@ export type NodEvent =
     }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
   | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string; isUnconfirmed?: true }
-  | { type: "compacted"; fromTurn: number; throughTurn: number }
+  | { type: "compacted"; fromTurn: number; throughTurn: number; /** Somebody typed `/compact`. */ isAsked?: boolean }
   | { type: "activity"; line: string }
   | { type: "toolServers"; servers: NodToolServer[] }
   /** `usedUp`: the person's plan has nothing left, until `until` when the provider says. */
@@ -251,6 +252,7 @@ export type NodCommand =
   | { type: "stopCommand"; callID: string }
   /** A new conversation that begins with a summary of this one. */
   | { type: "startFresh" }
+  | { type: "renew" }
   | { type: "signInServer"; id: string; step: NodSignInStep };
 
 /** A tool server that is on its way, or that needs a sign-in. */
@@ -275,7 +277,7 @@ export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh", "forgetPermission", "signInServer",
+  "startFresh", "forgetPermission", "signInServer", "renew",
 ];
 
 /**
@@ -342,6 +344,7 @@ export function parseCommand(line: string): NodCommand {
     case "checkGoal":
     case "stopHelpers":
     case "startFresh":
+    case "renew":
       return { type: o.type };
     case "stopCommand":
       return { type: "stopCommand", callID: str("callID") };

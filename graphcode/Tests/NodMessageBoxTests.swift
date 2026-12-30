@@ -200,7 +200,7 @@ struct NodMessageBoxTests {
   private func rows(_ log: NodLog, leftAt: Date? = nil) -> [NodRow] {
     NodRowBuilder().update(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle(), leftAt: leftAt)
     ).rows
   }
@@ -232,7 +232,7 @@ struct NodMessageBoxTests {
     log.say("A needle, and another needle.", turn: 1, id: "m1")
     log.endTurn(1)
     var input = NodRowInput(
-      transcript: log.transcript, showsCompacted: true, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     input.opensEverything = true
     let matches = NodSearch.find("needle", in: NodRowBuilder().allRows(input))

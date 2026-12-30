@@ -1,5 +1,5 @@
 /** What a scripted model does next: talk, call tools by name, refuse, or break off in the middle. */
-export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number } | { cut: string }) & { tokens?: Partial<Tokens> };
+export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number; because?: string } | { cut: string }) & { tokens?: Partial<Tokens> };
 
 interface Tokens {
   input: number;
@@ -32,7 +32,7 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       const body: any = await request.json();
       const index = requests.push(body) - 1;
       const step = await script(body, index);
-      if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : "api_error", message: `refused with ${step.fail}` } }, { status: step.fail });
+      if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : step.fail === 400 ? "invalid_request_error" : "api_error", message: step.because ?? `refused with ${step.fail}` } }, { status: step.fail });
       const isCut = "cut" in step;
       const tokens: Tokens = { input: 100, cacheRead: 0, cacheWrite: 0, output: 10, ...step.tokens };
       const price = prices.find(([model]) => model.test(body.model))?.[1];

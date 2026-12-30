@@ -167,11 +167,10 @@ public struct NodSessionFold: Equatable, Sendable {
     activityCallID = callID
   }
 
-  /// Needs you while an ask is open or a failure stopped the run. A full context is not
-  /// one: Nod compacts on its own and carries on.
+  /// Needs you while an ask is open or a failure stopped the run.
   public var presence: Presence? {
     if !openAsks.isEmpty || !openQuestions.isEmpty { return .awaitingInput }
-    if let failure, failure.kind != .contextFull { return .awaitingInput }
+    if failure != nil { return .awaitingInput }
     if openPlan != nil, turnPresence == .idle { return .awaitingInput }
     return turnPresence
   }
@@ -193,7 +192,7 @@ public struct NodSessionFold: Equatable, Sendable {
   public var activityLine: String? {
     if let ask = openAsks.last { return "asks to run \(ask.subject)" }
     if let question = openQuestions.last { return question.line }
-    if let failure, failure.kind != .contextFull { return failure.message }
+    if let failure { return failure.message }
     return activity ?? openPlan
   }
 

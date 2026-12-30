@@ -5,6 +5,7 @@ import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravity
 import { AntigravityHome, isGuarded, isNote, notesFolder, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
+import { isTooLong } from "./engine";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
@@ -91,11 +92,14 @@ export class AntigravityEngine extends AcpEngine {
   private overdue = new Map<string, ReturnType<typeof setTimeout>>();
   private questions = 0;
   private isEmpty = true;
+  /** A conversation this process began and has sent nothing to. */
+  private begun?: string;
   /** The newest thing said, unless a step came after it. */
   private lastSaid?: string;
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
+  private contextWindow?: number;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];
@@ -142,7 +146,12 @@ export class AntigravityEngine extends AcpEngine {
     this.attach(this.running);
     this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? [], (tool, input, text) => this.answers.push({ tool, input, text }));
     if (start.resume) {
-      const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000);
+      const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000).catch((error) => {
+        if (this.begun !== start.resume || !this.isLost(error, start.resume!)) throw error;
+        return undefined;
+      });
+      // Nobody has written in it yet, so nothing is lost with it.
+      if (!reply) return this.begin();
       this.isEmpty = false;
       this.endMark = start.resumeMark;
       return this.opened(start.resume, reply);
@@ -244,6 +253,7 @@ export class AntigravityEngine extends AcpEngine {
     const reply = await this.call("session/new", this.place, 120_000).catch(explained);
     this.isEmpty = true;
     this.endMark = undefined;
+    this.begun = reply.sessionId;
     return this.opened(reply.sessionId, reply);
   }
 
@@ -347,6 +357,7 @@ export class AntigravityEngine extends AcpEngine {
     this.mark = this.isEmpty ? BEGINNING : this.endMark;
     this.endMark = undefined;
     this.isEmpty = false;
+    this.begun = undefined;
     this.lastSaid = undefined;
     // Antigravity takes a message that begins with a slash for one of its own commands.
     const [first, ...rest] = prompt;
@@ -414,7 +425,7 @@ export class AntigravityEngine extends AcpEngine {
   protected override finish(failure?: EngineFailure): void {
     if (!this.active) return;
     const why = this.active.failure ?? failure;
-    if (why && !this.active.isInterrupted) this.active.failure = this.usedUp(why);
+    if (why && !this.active.isInterrupted) this.active.failure = isTooLong(why.message) ? { kind: "contextFull", message: why.message } : this.usedUp(why);
     if (this.active.isInterrupted) {
       this.isAfterStop = true;
       for (const id of [...this.heard, ...this.asked]) this.ofStopped.add(id);
@@ -533,8 +544,9 @@ export class AntigravityEngine extends AcpEngine {
     return texts.length > 0 || !answer ? texts : [{ type: "content", content: { type: "text", text: answer.text } }];
   }
 
-  protected override countContext(used: number): void {
+  protected override countContext(used: number, size: number): void {
     this.context = used;
+    this.contextWindow = size;
     this.report();
   }
 
@@ -543,6 +555,7 @@ export class AntigravityEngine extends AcpEngine {
       inputTokens: this.spent.input + this.spending.input,
       outputTokens: this.spent.output + this.spending.output,
       contextUsed: this.context,
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
       ...(this.planLeft ? { planLeft: this.planLeft } : {}),
     });
   }
@@ -759,20 +772,21 @@ export class AntigravityEngine extends AcpEngine {
   }
 
   /** The same conversation in a new start of the program. */
-  private async reopen(isSandboxed: boolean): Promise<void> {
+  private async reopen(isSandboxed: boolean): Promise<EngineSession | undefined> {
     const { isEmpty, endMark } = this;
     this.approvals = "ask";
     this.wantsSandbox = isSandboxed;
     this.lost();
     await this.shut();
     this.start_.resumeMark = endMark;
-    await this.ready();
+    const session = await this.ready();
     this.isEmpty = isEmpty;
+    return session;
   }
 
   /** In the rules it had, so that Auto needs no second start. */
-  protected override async openAgain(): Promise<void> {
-    await this.reopen(this.running?.isSandboxed === true).catch(() => {});
+  protected override async openAgain(): Promise<EngineSession | undefined> {
+    return this.reopen(this.running?.isSandboxed === true).catch(() => undefined);
   }
 
   async setModel(model: string): Promise<void> {

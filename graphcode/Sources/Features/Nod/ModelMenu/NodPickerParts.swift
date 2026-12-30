@@ -83,7 +83,7 @@ struct NodPickerButton: View {
         normal: NodTokens.Palette.actionFill, hover: NodTokens.Palette.actionFillHover,
         pressed: NodTokens.Palette.actionFillPressed, radius: 6)
       : NodPickerFill(
-        normal: NodTokens.Palette.lineStrong, hover: NodTokens.Palette.surfaceQuietHover,
+        normal: NodTokens.Palette.surfaceTinted, hover: NodTokens.Palette.surfaceQuietHover,
         radius: 6, hasRing: hasRing)
   }
 }

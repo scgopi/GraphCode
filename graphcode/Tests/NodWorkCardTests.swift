@@ -246,7 +246,7 @@ struct NodPromptOfTurnTests {
     func looks(_ log: NodLog) -> [String] {
       NodRowBuilder().allRows(
         NodRowInput(
-          transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+          transcript: log.transcript, hasAfterTurn: false,
           style: NodMarkdownStyle())
       ).compactMap { row in
         switch row.content {
