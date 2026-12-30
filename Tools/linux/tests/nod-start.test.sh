@@ -19,7 +19,7 @@ new_user() {
   sudo install -o "$1" -g "$1" -m 600 "$work/key.pub" "/home/$1/.ssh/authorized_keys"
   printf 'Host %s.test\n  HostName 127.0.0.1\n  User %s\n  IdentityFile %s\n  StrictHostKeyChecking no\n  UserKnownHostsFile %s\n' "$1" "$1" "$work/key" "$work/known.$1" >>~/.ssh/config
   chmod 600 ~/.ssh/config
-  sudo -u "$1" sh -c 'cd && mkdir -p tools proj && printf "%s\n" "export PATH=\$HOME/tools:\$PATH FROM_SHELL=yes MY_API_KEY=zq7plainwordzq7" "echo a talkative startup file" "[ ! -e ~/slow ] || sleep \$(cat ~/slow)" "export AFTER_SLOW=yes" >.zshrc && cd proj && git init -q .'
+  sudo -u "$1" sh -c 'cd && mkdir -p tools proj && echo skip_global_compinit=1 >.zshenv && printf "%s\n" "export PATH=\$HOME/tools:\$PATH FROM_SHELL=yes MY_API_KEY=zq7plainwordzq7" "echo a talkative startup file" "[ ! -e ~/slow ] || sleep \$(cat ~/slow)" "export AFTER_SLOW=yes" >.zshrc && cd proj && git init -q .'
 }
 drive() { local user="$1"; shift; GRAPHCODE_SUPPORT_DIR="$work/mac-$user" ZMX_DIR="$work/z-$user" "$driver" "ssh://$user.test/home/$user/proj" "$@" 2>&1; }
 begin() { # USER FILES VERSION
@@ -35,6 +35,7 @@ phase() { ssh -o BatchMode=yes "$1.test" "python3 $work/inner.py $2 $3"; }
 normal() { sudo loginctl enable-linger gnormal; begin gnormal "$files" 1.0.0; phase gnormal normal $direct; }
 detached() { sudo systemctl mask --quiet "user@$(id -u gdetached).service"; begin gdetached "$files" 1.0.0; phase gdetached normal $direct; }
 hang() { begin ghang "$files" 1.0.0; phase ghang hanging $direct; }
+question() { sudo rm /home/gquestion/.zshenv; sudo touch /home/gquestion/asks; begin gquestion "$files" 1.0.0; phase gquestion asking $direct; }
 oldzmx() { sudo install -o goldzmx -m 755 "$old_zmx" /home/goldzmx/tools/zmx; begin goldzmx "$files" 1.0.0; phase goldzmx normal shell; }
 replaced() { sudo install -o greplaced -m 755 "$old_zmx" /home/greplaced/tools/zmx; sudo install -o greplaced -m 755 "$new_zmx" /home/greplaced/new-zmx; begin greplaced "$files" 1.0.0; phase greplaced zmx_replaced shell; }
 upgrade() {
@@ -42,7 +43,7 @@ upgrade() {
   put gupgrade "$files" 1.0.0; phase gupgrade upgraded_after shell
   put gupgrade "$files" 1.0.1; phase gupgrade upgraded_empty direct
 }
-names=(normal detached hang oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang)
+names=(normal detached hang question oldzmx replaced upgrade); [[ "$which" == new ]] || names=(normal detached hang question)
 [[ -z "${ONLY:-}" ]] || read -ra names <<<"$ONLY"
 for n in "${names[@]}"; do new_user "g$n"; done
 for n in "${names[@]}"; do "$n" >"$work/$n.log" 2>&1 & done; wait

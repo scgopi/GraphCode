@@ -481,6 +481,16 @@ def hanging(expect):
     check("the key is in no file, process list or session list", not (p := secret_places()), p)
 
 
+def asking(expect):
+    """The start file stops at a question, as compinit does where a folder is open to others."""
+    with open(f"{HOME}/.zshrc", "a") as f: f.write('[ ! -e ~/asks ] || read -q "?Continue [y/n]? "\n')
+    prepare()
+    a = create("Asked", "Say hello asked", 40)
+    if a:
+        note(f"Asked says: {[r['line'] for r in events(a) if r['type'] == 'activity']}")
+        message(a, "cli", "Asked goes-on", "Asked", 40)
+
+
 def upgraded_before(expect):
     prepare()
     a = create("Older", "Say hello older")
