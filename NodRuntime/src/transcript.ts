@@ -48,7 +48,7 @@ export class Transcript {
         this.line(`  ? Nod asks to ${record.kind === "shell" ? "run" : "use"} ${record.subject} — ${record.reason} Answer in the chat pane.`);
         return;
       case "permissionResolved":
-        this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
+        this.line(`    ${record.inChat ? "not done, you wrote a message instead" : record.decision === "deny" ? "denied" : "allowed"}`);
         return;
       case "permissionForgotten":
         this.line(`    asks again: ${record.subject}`);
@@ -79,7 +79,8 @@ export class Transcript {
           for (const { text } of record.unasked) this.line(`  ? ${text} — Nobody was asked, Nod decides.`);
           return;
         }
-        if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
+        if (record.inChat) this.line("    answered in the chat");
+        else if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
         return;
       case "conflictAsked":
         this.line(`  ? Another chat is editing ${record.file}. Change it here too? Answer in the chat pane.`);

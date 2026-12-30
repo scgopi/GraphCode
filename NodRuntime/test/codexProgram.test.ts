@@ -231,6 +231,29 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("turnEnded")).toHaveLength(1);
   });
 
+  test("a message is the answer to a question, and Codex goes on with it in the same turn", async () => {
+    const question = { id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] };
+    const c = codex([run(`text(await tools.message_user__request_user_input(${JSON.stringify({ questions: [question] })}))`), { say: "done" }]);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 20_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(c.outputs().at(-1)).toContain("only on Mondays");
+    expect(humanWords(c.model.requests.at(-1)).join()).not.toContain("only on Mondays");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = codex([shell("touch a", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 20_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("a")).toBe(false);
+    expect(humanWords(c.model.requests.at(-1)).join("\n").split("yes, allow it")).toHaveLength(2);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
   test("stop ends a command that is running, and the chat goes on", async () => {
     const c = codex([shell("sleep 6; touch late", { ...outside, yield_time_ms: 20000 }), { say: "still here" }], allow);
     await c.runtime.start("go");

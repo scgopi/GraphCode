@@ -130,7 +130,8 @@ export type NodEvent =
       /** What "always" can mean here, when the provider keeps it. Missing where Nod does. */
       always?: "chat" | "never";
     }
-  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  /** `inChat`: the person did not pick on the card but sent a message, which closed it. The same on the two below. */
+  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision; inChat?: boolean }
   /** An "always" was taken back: the next one like it is asked about again. */
   | { type: "permissionForgotten"; kind: NodPermissionKind; subject: string }
   | {
@@ -170,7 +171,7 @@ export type NodEvent =
   | { type: "helperText"; helperID: string; text: string }
   | { type: "questionAsked"; turn: number; askID: string; questions: NodQuestion[] }
   /** No answers: the choice was left to Nod, or the turn was stopped. */
-  | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean }
+  | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean; inChat?: boolean }
   /** Nobody was there to ask, so no `questionAsked` came before it: an app would show that as Needs you. */
   | { type: "questionResolved"; askID: string; answers: []; stopped?: never; turn: number; unasked: NodQuestion[] }
   | {
@@ -182,7 +183,7 @@ export type NodEvent =
       otherLines?: NodLines;
       ownLines?: NodLines;
     }
-  | { type: "conflictResolved"; askID: string; decision: NodConflictDecision }
+  | { type: "conflictResolved"; askID: string; decision: NodConflictDecision; inChat?: boolean }
   /** `forPerson` goes along with the next turn. `waitsBecause` says why it does not start one, and `waitsUntil` when a used-up plan is back, if that is known. */
   | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[]; waitsBecause?: NodMailWait; waitsUntil?: string }
   | {

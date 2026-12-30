@@ -590,7 +590,7 @@ describe("a turn", () => {
     } });
     await c.runtime.start("go");
     await until(() => c.of("questionAsked").length === 1, 5000);
-    c.runtime.send("and this", "steer");
+    c.runtime.send("[graphcode] and this", "steer");
     await until(() => c.messages().length > 8, 10_000);
     expect(c.of("assistantText")).toEqual([]);
     await c.runtime.handle({ type: "answerQuestion", askID: c.of("questionAsked")[0]!.askID, answers: [{ questionID: "q1", choices: ["x"] }] });
@@ -615,6 +615,20 @@ describe("a turn", () => {
     await c.runtime.whenIdle();
     const heard = c.of("assistantText").filter((t) => t.delta).map((t) => JSON.parse(t.delta));
     expect(heard).toEqual([{ action: "accept", content: { q1: "2", q2: ["1"], q2_other: "my own" } }, { action: "cancel" }]);
+  });
+
+  test("a message is the answer to all questions of a card, in the person's own words", async () => {
+    const c = agy({ turn: async ({ hook, request, session, say }) => {
+      await hook("PreToolUse", { toolCall: { id: "q", name: "ask_question", args: {} } });
+      const properties = { q1: { type: "string", title: "Which?", oneOf: [{ const: "1", title: "Red" }] }, q1_other: { type: "string" }, q2: { type: "array", title: "More?", items: { oneOf: [{ const: "1", title: "A" }] } } };
+      say(JSON.stringify(await request("elicitation/create", { sessionId: session, toolCallId: "q", mode: "form", requestedSchema: { type: "object", properties } })));
+    } });
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 5000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(JSON.parse(summary(c)!)).toEqual({ action: "accept", content: { q1_other: "only on Mondays", q2_other: "only on Mondays" } });
+    expect(c.messages()).toEqual(["go"]);
   });
 
   test("the chat shows what Nod's own tools answered, each its own", async () => {

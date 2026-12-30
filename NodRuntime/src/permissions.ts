@@ -98,7 +98,7 @@ interface OpenAsk {
   subject: string;
   /** Whether an "always" may be kept, in memory, until this chat starts again. */
   canKeep: boolean;
-  resolve: (decision: NodPermissionDecision) => void;
+  resolve: (decision: NodPermissionDecision | "message") => void;
 }
 
 /**
@@ -113,6 +113,7 @@ export class PermissionGate {
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
+  private readonly closedByMessage = new Set<string>();
   private stops = 0;
   private declinedInARow = 0;
   private declinedInAll = 0;
@@ -315,12 +316,24 @@ export class PermissionGate {
 
   resolve(askID: string, decision: NodPermissionDecision): void {
     const ask = this.asks.get(askID);
-    if (!ask) throw new Error(`no open ask ${askID}`);
+    if (!ask) throw new Error(this.closedByMessage.has(askID) ? "Your message came first, so this was not done." : `no open ask ${askID}`);
     this.asks.delete(askID);
     if (decision === "alwaysAllow" && ask.canKeep) this.sessionAllowed.add(key(ask.kind, ask.subject));
     this.options.log.append({ type: "permissionResolved", askID, decision });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
+  }
+
+  /** The person sent a message instead. Whatever it says, it allows nothing. */
+  closeForMessage(): void {
+    const open = [...this.asks];
+    this.asks.clear();
+    for (const [askID, ask] of open) {
+      this.closedByMessage.add(askID);
+      this.options.log.append({ type: "permissionResolved", askID, decision: "deny", inChat: true });
+      ask.resolve("message");
+    }
+    if (open.length > 0) this.options.onAwaiting?.(false);
   }
 
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
@@ -381,7 +394,7 @@ export class PermissionGate {
       };
     }
     const askID = this.nextID("p");
-    const decision = await new Promise<NodPermissionDecision>((resolve) => {
+    const decision = await new Promise<NodPermissionDecision | "message">((resolve) => {
       this.asks.set(askID, { kind, subject, canKeep: always !== "never", resolve });
       this.options.log.append({
         type: "permissionAsked",
@@ -394,6 +407,9 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
+    if (decision === "message") {
+      return { verdict: "deny", message: `The human was asked to let you ${describe(kind)}, \`${subject}\`, and wrote a message instead. This was not done. Go on with what they wrote.` };
+    }
     if (decision !== "deny") {
       this.declinedInARow = 0;
       this.declinedInAll = 0;

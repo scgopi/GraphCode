@@ -735,6 +735,29 @@ describe("the real Copilot and what is sent to it", () => {
     expect(c.of("turnEnded")).toHaveLength(1);
   }, 60_000);
 
+  test("a message is the answer to a question, and Copilot goes on with it in the same turn", async () => {
+    const c = copilot([["ask_user", { question: "Tabs?", choices: ["Yes", "No"] }], "done"], undefined, undefined, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 30_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(times(toolAnswers(c.model.requests[1]), "only on Mondays")).toBe(1);
+    expect(times(humanWords(c.model.requests[1]), "only on Mondays")).toBe(0);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = copilot([shell("touch x.txt"), "done"], undefined, { permission: () => undefined }, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("x.txt")).toBe(false);
+    expect(times(humanWords(c.model.requests[1]), "yes, allow it")).toBe(1);
+    expect(toolAnswers(c.model.requests[1])[0]).toContain("wrote a message instead");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
   test("a message of a turn that is stopped is there once in the next", async () => {
     let isStopped: Promise<void> | undefined;
     const c = copilot([shell("true"), "after", "later"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), "allowOnce") }, asks);

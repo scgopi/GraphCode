@@ -142,6 +142,8 @@ const SUMMARY_REQUEST = `[graphcode] This chat is about to be started fresh, and
 
 const PLAN_NOTE = `[graphcode] You are in plan mode. Read whatever you need, and change nothing: edits and commands that change something are refused. Messages to other loops still go out. When you know enough, call the ${planToolName} tool with the steps, then stop. The human edits and approves the plan before any work starts.`;
 
+const PLAN_OPEN_NOTE = "[graphcode] The human has seen your plan and did not approve it, but wrote this. Take it as what should be different, and do not begin the plan's work: only the button on the plan does that. If the plan changes, propose it again.";
+
 const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them before the `graphcode` command line: `siblings` to see the other loops and what they do, `edges` for who hands off to whom, `handoff_briefs` before you go on with another loop's work, `mailroom` and `mailroom_read` for the project's notices. The command line is for what no tool does. To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
 const CONTEXT_COMPACT_AT = 0.95;
@@ -257,7 +259,9 @@ export class NodRuntime {
   private thinkingSince = new Map<string, number>();
   private helpers = new Map<string, { title: string; line?: string; at: number }>();
   /** Questions and same-file asks the person has not answered; a stop ends them all. */
-  private waiting = new Map<string, { end: () => void; answer: (reply: unknown) => void }>();
+  private waiting = new Map<string, OpenCard>();
+  /** Questions that a message of the person answered, for a pick on the card that comes a moment later. */
+  private readonly answeredInChat = new Map<string, NodQuestion[]>();
   private readonly nextAskID = askIDs();
   private readonly claims: EditClaims;
   /** Files the person let this chat change although another one is changing them. */
@@ -561,6 +565,8 @@ export class NodRuntime {
       case "answerQuestion":
       case "resolveConflict": {
         const waiting = this.waiting.get(command.askID);
+        const answered = this.answeredInChat.get(command.askID);
+        if (!waiting && answered && command.type === "answerQuestion") return this.alsoPicked(answered, command.answers);
         if (!waiting) throw new Error(`nothing is asked as ${command.askID}`);
         this.mailStarts.personSpoke();
         waiting.answer(command.type === "answerQuestion" ? command.answers : command.decision);
@@ -883,13 +889,16 @@ export class NodRuntime {
     // The app makes no row in the queue of what was sent.
     delivery = (isSent || isTimer) && (this.running || this.paused) ? "steer" : "queue";
     if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
-    const before = { queue: [...this.queue], paused: this.paused };
+    const cards = steers && !isMessageFromOthers ? [...this.waiting.values()] : [];
+    const isQuestionAnswer = cards.some(({ questions }) => questions);
+    const before = { queue: [...this.queue], paused: this.paused, current: this.current };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
     const others = this.queueItems();
     // Mail does not lift the wait for the person, and does not get ahead of what was there.
     const isAnswer = this.paused && !isMessageFromOthers && !isTimer;
     const isNext = place.isNext || insteadOf !== undefined || isAnswer;
-    if (steers) this.steerBuffer.push({ id, text, attachments, at, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
+    if (isQuestionAnswer) this.keepHeard(`The human answered your question in the chat: ${steerText({ text, attachments }, this.options.cwd)}`);
+    else if (steers) this.steerBuffer.push({ id, text, attachments, at, ...(fromNodeID ? { fromNodeID } : {}), ...(isMessageFromOthers ? { fromOthers: true } : {}) });
     else {
       const pending: Pending = { id, text, attachments, origin: origin ?? (this.busy ? "queue" : "user"), ...(fromNodeID ? { fromNodeID } : {}), ...(isPersons ? { isPersons } : {}), ...(isSent ? { isSent, at } : {}) };
       if (isNext) this.queue.unshift(pending);
@@ -902,7 +911,7 @@ export class NodRuntime {
     try {
       this.writeConversation();
     } catch (error) {
-      if (steers) this.steerBuffer.pop();
+      if (steers && !isQuestionAnswer) this.steerBuffer.pop();
       Object.assign(this, before);
       throw error;
     }
@@ -910,9 +919,28 @@ export class NodRuntime {
     log.append({ type: "userMessage", id, text, delivery, attachments, fromNodeID });
     // The app moves it out of the turn at work, where a steer would stand.
     if (isTimer && delivery === "steer") this.logQueue();
+    if (steers && !isMessageFromOthers) {
+      for (const card of cards) card.hear(steerText({ text, attachments }, this.options.cwd));
+      this.gate.closeForMessage();
+    }
     if (steers) return;
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
+  }
+
+  /** So that a turn which a restart cuts is told of it. A copy, as sending may have to put the old one back. */
+  private keepHeard(text: string): void {
+    if (!this.current || this.options.engine.waitsForPerson) return;
+    this.current = { ...this.current, heard: [this.current.heard, text].filter(Boolean).join("\n\n") };
+  }
+
+  /** The message counts as the answer, and the pick is not lost either. */
+  private alsoPicked(questions: NodQuestion[], answers: NodAnswer[]): void {
+    const picks = answers.filter(({ choices }) => choices.length > 0).map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`);
+    if (picks.length === 0) return;
+    const text = `[graphcode] The human also picked on the card of your question: ${picks.join("; ")}.`;
+    if (this.busy) this.steer(text);
+    else this.addNote(text);
   }
 
   private get beforeRows(): number {
@@ -1065,6 +1093,7 @@ export class NodRuntime {
     this.busy = true;
     this.stopRequested = isStopped;
     this.recentTools = [];
+    const hadOpenPlan = this.openPlan !== undefined && !isCommand(pending.text);
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
@@ -1099,7 +1128,8 @@ export class NodRuntime {
     const isNods = pending.origin === "goalCheck" || pending.carriesOn;
     const needsName = !isNods && !pending.isSigned && pending.text !== "" && (!isHuman || holdsSigned(note));
     const message = isShared ? this.inOne(all) : repeated(pending, needsName ? signed(pending.text, !isHuman) : pending.text);
-    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, message].filter(Boolean).join("\n\n");
+    const isAboutPlan = hadOpenPlan && all.some((one) => one.id !== undefined && !isOthers(one) && one.origin !== "timer");
+    const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, isAboutPlan ? PLAN_OPEN_NOTE : undefined, message].filter(Boolean).join("\n\n");
     if (isSent) this.handedOver.set(text, { messages: [...this.delivered] });
     this.begun = isSent ? { text, note: ownNote, messages: isStartedByMail ? joined : [pending, ...joined] } : undefined;
     this.writeConversation();
@@ -1703,10 +1733,19 @@ export class NodRuntime {
   }
 
   /** Waits for one answer. `stopped` is what a stopped turn counts as. */
-  private async waitForPerson<T>(askID: string, stopped: T): Promise<T> {
+  private async waitForPerson<T>(askID: string, stopped: T, byMessage: (words: string) => T, questions?: NodQuestion[]): Promise<{ answer: T; inChat?: true }> {
     void this.options.presence.presence("awaitingInput");
-    const answer = await new Promise<T>((resolve) => {
-      this.waiting.set(askID, { answer: (reply) => resolve(reply as T), end: () => resolve(stopped) });
+    const answer = await new Promise<{ answer: T; inChat?: true }>((resolve) => {
+      this.waiting.set(askID, {
+        questions,
+        answer: (reply) => resolve({ answer: reply as T }),
+        end: () => resolve({ answer: stopped }),
+        hear: (words) => {
+          this.waiting.delete(askID);
+          if (questions) this.answeredInChat.set(askID, questions);
+          resolve({ answer: byMessage(words), inChat: true });
+        },
+      });
     });
     this.waiting.delete(askID);
     if (this.waiting.size === 0 && this.gate.openAsks === 0) void this.options.presence.presence("busy");
@@ -1722,9 +1761,10 @@ export class NodRuntime {
     if (questions.length === 0) return { message: decide };
     const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });
-    const answers = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined);
+    const inWords = (words: string) => questions.map(({ id }) => ({ questionID: id, choices: [words] }));
+    const { answer: answers, inChat } = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined, inWords, questions);
     const given = (answers ?? []).filter((a) => a.choices.length > 0);
-    this.options.log.append({ type: "questionResolved", askID, answers: given, ...(answers ? {} : { stopped: true }) });
+    this.options.log.append({ type: "questionResolved", askID, answers: given, ...(answers ? {} : { stopped: true }), ...(inChat ? { inChat } : {}) });
     if (!answers) return { message: "The turn was stopped." };
     return given.length > 0 ? { answers: given } : { message: decide };
   }
@@ -1754,8 +1794,10 @@ export class NodRuntime {
         ...(holder.lines ? { otherLines: holder.lines } : {}),
         ...(lines ? { ownLines: lines } : {}),
       });
-      decision = await this.waitForPerson<NodConflictDecision>(askID, "cancel");
-      this.options.log.append({ type: "conflictResolved", askID, decision });
+      const { answer, inChat } = await this.waitForPerson<NodConflictDecision>(askID, "cancel", () => "cancel");
+      decision = answer;
+      this.options.log.append({ type: "conflictResolved", askID, decision, ...(inChat ? { inChat } : {}) });
+      if (inChat) return { allow: false, message: `The human was asked whether you may change ${name} beside ${otherName(other)}, and wrote a message instead. It was not changed. Go on with what they wrote.` };
     }
     if (decision === "cancel") return { allow: false, message: `The human said not to change ${name} here.` };
     if (decision === "change") {
@@ -1923,6 +1965,15 @@ export class NodRuntime {
     };
     saveConversation(this.options.stateDir, conversation);
   }
+}
+
+/** A card that waits for the person. */
+interface OpenCard {
+  questions?: NodQuestion[];
+  end: () => void;
+  answer: (reply: unknown) => void;
+  /** A message they sent instead. */
+  hear: (words: string) => void;
 }
 
 function isFromOthers(text: string, fromNodeID: string | undefined): boolean {

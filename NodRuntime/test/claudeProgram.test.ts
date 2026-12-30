@@ -320,6 +320,30 @@ describe("the real Claude Code", () => {
     expect(toolAnswers(c.model.requests[1])[0]).toContain("No");
   });
 
+  test("a message is the answer to all questions of a card, and Claude goes on with it in the same turn", async () => {
+    const ask = (question: string) => ({ question, header: "x", multiSelect: false, options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] });
+    const c = claude([call("AskUserQuestion", { questions: [ask("Tabs?"), ask("Blue?")] })]);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 30_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(toolAnswers(c.model.requests[1])[0]!.split("only on Mondays")).toHaveLength(3);
+    expect(humanWords(c.model.requests[1]).join()).not.toContain("only on Mondays");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = claude([bash("touch x.txt")], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("x.txt")).toBe(false);
+    expect(times(humanWords(c.model.requests.at(-1)), "yes, allow it")).toBe(1);
+    expect(toolAnswers(c.model.requests.at(-1))[0]).toContain("wrote a message instead");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
   test("compacts", async () => {
     const c = await said(claude(() => ({ say: "short" })));
     await c.runtime.handle({ type: "compact" });
