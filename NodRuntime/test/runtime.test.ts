@@ -351,7 +351,7 @@ describe("NodRuntime", () => {
       runtime.send(mail, "queue");
       runtime.send("go", "queue");
       await until(() => isAwake !== undefined);
-      expect(kept()).toBeUndefined();
+      expect(kept()).toEqual([mail]);
       await runtime.stop();
       expect(kept()).toEqual([mail]);
       isAwake();

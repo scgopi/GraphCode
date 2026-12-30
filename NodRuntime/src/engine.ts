@@ -115,6 +115,8 @@ export interface TurnCallbacks {
   reviewed(review: ProviderReview): Promise<boolean | "bySetting">;
   /** Steer text waiting for the next tool boundary, consumed by the call. */
   takeSteer(): string | undefined;
+  /** The agent did not get this text of a turn. Unless `isSure`, it may have. */
+  notTaken?(text: string, isSure: boolean): void;
 }
 
 /** Another agent this one started: only what changed needs to be said again. */
@@ -168,8 +170,10 @@ export interface Engine {
   readonly countsTokens?: boolean;
   /** Only a person works with this one: a turn that a restart cut is not taken up without them, and mail that comes during a turn is part of it. */
   readonly waitsForPerson?: boolean;
-  /** Mail that comes while nothing runs starts no turn, and goes along with the person's next message. */
+  /** Mail is set aside, and goes along with the next turn. */
   readonly keepsMail?: boolean;
+  /** Mail set aside starts a turn of its own while nothing runs, unless `MailStarts` holds it. */
+  readonly mailStartsTurn?: boolean;
   /** Whether this lies in the folder the agent has for notes of its own, although that is inside one of GraphCode's. */
   isOwnNote?(path: string): boolean;
   /** Set by the runtime: something the person has to know that no turn is there to say. */
