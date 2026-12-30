@@ -178,6 +178,29 @@ struct NodPromptOfTurnTests {
     #expect(log.transcript.forPerson.map(\.id) == ["loop1"])
   }
 
+  @Test(
+    arguments: [
+      ("usedUp", nil, "used up. Nod gets it when you write"),
+      ("usedUp", "2099-01-04T13:19:00Z", "when the plan is back"), ("stopped", nil, "write next"),
+      ("a newer reason", nil, "write next"),
+    ] as [(String, String?, String)])
+  func whatWaitsSaysWhenNodGetsIt(reason: String, until: String?, words: String) {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user(Self.mail, id: "loop1")
+    #expect(log.transcript.whenWaitingMailGoes.contains("write next"))
+    let waiting: [String: Any] = [
+      "id": "loop1", "text": Self.mail, "attachments": [], "held": false,
+    ]
+    var changed: [String: Any] = ["items": [], "forPerson": [waiting], "waitsBecause": reason]
+    changed["waitsUntil"] = until
+    log.add("queueChanged", changed)
+    #expect(log.transcript.whenWaitingMailGoes.contains(words))
+    log.add("turnStarted", ["turn": 1, "origin": "mail", "messageID": "loop1"])
+    #expect(log.transcript.turns[0].prompt?.id == "loop1")
+    #expect(log.transcript.forPerson.isEmpty)
+  }
+
   @Test
   func whatWaitedOnAnotherProviderIsShownOnce() {
     var log = NodLog(startingAt: Date())

@@ -43,6 +43,10 @@ export interface AgyStandIn {
   refuses?: Record<string, { code: number; message: string }>;
   /** Whether it takes no further message while a question of its own is open. */
   isStrict?: boolean;
+  /** Takes what comes during a turn a moment later, and refuses it once that turn is being stopped. */
+  addsLate?: boolean;
+  /** Refuses whatever comes during a turn, as the real one does while a permission is asked. */
+  addsNothing?: boolean;
 }
 
 async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"], logFile: string): Promise<void> {
@@ -64,6 +68,7 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
   };
   const waiting = new Map<number, (result: any) => void>();
   const cancelled = new Set<string>();
+  const busy = new Set<string>();
   const cwds: Record<string, string> = {};
   const servers: Record<string, any> = {};
   const values: Record<string, string> = { thought_level: "high", mode: setup.mode ?? "default" };
@@ -185,7 +190,15 @@ async function serve(setup: Omit<AgyStandIn, "turn">, script: AgyStandIn["turn"]
       case "session/prompt": {
         const { sessionId, prompt } = params;
         if (setup.isStrict && open > 0) return send({ id, error: { code: -32603, message: "a question is open" } });
-        run(sessionId, prompt[0].text).then(
+        if (setup.addsNothing && busy.has(sessionId)) return send({ id, error: { code: -32603, message: `Can't add this prompt to session ${sessionId}: the running prompt is waiting for a permission` } });
+        if (setup.addsLate && busy.has(sessionId)) {
+          return void setTimeout(() => {
+            if (cancelled.has(sessionId) || !busy.has(sessionId)) return send({ id, error: { code: -32603, message: `Can't add this prompt to session ${sessionId}: the running prompt is being cancelled` } });
+            send({ id, result: { stopReason: "end_turn" } });
+          }, 100);
+        }
+        busy.add(sessionId);
+        run(sessionId, prompt[0].text).finally(() => busy.delete(sessionId)).then(
           () => send({ id, result: { stopReason: cancelled.delete(sessionId) ? "cancelled" : "end_turn", usage: { inputTokens: 5, cachedReadTokens: 3, cachedWriteTokens: 1, outputTokens: 3 } } }),
           (error) => send({ id, error: { code: -32603, message: error.message } }),
         );

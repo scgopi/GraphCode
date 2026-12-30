@@ -351,7 +351,7 @@ extension NodRowView {
     return VStack(alignment: .leading, spacing: NodTokens.Space.s) {
       VStack(alignment: .leading, spacing: 2) {
         NodNeedsYou(text: "A message from \(sender) waits for you")
-        Text("Nod gets it with whatever you write next.")
+        Text(store.transcript.whenWaitingMailGoes)
           .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.muted)
       }
       if let inbound = list.slots.inboundMessage?(message, .mail) {

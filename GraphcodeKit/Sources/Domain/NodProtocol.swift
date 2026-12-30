@@ -610,8 +610,12 @@ public enum NodEvent: Equatable, Sendable {
 
   public struct QueueChanged: Codable, Equatable, Sendable {
     public var items: [NodQueued]
-    /// Starts no turn: it goes along with what the person says next.
+    /// Messages from other loops, which go along with the next turn.
     public var forPerson: [NodQueued]?
+    /// Why they start no turn themselves. A newer runtime may have more reasons.
+    public var waitsBecause: String?
+    /// When a used-up plan is back, if that is known.
+    public var waitsUntil: String?
   }
 
   /// How this chat works now, and which of the newer commands its runtime takes.

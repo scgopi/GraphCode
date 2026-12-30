@@ -929,16 +929,22 @@ describe("its own Auto", () => {
   });
 });
 
-describe("only the person starts a turn", () => {
+/** As it was before other loops could start a turn, and is again with `mailStartsTurn` off. */
+function keeping(c: ReturnType<typeof agy>): ReturnType<typeof agy> {
+  (c.engine as any).mailStartsTurn = false;
+  return c;
+}
+
+describe("who starts a turn", () => {
   test("mail waits for their next message, and is there after a restart", async () => {
-    const c = await said(agy({ turn: ({ say }) => say("ok") }));
+    const c = await said(keeping(agy({ turn: ({ say }) => say("ok") })));
     c.runtime.send("[graphcode] from another loop", "queue");
     c.runtime.send("a handoff", "steer", [], undefined, "node-2");
     await c.runtime.whenIdle();
     expect(c.messages()).toEqual(["go"]);
     expect(c.of("userMessage")).toHaveLength(3);
     await c.runtime.close();
-    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    const again = keeping(standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" }));
     open.push(again);
     await again.runtime.start();
     await again.runtime.whenIdle();
@@ -971,7 +977,7 @@ describe("only the person starts a turn", () => {
   });
 
   test("mail that no step was left for waits, and goes along once", async () => {
-    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(300); say("ok"); } });
+    const c = keeping(agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(300); say("ok"); } }));
     await c.runtime.start("go");
     await until(() => c.messages().length === 1, 5000);
     c.runtime.send(mail, "queue");
@@ -986,7 +992,7 @@ describe("only the person starts a turn", () => {
   });
 
   test("a stop does not lose mail, and does not start a turn for it", async () => {
-    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(1500); say("ok"); } });
+    const c = keeping(agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(1500); say("ok"); } }));
     await c.runtime.start("go");
     await until(() => c.messages().length === 1, 5000);
     c.runtime.send(mail, "queue");
@@ -999,7 +1005,7 @@ describe("only the person starts a turn", () => {
   });
 
   test("a turn names its message, whatever came in between", async () => {
-    const c = await said(agy({ turn: ({ say }) => say("ok") }));
+    const c = await said(keeping(agy({ turn: ({ say }) => say("ok") })));
     c.runtime.send(mail, "queue");
     await c.say("mine");
     c.runtime.send(mail, "queue");
@@ -1011,7 +1017,7 @@ describe("only the person starts a turn", () => {
 
   test("when Antigravity cannot be reached the mail still waits", async () => {
     let isOn = true;
-    const c = await said(agy({ turn: ({ say }) => say("ok") }, undefined, { isSwitchedOn: () => isOn } as any));
+    const c = await said(keeping(agy({ turn: ({ say }) => say("ok") }, undefined, { isSwitchedOn: () => isOn } as any)));
     c.runtime.send(mail, "queue");
     isOn = false;
     await c.say("next");
@@ -1022,12 +1028,11 @@ describe("only the person starts a turn", () => {
     expect(c.messages().at(-1)).toContain("next");
   });
 
-  test("with keepsMail off mail starts a turn at once, also what was kept before", async () => {
+  test("by itself mail starts a turn at once, also what was kept before", async () => {
     const c = agy({ turn: ({ say }) => say("ok") });
     writeFileSync(join(c.stateDir, "conversation.json"), JSON.stringify({ engine: "claude", conversationID: "old", waiting: { forPerson: [{ id: "m0", text: "[graphcode] kept", origin: "mail", attachments: [] }] } }));
     const now = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "old" });
     open.push(now);
-    (now.engine as any).keepsMail = false;
     await now.runtime.start();
     await now.runtime.whenIdle();
     expect(now.messages()).toEqual([signed("[graphcode] kept", true)]);
@@ -1038,7 +1043,7 @@ describe("only the person starts a turn", () => {
   });
 
   test("a handoff that a chat begins with waits for them too", async () => {
-    const c = agy({ turn: ({ say }) => say("ok") }, undefined, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } });
+    const c = keeping(agy({ turn: ({ say }) => say("ok") }, undefined, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } }));
     await c.runtime.start();
     await c.runtime.whenIdle();
     expect(c.messages()).toEqual([]);
@@ -1055,7 +1060,7 @@ describe("only the person starts a turn", () => {
   });
 
   test("mail in a turn that a restart cut is told again, and said to be so", async () => {
-    const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+    const c = keeping(agy({ turn: async ({ sleep }) => sleep(5000) }));
     await c.runtime.start();
     c.runtime.send(mail, "queue");
     c.runtime.send("go", "queue");
@@ -1063,11 +1068,11 @@ describe("only the person starts a turn", () => {
     const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
     await c.runtime.close();
     for (const [path, content] of left) writeFileSync(path, content);
-    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    const again = keeping(standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" }));
     open.push(again);
     await again.runtime.start();
     await again.say("next");
-    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, before a restart:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
+    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, in a turn that did not end well:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
   });
 
   test("mail handed over in a turn that a restart cut is told again too", async () => {
@@ -1084,7 +1089,7 @@ describe("only the person starts a turn", () => {
     open.push(again);
     await again.runtime.start();
     await again.say("next");
-    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, before a restart:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
+    expect(again.messages()).toEqual([`[graphcode] You may have seen this already, in a turn that did not end well:\n${signed(mail, true)}\n\n${signed("next", false)}`]);
   });
 
   test("a turn that a restart cut is not taken up", async () => {
@@ -1105,13 +1110,361 @@ describe("only the person starts a turn", () => {
   });
 
   test("mail that waited for another engine is set aside too", async () => {
-    const c = agy({ turn: ({ say }) => say("ok") });
+    const c = keeping(agy({ turn: ({ say }) => say("ok") }));
     writeFileSync(join(c.stateDir, "conversation.json"), JSON.stringify({ engine: "claude", conversationID: "old", waiting: { queue: [{ text: "[graphcode] mail", origin: "queue", attachments: [] }] } }));
-    const again = standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "old" });
+    const again = keeping(standInAgy({ turn: ({ say }) => say("ok") }, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "old" }));
     open.push(again);
     await again.runtime.start();
     await again.runtime.whenIdle();
     expect(again.messages()).toEqual([]);
+  });
+
+  test("a handoff begins the chat, and mail during a turn is still part of it", async () => {
+    const c = agy({ turn: async ({ tool, sleep, say }, index) => { if (index === 0) { await sleep(300); await tool("c1", "read_file", { Path: "x" }); } say("ok"); } }, undefined, { inherit: { kind: "handoff", fromNodeID: "node-2", text: "the brief", attachments: [] } });
+    void c.runtime.start();
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send(mail, "queue");
+    await c.runtime.whenIdle();
+    expect(c.messages()).toEqual([signed("the brief", true), `This came in while you worked:\n\n${signed(mail, true)}`]);
+    expect(c.of("turnStarted")).toHaveLength(1);
+  });
+
+  const heads = (c: ReturnType<typeof agy>) => c.messages().map((text) => text.match(/\bmail \d+|seen this already|mine/g)?.join(" "));
+  const mails = (c: ReturnType<typeof agy>, ...numbers: number[]) => numbers.forEach((n) => c.runtime.send(`[graphcode] mail ${n}`, "queue"));
+  const why = (c: ReturnType<typeof agy>) => c.of("queueChanged").at(-1)?.waitsBecause;
+  /** The same chat in a new process, also when the last one was killed. */
+  const restarted = async (c: ReturnType<typeof agy>, standIn: AgyStandIn, isKilled = false) => {
+    const left = ["conversation.json", "events.jsonl"].map((name) => [join(c.stateDir, name), readFileSync(join(c.stateDir, name), "utf8")] as const);
+    await c.runtime.close();
+    if (isKilled) for (const [path, content] of left) writeFileSync(path, content);
+    const again = standInAgy(standIn, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+    open.push(again);
+    await again.runtime.start();
+    await again.runtime.whenIdle();
+    return again;
+  };
+
+  test("a turn that mail began and a restart cut waits for the person, who brings the mail along", async () => {
+    const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+    await c.runtime.start();
+    mails(c, 1);
+    await until(() => c.messages().length === 1, 5000);
+    const again = await restarted(c, { turn: ({ say }) => say("ok") }, true);
+    mails(again, 2);
+    await again.runtime.whenIdle();
+    expect(again.messages()).toEqual([]);
+    expect(why(again)).toBe("waitsForAnswer");
+    await again.say("mine");
+    expect(heads(again)).toEqual(["seen this already mail 1 mail 2 mine"]);
+  });
+
+  test("several that wait make one turn", async () => {
+    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(400); say("ok"); } });
+    await c.runtime.start("mine");
+    await until(() => c.messages().length === 1, 5000);
+    mails(c, 1, 2, 3);
+    await c.runtime.whenIdle();
+    expect(heads(c)).toEqual(["mine", "mail 1 mail 2 mail 3"]);
+    expect(c.of("turnStarted")).toHaveLength(2);
+    expect(nothingLeft(c)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("other loops may start as many turns in a row as they like", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("ok") }), "mine");
+    const numbers = Array.from({ length: 12 }, (_, n) => n + 1);
+    for (const n of numbers) {
+      mails(c, n);
+      await c.runtime.whenIdle();
+    }
+    expect(heads(c)).toEqual(["mine", ...numbers.map((n) => `mail ${n}`)]);
+    expect(c.of("queueChanged")).toEqual([]);
+  });
+
+  const usage = (left: number, resets: string) => `- **Gemini Models**\n  - Weekly Limit Remaining: 60%\n  - Five Hour Limit Remaining: ${left}% (resets ${resets})\n`;
+
+  test("a used-up plan starts nothing more by itself, and no message is lost", async () => {
+    const c = await said(agy({ usage: usage(0, "2099-01-04 13:18"), turn: ({ say }, index) => say(index === 1 ? "\n⚠ it did not work\n" : "ok") }), "mine");
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    mails(c, 2);
+    await c.runtime.whenIdle();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(heads(c)).toEqual(["mine", "mail 1"]);
+    expect(c.of("failure")).toMatchObject([{ usedUp: true, until: new Date("2099-01-04T13:18").toISOString().replace(".000Z", "Z") }]);
+    expect([waits(c), why(c)]).toEqual([["[graphcode] mail 1", "[graphcode] mail 2"], "usedUp"]);
+    expect(Date.parse(c.of("queueChanged").at(-1)!.waitsUntil!)).toBeGreaterThan(Date.parse("2099-01-04T13:18"));
+    const again = await restarted(c, { turn: ({ say }) => say("ok") });
+    expect(again.messages()).toEqual([]);
+    await again.say("mine");
+    expect(heads(again)).toEqual(["seen this already mail 1 mail 2 mine"]);
+    expect(nothingLeft(again)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("the words of a used-up plan are enough, and any other failure stops the mail too", async () => {
+    for (const [words, usedUp, reason] of [["RESOURCE_EXHAUSTED (code 429)", true, "usedUp"], ["it broke", undefined, "failed"]] as const) {
+      const c = agy({ turn: new Function("{ say }", `say("\\n⚠ ${words}\\n")`) as AgyStandIn["turn"] });
+      await c.runtime.start();
+      mails(c, 1);
+      await c.runtime.whenIdle();
+      mails(c, 2);
+      await c.runtime.whenIdle();
+      expect(c.messages()).toHaveLength(1);
+      expect([c.of("failure")[0]?.usedUp, why(c), waits(c)?.length]).toEqual([usedUp, reason, 2]);
+      expect(c.of("queueChanged").at(-1)?.waitsUntil).toBeUndefined();
+    }
+  });
+
+  test("mail handed over during a turn that then fails is told again", async () => {
+    const c = agy({ turn: async ({ sleep, tool, say }) => { await sleep(300); await tool("c1", "read_file", { Path: "x" }); say("\n⚠ RESOURCE_EXHAUSTED\n", "last"); } });
+    await c.runtime.start("mine");
+    await until(() => c.messages().length === 1, 5000);
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    expect([heads(c), waits(c), why(c)]).toEqual([["mine", "mail 1"], ["[graphcode] mail 1"], "usedUp"]);
+  });
+
+  test("once the plan is there again the mail starts its turn, also after a restart", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("ok") }), "mine");
+    const { mailStarts } = c.runtime as any;
+    mailStarts.failed({ kind: "engineError", message: "", usedUp: true, until: new Date(Date.now() - 59_000).toISOString() });
+    expect(mailStarts.saved.until).toBeUndefined();
+    mailStarts.failed({ kind: "engineError", message: "", usedUp: true, until: new Date(Date.now() + 5000).toISOString() });
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    expect([c.messages().length, why(c)]).toEqual([1, "usedUp"]);
+    mailStarts.set({ ...mailStarts.state, until: new Date(Date.now() + 400).toISOString() });
+    await until(() => c.messages().length === 2, 5000);
+    await c.runtime.whenIdle();
+    mailStarts.set({ hold: "usedUp", until: new Date(Date.now() + 3000).toISOString() });
+    mails(c, 2);
+    const again = await restarted(c, { turn: ({ say }) => say("ok") });
+    expect(again.messages()).toEqual([]);
+    await until(() => again.messages().length === 1, 8000);
+    expect(heads(again)).toEqual(["mail 2"]);
+  }, 20_000);
+
+  test("mail that comes during a turn survives a stop, and starts nothing before the person writes", async () => {
+    const c = agy({ turn: async ({ sleep, say }, index) => { if (index === 0) await sleep(3000); say("ok"); } });
+    await c.runtime.start("mine");
+    await until(() => c.messages().length === 1, 5000);
+    mails(c, 1);
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    mails(c, 2);
+    await c.runtime.whenIdle();
+    expect([heads(c), waits(c), why(c)]).toEqual([["mine"], ["[graphcode] mail 1", "[graphcode] mail 2"], "stopped"]);
+    const again = await restarted(c, { turn: ({ say }) => say("ok") });
+    expect(again.messages()).toEqual([]);
+    await again.say("mine");
+    mails(again, 3);
+    await again.runtime.whenIdle();
+    expect(heads(again)).toEqual(["mail 1 mail 2 mine", "mail 3"]);
+  });
+
+  /** Holds the chat while Antigravity opens, which it does again for the next message. */
+  const opening = (c: ReturnType<typeof agy>) => {
+    const engine = c.engine as any;
+    const gate = Promise.withResolvers<void>();
+    const wake = engine.wake.bind(engine);
+    let isOpening = false;
+    engine.wake = async () => {
+      isOpening = true;
+      await gate.promise;
+      return wake();
+    };
+    return { isOpening: () => isOpening, open: () => gate.resolve() };
+  };
+
+  for (const starter of ["mail", "person"] as const)
+    for (const end of ["killed", "stop, killed", "stop, quit", "stop", "quit"] as const)
+      test(`while Antigravity opens for a turn of the ${starter}: ${end}. The mail is there once`, async () => {
+        const c = await said(agy({ turn: ({ say }) => say("ok") }), "mine");
+        const { isOpening, open: goOn } = opening(c);
+        if (starter === "mail") mails(c, 1);
+        else {
+          (c.runtime as any).mailStarts.stopped();
+          mails(c, 1);
+          c.runtime.send("mine", "queue");
+        }
+        await until(isOpening, 5000);
+        mails(c, 2);
+        if (end.startsWith("stop")) void c.runtime.stop();
+        let again = c;
+        if (end === "stop") goOn();
+        else {
+          if (end.endsWith("quit")) setTimeout(goOn, 50);
+          const restarting = restarted(c, { turn: ({ say }) => say("ok") }, end.endsWith("killed"));
+          if (end.endsWith("killed")) goOn();
+          again = await restarting;
+        }
+        await again.runtime.whenIdle();
+        const before = again === c ? 1 : 0;
+        expect(again.messages()).toHaveLength(before + (end.startsWith("stop") ? 0 : 1));
+        await again.say("mine");
+        const told = heads(again).slice(before).join(" ");
+        expect(told.match(/mail 1/g)).toHaveLength(1);
+        expect(told.match(/mail 2/g)).toHaveLength(1);
+        expect(told).not.toContain("seen this already");
+      }, 20_000);
+
+  test("a turn that beta 6 left behind is told again, whoever began it", async () => {
+    for (const starter of ["mail", "person"]) {
+      const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+      await c.runtime.start();
+      if (starter === "mail") mails(c, 1);
+      else c.runtime.send("mine", "queue");
+      await until(() => c.messages().length === 1, 5000);
+      const path = join(c.stateDir, "conversation.json");
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      delete saved.waiting.current.mail;
+      if (starter === "person") saved.waiting.current.note = signed("[graphcode] mail 1", true);
+      writeFileSync(path, JSON.stringify(saved));
+      const again = await restarted(c, { turn: ({ say }) => say("ok") }, true);
+      expect(again.messages()).toEqual([]);
+      await again.say("mine");
+      expect(heads(again)).toEqual(["seen this already mail 1 mine"]);
+    }
+  }, 20_000);
+
+  test("a plan that waits for approval holds mail after a restart too", async () => {
+    const proposes: AgyStandIn = { turn: async ({ say, tool }, index) => {
+      if (index === 0) await tool("p", "call_mcp_tool", { ServerName: "graphcode", ToolName: "propose_plan", Arguments: { title: "t", steps: [{ text: "one", files: [] }] } }, { server: 0 });
+      say("ok");
+    } };
+    const c = agy(proposes);
+    await c.runtime.start("mine");
+    await c.runtime.whenIdle();
+    const [plan] = c.of("planProposed");
+    const again = await restarted(c, { turn: ({ say }) => say("ok") });
+    mails(again, 1);
+    await again.runtime.whenIdle();
+    expect([again.messages(), why(again)]).toEqual([[], "waitsForAnswer"]);
+    await again.runtime.handle({ type: "runPlan", planID: plan!.planID, steps: [{ id: "1", text: "one", files: [], editedByHuman: false }], mode: "composite" });
+    await again.runtime.whenIdle();
+    expect(heads(again)).toEqual(["mail 1"]);
+  }, 20_000);
+
+  for (const after of ["the person wrote", "it became loops"])
+    test(`a plan holds nothing after a restart once ${after}`, async () => {
+      const c = agy({ turn: async ({ say, tool }, index) => {
+        if (index === 0) await tool("p", "call_mcp_tool", { ServerName: "graphcode", ToolName: "propose_plan", Arguments: { title: "t", steps: [{ text: "one", files: [] }] } }, { server: 0 });
+        say("ok");
+      } });
+      await c.runtime.start("mine");
+      await c.runtime.whenIdle();
+      const [plan] = c.of("planProposed");
+      if (after === "the person wrote") await c.say("mine");
+      else await c.runtime.handle({ type: "runPlan", planID: plan!.planID, steps: [{ id: "1", text: "one", files: [], editedByHuman: false }], mode: "composite" });
+      const again = await restarted(c, { turn: ({ say }) => say("ok") });
+      mails(again, 1);
+      await again.runtime.whenIdle();
+      expect(heads(again)).toEqual(["mail 1"]);
+    }, 20_000);
+
+  test("mail refused in a turn is not tried again once the person stopped it", async () => {
+    const c = agy({ addsNothing: true, turn: async ({ sleep, tool }) => {
+      await sleep(300);
+      await tool("c1", "view_file", { AbsolutePath: "/x" }, { isUnasked: true });
+      await sleep(5000);
+    } });
+    await c.runtime.start("mine");
+    await until(() => c.messages().length === 1, 5000);
+    mails(c, 1);
+    await until(() => c.messages().length === 2, 5000);
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(heads(c)).toEqual(["mine", "mail 1"]);
+    expect(waits(c)).toEqual(["[graphcode] mail 1"]);
+  });
+
+  test("mail that begins a turn and is refused was not seen", async () => {
+    const c = agy({ refuses: { "session/prompt": { code: -32603, message: "Can't add this prompt to session session-1: the running prompt is being cancelled" } } });
+    await c.runtime.start();
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    expect(waits(c)).toEqual(["[graphcode] mail 1"]);
+    const again = await restarted(c, { turn: ({ say }) => say("ok") });
+    await again.say("mine");
+    expect(heads(again)).toEqual(["mail 1 mine"]);
+  });
+
+  test("a turn that ends well lifts what an earlier failure held, and never a stop", async () => {
+    const c = agy({ turn: async ({ sleep, say }, index) => {
+      if (index === 0) { await sleep(400); say("\n⚠ it broke\n"); } else say("ok");
+    } });
+    await c.runtime.start("mine");
+    await until(() => c.messages().length === 1, 5000);
+    c.runtime.send("mine too", "queue");
+    await c.runtime.whenIdle();
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    expect(heads(c)).toEqual(["mine", "mine", "mail 1"]);
+    const { mailStarts } = c.runtime as any;
+    mailStarts.stopped();
+    mailStarts.succeeded();
+    mailStarts.failed({ kind: "engineError", message: "", usedUp: true, until: new Date(Date.now() + 100).toISOString() });
+    expect(mailStarts.saved).toEqual({ hold: "stopped" });
+  });
+
+  test("mail keeps its attachments when it is told again after a restart", async () => {
+    const c = agy({ turn: async ({ sleep }) => sleep(5000) });
+    await c.runtime.start();
+    c.runtime.send("[graphcode] mail 1", "queue", [{ kind: "file", reference: "notes.txt" }]);
+    await until(() => c.messages().length === 1, 5000);
+    const again = await restarted(c, { turn: ({ say }) => say("ok") }, true);
+    await again.say("mine");
+    expect(heads(again)).toEqual(["seen this already mail 1 mine"]);
+    expect(again.messages()[0]).toContain(join(c.cwd, "notes.txt"));
+  });
+
+  for (const end of ["stop", "stop, killed", "quit", "no stop"] as const)
+    test(`mail handed over in a turn, which the agent takes a moment later: ${end}. It is not lost`, async () => {
+      const c = agy({ addsLate: true, turn: async ({ sleep, tool, say }, index) => {
+        if (index > 0) return say("ok");
+        await sleep(300);
+        await tool("c1", "view_file", { AbsolutePath: "/x" }, { isUnasked: true });
+        await sleep(1500);
+        say("ok");
+      } });
+      await c.runtime.start("mine");
+      await until(() => c.messages().length === 1, 5000);
+      mails(c, 1);
+      await until(() => c.messages().length === 2, 5000);
+      if (end.startsWith("stop")) void c.runtime.stop();
+      const again = end === "stop, killed" || end === "quit" ? await restarted(c, { turn: ({ say }) => say("ok") }, end !== "quit") : c;
+      await again.runtime.whenIdle();
+      const before = again.messages().length;
+      if (end === "stop") expect([waits(c), why(c)]).toEqual([["[graphcode] mail 1"], "stopped"]);
+      await again.say("mine");
+      const told = { stop: "mail 1 mine", "stop, killed": "seen this already mail 1 mine", quit: "mail 1 mine", "no stop": "mine" }[end];
+      expect(heads(again).slice(before)).toEqual([told]);
+    }, 20_000);
+
+  test("mail about to start a turn survives a stop too", async () => {
+    const c = await said(agy({ turn: ({ say }) => say("ok") }), "mine");
+    const settling = Promise.withResolvers<void>();
+    (c.runtime as any).settling = settling.promise.then(() => ((c.runtime as any).settling = undefined));
+    mails(c, 1);
+    await c.runtime.stop();
+    settling.resolve();
+    await c.runtime.whenIdle();
+    expect([c.messages().length, waits(c)]).toEqual([1, ["[graphcode] mail 1"]]);
+  });
+
+  test("a chat whose plan or question waits for an answer is not started", async () => {
+    const c = agy({ turn: async ({ request, say, session, tool }, index) => {
+      if (index === 0) await tool("p", "call_mcp_tool", { ServerName: "graphcode", ToolName: "propose_plan", Arguments: { title: "t", steps: [{ text: "one", files: [] }] } }, { server: 0 });
+      say("ok");
+    } });
+    await c.runtime.start("mine");
+    await c.runtime.whenIdle();
+    expect(c.of("planProposed")).toHaveLength(1);
+    mails(c, 1);
+    await c.runtime.whenIdle();
+    expect([c.messages().length, why(c)]).toEqual([1, "waitsForAnswer"]);
+    await c.say("mine");
+    expect(heads(c)).toEqual(["mine", "mail 1 mine"]);
   });
 
   const lastPath = process.env.PATH;
