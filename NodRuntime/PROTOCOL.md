@@ -119,6 +119,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `compacted` | `fromTurn`, `throughTurn` | |
 | `rewound` | `fromTurn`, `throughTurn` | the conversation went back to before `fromTurn`; the message that takes its place follows as the next turn, with a new number |
 | `activity` | `line` | the canvas card's live line |
+| `toolServers` | `servers[{id, name?, host?, from?, state, pageHost?, isLineOnly?}]` | the whole list on every change, and empty again after a `sessionStarted`. `state`: `connecting` (the first message waits for it), `needsSignIn`, `pageReady` (a sign-in page is known, not opened), `pageOpen`, `didNotFinish`, `signedIn` (said once). `from`: `settings` (the person's own), `project`, `plugin`, `unknown`. `name` is missing when it is no plain word. `isLineOnly`: nobody can sign in from this chat. It is no failure, and nothing waits for the person. The page's address is in no event |
 | `failure` | `kind` (`signInExpired` `contextFull` `spendCap` `permissionUnavailable` `engineError` `engineUnavailable`), `message`, `usedUp?` (nothing is left of the person's plan), `until?` | shown as a banner above the composer; every kind but `contextFull` puts the loop in Needs you until the next `turnStarted` |
 
 ## Commands — `control.sock`
@@ -129,6 +130,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `stop` | |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
+| `signInServer` | `id`, `step` (`begin` `open` `putAway`). `begin` opens the page of a server from the person's settings; for any other it only finds out where the page is, and `open` opens it. `open` also opens it again. `putAway` keeps the server out of the list for this chat |
 | `forgetPermission` | `kind`, `subject`; takes back an `alwaysAllow` that this process still remembers. The list of allowed commands is the app's to change, before it sends this |
 | `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`), `loops?`, `nodeID?`. `here` starts the work and leaves plan mode; `composite` only records that the loops were made |
 | `fork` | `messageID` |

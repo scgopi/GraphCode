@@ -46,6 +46,7 @@ import {
   type NodPlanStep,
   type NodQueued,
   type NodQuestion,
+  type NodToolServer,
   type NodTurnOrigin,
 } from "./protocol";
 import { Checklist, isChecklistTool } from "./checklist";
@@ -121,6 +122,7 @@ interface Kept {
   isCopy?: boolean;
   beginning?: string;
   instructions?: NodInstructions[];
+  putAwayServers?: string[];
 }
 
 const APPROVALS_MS = 10_000;
@@ -221,6 +223,7 @@ export class NodRuntime {
   private settling?: Promise<void>;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
+  private readonly putAwayServers = new Set<string>();
   private plans = 0;
   private openPlan?: Plan;
   private lastPlanVersion?: number;
@@ -242,6 +245,7 @@ export class NodRuntime {
     if (options.resume) this.takeWaiting(readWaiting(options.stateDir));
     this.settings = options.currentSettings ?? (() => settings);
     options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
+    options.engine.onToolServers = (servers) => this.sayToolServers(servers);
     this.gate = new PermissionGate({
       settings: this.settings,
       auto: {
@@ -313,6 +317,7 @@ export class NodRuntime {
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
     this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
     this.level = resume ? kept.level : inherit?.fork?.effort;
@@ -344,6 +349,8 @@ export class NodRuntime {
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
+        isUnattended: this.unattended,
+        putAwayServers: this.putAwayServers,
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
@@ -459,6 +466,11 @@ export class NodRuntime {
         return;
       case "forgetPermission":
         this.gate.forget(command.kind, command.subject);
+        return;
+      case "signInServer":
+        if (!this.options.engine.signInServer) throw new Error("this engine signs in to no server");
+        this.options.engine.signInServer(command.id, command.step);
+        this.writeConversation();
         return;
       case "runPlan":
         this.runPlan(command);
@@ -1410,9 +1422,17 @@ export class NodRuntime {
       ...(this.levels ? { levels: this.levels } : {}),
       ...(this.pickedLevel ? { pickedLevel: this.pickedLevel } : {}),
       commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
-        (c) => c !== "setMode" || !this.unattended,
+        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined),
       ),
     });
+  }
+
+  private sayToolServers(servers: NodToolServer[]): void {
+    if (this.closed) return;
+    const connecting = servers.filter(({ state }) => state === "connecting");
+    // The canvas shows this line, and only this one.
+    if (connecting.length > 0) this.options.log.append({ type: "activity", line: `Connecting to ${connecting[0]!.name ?? "a tool server"}` });
+    this.options.log.append({ type: "toolServers", servers });
   }
 
   private queued(id: string): Pending {
@@ -1604,6 +1624,7 @@ export class NodRuntime {
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
         ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
+        ...(Array.isArray(saved.putAwayServers) ? { putAwayServers: saved.putAwayServers.filter((id): id is string => typeof id === "string") } : {}),
       };
     } catch {
       return {};
@@ -1645,6 +1666,7 @@ export class NodRuntime {
       ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
+      ...(this.putAwayServers.size > 0 ? { putAwayServers: [...this.putAwayServers] } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
       ...(this.instructions ? { instructions: this.instructions } : {}),
