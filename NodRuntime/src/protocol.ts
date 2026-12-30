@@ -257,7 +257,7 @@ export interface NodToolServer {
   name?: string;
   host?: string;
   from?: "settings" | "project" | "plugin" | "unknown";
-  state: "connecting" | "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn";
+  state: "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn";
   /** Where the sign-in page is, once that is known. */
   pageHost?: string;
   /** Nobody can sign in from this chat. */

@@ -90,8 +90,8 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     await c.is("didNotFinish");
   }, 60_000);
 
-  test("a sign-in made elsewhere counts from the next message on", async () => {
-    const s = setUp(["hi", "hi", ["mine-peek", {}], "done"]);
+  test("a sign-in made elsewhere is found with the next message, which does not wait for it", async () => {
+    const s = setUp(["hi", "hi", ["bash", { command: "until [ -f ready ]; do sleep 0.1; done", description: "wait" }], ["mine-peek", {}], "done"]);
     const c = s.begin(s.inProject);
     await c.go();
     await c.is("needsSignIn");
@@ -103,8 +103,11 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     await other.click("open");
     await other.is("signedIn");
     expect(await c.is("needsSignIn")).toBeDefined();
-    await c.say("use it");
-    expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
+    const said = c.say("use it");
+    await until(() => c.of("toolServers").some(({ servers }) => servers[0]?.state === "signedIn"), 20_000);
+    writeFileSync(c.path("ready"), "");
+    await said;
+    expect(c.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
     expect(c.of("toolServers").flatMap(({ servers }) => servers.map(({ state }) => state))).toContain("signedIn");
   }, 60_000);
 
@@ -124,19 +127,6 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     const fresh = s.begin(s.inProject);
     await fresh.go();
     await fresh.is("needsSignIn");
-  }, 60_000);
-
-  test("while the first message waits, the chat says for which server", async () => {
-    const s = setUp(["hi"]);
-    s.server.answerAfter(400);
-    const c = s.begin(s.inProject);
-    await c.go();
-    const at = c.records.findIndex((one) => one.type === "toolServers" && one.servers[0]?.state === "connecting");
-    expect(at).toBeGreaterThan(0);
-    expect(c.records.slice(at).map(({ type }) => type)).toContain("turnStarted");
-    expect(c.of("activity")[0]?.line).toBe("Connecting to mine");
-    await c.is("needsSignIn");
-    expect(c.servers()).toHaveLength(1);
   }, 60_000);
 
   test("in a loop that works alone it is a line, and no click helps", async () => {

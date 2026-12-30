@@ -10,7 +10,6 @@ extension NodTranscript {
         append(.serverLine(ServerLine(seq: lastSeq, server: server)), toTurn: turn)
       }
     }
-    if toolServers.first?.id != servers.first?.id { toolServersAt = lastAt }
     toolServers = servers
   }
 
@@ -33,7 +32,7 @@ extension NodTranscript {
 }
 
 extension NodToolServer {
-  var isOnlyALine: Bool { isLineOnly == true && state != .connecting }
+  var isOnlyALine: Bool { isLineOnly == true }
 
   private var shortName: String { name ?? "a tool server" }
 
@@ -48,7 +47,6 @@ extension NodToolServer {
 
   var title: String {
     switch state {
-    case .connecting: return "Connecting to \(shortName)"
     case .pageOpen: return "Finish the sign-in in your browser"
     case .didNotFinish: return "The sign-in to \(shortName) did not finish"
     case .needsSignIn, .pageComing, .pageReady, .signedIn: return "Sign in to \(shortName)"
@@ -77,29 +75,24 @@ extension NodToolServer {
 /// A tool server that needs the person, over the message box. The chat goes on meanwhile.
 struct NodToolServerView: View {
   let server: NodToolServer
-  let since: Date
   let onStep: (NodCommand.SignInServer.Step) -> Void
 
   var body: some View {
-    if server.state == .connecting {
-      NodStatusLine(text: server.title, since: since)
-    } else {
-      NodCard {
-        Text(server.title)
-          .font(.nod(size: 13, weight: .semibold))
-          .foregroundStyle(NodStyle.ink)
-        Text(server.message)
-          .font(NodTokens.Typography.cardNote.scaledFont)
-          .lineSpacing(NodTokens.Typography.cardNote.scaledLineSpacing)
-          .foregroundStyle(NodStyle.body)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 2)
-        if server.state != .pageOpen { origin.padding(.top, 7) }
-        NodFlowRow(spacing: 8) { buttons }
-          .padding(.top, 11)
-      }
-      .accessibilityElement(children: .contain)
+    NodCard {
+      Text(server.title)
+        .font(.nod(size: 13, weight: .semibold))
+        .foregroundStyle(NodStyle.ink)
+      Text(server.message)
+        .font(NodTokens.Typography.cardNote.scaledFont)
+        .lineSpacing(NodTokens.Typography.cardNote.scaledLineSpacing)
+        .foregroundStyle(NodStyle.body)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 2)
+      if server.state != .pageOpen { origin.padding(.top, 7) }
+      NodFlowRow(spacing: 8) { buttons }
+        .padding(.top, 11)
     }
+    .accessibilityElement(children: .contain)
   }
 
   private var origin: some View {
@@ -126,12 +119,15 @@ struct NodToolServerView: View {
     case .didNotFinish:
       Button("Try again") { onStep(.begin) }
         .buttonStyle(NodButtonStyle(weight: .primary))
+    case .pageComing:
+      Button(server.isStrange ? "Finding the sign-in page…" : "Opening the sign-in page…") {}
+        .buttonStyle(NodButtonStyle(weight: .secondary))
+        .disabled(true)
     default:
       Button(server.isStrange ? "Find the sign-in page" : "Open the sign-in page") {
         onStep(.begin)
       }
       .buttonStyle(NodButtonStyle(weight: .primary))
-      .disabled(server.state == .pageComing)
     }
     Button("Not now") { onStep(.putAway) }
       .buttonStyle(NodButtonStyle(weight: .plain))

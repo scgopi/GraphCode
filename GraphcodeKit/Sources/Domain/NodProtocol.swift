@@ -790,7 +790,7 @@ public enum NodEvent: Equatable, Sendable {
 
 public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
   public enum State: String, Codable, Sendable {
-    case connecting, needsSignIn, pageComing, pageReady, pageOpen, didNotFinish, signedIn
+    case needsSignIn, pageComing, pageReady, pageOpen, didNotFinish, signedIn
   }
 
   public var id: String

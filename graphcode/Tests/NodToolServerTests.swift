@@ -11,11 +11,10 @@ import Testing
 @MainActor
 @Suite
 struct NodToolServerTests {
-  private func log(answered: Bool = true) -> NodLog {
+  private func log() -> NodLog {
     var log = NodLog(startingAt: Date().addingTimeInterval(-60))
     log.session(model: "gpt-5.6-luna", engine: "copilot")
     log.user("What is on my calendar today?", id: "u1")
-    guard answered else { return log }
     log.turn(1)
     log.say(
       "I can’t see your calendar yet. The rest of the plan for today is below.", turn: 1, id: "m1")
@@ -85,8 +84,8 @@ struct NodToolServerTests {
   @Test
   func aNewRunStartsWithoutTheOldList() {
     var log = log()
-    log.add("toolServers", ["servers": [server("connecting")]])
-    #expect(log.transcript.shownToolServer?.title == "Connecting to workiq")
+    log.add("toolServers", ["servers": [server("needsSignIn")]])
+    #expect(log.transcript.shownToolServer != nil)
     log.session(model: "gpt-5.6-luna", engine: "copilot")
     #expect(log.transcript.shownToolServer == nil)
   }
@@ -177,7 +176,7 @@ struct NodToolServerTests {
       server("pageComing"),
       server("pageReady", project.merging(["pageHost": "login.example.org"]) { $1 }),
       server("pageOpen", ["pageHost": "login.example.com"]), server("didNotFinish"),
-      server("connecting"), ["id": "x", "from": "unknown", "state": "needsSignIn"],
+      ["id": "x", "from": "unknown", "state": "needsSignIn"],
     ]
     let servers = all.compactMap { one -> NodToolServer? in
       var log = log()
@@ -189,7 +188,7 @@ struct NodToolServerTests {
       columns: [GridItem(spacing: 24), GridItem()], alignment: .leading, spacing: 24
     ) {
       ForEach(Array(servers.enumerated()), id: \.offset) { _, server in
-        NodToolServerView(server: server, since: Date()) { _ in }
+        NodToolServerView(server: server) { _ in }
       }
     }
     try await draw("cards", CGSize(width: 1180, height: 680), cards.padding(24))
@@ -204,10 +203,8 @@ struct NodToolServerTests {
     done.add("toolServers", ["servers": []])
     var alone = log()
     alone.add("toolServers", ["servers": [server("needsSignIn", ["isLineOnly": true])]])
-    var first = log(answered: false)
-    first.add("toolServers", ["servers": [server("connecting")]])
     for (name, log) in [
-      ("needed", needed), ("done", done), ("alone", alone), ("connecting", first),
+      ("needed", needed), ("done", done), ("alone", alone),
     ] {
       let store = Store(initialState: chat(log)) {
         NodChatFeature()

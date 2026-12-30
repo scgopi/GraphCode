@@ -29,7 +29,7 @@ interface Waits {
 interface Entry {
   name: string;
   source: ServerSource;
-  state: Exclude<NodToolServer["state"], "connecting">;
+  state: NodToolServer["state"];
   pageHost?: string;
   isFetching?: boolean;
   /** Counts what the person did, so that an answer that comes too late counts for nothing. */
@@ -44,7 +44,6 @@ export class ToolServers {
   private readonly entries = new Map<string, Entry>();
   private readonly settling = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly waits: Waits;
-  private connecting: string[] = [];
   private said = "[]";
   private isOver = false;
 
@@ -76,11 +75,6 @@ export class ToolServers {
       this.entries.delete(name);
       this.say();
     }
-  }
-
-  setConnecting(names: string[]): void {
-    this.connecting = names;
-    this.say();
   }
 
   /** An error is for a step that does not fit; what comes of a good one is reported. */
@@ -168,7 +162,7 @@ export class ToolServers {
 
   private say(): void {
     if (this.isOver) return;
-    const servers: NodToolServer[] = this.connecting.map((name) => ({ id: idOf(name), ...named(name), state: "connecting" }));
+    const servers: NodToolServer[] = [];
     for (const entry of this.entries.values()) {
       const id = idOf(entry.name);
       if (this.options.putAway.has(id) && entry.state !== "signedIn") continue;

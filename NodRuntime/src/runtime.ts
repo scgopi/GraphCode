@@ -1429,9 +1429,6 @@ export class NodRuntime {
 
   private sayToolServers(servers: NodToolServer[]): void {
     if (this.closed) return;
-    const connecting = servers.filter(({ state }) => state === "connecting");
-    // The canvas shows this line, and only this one.
-    if (connecting.length > 0) this.options.log.append({ type: "activity", line: `Connecting to ${connecting[0]!.name ?? "a tool server"}` });
     this.options.log.append({ type: "toolServers", servers });
   }
 

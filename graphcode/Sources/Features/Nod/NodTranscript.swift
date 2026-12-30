@@ -180,7 +180,6 @@ struct NodTranscript: Equatable {
   private var finishedPremiumRequests = 0
   private(set) var activity: String?
   var toolServers: [NodToolServer] = []
-  var toolServersAt = Date.distantPast
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
   private(set) var lastAt = Date.distantPast

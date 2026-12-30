@@ -318,7 +318,7 @@ struct NodChatPaneView: View {
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
       hostNotice
       if let server = store.transcript.shownToolServer {
-        NodToolServerView(server: server, since: store.transcript.toolServersAt) { step in
+        NodToolServerView(server: server) { step in
           store.send(.card(.signInServer(id: server.id, step)))
         }
       }
