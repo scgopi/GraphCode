@@ -90,6 +90,7 @@ const changesShell =
   /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
 
 const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
+const OUTSIDE = "outside its sandbox, where it can reach everything you can";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
 
 interface OpenAsk {
@@ -123,6 +124,15 @@ export class PermissionGate {
   }
 
   async check(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
+    const verdict = await this.judge(intent, provider);
+    if (intent.kind === "shell" && intent.leavesSandbox && verdict.verdict === "allow" && !verdict.byPerson) {
+      const [kind, subject] = namesOf(intent);
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: `Runs ${OUTSIDE}. Your settings allow it, so nobody was asked.` });
+    }
+    return verdict;
+  }
+
+  private async judge(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
     const settings = this.options.settings();
     const shell = this.shellFor(intent);
     if (this.sendsMessages(intent, settings, shell)) {
@@ -212,6 +222,8 @@ export class PermissionGate {
         this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
         return { verdict: "allow" };
       }
+      // The provider's Auto may say yes to this by itself, and nothing would hold the command.
+      if (isOpen && intent.kind === "shell" && intent.leavesSandbox) return this.askPerson(kind, subject, `Antigravity wants to run this ${OUTSIDE}.`, "never");
       if (isOpen && !asksPerson) return { verdict: "open" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });

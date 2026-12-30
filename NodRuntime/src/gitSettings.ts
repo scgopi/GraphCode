@@ -121,7 +121,7 @@ export function repositoriesInIndex(index: Buffer, nameLength: 20 | 32): string[
 }
 
 /** Where git keeps this repository, when `.git` leads nowhere but to its own folder. */
-function foldersOf(root: string, parent: string | undefined): { own: string; common: string } | undefined {
+export function foldersOf(root: string, parent: string | undefined): { own: string; common: string } | undefined {
   const dot = join(root, ".git");
   const kind = lstatSync(dot);
   if (kind.isDirectory()) return existsSync(join(dot, "commondir")) ? undefined : { own: dot, common: dot };
