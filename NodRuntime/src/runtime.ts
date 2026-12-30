@@ -171,7 +171,7 @@ export class NodRuntime {
   /** Mail the running turn brought to the agent. */
   private delivered: Pending[] = [];
   /** The same mail by the text it went out in. */
-  private handedOver = new Map<string, Pending[]>();
+  private handedOver = new Map<string, { messages: Pending[]; notes?: string }>();
   private mailStarts: MailStarts;
   private turn = 0;
   /** Where the conversation stood before each turn it can still go back to. */
@@ -1100,7 +1100,7 @@ export class NodRuntime {
     const needsName = !isNods && !pending.isSigned && pending.text !== "" && (!isHuman || holdsSigned(note));
     const message = isShared ? this.inOne(all) : repeated(pending, needsName ? signed(pending.text, !isHuman) : pending.text);
     const text = [note, this.mode === "plan" ? PLAN_NOTE : undefined, message].filter(Boolean).join("\n\n");
-    if (isSent) this.handedOver.set(text, [...this.delivered]);
+    if (isSent) this.handedOver.set(text, { messages: [...this.delivered] });
     this.begun = isSent ? { text, note: ownNote, messages: isStartedByMail ? joined : [pending, ...joined] } : undefined;
     this.writeConversation();
     if (isShared) this.logQueue(this.queueItems(), all);
@@ -1331,10 +1331,12 @@ export class NodRuntime {
           // A cut turn has it in `current`, and is taken up with it.
           if (this.closed && this.current) return;
           if (text !== this.begun?.text) {
-            const messages = this.handedOver.get(text) ?? [];
+            const { messages, notes } = this.handedOver.get(text) ?? { messages: [], notes: text };
             this.handedOver.delete(text);
-            if (messages.length === 0) return this.addNote(text);
-            this.queue.unshift(...messages);
+            this.unhear(text);
+            if (notes) this.addNote(notes);
+            if (messages.length === 0) return;
+            this.queue.unshift(...(isSure ? messages : messages.map(asRepeated)));
             this.sayQueue();
             return;
           }
@@ -1343,7 +1345,7 @@ export class NodRuntime {
           this.writeConversation();
           return;
         }
-        const messages = (this.handedOver.get(text) ?? []).filter((one) => !isOthers(one) || this.delivered.includes(one));
+        const messages = (this.handedOver.get(text)?.messages ?? []).filter((one) => !isOthers(one) || this.delivered.includes(one));
         this.handedOver.delete(text);
         if (messages.length === 0) return;
         const mail = messages.filter(isOthers);
@@ -1353,10 +1355,12 @@ export class NodRuntime {
         this.queue.unshift(...again.filter((one) => !isOthers(one)));
         this.sayQueue();
       },
-      takeSteer: () => {
+      takeSteer: (from) => {
         // What the agent has not got before a stop goes out after it.
         if (this.stopRequested) return undefined;
-        const steers = this.steerBuffer.splice(0);
+        const isWanted = ({ fromOthers = false }: Steer) => !from || fromOthers === (from === "others");
+        const steers = this.steerBuffer.filter(isWanted);
+        this.steerBuffer = this.steerBuffer.filter((steer) => !isWanted(steer));
         const isHuman = !steers.some(({ fromOthers }) => fromOthers);
         const messages = steers.filter(({ id }) => id).map((steer) => (steer.fromOthers ? asMail(steer) : asQueue(steer)));
         const mail = this.options.engine.keepsMail ? messages.filter(isOthers) : [];
@@ -1364,7 +1368,8 @@ export class NodRuntime {
         const text = together(steers.map((steer) => ({ ...steer, text: steerText(steer, this.options.cwd) })));
         if (!text) return undefined;
         const said = `${isHuman ? "The human steered while you worked: " : "This came in while you worked:\n\n"}${text}`;
-        this.handedOver.set(said, messages);
+        const notes = steers.filter(({ id }) => !id).map(({ text }) => text).join("\n\n");
+        this.handedOver.set(said, { messages, ...(notes ? { notes } : {}) });
         if (this.current) {
           const { waitsForPerson, keepsMail } = this.options.engine;
           const heard = keepsMail ? undefined : waitsForPerson ? together(steers.filter(({ fromOthers }) => fromOthers)) : said;
@@ -1374,6 +1379,12 @@ export class NodRuntime {
         return said;
       },
     };
+  }
+
+  /** Or a restart would tell it a second time. */
+  private unhear(text: string): void {
+    if (!this.current?.heard) return;
+    this.current.heard = this.current.heard.split("\n\n" + text).join("").replace(text, "").trim() || undefined;
   }
 
   private async authorize(request: ToolRequest, turn: number): Promise<Authorization> {

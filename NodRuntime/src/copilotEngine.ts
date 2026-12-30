@@ -39,6 +39,8 @@ interface ActiveTurn {
   failure?: EngineFailure;
   interrupted: boolean;
   premiumCounted: boolean;
+  /** What the person said meanwhile, until Copilot has it in the conversation. */
+  unheard: string[];
   resolve: (result: TurnResult) => void;
 }
 
@@ -62,8 +64,9 @@ export interface CopilotEngineOptions {
 /**
  * The GitHub Copilot SDK engine. Copilot asks permission through one handler for every
  * shell, write, URL and MCP request, so the gate sits there; a write carries the file's
- * new contents, which is all hunk staging needs. Steering rides `onPostToolUse`'s
- * `additionalContext`, the same tool boundary the Claude engine uses.
+ * new contents, which is all hunk staging needs. What the person says meanwhile goes to the
+ * running turn as a message of their own, once no tool runs; mail of other loops rides
+ * `onPostToolUse`'s `additionalContext`, which Copilot puts into the tool's result.
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
@@ -84,7 +87,7 @@ export class CopilotEngine implements Engine {
   private contextUsed = 0;
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
-  private injectedSteer?: string;
+  private injected: string[] = [];
   /** What the person allowed, for the agent, which otherwise takes it for something nobody was asked about. */
   private answered: string[] = [];
   /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
@@ -141,11 +144,14 @@ export class CopilotEngine implements Engine {
           return additionalContext ? { additionalContext } : undefined;
         },
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
-        onPostToolUse: () => {
-          const steer = [...this.answered.splice(0), this.turn?.callbacks.takeSteer()].filter(Boolean).join("\n\n");
-          if (!steer) return undefined;
-          this.injectedSteer = steer;
-          return { additionalContext: steer };
+        onPostToolUse: ({ sessionId }) => {
+          // A helper's tools come here as well, and nothing of this is for a helper.
+          const isOwn = sessionId === this.session?.sessionId;
+          if (isOwn && this.tools.size <= 1) this.sayMeanwhile();
+          const note = [...this.answered.splice(0), isOwn ? this.turn?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
+          if (!note) return undefined;
+          this.injected.push(note);
+          return { additionalContext: note };
         },
       },
     };
@@ -294,7 +300,7 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], resolve };
       this.turn = turn;
       const send = () =>
         void session
@@ -417,10 +423,22 @@ export class CopilotEngine implements Engine {
     await this.client?.stop().catch(() => {});
   }
 
+  /** Copilot puts a command that still runs into the background when a message comes, so it waits for the last tool. */
+  private sayMeanwhile(): void {
+    const { turn, session } = this;
+    const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
+    if (!turn || !session || !prompt) return;
+    turn.unheard.push(prompt);
+    void session.send({ prompt, mode: "immediate" }).catch(() => {
+      if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
+    });
+  }
+
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
+    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
@@ -479,6 +497,7 @@ export class CopilotEngine implements Engine {
         return;
       case "user.message":
         if (turn) this.mark ??= event.id;
+        if (turn) heard(turn, event.data.content);
         return;
       case "assistant.message_delta": {
         const id = String(data.messageId);
@@ -522,13 +541,16 @@ export class CopilotEngine implements Engine {
         const result = data.result as { content?: string } | undefined;
         const error = data.error as { message?: string } | undefined;
         let output = ok ? (result?.content ?? "") : (error?.message ?? result?.content ?? "failed");
-        if (this.injectedSteer && output.includes(this.injectedSteer)) {
+        const note = this.injected.find((one) => output.includes(one));
+        if (note) {
           output = output
-            .replace(this.injectedSteer, "")
+            .replace(note, "")
             .replace(/\s*Additional guidance from postToolUse hooks:\s*$/, "")
             .trim();
-          this.injectedSteer = undefined;
+          this.injected.splice(this.injected.indexOf(note), 1);
         }
+        // After a refused or a failed tool no hook comes.
+        if (this.tools.size === 0) this.sayMeanwhile();
         turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
         return;
       }
@@ -658,6 +680,13 @@ export function toolRequest(request: PermissionRequest, cwd: string, servers = n
       return { intent: { kind: "read", what: `Remember: ${str("fact") || str("subject")}` } };
   }
   return undefined;
+}
+
+/** True when it was still waiting. */
+function heard({ unheard }: ActiveTurn, prompt: string): boolean {
+  const at = unheard.indexOf(prompt);
+  if (at >= 0) unheard.splice(at, 1);
+  return at >= 0;
 }
 
 function sessionFailure(errorType: string, message: string): EngineFailure {

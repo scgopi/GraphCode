@@ -128,8 +128,11 @@ export interface TurnCallbacks {
   edited(files: EditedFile[]): string | void;
   /** Resolves to true when the provider refused a step and the person allows it after all. */
   reviewed(review: ProviderReview): Promise<boolean | "bySetting">;
-  /** Steer text waiting for the next tool boundary, consumed by the call. */
-  takeSteer(): string | undefined;
+  /**
+   * What came in for the running turn, consumed by the call. An engine that can give it a place of
+   * its own asks for the person's words apart: mail of other loops must not stand as theirs.
+   */
+  takeSteer(from?: "person" | "others"): string | undefined;
   /** The agent did not get this text of a turn. Unless `isSure`, it may have. */
   notTaken?(text: string, isSure: boolean): void;
 }
