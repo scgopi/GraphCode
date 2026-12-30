@@ -97,7 +97,7 @@ struct NodChatFeature {
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
     var isStartingRuntime = false
-    var restartOffer = NodRestartOffer()
+    var restart = NodRestart()
     /// The loop is over, as far as the graph said when the chat was shown.
     var isFinished = false
     /// `NodCommand.type`s this runtime has refused — their actions show disabled.
@@ -207,7 +207,7 @@ struct NodChatFeature {
     case delegate(Delegate)
   }
 
-  enum CancelID { case events, program, restart }
+  enum CancelID { case events, program }
 
   @Dependency(\.nodClient) var nodClient
   @Dependency(\.nodHostClient) var nodHostClient
@@ -272,7 +272,7 @@ struct NodChatFeature {
         if isNewRun {
           state.card = NodCardDraft()
           state.rulesToKeep = [:]
-          state.restartOffer = NodRestartOffer()
+          state.restart = NodRestart()
         }
         state.transcript = transcript
         state.followQueue()
@@ -453,7 +453,7 @@ struct NodChatFeature {
 
       case .commandFinished(.sent(let command)):
         state.isStartingRuntime = false
-        state.restartOffer.isUnderWay = false
+        state.restart.isUnderWay = false
         state.sendError = nil
         return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 

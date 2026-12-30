@@ -370,6 +370,8 @@ public enum NodEvent: Equatable, Sendable {
     public var sameRun: Bool?
     /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
     public var program: String?
+    /// It puts the installed Nod in its own place, between two turns. Missing up to 0.1.94-beta9.
+    public var renews: Bool?
     /// The person's own files that go along with this chat.
     public var instructions: [Instructions]?
   }
@@ -1085,6 +1087,8 @@ public enum NodCommand: Equatable, Sendable {
   case stopCommand(StopCommand)
   /// The chat goes on in an empty conversation that is told a summary of this one.
   case startFresh
+  /// Look for an installed Nod to go on with. Between two turns only.
+  case renew
   case signInServer(SignInServer)
 }
 

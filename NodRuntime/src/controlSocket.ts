@@ -13,6 +13,7 @@ export type CommandHandler = (command: NodCommand) => Promise<void> | void;
 export class ControlSocket {
   private server: Server | undefined;
   private sockets = new Set<Socket>();
+  private answers = new Set<Promise<void>>();
 
   constructor(
     readonly path: string,
@@ -43,6 +44,22 @@ export class ControlSocket {
     if (existsSync(this.path)) unlinkSync(this.path);
   }
 
+  /** Takes nothing new, and what came has its answer. Another process listens here next. */
+  async quiet(mostMs = 1000): Promise<void> {
+    this.server?.close();
+    this.server = undefined;
+    if (existsSync(this.path)) unlinkSync(this.path);
+    const gone = [...this.sockets].map((socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())));
+    const settled = (async () => {
+      // Who has just connected may still be writing.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      while (this.answers.size > 0) await Promise.all(this.answers);
+      for (const socket of this.sockets) socket.end();
+      await Promise.all(gone);
+    })();
+    await Promise.race([settled, new Promise((resolve) => setTimeout(resolve, mostMs))]);
+  }
+
   private accept(socket: Socket): void {
     this.sockets.add(socket);
     socket.setEncoding("utf8");
@@ -55,7 +72,9 @@ export class ControlSocket {
         const line = buffered.slice(0, newline).trim();
         buffered = buffered.slice(newline + 1);
         if (line.length === 0) continue;
-        chain = chain.then(() => this.reply(socket, line));
+        const answer = (chain = chain.then(() => this.reply(socket, line)));
+        this.answers.add(answer);
+        void answer.finally(() => this.answers.delete(answer));
       }
     });
     socket.on("error", () => socket.destroy());

@@ -87,7 +87,7 @@ export interface NodInstructions {
 }
 
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; instructions?: NodInstructions[] }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; renews?: boolean; instructions?: NodInstructions[] }
   /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
   | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {
@@ -251,6 +251,7 @@ export type NodCommand =
   | { type: "stopCommand"; callID: string }
   /** A new conversation that begins with a summary of this one. */
   | { type: "startFresh" }
+  | { type: "renew" }
   | { type: "signInServer"; id: string; step: NodSignInStep };
 
 /** A tool server that is on its way, or that needs a sign-in. */
@@ -275,7 +276,7 @@ export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 export const ADDED_COMMANDS: NodCommand["type"][] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh", "forgetPermission", "signInServer",
+  "startFresh", "forgetPermission", "signInServer", "renew",
 ];
 
 /**
@@ -342,6 +343,7 @@ export function parseCommand(line: string): NodCommand {
     case "checkGoal":
     case "stopHelpers":
     case "startFresh":
+    case "renew":
       return { type: o.type };
     case "stopCommand":
       return { type: "stopCommand", callID: str("callID") };

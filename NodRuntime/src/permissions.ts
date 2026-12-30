@@ -81,6 +81,8 @@ export interface GateOptions {
   asksNothing?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
+  /** Of the program before, when this one took its place in the same run. */
+  memory?: GateMemory;
 }
 
 type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
@@ -92,6 +94,13 @@ const changesShell =
 const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
 const OUTSIDE = "outside its sandbox, where it can reach everything you can";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
+
+/** What the person allowed until Nod starts again, and what Auto counts. */
+export interface GateMemory {
+  allowed: string[];
+  made: [string, string][];
+  declined: [number, number];
+}
 
 interface OpenAsk {
   kind: NodPermissionKind;
@@ -109,7 +118,7 @@ export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
   /** The worktrees this chat made by rule, and their branches. */
-  private readonly made = new Map<string, string>();
+  private readonly made: Map<string, string> = new Map();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
@@ -117,7 +126,17 @@ export class PermissionGate {
   private declinedInARow = 0;
   private declinedInAll = 0;
 
-  constructor(private readonly options: GateOptions) {}
+  constructor(private readonly options: GateOptions) {
+    const { memory } = options;
+    if (!memory) return;
+    this.sessionAllowed = new Set(memory.allowed);
+    this.made = new Map(memory.made);
+    [this.declinedInARow, this.declinedInAll] = memory.declined;
+  }
+
+  get memory(): GateMemory {
+    return { allowed: [...this.sessionAllowed], made: [...this.made], declined: [this.declinedInARow, this.declinedInAll] };
+  }
 
   get openAsks(): number {
     return this.asks.size;

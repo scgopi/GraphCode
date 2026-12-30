@@ -21,7 +21,7 @@ enum NodChatPhase: Equatable {
       self = .running(since: turn.startedAt)
     } else if let notice = NodNotice(state), notice.needsPerson {
       self = .waiting(notice)
-    } else if state.isStartingRuntime || state.restartOffer.isUnderWay
+    } else if state.isStartingRuntime
       || (transcript.session == nil && !transcript.hasTurns)
     {
       self = .starting
@@ -71,8 +71,6 @@ enum NodNotice: Equatable {
   case lostConnection(String, engine: NodEngine)
   case failed(String)
   case unavailable(String, engine: NodEngine)
-  /// An update came while the chat was running. `host` is the machine that runs it, if another.
-  case earlierNod(host: String?, canRestart: Bool)
 
   init?(_ state: NodChatFeature.State) {
     let transcript = state.transcript
@@ -98,10 +96,6 @@ enum NodNotice: Equatable {
       used >= NodChatPresentation.contextWarningThreshold, !state.isContextNoticeDismissed
     {
       self = .nearlyFull(percent: Self.percent(used))
-    } else if state.restartOffer.isOnEarlierNod, !state.restartOffer.isPutAway,
-      !state.restartOffer.isUnderWay, !state.isLoopOver
-    {
-      self = .earlierNod(host: state.hosted?.host, canRestart: state.canRestartNow)
     } else {
       return nil
     }
@@ -117,11 +111,10 @@ enum NodNotice: Equatable {
     ].contains { message.contains($0) }
   }
 
-  /// A nearly full chat goes on working by itself, and so does one on an earlier Nod. The
-  /// others wait.
+  /// A nearly full chat goes on working by itself. The others wait.
   var needsPerson: Bool {
     switch self {
-    case .nearlyFull, .earlierNod: return false
+    case .nearlyFull: return false
     default: return true
     }
   }
@@ -132,7 +125,6 @@ enum NodNotice: Equatable {
     case .nearlyFull(let percent): return "\(percent)% full"
     case .spendCap(let limit): return limit.map { "Paused at \($0)" } ?? "Paused at its limit"
     case .lostConnection, .failed: return "Stopped by an error"
-    case .earlierNod: return "Runs an earlier Nod"
     }
   }
 
@@ -161,8 +153,6 @@ enum NodNotice: Equatable {
     case .lostConnection(_, let engine):
       return "Nod lost its connection to \(Self.service(engine))"
     case .failed: return "Nod stopped because of an error"
-    case .earlierNod(let host, _):
-      return "This chat still runs an earlier Nod" + (host.map { " on \($0)" } ?? "")
     }
   }
 
@@ -191,13 +181,6 @@ enum NodNotice: Equatable {
     case .spendCap:
       return "Nod stopped in the middle of a turn. Finished steps are kept. "
         + "The limit is for each run of this loop."
-    case .earlierNod(_, canRestart: false):
-      return "GraphCode was updated while this chat was open. It goes on as before. "
-        + "Once this turn is over, you can restart it here to use the new version."
-    case .earlierNod:
-      return "GraphCode was updated while this chat was open. Restart it to use the new version. "
-        + "The conversation, waiting messages and an open plan are kept. Commands still running "
-        + "in the background end, and what you allowed until Nod restarts is asked again."
     case .lostConnection, .failed:
       return "Your message and finished edits are kept."
     }

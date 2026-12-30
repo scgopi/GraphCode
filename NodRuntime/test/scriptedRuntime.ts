@@ -7,7 +7,17 @@ import { EventLog } from "../src/eventLog";
 import { main } from "../src/main";
 import { FakeEngine } from "./fakeEngine";
 
+/** Set where this is compiled, to stand for one version. "broken" cannot take over. */
+declare const BUILD: string;
+const build = typeof BUILD === "string" ? BUILD : undefined;
+if (build && process.argv.includes("--check")) {
+  if (build === "broken") process.exit(1);
+  process.stdout.write(build + "\n");
+  process.exit(0);
+}
+
 const state = process.env.NOD_STATE!;
+if (build) appendFileSync(join(state, "builds"), `${build} ${process.pid} ${process.env.NOD_HANDED ? "handed" : "new"}\n`);
 const stuck = process.env.NOD_TEST_STUCK === "1";
 const received = join(state, "received.jsonl");
 const never = new Promise<never>(() => {});
@@ -71,6 +81,14 @@ class ScriptedEngine extends FakeEngine {
     this.queueTurn(async (cb) => {
       cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: text.includes("FULL") ? 0.96 : 0.1 });
       while (stuck && text.includes("STEER") && !cb.takeSteer()) await Bun.sleep(10);
+      if (text.includes("LEAVE")) {
+        cb.toolCall("c1", "Bash", { command: "sleep 60" });
+        // The shell stands for the engine's program.
+        Bun.spawn(["/bin/sh", "-c", `sleep 60 & echo $! >> '${join(state, "left")}'; wait`], { stdio: ["ignore", "ignore", "ignore"] });
+        await Bun.sleep(200);
+        cb.toolResult("c1", "ok", "");
+      }
+      while (text.includes("HOLD") && !existsSync(join(state, "go"))) await Bun.sleep(10);
       if (text.includes("ASK")) await cb.askQuestions([{ id: "1", text: "Which?", multiple: false, options: [{ label: "A" }] }]);
       if (text.includes("PERMIT")) await cb.authorize({ intent: { kind: "shell", command: "git push" } });
       if (stuck && text.includes("COMMAND")) {
@@ -89,7 +107,8 @@ class ScriptedEngine extends FakeEngine {
   override async ask(prompt: string): Promise<string> {
     appendFileSync(join(state, "judged"), "1\n");
     if (process.env.NOD_TEST_JUDGE === "stuck") return never;
-    return prompt.includes("The agent's last message") ? '{"clauses":[{"index":0,"met":true}]}' : "";
+    const isMet = process.env.NOD_TEST_JUDGE !== "no";
+    return prompt.includes("The agent's last message") ? `{"clauses":[{"index":0,"met":${isMet}}]}` : "";
   }
 }
 

@@ -28,7 +28,8 @@ import { eachRecord } from "./logLines";
 import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { program } from "./program";
-import { hasNewWork, runningBelow, stopProcessesSince } from "./processes";
+import type { HandOver, Successor } from "./successor";
+import { hasNewWork, runningBelow, runsCommand, stopProcessesSince, type ToolTime } from "./processes";
 import {
   ADDED_COMMANDS,
   efforts,
@@ -106,6 +107,13 @@ export interface RuntimeOptions {
   times?: StartTimes;
   /** Set while the login shell may still say something else, for `renewEngine`. */
   mayRenew?: boolean;
+  /** The Nod that an update may put in the place of this one. */
+  successor?: Pick<Successor, "isThere" | "isReady" | "take" | "failed">;
+  /** Nobody is to reach this process while it hands over. */
+  onLeaving?: () => Promise<void>;
+  onStaying?: () => Promise<void>;
+  /** From the program before in this same process. */
+  handed?: HandOver;
   /** After how long the chat says what it waits for. */
   longMs?: number;
 }
@@ -147,6 +155,8 @@ const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them 
 const CONTEXT_COMPACT_AT = 0.95;
 const ENGINE_END_MS = 300;
 const LEVEL_MS = 5000;
+/** An engine that does not end by itself loses its pipes with this program. */
+const LEAVING_MS = 3000;
 
 /**
  * One Nod session: turns run one at a time off a queue, every engine report becomes an
@@ -246,6 +256,12 @@ export class NodRuntime {
   private settling?: Promise<void>;
   /** The first message waits for this one: the person's settings may not be what the chat started with. */
   private shell?: Promise<void>;
+  private readonly toolTimes: ToolTime[] = [];
+  private toolsSince?: number;
+  /** A page to sign in to a server would end with the process. */
+  private isSigningIn = false;
+  /** What was allowed and spent before this session began still holds. */
+  private isSameRun = false;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
   private readonly putAwayServers = new Set<string>();
@@ -268,6 +284,13 @@ export class NodRuntime {
     this.unattended = options.unattended ?? options.loopType === "timed";
     this.mailStarts = this.startsByMail();
     if (options.resume) this.takeWaiting(readWaiting(options.stateDir));
+    const { handed } = options;
+    if (handed) {
+      this.isSameRun = true;
+      this.runCostBaseline = -handed.spent.costUSD;
+      this.runTokenBaseline = -handed.spent.tokens;
+      this.goalContinuations = handed.goalContinuations;
+    }
     this.settings = options.currentSettings ?? (() => settings);
     options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
     options.engine.onToolServers = (servers) => this.sayToolServers(servers);
@@ -286,6 +309,7 @@ export class NodRuntime {
       readsByRule: () => options.engine.readsByRule === true && this.settings().editsInWorktree === "auto",
       readsFreely: () => options.engine.decidesAlone === true && this.settings().editsInWorktree === "auto" && !this.whyNoAuto,
       asksNothing: () => this.asksNothing,
+      memory: handed?.gate,
       // Antigravity would stop at its first command no rule allows; its questions wait as "Needs you".
       unattended: this.unattended && !options.engine.asksWhenAlone,
       log,
@@ -397,7 +421,7 @@ export class NodRuntime {
         approvals: this.approvalsNow.wanted,
       });
     };
-    const opened = this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
+    const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
     const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
@@ -424,7 +448,9 @@ export class NodRuntime {
       model: session.model,
       conversationID: session.conversationID,
       resumed: Boolean(resume),
+      ...(this.isSameRun ? { sameRun: true } : {}),
       program,
+      ...(this.options.successor ? { renews: true } : {}),
       instructions: this.instructions,
     });
     if (isGone && said) {
@@ -585,6 +611,9 @@ export class NodRuntime {
       case "startFresh":
         this.startFresh();
         return;
+      case "renew":
+        this.renewProgram();
+        return;
       case "holdQueued":
         this.queued(command.id).held = true;
         this.sayQueue();
@@ -669,6 +698,44 @@ export class NodRuntime {
       if (session) this.adopt(session, false);
     } catch (error) {
       this.renewal = () => changed;
+      log.append({ type: "failure", kind: "engineError", message: errorMessage(error) });
+    }
+  }
+
+  /** Between two turns, asked for while nothing waits. Answers at once. */
+  private renewProgram(): void {
+    if (this.busy || this.running || this.undoable !== undefined) return;
+    void this.alone(() => this.makeWay(true)).then(() => this.pump());
+  }
+
+  /** The installed Nod takes over this process and goes on with what is saved. Comes back when this one stays. */
+  private async makeWay(isAsked = false): Promise<void> {
+    const { successor, engine, onLeaving, onStaying, log } = this.options;
+    if (!successor || !(isAsked || successor.isThere())) return;
+    if (!this.started || this.closed || this.renewal || this.shell || this.settling || this.isSigningIn) return;
+    // A command left running in the background would end with the program.
+    if (await runsCommand(this.toolTimes)) return;
+    const waiting = this.opening;
+    if (!(await successor.isReady(this.conversationID)) || this.closed) return;
+    // First, because a change of model still needs the engine.
+    await onLeaving?.();
+    await Promise.race([engine.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, LEAVING_MS))]);
+    if (this.closed) return;
+    this.writeConversation();
+    successor.take(this.conversationID, {
+      gate: this.gate.memory,
+      spent: { costUSD: this.costSoFar - this.runCostBaseline, tokens: this.tokensSoFar - this.runTokenBaseline },
+      goalContinuations: this.goalContinuations,
+      ...(waiting && !this.opening ? { stoppedID: waiting.id } : {}),
+    });
+    successor.failed();
+    process.stderr.write("graphcode-nod: the installed version could not take over, so this one goes on\n");
+    await onStaying?.();
+    this.options.resume = this.conversationID;
+    this.isSameRun = true;
+    try {
+      await this.open(undefined, false);
+    } catch (error) {
       log.append({ type: "failure", kind: "engineError", message: errorMessage(error) });
     }
   }
@@ -807,7 +874,7 @@ export class NodRuntime {
     this.costSoFar = 0;
     this.beginning = engine.endMark;
     if (session.isNew) this.instructions = this.instructionsNow;
-    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, instructions: this.instructions });
+    log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, ...(this.options.successor ? { renews: true } : {}), instructions: this.instructions });
     this.sayOptions();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -1031,11 +1098,14 @@ export class NodRuntime {
     if (this.running || this.closed || !this.started || this.paused) return;
     if (!this.hasNext() || this.queue[0]!.held) return;
     this.running = (async () => {
-      let stopped: Pending | undefined;
+      const { stoppedID } = this.options.handed ?? {};
+      let stopped = stoppedID === undefined ? undefined : this.queue.find(({ id }) => id === stoppedID);
+      let hasLooked = false;
       // A message being changed keeps its place, so what is behind it waits too.
       while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
-        const waitsFor = this.settling ?? this.shell;
+        const waitsFor = this.settling ?? this.shell ?? (hasLooked || !this.options.successor?.isThere() ? undefined : this.makeWay());
+        hasLooked ||= !this.settling && !this.shell;
         if (waitsFor) {
           const first = this.queue[0]!;
           this.opening = first;
@@ -1045,6 +1115,7 @@ export class NodRuntime {
         }
         const next = this.queue.shift()!;
         await this.runTurn(next, next === stopped);
+        hasLooked = false;
       }
       this.running = undefined;
       if (this.renewal) void this.renewEngine(this.renewal);
@@ -1123,6 +1194,8 @@ export class NodRuntime {
     } finally {
       clearInterval(watch);
       this.answerCame();
+      if (this.toolsSince !== undefined) this.toolTimes.push([this.toolsSince, performance.now()]);
+      this.toolsSince = undefined;
       this.isAnswered ||= isSent;
     }
     if (isSent && result.failure) this.keepDelivered();
@@ -1258,6 +1331,7 @@ export class NodRuntime {
         log.append({ type: "assistantText", turn, messageID, delta, final });
       },
       toolCall: (callID, tool, input) => {
+        this.toolsSince ??= performance.now();
         this.answerCame("tool");
         if (this.isQuiet(tool)) {
           this.quietCalls.add(callID);
@@ -1665,6 +1739,7 @@ export class NodRuntime {
 
   private sayToolServers(servers: NodToolServer[]): void {
     if (this.closed) return;
+    this.isSigningIn = servers.some(({ state }) => ["pageComing", "pageReady", "pageOpen"].includes(state));
     this.options.log.append({ type: "toolServers", servers });
   }
 
