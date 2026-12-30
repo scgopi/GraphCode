@@ -15,10 +15,18 @@ struct RemoteGitClient: Sendable {
   /// `inspectWorktrees`, but each git command is an SSH round trip.
   var inspectWorktrees:
     @Sendable (_ location: RemoteProjectLocation) async throws -> [WorktreeInspection]
+  /// The same, but asks git only about worktrees that `kept` does not know, by their path.
+  var inspectWorktreesReusing:
+    @Sendable (_ location: RemoteProjectLocation, _ kept: [String: WorktreeGitFacts])
+      async throws -> [WorktreeInspection] = { _, _ in [] }
   /// One worktree's on-disk size, run as `du -sk` over SSH.
   var worktreeSizeBytes:
     @Sendable (_ location: RemoteProjectLocation, _ worktreePath: String) async
       -> Int64?
+  /// The same, behind everything else that wants the host's disk or processor.
+  var worktreeSizeBytesInBackground:
+    @Sendable (_ location: RemoteProjectLocation, _ worktreePath: String) async
+      -> Int64? = { _, _ in nil }
   /// Removes a worktree and deletes its branch over SSH.
   var removeWorktreeAndBranch:
     @Sendable (
@@ -31,47 +39,17 @@ struct RemoteGitClient: Sendable {
 
 extension RemoteGitClient: DependencyKey {
   static let liveValue = RemoteGitClient(
-    inspectWorktrees: { location in
-      let listCommand = GitLook.plainCommand(
-        ["worktree", "list", "--porcelain"], in: location.remotePath)
-      let output = try await runSSH(location, listCommand)
-      let repositoryPath = await canonicalRepositoryPath(location)
-      let blocks = parseWorktreeBlocks(output)
-        .filter { RemoteProjectLocation.normalizedPath($0.path) != repositoryPath }
-      let defaultBranch = await discoverDefaultBranch(location)
-      let bases = await remoteLandingBases(defaultBranch, location: location)
-      var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
-      await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
-        var next = 0
-        func submit() {
-          guard next < blocks.count else { return }
-          let index = next
-          let block = blocks[index]
-          next += 1
-          group.addTask {
-            let ref = WorktreeRef(
-              id: block.branch ?? block.path, repositoryPath: location.projectPath,
-              worktreePath: block.path, branch: block.branch ?? "")
-            let facts = await remoteGitFacts(
-              for: block, defaultBranch: defaultBranch, bases: bases, location: location)
-            return (index, WorktreeInspection(ref: ref, facts: facts))
-          }
-        }
-        for _ in 0..<min(6, blocks.count) { submit() }
-        for await result in group {
-          if let (index, inspection) = result { inspections[index] = inspection }
-          submit()
-        }
-      }
-      return inspections.compactMap { $0 }
-    },
+    inspectWorktrees: { try await inspect($0, reusing: [:]) },
+    inspectWorktreesReusing: { try await inspect($0, reusing: $1) },
     worktreeSizeBytes: { location, worktreePath in
       let quoted = RemoteProjectLocation.shellQuoted
       let command = "du -sk \(quoted(worktreePath))"
-      return (try? await runSSH(location, command))
-        .flatMap { $0.split(separator: "\t").first }
-        .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-        .map { $0 * 1024 }
+      return (try? await runSSH(location, command, endsWithItsTask: true)).flatMap(measuredBytes)
+    },
+    worktreeSizeBytesInBackground: { location, worktreePath in
+      (try? await runSSH(
+        location, RemoteGitClient.backgroundSizeCommand(worktreePath), endsWithItsTask: true))
+        .flatMap(measuredBytes)
     },
     removeWorktreeAndBranch: { location, worktree, prunable, force in
       let quoted = RemoteProjectLocation.shellQuoted
@@ -125,7 +103,63 @@ extension DependencyValues {
 
 // MARK: - SSH command execution
 
-private func runSSH(_ location: RemoteProjectLocation, _ command: String) async throws -> String {
+private func inspect(
+  _ location: RemoteProjectLocation, reusing kept: [String: WorktreeGitFacts]
+) async throws -> [WorktreeInspection] {
+  let listCommand = GitLook.plainCommand(
+    ["worktree", "list", "--porcelain"], in: location.remotePath)
+  let output = try await runSSH(location, listCommand)
+  let repositoryPath = await canonicalRepositoryPath(location)
+  let blocks = parseWorktreeBlocks(output)
+    .filter { RemoteProjectLocation.normalizedPath($0.path) != repositoryPath }
+  let defaultBranch = await discoverDefaultBranch(location)
+  let bases = await remoteLandingBases(defaultBranch, location: location)
+  var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
+  await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
+    var next = 0
+    func submit() {
+      guard next < blocks.count else { return }
+      let index = next
+      let block = blocks[index]
+      next += 1
+      group.addTask {
+        let ref = WorktreeRef(
+          id: block.branch ?? block.path, repositoryPath: location.projectPath,
+          worktreePath: block.path, branch: block.branch ?? "")
+        if let kept = kept[block.path]?.stillHolding(prunable: block.prunable, locked: block.locked)
+        {
+          return (index, WorktreeInspection(ref: ref, facts: kept))
+        }
+        let facts = await remoteGitFacts(
+          for: block, defaultBranch: defaultBranch, bases: bases, location: location)
+        return (index, WorktreeInspection(ref: ref, facts: facts))
+      }
+    }
+    for _ in 0..<min(6, blocks.count) { submit() }
+    for await result in group {
+      if let (index, inspection) = result { inspections[index] = inspection }
+      submit()
+    }
+  }
+  return inspections.compactMap { $0 }
+}
+
+extension RemoteGitClient {
+  /// Through `sh`, because the login shell of a host may be one that does not split words.
+  static func backgroundSizeCommand(_ worktreePath: String) -> String {
+    let script = """
+      if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 nice -n 19 du -sk "$1"; fi
+      if command -v taskpolicy >/dev/null 2>&1; then exec taskpolicy -b du -sk "$1"; fi
+      exec nice -n 19 du -sk "$1"
+      """
+    let quoted = RemoteProjectLocation.shellQuoted
+    return "sh -c \(quoted(script)) sh \(quoted(worktreePath))"
+  }
+}
+
+private func runSSH(
+  _ location: RemoteProjectLocation, _ command: String, endsWithItsTask: Bool = false
+) async throws -> String {
   RemoteProjectLocation.prepareControlSocketDirectory()
   let invocation = location.sshInvocation(remoteCommand: command)
   let process = Process()
@@ -145,10 +179,15 @@ private func runSSH(_ location: RemoteProjectLocation, _ command: String) async 
 
   try process.run()
 
-  async let outputData = drainPipe(stdout)
-  async let errorData = drainPipe(stderr)
-  let output = String(bytes: await outputData, encoding: .utf8) ?? ""
-  let errorOutput = String(bytes: await errorData, encoding: .utf8) ?? ""
+  let (outputBytes, errorBytes) = await withTaskCancellationHandler {
+    async let outputData = drainPipe(stdout)
+    async let errorData = drainPipe(stderr)
+    return (await outputData, await errorData)
+  } onCancel: {
+    if endsWithItsTask { process.terminate() }
+  }
+  let output = String(bytes: outputBytes, encoding: .utf8) ?? ""
+  let errorOutput = String(bytes: errorBytes, encoding: .utf8) ?? ""
 
   var status: Int32 = -1
   for await exitStatus in exited { status = exitStatus }
