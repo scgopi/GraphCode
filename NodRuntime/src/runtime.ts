@@ -349,8 +349,8 @@ export class NodRuntime {
     this.queue.push(...first);
     this.lastRequest = first.findLast((message) => !message.fromNodeID)?.text ?? this.lastRequest;
     if (engine.keepsMail) {
-      this.forPerson.push(...this.queue.filter(isOthers));
-      this.queue = this.queue.filter((message) => !isOthers(message));
+      this.forPerson.push(...this.queue.filter(isKeptAsMail));
+      this.queue = this.queue.filter((message) => !isKeptAsMail(message));
     } else if (isForeign && this.mailStarts.hindrance !== "stopped") this.queue.push(...this.forPerson.splice(0));
     this.started = true;
     // Who reads this record resumes the conversation from then on, and a resume brings no first message.
@@ -412,7 +412,7 @@ export class NodRuntime {
     if (!cut) return;
     const isBegun = cut.turn <= past.lastTurn;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
-    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isOthers(cut.message) && this.options.engine.waitsForPerson === true;
+    const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isKeptAsMail(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
     this.forPerson.unshift(...(isBegun ? mail.map(asRepeated) : mail));
     const told = isKnown ? [cut.note, cut.heard].filter(Boolean).join("\n\n") : cut.note;
@@ -796,7 +796,7 @@ export class NodRuntime {
     const { keepsMail } = this.options.engine;
     const unread = this.opening && !keepsMail ? [this.opening, ...this.queue] : this.queue;
     this.opening = undefined;
-    this.forPerson.push(...unread.flatMap((message) => message.holds ?? (isOthers(message) ? [message] : [])));
+    this.forPerson.push(...unread.flatMap((message) => message.holds ?? (isKeptAsMail(message) ? [message] : [])));
     this.mailStarts.stopped();
     this.queue = [];
     const hadMail = this.keepMail();
@@ -865,7 +865,7 @@ export class NodRuntime {
     this.openPlan = undefined;
     if (this.undoable !== undefined) this.stager.closeTurn(this.undoable);
     this.undoable = undefined;
-    const isStartedByMail = engine.keepsMail === true && isOthers(pending);
+    const isStartedByMail = engine.keepsMail === true && isKeptAsMail(pending);
     // Note and mail stay where they are until the agent gets them, whatever comes in between.
     this.opening = pending;
     if (isStartedByMail) this.forPerson.push(pending);
@@ -1655,6 +1655,11 @@ const repeated = ({ isRepeated }: Pending, text: string): string => (isRepeated 
 
 function isOthers({ text, fromNodeID, isPersons }: Pending): boolean {
   return !isPersons && isFromOthers(text, fromNodeID);
+}
+
+/** A heartbeat is from GraphCode, but is never kept back for the person: the next one replaces it. */
+function isKeptAsMail(message: Pending): boolean {
+  return isOthers(message) && message.origin !== "timer";
 }
 
 function approvedPlan(steps: NodPlanStep[]): string {

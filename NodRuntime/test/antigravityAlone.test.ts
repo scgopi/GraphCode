@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,19 +25,19 @@ afterEach(async () => {
   for (const runtime of open.splice(0)) await runtime.close();
 });
 
-function setup(engine: FakeEngine, loopType: LoopType, more: { goal?: string; unattended?: boolean } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), "nod-agy-alone-"));
-  const stateDir = join(cwd, ".state", "main");
+function setup(engine: FakeEngine, loopType: LoopType, more: { goal?: string; unattended?: boolean } = {}, after?: string, inCwd?: string) {
+  const cwd = inCwd ?? mkdtempSync(join(tmpdir(), "nod-agy-alone-"));
+  const stateDir = after ?? join(cwd, ".state", "main");
   mkdirSync(stateDir, { recursive: true });
   const log = new EventLog(join(stateDir, "events.jsonl"));
   const records: NodEventRecord[] = [];
   log.onRecord((r) => records.push(r));
   const labels: string[][] = [];
   const presence = new PresenceReporter("graphcode-node-1", async (args) => void labels.push(args), join(cwd, ".support"));
-  const runtime = new NodRuntime({ nodeID: "node-1", cwd, stateDir, loopType, settings: defaultSettings, engine, log, presence, ...more });
+  const runtime = new NodRuntime({ nodeID: "node-1", cwd, stateDir, loopType, settings: defaultSettings, engine, log, presence, ...(after ? { resume: "conv-1" } : {}), ...more });
   open.push(runtime);
   const of = <T extends NodEventRecord["type"]>(type: T) => records.filter((r) => r.type === type) as Extract<NodEventRecord, { type: T }>[];
-  return { runtime, records, labels, of };
+  return { runtime, records, labels, of, stateDir, cwd };
 }
 
 const BEAT = "[graphcode] Heartbeat — run one pass of your task now: tidy";
@@ -122,4 +122,56 @@ test("a goal on Antigravity is never judged, says how it ends, and is met when m
   await c.runtime.handle({ type: "markGoalDone" });
   await c.runtime.whenIdle();
   expect(c.of("goalCheck").at(-1)).toMatchObject({ met: true });
+});
+
+describe("a heartbeat turn that did not end well is not kept as mail", () => {
+  const FIRST = "[graphcode] Heartbeat — run one pass of your task now: first";
+  const SECOND = "[graphcode] Heartbeat — run one pass of your task now: second";
+  const never = () => new Promise<never>(() => {});
+  const onlySecond = (text: string | undefined) => [text?.includes("second"), text?.includes("first")];
+
+  test("it failed", async () => {
+    const engine = new AntigravityLike();
+    engine.queueTurn(() => ({ lastMessage: "", failure: { kind: "engineError", message: "lost" } }));
+    const c = setup(engine, "timed");
+    await c.runtime.start();
+    c.runtime.send(FIRST, "queue", [], "timer");
+    await until(() => c.of("failure").length === 1);
+    await c.runtime.whenIdle();
+    c.runtime.send(SECOND, "queue", [], "timer");
+    await until(() => engine.turns.length === 2);
+    await c.runtime.whenIdle();
+    expect(onlySecond(engine.turns[1])).toEqual([true, false]);
+  });
+
+  test("it was stopped while it opened", async () => {
+    const engine = new AntigravityLike();
+    const c = setup(engine, "timed");
+    await c.runtime.start();
+    c.runtime.send(FIRST, "queue", [], "timer");
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    c.runtime.send(SECOND, "queue", [], "timer");
+    await until(() => engine.turns.some((text) => text.includes("second")));
+    await c.runtime.whenIdle();
+    expect(engine.turns.map(onlySecond)).toEqual([[true, false]]);
+  });
+
+  test("the process ended during it", async () => {
+    const engine = new AntigravityLike();
+    engine.queueTurn(never);
+    const c = setup(engine, "timed");
+    await c.runtime.start();
+    c.runtime.send(FIRST, "queue", [], "timer");
+    await until(() => engine.turns.length === 1);
+    await c.runtime.close();
+    const again = new AntigravityLike();
+    const d = setup(again, "timed", {}, c.stateDir, c.cwd);
+    await d.runtime.start();
+    await d.runtime.whenIdle();
+    d.runtime.send(SECOND, "queue", [], "timer");
+    await until(() => again.turns.some((text) => text.includes("second")));
+    await d.runtime.whenIdle();
+    expect(again.turns.map(onlySecond)).toEqual([[true, false]]);
+  });
 });
