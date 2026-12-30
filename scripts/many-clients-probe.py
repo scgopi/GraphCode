@@ -6,6 +6,7 @@ every thread and place must come back when the clients leave.
 
 usage: many-clients-probe.py <graphcoded> <graphcode>
 """
+import collections
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ import time
 
 daemon_binary, client_binary = map(os.path.abspath, sys.argv[1:3])
 PLACES = 128
+FLOOD = 300
 failures = 0
 
 
@@ -48,6 +50,25 @@ def settles(value, wanted, seconds=10):
             return True
         time.sleep(0.1)
     return False
+
+
+def refusal(path):
+    """What one more client meets. The length and the text can arrive apart."""
+    answer = b""
+    try:
+        with socket.socket(socket.AF_UNIX) as extra:
+            extra.settimeout(2)
+            extra.connect(path)
+            while len(answer) < 4 or len(answer) < 4 + struct.unpack(">I", answer[:4])[0]:
+                part = extra.recv(4096)
+                if not part:
+                    return f"closed after {len(answer)} bytes"
+                answer += part
+    except socket.timeout:
+        return "silent"
+    except OSError as error:
+        return f"{type(error).__name__} {error.errno}"
+    return "refused" if b"128 clients" in answer else "another answer"
 
 
 def run(serves_hosts):
@@ -111,20 +132,13 @@ def run(serves_hosts):
         answer, took = status()
         check("one too many is told so", answer.returncode != 0 and "128 clients" in answer.stderr and took < 5,
               f"{took:.2f} s, exit {answer.returncode} {answer.stderr.strip()[:160]}")
-        refused = silent = 0
-        for _ in range(300):
-            if silent == 3:
+        answers = collections.Counter()
+        for _ in range(FLOOD):
+            answers[refusal(path)] += 1
+            if answers["silent"] == 3:
                 break
-            try:
-                with socket.socket(socket.AF_UNIX) as extra:
-                    extra.settimeout(2)
-                    extra.connect(path)
-                    refused += b"128 clients" in extra.recv(4096)
-            except socket.timeout:
-                silent += 1
-            except OSError:
-                pass
-        check("a flood is refused and not a crash", refused >= 250 and daemon.poll() is None, f"{refused} of 300")
+        check("a flood is refused and not a crash", answers["refused"] == FLOOD and daemon.poll() is None,
+              f"{answers['refused']} of {FLOOD}, all answers {dict(answers)}")
         spent = processor_seconds(daemon)
         time.sleep(2)
         check("a full daemon rests", processor_seconds(daemon) - spent < 0.5)
