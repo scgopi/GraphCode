@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, FileEdit, QuestionReply, ToolRequest, TurnCallbacks, TurnResult, UsageReport } from "./engine";
+import { ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -1927,5 +1927,5 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 }
 
 function isUnknownConversation(error: unknown, conversationID: string): boolean {
-  return error instanceof Error && error.message.includes(`Session not found: ${conversationID}`);
+  return error instanceof ConversationLost || (error instanceof Error && error.message.includes(`Session not found: ${conversationID}`));
 }

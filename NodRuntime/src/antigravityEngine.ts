@@ -229,6 +229,10 @@ export class AntigravityEngine extends AcpEngine {
     return this.opened(reply.sessionId, reply);
   }
 
+  protected isLost(error: unknown, conversationID: string): boolean {
+    return error instanceof RpcError && (error.code === -32002 || error.message.includes(`Session not found: ${conversationID}`));
+  }
+
   private async fork(from: string, mark?: string): Promise<EngineSession> {
     const place = this.place;
     const at = mark ? { jetbrains: { air: { fork: { messageId: mark } } } } : {};

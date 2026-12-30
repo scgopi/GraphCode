@@ -3090,7 +3090,10 @@ public enum ZmxSessionLauncher {
     // A codespace that is down is redialed on the shared schedule, not on every sweep.
     guard await CodespaceRunningCheck.shared.permits(location),
       await CodespaceDialBreaker.shared.permits(location)
-    else { return }
+    else {
+      await StartFailures.shared.report(node.id, .notStarted)
+      return
+    }
     // A dial already in flight for this node is doing this job; a second one racing it
     // is how two `zmx run`s land on one session (`RemoteEnsureGate`).
     guard let lease = await RemoteEnsureGate.shared.begin(node.id) else { return }
@@ -3153,7 +3156,9 @@ public enum ZmxSessionLauncher {
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
       OutdatedNotices.shared.read(result.output, from: location)
-      if let report = KeptConversation.report(on: node, printedBy: result.output) {
+      if let report = KeptConversation.report(on: node, printedBy: result.output)
+        ?? (Task.isCancelled ? nil : result.succeeded ? .took : .notStarted)
+      {
         await StartFailures.shared.report(node.id, report)
       }
       if result.succeeded {
@@ -3401,15 +3406,23 @@ public enum ZmxSessionLauncher {
     if let failure = await LaunchesInFlight.shared.beginUnlessFailed(node.id) {
       return .failing(failure)
     }
+    let endings = await LaunchesInFlight.shared.endings(of: node.id)
     let outcome = await startLocal(
       node, projectPath: projectPath, resumeOnly: resumeOnly, isPatient: isPatient)
+    // Whoever ended the session meanwhile starts it again, or wants it ended.
+    let wasEnded = await LaunchesInFlight.shared.endings(of: node.id) != endings
     if case .failing(let failure) = outcome {
       await LaunchesInFlight.shared.fail(node.id, failure)
     } else {
       await LaunchesInFlight.shared.end(node.id)
     }
-    if isPatient, case .failing(let failure) = outcome {
+    switch outcome {
+    case .settled: await StartFailures.shared.report(node.id, .took)
+    case .failing(let failure) where isPatient:
       await StartFailures.shared.report(node.id, .failed(failure))
+    case .notStarted where isPatient && !wasEnded, .directoryMissing where isPatient:
+      await StartFailures.shared.report(node.id, .notStarted)
+    case .notStarted, .directoryMissing, .nothingToResume, .failing: break
     }
     return outcome
   }
@@ -3529,7 +3542,6 @@ public enum ZmxSessionLauncher {
         })
       switch verdict {
       case .took, .retry:
-        await StartFailures.shared.report(node.id, .took)
         return .settled
       case .notStarted:
         DialLog.record(session: name, dial: "ensure", event: "resume-not-started")

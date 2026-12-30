@@ -81,6 +81,8 @@ enum StartReport: Equatable {
   /// It keeps ending, and the start goes on trying.
   case trouble(LaunchFailure)
   case failed(LaunchFailure)
+  /// Nothing was launched: the computer is full, the folder or the host is not there.
+  case notStarted
   case took
 }
 

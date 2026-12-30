@@ -820,6 +820,10 @@ public actor GraphStore {
     case .trouble(let failure):
       guard node.runsUnattended || launchesWhenOpened(node) else { return }
       graph.nodes[id: nodeID]?.startTrouble = failure
+    case .notStarted:
+      // Says nothing about the conversation, but a loop in trouble needs its next try.
+      guard let failure = node.startTrouble else { return }
+      return await noteStart(nodeID, .failed(failure))
     case .failed(let failure):
       guard node.runsUnattended || launchesWhenOpened(node) else {
         recordMemory(nodeID, "could not resume: \(failure.title) — its conversation is kept")

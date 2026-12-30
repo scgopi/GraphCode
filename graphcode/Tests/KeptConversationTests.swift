@@ -159,6 +159,36 @@ struct KeptConversationTests {
   }
 
   @Test
+  func aLaterStartThatLaunchesNothingIsFollowedByTheNextOne() async throws {
+    let ensured = LockIsolated(0)
+    let current = LockIsolated<GraphStore?>(nil)
+    let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
+    let store = GraphStore(
+      graph: LoopGraph(project: ProjectRef(path: "/tmp/kept", name: "kept"), nodes: [node]),
+      onEnsureSession: { node, _ in
+        ensured.withValue { $0 += 1 }
+        Task { await current.value?.noteStart(node.id, .notStarted) }
+      },
+      onTerminateSession: { _, _ in },
+      onSessionLiveness: { _, _ in .absent })
+    current.setValue(store)
+    defer { current.setValue(nil) }
+    await store.setLaterStarts([.milliseconds(50), .milliseconds(50)])
+
+    await store.noteStart(node.id, .notStarted)
+    #expect(await store.graph.nodes[id: node.id]?.startTrouble == nil)
+    await store.noteStart(node.id, .trouble(Self.failure))
+    await store.noteStart(node.id, .notStarted)
+    for _ in 0..<500 where await store.graph.nodes[id: node.id]?.state != .stopped {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let stopped = try #require(await store.graph.nodes[id: node.id])
+    #expect(stopped.state == .stopped)
+    #expect(stopped.launchFailure == Self.failure)
+    #expect(ensured.value == 2)
+  }
+
+  @Test
   func aSessionThatCameBackMeanwhileIsNotStopped() async {
     let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
     let store = GraphStore(

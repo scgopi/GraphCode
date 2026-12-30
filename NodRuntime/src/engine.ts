@@ -36,6 +36,9 @@ export interface EngineStart {
   putAwayServers?: Set<string>;
 }
 
+/** Thrown by `start`: the provider answers, and does not know the conversation to resume. */
+export class ConversationLost extends Error {}
+
 export interface EngineSession {
   conversationID: string;
   model: string;
