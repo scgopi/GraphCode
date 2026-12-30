@@ -211,43 +211,56 @@ struct RemoteCLIShimTests {
     guard bound == 0, listen(listener, 1) == 0 else { throw HarnessError() }
 
     let received = Received()
+    let ended = DispatchSemaphore(value: 0)
+    let served = DispatchSemaphore(value: 0)
+    // The listener's number may belong to another test as soon as it is closed.
+    defer {
+      ended.signal()
+      served.wait()
+    }
     DispatchQueue.global().async {
-      let client = accept(listener, nil, nil)
-      guard client >= 0 else { return }
-      defer { close(client) }
+      defer { served.signal() }
       let graph = graph ?? LoopGraph(project: ProjectRef(path: Self.project, name: "widget"))
-      while let data = try? FramedMessageIO.readFrame(from: client) {
-        guard let command = try? JSONDecoder().decode(DaemonCommand.self, from: data)
-        else { return }
-        received.append(command)
-        // The shapes the real daemon answers with: a snapshot carries the room's
-        // digest and no posts, and a mailbox request is answered off the room itself.
-        let event: DaemonEvent
-        switch command {
-        case .listRecentProjects:
-          event = .recentProjectsListed([ProjectRef(path: Self.project, name: "widget")])
-        case .mailbox(_, let query):
-          event = .mailbox(
-            projectPath: Self.project,
-            mailbox: Mailroom.serve(query, from: graph.mailroom) {
-              graph.nodes[id: $0]?.lastMailroomRead
-            })
-        case .nodModels(_, let wish):
-          event =
-            wish?.model == "too-old"
-            ? .errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
-            : .nodModels(NodModelChoiceTests.desk().answer(wish))
-        default:
-          var answer = graph.wireSnapshot()
-          if case .graphCommand = command { answer.waitsForHost = waitsForHost }
-          if case .graphCommand(_, .restartNode(let id)) = command {
-            answer.nodes[id: id]?.sessionRestarts += 1
+      // One connection after the other: choosing a model uses one of its own.
+      while ended.wait(timeout: .now()) == .timedOut {
+        var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        guard poll(&waiting, 1, 20) > 0 else { continue }
+        let client = accept(listener, nil, nil)
+        guard client >= 0 else { return }
+        defer { close(client) }
+        while let data = try? FramedMessageIO.readFrame(from: client) {
+          guard let command = try? JSONDecoder().decode(DaemonCommand.self, from: data)
+          else { break }
+          received.append(command)
+          // The shapes the real daemon answers with: a snapshot carries the room's
+          // digest and no posts, and a mailbox request is answered off the room itself.
+          let event: DaemonEvent
+          switch command {
+          case .listRecentProjects:
+            event = .recentProjectsListed([ProjectRef(path: Self.project, name: "widget")])
+          case .mailbox(_, let query):
+            event = .mailbox(
+              projectPath: Self.project,
+              mailbox: Mailroom.serve(query, from: graph.mailroom) {
+                graph.nodes[id: $0]?.lastMailroomRead
+              })
+          case .nodModels(_, let wish):
+            event =
+              wish?.model == "too-old"
+              ? .errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
+              : .nodModels(NodModelChoiceTests.desk().answer(wish))
+          default:
+            var answer = graph.wireSnapshot()
+            if case .graphCommand = command { answer.waitsForHost = waitsForHost }
+            if case .graphCommand(_, .restartNode(let id)) = command {
+              answer.nodes[id: id]?.sessionRestarts += 1
+            }
+            event = .graphChanged(answer)
           }
-          event = .graphChanged(answer)
+          guard let reply = try? JSONEncoder().encode(event),
+            (try? FramedMessageIO.writeFrame(reply, to: client)) != nil
+          else { break }
         }
-        guard let reply = try? JSONEncoder().encode(event),
-          (try? FramedMessageIO.writeFrame(reply, to: client)) != nil
-        else { return }
       }
     }
 

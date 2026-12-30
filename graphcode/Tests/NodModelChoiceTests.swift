@@ -14,8 +14,10 @@ struct NodModelChoiceTests {
   }
 
   private func create(_ options: String...) throws -> (NodeDraft, NodWish?) {
-    let command = try GraphcodeCommand.parse(
-      ["node", "create", "/p", "--title", "A", "--type", "goal", "--goal", "g"] + options)
+    let command = try NodRuntimeLocator.$rampHere.withValue(true) {
+      try GraphcodeCommand.parse(
+        ["node", "create", "/p", "--title", "A", "--type", "goal", "--goal", "g"] + options)
+    }
     guard case .createNode(_, let draft, _, let wish) = command else {
       throw GraphcodeCommand.ParseError.invalidDraft
     }
