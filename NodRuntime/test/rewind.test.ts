@@ -395,6 +395,32 @@ test("a system that refuses the handover leaves the chat as it was, and it is no
   expect(it.all("failure")).toEqual([]);
 });
 
+test.each(["before it is asked", "during the look at the new one", "while nobody is let in any more"])("shortening an idle chat is not cut: %s", async (when) => {
+  const steps: string[] = [];
+  let shortened = () => {};
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  engine.compact = () => (steps.push("shorten"), new Promise((resolve) => (shortened = () => resolve({ lastMessage: "" }))));
+  const compact = () => void it.runtime.handle({ type: "compact" });
+  const successor = {
+    isThere: () => false,
+    isReady: async () => (steps.push("look"), when.startsWith("during") && compact(), true),
+    take: () => void steps.push("take"),
+    failed: () => {},
+  };
+  const it = chat(engine, { successor, onLeaving: async () => void (when.startsWith("while") && compact()), onStaying: async () => void steps.push("staying") });
+  await it.runtime.start();
+  await it.say("one");
+  if (when.startsWith("before")) compact();
+  await it.runtime.handle({ type: "renew" });
+  await until(() => steps.includes("shorten"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(steps).toEqual({ b: ["shorten"], d: ["look", "shorten"], w: ["look", "shorten", "staying"] }[when[0]!]!);
+  shortened();
+  await it.say("two");
+  expect(engine.turns.at(-1)).toContain("two");
+});
+
 describe("undoing a stopped turn", () => {
   async function stopped(setup: (cwd: string) => { file: string; after: string }, options = {}) {
     const engine = new FakeEngine();

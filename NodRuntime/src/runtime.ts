@@ -712,13 +712,15 @@ export class NodRuntime {
   private async makeWay(isAsked = false): Promise<void> {
     const { successor, engine, onLeaving, onStaying, log } = this.options;
     if (!successor || !(isAsked || successor.isThere())) return;
-    if (!this.started || this.closed || this.renewal || this.shell || this.settling || this.isSigningIn) return;
+    if (!this.started || this.closed || this.renewal || this.shell || this.settling || this.isSigningIn || this.compacting) return;
     // A command left running in the background would end with the program.
     if (await runsCommand(this.toolTimes)) return;
     const waiting = this.opening;
-    if (!(await successor.isReady(this.conversationID)) || this.closed) return;
+    if (!(await successor.isReady(this.conversationID)) || this.closed || this.compacting) return;
     // First, because a change of model still needs the engine.
     await onLeaving?.();
+    // Typed in the last moment.
+    if (this.compacting) return onStaying?.();
     await Promise.race([engine.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, LEAVING_MS))]);
     if (this.closed) return;
     this.writeConversation();
