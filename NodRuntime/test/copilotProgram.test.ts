@@ -605,3 +605,22 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
     expect([again.has("b.txt"), again.of("permissionAsked"), c.model.judged.length]).toEqual([true, [], 1]);
   });
 });
+
+describe("the real Copilot and a stop", () => {
+  test("mail that comes during a turn is there once after a stop", async () => {
+    const c = copilot([shell("touch x.txt")], undefined, { permission: () => undefined }, { settings: { editsInWorktree: "reviewHunks" } });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    c.runtime.send("[graphcode] letter-2", "steer");
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    const asked = c.model.requests.length;
+    expect(c.of("queueChanged").at(-1)).toMatchObject({ forPerson: [{ text: "[graphcode] letter-1" }, { text: "[graphcode] letter-2" }], waitsBecause: "stopped" });
+    expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    await c.say("next");
+    expect(c.model.requests.length).toBeGreaterThan(asked);
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+  }, 60_000);
+});
