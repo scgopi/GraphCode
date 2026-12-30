@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CopilotEngineOptions } from "../src/copilotEngine";
+import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 import { comingLine, ServerStart } from "../src/serverStart";
 import { chat } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -53,6 +53,24 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
   };
   return { model, gated, inSettings, finding, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
 }
+
+test("no server is switched on before the session can take it", async () => {
+  const ready = Promise.withResolvers<void>();
+  const switchedOn: string[] = [];
+  const engine = new CopilotEngine({}) as any;
+  engine.config = { disabledMcpServers: ["mine"] };
+  engine.use({
+    on: () => {},
+    rpc: {
+      tools: { initializeAndValidate: () => ready.promise },
+      mcp: { enable: async ({ serverName }: { serverName: string }) => void switchedOn.push(serverName) },
+    },
+  });
+  await Bun.sleep(20);
+  expect(switchedOn).toEqual([]);
+  ready.resolve();
+  await until(() => switchedOn.length === 1, 2000);
+});
 
 describe("a Copilot chat and its tool servers, with the real Copilot", () => {
   test("the first message goes out before a server has answered, and its tools join the running turn", async () => {
