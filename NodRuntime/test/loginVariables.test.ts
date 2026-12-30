@@ -39,10 +39,10 @@ lines"; ${TELL}`));
     expect(Object.keys(found!).filter((name) => /^(NOD_|ZMX|GRAPHCODE|TERM|PWD|SHLVL|_$)/.test(name))).toEqual([]);
   });
 
-  test("one that hangs is ended with all it started", async () => {
+  test.each(["", "trap '' HUP; "])("one that hangs is ended with all it started (%s)", async (deaf) => {
     const file = join(folder(), "pids");
     const began = Date.now();
-    expect(await readLoginVariables(700, { PATH: "/usr/bin:/bin" }, shell(`sleep 60 & echo $$ $! > ${file}; wait`))).toBeUndefined();
+    expect(await readLoginVariables(700, { PATH: "/usr/bin:/bin" }, shell(`${deaf}sleep 60 & echo $$ $! > ${file}; wait`))).toBeUndefined();
     expect(Date.now() - began).toBeLessThan(3000);
     const pids = readFileSync(file, "utf8").trim().split(" ").map(Number);
     await until(() => !pids.some(isAlive));
@@ -405,7 +405,7 @@ describe("the program itself", () => {
     return { child, state, support, log };
   }
   const hanging = (home: string) => {
-    for (const name of [".bash_profile", ".zshenv"]) writeFileSync(join(home, name), `echo $$ >> ${home}/pids\nsleep 60\n`);
+    for (const name of [".bash_profile", ".zshenv"]) writeFileSync(join(home, name), `trap '' HUP\necho $$ >> ${home}/pids\nsleep 60\n`);
   };
   const upWithin = async (log: () => { type: string }[], ms: number) => {
     const began = Date.now();
