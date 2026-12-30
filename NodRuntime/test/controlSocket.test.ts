@@ -117,4 +117,13 @@ describe("ControlSocket", () => {
     await server.close();
     expect(await Bun.file(path).exists()).toBe(false);
   });
+
+  test("answers what has come before another process takes its place", async () => {
+    const server = await serve(() => new Promise((resolve) => setTimeout(resolve, 150)));
+    const { socket, next } = await client(server.path);
+    socket.write('{"type":"stop"}\n');
+    await server.quiet();
+    expect(await next(1)).toEqual(['{"ok":true}']);
+    await expect(client(server.path)).rejects.toThrow();
+  });
 });

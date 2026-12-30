@@ -379,9 +379,9 @@ describe("forks and side chats", () => {
 });
 
 describe("undoing a stopped turn", () => {
-  async function stopped(setup: (cwd: string) => { file: string; after: string }) {
+  async function stopped(setup: (cwd: string) => { file: string; after: string }, options = {}) {
     const engine = new FakeEngine();
-    const it = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" } });
+    const it = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" }, ...options });
     const { file, after } = setup(it.cwd);
     engine.queueTurn(writes(file, after));
     await it.runtime.start();
@@ -391,6 +391,17 @@ describe("undoing a stopped turn", () => {
     await it.runtime.whenIdle();
     return { ...it, engine, file };
   }
+
+  test("an installed Nod waits, because only this process can still undo them", async () => {
+    let asked = 0;
+    const successor = { isThere: () => false, isReady: async () => (asked++, false), take: () => {}, failed: () => {} };
+    const it = await stopped((cwd) => ({ file: join(cwd, "A.swift"), after: "new\n" }), { successor });
+    await it.runtime.handle({ type: "renew" });
+    expect(asked).toBe(0);
+    await it.runtime.handle({ type: "undoEdits", turn: 1 });
+    await it.runtime.handle({ type: "renew" });
+    await until(() => asked === 1);
+  });
 
   test("puts the file back and tells the agent", async () => {
     const it = await stopped((cwd) => {
