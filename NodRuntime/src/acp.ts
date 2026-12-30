@@ -67,15 +67,15 @@ export abstract class AcpEngine extends InstalledEngine {
   // MARK: Turns
 
   protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.run(callbacks, promptBlocks(text, attachments, this.start_.cwd));
+    return this.run(callbacks, promptBlocks(text, attachments, this.start_.cwd), false, text);
   }
 
-  protected run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false): Promise<TurnResult> {
+  protected run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false, text?: string): Promise<TurnResult> {
     return new Promise((resolve) => {
       const turn: AcpTurn = { callbacks, lastMessage: "", isInterrupted: false, isCompacting, prompts: [], steps: new Map() };
       this.active = turn;
       this.finishing = resolve;
-      this.say(turn, prompt);
+      this.say(turn, prompt, text);
       void this.follow(turn);
     });
   }
@@ -88,9 +88,14 @@ export abstract class AcpEngine extends InstalledEngine {
   /** Before the turn may end: what is said here is still part of it. */
   protected answered(_turn: AcpTurn, _reply: Params, _isLast: boolean): void {}
 
-  protected say(turn: AcpTurn, prompt: Params[]): void {
+  /** Whether this error says that the agent never got the message. */
+  protected isRefused(_error: unknown): boolean {
+    return false;
+  }
+
+  protected say(turn: AcpTurn, prompt: Params[], text?: string): void {
     const reply = this.send(prompt);
-    reply.catch(() => {});
+    reply.catch((error) => text !== undefined && turn.callbacks.notTaken?.(text, this.isRefused(error)));
     turn.prompts.push(reply);
   }
 
@@ -154,7 +159,7 @@ export abstract class AcpEngine extends InstalledEngine {
   /** Passes on what the person said while the agent works. True when there was something. */
   protected steer(turn: AcpTurn): boolean {
     const text = turn.isInterrupted ? undefined : turn.callbacks.takeSteer();
-    if (text) this.say(turn, promptBlocks(text));
+    if (text) this.say(turn, promptBlocks(text), text);
     return Boolean(text);
   }
 

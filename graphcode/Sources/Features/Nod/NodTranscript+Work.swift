@@ -128,6 +128,8 @@ extension NodTranscript {
   mutating func replaceQueue(_ changed: NodEvent.QueueChanged) {
     var known = Dictionary((queued + forPerson).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
     heldMessage = changed.items.first(where: \.held)?.id
+    waitsBecause = changed.waitsBecause
+    waitsUntil = changed.waitsUntil
     if let waiting = changed.forPerson {
       let ids = Set(waiting.map(\.id))
       for turn in turns.indices.suffix(ids.isEmpty ? 0 : 1) {
@@ -143,6 +145,14 @@ extension NodTranscript {
       forPerson.removeAll { message in changed.items.contains { $0.id == message.id } }
     }
     queued = Self.messages(changed.items, known: known)
+  }
+
+  /// When Nod gets the messages of other loops that wait.
+  var whenWaitingMailGoes: String {
+    guard waitsBecause == "usedUp" else { return "Nod gets it with whatever you write next." }
+    return waitsUntil == nil
+      ? "Your plan is used up. Nod gets it when you write."
+      : "Your plan is used up. Nod gets it when the plan is back, or when you write."
   }
 
   private static func messages(_ items: [NodQueued], known: [String: NodEvent.UserMessage])

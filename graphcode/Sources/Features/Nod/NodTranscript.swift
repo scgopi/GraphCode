@@ -147,6 +147,8 @@ struct NodTranscript: Equatable {
   var queued: [NodEvent.UserMessage] = []
   /// From other loops, and starts no turn: it goes along with the person's next message.
   var forPerson: [NodEvent.UserMessage] = []
+  var waitsBecause: String?
+  var waitsUntil: String?
   /// The message of the running turn, when the turn is in the log before it.
   private var awaited: String?
   /// The queued message the person is changing: it keeps its place and does not start.
