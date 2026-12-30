@@ -8,15 +8,17 @@ import Testing
 struct HostArrivalRaceTests: HostArrivalTesting {
   typealias Host = HostHandoverTests.Host
 
-  /// Keeps commands for the project coming until `body` is over. None of them is a message.
+  /// Keeps commands for the project coming until `body` is over. None of them is a message. They
+  /// rest in between and give way to the rest, or a small machine does nothing else.
   private func busy(
     _ registry: ProjectRegistry, _ host: Host, while body: () async throws -> Void
   ) async throws {
     let looks = (0..<16).map { _ in
-      Task {
+      Task(priority: .low) {
         let window = await client(registry, .v2(version: 2))
         while !Task.isCancelled {
           await registry.handle(.openProject(path: host.project), connectionID: window.id)
+          try? await Task.sleep(for: .milliseconds(1))
         }
       }
     }
