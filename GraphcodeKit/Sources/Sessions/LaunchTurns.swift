@@ -8,8 +8,9 @@ import Foundation
 actor LaunchTurns {
   static let shared = LaunchTurns(limit: 24)
 
-  /// Set around the starts of a whole graph, and read where the store hands a start over.
-  @TaskLocal static var isWholeGraph = false
+  /// Set around the starts of a whole graph, and read where the store hands a start over. Asked
+  /// again when the turn comes: the loop may have been deleted or stopped in the meantime.
+  @TaskLocal static var isStillWanted: (@Sendable () async -> Bool)?
   /// The turn the running start holds.
   @TaskLocal private static var current: Turn?
 
@@ -34,14 +35,16 @@ actor LaunchTurns {
     self.longest = longest
   }
 
-  nonisolated func run(_ start: @Sendable () async -> Void) async {
+  nonisolated func run(
+    if isWanted: @Sendable () async -> Bool = { true }, _ start: @Sendable () async -> Void
+  ) async {
     let turn = Turn(self)
     await begin(turn.id)
     let bound = Task.detached { [longest] in
       try await Task.sleep(for: longest)
       await turn.giveBack()
     }
-    await Self.$current.withValue(turn) { await start() }
+    if await isWanted() { await Self.$current.withValue(turn) { await start() } }
     bound.cancel()
     await turn.giveBack()
   }

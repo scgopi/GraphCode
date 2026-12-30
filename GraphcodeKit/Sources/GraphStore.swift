@@ -797,6 +797,22 @@ public actor GraphStore {
     track("a look for an agent's program") { await self.stopIfProviderMissing(node) }
   }
 
+  /// For the starts of a whole graph, which wait for each other (`LaunchTurns`).
+  private func ensureSessionInTurn(_ node: LoopNode) {
+    let isStillWanted: @Sendable () async -> Bool = { [weak self] in
+      await self?.isStillToStart(node) ?? false
+    }
+    LaunchTurns.$isStillWanted.withValue(isStillWanted) { ensureSession(node) }
+  }
+
+  /// A finished loop is started with its graph too, so only one that finished since stays away.
+  private func isStillToStart(_ node: LoopNode) -> Bool {
+    guard !isRetired, let now = graph.nodesAtAnyDepth.first(where: { $0.id == node.id }) else {
+      return false
+    }
+    return node.isResolved || !now.isResolved
+  }
+
   /// Whether the node's backend CLI is missing from the launch shell's PATH
   /// (`ProviderPath`). Asked beside the launch rather than before it: `ensureSession` is
   /// synchronous and a login shell takes a moment, and a launch whose CLI is missing
@@ -6327,7 +6343,7 @@ public actor GraphStore {
         armGoalPoller(for: node)
       }
       if !node.isResolved { armHeartbeat(for: node) }
-      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(node) }
+      ensureSessionInTurn(node)
     }
     if reconciledTitles || clearedExpiredHold { await broadcast() }
     await broadcastIfTemplatesRefreshed()
@@ -6379,13 +6395,13 @@ public actor GraphStore {
   private func ensureUnattendedNodesAlive() async {
     for node in graph.nodes
     where node.runsUnattended && !node.isResolved && !node.isAwaitingInitialTitle() {
-      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(node) }
+      ensureSessionInTurn(node)
     }
     // The children `pilotComposite` started live on the composite's sub-graph, not in
     // `graph.nodes`, and a reboot kills their sessions just the same.
     for child in Self.childrenOfRunningComposites(in: graph.nodes)
     where child.runsUnattended && !child.isResolved {
-      LaunchTurns.$isWholeGraph.withValue(true) { ensureSession(child) }
+      ensureSessionInTurn(child)
     }
     let interrupted = graph.nodesAtAnyDepth.compactMap(Self.rebootRestore)
     if let onRestoreRebootedSessions, !interrupted.isEmpty {

@@ -94,7 +94,7 @@ struct LaunchTurnsTests {
         project: ProjectRef(path: "/tmp/p", name: "p"),
         nodes: .init(uniqueElements: nodes)),
       onEnsureSession: { node, _ in
-        waits.withValue { $0.append((node.title, LaunchTurns.isWholeGraph)) }
+        waits.withValue { $0.append((node.title, LaunchTurns.isStillWanted != nil)) }
       })
     await store.ensureUnattendedSessions()
     await store.ensureUnattendedSessionsAlive()
@@ -104,5 +104,52 @@ struct LaunchTurnsTests {
     await store.handle(.restartNode(nodes[3].id))
     #expect(waits.value.map(\.title) == ["Loop 3"])
     #expect(waits.value.allSatisfy { !$0.takesTurn })
+  }
+
+  private enum End: CaseIterable { case deleted, stopped, compositeStopped }
+
+  /// The one place is taken, so all loops of the graph wait. One of them ends before its turn.
+  @Test(arguments: End.allCases)
+  private func aLoopThatEndsWhileItWaitsIsNotStarted(end: End) async throws {
+    let turns = LaunchTurns(limit: 1)
+    let gate = AsyncStream<Void>.makeStream()
+    let first = Task { await turns.run { for await _ in gate.stream {} } }
+    try await Task.sleep(for: .milliseconds(50))
+
+    func loop(_ title: String) -> LoopNode {
+      LoopNode(
+        title: title, loopType: .timeBased, firstInstruction: "/loop 1h Look", state: .running)
+    }
+    let (stays, ends, child) = (loop("Stays"), loop("Ends"), loop("Child"))
+    let composite = LoopNode(
+      title: "Composite", loopType: .composite,
+      subGraph: LoopGraph(project: ProjectRef(path: "sub", name: "sub"), nodes: [child]),
+      pilotState: .armed, state: .running)
+    let started = LockIsolated<[String]>([])
+    let starts = LockIsolated<[Task<Void, Never>]>([])
+    let store = GraphStore(
+      graph: LoopGraph(
+        project: ProjectRef(path: "/tmp/p", name: "p"), nodes: [stays, ends, composite]),
+      onEnsureSession: { node, _ in
+        guard let isStillWanted = LaunchTurns.isStillWanted else { return }
+        let start = Task.detached {
+          await turns.run(if: isStillWanted) { started.withValue { $0.append(node.title) } }
+        }
+        starts.withValue { $0.append(start) }
+      },
+      onTerminateSession: { _, _ in })
+    await store.ensureUnattendedSessionsAlive()
+    #expect(starts.value.count == 3)
+    #expect(started.value.isEmpty)
+    switch end {
+    case .deleted: await store.handle(.deleteNode(ends.id))
+    case .stopped: await store.handle(.stopNode(ends.id))
+    case .compositeStopped: await store.handle(.stopNode(composite.id))
+    }
+    gate.continuation.finish()
+    await first.value
+    for start in starts.value { await start.value }
+    #expect(
+      Set(started.value) == (end == .compositeStopped ? ["Stays", "Ends"] : ["Stays", "Child"]))
   }
 }

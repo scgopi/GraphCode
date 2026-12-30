@@ -330,11 +330,13 @@ extension CLISessionBackend {
   /// mean something at runtime rather than only in the picker.
   public static let ensureSession: @Sendable (LoopNode, String?) -> Void = { node, path in
     // A start on another machine opens its terminal there, and may wait long for the machine.
-    let takesTurn =
-      LaunchTurns.isWholeGraph && path.flatMap(RemoteProjectLocation.parse(projectPath:)) == nil
+    let isRemote = path.flatMap(RemoteProjectLocation.parse(projectPath:)) != nil
+    let isStillWanted = isRemote ? nil : LaunchTurns.isStillWanted
     detached.run(path) {
-      guard takesTurn else { return await backend(for: node).launch(node, path) }
-      await LaunchTurns.shared.run { await backend(for: node).launch(node, path) }
+      guard let isStillWanted else { return await backend(for: node).launch(node, path) }
+      await LaunchTurns.shared.run(if: isStillWanted) {
+        await backend(for: node).launch(node, path)
+      }
     }
   }
 
