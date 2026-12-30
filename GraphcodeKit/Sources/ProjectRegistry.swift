@@ -1419,6 +1419,13 @@ public actor ProjectRegistry {
       }
       return await answer(request, about: nodeID, in: path, for: channel)
 
+    case .nodModels(let path, let wish):
+      let result = await nodModels(wish, for: path, mode: channel.mode)
+      if case .v1 = channel.mode, let event = result.response {
+        await send(event, to: connectionID)
+      }
+      return result
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1492,7 +1499,7 @@ public actor ProjectRegistry {
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
       .importProjectChecked, .relayedCommand, .nameProjects, .hostHandover, .hostSettings,
-      .followedTemplates, .nod,
+      .followedTemplates, .nod, .nodModels,
       .handover:
       return nil
     }
@@ -2060,6 +2067,41 @@ public actor ProjectRegistry {
       graph?.waitsForHost = waitsForHost
     }
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
+  }
+
+  private func nodModels(
+    _ wish: NodWish?, for path: String?, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    if let path {
+      switch routing(for: path, isSidebar: false) {
+      case .refused(let reason): return ProjectRegistryCommandResult(error: reason)
+      case .project(let project):
+        switch await place(of: project) {
+        case .here: break
+        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .held(let reason):
+          return ProjectRegistryCommandResult(
+            error: HandoverGate.Held(reason: reason).description)
+        case .hosted:
+          let answer = await hub.ask(
+            .nodModels(projectPath: project, wish: wish), about: project,
+            limit: Self.hostLimit(mode), catchesUp: false)
+          switch answer {
+          case .success(.nodModels(let told)?):
+            return ProjectRegistryCommandResult(response: .nodModels(told))
+          case .success: return ProjectRegistryCommandResult(error: "\(project) did not answer")
+          case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
+          }
+        }
+        if let refusal = NodAvailability.refusal(forProjectAt: project) {
+          return ProjectRegistryCommandResult(error: refusal.sentence)
+        }
+      }
+    } else if let refusal = NodAvailability.refusal(forProjectAt: nil) {
+      return ProjectRegistryCommandResult(error: refusal.sentence)
+    }
+    return ProjectRegistryCommandResult(
+      response: .nodModels(NodModelDesk.here(directory: persistenceDirectory).answer(wish)))
   }
 
   private lazy var nodDesk = NodHostDesk(directory: persistenceDirectory)

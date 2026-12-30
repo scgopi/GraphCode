@@ -232,6 +232,11 @@ struct RemoteCLIShimTests {
             mailbox: Mailroom.serve(query, from: graph.mailroom) {
               graph.nodes[id: $0]?.lastMailroomRead
             })
+        case .nodModels(_, let wish):
+          event =
+            wish?.model == "too-old"
+            ? .errorOccurred(DaemonWireProtocol.unrecognizedCommandMessage)
+            : .nodModels(NodModelChoiceTests.desk().answer(wish))
         default:
           var answer = graph.wireSnapshot()
           if case .graphCommand = command { answer.waitsForHost = waitsForHost }
@@ -277,6 +282,38 @@ struct RemoteCLIShimTests {
       stdout: String(decoding: output, as: UTF8.self),
       stderr: String(decoding: errors, as: UTF8.self),
       commands: received.all)
+  }
+}
+
+extension RemoteCLIShimTests {
+  @Test
+  func aNodLoopCarriesTheChoiceTheDaemonMade() throws {
+    let create = ["node", "create", Self.project, "--title", "A", "--type", "main"]
+    let run = try runShim(
+      create + ["--backend", "nod", "--provider", "claude", "--model", "opus"])
+    #expect(run.status == 0)
+    guard case .graphCommand(_, .createNode(let draft)) = try #require(run.commands.last) else {
+      Issue.record("\(run.commands)")
+      return
+    }
+    #expect(draft.nodPick == NodPick(engine: .claudeAgentSDK, model: "opus"))
+
+    for (options, words) in [
+      (["--backend", "nod", "--provider", "claude", "--model", "nope"], "opus, sonnet, haiku"),
+      (["--backend", "nod", "--model", "too-old"], "too old"),
+      (["--backend", "codex", "--provider", "claude"], "add --backend nod"),
+      (["--backend", "codex", "--model", "opus"], "invalid value for --model"),
+    ] {
+      let refused = try runShim(create + options)
+      #expect(refused.status == 1 && refused.stderr.contains(words), "\(refused.stderr)")
+      #expect(!refused.commands.contains { if case .graphCommand = $0 { true } else { false } })
+    }
+  }
+
+  @Test
+  func theModelsReadAsInTheSwiftCommandLine() throws {
+    let run = try runShim(["models", Self.project])
+    #expect(run.stdout == GraphcodeCommand.render(NodModelChoiceTests.desk().answer(nil)) + "\n")
   }
 }
 

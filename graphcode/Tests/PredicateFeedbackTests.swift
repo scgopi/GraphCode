@@ -271,7 +271,7 @@ struct PredicateFeedbackTests {
       "node", "create", "/tmp/p", "--title", "S", "--type", "goal",
       "--goal", "done", "--predicate", "make test", "--skip-unchanged",
     ])
-    guard case .createNode(_, let draft, _) = create else {
+    guard case .createNode(_, let draft, _, _) = create else {
       Issue.record("expected createNode, got \(create)")
       return
     }
@@ -293,7 +293,7 @@ struct PredicateFeedbackTests {
       "node", "create", "/tmp/p", "--title", "S", "--type", "goal",
       "--goal", "done", "--predicate", "make test", "--skip-unchanged",
     ])
-    guard case .createNode(_, let warnedDraft, _) = warned else {
+    guard case .createNode(_, let warnedDraft, _, _) = warned else {
       Issue.record("expected createNode, got \(warned)")
       return
     }
@@ -305,7 +305,7 @@ struct PredicateFeedbackTests {
       "node", "create", "/tmp/p", "--title", "S", "--type", "goal",
       "--goal", "done", "--predicate", "make test",
     ])
-    guard case .createNode(_, let unwarnedDraft, _) = unwarned else {
+    guard case .createNode(_, let unwarnedDraft, _, _) = unwarned else {
       Issue.record("expected createNode, got \(unwarned)")
       return
     }

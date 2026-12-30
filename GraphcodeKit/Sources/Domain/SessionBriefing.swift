@@ -174,7 +174,8 @@ public enum SessionBriefing {
       creator, so making a child needs nothing beyond the create itself.
 
       A child runs on the same coding agent you do. To put one on a different agent, add
-      `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity`.
+      `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity | nod`. With `nod`
+      you can add `--provider` and an exact `--model` from `graphcode models`.
 
       ## Choosing the loop type
 

@@ -53,6 +53,7 @@ extension DaemonCommand {
       .closeProject(let path), .forgetProject(let path), .deleteProjectGraph(let path),
       .graphCommand(let path, _), .mailbox(let path, _), .nod(let path, _, _):
       return path
+    case .nodModels(let path, _): return path
     case .listRecentProjects, .restoreOpenProjects, .openGlobalGraph, .listQuickChats,
       .createQuickChat, .openQuickChat, .renameQuickChat, .deleteQuickChat, .announce,
       .relayedCommand, .nameProjects, .hostHandover, .hostSettings, .followedTemplates, .handover:

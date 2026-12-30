@@ -209,6 +209,7 @@ extension CLISessionBackendKind {
   /// type that picks its model, and the engine. Empty for every CLI.
   public func nodArguments(
     nodeID: UUID, loopType: LoopType, settings: GraphcodeSettings, start: NodStart? = nil,
+    missedPick: String? = nil,
     workingDirectory: String? = nil, goalFile: String? = nil, inheritFile: String? = nil,
     unattended: Bool = false
   ) -> [String] {
@@ -219,6 +220,7 @@ extension CLISessionBackendKind {
     arguments += ["--engine", start.engine.rawValue, "--loop-type", loopType.nodArgument]
     if let model = start.argument { arguments += ["--model", model] }
     if let level = start.level { arguments += ["--level", level.rawValue] }
+    if let missedPick { arguments += ["--instead-of", missedPick] }
     if let goalFile { arguments += ["--goal-file", goalFile] }
     if let inheritFile { arguments += ["--inherit", inheritFile] }
     if unattended { arguments.append("--unattended") }
