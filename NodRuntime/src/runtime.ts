@@ -28,7 +28,7 @@ import { eachRecord } from "./logLines";
 import { isUnanswered, readPast, readWords, readWork, type Past } from "./past";
 import type { PresenceReporter } from "./presence";
 import { program } from "./program";
-import { stopProcessesSince } from "./processes";
+import { hasNewWork, runningBelow, stopProcessesSince } from "./processes";
 import {
   ADDED_COMMANDS,
   efforts,
@@ -104,6 +104,8 @@ export interface RuntimeOptions {
   /** The project's `.mcp.json` servers, already without `disabledMCPServers`. */
   mcpServers?: Record<string, ProjectMcpServer>;
   times?: StartTimes;
+  /** Set while the login shell may still say something else, for `renewEngine`. */
+  mayRenew?: boolean;
   /** After how long the chat says what it waits for. */
   longMs?: number;
 }
@@ -230,6 +232,8 @@ export class NodRuntime {
   private providerIsAuto = false;
   private approvalsChange = 0;
   private isAnswered = false;
+  /** What ran before the first tool step. */
+  private before?: Promise<Set<number> | undefined>;
   private renewal?: () => { mcpServers: Record<string, ProjectMcpServer> } | undefined;
   private knownToHoldOwnFolder?: boolean;
   private toldAboutApprovals?: string;
@@ -373,7 +377,7 @@ export class NodRuntime {
       });
     };
     const opened = this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
-    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(opened);
+    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
     this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
@@ -613,6 +617,8 @@ export class NodRuntime {
     const { engine, log } = this.options;
     const take = this.renewal;
     if (!take) return;
+    // A command left running in the background would end with the program.
+    if (this.before && (await hasNewWork(await this.before))) return;
     const changed = take();
     this.renewal = undefined;
     if (!changed || !engine.renew) return;
@@ -628,17 +634,31 @@ export class NodRuntime {
   private awaitAnswer(turn: number): void {
     const { times } = this.options;
     times?.mark("firstMessageOut");
+    if (this.options.mayRenew) this.before = runningBelow();
     const stop = this.sayIfLong(`Waiting for the first answer · turn ${turn}`);
-    this.answerCame = (isText = false) => {
-      stop();
-      if (isText) times?.mark("firstText");
+    let isFirst = true;
+    this.answerCame = (by) => {
+      if (stop()) this.options.log.append({ type: "activity", line: `Answering · turn ${turn}` });
+      // Tool servers may start this late. After a tool step it could be a command.
+      if (isFirst && by !== "tool" && by !== undefined && this.before) this.before = runningBelow();
+      isFirst = false;
+      if (by === "text") times?.mark("firstText");
     };
   }
 
   /** Names what a chat waits for, once that takes so long that a person asks. */
-  private sayIfLong(line: string): () => void {
-    const timer = setTimeout(() => this.options.log.append({ type: "activity", line }), this.options.longMs ?? LONG_MS);
-    return () => clearTimeout(timer);
+  private sayIfLong(line: string): () => boolean {
+    let isSaid = false;
+    const timer = setTimeout(() => {
+      isSaid = true;
+      this.options.log.append({ type: "activity", line });
+    }, this.options.longMs ?? LONG_MS);
+    return () => {
+      clearTimeout(timer);
+      const wasSaid = isSaid;
+      isSaid = false;
+      return wasSaid;
+    };
   }
 
   /** Holds back the queue while the conversation itself is being changed. */
@@ -1176,17 +1196,17 @@ export class NodRuntime {
     }
   }
 
-  private answerCame = (_isText = false) => {};
+  private answerCame = (_by?: "text" | "thinking" | "tool") => {};
 
   private callbacks(turn: number): TurnCallbacks {
     const { log, presence } = this.options;
     return {
       text: (messageID, delta, final) => {
-        this.answerCame(true);
+        this.answerCame("text");
         log.append({ type: "assistantText", turn, messageID, delta, final });
       },
       toolCall: (callID, tool, input) => {
-        this.answerCame();
+        this.answerCame("tool");
         if (this.isQuiet(tool)) {
           this.quietCalls.add(callID);
           this.checklist.call(callID, tool, input);
@@ -1215,7 +1235,7 @@ export class NodRuntime {
         }
       },
       thinking: (thinkingID, delta, final) => {
-        this.answerCame();
+        this.answerCame("thinking");
         const since = this.thinkingSince.get(thinkingID) ?? Date.now();
         this.thinkingSince.set(thinkingID, since);
         if (final) this.thinkingSince.delete(thinkingID);

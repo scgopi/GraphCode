@@ -255,6 +255,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     messagesOtherLoops: () => loadSettings(undefined, latestSettings).messagesOtherLoops,
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
     times,
+    mayRenew: variables.later !== undefined,
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
   await control.listen();

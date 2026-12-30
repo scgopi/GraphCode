@@ -112,10 +112,17 @@ describe("the start", () => {
   const direct = (more: Record<string, string> = {}): Record<string, string | undefined> => ({ PATH: "/usr/bin", TMPDIR: "/own/tmp", NOD_DIRECT: "1", ...more });
 
   test("takes what it was given, asks no shell, and hands the bundle to no program", async () => {
-    const env = direct({ NOD_VARIABLES: given({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/other", ZMX_DIR: "/other", NOD_STATE: "/other" }) });
+    const env = direct({ NOD_VARIABLES_AT: `${Date.now() / 1000 - 5}`, NOD_VARIABLES: given({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/other", ZMX_DIR: "/other", NOD_STATE: "/other" }) });
     const start = await takeVariables({ env, file: keptFile(folder()), read: () => { throw new Error("asked"); } });
     expect(start).toEqual({ from: "given" });
     expect(env).toEqual({ PATH: "/mine", MY_KEY: "k", TMPDIR: "/own/tmp" });
+  });
+
+  test.each([["old", `${Date.now() / 1000 - 3600}`], ["of no known age", undefined], ["from the future", `${Date.now() / 1000 + 3600}`]])("what it was given that is %s is taken at once, and the shell is asked beside it", async (_, at) => {
+    const env = direct({ NOD_VARIABLES: given({ PATH: "/mine" }), ...(at ? { NOD_VARIABLES_AT: at } : {}) });
+    const start = await takeVariables({ env, file: keptFile(folder()), read: async () => ({ PATH: "/newer" }) });
+    expect([start.from, env.PATH, await start.later]).toEqual(["given", "/mine", { PATH: "/newer" }]);
+    expect(Object.keys(env).filter((name) => name.startsWith("NOD_"))).toEqual([]);
   });
 
   test("what belongs to this process stays, whoever says otherwise", () => {
@@ -218,6 +225,56 @@ describe("what the shell says later", () => {
     expect(taken).toBe(1);
   });
 
+  test("waits as long as a command of the chat still runs in the background", async () => {
+    let left: ReturnType<typeof Bun.spawn> | undefined;
+    const engine = new Renewable([
+      async ({ text, toolCall, toolResult }) => {
+        text("m", "I start it", true);
+        await Bun.sleep(300);
+        toolCall("c", "Bash", { command: "sleep 60 &" });
+        left = Bun.spawn(["/bin/sleep", "60"]);
+        toolResult("c", "ok", "", "");
+        return { lastMessage: "ok" };
+      },
+    ]);
+    closing.push(() => left?.kill());
+    const c = chat(engine, undefined, { mayRenew: true });
+    closing.push(() => c.runtime.close());
+    await c.runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    await c.runtime.renewEngine(() => ({ mcpServers: servers }));
+    await c.runtime.whenIdle();
+    await c.say("two");
+    expect(engine.renewed).toEqual([]);
+    left!.kill();
+    await left!.exited;
+    await c.say("three");
+    expect(engine.renewed).toEqual([servers]);
+  });
+
+  test("does not wait for what ran before, nor for a shell that only waits", async () => {
+    const old = Bun.spawn(["/bin/sleep", "60"]);
+    closing.push(() => old.kill());
+    let shell: ReturnType<typeof Bun.spawn> | undefined;
+    const engine = new Renewable([
+      async ({ text }) => {
+        text("m", "hi", true);
+        await Bun.sleep(300);
+        shell = Bun.spawn(["/bin/bash", "--norc"], { stdin: "pipe" });
+        await Bun.sleep(100);
+        return { lastMessage: "ok" };
+      },
+    ]);
+    closing.push(() => shell?.kill());
+    const c = chat(engine, undefined, { mayRenew: true });
+    closing.push(() => c.runtime.close());
+    await c.runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    await c.runtime.renewEngine(() => ({ mcpServers: servers }));
+    await c.runtime.whenIdle();
+    await until(() => engine.renewed.length === 1, 5000);
+  });
+
   test("starts nothing again when it says nothing new", async () => {
     const engine = new Renewable();
     const c = chat(engine);
@@ -252,7 +309,7 @@ test("a chat says what it waits for only when that takes long", async () => {
   await c.runtime.start("go");
   await c.runtime.whenIdle();
   await c.say("again");
-  expect(c.of("activity").map(({ line }) => line)).toEqual(["Starting Codex", "Waiting for the first answer · turn 1"]);
+  expect(c.of("activity").map(({ line }) => line)).toEqual(["Starting Codex", "Waiting for the first answer · turn 1", "Answering · turn 1"]);
   const quick = chat(new FakeEngine(), undefined, { longMs: 40 });
   closing.push(() => quick.runtime.close());
   await quick.runtime.start("go");

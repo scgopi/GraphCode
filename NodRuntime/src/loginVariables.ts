@@ -10,6 +10,10 @@ type Environment = Record<string, string | undefined>;
 export const GIVEN = "NOD_VARIABLES";
 /** Set where no login shell ran before Nod, so that the variables of this process are not the person's. */
 export const DIRECT = "NOD_DIRECT";
+/** When the launcher read what it gives, in seconds since 1970. */
+export const GIVEN_AT = "NOD_VARIABLES_AT";
+/** Someone who changes their shell's files and starts a chat again wants to see it. */
+const FRESH_S = 60;
 
 /** A shell may hang on a slow disk for minutes, and what it says then is still good for the next chat. */
 export const MOST_MS = 180_000;
@@ -198,16 +202,17 @@ export interface Start {
 export async function takeVariables({ env = process.env, file = keptFile(), read = () => readLoginVariables(MOST_MS, env), firstMs = FIRST_MS, onWait }: StartOptions = {}): Promise<Start> {
   const isDirect = env[DIRECT] !== undefined;
   delete env[DIRECT];
+  const isFresh = Math.abs(Date.now() / 1000 - Number(env[GIVEN_AT])) < FRESH_S;
+  delete env[GIVEN_AT];
   const given = takeGiven(env);
   if (!isDirect) return { from: "shell" };
-  if (given) {
-    apply(given, env);
-    return { from: "given" };
-  }
+  if (given) apply(given, env);
+  if (given && isFresh) return { from: "given" };
   const later = read().then((found) => {
     if (found) keep(found, file);
     return found;
   }, () => undefined);
+  if (given) return { from: "given", later };
   const kept = readKept(file);
   if (kept) {
     apply(kept, env);

@@ -87,6 +87,26 @@ async function startedSince(since: number, root: number): Promise<number[]> {
   return found;
 }
 
+function below(all: Row[], root: number): Row[] {
+  const direct = all.filter(({ parent }) => parent === root);
+  return direct.flatMap((row) => [row, ...below(all, row.pid)]);
+}
+
+/** What runs below this process now. Undefined when `ps` did not say. */
+export async function runningBelow(root = process.pid): Promise<Set<number> | undefined> {
+  const seen = await look();
+  return seen && new Set(below(seen.all, root).map(({ pid }) => pid));
+}
+
+const shells = /^-?(ba|z|da|fi|k)?sh$/;
+
+/** Whether something runs below this process that did not `before`. In doubt it does. A shell that only waits does not count. */
+export async function hasNewWork(before: Set<number> | undefined, root = process.pid): Promise<boolean> {
+  const seen = await look();
+  if (!seen || !before) return true;
+  return below(seen.all, root).some(({ pid, name }) => !before.has(pid) && !helper.test(name) && !(shells.test(name) && !seen.all.some(({ parent }) => parent === pid)));
+}
+
 function signal(pids: number[], name: NodeJS.Signals): void {
   for (const pid of pids) {
     try {
