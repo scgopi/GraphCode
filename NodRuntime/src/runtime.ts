@@ -734,6 +734,11 @@ export class NodRuntime {
     await onStaying?.();
     this.options.resume = this.conversationID;
     this.isSameRun = true;
+    // What the engine spends is counted from nothing once it is opened again.
+    this.runCostBaseline -= this.costSoFar;
+    this.costSoFar = 0;
+    this.runTokenBaseline -= this.tokensSoFar;
+    this.tokensSoFar = 0;
     try {
       await this.open(undefined, false);
     } catch (error) {

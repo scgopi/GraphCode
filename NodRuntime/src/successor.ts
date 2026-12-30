@@ -62,6 +62,7 @@ function ask(path: string, args: string[]): Promise<string | undefined> {
 export class Successor {
   private seen: string | undefined;
   private notBefore = 0;
+  private checked: string | undefined;
 
   constructor(
     private readonly args: string[],
@@ -79,7 +80,7 @@ export class Successor {
   }
 
   async isReady(conversationID: string): Promise<boolean> {
-    const facts = this.facts();
+    const facts = (this.checked = this.facts());
     const found = facts && (await ask(this.path, resuming(this.args, conversationID)));
     if (found && found !== this.own) return true;
     if (found) this.seen = facts;
@@ -96,6 +97,8 @@ export class Successor {
   take(conversationID: string, handed: HandOver): void {
     const words = JSON.stringify(handed);
     if (Buffer.byteLength(words) > MOST_BYTES) return;
+    // The system may kill a process whose file is being written.
+    if (this.facts() !== this.checked) return;
     const texts: Buffer[] = [];
     const text = (value: string) => {
       const bytes = Buffer.from(value + "\0");

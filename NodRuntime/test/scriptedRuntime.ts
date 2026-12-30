@@ -1,18 +1,19 @@
 // The real `graphcode-nod` process with an engine that is a script, so a test can end it anywhere.
 // NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import type { EngineSession } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { main } from "../src/main";
 import { FakeEngine } from "./fakeEngine";
 
-/** Set where this is compiled, to stand for one version. "broken" cannot take over. */
+/** Set where this is compiled, to stand for one version. "broken" cannot take over, and the file of "changing" is another one after its check. */
 declare const BUILD: string;
 const build = typeof BUILD === "string" ? BUILD : undefined;
 if (build && process.argv.includes("--check")) {
   if (build === "broken") process.exit(1);
-  process.stdout.write(build + "\n");
+  if (build === "changing") utimesSync(process.execPath, 1, 1);
+  process.stdout.write((build === "changing" ? "c".repeat(16) : build) + "\n");
   process.exit(0);
 }
 

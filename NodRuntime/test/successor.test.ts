@@ -15,7 +15,7 @@ const roots: string[] = [];
 const started: Bun.Subprocess[] = [];
 
 beforeAll(async () => {
-  await Promise.all([OLD, NEW, "broken"].map(async (name) => {
+  await Promise.all([OLD, NEW, "broken", "changing"].map(async (name) => {
     const build = Bun.spawn(["bun", "build", join(import.meta.dir, "scriptedRuntime.ts"), "--compile", "--define", `BUILD="${name}"`, "--outfile", join(programs, name)], { stdout: "ignore", stderr: "pipe" });
     if ((await build.exited) !== 0) throw new Error(await new Response(build.stderr).text());
   }));
@@ -174,6 +174,28 @@ test("one that cannot take over is left alone, and the chat goes on", async () =
   expect(nod.builds()).toEqual([[OLD, String(nod.child.pid), "new"]]);
   expect(nod.all("sessionStarted").length).toBe(1);
   expect(nod.all("failure")).toEqual([]);
+});
+
+test("a file that changed after its check does not take over", async () => {
+  const nod = installed();
+  await nod.turns(1);
+  nod.put("changing");
+  await nod.send("two");
+  await nod.turns(2);
+  expect(nod.builds()).toEqual([[OLD, String(nod.child.pid), "new"]]);
+  expect(nod.said()).toEqual(["FIRST", "two"]);
+  expect(readFileSync(join(nod.root, "stderr"), "utf8")).toContain("could not take over");
+  expect(nod.all("failure")).toEqual([]);
+});
+
+test("a run's limit counts what was spent before a handover that did not work", async () => {
+  const nod = installed({ goal: "HOLD until done", settings: { spendCapUSD: 1 }, env: { NOD_TEST_JUDGE: "no" } });
+  await nod.until("turn 1", () => nod.all("turnStarted").length === 1);
+  nod.put("changing");
+  nod.go();
+  await nod.until("the limit", () => nod.all("failure").length > 0 || nod.all("turnStarted").length > 2);
+  expect(nod.all("sessionStarted").map(({ sameRun }) => sameRun)).toEqual([undefined, true]);
+  expect(nod.all("failure")[0]).toMatchObject({ kind: "spendCap", message: expect.stringContaining("$1.20 spent") });
 });
 
 test("a command in the background is not ended", async () => {
