@@ -109,4 +109,38 @@ struct KeptConversationOnHostTests {
     #expect(host.launches.last == "resume")
     #expect(host.id == "abc-123")
   }
+
+  @Test
+  func aLoopWhoseAgentAlwaysEndsIsStoppedInTheEnd() async throws {
+    let host = try ScriptedHost()
+    try host.bank("abc-123")
+    let node = goalNode(host.nodeID)
+    let store = GraphStore(
+      graph: LoopGraph(project: ProjectRef(path: "/tmp/kept", name: "kept"), nodes: [node]),
+      onTerminateSession: { _, _ in }, onSessionLiveness: { _, _ in .absent })
+    await store.setLaterStarts([.milliseconds(1), .milliseconds(1)])
+    try sweep(host)
+    var starts = 1
+    while starts < 30, await store.graph.nodes[id: node.id]?.state != .stopped {
+      let said = try sweepAfterEnd(host, words: "Killed: 9")
+      starts += 1
+      if let report = KeptConversation.report(on: node, printedBy: said) {
+        await store.noteStart(node.id, report)
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let stopped = try #require(await store.graph.nodes[id: node.id])
+    #expect(stopped.state == .stopped)
+    #expect(stopped.launchFailure?.keepsConversation == true)
+    #expect(host.id == "abc-123")
+    #expect(host.launches.contains("fresh") == false)
+    #expect(starts > 4)
+  }
+
+  @Test
+  func aHostSaysOnlyWhatItKnows() {
+    let node = goalNode()
+    #expect(KeptConversation.report(on: node, printedBy: "", succeeded: true) == nil)
+    #expect(KeptConversation.report(on: node, printedBy: "", succeeded: false) == .notStarted)
+  }
 }

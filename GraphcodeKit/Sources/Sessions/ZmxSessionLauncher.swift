@@ -3156,8 +3156,9 @@ public enum ZmxSessionLauncher {
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
       OutdatedNotices.shared.read(result.output, from: location)
-      if let report = KeptConversation.report(on: node, printedBy: result.output)
-        ?? (Task.isCancelled ? nil : result.succeeded ? .took : .notStarted)
+      if !Task.isCancelled,
+        let report = KeptConversation.report(
+          on: node, printedBy: result.output, succeeded: result.succeeded)
       {
         await StartFailures.shared.report(node.id, report)
       }

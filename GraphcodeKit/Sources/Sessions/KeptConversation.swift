@@ -57,7 +57,11 @@ public enum KeptConversation {
   static let troubleMarker = "graphcode-resume-trouble"
   static let troubleAfter = 3
 
-  static func report(on node: LoopNode, printedBy host: String) -> StartReport? {
+  /// A host answers before the session it launched has proved itself, so a success without a
+  /// word says nothing: calling it `.took` would begin the count of tries again each time.
+  static func report(
+    on node: LoopNode, printedBy host: String, succeeded: Bool = true
+  ) -> StartReport? {
     for (marker, report) in [
       (failedMarker, StartReport.failed), (troubleMarker, StartReport.trouble),
     ] {
@@ -65,7 +69,7 @@ public enum KeptConversation {
       let exitCode = Int(host[marker.upperBound...].prefix(while: \.isNumber))
       return report(failure(of: node, exitCode: exitCode))
     }
-    return nil
+    return succeeded ? nil : .notStarted
   }
 
   static func failure(of node: LoopNode, exitCode: Int?) -> LaunchFailure {
