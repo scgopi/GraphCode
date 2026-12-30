@@ -3174,8 +3174,11 @@ public actor ProjectRegistry {
       return
     }
     do {
-      try await gate.work(on: canonicalPath) {
-        _ = await self.stores[canonicalPath]?.handle(.createNode(draft))
+      let answer = try await gate.work(on: canonicalPath) {
+        await self.stores[canonicalPath]?.handle(.createNode(draft))
+      }
+      if case .rejected(let reason, _) = answer {
+        await spawnFailed(draft, into: canonicalPath, from: source, reason)
       }
     } catch {
       await spawnFailed(draft, into: canonicalPath, from: source, "\(error)")

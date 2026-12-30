@@ -249,7 +249,11 @@ public actor GraphStore {
   /// its queue would be thrown away with it at the end of the command.
   private let followUps: FollowUpSink?
   static let maxSubGraphDepth = 6
-  static let maxNodesPerGraph = 50
+  /// Of the loops that are not finished. Those that are cost nothing but their place in the file.
+  static let maxUnfinishedLoops = 100
+  /// A loop that starts one short loop after another never has many unfinished ones, so what
+  /// loops add is counted with the finished ones too. A person is not stopped by this.
+  static let maxLoopsAddedByLoops = 300
   private var goalPollers: [UUID: Task<Void, Never>] = [:]
   /// Blank-titled Claude loops holding their initial launch briefly for a suggested title.
   private var pendingTitleLaunches: [UUID: Task<Void, Never>] = [:]
@@ -1527,10 +1531,8 @@ public actor GraphStore {
       // said, which is how a human running Copilot got Copilot loops everywhere except
       // the ones their loops created.
       if draft.backend == nil { draft.backend = onDefaultBackend?() }
-      guard graph.nodes.count < Self.maxNodesPerGraph else {
-        return await reject(
-          "this graph already has \(graph.nodes.count) loops (limit \(Self.maxNodesPerGraph))",
-          broadcastErrors: broadcastErrors)
+      if let refusal = refusalOfMoreLoops(byLoop: draft.createdBy != nil) {
+        return await reject(refusal, broadcastErrors: broadcastErrors)
       }
       if draft.loopType == .composite && subGraphDepth >= Self.maxSubGraphDepth {
         return await reject(
@@ -3740,11 +3742,13 @@ public actor GraphStore {
   }
 
   private func prepareImport(_ request: GraphImportRequest) -> PreparedImport {
-    let arriving = request.snapshot.nodes.count
-    guard graph.nodes.count + arriving <= Self.maxNodesPerGraph else {
+    let arriving = request.snapshot.nodes.filter { !$0.isResolved }.count
+    let unfinished = unfinishedLoops
+    guard arriving == 0 || unfinished + arriving <= Self.maxUnfinishedLoops else {
       return .rejected(
-        "import refused: \(arriving) arriving loops would exceed this graph's limit "
-          + "of \(Self.maxNodesPerGraph) (currently \(graph.nodes.count))")
+        "import refused: \(arriving) arriving unfinished loops would exceed this graph's limit "
+          + "of \(Self.maxUnfinishedLoops) (currently \(unfinished)). "
+          + "Stop or remove some first; finished loops do not count")
     }
     if let parent = request.asChildOf, graph.nodes[id: parent] == nil {
       return .rejected("import refused: no loop \(parent) in this graph to import under")
@@ -4219,9 +4223,9 @@ public actor GraphStore {
       case .spawn:
         graph.edges[id: edge.id]?.fireCount += 1
         if let targetProject = edge.spawnTargetProjectPath {
-          spawnIntoProject(targetProject, templateID: edge.to)
+          spawnIntoProject(targetProject, templateID: edge.to, from: edge.from)
         } else {
-          spawnInstance(of: edge.to)
+          spawnInstance(of: edge.to, through: edge.id)
         }
         continue
       case .handoff:
@@ -4270,8 +4274,17 @@ public actor GraphStore {
   /// unit of work, not a new participant in the template's relationships — wiring its
   /// edges up too would make every spawn multiply the graph's structure rather than just
   /// its work.
-  private func spawnInstance(of templateID: UUID) {
+  private func spawnInstance(of templateID: UUID, through edgeID: UUID) {
     guard let template = graph.nodes[id: templateID] else { return }
+    let refusal = refusalOfMoreLoops(byLoop: true)
+    graph.edges[id: edgeID]?.spawnRefusal = refusal
+    if let refusal {
+      if let source = graph.edges[id: edgeID]?.from {
+        recordMemory(source, "did not start another \(template.title): \(refusal)")
+      }
+      DaemonLog.shared.record("spawn-refused", [("edge", edgeID.uuidString), ("reason", refusal)])
+      return
+    }
     let isComposite = template.loopType == .composite
     let instance = LoopNode(
       title: Self.instanceTitle(for: template, existing: graph.nodes.map(\.title)),
@@ -4316,7 +4329,7 @@ public actor GraphStore {
   /// than a `LoopNode` matters: the receiving graph mints its own id and applies its own
   /// validation, so a spawn can't smuggle in a node the target graph would have refused
   /// to create itself.
-  private func spawnIntoProject(_ projectPath: String, templateID: UUID) {
+  private func spawnIntoProject(_ projectPath: String, templateID: UUID, from source: UUID) {
     guard let template = graph.nodes[id: templateID], let onSpawnIntoProject else { return }
     onSpawnIntoProject(
       projectPath,
@@ -4332,7 +4345,25 @@ public actor GraphStore {
         worktree: template.worktreeBinding,
         // The routine travels with the draft; without it the receiving project would
         // get an empty composite that looks right and does nothing.
-        subGraph: template.subGraph))
+        subGraph: template.subGraph,
+        createdBy: source))
+  }
+
+  private var unfinishedLoops: Int { graph.nodes.filter { !$0.isResolved }.count }
+
+  private func refusalOfMoreLoops(byLoop: Bool) -> String? {
+    let unfinished = unfinishedLoops
+    if unfinished >= Self.maxUnfinishedLoops {
+      return "this graph already has \(unfinished) unfinished loops "
+        + "(limit \(Self.maxUnfinishedLoops)). Stop or remove some first; "
+        + "finished loops do not count"
+    }
+    if byLoop, graph.nodes.count >= Self.maxLoopsAddedByLoops {
+      return "this graph already has \(graph.nodes.count) loops with the finished ones, and a loop "
+        + "may add more only below \(Self.maxLoopsAddedByLoops). "
+        + "Remove finished ones first; a person can still add loops"
+    }
+    return nil
   }
 
   /// "Triage2", "Triage3" — a spawned instance needs to be tellable apart from its
