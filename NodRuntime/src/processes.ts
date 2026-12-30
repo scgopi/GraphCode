@@ -169,11 +169,13 @@ export class Commands {
     else if (all.some(({ pid }) => pid === this.root)) this.isBlind = false;
   }
 
-  /** Ends what is still running of them. False when `ps` did not say, so one may go on. */
-  async end(patienceMs = 10_000): Promise<boolean> {
+  /** Ends what is still running of them, or of those begun at `since` or later. False when `ps` did not say, so one may go on. */
+  async end(patienceMs = 10_000, since?: number): Promise<boolean> {
     clearInterval(this.timer);
     this.timer = undefined;
     await this.newest;
+    // The program goes on, so what it started since the last look can still be found.
+    if (since !== undefined) await this.look();
     const until = performance.now() + patienceMs;
     const left = async () => {
       let seen = await look();
@@ -183,7 +185,10 @@ export class Commands {
       }
       if (!seen) return undefined;
       const { all, own } = seen;
+      // `ps` tells ages by the clock on the wall, in whole seconds.
+      const from = since !== undefined && own !== undefined ? own - (Date.now() - since) / 1000 - 2 : -Infinity;
       return this.known.filter(({ pid, begun }) => {
+        if (begun < from) return false;
         const row = all.find((one) => one.pid === pid);
         if (!row) return false;
         if (own === undefined || row.seconds === undefined) {
