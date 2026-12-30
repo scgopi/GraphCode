@@ -31,10 +31,11 @@ export function homePlace(stateDir: string, home = homedir()): HomePlace {
 
 /**
  * What the person wrote for all their chats, whichever provider answers: `AGENTS.md` of the
- * workspace, or of `~/.graphcode` when it has none, and `~/.claude/CLAUDE.md` with its `@` imports.
+ * workspace, or of `~/.graphcode` when it has none, `~/.claude/CLAUDE.md` with its `@` imports, and
+ * `~/.copilot/copilot-instructions.md`. What the provider's program reads by itself is only named.
  * Their settings and hooks are never read: those can run commands and allow them.
  */
-export function homeWords({ home, support }: HomePlace): HomeWords {
+export function homeWords({ home, support }: HomePlace, readByProgram: string[] = []): HomeWords {
   const files: NodInstructions[] = [];
   const parts: string[] = [];
   const read = new Set<string>();
@@ -51,15 +52,16 @@ export function homeWords({ home, support }: HomePlace): HomeWords {
         if (!statSync(real).isFile()) return isImport ? undefined : say("Not used: it is not a file.");
         if (!roots.some((root) => isInside(root, real))) return say("Not used: it lies outside your home folder.");
         if (isPrivatePath(file, { worktree: support, home })) return say("Not used: it can hold sign-ins or other private data.");
-        if (left <= 0) return say("Not used: the files before it are too long.");
+        const isSent = readByProgram.includes(file);
+        if (left <= 0 && !isSent) return say("Not used: the files before it are too long.");
         const { text, isCut } = beginning(real, left);
         read.add(real);
         // Some keep a copy in each place.
-        if (said.has(text.trim())) return;
+        if (!isSent && said.has(text.trim())) return;
         said.add(text.trim());
-        left = isCut ? 0 : left - text.length;
-        say(isCut ? `Too long: only the first ${text.length.toLocaleString("en-US")} characters are used.` : undefined);
-        if (text.trim()) parts.push(`Contents of ${file}:\n\n${text.trim()}`);
+        if (!isSent) left = isCut ? 0 : left - text.length;
+        say(isCut && !isSent ? `Too long: only the first ${text.length.toLocaleString("en-US")} characters are used.` : undefined);
+        if (text.trim() && !isSent) parts.push(`Contents of ${file}:\n\n${text.trim()}`);
         if (!imports) return;
         for (const [, name] of text.matchAll(/(?:^|\s)@([^\s`]+)/g)) add(name!.startsWith("~/") ? join(home, name!.slice(2)) : resolve(dirname(file), name!), true);
       } catch {
@@ -72,9 +74,15 @@ export function homeWords({ home, support }: HomePlace): HomeWords {
   const own = join(support, "AGENTS.md");
   take(existsSync(own) ? own : join(home, ".graphcode", "AGENTS.md"), false, [home, support]);
   take(join(home, ".claude", "CLAUDE.md"), true, [home]);
+  take(join(home, ".copilot", "copilot-instructions.md"), false, [home]);
   if (parts.length === 0) return { files, read: [...read] };
   const text = ["The instructions the person wrote for all their chats follow. Where the project's own instructions say something else, the project's count.", ...parts].join("\n\n");
   return { text, files, read: [...read] };
+}
+
+/** Copilot's runtime loads its own file always, and CLAUDE.md from every folder above the project, but no imports. */
+export function readByCopilot({ home }: HomePlace, cwd: string): string[] {
+  return [join(home, ".copilot", "copilot-instructions.md"), ...(isInside(home, cwd) ? [join(home, ".claude", "CLAUDE.md")] : [])];
 }
 
 function beginning(file: string, most: number): { text: string; isCut: boolean } {

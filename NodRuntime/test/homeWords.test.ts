@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
-import { homePlace, homeWords, MOST_CHARACTERS } from "../src/homeWords";
+import { homePlace, homeWords, MOST_CHARACTERS, readByCopilot } from "../src/homeWords";
 import { projectWords } from "../src/projectWords";
 import { chat, folder, type Person } from "./engineChat";
 import { FakeEngine } from "./fakeEngine";
@@ -24,19 +24,35 @@ function put(file: string, text: string) {
 function person() {
   const home = folder("nod-home-");
   const support = join(home, ".graphcode");
-  return { home, support, agents: join(support, "AGENTS.md"), claude: join(home, ".claude", "CLAUDE.md") };
+  return { home, support, agents: join(support, "AGENTS.md"), claude: join(home, ".claude", "CLAUDE.md"), copilot: join(home, ".copilot", "copilot-instructions.md") };
 }
 
+const of1 = (first: ReturnType<typeof chat>) => first.of("sessionStarted")[0]!.conversationID;
 const times = (text: string | undefined, word: string) => (text ?? "").split(word).length - 1;
 
 describe("the person's own instructions", () => {
-  test("are AGENTS.md and CLAUDE.md, and the project's count for more", () => {
+  test("are those of GraphCode, Claude and Copilot, and the project's count for more", () => {
     const at = person();
     put(at.agents, "FOR ALL");
     put(at.claude, "FROM CLAUDE");
+    put(at.copilot, "FROM COPILOT");
     const { text, files } = homeWords(at);
-    expect(text).toMatch(/the project's count[^]*FOR ALL[^]*FROM CLAUDE/);
-    expect(files).toEqual([{ path: at.agents }, { path: at.claude }]);
+    expect(text).toMatch(/the project's count[^]*FOR ALL[^]*FROM CLAUDE[^]*FROM COPILOT/);
+    expect(files).toEqual([{ path: at.agents }, { path: at.claude }, { path: at.copilot }]);
+  });
+
+  test("what Copilot reads by itself is named and not sent again, but its imports are sent", () => {
+    const at = person();
+    put(at.claude, "FROM CLAUDE @more.md");
+    const more = put(join(at.home, ".claude", "more.md"), "MORE");
+    put(at.copilot, "FROM COPILOT");
+    const inside = homeWords(at, readByCopilot(at, join(at.home, "work")));
+    expect(inside.text).toContain("MORE");
+    expect(inside.text).not.toMatch(/FROM (CLAUDE|COPILOT)/);
+    expect(inside.files).toEqual([{ path: at.claude }, { path: more }, { path: at.copilot }]);
+    const { text } = homeWords(at, readByCopilot(at, folder()));
+    expect(text).toContain("FROM CLAUDE");
+    expect(text).not.toContain("FROM COPILOT");
   });
 
   test("the same words in both places are sent once", () => {
@@ -173,6 +189,22 @@ describe("in a chat", () => {
     closing.push(() => engine.close());
     return { requests, judged, ...chat(engine, by, { cwd, homePlace: at, ...options }) };
   }
+
+  test("a chat whose engine keeps its instructions names those it began with, until it starts fresh", async () => {
+    const at = person();
+    put(at.agents, "FOR ALL");
+    const keeps = () => Object.assign(new FakeEngine(), { keepsInstructions: true });
+    const first = chat(keeps(), undefined, { homePlace: at });
+    await first.runtime.start();
+    await first.runtime.close();
+    put(at.claude, "LATER");
+    const { runtime, of } = chat(keeps(), undefined, { homePlace: at, stateDir: first.stateDir, cwd: first.cwd, resume: of1(first) });
+    await runtime.start();
+    expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }]);
+    await runtime.handle({ type: "startFresh" });
+    await runtime.whenIdle();
+    expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }, { path: at.claude }]);
+  });
 
   test("Claude is sent them once in each request, before the project's, also when it starts fresh", async () => {
     const at = person();

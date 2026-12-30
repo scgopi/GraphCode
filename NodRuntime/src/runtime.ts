@@ -6,7 +6,7 @@ import type { Approvals, Authorization, Engine, EngineFailure, EngineSession, Fi
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
-import { homeWords, type HomePlace } from "./homeWords";
+import { homeWords, readByCopilot, type HomePlace } from "./homeWords";
 import {
   createGraphcodeTools,
   daemonClient,
@@ -118,6 +118,7 @@ interface Kept {
   note?: string;
   isCopy?: boolean;
   beginning?: string;
+  instructions?: NodInstructions[];
 }
 
 const APPROVALS_MS = 10_000;
@@ -140,7 +141,9 @@ export class NodRuntime {
   readonly gate: PermissionGate;
   readonly stager: HunkStager;
   readonly goal?: GoalEvaluator;
+  /** What this conversation has, and what a new one would get. */
   private instructions?: NodInstructions[];
+  private instructionsNow?: NodInstructions[];
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
   /** Mail that starts no turn and goes along with the next one. */
@@ -309,8 +312,9 @@ export class NodRuntime {
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
-    const own = this.options.homePlace ? homeWords(this.options.homePlace) : undefined;
-    this.instructions = own?.files.length ? own.files : undefined;
+    const { homePlace } = this.options;
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace, cwd) : []);
+    this.instructionsNow = own?.files.length ? own.files : undefined;
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
       const notes = [
@@ -336,6 +340,8 @@ export class NodRuntime {
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.beginning = resume ? kept.beginning : engine.endMark;
+    // Such an engine goes on with what the conversation began with, whatever the files say now.
+    this.instructions = !engine.keepsInstructions || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -606,6 +612,7 @@ export class NodRuntime {
         const session = await engine.restart();
         const fresh = `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
         this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
+        this.instructions = this.instructionsNow;
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -1512,6 +1519,7 @@ export class NodRuntime {
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
+        ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
       };
     } catch {
       return {};
@@ -1552,6 +1560,7 @@ export class NodRuntime {
       ...(this.note ? { note: this.note } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
+      ...(this.instructions ? { instructions: this.instructions } : {}),
       ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
     saveConversation(this.options.stateDir, conversation);
