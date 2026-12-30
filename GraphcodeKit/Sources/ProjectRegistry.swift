@@ -125,6 +125,11 @@ public actor ProjectRegistry {
   /// Runs only while the sleep assertion is held — see `refreshAwakeAssertion`.
   private var awakeRecheck: Task<Void, Never>?
 
+  private var quickChatCare: Task<Void, Never>?
+  private var quickChatsCaredFor: ContinuousClock.Instant?
+  private var quickChatBeingStarted: (id: UUID, start: Task<Void, Never>)?
+  private var quickChatsBeingDeleted: Set<UUID> = []
+
   /// Quick Chats are session-backed records too. Reusing the GraphStore launcher
   /// closures keeps their zmx identity stable (the chat UUID is the LoopNode UUID)
   /// without inventing a second session protocol.
@@ -420,19 +425,58 @@ public actor ProjectRegistry {
 
   public func addConnection(id: UUID, channel: DaemonConnectionChannel) async {
     connections[id] = channel
-    // Reattach every persisted chat on reconnect. zmx's stable node ID makes this
-    // idempotent when the previous daemon instance is still winding down.
-    if let chats = try? quickChatStore.loadResult(), case .loaded(let loaded) = chats {
-      for chat in loaded {
-        _ = await ensureQuickChatSession(chat)
-      }
-      let known = Set(loaded.map(\.id))
-      for orphan in await (enumerateQuickChatSessions?() ?? []) where !known.contains(orphan) {
-        _ = await terminateQuickChatSession(
-          QuickChat(id: orphan, title: "orphan", backend: .claudeCode))
-      }
-    }
+    careForQuickChats()
     startPresencePolling()
+  }
+
+  /// Reattaches every persisted chat and ends sessions no chat owns. Beside the connection:
+  /// each command of the CLI is one, and this asks `zmx`, which can take many seconds.
+  private func careForQuickChats() {
+    guard quickChatCare == nil, Self.isQuickChatCareDue(last: quickChatsCaredFor) else { return }
+    quickChatCare = Task {
+      await quickChatRound()
+      quickChatsCaredFor = .now
+      quickChatCare = nil
+    }
+  }
+
+  static func isQuickChatCareDue(
+    last: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now
+  ) -> Bool {
+    last.map { now - $0 >= .seconds(300) } ?? true
+  }
+
+  private func quickChatRound() async {
+    for chat in savedQuickChats() ?? [] {
+      guard savedQuickChats()?.contains(where: { $0.id == chat.id }) == true,
+        !quickChatsBeingDeleted.contains(chat.id)
+      else { continue }
+      let start = Task { _ = await ensureQuickChatSession(chat) }
+      quickChatBeingStarted = (chat.id, start)
+      await start.value
+      quickChatBeingStarted = nil
+    }
+    guard savedQuickChats() != nil else { return }
+    for orphan in await enumerateQuickChatSessions?() ?? [] {
+      // Asked again for each: a chat may have been created since, and a file that cannot be
+      // read says nothing about who owns a session.
+      guard let saved = savedQuickChats() else { return }
+      if saved.contains(where: { $0.id == orphan }) { continue }
+      _ = await terminateQuickChatSession(
+        QuickChat(id: orphan, title: "orphan", backend: .claudeCode))
+    }
+  }
+
+  /// Waits for the round's start of this one chat, if it is under way.
+  private func quickChatStarted(_ id: UUID) async {
+    if let quickChatBeingStarted, quickChatBeingStarted.id == id {
+      await quickChatBeingStarted.start.value
+    }
+  }
+
+  private func savedQuickChats() -> [QuickChat]? {
+    guard case .loaded(let chats) = try? quickChatStore.loadResult() else { return nil }
+    return chats
   }
 
   #if canImport(Darwin) || canImport(Glibc)
@@ -1339,6 +1383,7 @@ public actor ProjectRegistry {
         error = "quick chat not found"
         break
       }
+      await quickChatStarted(id)
       switch await ensureQuickChatSession(chat) {
       case .failure(let failure):
         error = "quick chat session unavailable: \(failure)"
@@ -1367,6 +1412,10 @@ public actor ProjectRegistry {
         error = "quick chat not found"
         break
       }
+      quickChatsBeingDeleted.insert(id)
+      defer { quickChatsBeingDeleted.remove(id) }
+      // A start under way would bring the session back after its end.
+      await quickChatStarted(id)
       // Stop and confirm first. The record remains durable on failure so reconnect
       // can retry rather than leaving an untracked live session.
       guard case .success = await terminateQuickChatSession(chat) else {

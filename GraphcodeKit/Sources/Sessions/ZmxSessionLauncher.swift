@@ -1161,15 +1161,33 @@ public enum ZmxSessionLauncher {
 
   /// The quick-chat sessions that are live. A session `zmx` could not get an answer out of
   /// is left out, which is the safe side for its one caller: it is not listed as an orphan,
-  /// so it is not killed, and the next reconnect asks again.
+  /// so it is not killed, and the next round asks again. The note of a session that is
+  /// certainly gone is forgotten, so that it does not cost a listing each time.
   public static func enumerateSessionIDs() async -> [UUID] {
-    var live: [UUID] = []
-    for id in QuickChatSessionRegistry.ids() {
-      if await sessionExists(LoopNode(id: id, title: "")) {
-        live.append(id)
+    guard ZmxLocator.isInstalled else { return [] }
+    return await liveSessions(
+      among: QuickChatSessionRegistry.ids(), forget: QuickChatSessionRegistry.remove,
+      listing: { await SessionListing.shared.listing(fresh: true) })
+  }
+
+  /// A note is written once its session runs, so a listing begun after the notes were read
+  /// has every one of them that lives.
+  static func liveSessions(
+    among noted: [UUID], forget: (UUID) -> Void, listing: () async -> ZmxResult?
+  ) async -> [UUID] {
+    guard !noted.isEmpty else { return [] }
+    let result = await listing()
+    return noted.filter { id in
+      switch sessionTaskState(
+        lsStatus: result?.status, lsOutput: result?.output ?? "",
+        sessionName: SurfaceRef(id: id, launchesClaudeCode: true).zmxSessionName)
+      {
+      case .alive: return true
+      case .absent: forget(id)
+      case .exited, .unknown: break
       }
+      return false
     }
-    return live
   }
 
   /// Kills the session behind an id that isn't a graph node — a quick chat, or a plain
