@@ -1,9 +1,9 @@
-import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { NodInstructions } from "./protocol";
 import { isInside } from "./permissions";
-import { isPrivatePath } from "./privatePlaces";
+import { holdsPrivatePlaces, isPrivatePath } from "./privatePlaces";
 import { supportDirectory } from "./settings";
 
 export interface HomePlace {
@@ -14,6 +14,8 @@ export interface HomePlace {
 
 export interface HomeWords {
   text?: string;
+  /** The same without the files whose words stand in `found` already, for a program that loads some by itself. */
+  textBeside: (found: string) => string | undefined;
   /** What the chat says it uses, and what it could not. */
   files: NodInstructions[];
   /** The real places of all that is in `text`, so that the project's words do not bring one again. */
@@ -38,7 +40,7 @@ export function homePlace(stateDir: string, home = homedir()): HomePlace {
  */
 export function homeWords({ home, support }: HomePlace, readByProgram: string[] = []): HomeWords {
   const files: NodInstructions[] = [];
-  const parts: string[] = [];
+  const parts: { part: string; words: string }[] = [];
   const read = new Set<string>();
   const taken = new Set<string>();
   const byProgram = readByProgram.map(whatIsAt).filter((it) => it !== undefined);
@@ -53,7 +55,9 @@ export function homeWords({ home, support }: HomePlace, readByProgram: string[] 
       const isSent = readByProgram.includes(file);
       try {
         const real = realpathSync(file);
-        if (taken.has(real)) return;
+        // A copy of an earlier file is not sent again, but only here are its imports followed.
+        const isFollowed = imports && !isImport;
+        if (taken.has(real) && !isFollowed) return;
         // Also one that is not used: the project's words would bring it whole. An import may be the project's own.
         if (!isImport) read.add(real);
         // Named when its own turn comes, as its imports are followed only then.
@@ -67,19 +71,20 @@ export function homeWords({ home, support }: HomePlace, readByProgram: string[] 
               ? "Not used: only .md and .txt files are taken."
               : undefined;
         if (refusal) return isSent ? say() : leave(refusal);
-        if (left <= 0 && !isSent) return leave("Not used: the files before it are too long.");
+        if (left <= 0 && !isSent && !taken.has(real)) return leave("Not used: the files before it are too long.");
         const { text, words } = beginning(real);
+        const isCopy = taken.has(real) || (!isSent && said.has(words));
         taken.add(real);
-        // Some keep a copy in each place.
-        if (!isSent && said.has(words)) return void read.add(real);
+        if (isCopy) read.add(real);
+        if (isCopy && !isFollowed) return;
         said.add(words);
-        const used = isSent ? text : cutAtALine(text, left);
+        const used = isSent || isCopy ? text : cutAtALine(text, left);
         const isCut = !isSent && words.length > used.trim().length;
         if (!isCut) read.add(real);
-        say(isCut ? `Too long: only the first ${used.length.toLocaleString("en-US")} characters are used.` : undefined);
-        if (used.trim() && !isSent) {
+        if (!isCopy) say(isCut ? `Too long: only the first ${used.length.toLocaleString("en-US")} characters are used.` : undefined);
+        if (used.trim() && !isSent && !isCopy) {
           const part = `Contents of ${file}:\n\n${used.trim()}`;
-          parts.push(part);
+          parts.push({ part, words: used.trim() });
           left = isCut ? 0 : left - part.length;
         }
         if (!imports) return;
@@ -91,18 +96,44 @@ export function homeWords({ home, support }: HomePlace, readByProgram: string[] 
     add(first, false);
   };
 
+  const homes = [home, ...linkedFolders(home)];
   const own = join(support, "AGENTS.md");
-  take(existsSync(own) ? own : join(home, ".graphcode", "AGENTS.md"), false, [home, support]);
-  take(join(home, ".claude", "CLAUDE.md"), true, [home]);
-  take(join(home, ".copilot", "copilot-instructions.md"), false, [home]);
-  if (parts.length === 0) return { files, read: [...read] };
-  const text = ["The instructions the person wrote for all their chats follow. Where the project's own instructions say something else, the project's count.", ...parts].join("\n\n");
-  return { text, files, read: [...read] };
+  take(existsSync(own) ? own : join(home, ".graphcode", "AGENTS.md"), false, [...homes, support]);
+  take(join(home, ".claude", "CLAUDE.md"), true, homes);
+  take(join(home, ".copilot", "copilot-instructions.md"), false, homes);
+  const textBeside = (found: string) => {
+    // As whole lines: one word of theirs may well stand in a sentence of the project.
+    const left = parts.filter(({ words }) => !`\n${found}\n`.includes(`\n${words}\n`)).map(({ part }) => part);
+    if (left.length === 0) return undefined;
+    return ["The instructions the person wrote for all their chats follow. Where the project's own instructions say something else, the project's count.", ...left].join("\n\n");
+  };
+  const text = textBeside("");
+  return { ...(text ? { text } : {}), textBeside, files, read: [...read] };
 }
 
-/** Copilot's runtime loads its own file always, and CLAUDE.md from every folder above the project, but no imports. */
-export function readByCopilot({ home }: HomePlace, cwd: string): string[] {
-  return [join(home, ".copilot", "copilot-instructions.md"), ...(isInside(home, cwd) ? [join(home, ".claude", "CLAUDE.md")] : [])];
+/** Where the folders with the person's files lead to, when they are links. Some keep them on another disk or in a repository. */
+function linkedFolders(home: string): string[] {
+  return [".claude", ".copilot", ".graphcode"].flatMap((name) => {
+    try {
+      const folder = join(home, name);
+      if (!lstatSync(folder).isSymbolicLink()) return [];
+      const real = realpathSync(folder);
+      return opens(real, { home }) ? [real] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Whether a link to this folder makes it part of the home folder. One that holds more than such files does not. */
+export function opens(folder: string, { home }: { home: string }): boolean {
+  const isWhole = /^\/(Users|home|Volumes)(\/[^/]+)?$/.test(folder);
+  return !isWhole && !holdsPrivatePlaces(folder, { worktree: home, home });
+}
+
+/** Copilot's runtime loads this one always. What else it finds depends on the project, so its engine looks. */
+export function readByCopilot({ home }: HomePlace): string[] {
+  return [join(home, ".copilot", "copilot-instructions.md")];
 }
 
 function whatIsAt(file: string): { real: string; words: string } | undefined {

@@ -335,16 +335,16 @@ export class NodRuntime {
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
     const { homePlace } = this.options;
-    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace, cwd) : []);
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
     this.instructionsNow = own?.files.length ? own.files : undefined;
     const open = (copies: boolean) => {
       this.isCopy = resume ? (kept.isCopy ?? (engine.canFork && engine.kind === "claude")) : copies;
-      const notes = [
+      const notes = (words?: string) => [
         ANSWER_FORMAT,
         this.options.briefing ? `GraphCode briefing for this loop:\n\n${this.options.briefing}\n\n${MESSAGES_NOTE}` : undefined,
-        own?.text,
+        words,
         sideChat ? sideChatNote(sideChat, this.isCopy) : undefined,
-      ].filter(Boolean);
+      ].filter(Boolean).join("\n\n");
       return engine.start({
         cwd,
         // "default" is what an engine calls a model it was never given.
@@ -354,12 +354,14 @@ export class NodRuntime {
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
         ...(copies && fork?.mark ? { forkAt: fork.mark } : {}),
-        systemAppend: notes.join("\n\n"),
+        systemAppend: notes(own?.text),
+        ...(own?.text ? { appendBeside: (found: string) => notes(own.textBeside(found)) } : {}),
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
         isUnattended: this.unattended,
         putAwayServers: this.putAwayServers,
+        approvals: this.approvalsNow.wanted,
       });
     };
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
@@ -1310,13 +1312,18 @@ export class NodRuntime {
     return isRefused && this.options.engine.decidesAlone ? "Your settings never allow commands or the network. Auto here could not hold to that, so Nod asks you." : undefined;
   }
 
+  /** What Nod's switch asks of the provider, and why it stays on Ask with Auto switched on. */
+  private get approvalsNow(): { wanted: Approvals; kept?: string } {
+    const isOn = this.settings().editsInWorktree === "auto";
+    const kept = !isOn ? undefined : (this.whyNoAuto ?? (this.options.engine.decidesAlone && this.mode === "plan" ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans." : undefined));
+    return { wanted: isOn && !kept && !this.asksNothing ? "auto" : "ask", kept };
+  }
+
   /** The provider's own mode follows Nod's switch, also when that is moved in the middle of a turn. */
   private async matchApprovals(isNewTurn = false): Promise<string | undefined> {
     const { engine } = this.options;
-    const isOn = this.settings().editsInWorktree === "auto";
     if (isNewTurn) this.knownToHoldOwnFolder = undefined;
-    const kept = !isOn ? undefined : (this.whyNoAuto ?? (engine.decidesAlone && this.mode === "plan" ? "Auto here would change files without a word to Nod, so this chat is on Ask while it plans." : undefined));
-    const wanted = isOn && !kept && !this.asksNothing ? "auto" : "ask";
+    const { wanted, kept } = this.approvalsNow;
     if (!engine.setApprovals || engine.isReady === false || (!isNewTurn && wanted === this.approvals)) return undefined;
     const problem = (await this.switchApprovals(wanted)) ?? kept ?? (this.wantsNoQuestions ? this.whyChecked : undefined);
     const isNews = problem !== this.toldAboutApprovals;
