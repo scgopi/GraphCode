@@ -82,4 +82,31 @@ struct HostArrivalRaceTests: HostArrivalTesting {
       #expect(await loop.errors.isEmpty)
     }
   }
+
+  /// The end of an arrival is written down before the gate opens, or the gate stays as it is.
+  @Test
+  func theGateOpensOnlyOnceTheEndIsWrittenDown() async throws {
+    struct DiskFull: Error {}
+    let host = try Host()
+    defer { host.remove() }
+    let gate = HandoverGate(supportDirectory: host.support) { _ in nil }
+    let project = host.project
+    func isApplied(_ text: String) async throws -> Bool {
+      let command = RelayedCommand(
+        origin: "handover", projectPath: project,
+        command: .mailroomPost(text: text, topic: nil, from: nil))
+      return try await gate.perform(command) { true } == true
+    }
+    #expect(await gate.saveMessages(project) { true })
+    #expect(try await !isApplied("1"))
+    await #expect(throws: DiskFull.self) {
+      try await gate.release(
+        project, send: { _ in .applied }, onRefused: { _, _ in }, onEmpty: { throw DiskFull() })
+    }
+    #expect(try await !isApplied("2"))
+    try await gate.release(project, send: { _ in .applied }, onRefused: { _, _ in })
+    #expect(try await gate.saved(project).isEmpty)
+    #expect(await gate.saveMessages(project) { false } == false)
+    #expect(try await isApplied("3"))
+  }
 }

@@ -170,12 +170,18 @@ actor HandoverGate {
 
   /// Saves messages until `release` and lets everything else through. Leftovers of a killed
   /// release are part of what waits.
-  func saveMessages(_ project: String) async {
+  ///
+  /// `isDue` is asked here, where no release can end between the answer and the saving: nobody
+  /// would come back for what is saved after the last one.
+  @discardableResult
+  func saveMessages(_ project: String, if isDue: @Sendable () -> Bool) async -> Bool {
     await load(project)
+    guard isDue() else { return false }
     states[project]?.savesMessages = true
-    guard states[project]?.isUnfinished == true else { return }
+    guard states[project]?.isUnfinished == true else { return true }
     states[project]?.reason = nil
     states[project]?.isUnfinished = false
+    return true
   }
 
   /// Returns once nothing that began before `hold` is still running.
@@ -193,10 +199,12 @@ actor HandoverGate {
   /// Hands on what was saved, oldest first, and stops holding in the same moment as the last
   /// one is gone: a message that came in between would otherwise stay behind for good.
   ///
-  /// Throws while any are left, and the project stays held.
+  /// Throws while any are left, and the project stays held. `onEmpty` runs in that same moment,
+  /// and the project stays held too when it throws.
   func release(
     _ project: String, send: @escaping @Sendable (RelayedCommand) async -> RelayReply,
-    onRefused: @escaping @Sendable (RelayedCommand, String) async -> Void
+    onRefused: @escaping @Sendable (RelayedCommand, String) async -> Void,
+    onEmpty: @Sendable () throws -> Void = {}
   ) async throws {
     await load(project)
     let outbox = try outbox(project)
@@ -211,6 +219,7 @@ actor HandoverGate {
       }
       // No wait between this look and the opening.
       if let now = states[project], now.saving == 0, now.saves == before {
+        try onEmpty()
         states[project]?.reason = nil
         states[project]?.savesMessages = false
         states[project]?.isUnfinished = false

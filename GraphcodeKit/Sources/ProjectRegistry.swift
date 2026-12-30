@@ -2520,10 +2520,11 @@ public actor ProjectRegistry {
   /// that is over, or there is nothing to wait for.
   @discardableResult
   private func holdBackMessages(_ path: String) async -> Bool {
-    guard let arrival = arrivals.owned(path), arrival.stage != .settled else { return false }
+    let arrivals = self.arrivals
+    let isArriving = { @Sendable in arrivals.owned(path).map { $0.stage != .settled } ?? false }
+    guard isArriving() else { return false }
     if heldSince[path] == nil { heldSince[path] = .now }
-    await gate.saveMessages(path)
-    return true
+    return await gate.saveMessages(path, if: isArriving)
   }
 
   func followArrivals(now: ContinuousClock.Instant = .now) async {
@@ -2592,8 +2593,7 @@ public actor ProjectRegistry {
     if !givingUpOnOlder, await gateway.isWaiting(for: arrival.macName) {
       throw HandoverFailure.unreachable("older messages could not be handed on yet")
     }
-    try await release(path)
-    try arrivals.reach(.settled, for: path)
+    try await release(path) { [arrivals] in try arrivals.reach(.settled, for: path) }
     heldSince[path] = nil
   }
 
@@ -2731,7 +2731,9 @@ public actor ProjectRegistry {
   }
 
   /// Gives the messages held on this machine to the project's store, then takes commands again.
-  func release(_ path: String) async throws {
+  func release(
+    _ path: String, onEmpty: @escaping @Sendable () throws -> Void = {}
+  ) async throws {
     guard releasing.insert(path).inserted else {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
@@ -2747,6 +2749,8 @@ public actor ProjectRegistry {
       return .applied
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
+    } onEmpty: {
+      try onEmpty()
     }
     try? appliedRecord(path).forgetApplied()
   }
