@@ -9,7 +9,7 @@ export type Call = [tool: string, input: object];
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"]) {
+export function scriptedCopilot(calls: (Call | string)[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"], beforeSummary?: () => void | Promise<void>) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -25,6 +25,13 @@ export function scriptedCopilot(calls: (Call | string)[], judge: (request: strin
       const isAgent = (body.tools ?? []).some((tool: any) => tool.function?.name === "bash");
       let message: object;
       let end = "stop";
+      if (isAgent && beforeSummary && JSON.stringify(body.messages.at(-1)).includes("detailed summary")) {
+        try {
+          await beforeSummary();
+        } catch (error) {
+          return Response.json({ error: { message: (error as Error).message } }, { status: 400 });
+        }
+      }
       if (isAgent) {
         requests.push(body);
         const step = calls[next++] ?? "done";
