@@ -95,6 +95,7 @@ public actor ProjectRegistry {
   private var observeSessions: @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation] =
     ZmxSessionLauncher.observeSessions
   private let persistenceDirectory: URL
+  private let startFailuresID = UUID()
   private let terminateSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restartSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let startQuickChat:
@@ -295,6 +296,15 @@ public actor ProjectRegistry {
           await ZmxSessionLauncher.reapCondemnedSessions()
         }
       }
+    }
+    StartFailures.shared.listen(startFailuresID) { [weak self] nodeID, report in
+      await self?.noteStart(nodeID, report)
+    }
+  }
+
+  private func noteStart(_ nodeID: UUID, _ report: StartReport) async {
+    for store in stores.values where await store.graph.nodes[id: nodeID] != nil {
+      await store.noteStart(nodeID, report)
     }
   }
 
@@ -587,6 +597,7 @@ public actor ProjectRegistry {
   /// `self` would otherwise keep waking every minute after the registry it sweeps for is
   /// gone — the same reason `GraphStore` cancels its goal pollers here.
   deinit {
+    StartFailures.shared.forget(startFailuresID)
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
     chatRenewer?.cancel()
@@ -829,6 +840,12 @@ public actor ProjectRegistry {
     case .settled, .notStarted: ledger?.noteLaunch(id)
     case .directoryMissing: break
     case .nothingToResume: ledger?.settle(id)
+    case .failing(let failure):
+      ledger?.noteLaunch(id)
+      if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
+        ledger?.settle(id)
+        await store.noteStart(id, .failed(failure))
+      }
     }
     // Deleted while its session was coming up: the delete found nothing to end.
     let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false

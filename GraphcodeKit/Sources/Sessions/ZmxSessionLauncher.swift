@@ -1188,6 +1188,7 @@ public enum ZmxSessionLauncher {
       await killRemote(node, at: remote)
       return
     }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     SessionIDStore.remove(forNodeID: node.id)
     // The next session is a new one and has had no opening pass of its own
     // (`kickOffFirstPass`).
@@ -1231,6 +1232,7 @@ public enum ZmxSessionLauncher {
       return true
     }
     guard ZmxLocator.isInstalled else { return false }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     guard await killConfirmingDeath(sessionNamed: name) else { return false }
     DialLog.record(session: name, dial: "restart", event: "killed")
     if node.runsUnattended {
@@ -1254,6 +1256,7 @@ public enum ZmxSessionLauncher {
       return true
     }
     guard ZmxLocator.isInstalled else { return false }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     guard await killConfirmingDeath(sessionNamed: name) else { return false }
     DialLog.record(session: name, dial: "resolved", event: "ended")
     return true
@@ -2366,7 +2369,7 @@ public enum ZmxSessionLauncher {
   /// answer for a first launch and for a Codespace *rebuild*: everything outside
   /// `/workspaces` is gone, so the transcript `--resume` would name is gone with it.
   ///
-  /// **An ID is dropped only once a resume of it has been seen to die, twice**
+  /// **An ID is dropped only once the backend itself says that it knows no such conversation**
   /// (`resumeOrFreshScript`). It used to be removed before the attempt, so that an ID whose
   /// transcript had expired could not be retried forever — but that made every failure look
   /// like that one. A `zmx run` that spawned nothing on a host still booting, or a second
@@ -2401,10 +2404,11 @@ public enum ZmxSessionLauncher {
     return resumeOrFreshScript(
       idFile: idFile,
       attemptFile: PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id),
+      historyFile: PresenceHooks.remoteSessionHistoryExpression(forNodeID: node.id),
       resume: log("resume")
         + ownedLaunch(
           remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure"),
-      dead: log("resume-dead"), fresh: log("fresh") + freshRun)
+      failed: log("resume-failed"), gone: log("resume-gone"), fresh: log("fresh") + freshRun)
   }
 
   private static func ownedLaunch(
@@ -2417,11 +2421,16 @@ public enum ZmxSessionLauncher {
         event: "skipped-not-owner") + "; \(OutdatedNotices.fragment)")
   }
 
-  /// How soon after a resume its agent must end for that to mean the conversation is gone:
+  /// How soon after a resume its agent must end for that to count as a resume that failed:
   /// generous, because `claude --resume` on a host that has just booted is slow to fail.
   static let remoteResumeDeathSeconds = 300
 
-  /// Resumes the banked ID, or launches fresh when there is none or it is dead.
+  /// Resumes the banked ID, or launches fresh when there is none or its conversation is gone.
+  ///
+  /// Gone is what the backend said when it ended (`gc_said`, `endFinishedSessionFragment`). A
+  /// resume that keeps ending for another reason is tried once per ensure, and then reported
+  /// (`KeptConversation.failedMarker`) with the ID kept. The count is cleared with that report,
+  /// so that the restart a human asks for tries again.
   ///
   /// The attempt file holds `<id> <deaths> <epoch>` of the last resume, written before it is
   /// launched. The next ensure that finds no live session judges that resume from the
@@ -2431,11 +2440,12 @@ public enum ZmxSessionLauncher {
   /// run; neither says anything about the conversation. An ID file newer than the attempt
   /// was written by the agent itself, so that resume took.
   ///
-  /// The two deaths have to be in a row. Most backends never write their ID again, so for
+  /// The deaths have to be in a row. Most backends never write their ID again, so for
   /// them a resume that took shows only in its session having lasted: the count starts over
   /// when that one ends late, and `forgetSettledAttempt` clears it while it still runs.
   static func resumeOrFreshScript(
-    idFile: String, attemptFile: String, resume: String, dead: String, fresh: String
+    idFile: String, attemptFile: String, historyFile: String, resume: String, failed: String,
+    gone: String, fresh: String
   ) -> String {
     let id = "$\(remoteResumeIDVariable)"
     return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); gc_deaths=0; "
@@ -2450,13 +2460,28 @@ public enum ZmxSessionLauncher {
       + "&& ! printf '%s\\n' \"$gc_rows\" | grep -q \"${gc_tab}exit_code=12[67]\"; then "
       + "if [ $((gc_ended - gc_at)) -lt \(remoteResumeDeathSeconds) ]; "
       + "then gc_deaths=$((gc_deaths + 1)); else gc_deaths=0; fi; fi; fi; "
-      + "if [ -n \"\(id)\" ] && [ \"$gc_deaths\" -lt \(remoteResumeDeaths) ]; then "
+      + "gc_gone=; if [ -n \"\(id)\" ] && "
+      + "\(KeptConversation.isGoneFragment(idVariable: remoteResumeIDVariable)); "
+      + "then gc_gone=1; fi; "
+      + "if [ -n \"\(id)\" ] && [ -z \"$gc_gone\" ] "
+      + "&& [ \"$gc_deaths\" -lt \(remoteResumeDeaths) ]; then "
       + "printf '%s %s %s' \"\(id)\" \"$gc_deaths\" \"$(date +%s)\" >|\(attemptFile); "
-      + "\(resume); "
-      + "else if [ -n \"\(id)\" ]; then \(dead)rm -f \(idFile) \(attemptFile); fi; \(fresh); fi"
+      + "if [ \"$gc_deaths\" -ge \(KeptConversation.troubleAfter) ]; "
+      + "then \(sayExitCode(KeptConversation.troubleMarker)); fi; \(resume); "
+      + "elif [ -n \"\(id)\" ] && [ -z \"$gc_gone\" ]; then \(failed)rm -f \(attemptFile); "
+      + "\(sayExitCode(KeptConversation.failedMarker)); "
+      + "else if [ -n \"\(id)\" ]; then \(gone)"
+      + KeptConversation.recordFragment(
+        idVariable: remoteResumeIDVariable, historyFile: historyFile)
+      + "rm -f \(idFile) \(attemptFile); fi; \(fresh); fi"
   }
 
-  static let remoteResumeDeaths = 2
+  private static func sayExitCode(_ marker: String) -> String {
+    "printf '\(marker)=%s\\n' \"$(printf '%s\\n' \"$gc_rows\" "
+      + "| sed -n \"s/.*${gc_tab}exit_code=\\([0-9][0-9]*\\).*/\\1/p\" | head -1)\""
+  }
+
+  static let remoteResumeDeaths = 4
 
   /// Run for a session seen alive: an attempt this old took.
   private static func forgetSettledAttempt(_ attemptFile: String) -> String {
@@ -3128,6 +3153,9 @@ public enum ZmxSessionLauncher {
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
       OutdatedNotices.shared.read(result.output, from: location)
+      if let report = KeptConversation.report(on: node, printedBy: result.output) {
+        await StartFailures.shared.report(node.id, report)
+      }
       if result.succeeded {
         await CodespaceDialBreaker.shared.record(location, reached: true)
         await CodespaceSSHUser.shared.learnIfNeeded(location)
@@ -3354,22 +3382,35 @@ public enum ZmxSessionLauncher {
     case directoryMissing
     /// `resumeOnly`, and there is no conversation to resume.
     case nothingToResume
+    /// There is a conversation, and what opens it ends every time.
+    case failing(LaunchFailure)
   }
 
   /// `resumeOnly` is for a loop a human attends, or one that has finished: its earlier
   /// conversation comes back or nothing does, and its opening prompt is never replayed.
+  /// `isPatient` is off for a caller that comes back by itself and has other loops waiting.
   @discardableResult
   static func start(
-    _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false
+    _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false, isPatient: Bool = true
   ) async -> StartOutcome {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
       await startRemote(node, at: remote)
       return .settled
     }
     guard ZmxLocator.isInstalled else { return .notStarted }
-    await LaunchesInFlight.shared.begin(node.id)
-    let outcome = await startLocal(node, projectPath: projectPath, resumeOnly: resumeOnly)
-    await LaunchesInFlight.shared.end(node.id)
+    if let failure = await LaunchesInFlight.shared.beginUnlessFailed(node.id) {
+      return .failing(failure)
+    }
+    let outcome = await startLocal(
+      node, projectPath: projectPath, resumeOnly: resumeOnly, isPatient: isPatient)
+    if case .failing(let failure) = outcome {
+      await LaunchesInFlight.shared.fail(node.id, failure)
+    } else {
+      await LaunchesInFlight.shared.end(node.id)
+    }
+    if isPatient, case .failing(let failure) = outcome {
+      await StartFailures.shared.report(node.id, .failed(failure))
+    }
     return outcome
   }
 
@@ -3397,7 +3438,7 @@ public enum ZmxSessionLauncher {
   }
 
   private static func startLocal(
-    _ node: LoopNode, projectPath: String?, resumeOnly: Bool
+    _ node: LoopNode, projectPath: String?, resumeOnly: Bool, isPatient: Bool
   ) async -> StartOutcome {
     if RemoteDaemons.isServing {
       do {
@@ -3453,32 +3494,53 @@ public enum ZmxSessionLauncher {
       // nothing. Nothing else notices — the card keeps saying `running` while
       // the loop is gone, and the next ensure retries the same dead ID, because
       // (unlike the remote path) the local one never consumed it. So look again, and
-      // only a resume that was launched and seen to die, twice, condemns the ID
-      // (`resumeVerdict`). A resume that took is left alone, and its `SessionStart` hook
-      // has already rebanked the same ID.
-      var verdict = ResumeVerdict.retry
-      var attempt = 0
-      var deaths = 0
-      while verdict == .retry {
-        attempt += 1
-        let launched = await atomicCheckOrRun(
-          sessionName: name, agent: readinessAgent(forNode: node), runArguments: resumeArgs,
-          zmxPath: zmxPath, workingDirectory: wd,
-          logFragment: DialLog.fragment(session: name, dial: "ensure", event: "resume"),
-          stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
-        try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
-        let state = await sessionTaskState(node, fresh: true)
-        if resumeRanAndDied(launched: launched, state: state) { deaths += 1 }
-        verdict = resumeVerdict(state: state, attempt: attempt, deaths: deaths)
-      }
+      // the ID goes only when the backend itself says that it knows no such conversation
+      // (`KeptConversation`). Anything else that ends the agent is tried again, later each
+      // time, and then told to the human. A resume that took is left alone, and its
+      // `SessionStart` hook has already rebanked the same ID.
+      let endings = await LaunchesInFlight.shared.endings(of: node.id)
+      let (verdict, exitCode) = await tryToResume(
+        sessionID, of: node.backend, isPatient: isPatient,
+        launch: {
+          await atomicCheckOrRun(
+            sessionName: name, agent: readinessAgent(forNode: node), runArguments: resumeArgs,
+            zmxPath: zmxPath, workingDirectory: wd,
+            logFragment: DialLog.fragment(session: name, dial: "ensure", event: "resume"),
+            stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
+        },
+        look: { launched in
+          try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
+          let state = await sessionTaskState(node, fresh: true)
+          return (state, resumeRanAndDied(launched: launched, state: state))
+        },
+        lastWords: { await lastWords(ofSessionNamed: name) },
+        inTrouble: {
+          await StartFailures.shared.report(
+            node.id, .trouble(KeptConversation.failure(of: node, exitCode: $0)))
+        },
+        pause: { seconds in
+          for _ in 0..<seconds {
+            try? await Task.sleep(for: .seconds(1))
+            guard await LaunchesInFlight.shared.endings(of: node.id) == endings else {
+              return false
+            }
+          }
+          return true
+        })
       switch verdict {
-      case .took, .retry: return .settled
+      case .took, .retry:
+        await StartFailures.shared.report(node.id, .took)
+        return .settled
       case .notStarted:
         DialLog.record(session: name, dial: "ensure", event: "resume-not-started")
         if resumeOnly { await clearHusk(of: node, sessionNamed: name) }
         return .notStarted
-      case .dead:
-        DialLog.record(session: name, dial: "ensure", event: "resume-dead")
+      case .failing:
+        DialLog.record(session: name, dial: "ensure", event: "resume-failed")
+        await clearHusk(of: node, sessionNamed: name)
+        return .failing(KeptConversation.failure(of: node, exitCode: exitCode))
+      case .gone:
+        DialLog.record(session: name, dial: "ensure", event: "resume-gone")
       }
       if resumeOnly {
         await clearHusk(of: node, sessionNamed: name)
@@ -3754,12 +3816,11 @@ public enum ZmxSessionLauncher {
     case took
     case retry
     case notStarted
-    case dead
+    case failing
+    case gone
   }
 
   static let resumeAttempts = 3
-  static let resumeDeaths = 2
-
   /// Whether a resume took, judged together with whether this ensure launched anything.
   ///
   /// The state alone is not enough. An ensure that launched nothing — the session was
@@ -3778,10 +3839,19 @@ public enum ZmxSessionLauncher {
     #endif
   }
 
-  static func resumeVerdict(state: SessionTaskState, attempt: Int, deaths: Int) -> ResumeVerdict {
+  static func resumeVerdict(
+    state: SessionTaskState, attempt: Int, deaths: Int, mostDeaths: Int = resumePauses.count + 1
+  ) -> ResumeVerdict {
     guard resumeDied(after: state) else { return .took }
-    if deaths >= resumeDeaths { return .dead }
-    return attempt < resumeAttempts ? .retry : .notStarted
+    if deaths >= mostDeaths { return .failing }
+    return attempt - deaths < resumeAttempts ? .retry : .notStarted
+  }
+
+  private static func lastWords(ofSessionNamed name: String) async -> String {
+    let said = await withDeadline(.seconds(5)) {
+      await Task.detached { sessionScrollback(named: name) }.value
+    }
+    return (said ?? nil) ?? ""
   }
 
   /// Ends the shell a dead resume leaves behind, so that opening the loop reaches the
@@ -4012,9 +4082,12 @@ public enum ZmxSessionLauncher {
   /// the new output together with the tail of the old, finds the old exit marker there, and
   /// goes on reporting the task as ended. The agent now running reads as dead, and the next
   /// sweep types its launch command into it. An attached pane loses its session to this and
-  /// redials (`GhosttyTerminalView.remoteAgentScripts`).
+  /// redials (`GhosttyTerminalView.remoteAgentScripts`). What it said last is kept in
+  /// `gc_said`, for `resumeOrFreshScript`.
   static func endFinishedSessionFragment(sessionName: String) -> String {
-    "if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+    "gc_said=; if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+      + "gc_said=$(\(quotedCommand(["zmx", "history", sessionName])) 2>/dev/null "
+      + "| tail -n 60 | tr -d '[:space:]'); "
       + "\(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; gc_n=0; "
       + "while \(quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
       + "&& [ \"$gc_n\" -lt 30 ]; do sleep 0.1; gc_n=$((gc_n+1)); done; fi; "

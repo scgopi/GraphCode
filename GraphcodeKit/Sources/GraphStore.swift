@@ -439,6 +439,7 @@ public actor GraphStore {
     for poller in goalPollers.values { poller.cancel() }
     for timer in heartbeatTimers.values { timer.cancel() }
     for hold in pendingTitleLaunches.values { hold.cancel() }
+    for start in laterStarts.values { start.next.cancel() }
     followUpPoller?.cancel()
   }
   /// Guarded edges whose re-fire is waiting on an `until` predicate — see
@@ -572,6 +573,8 @@ public actor GraphStore {
       !graph.mailroom.contains { $0.id == post.id }
     }
     if !lost.isEmpty { graph.mailroom = Mailroom.pruned(graph.mailroom + lost) }
+    // Nobody tries any more: whoever did ended with the daemon before.
+    for id in graph.nodes.ids { graph.nodes[id: id]?.startTrouble = nil }
     self.graph = graph
     pendingFollowUps = savedMail.followUps.map(PendingFollowUp.init(saved:))
     savedSends = savedMail.sends
@@ -803,6 +806,59 @@ public actor GraphStore {
   /// only makes a session that exits at once — which the stop kills anyway.
   private let onFindMissingProvider: (@Sendable (LoopNode, String?) async -> LaunchFailure?)?
 
+  /// How long after a start that gave up the next one comes. A computer that is full or has
+  /// just started may need this long, and a loop stopped at night stays stopped till morning.
+  static let laterStarts: [Duration] = [.seconds(120), .seconds(600)]
+
+  /// How the start of a loop went whose conversation is still there. A loop whose own pane
+  /// resumes it is left to that pane, which asks before it starts over.
+  func noteStart(_ nodeID: UUID, _ report: StartReport) async {
+    guard !isRetired, let node = graph.nodes[id: nodeID], !node.isResolved else { return }
+    switch report {
+    case .took:
+      guard endStartTrouble(nodeID) else { return }
+    case .trouble(let failure):
+      guard node.runsUnattended || launchesWhenOpened(node) else { return }
+      graph.nodes[id: nodeID]?.startTrouble = failure
+    case .failed(let failure):
+      guard node.runsUnattended || launchesWhenOpened(node) else {
+        recordMemory(nodeID, "could not resume: \(failure.title) — its conversation is kept")
+        return
+      }
+      // Something else may have brought it back since.
+      guard await sessionLiveness(of: node) == .absent else { return }
+      let tried = laterStarts[nodeID]?.count ?? 0
+      guard tried < Self.laterStarts.count else {
+        guard stopForMissingProvider(nodeID, failure) else { return }
+        break
+      }
+      graph.nodes[id: nodeID]?.startTrouble = failure
+      laterStarts[nodeID]?.next.cancel()
+      let next = once(after: Self.laterStarts[tried], "a loop being started again") {
+        await $0.startAgain(nodeID)
+      }
+      laterStarts[nodeID] = (tried + 1, next)
+    }
+    await broadcast()
+  }
+
+  private var laterStarts: [UUID: (count: Int, next: Task<Void, Never>)] = [:]
+
+  private func startAgain(_ nodeID: UUID) {
+    guard let node = graph.nodes[id: nodeID], !node.isResolved, node.startTrouble != nil else {
+      return
+    }
+    ensureSession(node)
+  }
+
+  @discardableResult
+  private func endStartTrouble(_ nodeID: UUID) -> Bool {
+    laterStarts.removeValue(forKey: nodeID)?.next.cancel()
+    guard graph.nodes[id: nodeID]?.startTrouble != nil else { return false }
+    graph.nodes[id: nodeID]?.startTrouble = nil
+    return true
+  }
+
   private func stopIfProviderMissing(_ node: LoopNode) async {
     guard let onFindMissingProvider,
       let failure = await onFindMissingProvider(node, graph.project.path),
@@ -822,6 +878,14 @@ public actor GraphStore {
     cancelGoalPoller(nodeID)
     cancelHeartbeat(nodeID)
     cancelTitleLaunchHold(for: nodeID)
+    // Ending the session for good would forget the conversation too.
+    if failure.keepsConversation == true {
+      recordMemory(
+        nodeID,
+        "stopped: \(failure.title) — its conversation is kept, restart the loop to try again")
+      fireOutgoingEdges(from: nodeID, sourceSucceeded: false)
+      return true
+    }
     recordMemory(
       nodeID,
       "stopped: \(failure.title) — install \(failure.backend.displayName) or add the folder "
@@ -838,7 +902,9 @@ public actor GraphStore {
     graph.nodes[id: node.id]?.sessionRestarts += 1
     setNodeState(node.id, node.runsUnattended ? .running : .idle)
     recordMemory(node.id, "restarted after \(failure.title) — launching again")
-    guard node.runsUnattended, let relaunched = graph.nodes[id: node.id] else { return }
+    guard node.runsUnattended || (failure.keepsConversation == true && node.backend == .nod),
+      let relaunched = graph.nodes[id: node.id]
+    else { return }
     if relaunched.loopType == .goalBased { armGoalPoller(for: relaunched) }
     armHeartbeat(for: relaunched)
     ensureSession(relaunched)
@@ -2411,6 +2477,12 @@ public actor GraphStore {
     var changed = false
     for node in graph.nodes where readsPresence(of: node) && !work.isClosed {
       guard let reading = await presenceReading(of: node) else { continue }
+      // Twice in a row: between two ends a session is there for a moment as well.
+      if Self.isLive(reading), Self.isLive(graph.nodes[id: node.id]?.presence),
+        endStartTrouble(node.id)
+      {
+        changed = true
+      }
       guard graph.nodes[id: node.id]?.presence != reading else { continue }
       graph.nodes[id: node.id]?.presence = reading
       changed = true
@@ -2427,6 +2499,11 @@ public actor GraphStore {
     }
     if refreshActiveDependents() { changed = true }
     return changed
+  }
+
+  private static func isLive(_ reading: PresenceReading?) -> Bool {
+    guard let reading, reading.exitCode == nil else { return false }
+    return reading.presence != .absent && reading.presence != .unknown
   }
 
   private func readsPresence(of node: LoopNode) -> Bool {
@@ -6194,6 +6271,7 @@ public actor GraphStore {
     graph.nodes[id: nodeID]?.state = state
     if state != .stalled { graph.nodes[id: nodeID]?.stallReason = nil }
     if state != .succeeded && state != .failed { graph.nodes[id: nodeID]?.resolution = nil }
+    if graph.nodes[id: nodeID]?.isResolved == true { endStartTrouble(nodeID) }
     if graph.nodes[id: nodeID]?.isResolved == false {
       resolvedSessionEnders.removeValue(forKey: nodeID)?.cancel()
       sessionEndCandidates.remove(nodeID)

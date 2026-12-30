@@ -489,7 +489,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let verdict =
       "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; "
       + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 1)
-      + claim + joined + "rm -f \(idFile); fi; "
+      + claim + joined
+      + KeptConversation.recordFragment(
+        idVariable: idVariable,
+        historyFile: quoted(SessionIDStore.historyFile(forNodeID: nodeID).path))
+      + "rm -f \(idFile); fi; "
     let script =
       joined + claim + joined + notLost + read + attempt + verdict + log("fresh") + "exec \(fresh)"
     return ["/bin/sh", "-c", script]

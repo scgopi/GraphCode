@@ -340,7 +340,8 @@ extension CLISessionBackend {
   static let recoverSession:
     @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome = {
       node, path, resumeOnly in
-      await ZmxSessionLauncher.start(node, projectPath: path, resumeOnly: resumeOnly)
+      await ZmxSessionLauncher.start(
+        node, projectPath: path, resumeOnly: resumeOnly, isPatient: false)
     }
 
   public static let terminateSession: @Sendable (LoopNode, String?) -> Void = { node, path in

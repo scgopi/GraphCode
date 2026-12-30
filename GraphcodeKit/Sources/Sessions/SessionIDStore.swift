@@ -58,6 +58,7 @@ public enum SessionIDStore {
 
   public static func save(_ sessionID: String, forNodeID nodeID: UUID) {
     let url = file(forNodeID: nodeID)
+    if load(forNodeID: nodeID) != sessionID { keepOnRecord(forNodeID: nodeID) }
     do {
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: true)
@@ -74,7 +75,24 @@ public enum SessionIDStore {
     return trimmed.isEmpty ? nil : trimmed
   }
 
+  /// A hook writes the history for most backends, and nothing does for the others.
+  private static func keepOnRecord(forNodeID nodeID: UUID) {
+    guard let sessionID = load(forNodeID: nodeID),
+      !history(forNodeID: nodeID).contains(where: { $0.sessionID == sessionID })
+    else { return }
+    let line = Data("\(Int(Date().timeIntervalSince1970)) \(sessionID) \n".utf8)
+    let url = historyFile(forNodeID: nodeID)
+    guard let handle = try? FileHandle(forWritingTo: url) else {
+      try? line.write(to: url)
+      return
+    }
+    defer { try? handle.close() }
+    _ = try? handle.seekToEnd()
+    try? handle.write(contentsOf: line)
+  }
+
   public static func remove(forNodeID nodeID: UUID) {
+    keepOnRecord(forNodeID: nodeID)
     try? FileManager.default.removeItem(at: file(forNodeID: nodeID))
   }
 

@@ -17,6 +17,7 @@ import { homePlace } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { withDefaultLevel } from "./level";
 import { loadProjectMcpServers } from "./mcpServers";
+import { failureSinceStart } from "./past";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
 import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
@@ -260,7 +261,14 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   if (values["instead-of"] && !values.resume) {
     log.append({ type: "failure", kind: "engineError", message: `The model picked for this loop, ${values["instead-of"]}, cannot be used now, so it starts on ${model ?? "the provider's own choice"} instead. You can change it in the model menu.` });
   }
-  await runtime.start(values.prompt);
+  try {
+    await runtime.start(values.prompt);
+  } catch (error) {
+    // Whoever started Nod tries again, so the same reason comes several times.
+    const message = `Nod could not open this chat: ${error instanceof Error ? error.message : String(error)}`;
+    if (failureSinceStart(log.path) !== message) log.append({ type: "failure", kind: "engineError", message });
+    throw error;
+  }
 
   // A plain line typed into the PTY — a `.message` edge, `graphcode node send` — is a
   // queued send, so every existing way of talking to a loop reaches Nod unchanged.

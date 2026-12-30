@@ -69,6 +69,7 @@ import PackageDescription
       "Sessions/GoalVerdictReader.swift",
       "Sessions/LostSessionGuard.swift",
       "Sessions/MermaidBoardParser.swift",
+      "Sessions/KeptConversation.swift",
       "Sessions/NodControlClient.swift",
       "Sessions/NodAvailability.swift",
       "Sessions/NodLogFollower.swift",

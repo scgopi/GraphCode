@@ -318,19 +318,30 @@ export class NodRuntime {
   }
 
   async start(firstPrompt?: string): Promise<void> {
+    try {
+      await this.open(firstPrompt, false);
+    } catch (error) {
+      if (!this.options.resume || !isUnknownConversation(error, this.options.resume)) throw error;
+      await this.options.engine.close().catch(() => {});
+      await this.open(firstPrompt, true);
+    }
+  }
+
+  /** `isGone`: the provider has lost the conversation. What was said is in the log, and is told to the next one. */
+  private async open(firstPrompt: string | undefined, isGone: boolean): Promise<void> {
     const { engine, log, presence, nodeID, cwd } = this.options;
     const { sideChat } = this.options;
     const past = readPast(log.path);
     this.turn = past.lastTurn;
     // A conversation belongs to the engine it was had with. Another one is told what was said.
-    const isForeign = Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind;
+    const isForeign = isGone || (Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind);
     const resume = isForeign ? undefined : this.options.resume;
     const inherit = this.options.resume ? undefined : this.options.inherit;
     const kept: Kept = this.options.resume ? this.kept() : {};
-    if (isForeign) kept.model = undefined;
+    if (isForeign && !isGone) kept.model = undefined;
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
-    this.note = said ? `[graphcode] This chat was had with another model provider until now. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
@@ -397,6 +408,9 @@ export class NodRuntime {
       program,
       instructions: this.instructions,
     });
+    if (isGone && said) {
+      log.append({ type: "failure", kind: "engineError", message: "The provider no longer has the conversation of this chat, so Nod started a new one and told it what was said here." });
+    }
     this.sayOptions();
     if (this.options.resume) this.sayQueue();
     void this.settleLevel();
@@ -1910,4 +1924,8 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isUnknownConversation(error: unknown, conversationID: string): boolean {
+  return error instanceof Error && error.message.includes(`Session not found: ${conversationID}`);
 }

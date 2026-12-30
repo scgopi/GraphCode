@@ -25,7 +25,7 @@ struct LaunchFailureDialog: ViewModifier {
 
 extension AppFeature {
   /// The deletion a key on a dead agent pane stands for (`.primaryExitAcknowledged`) —
-  /// except for a loop stopped for a missing CLI, which is waiting for the restart its
+  /// except for a loop whose session could not start, which is waiting for the restart its
   /// dialog asked for. The key only puts that pane away.
   func deleteAcknowledgedLoop(_ id: UUID, in projectPath: String, _ state: State)
     -> Effect<Action>
