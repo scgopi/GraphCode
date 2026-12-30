@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CopilotSession } from "@github/copilot-sdk";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
@@ -51,6 +51,19 @@ test("the real Copilot has the person's own instructions once, also after it com
   const sent = JSON.stringify(c.model.requests.at(-1));
   expect(sent).toContain("THE SUMMARY");
   expect(sent).not.toContain("FIRST ANSWER");
+}, 30_000);
+
+test.each(["a link", "a copy"])("the real Copilot has them once in a project inside the home folder where CLAUDE.md is %s of AGENTS.md", async (kind) => {
+  const home = folder("nod-home-");
+  for (const name of [".claude", ".graphcode", "work"]) mkdirSync(join(home, name));
+  const agents = join(home, ".graphcode", "AGENTS.md");
+  const claude = join(home, ".claude", "CLAUDE.md");
+  writeFileSync(agents, "MY OWN");
+  if (kind === "a link") symlinkSync(agents, claude);
+  else writeFileSync(claude, "MY OWN");
+  const c = copilot(["one"], undefined, undefined, { cwd: join(home, "work"), homePlace: { home, support: join(home, ".graphcode") } });
+  await go(c);
+  expect(JSON.stringify(c.model.requests.at(-1)).split("MY OWN")).toHaveLength(2);
 }, 30_000);
 
 /** A project's server on loopback with one tool, which may say of itself that it only reads. */

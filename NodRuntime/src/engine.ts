@@ -31,6 +31,8 @@ export interface EngineStart {
 export interface EngineSession {
   conversationID: string;
   model: string;
+  /** Nothing is in it yet, so it has the instructions of now. */
+  isNew?: boolean;
 }
 
 export interface UsageReport {

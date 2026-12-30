@@ -206,7 +206,7 @@ export class CodexEngine extends InstalledEngine {
     const session = this.opened(await this.call("thread/start", this.threadParams()));
     this.isEmpty = true;
     this.endMark = undefined;
-    return session;
+    return { ...session, isNew: true };
   }
 
   private async resume(threadId: string, mark?: string): Promise<EngineSession> {

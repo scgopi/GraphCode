@@ -74,6 +74,79 @@ describe("the person's own instructions", () => {
     expect(homeWords(at).text).not.toContain("HOOK");
   });
 
+  test("a line brings only .md and .txt files, so that no settings and keys go out", () => {
+    const at = person();
+    const others = [".zshrc", ".claude/settings.json", ".claude/settings.local.json", ".graphcode/settings.json", ".graphcode/nod/copilot/settings.json", ".codex/config.toml", ".gemini/settings.json", "work/.claude/settings.json", "notes/keys", "notes/a.md.json"]
+      .map((name) => put(join(at.home, name), "SETTING"));
+    const links = ["harmless.md", "harmless.txt"].map((name) => join(at.home, name));
+    for (const link of links) symlinkSync(others[0]!, link);
+    put(join(at.home, ".claude", "more.md"), "MORE");
+    put(join(at.home, "notes.txt"), "NOTES");
+    put(at.claude, `do not change @~/.claude/settings.json\n${[...others, ...links].map((file) => `@${file}`).join("\n")}\n@more.md @~/notes.txt`);
+    const { text, files } = homeWords(at);
+    expect(text).not.toContain("SETTING");
+    expect(text).toMatch(/MORE[^]*NOTES/);
+    const left = files.filter(({ isUnused }) => isUnused);
+    expect(new Set(left.map(({ path }) => path))).toEqual(new Set([...others, ...links]));
+    expect(new Set(left.map(({ problem }) => problem))).toEqual(new Set(["Not used: only .md and .txt files are taken."]));
+  });
+
+  test("the three files themselves are no way around that", () => {
+    const at = person();
+    const settings = put(join(at.home, ".claude", "settings.json"), "SETTING");
+    for (const file of [at.agents, at.claude, at.copilot]) {
+      mkdirSync(dirname(file), { recursive: true });
+      symlinkSync(settings, file);
+    }
+    const { text, files } = homeWords(at);
+    expect(text).toBeUndefined();
+    expect(files.map(({ isUnused }) => isUnused)).toEqual([true, true, true]);
+  });
+
+  test.each(["a link", "a copy"])("what Copilot reads by itself is not sent as AGENTS.md either (%s)", (kind) => {
+    const at = person();
+    put(at.agents, "SAME WORDS @more.md");
+    mkdirSync(dirname(at.claude));
+    if (kind === "a link") symlinkSync(at.agents, at.claude);
+    else put(at.claude, "SAME WORDS @more.md\n");
+    put(join(at.home, ".claude", "more.md"), "MORE");
+    const { text, files } = homeWords(at, readByCopilot(at, join(at.home, "work")));
+    expect(text).not.toContain("SAME WORDS");
+    expect(text).toContain("MORE");
+    expect(files.map(({ path }) => path)).toEqual([at.claude, join(at.home, ".claude", "more.md")]);
+  });
+
+  test("a file that only begins as another one is no copy of it", () => {
+    const at = person();
+    const long = `${"a".repeat(99)}\n`.repeat(2000);
+    put(at.agents, `${long}ONE END`);
+    put(at.claude, `${long}ANOTHER END`);
+    expect(homeWords(at, readByCopilot(at, join(at.home, "work"))).files.map(({ path }) => path)).toEqual([at.agents, at.claude]);
+  });
+
+  test("all files have one limit together, and a project's file they name stays whole", () => {
+    const at = person();
+    put(at.agents, `${"a".repeat(99)}\n`.repeat(300));
+    put(at.claude, `${"b".repeat(99)}\n`.repeat(90) + "@~/work/CLAUDE.md");
+    const project = put(join(at.home, "work", "CLAUDE.md"), `${"c".repeat(99)}\n`.repeat(50));
+    put(at.copilot, "d");
+    const { text, files, read } = homeWords(at);
+    expect(text!.length).toBeLessThan(MOST_CHARACTERS + 500);
+    expect(files.map(({ problem }) => problem?.replace(/[\d,]+/, "N"))).toEqual([undefined, undefined, "Too long: only the first N characters are used.", "Not used: the files before it are too long."]);
+    expect(projectWords(dirname(project), undefined, read)).toContain(`${"c".repeat(99)}\n`.repeat(49));
+  });
+
+  test("a file left out for its length does not come whole with the project's words", () => {
+    const at = person();
+    put(at.agents, "a\n".repeat(MOST_CHARACTERS));
+    put(at.claude, "TOO LATE");
+    const cwd = join(at.home, "work");
+    mkdirSync(cwd);
+    const { text, read } = homeWords(at);
+    expect(text).not.toContain("TOO LATE");
+    expect(projectWords(cwd, undefined, read)).toBe("");
+  });
+
   test("a workspace with an AGENTS.md of its own has that one, any other the one of ~/.graphcode", () => {
     const at = person();
     put(at.agents, "USUAL");
@@ -206,6 +279,28 @@ describe("in a chat", () => {
     await until(() => of("sessionStarted").some(({ sameRun }) => sameRun), 20_000);
     await runtime.whenIdle();
     expect(of("sessionStarted").at(-1)?.instructions).toEqual([{ path: at.agents }, { path: at.claude }]);
+  });
+
+  test("editing the first message begins anew with the files of now, and the chat names those", async () => {
+    const at = person();
+    put(at.agents, "OLD");
+    const first = claude(at, []);
+    await first.runtime.start();
+    await first.say("one");
+    await first.say("two");
+    await first.runtime.close();
+    put(at.agents, "NEW");
+    put(at.claude, "ADDED");
+    const { runtime, requests, of } = claude(at, [], undefined, { stateDir: first.stateDir, resume: of1(first) });
+    await runtime.start();
+    const edit = async (turn: number) => {
+      await runtime.handle({ type: "editMessage", turn, text: "again", attachments: [] });
+      await runtime.whenIdle();
+      return of("sessionStarted").at(-1)?.instructions;
+    };
+    expect(await edit(2)).toEqual([{ path: at.agents }]);
+    expect(await edit(1)).toEqual([{ path: at.agents }, { path: at.claude }]);
+    expect(["OLD", "NEW", "ADDED"].map((word) => times(requests.at(-1)!.system, word))).toEqual([0, 1, 1]);
   });
 
   test("Claude is sent them once in each request, before the project's, also when it starts fresh", async () => {

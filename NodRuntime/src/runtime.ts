@@ -347,7 +347,7 @@ export class NodRuntime {
     const session = fork?.conversationID ? await open(true).catch(() => open(false)) : await open(false);
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
-    this.instructions = !engine.keepsInstructions || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
+    this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
     this.conversationID = session.conversationID;
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
@@ -659,6 +659,7 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
+    if (session.isNew) this.instructions = this.instructionsNow;
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, instructions: this.instructions });
     this.sayOptions();
     this.writeConversation();

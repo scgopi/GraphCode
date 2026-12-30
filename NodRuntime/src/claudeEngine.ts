@@ -192,8 +192,9 @@ export class ClaudeEngine implements Engine {
     this.endMark = mark;
     this.settle();
     this.spentBefore = { ...this.spentBefore, cost: 0 };
-    if (this.options.apiKey) this.open(this.opening(mark));
-    return { conversationID: this.conversationID, model: this.model };
+    const opening = this.opening(mark);
+    if (this.options.apiKey) this.open(opening);
+    return { conversationID: this.conversationID, model: this.model, isNew: !opening.resume };
   }
 
   async restart(): Promise<EngineSession> {

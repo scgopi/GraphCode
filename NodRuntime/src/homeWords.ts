@@ -20,7 +20,7 @@ export interface HomeWords {
   read: string[];
 }
 
-/** Of one file with all it imports. These words go along with every request. */
+/** Of all files together. These words go along with every request. */
 export const MOST_CHARACTERS = 40_000;
 
 /** A launch may not carry GRAPHCODE_SUPPORT_DIR, but the chat's own folder lies in it. */
@@ -33,38 +33,57 @@ export function homePlace(stateDir: string, home = homedir()): HomePlace {
  * What the person wrote for all their chats, whichever provider answers: `AGENTS.md` of the
  * workspace, or of `~/.graphcode` when it has none, `~/.claude/CLAUDE.md` with its `@` imports, and
  * `~/.copilot/copilot-instructions.md`. What the provider's program reads by itself is only named.
- * Their settings and hooks are never read: those can run commands and allow them.
+ * Their settings and hooks are never read: those can run commands and allow them. Only .md and .txt
+ * files are, by the name a link leads to: settings of any program may hold keys.
  */
 export function homeWords({ home, support }: HomePlace, readByProgram: string[] = []): HomeWords {
   const files: NodInstructions[] = [];
   const parts: string[] = [];
   const read = new Set<string>();
-  const said = new Set<string>();
+  const taken = new Set<string>();
+  const byProgram = readByProgram.map(whatIsAt).filter((it) => it !== undefined);
+  const said = new Set(byProgram.map(({ words }) => words));
+  let left = MOST_CHARACTERS;
 
   const take = (first: string, imports: boolean, roots: string[]) => {
-    let left = MOST_CHARACTERS;
     const add = (file: string, isImport: boolean) => {
       if (!existsSync(file)) return;
       const say = (problem?: string) => void files.push({ path: file, ...(problem ? { problem } : {}) });
       const leave = (why: string) => void files.push({ path: file, problem: why, isUnused: true });
+      const isSent = readByProgram.includes(file);
       try {
         const real = realpathSync(file);
-        if (read.has(real)) return;
+        if (taken.has(real)) return;
+        // Also one that is not used: the project's words would bring it whole. An import may be the project's own.
+        if (!isImport) read.add(real);
+        // Named when its own turn comes, as its imports are followed only then.
+        if (!isSent && byProgram.some((it) => it.real === real)) return;
         if (!statSync(real).isFile()) return isImport ? undefined : leave("Not used: it is not a file.");
-        if (!roots.some((root) => isInside(root, real))) return leave("Not used: it lies outside your home folder.");
-        if (isPrivatePath(file, { worktree: support, home })) return leave("Not used: it can hold sign-ins or other private data.");
-        const isSent = readByProgram.includes(file);
+        const refusal = !roots.some((root) => isInside(root, real))
+          ? "Not used: it lies outside your home folder."
+          : isPrivatePath(file, { worktree: support, home })
+            ? "Not used: it can hold sign-ins or other private data."
+            : !/\.(md|txt)$/i.test(real)
+              ? "Not used: only .md and .txt files are taken."
+              : undefined;
+        if (refusal) return isSent ? say() : leave(refusal);
         if (left <= 0 && !isSent) return leave("Not used: the files before it are too long.");
-        const { text, isCut } = beginning(real, left);
-        read.add(real);
+        const { text, words } = beginning(real);
+        taken.add(real);
         // Some keep a copy in each place.
-        if (!isSent && said.has(text.trim())) return;
-        said.add(text.trim());
-        if (!isSent) left = isCut ? 0 : left - text.length;
-        say(isCut && !isSent ? `Too long: only the first ${text.length.toLocaleString("en-US")} characters are used.` : undefined);
-        if (text.trim() && !isSent) parts.push(`Contents of ${file}:\n\n${text.trim()}`);
+        if (!isSent && said.has(words)) return void read.add(real);
+        said.add(words);
+        const used = isSent ? text : cutAtALine(text, left);
+        const isCut = !isSent && words.length > used.trim().length;
+        if (!isCut) read.add(real);
+        say(isCut ? `Too long: only the first ${used.length.toLocaleString("en-US")} characters are used.` : undefined);
+        if (used.trim() && !isSent) {
+          const part = `Contents of ${file}:\n\n${used.trim()}`;
+          parts.push(part);
+          left = isCut ? 0 : left - part.length;
+        }
         if (!imports) return;
-        for (const [, name] of text.matchAll(/(?:^|\s)@([^\s`]+)/g)) add(name!.startsWith("~/") ? join(home, name!.slice(2)) : resolve(dirname(file), name!), true);
+        for (const [, name] of used.matchAll(/(?:^|\s)@([^\s`]+)/g)) add(name!.startsWith("~/") ? join(home, name!.slice(2)) : resolve(dirname(file), name!), true);
       } catch {
         leave("Not used: it cannot be read.");
       }
@@ -86,8 +105,20 @@ export function readByCopilot({ home }: HomePlace, cwd: string): string[] {
   return [join(home, ".copilot", "copilot-instructions.md"), ...(isInside(home, cwd) ? [join(home, ".claude", "CLAUDE.md")] : [])];
 }
 
-function beginning(file: string, most: number): { text: string; isCut: boolean } {
-  const bytes = Buffer.alloc(most * 4);
+function whatIsAt(file: string): { real: string; words: string } | undefined {
+  try {
+    const real = realpathSync(file);
+    return { real, words: statSync(real).isFile() ? beginning(real).words : "" };
+  } catch {
+    return undefined;
+  }
+}
+
+/** `words` is what two copies have in common. It goes on where `text` stops, so that a longer file is not taken for a copy. */
+function beginning(file: string): { text: string; words: string } {
+  const { size } = statSync(file);
+  const most = (MOST_CHARACTERS + 1) * 4;
+  const bytes = Buffer.alloc(Math.min(size, most));
   const at = openSync(file, "r");
   let length = 0;
   try {
@@ -96,7 +127,11 @@ function beginning(file: string, most: number): { text: string; isCut: boolean }
     closeSync(at);
   }
   const text = bytes.toString("utf8", 0, length);
-  if (text.length <= most) return { text, isCut: false };
+  return { text, words: text.trim() + (size > most ? ` and more, ${size}` : "") };
+}
+
+function cutAtALine(text: string, most: number): string {
+  if (text.length <= most) return text;
   const cut = text.slice(0, most);
-  return { text: cut.slice(0, cut.lastIndexOf("\n") + 1 || most), isCut: true };
+  return cut.slice(0, cut.lastIndexOf("\n") + 1 || most);
 }

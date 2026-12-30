@@ -52,6 +52,17 @@ struct NodInstructionWordsTests {
     #expect(NodInstructionWords.lines(Array(files.prefix(4))).first?.hasSuffix("~/4.md") == true)
   }
 
+  @Test
+  func manyProblemsAreCounted() {
+    let files = (1...6).map { file("/Users/ann/\($0).md", "Not used: why.", isUnused: true) }
+    #expect(
+      NodInstructionWords.lines(files) == [
+        "~/1.md: Not used: why.", "~/2.md: Not used: why.", "~/3.md: Not used: why.",
+        "3 more files are cut or left out.",
+      ])
+    #expect(NodInstructionWords.lines(Array(files.prefix(4))).count == 4)
+  }
+
   private func rows(_ fields: [String: Any]) -> [String] {
     var log = NodLog()
     var start: [String: Any] = [
