@@ -697,29 +697,17 @@ struct FileIdentity: Equatable {
 
     public func receiveFrame() async throws -> Data {
       guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
-      let descriptor = fileDescriptor
-      return try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          do {
-            continuation.resume(returning: try FramedMessageIO.readFrame(from: descriptor))
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
+      return try await FramedMessageIO.nextFrame(from: fileDescriptor)
     }
 
     /// Reads one frame. The wait for its first byte is unbounded unless
     /// `firstByteTimeout` is given; after that, any `stallTimeout` without progress ends
     /// it. Progress rather than a total, because a large frame over a slow link is healthy.
-    ///
-    /// On a thread of its own: an idle client parks here for as long as it is connected,
-    /// and a few dozen of those would use up the shared dispatch pool.
     public func receiveFrame(
       firstByteTimeout: TimeInterval?, stallTimeout: TimeInterval,
       onFirstByte: @escaping @Sendable () -> Void = {}
     ) async throws -> Data {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var header = try self.readBytes(1, timeout: firstByteTimeout)
         onFirstByte()
         header.append(
@@ -734,7 +722,7 @@ struct FileIdentity: Equatable {
 
     /// Reads past a payload without keeping it.
     public func discard(_ byteCount: Int, stallTimeout: TimeInterval) async throws {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var remaining = byteCount
         while remaining > 0 {
           remaining -= try self.readBytes(min(remaining, 65_536), timeout: stallTimeout).count
@@ -747,16 +735,6 @@ struct FileIdentity: Equatable {
         DispatchQueue.global().async {
           self.channel?.flush(timeout: timeout)
           continuation.resume()
-        }
-      }
-    }
-
-    private func onReaderThread<T: Sendable>(
-      _ body: @escaping @Sendable () throws -> T
-    ) async throws -> T {
-      try await withCheckedThrowingContinuation { continuation in
-        Thread.detachNewThread {
-          continuation.resume(with: Result { try body() })
         }
       }
     }
