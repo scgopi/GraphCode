@@ -54,6 +54,19 @@ struct NodColorsTests {
     }
   }
 
+  /// A changed line must show against the card around it, and its number and words on it.
+  @Test
+  func changedLinesStandOut() throws {
+    let pairs = [
+      (Palette.surfaceAdded, Palette.textAdded), (Palette.surfaceRemoved, Palette.textRemoved),
+    ]
+    for (fill, words) in pairs {
+      #expect(try contrast(NSColor(fill), NSColor(Palette.surfaceRaised)) >= 1.2)
+      #expect(try contrast(NSColor(words), NSColor(fill)) >= 4.5)
+      #expect(try contrast(NSColor(Palette.textQuiet), NSColor(fill)) >= 4.5)
+    }
+  }
+
   @Test
   func wordsOnAFillCanBeRead() throws {
     let pairs: [(String, Color, Color)] = [
