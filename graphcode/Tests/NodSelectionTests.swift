@@ -1,4 +1,7 @@
 import AppKit
+import ComposableArchitecture
+import GraphcodeKit
+import SwiftUI
 import Testing
 
 @testable import graphcode
@@ -201,6 +204,50 @@ struct NodSelectionTests {
     hand.window.makeFirstResponder(nil)
     withBoard { #expect(hand.model.copySelection()) }
     #expect(board.string(forType: .string)?.contains("/export") == true)
+  }
+
+  /// The whole pane. Words in the box do not take the copy, only a selection of them does.
+  @Test
+  func commandCInTheMessageBoxCopiesWhatIsSelectedInTheChat() async throws {
+    var log = NodLog()
+    log.session()
+    log.user("Which gates?", id: "u1")
+    log.turn(1)
+    log.say(NodDragHand.answer, turn: 1, id: "m1")
+    log.endTurn(1)
+    var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "Gates", loopType: .goalBased)
+    state.transcript = log.transcript
+    let store = Store(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.nodClient = .replaying(log.records)
+      $0.nodFiles.list = { _ in [] }
+    }
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: .borderless,
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: NodChatPaneView(store: store, projectName: "p"))
+    window.contentView = host
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    #expect(
+      await eventually {
+        host.layoutSubtreeIfNeeded()
+        return (host.descendant(NodListTableView.self)?.numberOfRows ?? 0) > 5
+      })
+    let table = try #require(host.descendant(NodListTableView.self))
+    let box = try #require(host.descendant(NodComposerTextView.ComposerTextView.self))
+    let selection = try #require(table.selection)
+    selection.set(
+      NodPlace(row: "1.m1.0", lower: 0, upper: 0), NodPlace(row: "1.m1.2", lower: 5, upper: 5))
+    box.string = "a question"
+    box.setSelectedRange(NSRange(location: 3, length: 0))
+    window.makeFirstResponder(box)
+    withBoard { box.copy(nil) }
+    let text = try #require(board.string(forType: .string))
+    #expect(text.hasPrefix("## Two gates") && text.contains("| /export |"))
+    #expect(text.hasSuffix("Words"))
   }
 
   @Test
