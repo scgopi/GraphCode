@@ -1,16 +1,16 @@
 export interface ServerStartOptions {
-  /** Ends once the server has answered. Only one is started at a time. */
+  /** Ends once the server has answered or failed. Only one is started at a time. */
   start(name: string): Promise<unknown>;
-  stop(name: string): Promise<unknown>;
-  /** It did not answer in its second try, or in one the person asked for. */
+  /** It has not answered within the limit. */
   gaveUp?(name: string): void;
-  /** How long a server may take, and how long in its second try, in milliseconds. */
-  limits?: [first: number, second: number];
+  /** How long a server may take, in milliseconds. */
+  limit?: number;
 }
 
-const usual: [number, number] = [5000, 60_000];
+/** Copilot itself gives up after 60 seconds, and until then it neither stops the server nor starts another. */
+const usual = 55_000;
 
-/** Brings up a session's tool servers beside its turns. One that takes long goes behind the others, for they wait for it. */
+/** Brings up a session's tool servers beside its turns, one after the other. */
 export class ServerStart {
   private left: string[];
   private readonly connecting = new Set<string>();
@@ -39,45 +39,31 @@ export class ServerStart {
   }
 
   run(): Promise<unknown> {
-    const [first, second] = this.options.limits ?? usual;
-    return (this.last = this.each([...this.names], first, true).then((slow) => this.each(slow, second, false)));
+    return (this.last = this.each([...this.names]));
   }
 
   /** One that was given up, behind whatever is being started now. */
   again(name: string): void {
     this.left.push(name);
-    this.last = this.last.then(() => this.each([name], (this.options.limits ?? usual)[1], false));
+    this.last = this.last.then(() => this.each([name]));
   }
 
   close(): void {
     this.over.abort();
   }
 
-  private async each(names: string[], limit: number, triesAgain: boolean): Promise<string[]> {
-    const late: string[] = [];
+  private async each(names: string[]): Promise<void> {
     for (const name of names) {
-      if (this.over.signal.aborted) break;
-      const isUp = await this.isUpWithin(name, limit);
-      if (this.over.signal.aborted) break;
-      if (!isUp) {
-        await this.options.stop(name).catch(() => {});
+      if (this.over.signal.aborted) return;
+      const isLate = setTimeout(() => {
         this.connecting.delete(name);
-        if (triesAgain) late.push(name);
-        else this.options.gaveUp?.(name);
-      }
-      if (isUp || !triesAgain) this.left = this.left.filter((one) => one !== name);
+        this.left = this.left.filter((one) => one !== name);
+        if (!this.over.signal.aborted) this.options.gaveUp?.(name);
+      }, this.options.limit ?? usual);
+      await this.options.start(name).catch(() => {});
+      clearTimeout(isLate);
+      this.left = this.left.filter((one) => one !== name);
     }
-    return late;
-  }
-
-  private async isUpWithin(name: string, limit: number): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const isLate = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), limit);
-      this.over.signal.addEventListener("abort", () => resolve(false), { once: true });
-    });
-    const isOver = this.options.start(name).then(() => true, () => true);
-    return Promise.race([isOver, isLate]).finally(() => clearTimeout(timer));
   }
 }
 

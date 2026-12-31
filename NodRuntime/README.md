@@ -99,7 +99,7 @@ bun src/main.ts -p "hello"     # from source
   review mode rather than written unreviewed.
 - **The gate** is authoritative: the Claude engine forces every Bash/edit/web/MCP call
   through `canUseTool` with a PreToolUse `ask`, so the human's own Claude Code allow rules
-  can't bypass it; Copilot routes every shell/write/url/mcp request through one handler.
+  can't bypass it; Copilot routes every shell/write/url/mcp request through one handler, and Nod's `onPreToolUse` hook has it ask about every command, also one it takes for a read.
   Allowlisted commands run; compound commands must be allowlisted in every part, and
   command substitutions never are. A network command is asked about as `network`. Timed
   loops (and `--unattended` composite children) fail the run with `permissionUnavailable`
@@ -145,7 +145,7 @@ Settings › Agents › Nod:
 | Account | Used as |
 |---|---|
 | `anthropic-api-key` | the Claude engine's only credential, passed to Claude Code as `ANTHROPIC_API_KEY` |
-| `github-token` | the Copilot SDK's `gitHubToken`; without it, the Copilot CLI's own GitHub login |
+| `github-token` | the Copilot SDK's `github.token`; without it, the Copilot CLI's own GitHub login |
 
 The Claude engine never uses a claude.ai login (policy, mailroom #1190). Claude Code runs
 with every inherited credential variable stripped and `CLAUDE_CONFIG_DIR` set to
@@ -164,7 +164,7 @@ of sitting in Claude Code's retry backoff.
 |---|---|---|
 | `graphcode-nod` | ~64 MB | `bun build --compile` (no Node or Bun needed) |
 | `claude` | ~228 MB | the Claude Code the Agent SDK bundles (keeps Anthropic's signature) |
-| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime (keeps GitHub's signature) |
+| `copilot-runtime`, `runtime.node` | ~197 MB | the Copilot SDK's runtime, always a process of its own (keeps GitHub's signature) |
 | `ripgrep/bin/<platform>/rg` | ~4 MB | the ripgrep the Copilot SDK brings, which its runtime starts for `grep` and `glob` (keeps GitHub's signature) |
 
 With `SIGN_IDENTITY` set it signs `graphcode-nod` with the hardened runtime and

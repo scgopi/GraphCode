@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -338,7 +338,7 @@ describe("Copilot", () => {
     expect(await levelsOn()).toBeUndefined();
     expect(calls).toEqual([]);
     expect(await levelsOn("a")).toEqual(efforts);
-    expect(calls).toEqual([["a", { reasoningEffort: "medium" }]]);
+    expect(calls).toEqual([["a", { contextTier: "default", reasoningEffort: "medium" }]]);
   });
 
   test("a plan is used up only when GitHub allows no more", async () => {

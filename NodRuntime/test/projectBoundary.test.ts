@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { SectionTransformFn, SessionConfig, SystemMessageCustomizeConfig } from "@github/copilot-sdk";
+import type { SectionTransformFn, CreateSessionOptions, SystemMessageCustomizeConfig } from "@microsoft/copilot-sdk";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { CopilotEngine } from "../src/copilotEngine";
@@ -166,29 +166,29 @@ describe("the project's words", () => {
 });
 
 test("Copilot gets Nod's words before the project's, so that those win", async () => {
-  let config: SessionConfig | undefined;
+  let config: CreateSessionOptions | undefined;
   const session = { sessionId: "s", on() {}, getEvents: async () => [] };
-  const client = { start: async () => {}, createSession: async (given: SessionConfig) => ((config = given), session) };
+  const client = { start: async () => {}, createSession: async (given: CreateSessionOptions) => ((config = given), session) };
   await new CopilotEngine({ client: () => client as never }).start({ cwd: folder(), systemAppend: "WORDS" });
   const { action } = (config?.systemMessage as SystemMessageCustomizeConfig).sections!.custom_instructions!;
   expect((action as SectionTransformFn)("THE PROJECT'S")).toBe("WORDS\n\nTHE PROJECT'S");
 });
 
 test("Copilot loads no hook files, and refuses a request of a kind it does not know", async () => {
-  const configs: SessionConfig[] = [];
-  const session = { sessionId: "s", on() {}, send: async () => {}, sendAndWait: async () => undefined, disconnect: async () => {}, getEvents: async () => [] };
-  const open = async (config: SessionConfig) => (configs.push(config), session);
-  const client = { start: async () => {}, stop: async () => {}, createSession: open, resumeSession: (_: string, config: SessionConfig) => open(config), deleteSession: async () => {} };
+  const configs: CreateSessionOptions[] = [];
+  const session = { sessionId: "s", on() {}, send: async () => {}, sendAndWait: async () => undefined, disconnect: async () => {}, getEvents: async () => [], rpc: { mcp: { moveLoadingToBackground: async () => {} } } };
+  const open = async (config: CreateSessionOptions) => (configs.push(config), session);
+  const client = { start: async () => {}, stop: async () => {}, createSession: open, resumeSession: (_: string, config: CreateSessionOptions) => open(config), deleteSession: async () => {} };
   const engine = () => new CopilotEngine({ client: () => client as never });
   await engine().start({ cwd: folder(), resume: "old" });
   const one = engine();
   await one.start({ cwd: folder() });
   await one.restart();
   await one.ask("x");
-  expect(configs.map((config) => config.enableFileHooks)).toEqual([false, false, false, false]);
+  expect(configs.map((config) => config.hooks?.enableRepositoryHooks)).toEqual([false, false, false, false]);
 
   const asked = askedOf((callbacks) => void one.runTurn("go", [], callbacks));
-  const request = (kind: string) => configs[1]!.onPermissionRequest!({ kind, toolName: "other" } as never, { sessionId: "s" } as never);
+  const request = (kind: string) => configs[1]!.permissions!.onRequest!({ kind, toolName: "other" } as never, { sessionId: "s" } as never);
   for (const kind of ["something-new", "custom-tool"]) expect(await request(kind)).toMatchObject({ kind: "reject" });
   expect(asked).toEqual([]);
   expect(await request("read")).toMatchObject({ kind: "approve-once" });
@@ -209,8 +209,8 @@ test("a chat started fresh with Copilot names a model only when one was chosen",
     sessionId: "s", on() {}, disconnect: async () => {}, setModel: async () => {},
     getEvents: async () => [{ type: "session.model_change", data: { newModel: "gpt-5-mini" } }],
   };
-  const open = async (config: SessionConfig) => (sent.push(config.model), session);
-  const client = { start: async () => {}, listModels: async () => [], createSession: open, resumeSession: (_: string, config: SessionConfig) => open(config) };
+  const open = async (config: CreateSessionOptions) => (sent.push(config.model), session);
+  const client = { start: async () => {}, listModels: async () => [], createSession: open, resumeSession: (_: string, config: CreateSessionOptions) => open(config) };
   const engine = new CopilotEngine({ client: () => client as never });
   expect((await engine.start({ cwd: folder(), resume: "old" })).model).toBe("gpt-5-mini");
   await engine.restart();

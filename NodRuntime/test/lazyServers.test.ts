@@ -58,7 +58,7 @@ test("no server is switched on before the session can take it", async () => {
   const ready = Promise.withResolvers<void>();
   const switchedOn: string[] = [];
   const engine = new CopilotEngine({}) as any;
-  engine.config = { disabledMcpServers: ["mine"] };
+  engine.config = { mcp: { disabledServers: ["mine"] } };
   engine.use({
     on: () => {},
     rpc: {
@@ -101,28 +101,19 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(JSON.stringify(s.model.requests[0].messages)).not.toContain("still starting");
   }, 60_000);
 
-  test("one that hangs holds up neither the message nor the other servers, and no process of it stays", async () => {
-    const s = setUp([untilReady, ["good-look", {}], "done", "done"], { serverLimits: [1000, 1500] });
-    const [bad, good] = [s.program("never", true), s.program("look")];
-    const c = s.begin({ bad: bad.entry, good: good.entry });
-    await c.runtime.start("go");
-    await until(() => s.model.requests.length === 1, 20_000);
-    await until(() => good.started().length === 1, 20_000);
+  test("one that hangs is reported and holds a later message only for a moment, and no process of it stays", async () => {
+    const s = setUp(["done", "done"], { serverWaits: { message: 500, start: 3000 } });
+    const bad = s.program("never", true);
+    const c = s.begin({ bad: bad.entry });
+    await c.runtime.start();
+    await until(() => bad.started().length === 1, 20_000);
+    await c.say("go");
+    expect(bad.running()).toHaveLength(1);
     await until(() => c.coming().length === 0, 20_000);
-    c.ready();
-    await c.runtime.whenIdle();
-    expect(c.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
-    expect(bad.started()).toHaveLength(2);
-    await until(() => bad.running().length === 0, 20_000);
+    expect(c.of("toolServers").map(({ servers }) => servers.map(({ name, state }) => `${name} ${state}`).join())).toEqual(["bad didNotStart"]);
     await c.say("again");
-    expect(bad.started()).toHaveLength(2);
-    expect(c.tools(3)).toContain("good-look");
-    const told = () => c.of("toolServers").map(({ servers }) => servers.map(({ name, state }) => `${name} ${state}`).join());
-    expect(told()).toEqual(["bad didNotStart"]);
-    await c.runtime.handle({ type: "signInServer", id: c.of("toolServers")[0]!.servers[0]!.id, step: "start" });
-    await until(() => told().length === 3, 20_000);
-    expect(told()).toEqual(["bad didNotStart", "bad starting", "bad didNotStart"]);
-    expect(bad.started()).toHaveLength(3);
+    expect([s.model.requests.length, bad.started().length]).toEqual([2, 1]);
+    await c.runtime.close();
     await until(() => bad.running().length === 0, 20_000);
   }, 90_000);
 
@@ -158,14 +149,17 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect([off, both, theirs, stray].map((one) => one.started().length)).toEqual([0, 0, 0, 0]);
   }, 60_000);
 
-  test("a server that Nod could not know of does not hold the message either", async () => {
+  test("where Nod cannot read what the person switched off, Copilot starts the servers itself", async () => {
     const s = setUp(["done"]);
-    const c = s.begin({ mine: s.gated("look").entry });
+    const server = s.program("look");
+    const c = s.begin({ mine: server.entry });
     s.finding(c.engine, () => {
       throw new Error("not known");
     });
     await c.runtime.start("go");
     await c.runtime.whenIdle();
+    expect(c.coming()).toEqual([]);
+    expect(server.started()).toHaveLength(1);
     expect(s.model.requests).toHaveLength(1);
     expect(c.of("failure")).toEqual([]);
   }, 60_000);
@@ -192,37 +186,38 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
 describe("starting servers one after the other", () => {
   const never = () => new Promise(() => {});
 
-  test("a slow one goes behind the others and gets one longer try", async () => {
+  test("the next one waits for the one before, and one that fails is not tried again", async () => {
     const did: string[] = [];
-    let tries = 0;
-    const start = new ServerStart(["slow", "quick"], {
-      limits: [20, 200],
-      start: (name) => (did.push(name), name === "slow" ? (++tries === 2 ? Bun.sleep(60) : never()) : Promise.resolve()),
-      stop: async (name) => did.push(`stop ${name}`),
+    const start = new ServerStart(["bad", "slow", "quick"], {
+      start: async (name) => {
+        did.push(name);
+        if (name === "bad") throw new Error("no");
+        await Bun.sleep(name === "slow" ? 40 : 0);
+        did.push(`${name} is up`);
+      },
     });
     const run = start.run();
-    expect(start.coming).toEqual(["slow", "quick"]);
+    expect(start.coming).toEqual(["bad", "slow", "quick"]);
     await run;
-    expect(did).toEqual(["slow", "stop slow", "quick", "slow"]);
+    expect(did).toEqual(["bad", "slow", "slow is up", "quick", "quick is up"]);
     expect(start.coming).toEqual([]);
   });
 
-  test("one that never comes is given up, and one that fails is not tried again", async () => {
+  test("one that does not answer in time is reported once and no longer counts as coming", async () => {
     const did: string[] = [];
-    const start = new ServerStart(["bad", "never"], {
-      limits: [10, 20],
-      start: (name) => (did.push(name), name === "bad" ? Promise.reject(new Error("no")) : never()),
-      stop: async (name) => did.push(`stop ${name}`),
-    });
-    await start.run();
-    expect(did).toEqual(["bad", "never", "stop never", "never", "stop never"]);
-    expect(start.coming).toEqual([]);
+    const start = new ServerStart(["never", "next"], { limit: 10, start: (name) => (did.push(name), never()), gaveUp: (name) => did.push(`gave up ${name}`) });
+    start.heard("never", "pending");
+    void start.run();
+    await until(() => did.length === 2, 1000);
+    await Bun.sleep(30);
+    expect(did).toEqual(["never", "gave up never"]);
+    expect(start.coming).toEqual(["next"]);
   });
 
   test("one that is tried again on a click waits for the one that is being started", async () => {
     const did: string[] = [];
     const first = Promise.withResolvers<void>();
-    const start = new ServerStart(["one"], { start: (name) => (did.push(name), name === "one" ? first.promise : Promise.resolve()), stop: async () => {} });
+    const start = new ServerStart(["one"], { start: (name) => (did.push(name), name === "one" ? first.promise : Promise.resolve()) });
     void start.run();
     start.again("two");
     await Bun.sleep(20);
@@ -232,17 +227,20 @@ describe("starting servers one after the other", () => {
     expect(did).toEqual(["one", "two"]);
   });
 
-  test("once closed, nothing more is started or stopped", async () => {
+  test("once closed, nothing more is started or reported", async () => {
     const did: string[] = [];
-    const start = new ServerStart(["one", "two"], { start: (name) => (did.push(name), never()), stop: async (name) => did.push(`stop ${name}`) });
+    const first = Promise.withResolvers<void>();
+    const start = new ServerStart(["one", "two"], { limit: 10, start: (name) => (did.push(name), first.promise), gaveUp: (name) => did.push(`gave up ${name}`) });
     const run = start.run();
     start.close();
+    await Bun.sleep(30);
+    first.resolve();
     await run;
     expect(did).toEqual(["one"]);
   });
 
   test("a kept sign-in that is still being tried counts as coming", async () => {
-    const start = new ServerStart(["mine"], { start: async () => {}, stop: async () => {} });
+    const start = new ServerStart(["mine"], { start: async () => {} });
     await start.run();
     start.heard("mine", "needs-auth");
     expect(start.coming).toEqual([]);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { CopilotEngine } from "../src/copilotEngine";
 import { listed } from "../src/level";
 import { defaultSettings } from "../src/settings";
