@@ -83,12 +83,15 @@ struct SessionRestartTests {
     var bystander: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &asker) == 0)
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &bystander) == 0)
+    let asking = HeldConnection(id: UUID(), descriptor: asker[0])
+    let standingBy = HeldConnection(id: UUID(), descriptor: bystander[0])
     defer {
-      for descriptor in [asker[0], asker[1], bystander[0], bystander[1]] { close(descriptor) }
+      asking.end()
+      standingBy.end()
+      for descriptor in [asker[1], bystander[1]] { close(descriptor) }
     }
-    let askerID = UUID()
-    await store.addConnection(id: askerID, fileDescriptor: asker[0])
-    await store.addConnection(id: UUID(), fileDescriptor: bystander[0])
+    await store.addConnection(id: asking.id, fileDescriptor: asker[0])
+    await store.addConnection(id: standingBy.id, fileDescriptor: bystander[0])
     guard case .graphChanged = try nextEvent(from: asker[1]),
       case .graphChanged = try nextEvent(from: bystander[1])
     else {
@@ -96,7 +99,7 @@ struct SessionRestartTests {
       return
     }
 
-    await store.handle(.restartNode(id), from: askerID)
+    await store.handle(.restartNode(id), from: asking.id)
 
     guard case .errorOccurred(let message) = try nextEvent(from: asker[1]) else {
       Issue.record("the asker heard nothing, so its CLI waits out its timeout")

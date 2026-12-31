@@ -11,8 +11,10 @@ struct NodGraphActionsClient: Sendable {
       _ origin: NodFork.Origin, _ settings: NodSettings, _ send: NodGraphActions.Send
     ) async throws -> UUID
   var runAsComposite:
-    @Sendable (_ plan: NodEditablePlan, _ source: LoopNode, _ send: NodGraphActions.Send)
-      async throws -> UUID
+    @Sendable (
+      _ plan: NodEditablePlan, _ source: LoopNode, _ context: NodBrief.Context?,
+      _ send: NodGraphActions.Send
+    ) async throws -> UUID
 }
 
 extension NodGraphActionsClient: DependencyKey {
@@ -22,13 +24,14 @@ extension NodGraphActionsClient: DependencyKey {
         source, in: graph, at: place, conversationID: conversationID, origin: origin,
         settings: settings, send: send)
     },
-    runAsComposite: { plan, source, send in
-      try await NodGraphActions.runAsComposite(plan, plannedIn: source, send: send)
+    runAsComposite: { plan, source, context, send in
+      try await NodGraphActions.runAsComposite(
+        plan, plannedIn: source, context: context, send: send)
     })
 
   static let testValue = NodGraphActionsClient(
     fork: { _, _, _, _, _, _, _ in throw NodGraphActions.Failure.nodUnavailable },
-    runAsComposite: { _, _, _ in throw NodGraphActions.Failure.nodUnavailable })
+    runAsComposite: { _, _, _, _ in throw NodGraphActions.Failure.nodUnavailable })
 }
 
 extension DependencyValues {

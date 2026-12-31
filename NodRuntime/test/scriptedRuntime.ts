@@ -1,10 +1,12 @@
 // The real `graphcode-nod` process with an engine that is a script, so a test can end it anywhere.
+// NOD_TEST_ENGINE: the provider it stands for. NOD_TEST_SHORTEN=held: shortening the chat takes until the process ends.
 // NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
 import { appendFileSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import type { EngineSession } from "../src/engine";
+import type { EngineSession, TurnResult } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { main } from "../src/main";
+import type { NodEngineKind } from "../src/protocol";
 import { FakeEngine } from "./fakeEngine";
 
 /** Set where this is compiled, to stand for one version. "broken" cannot take over, and the file of "changing" is another one after its check. */
@@ -19,6 +21,7 @@ if (build && process.argv.includes("--check")) {
 
 const state = process.env.NOD_STATE!;
 if (build) appendFileSync(join(state, "builds"), `${build} ${process.pid} ${process.env.NOD_HANDED ? "handed" : "new"}\n`);
+const kind = (process.env.NOD_TEST_ENGINE ?? "claude") as NodEngineKind;
 const stuck = process.env.NOD_TEST_STUCK === "1";
 const received = join(state, "received.jsonl");
 const never = new Promise<never>(() => {});
@@ -49,11 +52,14 @@ if (signal) {
 
 class ScriptedEngine extends FakeEngine {
   isReady?: boolean;
+  readonly waitsForPerson = kind === "antigravity";
+  readonly keepsMail = kind === "antigravity";
+  private shortening?: ReturnType<typeof Promise.withResolvers<TurnResult>>;
   wake?: () => Promise<EngineSession | undefined>;
 
   /** NOD_TEST_WAKE: an engine that opens with a message. It "opens", "fails" to, or is "held" until the file "open" is there. */
   constructor(private how = process.env.NOD_TEST_WAKE) {
-    super();
+    super([], [], kind);
     if (!how) return;
     this.isReady = false;
     this.wake = async () => {
@@ -68,7 +74,15 @@ class ScriptedEngine extends FakeEngine {
   override async interrupt() {
     // Its program was ended together with this process.
     if (this.how) this.isReady = false;
+    this.shortening?.resolve({ lastMessage: "", interrupted: true });
     return super.interrupt();
+  }
+
+  override async compact(...args: Parameters<FakeEngine["compact"]>) {
+    if (process.env.NOD_TEST_SHORTEN !== "held") return super.compact(...args);
+    appendFileSync(join(state, "shortening"), "1\n");
+    this.shortening = Promise.withResolvers();
+    return this.shortening.promise;
   }
 
   override async start(...args: Parameters<FakeEngine["start"]>) {

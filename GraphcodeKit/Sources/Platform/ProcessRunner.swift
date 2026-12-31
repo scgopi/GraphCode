@@ -778,12 +778,16 @@ private final class PlatformProcess: @unchecked Sendable {
         throw ProcessRunnerError.launchFailed("posix_spawn attributes initialization failed")
       }
       defer { posix_spawnattr_destroy(&attributes) }
-      let flags = Int16(POSIX_SPAWN_SETPGROUP)
+      let flags = Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF)
+      var defaultSignals = sigset_t()
+      sigemptyset(&defaultSignals)
+      sigaddset(&defaultSignals, SIGPIPE)
       guard posix_spawnattr_setflags(&attributes, flags) == 0,
-        posix_spawnattr_setpgroup(&attributes, 0) == 0
+        posix_spawnattr_setpgroup(&attributes, 0) == 0,
+        posix_spawnattr_setsigdefault(&attributes, &defaultSignals) == 0
       else {
         closePipes()
-        throw ProcessRunnerError.launchFailed("posix_spawn process-group setup failed")
+        throw ProcessRunnerError.launchFailed("posix_spawn attributes setup failed")
       }
 
       let arguments = [request.executable.path] + request.arguments
@@ -937,6 +941,10 @@ private final class ProcessPipe: @unchecked Sendable {
     }
 
     func write(_ data: Data) {
+      #if canImport(Darwin)
+        // The app ignores SIGPIPE only once Ghostty has started.
+        _ = fcntl(fileHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+      #endif
       do {
         try fileHandle.write(contentsOf: data)
       } catch {

@@ -122,10 +122,85 @@ struct NodWorkspaceWiringTests {
   }
 }
 
+/// A command whose answer does not come.
+@MainActor
+struct NodLostAnswerTests {
+  private func send(
+    _ draft: String, knowsIDs: Bool, answers: [NodControlError?]
+  ) async -> (ids: [UUID?], store: TestStoreOf<NodChatFeature>) {
+    var log = NodLog()
+    log.session()
+    log.offers(knowsIDs ? NodCommand.onceByID : "setMode")
+    var state = NodChatFeature.State(
+      nodeID: UUID(), stateDirectory: URL(fileURLWithPath: "/tmp/nod-test"), loopTitle: "Relay",
+      loopType: .goalBased)
+    state.transcript = log.transcript
+    state.draft = draft
+    let ids = LockIsolated<[UUID?]>([])
+    let store = TestStore(initialState: state) {
+      NodChatFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_800_000_000))
+      $0.continuousClock = ImmediateClock()
+      $0.nodClient.send = { _, _ in
+        let turn = ids.withValue {
+          $0.append(NodControlSocket.commandID)
+          return $0.count - 1
+        }
+        if let error = answers[min(turn, answers.count - 1)] { throw error }
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(.returnPressed)
+    await store.finish()
+    await store.skipReceivedActions()
+    return (ids.value, store)
+  }
+
+  @Test(arguments: ["/compact", "hello"])
+  func isSentAgainUnderTheSameIDToANodThatKnowsIt(draft: String) async {
+    let (ids, store) = await send(draft, knowsIDs: true, answers: [.unanswered, .unanswered, nil])
+    #expect(ids.count == 3)
+    #expect(Set(ids).count == 1 && ids[0] != nil)
+    #expect(store.state.sendError == nil)
+    #expect(store.state.draft.isEmpty)
+  }
+
+  @Test
+  func shorteningIsNotAskedTwiceOfAnEarlierNod() async {
+    let (ids, store) = await send("/compact", knowsIDs: false, answers: [.unanswered])
+    #expect(ids.count == 1)
+    #expect(store.state.sendError == nil)
+    #expect(!store.state.isStartingRuntime)
+  }
+
+  @Test
+  func aMessageAnEarlierNodMayHaveIsNotSentTwice() async {
+    let (ids, store) = await send("hello", knowsIDs: false, answers: [.unanswered])
+    #expect(ids.count == 1)
+    #expect(store.state.draft == "hello")
+    #expect(store.state.sendError?.contains("may have got this") == true)
+  }
+
+  @Test
+  func oneThatIsGoneIsAskedForAndTriedAsBefore() async {
+    let (ids, store) = await send(
+      "hello", knowsIDs: false, answers: [.unreachable("connect: 61"), nil])
+    #expect(ids.count == 2)
+    #expect(store.state.sendError == nil)
+    let (tries, given) = await send(
+      "hello", knowsIDs: true, answers: [.unreachable("connect: 61")])
+    #expect(tries.count == NodChatFeature.runtimeWaitAttempts)
+    #expect(given.state.sendError == "Nod isn't running (connect: 61).")
+  }
+}
+
 @Suite
 struct NodControlSocketTests {
   /// A one-shot runtime stand-in: accepts one connection, reads one line, answers `reply`.
-  private func serve(reply: String) throws -> (path: String, received: () -> String) {
+  private func serve(reply: String, after seconds: UInt32 = 0) throws -> (
+    path: String, received: () -> String
+  ) {
     let path = "/tmp/nod-\(UUID().uuidString.prefix(8)).sock"
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     var address = sockaddr_un()
@@ -143,11 +218,14 @@ struct NodControlSocketTests {
     let done = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
       let client = accept(fd, nil, nil)
+      var isQuiet: Int32 = 1
+      setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &isQuiet, socklen_t(MemoryLayout<Int32>.size))
       var buffer = [UInt8](repeating: 0, count: 4096)
       let count = read(client, &buffer, buffer.count)
       lock.lock()
       received = String(decoding: buffer[0..<max(count, 0)], as: UTF8.self)
       lock.unlock()
+      sleep(seconds)
       let answer = Array((reply + "\n").utf8)
       _ = write(client, answer, answer.count)
       close(client)
@@ -177,6 +255,28 @@ struct NodControlSocketTests {
     #expect(decoded == .send(.init(text: "hi", delivery: .steer)))
   }
 
+  /// The runtime sends them while a command takes long, so that nobody takes it for gone.
+  @Test
+  func blanksBeforeTheAnswerAreReadOver() async throws {
+    let slow = try serve(reply: "   {\"ok\":true}")
+    try NodControlSocket.send(.checkGoal, to: slow.path)
+    _ = slow.received()
+    let refusal = try serve(reply: "   {\"ok\":false,\"error\":\"no such hunk\"}")
+    #expect(throws: NodControlError.rejected("no such hunk")) {
+      try NodControlSocket.send(.stop, to: refusal.path)
+    }
+    _ = refusal.received()
+    let daemons = try serve(reply: "   {\"ok\":false,\"error\":\"not now\"}")
+    guard
+      case .failure(.refused("not now")) = await NodControlClient.send(
+        .stop, socketPath: daemons.path)
+    else {
+      Issue.record("the daemon did not read the answer")
+      return
+    }
+    _ = daemons.received()
+  }
+
   @Test
   func aRefusalCarriesTheRuntimesError() throws {
     let server = try serve(reply: "{\"ok\":false,\"error\":\"no such hunk\"}")
@@ -184,6 +284,22 @@ struct NodControlSocketTests {
       try NodControlSocket.send(.stop, to: server.path)
     }
     _ = server.received()
+  }
+
+  @Test
+  func theIDGoesAlongAndSilenceIsNoEnd() throws {
+    let id = UUID()
+    let quick = try serve(reply: "{\"ok\":true}")
+    try NodControlSocket.send(.setModel(.init(model: "m")), id: id, to: quick.path)
+    let line = try #require(
+      JSONSerialization.jsonObject(with: Data(quick.received().utf8)) as? [String: Any])
+    #expect(line["commandID"] as? String == id.uuidString)
+    #expect(line["type"] as? String == "setModel")
+    #expect(line["model"] as? String == "m")
+    let silent = try serve(reply: "{\"ok\":true}", after: 7)
+    #expect(throws: NodControlError.unanswered) {
+      try NodControlSocket.send(.stop, to: silent.path)
+    }
   }
 
   @Test

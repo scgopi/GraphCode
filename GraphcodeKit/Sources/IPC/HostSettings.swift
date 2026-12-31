@@ -82,6 +82,8 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public var modelsByLoopType: [String: String]?
   /// The level saved with a model of `modelsByLoopType`. Hosts up to 0.1.94-beta4 skip it.
   public var levelsByLoopType: [String: String]?
+  /// The same for how much it holds. Hosts up to 0.1.94-beta10 skip it.
+  public var contextsByLoopType: [String: String]?
   public var compositeChildModel: String?
   public var goalEvaluatorModel: String?
   public var shell: String?
@@ -90,11 +92,14 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public var editsOutsideWorktree: String?
   public var messagesOtherLoops: String?
   public var spendCapUSD: Double?
+  /// Which of the host's own instruction files count there. Hosts up to 0.1.94-beta10 skip it.
+  public var instructions: [String: String]?
 
   public init(_ settings: NodSettings) {
     let models = settings.choices(for: .copilotSDK)
     modelsByLoopType = models.byLoopType
     levelsByLoopType = settings.savedLevels(on: .copilotSDK)
+    contextsByLoopType = settings.savedContexts(on: .copilotSDK)
     compositeChildModel = models.compositeChild
     goalEvaluatorModel = models.goalEvaluator
     shell = settings.shell.rawValue
@@ -103,6 +108,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree = settings.editsOutsideWorktree.rawValue
     messagesOtherLoops = settings.messagesOtherLoops.rawValue
     spendCapUSD = settings.spendCapUSD
+    instructions = settings.knownInstructions
   }
 
   public init(from decoder: Decoder) throws {
@@ -112,6 +118,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     }
     modelsByLoopType = read(.modelsByLoopType)
     levelsByLoopType = read(.levelsByLoopType)
+    contextsByLoopType = read(.contextsByLoopType)
     compositeChildModel = read(.compositeChildModel)
     goalEvaluatorModel = read(.goalEvaluatorModel)
     shell = read(.shell)
@@ -120,6 +127,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree = read(.editsOutsideWorktree)
     messagesOtherLoops = read(.messagesOtherLoops)
     spendCapUSD = read(.spendCapUSD)
+    instructions = read(.instructions)
   }
 
   /// What a host with these starts `node` on. A fork made here keeps its engine only if a host
@@ -147,6 +155,13 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
       else { continue }
       result.setDefault(model, level: level, on: .copilotSDK, for: loopType)
     }
+    for (loopType, context) in contextsByLoopType ?? [:] {
+      guard let loopType = LoopType(rawValue: loopType), let saved = result.saved(for: loopType),
+        let model = saved.model, let context = NodContext(rawValue: context)
+      else { continue }
+      result.setDefault(
+        model, level: saved.level, context: context, on: .copilotSDK, for: loopType)
+    }
     result.compositeChildModel = compositeChildModel
     result.goalEvaluatorModel = goalEvaluatorModel
     result.shell = shell.flatMap(NodSettings.Ask.init) ?? .ask
@@ -158,6 +173,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     result.messagesOtherLoops =
       messagesOtherLoops.map { NodSettings.MessagePolicy(rawValue: $0) ?? .draftForMe }
       ?? NodSettings().messagesOtherLoops
+    result.instructions = instructions ?? [:]
     result.spendCapUSD = spendCapUSD.map { max(0, $0) } ?? own.spendCapUSD
     return result
   }

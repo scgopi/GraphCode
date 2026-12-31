@@ -33,7 +33,8 @@ afterAll(() => {
 });
 
 describe.skipIf(!fits)("the real Codex brings nothing new", () => {
-  test("to its model", async () => {
+  // Only the newer models have tools for questions and for waiting.
+  test.each([["tools", "gpt-5.6-luna"], ["newer tools", "gpt-6.1-sol"], ["newest tools", "gpt-6.3-astra"]])("to its model: %s", async (what, name) => {
     const model = scriptedModel((_, index) => (index === 0 ? { run: "text(JSON.stringify(ALL_TOOLS.map((tool) => tool.name)))" } : { say: "done" }));
     const at: Surroundings = { isSwitchedOn: () => true, find: () => program, version: async () => programs.codex.tested };
     const engine = new CodexEngine({
@@ -42,7 +43,7 @@ describe.skipIf(!fits)("the real Codex brings nothing new", () => {
       signIn: new LinkedCodexSignIn(folder("nod-person-")),
       args: ["-c", 'model_provider="scripted"', "-c", `model_providers.scripted={name="scripted",base_url="${model.url}",wire_api="responses",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}`],
     });
-    const c = chat(engine, undefined, { model: "gpt-5.6-luna" });
+    const c = chat(engine, undefined, { model: name });
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     await c.runtime.close();
@@ -50,7 +51,7 @@ describe.skipIf(!fits)("the real Codex brings nothing new", () => {
     const nested = /\[(?:\\*"\w+\\*",?)+\]/.exec(JSON.stringify(model.requests.at(-1).input.at(-1)))?.[0].match(/\w+/g) ?? [];
     const direct = model.requests[0].input.flatMap(({ tools = [] }: any) => tools).concat(model.requests[0].tools ?? []);
     const names = direct.flatMap(({ name, tools }: any) => (tools ? tools.map((tool: any) => `${name}.${tool.name}`) : [name]));
-    compare("tools", [...names, ...nested].filter((name) => !name.startsWith("mcp__graphcode__")));
+    compare(what, [...names, ...nested].filter((name) => !name.startsWith("mcp__graphcode__")));
   }, 30_000);
 
   test("switched on in Nod's settings", () => {

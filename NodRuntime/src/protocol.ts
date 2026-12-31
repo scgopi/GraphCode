@@ -40,6 +40,8 @@ export interface NodPlanStep {
   editedByHuman: boolean;
 }
 
+/** How much of a chat the model holds, for models that come in two sizes. */
+export type NodContext = "short" | "long";
 export type NodEffort = "low" | "medium" | "high" | "xhigh" | "max";
 /** `plan` reads only, and proposes steps to approve. */
 export type NodMode = "work" | "plan";
@@ -153,6 +155,8 @@ export type NodEvent =
       costUSD?: number;
       premiumRequests?: number;
       contextUsed: number;
+      /** The smallest context, in tokens, that this chat still fits in as it is. Only where the person can pick a size. */
+      contextNeeds?: number;
       planLeft?: NodPlanLeft[];
     }
   | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[]; version?: number; changes?: string[] }
@@ -189,6 +193,10 @@ export type NodEvent =
   | {
       type: "options";
       model?: string;
+      /** What somebody picked, or "default" while the provider picks. */
+      pickedModel?: string;
+      /** What answered last, as the provider names it. Missing from a pick until its first answer. */
+      answeringModel?: string;
       mode: NodMode;
       /** For apps up to 0.1.94-beta4, which know three levels: see `olderLevel`. */
       effort?: NodEffort;
@@ -199,6 +207,12 @@ export type NodEvent =
       levels?: NodEffort[];
       /** What somebody picked or saved, which this model may not offer. */
       pickedLevel?: NodEffort;
+      /** What this model holds, in tokens, when the provider says so: two are Short and Long. */
+      contextSizes?: number[];
+      /** What somebody picked or saved. Missing means the provider's usual size. */
+      pickedContext?: NodContext;
+      /** Long requests cost more for each token, so the usual size of this model is Short. */
+      longCostsMore?: true;
       commands: string[];
     }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
@@ -223,7 +237,7 @@ export type NodEventRecord = NodEvent & { v: number; seq: number; at: string };
 
 export type NodCommand =
   /** `origin: "timer"` marks a heartbeat; nothing else may claim an origin from outside. */
-  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer" }
+  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer"; openCards?: string[] }
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
@@ -241,10 +255,11 @@ export type NodCommand =
   | { type: "stopHelpers" }
   | { type: "setMode"; mode: NodMode }
   | { type: "setEffort"; effort: NodEffort }
+  | { type: "setContext"; context: NodContext }
   | { type: "holdQueued"; id: string }
   | { type: "editQueued"; id: string; text: string; attachments: NodAttachment[] }
   | { type: "removeQueued"; id: string }
-  | { type: "sendQueuedNow"; id: string }
+  | { type: "sendQueuedNow"; id: string; openCards?: string[] }
   /** Goes back to before `turn` and sends this in place of the message that began it. */
   | { type: "editMessage"; turn: number; text: string; attachments: NodAttachment[] }
   /** Takes back the edits of the newest turn, once it was stopped. */
@@ -269,15 +284,19 @@ export interface NodToolServer {
   isLineOnly?: true;
   /** The person put it away in this chat, and `begin` brings it back. */
   isPutAway?: true;
+  /** With `didNotStart`: Nod did not start it, because the last time it had not answered after 60 seconds. */
+  didHangLastTime?: true;
 }
 
 export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
-export const ADDED_COMMANDS: NodCommand["type"][] = [
-  "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
+export const ADDED_COMMANDS: (NodCommand["type"] | "commandID")[] = [
+  "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
   "startFresh", "forgetPermission", "signInServer", "renew",
+  // No command: this Nod carries out one that is sent again under the same `commandID` only once.
+  "commandID",
 ];
 
 /**
@@ -297,7 +316,14 @@ const modes = new Set(["work", "plan"]);
 const signInSteps = new Set(["begin", "open", "putAway", "start"]);
 /** From the least to the most. */
 export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
+/** From the least to the most. */
+export const contexts: NodContext[] = ["short", "long"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
+
+export function commandID(line: string): string | undefined {
+  const id = (JSON.parse(line) as { commandID?: unknown }).commandID;
+  return typeof id === "string" ? id : undefined;
+}
 
 /**
  * Validates one control-socket line into a command, mirroring `NodCommand`'s Swift decoder:
@@ -332,11 +358,12 @@ export function parseCommand(line: string): NodCommand {
     if (typeof o.turn !== "number" || !Number.isInteger(o.turn)) throw new Error(`${String(o.type)}: missing turn`);
     return o.turn;
   };
+  const openCards = () => (Array.isArray(o.openCards) ? { openCards: o.openCards.map(String) } : {});
   switch (o.type) {
     case "send": {
       const attachments = Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [];
       const delivery = o.delivery === undefined ? "queue" : oneOf<NodDelivery>("delivery", deliveries);
-      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}) };
+      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}), ...openCards() };
     }
     case "stop":
     case "compact":
@@ -366,10 +393,13 @@ export function parseCommand(line: string): NodCommand {
       return { type: "setMode", mode: oneOf<NodMode>("mode", modes) };
     case "setEffort":
       return { type: "setEffort", effort: oneOf<NodEffort>("effort", new Set(efforts)) };
+    case "setContext":
+      return { type: "setContext", context: oneOf<NodContext>("context", new Set(contexts)) };
     case "holdQueued":
     case "removeQueued":
-    case "sendQueuedNow":
       return { type: o.type, id: str("id") };
+    case "sendQueuedNow":
+      return { type: o.type, id: str("id"), ...openCards() };
     case "editQueued":
       return {
         type: "editQueued",

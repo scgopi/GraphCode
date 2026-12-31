@@ -106,7 +106,9 @@ public struct NodCompositePlan: Equatable, Sendable {
 
   /// The brief each child starts from: the whole plan with its own steps marked, and the
   /// planning loop's transcript attached.
-  public func brief(for group: Group, plannedIn sourceNodeID: UUID) -> NodBrief {
+  public func brief(
+    for group: Group, plannedIn sourceNodeID: UUID, context: NodBrief.Context? = nil
+  ) -> NodBrief {
     let mine = Set(group.steps.map(\.id))
     var lines = ["You are one loop of a composite running the plan \"\(title)\".", ""]
     var number = 0
@@ -125,13 +127,14 @@ public struct NodCompositePlan: Equatable, Sendable {
     lines.append("The planning conversation is attached for context.")
     return NodBrief(
       kind: .compositeChild, fromNodeID: sourceNodeID, text: lines.joined(separator: "\n"),
-      attachments: [NodAttachment(kind: .loopTranscript, reference: sourceNodeID.uuidString)])
+      attachments: [NodAttachment(kind: .loopTranscript, reference: sourceNodeID.uuidString)],
+      context: context)
   }
 
   /// The composite to create, plus the brief each child needs written at the path its
   /// lineage names. `briefPath` maps a child's draft id to where its brief will live.
   public func makeComposite(
-    plannedIn source: LoopNode, briefPath: (UUID) -> String
+    plannedIn source: LoopNode, context: NodBrief.Context? = nil, briefPath: (UUID) -> String
   ) -> (draft: NodeDraft, briefs: [(path: String, brief: NodBrief)]) {
     var subGraph = LoopGraph(
       project: ProjectRef(path: "\(compositeTitle)-subgraph", name: compositeTitle))
@@ -139,7 +142,7 @@ public struct NodCompositePlan: Equatable, Sendable {
     for (index, group) in groups.enumerated() {
       let id = UUID()
       let path = briefPath(id)
-      briefs.append((path, brief(for: group, plannedIn: source.id)))
+      briefs.append((path, brief(for: group, plannedIn: source.id, context: context)))
       let goal = group.steps.map { "- \($0.text)" }.joined(separator: "\n")
       subGraph.nodes.append(
         LoopNode(

@@ -165,8 +165,7 @@ public struct DaemonSocketClient: Sendable {
         min(Double(UInt32.max), max(0, (timeout * 1_000).rounded(.up))))
     }
   #else
-    private static func dial() throws -> Int32 {
-      let path = DaemonSocketPath.url.path
+    static func dial(_ path: String = DaemonSocketPath.url.path) throws -> Int32 {
       guard FileManager.default.fileExists(atPath: path) else {
         throw ClientError.daemonNotRunning
       }
@@ -177,6 +176,7 @@ public struct DaemonSocketClient: Sendable {
         let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
       #endif
       guard descriptor >= 0 else { throw ClientError.connectionFailed(errno: errno) }
+      UnixSocketByteStream.armAgainstSIGPIPE(descriptor)
 
       var address = sockaddr_un()
       address.sun_family = sa_family_t(AF_UNIX)

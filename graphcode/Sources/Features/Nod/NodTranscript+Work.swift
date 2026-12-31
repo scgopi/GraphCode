@@ -79,6 +79,18 @@ extension NodTranscript {
     }
   }
 
+  /// What a message sent now can answer.
+  var openAskIDs: [String] {
+    (turns.last?.items ?? []).compactMap {
+      switch $0 {
+      case .permission(let card) where card.isOpen: card.ask.askID
+      case .question(let card) where card.isOpen: card.asked.askID
+      case .conflict(let card) where card.isOpen: card.asked.askID
+      default: nil
+      }
+    }
+  }
+
   /// The card the keyboard answers: the oldest one Nod waits at, else the newest plan.
   var openCard: OpenCard? {
     guard let turn = turns.last else { return nil }
@@ -350,6 +362,24 @@ extension NodTranscript.Turn {
         card.staged.file == first.staged.file
       else { return nil }
       return card
+    }
+  }
+
+  /// Every provider hands a message over after a tool's result, and asks its model again only
+  /// when none of the tools it runs together is left.
+  mutating func readIfStepIsOver() {
+    guard !unread.isEmpty else { return }
+    let isInStep = items.contains { item in
+      if case .tool(let card) = item { return card.result == nil } else { return false }
+    }
+    if !isInStep { unread = [] }
+  }
+
+  /// Edits under review hold back what the person sent.
+  func waitsForReview(_ message: NodEvent.UserMessage) -> Bool {
+    guard isRunning, !message.isFromOthers, unread.contains(message.id) else { return false }
+    return items.contains { item in
+      if case .hunk(let card) = item { return card.decision == nil } else { return false }
     }
   }
 

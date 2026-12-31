@@ -16,6 +16,7 @@ struct NodModelChoiceTests {
   static func answerWithOneSwitchedOff(_ wish: NodWish? = nil) -> NodModelAnswer {
     var answer = desk().answer(wish)
     answer.providers[1].switchedOff = [.init(id: "o-off", name: "O Off")]
+    answer.providers[1].note = NodModelCatalog.onlyAutoNote
     return answer
   }
 

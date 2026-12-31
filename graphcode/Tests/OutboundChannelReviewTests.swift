@@ -139,6 +139,116 @@ struct OutboundChannelReviewTests {
   }
 
   @Test
+  func aLateFrameNeverReachesTheNextOwnerOfTheDescriptor() async throws {
+    let (old, oldPeer) = makeSocketPair()
+    let connection = UUID()
+    let channel = OutboundChannels.openChannel(connectionID: connection, fileDescriptor: old)
+    defer { OutboundChannels.unregister(connectionID: connection)?.detach() }
+    let (next, nextPeer) = makeSocketPair()
+    // Takes the number over in one step, so that no test beside this one can get it.
+    #expect(dup2(next, old) == old)
+    close(next)
+    defer { for descriptor in [old, oldPeer, nextPeer] { close(descriptor) } }
+
+    #expect(OutboundChannels.send(frame("late", bytes: 16), toConnectionID: connection))
+
+    #expect(await eventually { !channel.isAlive })
+    var byte: UInt8 = 0
+    #expect(recv(nextPeer, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN)
+  }
+
+  enum Removal: CaseIterable { case byID, byDescriptor, drained, byConnection }
+
+  @Test(arguments: Removal.allCases, [true, false])
+  func removingAConnectionLeavesTheNextOwnerOfItsDescriptorAlone(
+    removal: Removal, afterALateFrame: Bool
+  ) async throws {
+    let (old, oldPeer) = makeSocketPair()
+    let connection = UUID()
+    let channel: OutboundChannel?
+    var buffered: BufferedUnixSocketConnection?
+    switch removal {
+    case .byID, .drained:
+      channel = OutboundChannels.openChannel(connectionID: connection, fileDescriptor: old)
+    case .byDescriptor: channel = OutboundChannels.openChannel(old)
+    case .byConnection:
+      channel = nil
+      buffered = BufferedUnixSocketConnection(id: connection, fileDescriptor: old)
+    }
+    let (next, nextPeer) = makeSocketPair()
+    #expect(dup2(next, old) == old)
+    close(next)
+    defer { for descriptor in [old, oldPeer, nextPeer] { close(descriptor) } }
+    if afterALateFrame {
+      let late = frame("late", bytes: 16)
+      if removal == .byDescriptor {
+        #expect(OutboundChannels.send(late, to: old))
+      } else {
+        #expect(OutboundChannels.send(late, toConnectionID: connection))
+      }
+      if let channel { #expect(await eventually { !channel.isAlive }) }
+    }
+
+    switch removal {
+    case .byID: OutboundChannels.close(connectionID: connection)
+    case .byDescriptor: OutboundChannels.close(old)
+    case .drained: OutboundChannels.shutdownAndDrain(connectionID: connection)
+    case .byConnection: buffered?.closeDescriptor()
+    }
+
+    #expect(fcntl(old, F_GETFD) != -1, "its number was closed")
+    var byte: UInt8 = 0
+    #expect(recv(nextPeer, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN, "it was shut")
+  }
+
+  private func connection(on descriptor: Int32, byID: Bool) -> (UUID, any DaemonConnection) {
+    let id = UUID()
+    return byID
+      ? (id, BufferedUnixSocketConnection(id: id, fileDescriptor: descriptor))
+      : (id, UnixSocketConnection(id: id, fileDescriptor: descriptor, bufferedWrites: true))
+  }
+
+  @Test(arguments: [true, false])
+  func aConnectionNeverClosesTheChannelThatTookItsDescriptorOver(byID: Bool) async throws {
+    let (old, oldPeer) = makeSocketPair()
+    let (_, gone) = connection(on: old, byID: byID)
+    let (next, nextPeer) = makeSocketPair()
+    #expect(dup2(next, old) == old)
+    close(next)
+    let stranger = OutboundChannels.openChannel(old)
+    defer {
+      OutboundChannels.close(old)
+      for descriptor in [oldPeer, nextPeer] { close(descriptor) }
+    }
+
+    try await gone.close()
+
+    #expect(stranger.isAlive)
+    #expect(fcntl(old, F_GETFD) != -1, "its number was closed")
+  }
+
+  /// `/dev/null`, which looks the same to both owners.
+  @Test(arguments: [true, false])
+  func aConnectionFreesItsDescriptorOnce(byID: Bool) async throws {
+    // A high number, so that no test beside this one gets it in between.
+    let first = open("/dev/null", O_WRONLY)
+    let number = fcntl(first, F_DUPFD, 200)
+    close(first)
+    try #require(number >= 200)
+    let (id, held) = connection(on: number, byID: byID)
+    if byID { OutboundChannels.close(connectionID: id) } else { OutboundChannels.close(number) }
+    #expect(fcntl(number, F_GETFD) == -1)
+    let next = open("/dev/null", O_WRONLY)
+    #expect(dup2(next, number) == number)
+    close(next)
+    defer { close(number) }
+
+    try await held.close()
+
+    #expect(fcntl(number, F_GETFD) != -1, "its number was closed a second time")
+  }
+
+  @Test
   func oneFrameLargerThanTheBudgetIsNotABacklog() throws {
     let (daemon, client) = makeSocketPair()
     let budget = 1024

@@ -10,7 +10,7 @@ import { createGraphcodeTools, type ProposedPlan } from "../src/mcp";
 import { claudeGraphcodeTools } from "../src/mcpServers";
 import { PermissionGate } from "../src/permissions";
 import { PresenceReporter } from "../src/presence";
-import type { NodAttachment, NodEvent, NodEventRecord } from "../src/protocol";
+import { parseCommand, type NodAttachment, type NodEvent, type NodEventRecord } from "../src/protocol";
 import { NodRuntime, type RuntimeOptions } from "../src/runtime";
 import { defaultSettings } from "../src/settings";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
@@ -169,6 +169,84 @@ describe("questions", () => {
     expect(all("permissionResolved")).toMatchObject([{ askID, decision: "deny", inChat: true }]);
     expect(steer).toBe("The human steered while you worked: yes, run it");
     expect(runtime.handle({ type: "resolvePermission", askID, decision: "alwaysAllow" })).rejects.toThrow("Your message came first");
+  });
+
+  test("the person is still waited for when only one of two cards is answered", async () => {
+    const { runtime, all, labels, presence } = chat(new FakeEngine([async (cb) => {
+      const answer = cb.askQuestions(questions);
+      await cb.authorize({ intent: { kind: "shell", command: "make" } });
+      await answer;
+      return { lastMessage: "" };
+    }]));
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 1);
+    await runtime.handle({ type: "resolvePermission", askID: all("permissionAsked")[0]!.askID, decision: "deny" });
+    await presence.flush();
+    expect(labels.filter((label) => label.startsWith("presence=")).at(-1)).toBe("presence=awaitingInput");
+    await runtime.stop();
+  });
+
+  test.each(["askQuestions", "authorize"] as const)("a message that was sent before the card was on screen is an ordinary one: %s", async (kind) => {
+    let answer: unknown;
+    const steers: (string | undefined)[] = [];
+    const ask: TurnScript = async (cb) => {
+      answer = await (kind === "askQuestions" ? cb.askQuestions(questions) : cb.authorize({ intent: { kind: "shell", command: "make" } }));
+      steers.push(cb.takeSteer());
+      return { lastMessage: "" };
+    };
+    const { runtime, all } = chat(new FakeEngine([ask, ask]));
+    const [asked, resolved] = kind === "askQuestions" ? (["questionAsked", "questionResolved"] as const) : (["permissionAsked", "permissionResolved"] as const);
+    await runtime.start("go");
+    await until(() => all(asked).length === 1);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "and tabs", delivery: "steer", openCards: [] })));
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "not yours", delivery: "steer", openCards: ["other"] })));
+    await Bun.sleep(20);
+    expect([answer, all(resolved)]).toEqual([undefined, []]);
+    const { askID } = all(asked)[0]!;
+    if (kind === "askQuestions") await runtime.handle({ type: "answerQuestion", askID, answers: [{ questionID: "1", choices: ["A"] }] });
+    else await runtime.handle({ type: "resolvePermission", askID, decision: "allowOnce" });
+    await runtime.whenIdle();
+    expect(steers).toEqual(["The human steered while you worked: and tabs\n\nnot yours"]);
+
+    runtime.send("again", "steer");
+    await until(() => all(asked).length === 2);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "yes", delivery: "steer", openCards: [all(asked)[1]!.askID] })));
+    await runtime.whenIdle();
+    expect(all(resolved)).toMatchObject([{ askID }, { askID: all(asked)[1]!.askID, inChat: true }]);
+  });
+
+  test("of two cards a message closes the one that was on screen", async () => {
+    const answers: unknown[] = [];
+    const { runtime, all, labels, presence } = chat(new FakeEngine([async (cb) => {
+      const shell = (command: string) => cb.authorize({ intent: { kind: "shell", command } }).then((answer) => answers.push(answer));
+      await Promise.all([shell("make"), shell("make test")]);
+      return { lastMessage: "" };
+    }]));
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 2);
+    const [first, second] = all("permissionAsked");
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "no", delivery: "steer", openCards: [first!.askID] })));
+    await Bun.sleep(20);
+    expect(all("permissionResolved")).toMatchObject([{ askID: first!.askID, inChat: true }]);
+    await presence.flush();
+    expect(labels.filter((label) => label.startsWith("presence=")).at(-1)).toBe("presence=awaitingInput");
+    await runtime.handle({ type: "resolvePermission", askID: second!.askID, decision: "deny" });
+    await runtime.whenIdle();
+    expect(answers).toHaveLength(2);
+  });
+
+  test("a message in the queue that is sent now answers only what was on screen", async () => {
+    const { runtime, all } = chat(new FakeEngine([async (cb) => (await cb.askQuestions(questions), { lastMessage: "" })]));
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    for (const text of ["one", "two"]) runtime.send(text, "queue");
+    const [one, two] = all("userMessage").slice(-2);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "sendQueuedNow", id: one!.id, openCards: [] })));
+    await Bun.sleep(20);
+    expect(all("questionResolved")).toEqual([]);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "sendQueuedNow", id: two!.id })));
+    await runtime.whenIdle();
+    expect(all("questionResolved")).toMatchObject([{ answers: inWords("two"), inChat: true }]);
   });
 
   test("a message to an open plan says that the plan is not approved, and mail does not", async () => {

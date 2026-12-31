@@ -223,7 +223,9 @@ struct NodMessageEditingTests {
     await store.send(.returnPressed)
     await store.finish()
     #expect(
-      sent.value == [.send(.init(text: "/Users/me/pic.png look at this", delivery: .steer))])
+      sent.value == [
+        .send(.init(text: "/Users/me/pic.png look at this", delivery: .steer, openCards: []))
+      ])
   }
 
   @Test
@@ -236,7 +238,8 @@ struct NodMessageEditingTests {
     await store.finish()
     #expect(
       sent.value == [
-        .setMode(.init(mode: .plan)), .send(.init(text: "Move the cap", delivery: .steer)),
+        .setMode(.init(mode: .plan)),
+        .send(.init(text: "Move the cap", delivery: .steer, openCards: [])),
       ])
     #expect(store.state.draft == "")
   }
@@ -257,7 +260,7 @@ struct NodMessageEditingTests {
     func make() -> TestStoreOf<NodChatFeature> {
       store(Self.threeTurns()) {
         $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-        $0.nodSettings.chooseEngine = { engine, _, _, _ in chosen.withValue { $0.append(engine) } }
+        $0.nodSettings.chooseEngine = { pick, _ in chosen.withValue { $0.append(pick.engine) } }
       }
     }
     let ready = make()

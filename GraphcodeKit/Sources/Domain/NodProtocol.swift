@@ -20,6 +20,8 @@ public enum NodProtocol {
   /// outside any project.
   public static let nodeIDVariable = "NOD_NODE_ID"
   public static let projectPathVariable = "NOD_PROJECT_PATH"
+  /// The `NodContext` a new chat starts with. A flag would keep an older runtime from starting.
+  public static let contextVariable = "NOD_CONTEXT"
   public static let eventsFileName = "events.jsonl"
   public static let controlSocketName = "control.sock"
   public static let conversationFileName = "conversation.json"
@@ -49,6 +51,16 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
 
   /// Runs a program the person installed and signed in to, rather than one Nod ships.
   public var isInstalledProgram: Bool { [.codex, .openCode, .antigravity].contains(self) }
+
+  /// What its models start with where they have two sizes, unless `NodModel.longCostsMore`.
+  /// `usualContext` in NodRuntime says the same.
+  public var usualContext: NodContext? {
+    switch self {
+    case .claudeAgentSDK: return .long
+    case .copilotSDK: return .short
+    case .codex, .openCode, .antigravity: return nil
+    }
+  }
 
   /// Answers only what is asked in a chat, so titles, commit messages and goal checks go
   /// to another provider.
@@ -184,16 +196,29 @@ public struct NodBrief: Codable, Equatable, Sendable {
     }
   }
 
+  /// What somebody picked in the chat this came from. It means nothing on another provider.
+  public struct Context: Codable, Equatable, Sendable {
+    public var engine: NodEngine
+    public var size: NodContext
+
+    public init?(engine: NodEngine, size: NodContext?) {
+      guard let size else { return nil }
+      self.engine = engine
+      self.size = size
+    }
+  }
+
   public var v: Int
   public var kind: Kind
   public var fromNodeID: UUID
   public var text: String
   public var attachments: [NodAttachment]
   public var fork: ForkPoint?
+  public var context: Context?
 
   public init(
     kind: Kind, fromNodeID: UUID, text: String, attachments: [NodAttachment] = [],
-    fork: ForkPoint? = nil
+    fork: ForkPoint? = nil, context: Context? = nil
   ) {
     self.v = NodProtocol.version
     self.kind = kind
@@ -201,6 +226,7 @@ public struct NodBrief: Codable, Equatable, Sendable {
     self.text = text
     self.attachments = attachments
     self.fork = fork
+    self.context = context
   }
 }
 
@@ -222,6 +248,11 @@ public enum NodEffort: String, Codable, CaseIterable, Comparable, Sendable {
 
   /// What 0.1.94-beta2 to beta4 can read of it. They drop a whole record over a new level.
   var older: NodEffort { min(self, .high) }
+}
+
+/// How much of the chat the model holds at once, where a provider lets somebody choose.
+public enum NodContext: String, Codable, CaseIterable, Sendable {
+  case short, long
 }
 
 /// `plan` reads and proposes; nothing is changed until a plan is approved.
@@ -538,6 +569,8 @@ public enum NodEvent: Equatable, Sendable {
     public var premiumRequests: Int?
     /// 0…1 of the model's context window in use.
     public var contextUsed: Double
+    /// The smallest size, in tokens, that holds the chat without summing it up first.
+    public var contextNeeds: Int?
     /// What is left of the person's plan, from an engine that tells.
     public var planLeft: [PlanLeft]?
   }
@@ -658,6 +691,11 @@ public enum NodEvent: Equatable, Sendable {
   public struct Options: Codable, Equatable, Sendable {
     /// What the chat runs on now. Not said by a runtime up to 0.1.94-beta3.
     public var model: String?
+    /// What somebody picked, or "default" while the provider picks. Not said by a runtime up to
+    /// 0.1.94-beta10, and neither is `answeringModel`.
+    public var pickedModel: String?
+    /// What answered last, as the provider names it.
+    public var answeringModel: String?
     public var mode: NodMode
     /// What the model thinks on now.
     public var level: NodEffort?
@@ -665,10 +703,17 @@ public enum NodEvent: Equatable, Sendable {
     public var levels: [NodEffort]
     /// What somebody picked or saved, which this model may not offer.
     public var pickedLevel: NodEffort?
+    /// In tokens, the smallest first. `nil` when nobody has said, or there is no choice.
+    public var contextSizes: [Int]?
+    public var pickedContext: NodContext?
+    /// The usual size of this model is Short, whatever its provider's is.
+    public var longCostsMore: Bool
     public var commands: [String]
 
     private enum CodingKeys: String, CodingKey {
-      case model, mode, effort, efforts, level, levels, pickedLevel, commands
+      case model, pickedModel, answeringModel, mode, effort, efforts, level, levels, pickedLevel,
+        commands
+      case contextSizes, pickedContext, longCostsMore
     }
 
     /// A level only a newer runtime knows is left out, and the rest of the line still counts.
@@ -682,23 +727,34 @@ public enum NodEvent: Equatable, Sendable {
           .compactMap(NodEffort.init)
       }
       model = try container.decodeIfPresent(String.self, forKey: .model)
+      pickedModel = try container.decodeIfPresent(String.self, forKey: .pickedModel)
+      answeringModel = try container.decodeIfPresent(String.self, forKey: .answeringModel)
       mode = try container.decode(NodMode.self, forKey: .mode)
       level = named(.level) ?? named(.effort)
       levels = all(.levels) ?? all(.efforts) ?? []
       // A runtime that says no `level` names one in `effort` only when it was picked.
       pickedLevel = named(.pickedLevel) ?? (container.contains(.level) ? nil : named(.effort))
+      contextSizes = try? container.decodeIfPresent([Int].self, forKey: .contextSizes)
+      pickedContext = (try? container.decodeIfPresent(String.self, forKey: .pickedContext))
+        .flatMap(NodContext.init)
+      longCostsMore = (try? container.decodeIfPresent(Bool.self, forKey: .longCostsMore)) ?? false
       commands = try container.decode([String].self, forKey: .commands)
     }
 
     public func encode(to encoder: Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
       try container.encodeIfPresent(model, forKey: .model)
+      try container.encodeIfPresent(pickedModel, forKey: .pickedModel)
+      try container.encodeIfPresent(answeringModel, forKey: .answeringModel)
       try container.encode(mode, forKey: .mode)
       try container.encodeIfPresent(level?.older, forKey: .effort)
       try container.encode(levels.filter { $0 <= .high }, forKey: .efforts)
       try container.encodeIfPresent(level, forKey: .level)
       try container.encode(levels, forKey: .levels)
       try container.encodeIfPresent(pickedLevel, forKey: .pickedLevel)
+      try container.encodeIfPresent(contextSizes, forKey: .contextSizes)
+      try container.encodeIfPresent(pickedContext, forKey: .pickedContext)
+      if longCostsMore { try container.encode(true, forKey: .longCostsMore) }
       try container.encode(commands, forKey: .commands)
     }
   }
@@ -831,10 +887,13 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
   public var isLineOnly: Bool?
   /// The person put it away in this chat, and can take that back.
   public var isPutAway: Bool?
+  /// With `didNotStart`: it was not tried this time.
+  public var didHangLastTime: Bool?
 
   public init(
     id: String, name: String? = nil, host: String? = nil, from: String? = nil, state: State,
-    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil
+    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil,
+    didHangLastTime: Bool? = nil
   ) {
     self.id = id
     self.name = name
@@ -844,6 +903,7 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
     self.pageHost = pageHost
     self.isLineOnly = isLineOnly
     self.isPutAway = isPutAway
+    self.didHangLastTime = didHangLastTime
   }
 }
 
@@ -870,15 +930,19 @@ public enum NodCommand: Equatable, Sendable {
     /// `.timer` for a heartbeat, so the runtime keeps at most one of them waiting. Runtimes
     /// that know no origin ignore it.
     public var origin: NodTurnOrigin?
+    /// The asks that were on screen. A message answers no other. A runtime that is not told, and
+    /// one that does not know it, takes every open one as seen.
+    public var openCards: [String]?
 
     public init(
       text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = [],
-      origin: NodTurnOrigin? = nil
+      origin: NodTurnOrigin? = nil, openCards: [String]? = nil
     ) {
       self.text = text
       self.delivery = delivery
       self.attachments = attachments
       self.origin = origin
+      self.openCards = openCards
     }
   }
 
@@ -1001,6 +1065,14 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct SetContext: Codable, Equatable, Sendable {
+    public var context: NodContext
+
+    public init(context: NodContext) {
+      self.context = context
+    }
+  }
+
   public struct EditQueued: Codable, Equatable, Sendable {
     public var id: String
     public var text: String
@@ -1015,9 +1087,12 @@ public enum NodCommand: Equatable, Sendable {
 
   public struct Queued: Codable, Equatable, Sendable {
     public var id: String
+    /// As in `Send`, for `sendQueuedNow`.
+    public var openCards: [String]?
 
-    public init(id: String) {
+    public init(id: String, openCards: [String]? = nil) {
       self.id = id
+      self.openCards = openCards
     }
   }
 
@@ -1086,6 +1161,7 @@ public enum NodCommand: Equatable, Sendable {
   case resolveConflict(ResolveConflict)
   case setMode(SetMode)
   case setEffort(SetEffort)
+  case setContext(SetContext)
   case editQueued(EditQueued)
   case holdQueued(Queued)
   case removeQueued(Queued)

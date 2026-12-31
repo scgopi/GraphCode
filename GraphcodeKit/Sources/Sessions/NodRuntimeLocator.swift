@@ -155,14 +155,16 @@ public enum NodRuntimeLocator {
   }
 
   /// The session's environment: its state directory, which node it is, and its project.
-  public static func environment(forNodeID nodeID: UUID, projectPath: String? = nil)
-    -> [String: String]
-  {
+  public static func environment(
+    forNodeID nodeID: UUID, projectPath: String? = nil, context: NodContext? = nil
+  ) -> [String: String] {
     var environment = [
       NodProtocol.stateDirectoryVariable: stateDirectory(forNodeID: nodeID).path,
       NodProtocol.nodeIDVariable: nodeID.uuidString,
     ]
     environment[NodProtocol.projectPathVariable] = projectPath
+    // Always set, or a loop started from inside another one would get that one's size.
+    environment[NodProtocol.contextVariable] = context?.rawValue ?? ""
     return environment
   }
 

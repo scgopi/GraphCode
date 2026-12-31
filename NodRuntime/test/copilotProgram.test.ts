@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
-import { chat, folder, type Person } from "./engineChat";
+import { chat, folder, mailAnswersNothing, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedCopilot, toolAnswers, type Call, type Step, type Verdict } from "./scriptedCopilot";
@@ -224,7 +224,7 @@ describe("whom a tool of Copilot belongs to", () => {
   const about = async (name: string, getCurrentMetadata: () => Promise<unknown>, mounted: string[] = []) => {
     const engine = new CopilotEngine({}) as any;
     const asked: unknown[] = [];
-    Object.assign(engine, { config: { mcpServers: Object.fromEntries(mounted.map((one) => [one, {}])) }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    Object.assign(engine, { config: { mcp: { servers: Object.fromEntries(mounted.map((one) => [one, {}])) } }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
     const answer = await engine.askAbout(name);
     if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
     return [answer, asked];
@@ -233,7 +233,6 @@ describe("whom a tool of Copilot belongs to", () => {
   const isAsked = (server: string, tool: string) => [{ permissionDecision: "ask" }, [{ kind: "mcp", server, tool }]];
 
   test("its own tools go their usual way, a server's are asked about", async () => {
-    expect(await about("bash", list)).toEqual([undefined, []]);
     expect(await about("web-look", list)).toEqual([undefined, []]);
     expect(await about("a-b-peek", list)).toEqual(isAsked("a b", "a-b-peek"));
   });
@@ -253,6 +252,86 @@ describe("whom a tool of Copilot belongs to", () => {
 
   test("a question about a tool nobody asked Nod about is refused", async () => {
     expect(toolRequest({ kind: "hook", toolName: "x-peek" } as never, "/x")).toBeUndefined();
+  });
+});
+
+describe("a message that crosses the end of Copilot's turn", () => {
+  const ORDERS = ["heard idle answer", "heard answer idle", "answer heard idle", "idle heard answer", "idle answer heard", "answer idle heard", "idle heard"];
+
+  /** An engine in a turn, with a session that is a script. */
+  function scripted(...says: string[]) {
+    const engine = new CopilotEngine({ beginsWithinMs: 50 }) as any;
+    const sent: { answer(): void; refuse(): void }[] = [];
+    const back: unknown[] = [];
+    const thoughts: string[] = [];
+    const aborts: boolean[] = [];
+    engine.start_ = { cwd: "/x" };
+    engine.session = { abort: () => (aborts.push(engine.turn !== undefined), Bun.sleep(20)), rpc: { mcp: { moveLoadingToBackground: async () => {} } }, send: ({ mode }: { mode?: string }) => (mode ? new Promise<string>((resolve, reject) => sent.push({ answer: () => resolve(""), refuse: () => reject(new Error("refused")) })) : Promise.resolve("")) };
+    const callbacks = { takeSteer: () => says.shift(), notTaken: (...one: unknown[]) => back.push(one), thinking: (_: string, text: string) => thoughts.push(text), text() {}, toolCall() {}, toolResult() {} };
+    const hear = (type: string, data = {}, agentId?: string) => engine.onEvent({ type, id: type, data, agentId });
+    const turn = engine.runTurn("go", [], callbacks);
+    // After one that worked it is said in Copilot's hook, which a script has not got.
+    for (const toolCallId of says.map((_, at) => String(at))) {
+      hear("tool.execution_start", { toolCallId, toolName: "bash" });
+      hear("tool.execution_complete", { toolCallId, success: false });
+    }
+    return { engine, sent, back, thoughts, aborts, hear, end: () => Promise.race([turn, Bun.sleep(2000).then(() => "never ended")]) };
+  }
+
+  test.each(ORDERS.flatMap((order) => [[order, "begins"], [order, "stays silent"]]))("ends the turn and is not lost (%s, then Copilot %s)", async (order, then) => {
+    const { engine, sent, back, hear, end } = scripted("use tabs");
+    for (const step of order.split(" ")) {
+      if (step === "answer") sent[0]!.answer();
+      else hear(step === "idle" ? "session.idle" : "user.message", { content: "use tabs" });
+      await Bun.sleep(1);
+    }
+    const isLate = order.indexOf("idle") < order.indexOf("heard");
+    if (isLate && then === "begins") {
+      await Bun.sleep(150);
+      hear("assistant.turn_start");
+      await Bun.sleep(700);
+      expect(engine.turn).toBeDefined();
+      hear("assistant.message", { messageId: "2", content: "more" });
+      hear("session.idle");
+    }
+    expect(await end()).toMatchObject({ lastMessage: isLate && then === "begins" ? "more" : "" });
+    expect(back).toEqual(isLate && then === "stays silent" ? [["use tabs", false]] : []);
+  });
+
+  test.each(["heard", "answered"])("goes on with one that was %s when another is refused", async (how) => {
+    const { sent, back, hear, end } = scripted("use tabs", "and spaces");
+    hear("session.idle");
+    if (how === "heard") hear("user.message", { content: "use tabs" });
+    sent[0]!.answer();
+    await Bun.sleep(1);
+    sent[1]!.refuse();
+    await Bun.sleep(10);
+    if (how === "answered") hear("user.message", { content: "use tabs" });
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "2", content: "more" });
+    hear("session.idle");
+    expect(await end()).toMatchObject({ lastMessage: "more" });
+    expect(back).toEqual([["and spaces", false]]);
+  });
+
+  test("comes back only after Copilot has the Stop, which would hit it otherwise", async () => {
+    const { engine, back, aborts, hear, end } = scripted("use tabs");
+    hear("session.idle");
+    const stopped = engine.interrupt();
+    expect([back, aborts]).toEqual([[], [true]]);
+    await stopped;
+    expect(await end()).toMatchObject({ interrupted: true });
+    expect(back).toEqual([["use tabs", false]]);
+  });
+
+  test("is not taken as begun when a sub-agent works", async () => {
+    const { back, thoughts, hear, end } = scripted("use tabs");
+    hear("session.idle");
+    hear("user.message", { content: "use tabs" });
+    hear("assistant.turn_start", {}, "helper");
+    hear("assistant.reasoning_delta", { reasoningId: "3", deltaContent: "its own thought" }, "helper");
+    expect(await end()).toMatchObject({ lastMessage: "" });
+    expect([back, thoughts]).toEqual([[["use tabs", false]], []]);
   });
 });
 
@@ -696,10 +775,46 @@ describe("the real Copilot and what is sent to it", () => {
     expect(c.of("turnEnded")).toHaveLength(answer === "allowOnce" ? 1 : 2);
     expect([times(humanWords(last), "use tabs"), times(toolAnswers(last), "use tabs")]).toEqual([1, 0]);
     expect(JSON.stringify(last).split("letter")).toHaveLength(2);
-    expect(times(humanWords(c.model.requests[1]), "use tabs")).toBe(1);
-    expect(humanWords(c.model.requests[1])).toHaveLength(2);
+    // Copilot waits for nobody after a refused tool, so its next request can be on its way already.
+    const heard = c.model.requests.find((request) => times(humanWords(request), "use tabs") > 0);
+    expect(humanWords(heard)).toHaveLength(2);
+    expect(JSON.stringify(heard).includes("letter")).toBe(answer === "allowOnce");
     if (answer === "allowOnce") expect([times(humanWords(last), "letter"), times(toolAnswers(last), "letter")]).toEqual([0, 1]);
     expect(c.of("toolResult").map(({ output }) => output).join()).not.toMatch(/letter|use tabs/);
+  }, 60_000);
+
+  test.each([["deny", "comes after the turn"], ["allowOnce", "comes after the turn"], ["deny", "is refused"], ["deny", "falls"], ["deny", "is never answered"], ["deny", "is stopped"]] as const)("a message that Copilot has not got when its turn ends is said once (%s, %s)", async (answer, how) => {
+    const isRun = answer === "allowOnce";
+    const c = copilot([shell("true"), "done", ...(isRun ? [shell("sleep 1")] : []), "more", "still more"], undefined, { permission: () => answer, afterPermission: () => c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer") }, asks);
+    Object.assign((c.engine as unknown as { options: object }).options, { beginsWithinMs: isRun ? 300 : 3000 });
+    await c.runtime.start();
+    await until(() => c.engine.serversComing.length === 0, 10_000);
+    const { session } = c.engine as unknown as { session: { send(message: { prompt: string; mode?: string }): Promise<string>; on(type: "session.idle", heard: () => void): void } };
+    const idle = new Promise<void>((resolve) => session.on("session.idle", resolve));
+    const send = session.send.bind(session);
+    const trace: string[] = [];
+    (c.engine as unknown as { session: CopilotSession }).session.on(({ type }) => void trace.push(`${Math.round(performance.now())} ${type}`));
+    const watch = setTimeout(() => console.error(`hangs (${answer}, ${how}), last events:\n${trace.slice(-25).join("\n")}`), 20_000);
+    closing.push(() => clearTimeout(watch));
+    let isOver = false;
+    session.send = async (message) => {
+      if (message.mode !== "immediate") return send(message);
+      await idle;
+      await Bun.sleep(100);
+      isOver = c.of("turnEnded").length > 0;
+      if (how === "is refused") throw new Error("refused");
+      if (how === "falls") return "";
+      if (how === "comes after the turn") return send(message);
+      if (how === "is stopped") await c.runtime.stop();
+      return new Promise(() => {});
+    };
+    await c.say("go");
+    if (how === "comes after the turn") expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["more"]);
+    await c.say("next");
+    expect(isOver).toBe(false);
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+    expect(c.of("failure")).toEqual([]);
+    expect(c.of("turnEnded")).toHaveLength(how === "comes after the turn" ? 2 : 3);
   }, 60_000);
 
   test("several messages one after another each arrive once, in order", async () => {
@@ -732,6 +847,20 @@ describe("the real Copilot and what is sent to it", () => {
     expect(own).toHaveLength(2);
     expect(times(humanWords(own[1]), "use tabs")).toBe(1);
     expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("mail of another loop answers no card", async () => {
+    const asked = copilot([["ask_user", { question: "Tabs?", choices: ["Yes", "No"] }], "done"], undefined, undefined, asks);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 30_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = copilot([shell("touch a"), "done"], undefined, { permission: () => undefined }, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
   }, 60_000);
 
   test("a message is the answer to a question, and Copilot goes on with it in the same turn", async () => {

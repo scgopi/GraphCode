@@ -68,10 +68,14 @@ struct NodEngineOffersTests {
     func read(_ name: String) -> String? {
       try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
     }
-    try await choose(.codex, "gpt-5.6-luna", .max, directory)
+    try await choose(NodPick(engine: .codex, model: "gpt-5.6-luna", level: .max), directory)
     #expect(read("engine") == "codex" && read("engine-model") == "gpt-5.6-luna")
     #expect(read("engine-level") == "max")
-    try await choose(.copilotSDK, nil, nil, directory)
+    let long = NodPick(engine: .copilotSDK, model: "gpt-6-sol", context: .long)
+    try await choose(long, directory)
+    #expect(read("engine-context") == "long")
+    try await choose(NodPick(engine: .copilotSDK, model: nil), directory)
+    #expect(read("engine-context") == nil)
     #expect(read("engine") == "copilot" && read("engine-model") == nil)
     #expect(read("engine-level") == nil)
   }
@@ -84,8 +88,8 @@ struct NodEngineOffersTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-      $0.nodSettings.chooseEngine = { engine, model, _, _ in
-        chosen.withValue { $0.append("\(engine.rawValue) \(model ?? "-")") }
+      $0.nodSettings.chooseEngine = { pick, _ in
+        chosen.withValue { $0.append("\(pick.engine.rawValue) \(pick.model ?? "-")") }
       }
     }
     store.exhaustivity = .off

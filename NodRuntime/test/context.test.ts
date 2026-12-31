@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { chat, folder } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -15,13 +16,16 @@ afterEach(async () => {
 const isSummary = (request: any) => JSON.stringify(request.messages.at(-1)).includes("<summary>");
 const isHelper = (request: any) => !JSON.stringify(request.messages).includes("MAIN");
 
+/** The last Haiku whose window is 200,000 tokens. */
+const SMALL = "claude-haiku-4-5-20251001";
+
 describe("how full a Claude chat is", () => {
-  async function claude(model: string, answer: (request: any) => Step) {
+  async function claude(model: string, answer: (request: any) => Step | Promise<Step>, engine: Partial<ConstructorParameters<typeof ClaudeEngine>[0]> = {}) {
     const scripted = scriptedClaude((request) => (isSummary(request) ? { say: "<summary>S</summary>", tokens: { input: 5000 } } : answer(request)));
     closing.push(scripted.stop);
     const configDir = folder("nod-claude-");
     const begin = async (options: Parameters<typeof chat>[2] = {}) => {
-      const c = chat(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: scripted.url }), undefined, { model, ...options });
+      const c = chat(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: scripted.url, ...engine }), undefined, { model, ...options });
       closing.push(() => c.runtime.close());
       await c.runtime.start();
       return c;
@@ -41,8 +45,34 @@ describe("how full a Claude chat is", () => {
     expect(Math.max(...used(second))).toBeCloseTo(0.25, 2);
   });
 
+  test("is not said to be more than it is while Claude Code has not told the window, and right once it has, however late", async () => {
+    const told = Promise.withResolvers<void>();
+    const late = (options: Parameters<typeof query>[0]) => {
+      const q = query(options);
+      const ask = q.getContextUsage.bind(q);
+      return Object.assign(q, { getContextUsage: async (detail: Parameters<typeof ask>[0]) => (await told.promise, ask(detail)) });
+    };
+    let [step, before, isRight] = [0, [] as number[], false];
+    const { c } = await claude("sonnet", async () => {
+      step += 1;
+      if (step === 2) {
+        await until(() => used(c).length > 0);
+        await Bun.sleep(200);
+        before = used(c);
+        told.resolve();
+      }
+      if (step === 3) isRight = await until(() => Math.abs(used(c).at(-1)! - 0.25) < 0.005).then(() => true, () => false);
+      return { ...(step < 3 ? { call: [["Read", { file_path: c.path("a.txt") }]] } : { say: "ok" }), tokens: { input: 250_000 } } as Step;
+    }, { query: late, mostWaitMs: 100 });
+    await Bun.write(c.path("a.txt"), "a");
+    await c.say("MAIN one");
+    expect(before).toEqual([0]);
+    expect(isRight).toBe(true);
+    expect(Math.max(...used(c))).toBeCloseTo(0.25, 2);
+  });
+
   test("is measured against the window of a model that was just chosen", async () => {
-    const { c } = await claude("haiku", () => ({ say: "ok", tokens: { input: 150_000 } }));
+    const { c } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 150_000 } }));
     await c.say("MAIN one");
     expect(used(c).at(-1)).toBeCloseTo(0.75, 2);
     await c.runtime.handle({ type: "setModel", model: "sonnet" });
@@ -67,8 +97,22 @@ describe("how full a Claude chat is", () => {
     expect(Math.max(...used(c))).toBeCloseTo(0.25, 2);
   });
 
+  test("goes far past 400,000 tokens before Claude Code shortens it", async () => {
+    let input = 100;
+    const { c, summaries } = await claude("sonnet", () => ({ say: "ok", tokens: { input } }));
+    await c.say("MAIN one");
+    input = 700_000;
+    await c.say("MAIN two");
+    await c.say("MAIN three");
+    expect(summaries()).toBe(0);
+    expect(used(c).at(-1)).toBeCloseTo(0.7, 2);
+    input = 990_000;
+    await c.say("MAIN four");
+    expect(summaries()).toBe(1);
+  });
+
   test("is right at once after it was shortened", async () => {
-    const { c, summaries } = await claude("haiku", () => ({ say: "ok", tokens: { input: 194_000 } }));
+    const { c, summaries } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 194_000 } }));
     await c.say("MAIN one");
     expect(summaries()).toBe(1);
     expect(c.of("compacted")).toHaveLength(1);

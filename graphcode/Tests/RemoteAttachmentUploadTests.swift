@@ -242,6 +242,27 @@ struct RemoteAttachmentUploadTests {
     #expect(recorded.value.first?.standardInput == awkwardBytes)
   }
 
+  /// Stands in for `ssh` to a host that refuses at once, with the image still in the pipe.
+  private struct RefusingHost: ProcessRunner {
+    func run(_ request: ProcessRequest, timeout: Duration?) async throws -> ProcessResult {
+      var request = request
+      request.executable = URL(fileURLWithPath: "/bin/sh")
+      request.arguments = ["-c", "echo 'ssh: connect to host: refused' >&2; exit 255"]
+      return try await FoundationProcessRunner().run(request, timeout: timeout)
+    }
+  }
+
+  @Test
+  func anImageForAHostThatRefusesIsReportedAsNotCopied() async {
+    await #expect(
+      throws: RemoteAttachmentUploadError.unreachable("ssh: connect to host: refused")
+    ) {
+      try await RemoteAttachmentUpload.upload(
+        Data(count: 3_000_000), fileName: "paste-1.png", projectPath: sshProject,
+        nodeID: nodeID, runner: RefusingHost())
+    }
+  }
+
   @Test
   func everyRemoteLaunchGrantsTheNodesMemoryDirectory() {
     let node = LoopNode(id: nodeID, title: "Fix", loopType: .turnBased)

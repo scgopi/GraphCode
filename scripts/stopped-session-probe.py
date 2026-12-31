@@ -3,7 +3,8 @@
 
 Three loops per world: one session stops after it took the text and goes on 3 s later, one
 stops there for longer than the daemon tries, one is stopped from the beginning. A message must
-be typed once, or kept in the loop's memory, never lost and never typed twice.
+be typed once, when the session answers again if need be, or be kept in the loop's memory. It is
+never lost and never typed twice.
 
 usage: stopped-session-probe.py <graphcoded> <graphcode> <zmx> [--ssh]
 
@@ -30,8 +31,10 @@ WARNING = "may already have been typed"
 failures = 0
 
 AGENT = """#!/usr/bin/env python3
-import os, sys, tty
+import os, subprocess, tty
 tty.setraw(0)
+# As Claude Code's own hook says it. What waited is typed only into a session that is ready.
+subprocess.run(["zmx", "set", os.environ["ZMX_SESSION"], "presence=idle"], capture_output=True)
 path = os.path.join(%r, "typed-" + os.environ["ZMX_SESSION"])
 with open(path, "ab", buffering=0) as typed:
     while data := os.read(0, 65536):
@@ -206,10 +209,14 @@ def never_answers(world, loops):
     loop, session, owner = loops
     world.pause(owner)
     world.run(cli_binary, "node", "send", world.project, loop, "mark-never-end")
-    until(75, lambda: world.log(loop))
+    held = until(75, lambda: world.log(loop))
+    check(f"{world.label}: a message for a session that does not answer waits",
+          bool(held) and "event=send-held" in held[-1] and not world.typed(session),
+          held[-1].split(" event=")[-1] if held else "no outcome in the log")
     world.pause(owner, stop=False)
-    judge(world, "a message for a session that never answered is kept", loop, session,
-          "mark-never-end", "send-staged", 0, False, lambda memory: len(memory) == 1)
+    until(75, lambda: "event=send-typed" in world.log(loop)[-1])
+    judge(world, "it is typed once when the session answers again", loop, session,
+          "mark-never-end", "send-typed", 1, True, lambda memory: not memory)
 
 
 def probe(world):

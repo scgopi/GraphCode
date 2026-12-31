@@ -56,6 +56,7 @@ interface Running {
 
 export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
+  readonly picksModel = true;
   readonly canFork = true;
   readonly waitsForPerson = true;
   readonly keepsMail = true;
@@ -99,7 +100,7 @@ export class AntigravityEngine extends AcpEngine {
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
-  private contextWindow?: number;
+  contextWindow?: number;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];
@@ -239,7 +240,7 @@ export class AntigravityEngine extends AcpEngine {
       systemAppend,
       REFUSALS,
       `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
-      projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
+      this.leftOut?.project ? undefined : projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
     return {
@@ -519,6 +520,7 @@ export class AntigravityEngine extends AcpEngine {
     }
     if ((isWords || kind === "tool_call") && this.announced !== turn) return this.distrust(UNCHECKED);
     if (id !== undefined) this.heard.add(id);
+    if (isWords || kind === "tool_call") turn.callbacks.answeredBy?.(this.choice("model")?.currentValue ?? this.model);
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
     if (kind === "tool_call") {
       this.lastSaid = undefined;

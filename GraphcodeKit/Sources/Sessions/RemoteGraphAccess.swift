@@ -1234,6 +1234,8 @@ public enum RemoteGraphAccess {
             notes = ["default"] if provider["isDefault"] else []
             notes.append(provider.get("problem") or signed_in)
             lines.append("%s  %s (%s)" % (provider["id"], provider["name"], ", ".join(notes)))
+            if provider.get("note"):
+                lines.append("  " + provider["note"])
             for model in provider["models"]:
                 levels = model.get("levels")
                 lines.append("  %s%s" % (

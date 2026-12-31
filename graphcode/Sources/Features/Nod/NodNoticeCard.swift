@@ -178,7 +178,6 @@ struct NodNewChat: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 470, alignment: .leading)
         .padding(.top, 8)
-      instructions
       HStack(spacing: 4) {
         NodToolButton(
           title: store.goal == nil ? "Set a goal" : "Edit the goal", symbol: "checkmark"
@@ -200,20 +199,6 @@ struct NodNewChat: View {
     .padding(.bottom, 20)
     .nodSidePadding()
     .task { store.send(.mentionsWanted) }
-  }
-
-  @ViewBuilder
-  private var instructions: some View {
-    let lines = NodInstructionWords.lines(store.transcript.session?.instructions ?? [])
-    if !lines.isEmpty {
-      Text(lines.joined(separator: "\n"))
-        .font(NodTokens.Typography.cardNote.scaledFont)
-        .lineSpacing(NodTokens.Typography.cardNote.scaledLineSpacing)
-        .foregroundStyle(NodStyle.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: 470, alignment: .leading)
-        .padding(.top, 8)
-    }
   }
 
   private var place: Text {

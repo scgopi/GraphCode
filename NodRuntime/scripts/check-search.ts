@@ -20,11 +20,11 @@ const searches = [
   { name: "grep", arguments: { pattern: "nod-needle", path: work, output_mode: "content" } },
   { name: "glob", arguments: { pattern: "**/*.txt", path: work } },
 ];
-// The runtime leaves out a model it does not know, or no longer offers.
+// The runtime leaves out a model it does not know, or no longer offers, and asks GPT-5 models another way.
 const model = {
-  id: "gpt-5-mini", name: "GPT-5 mini", object: "model", vendor: "openai", version: "gpt-5-mini", preview: false, model_picker_enabled: true,
+  id: "claude-haiku-4.5", name: "Claude Haiku 4.5", object: "model", vendor: "anthropic", version: "claude-haiku-4.5", preview: false, model_picker_enabled: true,
   supported_endpoints: ["/chat/completions"], policy: { state: "enabled", terms: "" }, billing: { is_premium: false, multiplier: 0 },
-  capabilities: { type: "chat", family: "gpt-5-mini", object: "model_capabilities", tokenizer: "o200k_base", limits: { max_context_window_tokens: 128000, max_prompt_tokens: 128000, max_output_tokens: 16384 }, supports: { streaming: true, tool_calls: true, parallel_tool_calls: true } },
+  capabilities: { type: "chat", family: "claude-haiku-4.5", object: "model_capabilities", tokenizer: "o200k_base", limits: { max_context_window_tokens: 128000, max_prompt_tokens: 128000, max_output_tokens: 16384 }, supports: { streaming: true, tool_calls: true, parallel_tool_calls: true } },
 };
 const asked: string[] = [];
 const server = Bun.serve({

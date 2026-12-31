@@ -884,7 +884,9 @@ public enum ZmxSessionLauncher {
           lsStatus: result?.status, lsOutput: result?.output ?? "",
           sessionName: SurfaceRef(id: id, launchesClaudeCode: true).zmxSessionName)
         switch state {
-        case .alive: return (id, .alive)
+        case .alive:
+          NodSessionLog.bankConversation(of: NodSessionLog.fold(forNodeID: id), forNodeID: id)
+          return (id, .alive)
         case .unknown: return (id, .unknown)
         case .absent, .exited: return (id, .gone)
         }
@@ -1620,6 +1622,8 @@ public enum ZmxSessionLauncher {
       return nil
     }
     let nodPrefix = nodArguments(forNode: node, projectPath: projectPath, settings: settings)
+    let nodContext =
+      node.backend == .nod ? nodStart(forNode: node, settings: settings).context : nil
     // CR/LF are the one thing quoting can't save us from: zmx terminates the command it
     // types with `\r`, and the PTY's line discipline would accept the line early at an
     // embedded one, truncating the prompt. Prompts come from a single-line text field, so
@@ -1732,7 +1736,7 @@ public enum ZmxSessionLauncher {
         environment: Self.environment(
           forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
           remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
-          displayName: SessionNaming.displayName(forTitle: node.title)),
+          displayName: SessionNaming.displayName(forTitle: node.title), nodContext: nodContext),
         scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
 
     // `zmx` types this command into the session's shell, and a tty in canonical mode
@@ -1768,7 +1772,7 @@ public enum ZmxSessionLauncher {
             environment: Self.environment(
               forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
               remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
-              displayName: SessionNaming.displayName(forTitle: node.title)),
+              displayName: SessionNaming.displayName(forTitle: node.title), nodContext: nodContext),
             scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
       }
       let unbriefedCommand = shed(prompt: promptWithMemory, briefingPath: nil, extraPath: nil)
@@ -1937,9 +1941,7 @@ public enum ZmxSessionLauncher {
   ) -> [String] {
     guard node.backend == .nod else { return [] }
     if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
-    let start =
-      NodAvailability.isHost
-      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
+    let start = nodStart(forNode: node, settings: settings)
     return node.backend.nodArguments(
       nodeID: node.id, loopType: node.loopType, settings: settings, start: start,
       missedPick: fresh ? settings.nod.missedPick(of: node, startingOn: start) : nil,
@@ -1947,6 +1949,11 @@ public enum ZmxSessionLauncher {
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,
       unattended: node.loopType == .timeBased || node.lineage?.kind == .compositeChild)
+  }
+
+  static func nodStart(forNode node: LoopNode, settings: GraphcodeSettings) -> NodStart {
+    NodAvailability.isHost
+      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
   }
 
   /// A Nod session with nothing to say yet — a main loop with no starting note. Unlike a
@@ -1962,7 +1969,8 @@ public enum ZmxSessionLauncher {
         of: executable,
         arguments: nodArguments(forNode: node, projectPath: projectPath, settings: settings),
         environment: environment(
-          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath),
+          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath,
+          nodContext: nodStart(forNode: node, settings: settings).context),
         backend: .nod, isRemote: false)
   }
 
@@ -2028,10 +2036,11 @@ public enum ZmxSessionLauncher {
   static func environment(
     forBackend backend: CLISessionBackendKind, briefingPath: String?, hooksFile: URL? = nil,
     remoteHooksPath: String? = nil, nodeID: UUID? = nil, projectPath: String? = nil,
-    displayName: String? = nil
+    displayName: String? = nil, nodContext: NodContext? = nil
   ) -> [String: String] {
     if backend == .nod, let nodeID {
-      return NodRuntimeLocator.environment(forNodeID: nodeID, projectPath: projectPath)
+      return NodRuntimeLocator.environment(
+        forNodeID: nodeID, projectPath: projectPath, context: nodContext)
     }
     let briefing = backend.briefingEnvironment(briefingPath: briefingPath)
       .merging(backend.nameEnvironment(displayName: displayName)) { $1 }
@@ -3441,7 +3450,7 @@ public enum ZmxSessionLauncher {
     _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false, isPatient: Bool = true
   ) async -> StartOutcome {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
-      await startRemote(node, at: remote)
+      await startRemote(node, at: remote, resumeOnly: resumeOnly)
       return .settled
     }
     guard ZmxLocator.isInstalled else { return .notStarted }
@@ -3813,6 +3822,32 @@ public enum ZmxSessionLauncher {
       try? await Task.sleep(for: .seconds(firstPassPollSeconds))
     }
     return false
+  }
+
+  /// Whether the program asks something that Enter would answer: a new model, an update, a
+  /// folder to trust. A screen that cannot be read counts as one.
+  static func showsDialog(_ node: LoopNode, projectPath: String? = nil) async -> Bool {
+    guard node.backend != .nod else { return false }
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      let look = remote.sshInvocation(
+        remoteCommand: remote.remoteLoginShellCommand("zmx history \(name) | tail -n 60"))
+      let (succeeded, screen) = await collectRemoteOutput(look, location: remote)
+      return !succeeded || showsDialog(screen)
+    }
+    let screen = await withDeadline(.seconds(5)) {
+      await Task.detached { sessionScrollback(named: name) }.value
+    }
+    return (screen ?? nil).map(showsDialog) ?? true
+  }
+
+  /// A question ends the screen with its hint. Under a chat's own last words, which may ask
+  /// for Enter too, there are always the composer and a status line.
+  static func showsDialog(_ screen: String) -> Bool {
+    let last = screen.split(whereSeparator: \.isNewline)
+      .last { $0.contains { $0.isLetter || $0.isNumber } }?.lowercased()
+    guard let last, last.contains("enter") else { return false }
+    return ["confirm", "continue", "select"].contains { last.contains($0) }
   }
 
   static func scrollbackShows(_ text: String, in scrollback: String) -> Bool {

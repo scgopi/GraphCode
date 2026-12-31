@@ -45,6 +45,7 @@ let commands: [NodCommand] = [
   .stopHelpers,
   .setMode(.init(mode: .plan)),
   .setEffort(.init(effort: .high)),
+  .setContext(.init(context: .long)),
   .holdQueued(.init(id: "u")),
   .editQueued(
     .init(id: "u", text: "hello", attachments: [.init(kind: .file, reference: "A.swift")])),

@@ -1,5 +1,5 @@
 /** What a scripted model does next: talk, or run JavaScript with Codex's tools. */
-export type Step = { say: string } | { run: string } | { fail: number } | { full: true };
+export type Step = { say: string } | { run: string } | { call: string; namespace?: string; with: object } | { fail: number } | { full: true };
 
 /** What Codex's reviewer answers. */
 export const review = (outcome: "allow" | "deny", rationale = `It says ${outcome}.`): Step => ({ say: JSON.stringify({ outcome, risk_level: outcome === "deny" ? "high" : "low", user_authorization: "medium", rationale }) });
@@ -17,7 +17,7 @@ export function inOrder(steps: Step[]) {
     else if (last && "say" in last && endsWithNote(request)) return last;
     const step = steps[next++] ?? { say: "done" };
     last = step;
-    if ("run" in step) isKept = ({ input }) => input.some(({ call_id }: any) => call_id === `call${index}`);
+    if ("run" in step || "call" in step) isKept = ({ input }) => input.some(({ call_id }: any) => call_id === `call${index}`);
     else if ("say" in step) isKept = ({ input }) => input.some(({ role, content }: any) => role === "assistant" && content.some(({ text }: any) => text === step.say));
     else isKept = () => true;
     return step;
@@ -58,7 +58,7 @@ export function scriptedModel(script: (request: any, index: number) => Step | Pr
   return { url: `http://127.0.0.1:${server.port}/v1`, requests, reviews, stop: () => void server.stop(true) };
 }
 
-function events(step: { say: string } | { run: string }, index: number): string {
+function events(step: Exclude<Step, { fail: number } | { full: true }>, index: number): string {
   const id = `r${index}`;
   const said: Record<string, unknown>[] = [{ type: "response.created", response: { id } }];
   let item: Record<string, unknown>;
@@ -66,7 +66,8 @@ function events(step: { say: string } | { run: string }, index: number): string 
     item = { type: "message", role: "assistant", id: `m${index}`, content: [{ type: "output_text", text: step.say }] };
     said.push({ type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } });
     for (const delta of step.say.match(/.{1,12}/gs) ?? []) said.push({ type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta });
-  } else item = { type: "custom_tool_call", id: `c${index}`, call_id: `call${index}`, name: "exec", input: step.run };
+  } else if ("call" in step) item = { type: "function_call", id: `c${index}`, call_id: `call${index}`, name: step.call, ...(step.namespace ? { namespace: step.namespace } : {}), arguments: JSON.stringify(step.with) };
+  else item = { type: "custom_tool_call", id: `c${index}`, call_id: `call${index}`, name: "exec", input: step.run };
   said.push({ type: "response.output_item.done", output_index: 0, item });
   const usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 10, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 110 };
   said.push({ type: "response.completed", response: { id, usage } });

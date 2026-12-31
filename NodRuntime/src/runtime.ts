@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
+import { ContextTooSmall, ConversationLost, LEFT_TO_YOU, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
+import { beganNow, changedSince, chatWith, readBegan, writeBegan, type Began } from "./carriedWords";
 import { homeWords, readByCopilot, type HomePlace } from "./homeWords";
+import { isLoaded } from "./instructionChoice";
 import {
   createGraphcodeTools,
   daemonClient,
@@ -39,7 +41,9 @@ import {
   type NodConflictDecision,
   type NodLines,
   type NodDelivery,
+  type NodContext,
   type NodEffort,
+  type NodEngineKind,
   type NodEvent,
   type NodInstructions,
   type NodMailWait,
@@ -50,6 +54,7 @@ import {
   type NodToolServer,
   type NodTurnOrigin,
 } from "./protocol";
+import { comesAlong, contextNeededFor, contextNamed, isNearlyFull, longCostsMore, usualContext } from "./contextSize";
 import { Checklist, isChecklistTool } from "./checklist";
 import { carryOnText, type Current, goOnText, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
@@ -75,6 +80,8 @@ export interface RuntimeOptions {
   model?: string;
   /** Saved or picked before the chat began. */
   level?: NodEffort;
+  /** Likewise. */
+  context?: NodContext;
   goal?: string;
   briefing?: string;
   /** Where the person's own instructions are. Without it none are read. */
@@ -124,19 +131,34 @@ interface Plan {
 }
 
 /** What one chat keeps when its process starts again, in `conversation.json`. */
+/** What the engine still runs on while a picked model waits for its turn. */
+interface ModelBefore {
+  model: string;
+  chosen?: string;
+  isOpen: boolean;
+}
+
 interface Kept {
   model?: string;
   /** What the chat ran on without anyone choosing it there. */
   startedOn?: string;
+  /** What it ran on last, picked or not. */
+  lastModel?: string;
+  answeringModel?: string;
   /** What somebody picked for this chat. */
   pickedLevel?: NodEffort;
   /** What the engine was last told, which it can be started with again. */
   level?: NodEffort;
+  pickedContext?: NodContext;
+  /** What the engine was last told, while the pick still waits for its turn. */
+  context?: NodContext;
+  modelBefore?: ModelBefore;
   mode?: NodMode;
   note?: string;
   isCopy?: boolean;
   beginning?: string;
   instructions?: NodInstructions[];
+  began?: Began;
   putAwayServers?: string[];
 }
 
@@ -154,17 +176,17 @@ const PLAN_OPEN_NOTE = "[graphcode] The human has seen your plan and did not app
 
 const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them before the `graphcode` command line: `siblings` to see the other loops and what they do, `edges` for who hands off to whom, `handoff_briefs` before you go on with another loop's work, `mailroom` and `mailroom_read` for the project's notices. The command line is for what no tool does. To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
-const SHORTEN_AT = 0.9;
-/** Room for a large turn. In a small window that is more than the last tenth. */
-const ROOM_TOKENS = 30_000;
-const SHORTEN_AT_LEAST = 0.6;
 /** So full that the next message may not fit. */
 const NO_ROOM_AT = 0.95;
 /** Full again after fewer steps than this, a chat gains nothing from being shortened. */
 const STEPS_BETWEEN = 3;
+const MOST_KNOWN = 200;
 const MOST_FAILED = 2;
 const ENGINE_END_MS = 300;
 const LEVEL_MS = 5000;
+/** A pick is answered within the app's five seconds, and what takes longer is settled before the next turn. */
+const PICK_MS = 2500;
+const HOLDS_MS = 30_000;
 /** An engine that does not end by itself loses its pipes with this program. */
 const LEAVING_MS = 3000;
 
@@ -179,6 +201,8 @@ export class NodRuntime {
   /** What this conversation has, and what a new one would get. */
   private instructions?: NodInstructions[];
   private instructionsNow?: NodInstructions[];
+  private began?: Began;
+  private beganNow?: Began;
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
   private lastSentAt = 0;
@@ -212,7 +236,11 @@ export class NodRuntime {
   /** After a stop nothing goes on towards the goal by itself, until a message comes. */
   private goalRests = false;
   private compactRequested = false;
+  private readonly answered = new Map<string, Promise<void>>();
+  private taken: string[] = [];
   private compacting?: { isStopped: boolean };
+  /** Asked for between two turns. The next turn begins, and its message waits for this. */
+  private shortening?: Promise<void>;
   private contextWindow?: number;
   private failedShortenings = 0;
   private whyNotShortened = "";
@@ -271,6 +299,15 @@ export class NodRuntime {
   /** Undefined until the engine says. */
   private levels?: NodEffort[];
   private settling?: Promise<void>;
+  private pickedContext?: NodContext;
+  /** What the engine was told; undefined when it has no choice. */
+  private context?: NodContext;
+  private contextSizes?: number[];
+  /** Set while the picked model still waits: it holds less than this chat needs. */
+  private modelBefore?: ModelBefore;
+  private isSettlingContext = false;
+  /** From the log, until this process hears from the engine. */
+  private neededBefore?: number;
   /** The first message waits for this one: the person's settings may not be what the chat started with. */
   private shell?: Promise<void>;
   private readonly toolTimes: ToolTime[] = [];
@@ -281,6 +318,8 @@ export class NodRuntime {
   private isSameRun = false;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
+  private answeringModel?: string;
+  private picks = 0;
   private readonly putAwayServers = new Set<string>();
   private plans = 0;
   private openPlan?: Plan;
@@ -312,6 +351,7 @@ export class NodRuntime {
     }
     this.settings = options.currentSettings ?? (() => settings);
     options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
+    options.engine.onContextRefused = (goesOnWith) => this.contextRefused(goesOnWith);
     options.engine.onToolServers = (servers) => this.sayToolServers(servers);
     this.gate = new PermissionGate({
       settings: this.settings,
@@ -332,7 +372,7 @@ export class NodRuntime {
       // Antigravity would stop at its first command no rule allows; its questions wait as "Needs you".
       unattended: this.unattended && !options.engine.asksWhenAlone,
       log,
-      onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
+      onAwaiting: (awaiting) => void this.options.presence.presence(awaiting || this.waiting.size > 0 ? "awaitingInput" : "busy"),
     });
     const { projectPath } = options;
     this.graph = {
@@ -387,30 +427,57 @@ export class NodRuntime {
   }
 
   /** `isGone`: the provider has lost the conversation. What was said is in the log, and is told to the next one. */
-  private async open(firstPrompt: string | undefined, isGone: boolean): Promise<void> {
-    const { engine, log, presence, nodeID, cwd } = this.options;
+  private async open(firstPrompt: string | undefined, isGone: boolean, mayBeginAnew = true): Promise<void> {
+    const { engine, log, presence, nodeID, cwd, homePlace } = this.options;
     const { sideChat } = this.options;
     const past = readPast(log.path);
     this.turn = past.lastTurn;
     // A conversation belongs to the engine it was had with. Another one is told what was said.
     const isForeign = isGone || (Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind);
-    const resume = isForeign ? undefined : this.options.resume;
     const inherit = this.options.resume ? undefined : this.options.inherit;
     const kept: Kept = this.options.resume ? this.kept() : {};
+    const choice = this.options.settings.instructions;
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" && isLoaded(choice, "copilot") ? readByCopilot(homePlace) : [], choice, engine.kind);
+    engine.leftOut = own?.leftOut ?? { files: [], project: !isLoaded(choice, "project"), copilot: false };
+    this.beganNow = beganNow(choice, own, cwd);
+    const copied = this.options.resume ? undefined : (inherit?.fork ?? (engine.canFork ? sideChat?.fork : undefined))?.conversationID;
+    const main = copied && engine.keepsInstructions ? chatWith(copied, this.options.stateDir) : undefined;
+    const began = kept.began ?? (main && readBegan(main.saved, homePlace, cwd));
+    const changed = engine.keepsInstructions && began && !isForeign ? changedSince(began, this.beganNow) : { off: [], on: [] };
+    const readsAnew = engine.canReadAnew === true && changed.off.length + changed.on.length > 0;
+    // Its old conversation would go on sending what was switched off. What a restart cut has to be taken up there first.
+    const isHalfWay = this.isSameRun || this.current !== undefined || this.checking || this.steerBuffer.length > 0 || past.openPlan !== undefined;
+    const beginsAnew = changed.off.length > 0 && !engine.canReadAnew && mayBeginAnew && !(this.options.resume && isHalfWay);
+    const resume = isForeign || beginsAnew ? undefined : this.options.resume;
     if (isForeign && !isGone) kept.model = undefined;
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
-    this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    // What is switched off now may stand in a note that was not sent yet, and a new conversation has the others anyway.
+    if (changed.off.length > 0) kept.note = kept.note?.replace(SWITCHED_ON, "").trim() || undefined;
+    if (beginsAnew) {
+      const words = this.options.resume ? readWords(log.path) : inherit ? (said ?? (main && readWords(join(main.folder, "events.jsonl")))) : undefined;
+      const told = words && `[graphcode] This chat goes on in a new conversation, because the person changed which instruction files it loads. What was said, oldest first:\n\n<earlier>\n${words}\n</earlier>`;
+      this.note = [told, told ? kept.note?.replace(TOLD, "").trim() : kept.note].filter(Boolean).join("\n\n") || undefined;
+    } else this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
-    this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
-    this.level = resume ? kept.level : inherit?.fork?.effort;
+    this.answeringModel = kept.answeringModel;
+    // A new conversation of the same chat keeps what was picked. Its size, and a model that waits, were matters of the old one.
+    const goesOn = this.options.resume !== undefined && !isForeign;
+    this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (goesOn ? undefined : this.options.level);
+    this.level = goesOn ? kept.level : inherit?.fork?.effort;
+    const from = this.options.resume ? undefined : (inherit ?? sideChat)?.context;
+    const startsOn = kept.model ?? kept.startedOn ?? this.options.model;
+    this.pickedContext = this.usualOf(startsOn) && (kept.pickedContext ?? (from?.engine === engine.kind ? comesAlong(from.size, startsOn) : undefined) ?? (goesOn ? undefined : this.options.context));
+    this.context = this.pickedContext ?? this.usualOf(startsOn);
+    if (resume && this.context) this.context = kept.context ?? this.context;
+    this.modelBefore = resume ? kept.modelBefore : undefined;
+    this.neededBefore = resume ? past.contextNeeds : undefined;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
-    const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
-    const model = kept.model ?? kept.startedOn ?? this.options.model;
-    this.isModelOpen = model === undefined || model === "default";
-    const { homePlace } = this.options;
-    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
+    const fork = this.options.resume || beginsAnew ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
+    const { modelBefore } = this;
+    const model = modelBefore ? modelBefore.model : startsOn;
+    this.isModelOpen = modelBefore?.isOpen ?? (model === undefined || model === "default");
     this.instructionsNow = own?.files.length ? own.files : undefined;
     this.wordsInUse = own ? [...own.read, ...own.files.filter(({ isUnused }) => !isUnused).map(({ path }) => path)] : [];
     const open = (copies: boolean) => {
@@ -426,6 +493,7 @@ export class NodRuntime {
         // "default" is what an engine calls a model it was never given.
         model: this.isModelOpen ? undefined : model,
         effort: this.level,
+        ...(this.context ? { context: this.context } : {}),
         resume,
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
@@ -433,6 +501,7 @@ export class NodRuntime {
         systemAppend: notes(own?.text),
         ...(own?.text ? { appendBeside: (found: string) => notes(own.textBeside(found)) } : {}),
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
+        ...(readsAnew && (resume || copies) ? { readsAnew } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
         isUnattended: this.unattended,
@@ -440,18 +509,42 @@ export class NodRuntime {
         approvals: this.approvalsNow.wanted,
       });
     };
-    const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
-    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
+    const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${nameOf(engine.kind)}`);
+    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false))
+      .catch((error) => {
+        if (!beginsAnew || !this.options.resume) throw error;
+        return undefined;
+      })
+      .finally(() => void opened());
+    if (!session || (beginsAnew && this.options.resume && engine.isReady === false)) {
+      await engine.close().catch(() => {});
+      return this.open(firstPrompt, isGone, false);
+    }
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
-    this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
+    const isAsNow = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy);
+    this.instructions = isAsNow || readsAnew || (changed.on.length > 0 && changed.off.length === 0) ? this.instructionsNow : kept.instructions;
+    this.began = isAsNow ? this.beganNow : (began ?? this.beganNow);
     this.options.times?.mark("programUp");
     this.conversationID = session.conversationID;
     // It was not lost after all, so what was to be told of it is known there.
     if (resume && !session.isNew && session.conversationID !== resume) this.note = this.note?.replace(TOLD_AS_LOST, "").trim() || undefined;
     this.model = session.model;
+    if (modelBefore && startsOn) {
+      this.model = startsOn;
+      this.isModelOpen = startsOn === "default";
+    }
+    // Only now is it known what the provider's own choice is.
+    this.pick(goesOn || longCostsMore(startsOn) ? this.pickedContext : comesAlong(this.pickedContext, this.model));
+    // The model that answered may be gone, and another took its place.
+    if (!modelBefore && kept.lastModel && !["default", "auto"].includes(kept.lastModel) && kept.lastModel !== session.model) this.answeringModel = undefined;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
+    if (!isAsNow && !engine.canReadAnew && changed.on.length > 0) {
+      const words = own?.textOf(changed.on);
+      if (words) this.note = [this.note, `[graphcode] The person switched on more instruction files for this chat.\n\n<instruction_files>\n${words}\n</instruction_files>`].filter(Boolean).join("\n\n");
+      this.began = { choice: { ...this.began.choice, ...Object.fromEntries(changed.on.map((source) => [source, true])) }, carries: [...this.began.carries, ...changed.on] };
+    }
     this.openPlan = past.openPlan;
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
     this.queue.push(...first);
@@ -478,6 +571,7 @@ export class NodRuntime {
       log.append({ type: "failure", kind: "engineError", message: "The provider no longer has the conversation of this chat, so Nod started a new one and told it what was said here." });
     }
     this.sayOptions();
+    this.sayFirstToolServers();
     if (this.options.resume) this.sayQueue();
     void this.settleLevel();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -499,6 +593,7 @@ export class NodRuntime {
   }
 
   private takeWaiting(waiting: Waiting): void {
+    this.taken = waiting.taken ?? [];
     this.queue = waiting.queue ?? [];
     this.steerBuffer = waiting.steers ?? [];
     this.forPerson = waiting.forPerson ?? [];
@@ -525,7 +620,7 @@ export class NodRuntime {
     this.current = undefined;
     this.queueLeftoverSteers();
     if (!cut) return;
-    const isBegun = cut.turn <= past.lastTurn;
+    const isBegun = cut.turn <= past.lastTurn && !cut.isHeld;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
     const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isKeptAsMail(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
@@ -548,14 +643,45 @@ export class NodRuntime {
 
   /** Resolves once no turn is running and nothing is queued. */
   whenIdle(): Promise<void> {
-    if (!this.busy && this.queue.length === 0) return Promise.resolve();
+    if (!this.busy && !this.shortening && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
-  async handle(command: NodCommand): Promise<void> {
+  /** One that is sent again under its id, as its answer was lost, gets the answer of the first. */
+  async handle(command: NodCommand, id?: string): Promise<void> {
+    if (id === undefined) return this.carryOut(command);
+    const known = this.answered.get(id);
+    if (known) return known;
+    if (this.taken.includes(id)) return;
+    const answer = Promise.withResolvers<void>();
+    answer.promise.catch(() => {});
+    this.answered.set(id, answer.promise);
+    if (this.answered.size > MOST_KNOWN) this.answered.delete(this.answered.keys().next().value!);
+    try {
+      answer.resolve(await this.carryOut(command, id));
+    } catch (error) {
+      answer.reject(error);
+    }
+    return answer.promise;
+  }
+
+  /** Its id is saved together with the message, so that not even a crash makes two of it. */
+  private take<T>(id: string | undefined, work: () => T): T {
+    if (id === undefined) return work();
+    const before = this.taken;
+    this.taken = [...before, id].slice(-MOST_KNOWN);
+    try {
+      return work();
+    } catch (error) {
+      this.taken = before;
+      throw error;
+    }
+  }
+
+  private async carryOut(command: NodCommand, id?: string): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments, command.origin);
+        this.take(id, () => this.send(command.text, command.delivery, command.attachments, command.origin, undefined, { openCards: command.openCards }));
         return;
       case "stop":
         await this.stop();
@@ -575,7 +701,7 @@ export class NodRuntime {
         this.writeConversation();
         return;
       case "runPlan":
-        this.runPlan(command);
+        this.take(id, () => this.runPlan(command));
         return;
       case "fork":
         throw new Error("fork is not supported by this runtime yet");
@@ -586,17 +712,17 @@ export class NodRuntime {
         return sending;
       }
       case "compact":
-        if (this.busy) this.compactRequested = true;
-        else await this.compactAsked();
+        if (this.busy || this.isSettlingContext) this.compactRequested = true;
+        else this.shortenIdle();
         return;
       case "setModel":
-        await this.options.engine.setModel(command.model);
-        this.model = command.model;
-        this.chosenModel = command.model;
-        this.isModelOpen = false;
+        await this.pickModel(command.model);
+        return;
+      case "setContext":
+        if (!this.usual) throw new Error("This provider offers no choice of context size.");
+        this.pick(command.context);
         this.writeConversation();
         this.sayOptions();
-        await this.settleLevel();
         return;
       case "setEffort":
         await this.pickLevel(command.effort);
@@ -629,7 +755,7 @@ export class NodRuntime {
         return;
       }
       case "editMessage":
-        await this.sendAgain(command.turn, command.text, command.attachments);
+        await this.sendAgain(command.turn, command.text, command.attachments, id);
         return;
       case "startFresh":
         this.startFresh();
@@ -657,7 +783,7 @@ export class NodRuntime {
         return;
       case "sendQueuedNow": {
         const queued = this.queued(command.id);
-        this.send(queued.text, "steer", queued.attachments, undefined, queued.fromNodeID, { insteadOf: queued });
+        this.send(queued.text, "steer", queued.attachments, undefined, queued.fromNodeID, { insteadOf: queued, openCards: command.openCards });
         return;
       }
       case "checkGoal":
@@ -711,6 +837,7 @@ export class NodRuntime {
     const { engine, log } = this.options;
     const take = this.renewal;
     if (!take) return;
+    if (this.shortening) await this.shortening;
     // A command left running in the background would end with the program.
     if (this.before && (await hasNewWork(await this.before))) return;
     const changed = take();
@@ -813,8 +940,9 @@ export class NodRuntime {
     }
   }
 
-  private async sendAgain(turn: number, text: string, attachments: NodAttachment[]): Promise<void> {
+  private async sendAgain(turn: number, text: string, attachments: NodAttachment[], id?: string): Promise<void> {
     const { engine, log } = this.options;
+    if (this.shortening) await this.shortening;
     const mark = this.marks.get(turn);
     if (mark === undefined) throw new Error("Nod can no longer go back to this message. Send it as a new one.");
     try {
@@ -829,13 +957,13 @@ export class NodRuntime {
       this.pump();
       throw error;
     }
-    this.send(text, "steer", attachments, "user", undefined, { isNext: true });
+    this.take(id, () => this.send(text, "steer", attachments, "user", undefined, { isNext: true }));
   }
 
   /** Answers at once: writing the summary takes longer than anybody waits for a command. */
   private startFresh(): void {
     this.refuseWhileWorking();
-    void this.writeSummary().catch((error) =>
+    void (this.shortening?.then(() => this.writeSummary()) ?? this.writeSummary()).catch((error) =>
       this.fail({ kind: "engineError", message: `Nod could not write a summary, so this chat goes on as it was. ${errorMessage(error)}` }),
     );
   }
@@ -874,6 +1002,7 @@ export class NodRuntime {
           : `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
         this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
         this.instructions = this.instructionsNow;
+        this.began = this.beganNow;
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -913,9 +1042,13 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    if (session.isNew) this.instructions = this.instructionsNow;
+    if (session.isNew) {
+      this.instructions = this.instructionsNow;
+      this.began = this.beganNow;
+    }
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, ...(this.options.successor ? { renews: true } : {}), instructions: this.instructions });
     this.sayOptions();
+    this.sayFirstToolServers();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
   }
@@ -953,7 +1086,7 @@ export class NodRuntime {
     attachments: NodAttachment[] = [],
     origin?: NodTurnOrigin,
     fromNodeID?: string,
-    place: { isNext?: boolean; insteadOf?: Pending } = {},
+    place: { isNext?: boolean; insteadOf?: Pending; /** What the person saw when they sent it; an older app does not say. */ openCards?: string[] } = {},
   ): void {
     const { log } = this.options;
     // A heartbeat while one already waits, say behind a question, would only pile up.
@@ -990,7 +1123,8 @@ export class NodRuntime {
     // The app makes no row in the queue of what was sent.
     delivery = (isSent || isTimer) && (this.running || this.paused) ? "steer" : "queue";
     if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
-    const cards = steers && !isMessageFromOthers ? [...this.waiting.values()] : [];
+    const isSeen = (askID: string) => place.openCards?.includes(askID) ?? true;
+    const cards = steers && !isMessageFromOthers ? [...this.waiting].flatMap(([askID, card]) => (isSeen(askID) ? [card] : [])) : [];
     const isQuestionAnswer = cards.some(({ questions }) => questions);
     const before = { queue: [...this.queue], paused: this.paused, current: this.current };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
@@ -1022,9 +1156,9 @@ export class NodRuntime {
     if (isTimer && delivery === "steer") this.logQueue();
     if (steers && !isMessageFromOthers) {
       for (const card of cards) card.hear(steerText({ text, attachments }, this.options.cwd));
-      this.gate.closeForMessage();
+      this.gate.closeForMessage(isSeen);
     }
-    if (steers) return;
+    if (steers) return this.options.engine.steerCame?.();
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
   }
@@ -1037,9 +1171,9 @@ export class NodRuntime {
 
   /** The message counts as the answer, and the pick is not lost either. */
   private alsoPicked(questions: NodQuestion[], answers: NodAnswer[]): void {
-    const picks = answers.filter(({ choices }) => choices.length > 0).map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`);
-    if (picks.length === 0) return;
-    const text = `[graphcode] The human also picked on the card of your question: ${picks.join("; ")}.`;
+    const picks = inWordsOf(questions, answers);
+    if (!picks) return;
+    const text = `[graphcode] The human also picked on the card of your question: ${picks}.`;
     if (this.busy) this.steer(text);
     else this.addNote(text);
   }
@@ -1101,7 +1235,8 @@ export class NodRuntime {
     if (this.busy) this.steerBuffer.push({ text, attachments: [] });
     else this.queue.push({ text, attachments: [], origin: "steer" });
     this.writeConversation();
-    if (!this.busy) this.pump();
+    if (this.busy) this.options.engine.steerCame?.();
+    else this.pump();
   }
 
   private queueLeftoverSteers(): void {
@@ -1163,11 +1298,12 @@ export class NodRuntime {
       const { stoppedID } = this.options.handed ?? {};
       let stopped = stoppedID === undefined ? undefined : this.queue.find(({ id }) => id === stoppedID);
       let hasLooked = false;
+      let waitsForCommand = false;
       // A message being changed keeps its place, so what is behind it waits too.
       while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
-        const waitsFor = this.settling ?? this.shell ?? (hasLooked || !this.options.successor?.isThere() ? undefined : this.makeWay());
-        hasLooked ||= !this.settling && !this.shell;
+        const waitsFor = this.settling ?? this.shell ?? (this.isContextDue && !waitsForCommand ? this.settleContext().then((isSettled) => void (waitsForCommand = !isSettled)) : undefined) ?? (hasLooked || !this.options.successor?.isThere() ? undefined : this.makeWay());
+        hasLooked ||= !this.settling && !this.shell && !this.isSettlingContext;
         if (waitsFor) {
           const first = this.queue[0]!;
           this.opening = first;
@@ -1178,6 +1314,7 @@ export class NodRuntime {
         const next = this.queue.shift()!;
         await this.runTurn(next, next === stopped);
         hasLooked = false;
+        waitsForCommand = false;
       }
       this.running = undefined;
       if (this.renewal) void this.renewEngine(this.renewal);
@@ -1229,7 +1366,7 @@ export class NodRuntime {
       this.delivered = isStartedByMail ? inOrder([...mail, pending]) : mail;
       this.forPerson = waiting;
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}), ...(this.shortening ? { isHeld: true } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
@@ -1251,21 +1388,31 @@ export class NodRuntime {
     void presence.presence("busy");
 
     let result: TurnResult;
+    let isCalledOff = false;
     // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
       if (isSent && !this.isAnswered) this.awaitAnswer(turn);
-      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
+      if (isSent && this.shortening) await this.waitForShortening(this.shortening);
+      isCalledOff = isSent && (this.stopRequested || this.closed);
+      result = isCalledOff || (isReached && !isSent) ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
       clearInterval(watch);
+      for (const { end } of [...this.waiting.values()]) end();
       this.answerCame();
       if (this.toolsSince !== undefined) this.toolTimes.push([this.toolsSince, performance.now()]);
       this.toolsSince = undefined;
       this.isAnswered ||= isSent;
     }
     if (isSent && result.failure) this.keepDelivered();
+    if (isCalledOff && !this.closed) {
+      // The agent got none of it.
+      this.forPerson.unshift(...this.delivered.splice(0));
+      this.queue.unshift(...joined);
+      this.note = [ownNote, this.note].filter(Boolean).join("\n\n") || undefined;
+    }
     // What ends this process often ends its engine a moment earlier, and that is no failure.
     if (isReached && result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
@@ -1283,7 +1430,7 @@ export class NodRuntime {
       this.queue.unshift(...again);
     }
     // The start of the turn took it off the list on screen.
-    if (!isCut && (isComingAgain || this.forPerson.length > 0)) this.sayQueue();
+    if (!isCut && (isComingAgain || (isCalledOff && joined.length > 0) || this.forPerson.length > 0)) this.sayQueue();
 
     // A cut turn keeps its own in `current`.
     this.delivered = [];
@@ -1386,14 +1533,15 @@ export class NodRuntime {
     let result = await engine.runTurn(text, attachments, listening);
     while (result.failure?.kind === "contextFull" && !this.stopRequested && !this.closed && !this.runFailed) {
       log.append({ type: "activity", line: `Working · turn ${turn}` });
-      let outcome = await this.shorten();
+      const { fits } = result;
+      let outcome = fits ? "done" : await this.shorten();
       if (outcome === "failed" && this.failedShortenings < MOST_FAILED) outcome = await this.shorten();
       if (outcome === "stopped") result = { lastMessage: "", interrupted: true };
       else if (outcome === "failed") result = { ...result, failure: this.isFull() };
       if (outcome !== "done") break;
       refused = undefined;
-      this.isShortenedInTurn = true;
-      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone);
+      if (!fits) this.isShortenedInTurn = true;
+      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone, fits);
       result = await engine.runTurn(sent, this.stepsDone.length > 0 ? [] : attachments, listening);
     }
     isOver = true;
@@ -1408,9 +1556,7 @@ export class NodRuntime {
   /** Between two turns, so that it is seldom needed in one. */
   private needsRoom(): boolean {
     if (this.stepsSinceShortened !== undefined) this.stepsSinceShortened += 1;
-    const used = this.lastUsage?.contextUsed ?? 0;
-    const room = this.contextWindow ? 1 - ROOM_TOKENS / this.contextWindow : SHORTEN_AT;
-    if (used < Math.min(SHORTEN_AT, Math.max(SHORTEN_AT_LEAST, room))) {
+    if (!isNearlyFull(this.lastUsage?.contextUsed ?? 0, this.contextWindow)) {
       this.failedShortenings = 0;
       return false;
     }
@@ -1441,6 +1587,29 @@ export class NodRuntime {
     return "done";
   }
 
+  private async waitForShortening(shortening: Promise<void>): Promise<void> {
+    const held = this.current;
+    await shortening;
+    if (this.closed || this.stopRequested || !held) return;
+    // One that failed is no failure of this turn, and has put away what is known of it.
+    this.runFailed = false;
+    this.current = { ...held, isHeld: undefined };
+    this.writeConversation();
+  }
+
+  /** Answers at once: a provider needs longer for it than anybody waits for a command. */
+  private shortenIdle(): void {
+    // A summary for a fresh start leaves nothing to shorten.
+    if (this.shortening || this.isStartingFresh) return;
+    this.runFailed = false;
+    this.shortening = this.compactAsked()
+      .catch(() => {})
+      .finally(() => {
+        this.shortening = undefined;
+        if (!this.running) for (const resolve of this.idleWaiters.splice(0)) resolve();
+      });
+  }
+
   private async compactAsked(): Promise<void> {
     this.compactRequested = false;
     const { failure, isStopped } = await this.compactNow(true);
@@ -1463,6 +1632,7 @@ export class NodRuntime {
       helper: nothing,
       helperText: nothing,
       activity: nothing,
+      answeredBy: nothing,
       takeSteer: () => undefined,
       notTaken: nothing,
       compacted: () => (compacted = true),
@@ -1472,7 +1642,10 @@ export class NodRuntime {
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
     if (this.compacting === compacting) this.compacting = undefined;
-    if (compacted) this.stepsSinceShortened = 0;
+    if (compacted) {
+      this.stepsSinceShortened = 0;
+      this.neededBefore = undefined;
+    }
     if (compacted && throughTurn > 0) {
       this.marks.clear();
       log.append({ type: "compacted", fromTurn: 1, throughTurn, ...(isAsked ? { isAsked } : {}) });
@@ -1484,6 +1657,7 @@ export class NodRuntime {
 
   private callbacks(turn: number): TurnCallbacks {
     const { log, presence } = this.options;
+    const pick = this.picks;
     return {
       text: (messageID, delta, final) => {
         this.answerCame("text");
@@ -1550,6 +1724,7 @@ export class NodRuntime {
       helperText: (helperID, text) => log.append({ type: "helperText", helperID, text: truncate(text)! }),
       askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
+      answeredBy: (model) => this.heardFrom(model, pick),
       activity: (line) => log.append({ type: "activity", line: `${line} · turn ${turn}` }),
       compacted: (isTurnKept) => {
         this.marks.clear();
@@ -1863,11 +2038,183 @@ export class NodRuntime {
     const before = this.pickedLevel;
     this.pickedLevel = picked;
     await this.settleLevel();
-    const isDone = this.level === (this.levels ? levelFor(picked, this.levels) : picked);
+    // A model that still waits takes its level along when its turn comes.
+    const isDone = this.modelBefore !== undefined || this.level === (this.levels ? levelFor(picked, this.levels) : picked);
     if (!isDone) this.pickedLevel = before;
     this.writeConversation();
     this.sayOptions();
     if (!isDone) throw new Error("The thinking level could not be changed. Try again.");
+  }
+
+  /** The size of a chat for which nobody picked one; undefined when this engine leaves no choice. */
+  private get usual(): NodContext | undefined {
+    return this.usualOf(this.model);
+  }
+
+  private usualOf(model: string | undefined): NodContext | undefined {
+    const usual = this.options.engine.setContext && usualContext[this.options.engine.kind];
+    return usual && longCostsMore(model) ? "short" : usual;
+  }
+
+  private get wantedContext(): NodContext | undefined {
+    return this.pickedContext ?? this.usual;
+  }
+
+  /** The usual size is no pick, so it does not follow the chat to a model where it is unusual. */
+  private pick(context: NodContext | undefined): void {
+    this.pickedContext = context === this.usual ? undefined : context;
+  }
+
+  private get isContextDue(): boolean {
+    return this.modelBefore !== undefined || this.context !== this.wantedContext;
+  }
+
+  private get contextNeeds(): number | undefined {
+    if (!this.usual) return undefined;
+    if (!this.lastUsage || !this.contextWindow) return this.neededBefore;
+    return contextNeededFor(this.lastUsage.contextUsed * this.contextWindow);
+  }
+
+  private async pickModel(model: string): Promise<void> {
+    const { engine } = this.options;
+    const needs = this.contextNeeds;
+    const picked = model === this.model ? this.pickedContext : comesAlong(this.pickedContext, model);
+    const context = picked ?? this.usualOf(model);
+    let fits = !this.shortening && context === this.context && (needs === undefined || !engine.holds || (await within(engine.holds(needs, model, context), PICK_MS)) === true);
+    const before = this.modelBefore ?? { model: this.model, chosen: this.chosenModel, isOpen: this.isModelOpen };
+    try {
+      if (fits) await engine.setModel(model);
+    } catch (error) {
+      if (!(error instanceof ContextTooSmall)) throw error;
+      fits = false;
+    }
+    this.modelBefore = fits ? undefined : before;
+    this.model = model;
+    this.chosenModel = model;
+    this.isModelOpen = model === "default";
+    this.answeringModel = undefined;
+    this.picks += 1;
+    this.pickedContext = picked;
+    if (!fits) this.levels = this.contextSizes = undefined;
+    this.writeConversation();
+    this.sayOptions();
+    if (!fits) return;
+    this.countAnew();
+    await this.settleLevel();
+  }
+
+  /**
+   * Before a turn: the picked model and size reach the engine, after the older messages were summed up
+   * if they would not fit. False while a command that would end with the program still runs.
+   */
+  private async settleContext(): Promise<boolean> {
+    const { engine } = this.options;
+    const { model, wantedContext: context, context: contextBefore } = this;
+    const isOutdated = () => this.model !== model || this.wantedContext !== context;
+    this.isSettlingContext = true;
+    try {
+      if (this.shortening) await this.shortening;
+      if (isOutdated()) return await this.settleContext();
+      const reopens = context !== this.context && engine.reopensForContext;
+      if (reopens && this.before && (await hasNewWork(await this.before))) return false;
+      const holds = async () => {
+        const needs = this.contextNeeds;
+        if (needs === undefined || !engine.holds) return true;
+        return (await within(engine.holds(needs, this.isModelOpen ? undefined : model, context), HOLDS_MS)) !== false;
+      };
+      for (let isRefused = false; ; isRefused = true) {
+        if (isRefused || !(await holds())) {
+          const { failure, isShorter, isStopped } = await this.compactNow();
+          if (this.closed) return true;
+          if (isStopped) return this.keepContext();
+          if (isOutdated()) return await this.settleContext();
+          if (failure || !isShorter) return this.keepContext(failure?.message ?? "There was nothing to sum up.");
+          if (!(await holds())) return this.keepContext("It is still too long after its older messages were summed up.");
+        }
+        if (this.closed) return true;
+        try {
+          if (!(await this.change(model, context, isOutdated))) return await this.settleContext();
+          break;
+        } catch (error) {
+          if (isRefused || !(error instanceof ContextTooSmall)) throw error;
+          await this.giveContext(contextBefore);
+        }
+      }
+      this.writeConversation();
+      this.countAnew();
+      this.sayOptions();
+      await this.settleLevel();
+      return true;
+    } catch (error) {
+      if (this.context === "long" && contextBefore === "short") await this.giveContext("short").catch(() => {});
+      return this.closed || this.keepContext(errorMessage(error), this.context === contextBefore ? undefined : "with Short");
+    } finally {
+      this.isSettlingContext = false;
+    }
+  }
+
+  /**
+   * The size goes first where it could otherwise be Long on a model that nobody picked it for, or too
+   * small for the chat on the way. False when another pick came meanwhile.
+   */
+  private async change(model: string, context: NodContext | undefined, isOutdated: () => boolean): Promise<boolean> {
+    const isSizeFirst = context === "long" ? !longCostsMore(this.modelBefore?.model) : longCostsMore(model);
+    if (isOutdated()) return false;
+    if (isSizeFirst) await this.giveContext(context);
+    if (isOutdated()) return false;
+    if (this.modelBefore) {
+      await this.options.engine.setModel(model);
+      this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: model === "default" };
+    }
+    if (isOutdated()) return false;
+    await this.giveContext(context);
+    return true;
+  }
+
+  private async giveContext(context: NodContext | undefined): Promise<void> {
+    const before = this.context;
+    if (context === before) return;
+    // First, because the engine may report on its way that the provider refused it.
+    this.context = context;
+    try {
+      await this.options.engine.setContext!(context);
+    } catch (error) {
+      this.context = before;
+      throw error;
+    }
+  }
+
+  /** The chat goes on as it was, with nothing lost. */
+  private keepContext(why?: string, how = "as it was"): true {
+    const { modelBefore } = this;
+    if (modelBefore) {
+      this.model = modelBefore.model;
+      this.chosenModel = modelBefore.chosen;
+      this.isModelOpen = modelBefore.isOpen;
+      this.modelBefore = undefined;
+    }
+    this.pick(this.context);
+    this.writeConversation();
+    if (why) this.options.log.append({ type: "failure", kind: "engineError", message: `The switch did not work, so this chat goes on ${how}. ${why}` });
+    this.sayOptions();
+    void this.settleLevel();
+    return true;
+  }
+
+  /** The same tokens are another share of another size. */
+  private countAnew(): void {
+    const { contextWindow } = this.options.engine;
+    const { lastUsage, contextWindow: before } = this;
+    if (!contextWindow || !before || !lastUsage || contextWindow === before) return;
+    this.recordUsage({ ...lastUsage, contextUsed: Math.min(1, (lastUsage.contextUsed * before) / contextWindow), contextWindow });
+  }
+
+  private contextRefused(goesOnWith: NodContext): void {
+    this.context = goesOnWith;
+    this.pick(goesOnWith);
+    this.writeConversation();
+    this.options.log.append({ type: "failure", kind: "engineError", message: `${nameOf(this.options.engine.kind)} did not take the ${goesOnWith === "short" ? "Long" : "Short"} context, so this chat goes on with ${goesOnWith === "short" ? "Short" : "Long"}.` });
+    this.sayOptions();
   }
 
   /** Puts the engine on the level this chat should have, one change at a time. */
@@ -1883,10 +2230,13 @@ export class NodRuntime {
 
   private async settle(): Promise<void> {
     const { engine } = this.options;
-    const levels = await within(engine.efforts(), LEVEL_MS);
-    if (this.closed) return;
-    const isNews = (levels ?? []).join() !== (this.levels ?? []).join();
+    // The engine is not on the picked model yet, and would speak for the one before.
+    if (this.modelBefore) return;
+    const [levels, sizes] = await Promise.all([within(engine.efforts(), LEVEL_MS), engine.contextSizes && within(engine.contextSizes(), LEVEL_MS)]);
+    if (this.closed || this.modelBefore) return;
+    const isNews = (levels ?? []).join() !== (this.levels ?? []).join() || (sizes ?? []).join() !== (this.contextSizes ?? []).join();
     this.levels = levels;
+    this.contextSizes = sizes;
     // What the engine cannot speak for is taken at the person's word.
     const level = levels ? levelFor(this.pickedLevel, levels) : (this.pickedLevel ?? this.level);
     const isChange = level !== this.level && (await within(engine.setEffort(level).then(() => true), LEVEL_MS)) === true;
@@ -1897,19 +2247,41 @@ export class NodRuntime {
     if (!this.closed && (isNews || isChange)) this.sayOptions();
   }
 
+  private heardFrom(model: string, pick: number): void {
+    // A turn that began on the model before says nothing of the new pick.
+    if (this.closed || pick !== this.picks || model === this.answeringModel) return;
+    this.answeringModel = model;
+    this.writeConversation();
+    this.sayOptions();
+  }
+
   private sayOptions(): void {
     this.options.log.append({
       type: "options",
       model: this.model,
+      pickedModel: this.isModelOpen && this.options.engine.picksModel ? "default" : this.model,
+      ...(this.answeringModel ? { answeringModel: this.answeringModel } : {}),
       mode: this.mode,
       ...(this.level ? { effort: olderLevel(this.level), level: this.level } : {}),
       efforts: olderLevels(this.levels ?? []),
       ...(this.levels ? { levels: this.levels } : {}),
       ...(this.pickedLevel ? { pickedLevel: this.pickedLevel } : {}),
+      ...(this.contextSizes?.length ? { contextSizes: this.contextSizes } : {}),
+      ...(this.pickedContext ? { pickedContext: this.pickedContext } : {}),
+      ...(this.usual && longCostsMore(this.model) ? { longCostsMore: true as const } : {}),
       commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
-        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined),
+        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined) && (c !== "setContext" || this.usual !== undefined),
       ),
     });
+  }
+
+  private toldWithout?: string;
+
+  private sayFirstToolServers(): void {
+    const { toolServersNow: servers, startedWithout } = this.options.engine;
+    if (servers?.length) this.sayToolServers(servers);
+    if (startedWithout && startedWithout !== this.toldWithout) this.options.log.append({ type: "failure", kind: "engineError", message: startedWithout });
+    this.toldWithout = startedWithout;
   }
 
   private sayToolServers(servers: NodToolServer[]): void {
@@ -1962,20 +2334,23 @@ export class NodRuntime {
   }
 
   private async askQuestions(questions: NodQuestion[], turn: number): Promise<QuestionReply> {
-    const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
     if (this.unattended) {
       if (questions.length > 0) this.options.log.append({ type: "questionResolved", askID: this.nextAskID("q"), answers: [], turn, unasked: questions });
-      return { message: `Nobody is here to answer. ${decide}` };
+      return { message: `Nobody is here to answer. ${LEFT_TO_YOU}` };
     }
-    if (questions.length === 0) return { message: decide };
+    if (questions.length === 0) return { message: LEFT_TO_YOU };
     const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });
     const inWords = (words: string) => questions.map(({ id }) => ({ questionID: id, choices: [words] }));
     const { answer: answers, inChat } = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined, inWords, questions);
     const given = (answers ?? []).filter((a) => a.choices.length > 0);
+    if (given.length > 0 && !inChat) {
+      this.keepHeard(`The human answered your question: ${inWordsOf(questions, given)}`);
+      this.writeConversation();
+    }
     this.options.log.append({ type: "questionResolved", askID, answers: given, ...(answers ? {} : { stopped: true }), ...(inChat ? { inChat } : {}) });
-    if (!answers) return { message: "The turn was stopped." };
-    return given.length > 0 ? { answers: given } : { message: decide };
+    if (!answers) return { message: "The turn was stopped.", isStopped: true };
+    return given.length > 0 ? { answers: given } : { message: LEFT_TO_YOU };
   }
 
   /**
@@ -2057,7 +2432,8 @@ export class NodRuntime {
     this.contextWindow = contextWindow ?? this.contextWindow;
     this.lastUsage = report;
     if (report.costUSD !== undefined) this.costSoFar = report.costUSD;
-    this.options.log.append({ type: "usage", ...report });
+    const { contextNeeds } = this;
+    this.options.log.append({ type: "usage", ...report, ...(contextNeeds === undefined ? {} : { contextNeeds }) });
     void this.options.presence.usage(report.inputTokens, report.outputTokens);
     this.tokensSoFar = report.inputTokens + report.outputTokens;
     this.enforceSpendCap();
@@ -2117,13 +2493,18 @@ export class NodRuntime {
       const isOpen = saved.isModelOpen ?? saved.engine === "copilot";
       return {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
-        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
+        ...(typeof saved.answeringModel === "string" ? { answeringModel: saved.answeringModel } : {}),
+        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model, lastModel: saved.model } : {}),
         ...keptLevels(saved),
+        pickedContext: contextNamed(saved.pickedContext),
+        context: contextNamed(saved.context),
+        ...(typeof (saved.modelBefore as ModelBefore | undefined)?.model === "string" ? { modelBefore: saved.modelBefore as ModelBefore } : {}),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
         ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
+        began: readBegan(saved, this.options.homePlace, this.options.cwd),
         ...(Array.isArray(saved.putAwayServers) ? { putAwayServers: saved.putAwayServers.filter((id): id is string => typeof id === "string") } : {}),
       };
     } catch {
@@ -2144,6 +2525,7 @@ export class NodRuntime {
     const unsettled = this.current ? [] : this.delivered.map(asRepeated);
     const forPerson = [...unsettled, ...this.forPerson];
     const waiting: Waiting = {
+      ...(this.taken.length > 0 ? { taken: this.taken } : {}),
       ...(this.queue.length > 0 ? { queue: this.queue } : {}),
       ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
       ...(forPerson.length > 0 ? { forPerson } : {}),
@@ -2162,15 +2544,20 @@ export class NodRuntime {
       isModelOpen: this.isModelOpen,
       conversationID: this.conversationID,
       ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
+      ...(this.answeringModel ? { answeringModel: this.answeringModel } : {}),
       ...(this.pickedLevel ? { effort: olderLevel(this.pickedLevel), pickedLevel: this.pickedLevel } : {}),
       // Told apart from a file that never had one: this model does not take the picked level.
       ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),
+      ...(this.pickedContext ? { pickedContext: this.pickedContext } : {}),
+      ...(this.context ? { context: this.context } : {}),
+      ...(this.modelBefore ? { modelBefore: this.modelBefore } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
       ...(this.putAwayServers.size > 0 ? { putAwayServers: [...this.putAwayServers] } : {}),
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
       ...(this.instructions ? { instructions: this.instructions } : {}),
+      ...(this.began ? { began: writeBegan(this.began) } : {}),
       ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
     saveConversation(this.options.stateDir, conversation);
@@ -2185,6 +2572,13 @@ interface OpenCard {
   /** A message they sent instead. */
   hear: (words: string) => void;
 }
+
+const inWordsOf = (questions: NodQuestion[], answers: NodAnswer[]): string =>
+  answers
+    .filter(({ choices }) => choices.length > 0)
+    .map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`)
+    .join("; ");
+const nameOf = (kind: NodEngineKind) => (kind === "claude" ? "Claude" : kind === "copilot" ? "GitHub Copilot" : engineNames[kind]);
 
 function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
   return fromNodeID !== undefined || isMail(text);
@@ -2311,6 +2705,9 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   }
 }
 
+/** What was said, as an earlier start told it. */
+const TOLD = /\[graphcode\] [^\n]*What was said, oldest first:\n\n<earlier>\n[\s\S]*\n<\/earlier>/;
+const SWITCHED_ON = /\[graphcode\] The person switched on more instruction files for this chat\.\n\n<instruction_files>\n[\s\S]*\n<\/instruction_files>/;
 const TOLD_AS_LOST = /\[graphcode\] The conversation of this chat was lost\. What was said, oldest first:\n\n<earlier>\n[\s\S]*\n<\/earlier>/;
 
 function isUnknownConversation(error: unknown, conversationID: string): boolean {

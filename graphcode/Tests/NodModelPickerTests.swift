@@ -59,7 +59,9 @@ struct NodModelPickerTests {
           pick: { self.words.append("pick \($0.model)") },
           pickLevel: { self.words.append("level \($0.model) \($1.rawValue)") },
           setFavorites: { self.favorites = $0 },
-          useForNewLoops: { self.words.append("new \($0.model) \($1?.rawValue ?? "-")") },
+          useForNewLoops: { choice, level, _ in
+            self.words.append("new \(choice.model) \(level?.rawValue ?? "-")")
+          },
           signIn: { self.words.append("sign in \($0.rawValue)") },
           close: { self.words.append("close") }, say: { _ in }))
     }
@@ -238,9 +240,10 @@ struct NodModelPickerTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodSettings.isSignedIn = { _ in true }
-      $0.nodSettings.chooseEngine = { engine, model, level, _ in
+      $0.nodSettings.chooseEngine = { pick, _ in
         chosen.withValue {
-          $0.append("\(engine.rawValue) \(model ?? "-") \(level?.rawValue ?? "-")")
+          $0.append(
+            "\(pick.engine.rawValue) \(pick.model ?? "-") \(pick.level?.rawValue ?? "-")")
         }
       }
       $0.nodClient.send = { _, command in
