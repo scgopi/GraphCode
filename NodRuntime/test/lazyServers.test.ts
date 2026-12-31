@@ -282,6 +282,31 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
+  test("a first message that comes a moment after Copilot is ready goes before the servers", async () => {
+    const s = setUp(["done"], { serverWaits: { message: 20_000, first: 10_000 } });
+    const server = s.gated("look");
+    const c = s.begin({ mine: server.entry });
+    await c.runtime.start();
+    await Bun.sleep(700);
+    expect((c.engine as any).pending.has("mine")).toBe(false);
+    const began = Date.now();
+    const saying = c.say("go");
+    await until(() => s.model.requests.length === 1, 20_000);
+    expect(Date.now() - began).toBeLessThan(5000);
+    await until(() => (c.engine as any).pending.has("mine"), 5000);
+    server.open();
+    await saying;
+  }, 60_000);
+
+  test("where no message comes the servers start all the same", async () => {
+    const s = setUp(["done"], { serverWaits: { first: 300 } });
+    const server = s.program("look");
+    const c = s.begin({ mine: server.entry });
+    await c.runtime.start();
+    await until(() => server.started().length === 1 && c.coming().length === 0, 20_000);
+    expect(s.model.requests).toEqual([]);
+  }, 60_000);
+
   test("Stop ends a step at once that Copilot holds for a server that is starting", async () => {
     const s = setUp([untilReady, "never"], { serverWaits: { message: 20_000 } });
     const server = s.gated("look");
