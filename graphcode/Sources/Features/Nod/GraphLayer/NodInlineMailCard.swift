@@ -1,16 +1,27 @@
 import GraphcodeKit
 import SwiftUI
 
-/// A sibling's mail, or an upstream handoff, shown where it landed in the conversation.
-/// When Nod drafted a reply (`messagesOtherLoops` = Draft for me) it sits underneath with
-/// Send reply · Edit · Answer myself, so a blocked loop is unblocked without leaving the pane.
+private struct NodIsOpenKey: EnvironmentKey {
+  static var defaultValue: Binding<Bool> { .constant(false) }
+}
+
+extension EnvironmentValues {
+  /// Whether a long message is shown whole. The list keeps it, as a row away from the screen is gone.
+  var nodIsOpen: Binding<Bool> {
+    get { self[NodIsOpenKey.self] }
+    set { self[NodIsOpenKey.self] = newValue }
+  }
+}
+
+/// A message from another loop, where it arrived, under its sender's name, so it is never
+/// taken for the person's words or for Nod's. A reply Nod drafted waits below it.
 struct NodInlineMailCard: View {
   let mail: NodInboundMail
   let draft: NodEvent.MailDraft?
   var receivedAt: Date?
-  /// The draft as sent — the human may have edited it first.
+  /// When the reply went out from here. The draft then folds to a line.
+  var repliedAt: Date?
   let onSendReply: (NodEvent.MailDraft, String) -> Void
-  /// A reply written by the human, sent as this loop without Nod.
   let onAnswerMyself: (String) -> Void
   let onOpenTranscript: (UUID) -> Void
 
@@ -20,92 +31,160 @@ struct NodInlineMailCard: View {
     case answeringMyself
   }
 
+  /// A message with more lines than this shows the first `foldTo`.
+  static let foldAbove = 10
+  static let foldTo = 6
+
   @State private var composing = Composing.none
   @State private var text = ""
+  @State private var height: CGFloat = 0
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      header
-      if !mail.body.isEmpty {
-        Text(mail.body)
-          .font(.system(size: 12))
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      if mail.kind == .mail { reply }
-    }
-    .padding(10)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.loopCardBorder))
+  @Environment(\.nodMarkdownStyle) private var chatStyle
+  @Environment(\.nodMarks) private var marks
+  @Environment(\.nodIsOpen) private var isOpen
+
+  private var style: NodMarkdownStyle {
+    var style = chatStyle
+    style.isBoxed = true
+    return style
   }
 
-  private var header: some View {
-    HStack(spacing: 6) {
-      Image(systemName: mail.kind == .handoff ? "arrow.down.right.circle" : "envelope")
-        .foregroundStyle(.white.opacity(0.7))
-      Text(headline).font(.system(size: 11, weight: .semibold))
-      if let receivedAt {
-        Text("· \(receivedAt, style: .relative)")
-          .font(.system(size: 11))
-          .foregroundStyle(.white.opacity(0.55))
+  /// Half a line is room for what a chip adds to its line.
+  static func folds(height: CGFloat, line: CGFloat) -> Bool {
+    height > line * (CGFloat(foldAbove) + 0.5)
+  }
+
+  private var isLong: Bool { Self.folds(height: height, line: style.body.lineHeight) }
+  /// What a search found must be on screen.
+  private var isFolded: Bool { isLong && !isOpen.wrappedValue && marks.current == nil }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      if !mail.body.isEmpty {
+        NodMarkdownView(markdown: NodMarkdown(mail.body, style: style, keepsLineBreaks: true))
+          .fixedSize(horizontal: false, vertical: true)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: {
+            height = $0
+          }
+          .frame(
+            maxHeight: isFolded ? style.body.lineHeight * CGFloat(Self.foldTo) : nil,
+            alignment: .top
+          )
+          .clipped()
+          .padding(.top, 5)
+        if isLong, marks.current == nil {
+          Button(isOpen.wrappedValue ? "Show less" : "Show all") { isOpen.wrappedValue.toggle() }
+            .buttonStyle(NodLinkButtonStyle())
+            .padding(.top, 5)
+        }
       }
-      Spacer()
-      if let sender = mail.sender {
-        Button("Open transcript") { onOpenTranscript(sender.id) }
-          .buttonStyle(.link)
-          .font(.system(size: 11))
+      if mail.kind == .mail {
+        reply
+      } else if let sender = mail.sender {
+        NodToolButton(title: "Open its transcript", symbol: "bubble.left") {
+          onOpenTranscript(sender.id)
+        }
+        .padding(.leading, -6)
+        .padding(.top, 8)
       }
     }
+    .environment(\.nodMarkdownStyle, style)
+    .padding(EdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14))
+    .background(
+      RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
+        .fill(NodTokens.Palette.surfaceRaised)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("\(mail.senderTitle) \(headline)")
   }
 
   private var headline: String {
-    switch mail.kind {
-    case .handoff: "Handoff in from \(mail.senderTitle)"
-    case .mail: mail.isQuestion ? "\(mail.senderTitle) asks" : "\(mail.senderTitle) wrote"
+    mail.kind == .handoff ? "handed work to this loop" : "sent a message"
+  }
+
+  private var header: some View {
+    HStack(spacing: 8) {
+      Image(systemName: mail.kind == .handoff ? "arrow.down.to.line" : "envelope")
+        .foregroundStyle(NodStyle.secondary)
+      Text(mail.senderTitle.isEmpty ? "Another loop" : mail.senderTitle)
+        .fontWeight(.semibold).foregroundStyle(NodStyle.ink)
+      Text(headline).foregroundStyle(NodStyle.secondary)
+      Spacer(minLength: 8)
+      if let receivedAt {
+        Text(NodMoment.time(receivedAt)).font(.nod(size: 12)).foregroundStyle(NodStyle.muted)
+      }
     }
+    .font(.nod(size: 12.5))
+    .lineLimit(1)
   }
 
   @ViewBuilder private var reply: some View {
-    switch composing {
-    case .none:
-      if let draft {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Nod's draft:").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
-          Text(draft.text)
-            .font(.system(size: 12))
-            .textSelection(.enabled)
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.draftField))
-          HStack {
-            Button("Send reply") { onSendReply(draft, draft.text) }
-              .buttonStyle(.borderedProminent)
-            Button("Edit") { begin(.editingDraft, with: draft.text) }
-            Button("Answer myself") { begin(.answeringMyself, with: "") }
+    if let repliedAt {
+      HStack(spacing: 8) {
+        Image(systemName: "checkmark").font(.nod(size: 10, weight: .semibold))
+        Text("Reply sent, \(NodMoment.time(repliedAt))")
+      }
+      .font(.nod(size: 13))
+      .foregroundStyle(NodStyle.secondary)
+      .padding(.top, 10)
+    } else {
+      switch composing {
+      case .none:
+        if let draft {
+          drafted(draft)
+        } else if mail.sender != nil {
+          HStack(spacing: 8) {
+            Button("Write a reply") { begin(.answeringMyself, with: "") }
+              .buttonStyle(NodButtonStyle(weight: .secondary))
+            Spacer()
+            open
           }
-          .controlSize(.small)
+          .padding(.top, 9)
         }
-      } else if mail.sender != nil {
-        Button("Answer myself") { begin(.answeringMyself, with: "") }
-          .controlSize(.small)
-      }
-    case .editingDraft, .answeringMyself:
-      VStack(alignment: .leading, spacing: 6) {
-        TextEditor(text: $text)
-          .font(.system(size: 12))
-          .scrollContentBackground(.hidden)
-          .frame(minHeight: 48, maxHeight: 140)
-          .padding(4)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Theme.draftField))
-        HStack {
-          Button("Send") { send() }
-            .buttonStyle(.borderedProminent)
+      case .editingDraft, .answeringMyself:
+        NodNoteEditor(text: $text).padding(.top, 9)
+        HStack(spacing: 8) {
+          Button("Send reply", action: send)
+            .buttonStyle(NodButtonStyle(weight: .primary))
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("Cancel") { composing = .none }
+            .disabled(text.allSatisfy(\.isWhitespace))
+          Button("Cancel") { composing = .none }.buttonStyle(NodButtonStyle(weight: .plain))
         }
-        .controlSize(.small)
+        .padding(.top, 9)
       }
+    }
+  }
+
+  private func drafted(_ draft: NodEvent.MailDraft) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Rectangle().fill(NodStyle.hairline).frame(height: 1)
+      NodNeedsYou(text: "Nod drafted a reply").padding(.top, 9)
+      NodMarkdownView(markdown: NodMarkdown(draft.text, style: style, keepsLineBreaks: true))
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: NodTokens.Width.paragraph, alignment: .leading)
+        .padding(.top, 4)
+      HStack(spacing: 8) {
+        Button("Send reply") { onSendReply(draft, draft.text) }
+          .buttonStyle(NodButtonStyle(weight: .primary))
+        Button("Edit") { begin(.editingDraft, with: draft.text) }
+          .buttonStyle(NodButtonStyle(weight: .secondary))
+        Button("Write my own") { begin(.answeringMyself, with: "") }
+          .buttonStyle(NodButtonStyle(weight: .plain))
+        Spacer(minLength: 0)
+        open
+      }
+      .padding(.top, 9)
+    }
+    .padding(.top, 9)
+  }
+
+  @ViewBuilder private var open: some View {
+    if let sender = mail.sender {
+      Button("Open \(mail.senderTitle)") { onOpenTranscript(sender.id) }
+        .buttonStyle(NodLinkButtonStyle())
     }
   }
 

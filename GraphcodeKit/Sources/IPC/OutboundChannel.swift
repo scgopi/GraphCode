@@ -159,10 +159,11 @@ final class OutboundChannel: @unchecked Sendable {
     guard !isClosing, !isFinished else { return false }
 
     if let supersedingKey {
-      pending.removeAll { existing in
-        guard existing.supersedingKey == supersedingKey else { return false }
-        pendingBytes -= existing.data.count
-        return true
+      // An answer speaks of the snapshot before it, so what waits ahead of one stays.
+      let start = pending.lastIndex { $0.supersedingKey == nil }.map { $0 + 1 } ?? 0
+      for index in pending.indices.reversed()
+      where index >= start && pending[index].supersedingKey == supersedingKey {
+        pendingBytes -= pending.remove(at: index).data.count
       }
     }
 
@@ -652,6 +653,14 @@ struct FileIdentity: Equatable {
     private var _isClosed = false
     private var isDescriptorClosed = false
 
+    public var isFromApp: Bool {
+      #if os(macOS)
+        return PlanPeer.isApp(fileDescriptor)
+      #else
+        return false
+      #endif
+    }
+
     public init(
       id: UUID = UUID(),
       fileDescriptor: Int32,
@@ -689,29 +698,17 @@ struct FileIdentity: Equatable {
 
     public func receiveFrame() async throws -> Data {
       guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
-      let descriptor = fileDescriptor
-      return try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          do {
-            continuation.resume(returning: try FramedMessageIO.readFrame(from: descriptor))
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
+      return try await FramedMessageIO.nextFrame(from: fileDescriptor)
     }
 
     /// Reads one frame. The wait for its first byte is unbounded unless
     /// `firstByteTimeout` is given; after that, any `stallTimeout` without progress ends
     /// it. Progress rather than a total, because a large frame over a slow link is healthy.
-    ///
-    /// On a thread of its own: an idle client parks here for as long as it is connected,
-    /// and a few dozen of those would use up the shared dispatch pool.
     public func receiveFrame(
       firstByteTimeout: TimeInterval?, stallTimeout: TimeInterval,
       onFirstByte: @escaping @Sendable () -> Void = {}
     ) async throws -> Data {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var header = try self.readBytes(1, timeout: firstByteTimeout)
         onFirstByte()
         header.append(
@@ -726,7 +723,7 @@ struct FileIdentity: Equatable {
 
     /// Reads past a payload without keeping it.
     public func discard(_ byteCount: Int, stallTimeout: TimeInterval) async throws {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var remaining = byteCount
         while remaining > 0 {
           remaining -= try self.readBytes(min(remaining, 65_536), timeout: stallTimeout).count
@@ -739,16 +736,6 @@ struct FileIdentity: Equatable {
         DispatchQueue.global().async {
           self.channel?.flush(timeout: timeout)
           continuation.resume()
-        }
-      }
-    }
-
-    private func onReaderThread<T: Sendable>(
-      _ body: @escaping @Sendable () throws -> T
-    ) async throws -> T {
-      try await withCheckedThrowingContinuation { continuation in
-        Thread.detachNewThread {
-          continuation.resume(with: Result { try body() })
         }
       }
     }
@@ -784,8 +771,12 @@ struct FileIdentity: Equatable {
     }
 
     public func sendFrame(_ data: Data) async throws {
+      try await sendFrame(data, supersedingKey: nil)
+    }
+
+    public func sendFrame(_ data: Data, supersedingKey: String?) async throws {
       guard fileDescriptor >= 0 else { return }
-      guard OutboundChannels.send(data, toConnectionID: id) else {
+      guard OutboundChannels.send(data, toConnectionID: id, supersedingKey: supersedingKey) else {
         throw FramedMessageIO.IOError.connectionClosed
       }
     }

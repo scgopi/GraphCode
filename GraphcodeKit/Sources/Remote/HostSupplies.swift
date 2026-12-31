@@ -46,6 +46,7 @@ actor HostSupplier {
 
   private enum Item: Hashable {
     case settings
+    case nod
     case templates(String)
   }
 
@@ -119,18 +120,35 @@ actor HostSupplier {
   }
 
   func hasConfirmedSettings() -> Bool {
-    guard let settings = try? source.settings() else { return false }
+    guard let settings = try? settingsToSend() else { return false }
     return confirmed[.settings] == .hostSettings(settings)
   }
 
+  private func settingsToSend() throws -> HostSettings {
+    let settings = try source.settings()
+    return understood.contains(ClientCapability.nodV1.rawValue) ? settings : settings.withoutNod
+  }
+
+  private func noteNod() {
+    let isWanted = (try? source.settings().nod) != nil
+    note(
+      isWanted && !understood.contains(ClientCapability.nodChatV1.rawValue)
+        ? Self.tooOldForNod(host) : nil, about: .nod)
+  }
+
+  static func tooOldForNod(_ host: String) -> String {
+    "GraphCode on \(host) is too old for GraphCode Nod; update GraphCode there"
+  }
+
   private func supplySettings() async {
+    noteNod()
     guard understood.contains(ClientCapability.settingsV1.rawValue) else {
       return note(
         "\(host) runs its own graphcode settings; update graphcode there to use yours",
         about: .settings)
     }
     do {
-      await supply(.hostSettings(try source.settings()), as: .settings)
+      await supply(.hostSettings(try settingsToSend()), as: .settings)
     } catch {
       note(
         "Your settings were not sent to \(host): \(error.localizedDescription)", about: .settings)
@@ -186,6 +204,7 @@ actor HostSupplier {
     let before = problems
     switch item {
     case .settings: problems.settings = problem
+    case .nod: problems.nod = problem
     case .templates(let path): problems.templates[path] = problem
     }
     guard problems != before else { return }
@@ -214,7 +233,8 @@ extension HostSettings {
     self.init(
       settings,
       namesSessions: FileManager.default.fileExists(
-        atPath: directory.appendingPathComponent(SessionNaming.rampFlag.lastPathComponent).path))
+        atPath: directory.appendingPathComponent(SessionNaming.rampFlag.lastPathComponent).path),
+      hasNod: NodRuntimeLocator.isRampedOn)
   }
 }
 
@@ -227,25 +247,31 @@ public struct HostSupplyProblems: Codable, Equatable, Sendable {
     /// By the Mac's name of the project.
     public var templates: [String: String] = [:]
     public var isAway = false
+    /// Why Nod cannot run there although it is on for the Mac.
+    public var nod: String?
   }
 
   static let fileName = "host-supplies.json"
 
   public var hosts: [String: Host] = [:]
 
+  static func read(in directory: URL) -> HostSupplyProblems {
+    (try? Data(contentsOf: directory.appendingPathComponent(fileName)))
+      .flatMap { try? JSONDecoder().decode(HostSupplyProblems.self, from: $0) }
+      ?? HostSupplyProblems()
+  }
+
   /// Lines about the project at `path`, for a person. Empty for a project on this machine.
   public static func lines(
     forProjectPath path: String, in directory: URL = SupportDirectory.url
   ) -> [String] {
     guard let location = RemoteProjectLocation.parse(projectPath: path),
-      let data = try? Data(contentsOf: directory.appendingPathComponent(fileName)),
-      let problems = try? JSONDecoder().decode(HostSupplyProblems.self, from: data),
-      let host = problems.hosts[DelegatedProjects.host(of: location)]
+      let host = read(in: directory).hosts[DelegatedProjects.host(of: location)]
     else { return [] }
     let away =
       host.isAway
       ? "Changes to your settings and templates arrive when \(location.host) can be reached." : nil
-    return [host.settings, host.templates[path], away].compactMap { $0 }
+    return [host.settings, host.nod, host.templates[path], away].compactMap { $0 }
   }
 
   func save(in directory: URL) {

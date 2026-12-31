@@ -22,7 +22,11 @@ public struct TerminalLayoutStore: Sendable {
   }
 
   public func save(_ layout: TerminalLayout, forNode nodeID: UUID) {
-    guard let data = try? JSONEncoder().encode(layout) else { return }
+    // Opening puts the agent's tab back in any case. Without it, a build that knows no chat tabs
+    // would find a file with no tabs, and start over with an empty layout.
+    let hasTerminal = layout.tabs.contains { $0.chat == nil }
+    let saved = hasTerminal ? layout : .opening(forNode: nodeID, saved: layout)
+    guard let data = try? JSONEncoder().encode(saved) else { return }
     try? data.write(to: fileURL(forNode: nodeID), options: .atomic)
   }
 

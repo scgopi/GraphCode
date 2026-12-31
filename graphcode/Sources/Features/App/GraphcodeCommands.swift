@@ -111,9 +111,11 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandMenu("Terminal") {
-      Button("New Tab") { store.send(.openLoop(.newTabButtonTapped)) }
-        .keyboardShortcut("t", modifiers: .command)
-        .disabled(!hasWorkspace)
+      Button(store.openLoop?.newTabTitle ?? "New Tab") {
+        store.send(.openLoop(.newTabButtonTapped))
+      }
+      .keyboardShortcut("t", modifiers: .command)
+      .disabled(!hasWorkspace)
       // ⌘W closes what the keyboard is in: the focused pane of a split, and the pane
       // that *is* the tab when it isn't split — Ghostty's own `close_split` binding,
       // which is the terminal these panes are. Through the reducer, closing the
@@ -123,6 +125,10 @@ struct GraphcodeCommands: Commands {
       // renames itself to "Close Tab" collides with the item below it, and a menu with
       // the same words twice teaches nobody which key does what.
       Button("Close Pane") {
+        if let open = store.openLoop, let tab = open.focusedSideTab {
+          store.send(.openLoop(.side(.tabClosed(tab.id))))
+          return
+        }
         guard let layout = store.openLoop?.layout, let focused = layout.focusedSurface
         else { return }
         store.send(.openLoop(.paneClosed(tabID: layout.selectedTabID, surfaceID: focused.id)))
@@ -139,12 +145,22 @@ struct GraphcodeCommands: Commands {
 
       // The two that prompted this: ⌘D and ⌘⇧D have split panes since the workspace
       // existed, and no menu in the bar admitted it.
-      Button("Split Right") { store.send(.openLoop(.splitButtonTapped(direction: .horizontal))) }
-        .keyboardShortcut("d", modifiers: .command)
-        .disabled(!hasWorkspace)
-      Button("Split Down") { store.send(.openLoop(.splitButtonTapped(direction: .vertical))) }
-        .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(!hasWorkspace)
+      Button(isChatInFront ? "Open Side Chat" : "Split Right") {
+        store.send(.openLoop(.splitButtonTapped(direction: .horizontal)))
+      }
+      .keyboardShortcut("d", modifiers: .command)
+      .disabled(!hasWorkspace)
+      Button(isChatInFront ? "New Side Chat" : "Split Down") {
+        store.send(.openLoop(.splitButtonTapped(direction: .vertical)))
+      }
+      .keyboardShortcut("d", modifiers: [.command, .shift])
+      .disabled(!hasWorkspace)
+
+      Divider()
+
+      Button("Toggle Side Panel") { store.send(.openLoop(.side(.toggled))) }
+        .keyboardShortcut("b", modifiers: [.command, .option])
+        .disabled(store.openLoop?.hasSidePanel != true)
 
       Divider()
 
@@ -181,11 +197,15 @@ struct GraphcodeCommands: Commands {
   }
 
   private var railTitle: String {
-    (store.openLoop?.isRailVisible ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
+    (store.openLoop?.showsLoopPanel ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
   }
 
+  private var isChatInFront: Bool { store.openLoop?.isChatInFront == true }
+
   private var isSplit: Bool {
-    guard let layout = store.openLoop?.layout else { return false }
+    guard let open = store.openLoop else { return false }
+    if open.splitChat != nil || (open.hasSidePanel && open.layout.side.isVisible) { return true }
+    let layout = open.layout
     return layout.tabs[id: layout.selectedTabID]?.isSplit ?? false
   }
 

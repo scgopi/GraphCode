@@ -109,8 +109,8 @@ struct ProjectSettingsView: View {
           }
           Text(
             "This decides when GraphCode mentions worktrees — the chip on the lane "
-              + "turns amber and the titlebar counts them once the folder passes either "
-              + "line. It removes nothing; removal is the setting above."
+              + "turns amber once the folder passes either line. It removes nothing; "
+              + "removal is the setting above."
           )
           .font(.system(size: 11))
           .foregroundStyle(.white.opacity(0.6))

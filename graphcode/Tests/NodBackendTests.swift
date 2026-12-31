@@ -112,6 +112,10 @@ struct NodProtocolTests {
           planID: "pl1", title: "Caps",
           steps: [.init(id: "1", text: "Move /export", files: ["Routes.swift"], size: .small)])),
       .mailDraft(.init(draftID: "d1", toNodeID: node, inReplyTo: "1174", text: "402")),
+      .mailSent(
+        .init(
+          messageID: "d1", toNodeID: node, to: "Pricing", inReplyTo: "1174", text: "402",
+          isUnconfirmed: true)),
       .compacted(.init(fromTurn: 1, throughTurn: 9)),
       .activity(.init(line: "Running swift test · turn 4")),
       .failure(.init(kind: .spendCap, message: "hit its $2.00 cap")),
@@ -185,7 +189,33 @@ struct NodSettingsTests {
     #expect(settings.nod.editsInWorktree == .auto)
     #expect(settings.nod.spendCapUSD == 0)
     #expect(settings.nod.editsOutsideWorktree == .never)
-    #expect(settings.nod.messagesOtherLoops == .draftForMe)
+    #expect(settings.nod.messagesOtherLoops == .send)
+  }
+
+  @Test(arguments: [
+    (#""messagesOtherLoops":"draftForMe""#, NodSettings.MessagePolicy.send),
+    (#""messagesOtherLoops":"never""#, .never),
+    (#""messagesOtherLoops":"from-the-future""#, .draftForMe),
+    (#""messagesOtherLoops":"draftForMe","messagesSendByDefault":true"#, .draftForMe),
+  ])
+  func theOldDefaultForMessagesBecomesSend(json: String, expected: NodSettings.MessagePolicy)
+    throws
+  {
+    let data = Data(#"{"nod":{\#(json)}}"#.utf8)
+    let settings = try JSONDecoder().decode(GraphcodeSettings.self, from: data)
+    #expect(settings.nod.messagesOtherLoops == expected)
+  }
+
+  @Test
+  func whoeverPicksDraftForMeKeepsIt() throws {
+    var nod = try JSONDecoder().decode(
+      NodSettings.self, from: Data(#"{"messagesOtherLoops":"draftForMe"}"#.utf8))
+    #expect(nod.messagesOtherLoops == .send)
+    nod.messagesOtherLoops = .draftForMe
+    for _ in 1...2 {
+      nod = try JSONDecoder().decode(NodSettings.self, from: JSONEncoder().encode(nod))
+      #expect(nod.messagesOtherLoops == .draftForMe)
+    }
   }
 
   @Test
@@ -200,6 +230,93 @@ struct NodSettingsTests {
     #expect(nod.model(for: .sketch) == nil)
     #expect(nod.spendCapUSD == 0)
     #expect(nod.shell == .ask)
+  }
+
+  @Test(arguments: [
+    #""engine":"later""#, #""engine":"claude","engineID":"later""#,
+  ])
+  func anEngineFromANewerBuildCostsNoOtherSettingAndSurvivesASave(engine: String) throws {
+    let json = """
+      {"defaultBackend":"codex","nod":{\(engine),"shell":"never","network":"sometimes",
+      "editsInWorktree":"planFirst","shellAllowlist":["swift test *"]}}
+      """
+    var settings = try JSONDecoder().decode(GraphcodeSettings.self, from: Data(json.utf8))
+
+    #expect(settings.nod.engine == .claudeAgentSDK)
+    #expect(settings.nod.shell == .never)
+    #expect(settings.nod.network == .ask)
+    #expect(settings.nod.editsInWorktree == .reviewHunks)
+    #expect(settings.nod.shellAllowlist == ["swift test *"])
+
+    settings.nod.shell = .ask
+    let saved = try JSONEncoder().encode(settings)
+    let nod = try #require(
+      (try JSONSerialization.jsonObject(with: saved) as? [String: Any])?["nod"] as? [String: Any])
+    #expect(nod["engine"] as? String == "claude")
+    #expect(nod["engineID"] as? String == "later")
+
+    settings.nod.engine = .copilotSDK
+    #expect(settings.nod.unrecognizedEngine == nil)
+  }
+
+  @Test(arguments: [NodEngine.codex, .openCode, .antigravity])
+  func anInstalledProgramIsSavedWhereAnOlderReleaseDoesNotLook(engine: NodEngine) throws {
+    var settings = NodSettings(engine: .copilotSDK, shell: .never, tokenCap: 500)
+    settings.engine = engine
+
+    let saved = try JSONEncoder().encode(settings)
+    let nod = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    #expect(nod["engine"] as? String == "copilot")
+    #expect(nod["engineID"] as? String == engine.rawValue)
+
+    var read = try JSONDecoder().decode(NodSettings.self, from: saved)
+    #expect(read == settings)
+    #expect(read.engine == engine && read.tokenCap == 500 && read.shell == .never)
+
+    read.engine = .claudeAgentSDK
+    let back = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any])
+    #expect(back["engine"] as? String == "claude" && back["engineID"] == nil)
+  }
+
+  @Test
+  func antigravityStartsEveryKindOfLoop() throws {
+    var nod = NodSettings(engine: .copilotSDK, modelsByLoopType: ["goalBased": "gpt-6-sol"])
+    nod.switchEngine(to: .antigravity)
+    nod.modelsByLoopType = ["sketch": "default", "goalBased": "gemini-3.8-flash-low"]
+    for loopType in LoopType.allCases {
+      #expect(nod.start(for: loopType).engine == .antigravity)
+      #expect(nod.start(for: loopType, isCompositeChild: true).engine == .antigravity)
+      let arguments = CLISessionBackendKind.nod.nodArguments(
+        nodeID: UUID(), loopType: loopType, settings: settings(nod))
+      #expect(arguments.contains("antigravity") && !arguments.contains("copilot"))
+    }
+
+    // Titles and commit messages are questions nobody typed, which Antigravity does not answer.
+    nod.switchEngine(to: .codex)
+    #expect(nod.forQuestions.engine == .codex)
+    nod.switchEngine(to: .antigravity)
+    #expect(nod.forQuestions.engine == .codex)
+    let saved = try JSONEncoder().encode(nod)
+    #expect(try JSONDecoder().decode(NodSettings.self, from: saved) == nod)
+  }
+
+  @Test
+  func aForkKeepsAntigravityWhateverItsLoopType() {
+    let nod = NodSettings(engine: .copilotSDK)
+    func engine(_ loopType: LoopType) -> NodEngine {
+      var node = LoopNode(title: "Fork", loopType: loopType, backend: .nod)
+      node.lineage = LoopLineage(
+        kind: .fork, sourceNodeID: UUID(), startsOn: NodPick(engine: .antigravity, model: nil))
+      return nod.start(for: node).engine
+    }
+    for loopType in LoopType.allCases { #expect(engine(loopType) == .antigravity) }
+  }
+
+  private func settings(_ nod: NodSettings) -> GraphcodeSettings {
+    var settings = GraphcodeSettings()
+    settings.nod = nod
+    return settings
   }
 
   @Test

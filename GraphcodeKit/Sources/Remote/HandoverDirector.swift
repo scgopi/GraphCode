@@ -44,11 +44,16 @@ public actor HandoverDirector: HandoverService {
   private let showUpdate: @Sendable (HostStatus.Update?, _ host: String) async -> Void
   private let isReleased: Bool
   private let updateTiming: HostAutoUpdate.Timing
+  private let nodTiming: HostNodSupplier.Timing
   private lazy var autoUpdate = HostAutoUpdate(
     version: isReleased ? files.version : nil, supportDirectory: supportDirectory,
     timing: updateTiming,
     attempt: { [weak self] in await self?.updateByItself($0) ?? .waits("it is over") },
     show: showUpdate)
+
+  private lazy var nod = HostNodSupplier(
+    version: isReleased ? files.version : nil, directory: supportDirectory, timing: nodTiming,
+    attempt: { [weak self] in await self?.supplyNod($0) ?? .waits })
 
   /// The setup of the host tells this from outside the actor.
   private final class Detached: @unchecked Sendable {
@@ -75,10 +80,12 @@ public actor HandoverDirector: HandoverService {
     runner: any ProcessRunner, workspaces: HostWorkspaces?, retry: Duration,
     pause: @escaping @Sendable (Duration) async throws -> Void,
     isReleased: Bool = false, updateTiming: HostAutoUpdate.Timing = .init(),
+    nodTiming: HostNodSupplier.Timing = .init(),
     report: @escaping @Sendable (HandoverProgress) async -> Void
   ) {
     self.isReleased = isReleased
     self.updateTiming = updateTiming
+    self.nodTiming = nodTiming
     showUpdate = { await registry.show($0, of: $1) }
     self.supportDirectory = supportDirectory
     self.files = files
@@ -297,9 +304,35 @@ public actor HandoverDirector: HandoverService {
 
   public func hostAnswered(_ host: String, version: String?) async {
     await autoUpdate.answered(host, version: version)
+    await nod.answered(host, version: version)
   }
 
-  public func hostWentAway(_ host: String) async { await autoUpdate.wentAway(host) }
+  public func hostWentAway(_ host: String) async {
+    await autoUpdate.wentAway(host)
+    await nod.wentAway(host)
+  }
+
+  public func bringNod() async { await nod.look() }
+
+  /// No wait between the look and the mark, as in `begin`.
+  private func supplyNod(_ location: RemoteProjectLocation) async -> HostNodSupplier.Attempt {
+    let host = DelegatedProjects.host(of: location)
+    guard refusalToChange(host) == nil else { return .waits }
+    changing.insert(host)
+    defer { changing.remove(host) }
+    let setup = HostSetup(location: location, runner: runner)
+    do {
+      let status = try await setup.status()
+      guard let healthy = status["healthy"] else { throw HostSetupError.nothingToUpdate }
+      // Put there with this very version, so by a Mac that had the same files.
+      if status["nod"] != nil { return .ended(nil) }
+      let isThere = try await setup.addNod(
+        from: files, to: healthy, listed: DelegatedProjects(directory: supportDirectory))
+      return isThere ? .ended(nil) : .waits
+    } catch {
+      return .ended(error)
+    }
+  }
 
   /// No wait between the look and the mark, as in `begin`.
   private func updateByItself(_ location: RemoteProjectLocation) async -> HostAutoUpdate.Attempt {

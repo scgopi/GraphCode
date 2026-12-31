@@ -76,6 +76,18 @@ terminals, in tabs and splits. These act on them:
 | ⌘= / ⌘− | Bigger / smaller terminal font (⌘+ works too) |
 | ⌘0 | Reset the terminal font size |
 
+In a **Nod** loop these act on chats while you are in one. The Terminal menu names what
+each will do, and in a shell they work as above:
+
+| Shortcut | Does |
+|---|---|
+| ⌘T | New chat in a tab of its own. It starts empty, in the same folder |
+| ⌘D | Open the side chat beside the main chat |
+| ⌘⇧D | New side chat |
+| ⌘W | Close the chat. It is kept, and one at work finishes its answer |
+
+The **+** button of a Nod loop offers both, a new chat and a new terminal.
+
 **Terminal ▸ Close Tab** closes every pane of the tab at once. It has no shortcut: ⌘W
 already closes a tab that isn't split.
 

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -6,12 +7,14 @@ import {
   RuntimeConnection,
   type CopilotClientOptions,
   type CopilotSession,
+  type ModelInfo,
   type PermissionRequest,
   type PermissionRequestResult,
   type SessionConfig,
   type SessionEvent,
 } from "@github/copilot-sdk";
 import type {
+  Approvals,
   Engine,
   EngineFailure,
   EngineSession,
@@ -21,9 +24,13 @@ import type {
   TurnCallbacks,
   TurnResult,
 } from "./engine";
+import { isTooLong } from "./engine";
+import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
-import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix } from "./mcpServers";
-import type { NodAttachment } from "./protocol";
+import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
+import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
+import { comingLine, ServerStart, type ServerStartOptions } from "./serverStart";
+import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
 import { summarizeResult } from "./tools";
 
 interface ActiveTurn {
@@ -33,6 +40,8 @@ interface ActiveTurn {
   failure?: EngineFailure;
   interrupted: boolean;
   premiumCounted: boolean;
+  /** What the person said meanwhile, until Copilot has it in the conversation. */
+  unheard: string[];
   resolve: (result: TurnResult) => void;
 }
 
@@ -41,6 +50,14 @@ export interface CopilotEngineOptions {
   githubToken?: string;
   /** The Copilot runtime to spawn; the SDK's bundled one when absent. */
   cliPath?: string;
+  /** The runtime's environment at each start; this process's when absent. */
+  env?: () => Record<string, string | undefined>;
+  /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
+  keepsSignIns?: boolean;
+  serverLimits?: ServerStartOptions["limits"];
+  /** Opens a sign-in page. */
+  openPage?: (address: string) => void;
+  signInWaits?: ToolServersOptions["waits"];
   /** Tests pass a fake client to see the config a session opens with. */
   client?: (options: CopilotClientOptions) => CopilotClient;
 }
@@ -48,54 +65,217 @@ export interface CopilotEngineOptions {
 /**
  * The GitHub Copilot SDK engine. Copilot asks permission through one handler for every
  * shell, write, URL and MCP request, so the gate sits there; a write carries the file's
- * new contents, which is all hunk staging needs. Steering rides `onPostToolUse`'s
- * `additionalContext`, the same tool boundary the Claude engine uses.
+ * new contents, which is all hunk staging needs. What the person says meanwhile goes to the
+ * running turn as a message of their own, once no tool runs; mail of other loops rides
+ * `onPostToolUse`'s `additionalContext`, which Copilot puts into the tool's result.
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
+  readonly canFork = true;
+  readonly reportsHelpers = false;
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;
   private turn?: ActiveTurn;
+  /** The shortening somebody asked for, while it lasts. */
+  private compacting?: Promise<void>;
   private model = "";
+  private isModelOpen = false;
+  private isWrittenIn = false;
+  private effort?: NodEffort;
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
   private contextUsed = 0;
+  private contextWindow?: number;
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
-  private injectedSteer?: string;
+  private injected: string[] = [];
+  /** What the person allowed, for the agent, which otherwise takes it for something nobody was asked about. */
+  private answered: string[] = [];
+  /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
+  private verdicts = new WeakMap<object, ProviderVerdict>();
+  private config: SessionConfig = {};
+  private starting?: ServerStart;
+  /** Which server a tool belongs to, by the name the model calls it. */
+  private servers = new Map<string, string>();
+  private toolServers?: ToolServers;
+  private readonly putAwayServers = new Set<string>();
+  /** When a sign-in made elsewhere was last looked for. */
+  mark?: string;
+  planLeft?: NodPlanLeft[];
+  onToolServers?: (servers: NodToolServer[]) => void;
 
   constructor(private readonly options: CopilotEngineOptions) {}
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
-    const client = this.makeClient(start.cwd);
+    this.isWrittenIn ||= start.resume !== undefined || start.forkFrom !== undefined;
+    this.effort = start.effort;
+    const client = this.client ?? this.makeClient(start.cwd);
+    if (!this.client) await client.start();
     this.client = client;
-    await client.start();
+    const mcpServers = copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} });
     const config: SessionConfig = {
       model: start.model,
       workingDirectory: start.cwd,
       streaming: true,
-      systemMessage: start.systemAppend ? { mode: "append", content: start.systemAppend } : undefined,
+      // A project's hook files run commands before anyone is asked.
+      enableFileHooks: false,
+      // This runtime offers its Assisted mode only with the flag.
+      featureFlags: { AUTO_APPROVAL: true },
+      // Appended, it would stand after the project's instructions and count for more.
+      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (found) => `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}` } } } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
+      onUserInputRequest: async ({ question, choices }) => {
+        const reply = await this.turn?.callbacks.askQuestions([
+          { id: "1", text: question, multiple: false, options: (choices ?? []).map((label) => ({ label })) },
+        ]);
+        const answer = reply?.answers?.[0]?.choices.join(", ");
+        if (answer === undefined) return { answer: reply && !reply.answers ? reply.message : "Decide yourself.", wasFreeform: true };
+        return { answer, wasFreeform: !choices?.includes(answer) };
+      },
+      ...(start.effort ? { reasoningEffort: start.effort } : {}),
       tools: copilotGraphcodeTools(start.mcp?.graphcode ?? []),
-      mcpServers: copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} }),
+      mcpServers,
+      // Copilot holds a message until every server has answered, so they are switched on beside it.
+      disabledMcpServers: await serversToStart(client, start.cwd, Object.keys(mcpServers)),
+      mcpOAuthTokenStorage: this.options.keepsSignIns ? "persistent" : "in-memory",
       hooks: {
-        onPostToolUse: () => {
-          const steer = this.turn?.callbacks.takeSteer();
-          if (!steer) return undefined;
-          this.injectedSteer = steer;
-          return { additionalContext: steer };
+        onUserPromptSubmitted: () => {
+          const additionalContext = comingLine(this.serversComing);
+          return additionalContext ? { additionalContext } : undefined;
+        },
+        onPreToolUse: ({ toolName }) => this.askAbout(toolName),
+        onPostToolUse: ({ sessionId }) => {
+          // A helper's tools come here as well, and nothing of this is for a helper.
+          const isOwn = sessionId === this.session?.sessionId;
+          if (isOwn) this.sayMeanwhile();
+          const note = [...this.answered.splice(0), isOwn ? this.turn?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
+          if (!note) return undefined;
+          this.injected.push(note);
+          return { additionalContext: note };
         },
       },
     };
-    const session = start.resume
-      ? await client.resumeSession(start.resume, config)
-      : await client.createSession({ ...config, sessionId: randomUUID() });
-    this.session = session;
-    session.on((event) => this.onEvent(event));
+    this.config = config;
+    const resume = start.resume ?? (start.forkFrom ? await this.copy(client, start.forkFrom, start.forkAt) : undefined);
+    this.use(resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() }));
+    this.isModelOpen = start.model === undefined;
     this.model = start.model ?? (await this.currentModel()) ?? "default";
+    return { conversationID: this.session!.sessionId, model: this.model };
+  }
+
+  get openConversation(): string | undefined {
+    return this.session?.sessionId;
+  }
+
+  private use(session: CopilotSession): void {
+    this.session = session;
+    this.toolServers?.close();
+    this.toolServers = new ToolServers({
+      login: async (name) => (await session.rpc.mcp.oauth.login({ serverName: name, clientName: "GraphCode", callbackSuccessMessage: "You can go back to GraphCode." })).authorizationUrl,
+      source: (name) => this.sourceOf(session, name),
+      open: this.options.openPage ?? openInBrowser,
+      report: (servers) => this.onToolServers?.(servers),
+      start: (name) => this.starting?.again(name),
+      isClosed: !this.options.keepsSignIns || this.start_?.isUnattended === true,
+      isUnattended: this.start_?.isUnattended === true,
+      putAway: this.start_?.putAwayServers ?? this.putAwayServers,
+      waits: this.options.signInWaits,
+    });
+    session.on((event) => {
+      if (this.session === session) this.onEvent(event);
+    });
+    this.starting?.close();
+    this.starting = undefined;
+    const names = this.config.disabledMcpServers;
+    if (!names?.length) return;
+    const { mcp, tools } = session.rpc;
+    const starting = new ServerStart(names, {
+      start: (serverName) => mcp.enable({ serverName }),
+      stop: (serverName) => mcp.stopServer({ serverName }),
+      gaveUp: (name) => this.toolServers?.didNotStart(name),
+      limits: this.options.serverLimits,
+    });
+    this.starting = starting;
+    // Before this Copilot has nothing yet to switch a server on in.
+    void tools.initializeAndValidate().then(() => starting.run()).catch(() => {});
+  }
+
+  /** Tool servers whose tools may still come by themselves. */
+  get serversComing(): string[] {
+    return this.starting?.coming ?? [];
+  }
+
+  signInServer(id: string, step: NodSignInStep): void {
+    if (!this.toolServers) throw new Error("Copilot session is not running.");
+    this.toolServers.signIn(id, step);
+  }
+
+  /** Copilot's list does not say it. Only what is surely the person's own counts as that. */
+  private async sourceOf(session: CopilotSession, name: string): Promise<ServerSource> {
+    const project = this.start_?.mcp?.servers[name];
+    if (project) return { from: "project", ...("url" in project ? { url: project.url } : {}) };
+    const client = this.client!;
+    const [{ servers: listed }, { servers: found }, { servers: own }] = await Promise.all([
+      session.rpc.mcp.list(),
+      client.rpc.mcp.discover({ workingDirectory: this.start_!.cwd }),
+      client.rpc.mcp.config.list(),
+    ]);
+    const server = listed.find((one) => one.name === name);
+    if (server?.sourcePlugin || server?.owned || server?.source === "plugin") return { from: "plugin" };
+    const places = found.filter((one) => one.name === name);
+    const { url } = (own[name] ?? {}) as { url?: string };
+    return places.length === 1 && places[0]!.source === "user" && url ? { from: "settings", url } : { from: "unknown" };
+  }
+
+  private async copy(client: CopilotClient, sessionId: string, toEventId?: string): Promise<string> {
+    return (await client.rpc.sessions.fork({ sessionId, ...(toEventId ? { toEventId } : {}) })).sessionId;
+  }
+
+  async rewind(mark: string): Promise<undefined> {
+    if (!this.session) throw new Error("Copilot session is not running.");
+    await this.session.rpc.history.truncate({ eventId: mark });
+    this.mark = undefined;
+  }
+
+  async restart(): Promise<EngineSession> {
+    const old = this.session;
+    const session = await this.client!.createSession({
+      ...this.config,
+      model: this.isModelOpen ? undefined : this.model,
+      ...(this.effort ? { reasoningEffort: this.effort } : {}),
+      sessionId: randomUUID(),
+    });
+    this.use(session);
+    this.mark = undefined;
+    this.contextUsed = 0;
+    await old?.disconnect().catch(() => {});
     return { conversationID: session.sessionId, model: this.model };
+  }
+
+  async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
+    const { start_: start, isWrittenIn } = this;
+    const resume = this.session?.sessionId ?? start?.resume;
+    if (!resume || !start) return undefined;
+    await this.close();
+    this.client = undefined;
+    this.session = undefined;
+    const again: EngineStart = {
+      ...start,
+      model: this.isModelOpen ? undefined : this.model,
+      effort: this.effort,
+      forkFrom: undefined,
+      ...(start.mcp ? { mcp: { ...start.mcp, servers } } : {}),
+    };
+    try {
+      await this.start({ ...again, resume });
+      return undefined;
+    } catch (error) {
+      // Copilot keeps no conversation that nobody has written in yet. Any other must not be lost: the next message tries again.
+      if (isWrittenIn) throw error;
+      return await this.start({ ...again, resume: undefined });
+    }
   }
 
   private makeClient(cwd: string): CopilotClient {
@@ -104,6 +284,7 @@ export class CopilotEngine implements Engine {
       workingDirectory: cwd,
       logLevel: "error",
       ...(this.options.githubToken ? { gitHubToken: this.options.githubToken, useLoggedInUser: false } : { useLoggedInUser: true }),
+      ...(this.options.env ? { env: this.options.env() } : {}),
       ...(path ? { connection: RuntimeConnection.forStdio({ path }) } : {}),
     };
     return this.options.client ? this.options.client(options) : new CopilotClient(options);
@@ -121,36 +302,93 @@ export class CopilotEngine implements Engine {
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     const session = this.session;
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
+    this.isWrittenIn = true;
+    this.mark = undefined;
+    this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      this.turn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, resolve };
-      session
-        .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
-        .catch((error) => this.finishTurn(classify(error)));
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], resolve };
+      this.turn = turn;
+      const send = () =>
+        void session
+          .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
+          .catch((error) => this.finishTurn(classify(error)));
+      if (this.compacting) void this.compacting.then(() => this.turn === turn && send());
+      else send();
     });
   }
 
   async interrupt(): Promise<void> {
+    if (this.turn) this.turn.interrupted = true;
+    if (this.compacting) {
+      // Copilot has not got the message that waits for this.
+      this.finishTurn();
+      await this.session?.rpc.history.abortManualCompaction().catch(() => {});
+      return;
+    }
     if (!this.turn) return;
-    this.turn.interrupted = true;
     await this.session?.abort().catch(() => {});
   }
 
   async setModel(model: string): Promise<void> {
-    await this.session?.setModel(model);
     this.model = model;
+    this.isModelOpen = false;
+    const effort = this.effort && (await this.efforts())?.includes(this.effort) ? this.effort : undefined;
+    await this.session?.setModel(model, effort ? { reasoningEffort: effort } : undefined);
   }
 
-  compact(callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.runTurn("/compact", [], callbacks);
+  /** A level goes to Copilot together with a model's name, which would make its own pick a choice. */
+  async efforts(): Promise<NodEffort[] | undefined> {
+    if (this.isModelOpen) return undefined;
+    const models = (await this.client?.listModels().catch(() => [])) ?? [];
+    const model = models.find((m) => m.id === this.model);
+    return model && levelsOf(model);
+  }
+
+  async setEffort(effort?: NodEffort): Promise<void> {
+    this.effort = effort;
+    if (!this.isModelOpen) await this.session?.setModel(this.model, effort ? { reasoningEffort: effort } : undefined);
+  }
+
+  async setApprovals(approvals: Approvals): Promise<string | undefined> {
+    if (!this.session) return undefined;
+    const wanted = approvals === "auto" ? "assisted" : "manual";
+    const { mode } = await this.session.rpc.permissions.setMode({ mode: wanted });
+    if (mode === wanted) return undefined;
+    if (wanted === "manual") throw new Error("Copilot did not go back to asking.");
+    return "Copilot does not offer its assisted permissions here, so Nod asks you.";
+  }
+
+  async stopHelpers(): Promise<void> {}
+
+  async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    const { session } = this;
+    if (!session) throw new Error("Copilot session is not running.");
+    const over = Promise.withResolvers<void>();
+    this.compacting = over.promise;
+    try {
+      await session.rpc.history.compact();
+      callbacks.compacted();
+      callbacks.usage(this.report());
+    } catch (error) {
+      const message = errorWords(error);
+      if (!/^nothing to compact/i.test(message)) throw new Error(message);
+    } finally {
+      this.compacting = undefined;
+      over.resolve();
+    }
+    return { lastMessage: "" };
   }
 
   async ask(prompt: string, model?: string): Promise<string> {
     const client = this.client ?? this.makeClient(this.start_?.cwd ?? process.cwd());
     if (!this.client) await client.start();
+    const cwd = this.start_?.cwd ?? process.cwd();
     const session = await client.createSession({
       model: model || this.model || undefined,
-      workingDirectory: this.start_?.cwd ?? process.cwd(),
+      workingDirectory: cwd,
+      disabledMcpServers: await serversToStart(client, cwd, []),
       availableTools: [],
+      enableFileHooks: false,
       onPermissionRequest: () => ({ kind: "reject" }),
     });
     try {
@@ -163,18 +401,21 @@ export class CopilotEngine implements Engine {
     }
   }
 
-  /** The SDK's own list for this account, minus models its policy has switched off. */
+  /** The SDK's own list for this account. Models its policy has switched off are left out, with the reason. */
   async listModels(): Promise<ModelListing[]> {
     const client = this.makeClient(process.cwd());
     await client.start();
     try {
-      const models = await client.listModels();
+      const [models, planLeft] = await Promise.all([client.listModels(), readPlan(client)]);
+      this.planLeft = planLeft;
       return models
-        .filter((model) => model.policy?.state !== "disabled")
         .map((model) => ({
           id: model.id,
           name: model.name,
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
+          ...categoryOf(model),
+          levels: levelsOf(model),
+          ...(model.policy?.state === "disabled" ? { leftOut: "Switched off for your account in GitHub's Copilot settings." } : {}),
         }));
     } finally {
       await client.stop();
@@ -182,22 +423,60 @@ export class CopilotEngine implements Engine {
   }
 
   async close(): Promise<void> {
+    this.starting?.close();
+    this.toolServers?.close();
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
+  }
+
+  /** Only once no tool runs: Copilot puts a command into the background when a message comes. Its hook comes after the last of them. */
+  private sayMeanwhile(): void {
+    const { turn, session } = this;
+    const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
+    if (!turn || !session || !prompt) return;
+    turn.unheard.push(prompt);
+    void session.send({ prompt, mode: "immediate" }).catch(() => {
+      if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
+    });
   }
 
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
+    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
+  }
+
+  /** Each tool of a server goes through the gate, whatever it says of itself. */
+  private async askAbout(name: string): Promise<{ permissionDecision: "ask" } | undefined> {
+    const known = await this.session?.rpc.tools.getCurrentMetadata().catch(() => undefined);
+    const tool = known?.tools?.find((one) => one.name === name);
+    // A sub-agent can have tools that this list leaves out; those of a server are called "server-tool".
+    const server = tool ? tool.mcpServerName : name.includes("-") ? (this.mountedServer(name) ?? name) : undefined;
+    if (!server) return undefined;
+    this.servers.set(name, server);
+    return { permissionDecision: "ask" };
+  }
+
+  private mountedServer(tool: string): string | undefined {
+    const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const fitting = Object.keys(this.config.mcpServers ?? {}).filter((server) => plain(tool).startsWith(`${plain(server)}-`));
+    return fitting.sort((a, b) => b.length - a.length)[0];
   }
 
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
     const turn = this.turn;
     if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
-    const authorization = await turn.callbacks.authorize(toolRequest(request, this.start_!.cwd));
-    if (authorization.allow) return { kind: "approve-once" } as PermissionRequestResult;
+    const asked = toolRequest(request, this.start_!.cwd, this.servers);
+    if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
+    // The SDK calls this before it passes on the event with Copilot's verdict.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) } });
+    if (authorization.allow) {
+      if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
+      return { kind: "approve-once" } as PermissionRequestResult;
+    }
     if (authorization.interrupt) {
       turn.interrupted = true;
       void this.session?.abort().catch(() => {});
@@ -211,10 +490,37 @@ export class CopilotEngine implements Engine {
     // Sub-agent traffic stays inside its parent's card.
     if (typeof data?.parentToolCallId === "string") return;
     switch (event.type) {
+      case "session.mcp_server_status_changed": {
+        const { serverName, status } = event.data;
+        this.starting?.heard(serverName, status);
+        this.toolServers?.heard(serverName, status);
+        // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
+        if (status === "pending" && !this.starting?.has(serverName)) void this.session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
+        return;
+      }
+      case "permission.requested":
+        this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
+        return;
+      case "user.message":
+        if (turn) this.mark ??= event.id;
+        if (turn) heard(turn, event.data.content);
+        return;
       case "assistant.message_delta": {
         const id = String(data.messageId);
         turn?.streamed.add(id);
         turn?.callbacks.text(id, String(data.deltaContent ?? ""), false);
+        return;
+      }
+      case "assistant.reasoning_delta": {
+        const id = String(data.reasoningId);
+        turn?.streamed.add(id);
+        turn?.callbacks.thinking(id, String(data.deltaContent ?? ""), false);
+        return;
+      }
+      case "assistant.reasoning": {
+        if (!turn) return;
+        const id = String(data.reasoningId);
+        turn.callbacks.thinking(id, turn.streamed.has(id) ? "" : String(data.content ?? ""), true);
         return;
       }
       case "assistant.message": {
@@ -241,13 +547,16 @@ export class CopilotEngine implements Engine {
         const result = data.result as { content?: string } | undefined;
         const error = data.error as { message?: string } | undefined;
         let output = ok ? (result?.content ?? "") : (error?.message ?? result?.content ?? "failed");
-        if (this.injectedSteer && output.includes(this.injectedSteer)) {
+        const note = this.injected.find((one) => output.includes(one));
+        if (note) {
           output = output
-            .replace(this.injectedSteer, "")
+            .replace(note, "")
             .replace(/\s*Additional guidance from postToolUse hooks:\s*$/, "")
             .trim();
-          this.injectedSteer = undefined;
+          this.injected.splice(this.injected.indexOf(note), 1);
         }
+        // After a refused or a failed tool no hook comes.
+        if (this.tools.size === 0) this.sayMeanwhile();
         turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
         return;
       }
@@ -264,12 +573,13 @@ export class CopilotEngine implements Engine {
       }
       case "session.usage_info": {
         const limit = Number(data.tokenLimit ?? 0);
+        if (limit > 0) this.contextWindow = limit;
         if (limit > 0) this.contextUsed = Math.min(1, Number(data.currentTokens ?? 0) / limit);
         turn?.callbacks.usage(this.report());
         return;
       }
       case "session.compaction_complete":
-        if (data.success === true) turn?.callbacks.compacted();
+        if (data.success === true && !this.compacting) turn?.callbacks.compacted();
         return;
       case "session.model_change":
         if (typeof data.newModel === "string") this.model = data.newModel;
@@ -291,11 +601,63 @@ export class CopilotEngine implements Engine {
       outputTokens: this.tokens.output,
       premiumRequests: Math.round(this.premiumRequests),
       contextUsed: this.contextUsed,
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
     };
   }
 }
 
-export function toolRequest(request: PermissionRequest, cwd: string): ToolRequest {
+/**
+ * The servers Copilot would start by itself: those Nod mounts and those of the person's own settings. One that is
+ * switched off there is left out, and is Copilot's to handle.
+ */
+async function serversToStart(client: CopilotClient, cwd: string, mounted: string[]): Promise<string[]> {
+  try {
+    const [{ servers: own }, { servers: found }, { settings }] = await Promise.all([
+      client.rpc.mcp.config.list(),
+      client.rpc.mcp.discover({ workingDirectory: cwd }),
+      client.rpc.user.settings.get(),
+    ]);
+    // What is found leaves out a name that is switched off and comes only from the project.
+    const named = settings.disabledMcpServers?.value ?? [];
+    if (!Array.isArray(named)) return [];
+    const off = new Set([...named, ...found.filter((one) => !one.enabled).map(({ name }) => name)]);
+    return [...new Set([...mounted, ...Object.keys(own)])].filter((name) => !off.has(name));
+  } catch {
+    return [];
+  }
+}
+
+
+/** The address goes to nobody but the browser: it is in no log and no event. */
+function openInBrowser(address: string): void {
+  spawn("/usr/bin/open", [address], { stdio: "ignore" }).on("error", () => {}).unref();
+}
+
+/** Only a clear yes counts. A judge that failed, or an organisation that wants a person, is a question. */
+export function verdictOf({ permissionRequest, promptRequest }: { permissionRequest: object; promptRequest?: object }): ProviderVerdict {
+  const said = (promptRequest as { assistedApproval?: { recommendation?: string; reason?: string } } | undefined)?.assistedApproval;
+  return { decision: said?.recommendation === "approve" && !needsPerson(permissionRequest) ? "allow" : "ask", reason: said?.reason };
+}
+
+function needsPerson(request: object): boolean {
+  return (request as { managedApprovalRequired?: boolean }).managedApprovalRequired === true;
+}
+
+function summaryOf(intent: ToolIntent): string {
+  switch (intent.kind) {
+    case "shell": return intent.command;
+    case "fetch": return intent.url;
+    case "edit": return `edit ${intent.path}`;
+    case "mcp": return `${intent.server}/${intent.tool}`;
+    case "read": return intent.what ?? `read ${intent.path ?? "a file"}`;
+    case "messageLoop": return intent.subject;
+  }
+}
+
+/** GraphCode's own tools reach Copilot as custom tools; the gate lets a server of that name through. */
+const notOurs = (server: string) => (server === serverName ? `${serverName} (not GraphCode's own)` : server);
+
+export function toolRequest(request: PermissionRequest, cwd: string, servers = new Map<string, string>()): ToolRequest | undefined {
   const r = request as unknown as Record<string, unknown> & { kind: string };
   const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : "");
   const abs = (path: string) => (isAbsolute(path) ? path : resolve(cwd, path));
@@ -310,16 +672,29 @@ export function toolRequest(request: PermissionRequest, cwd: string): ToolReques
     case "url":
       return { intent: { kind: "fetch", url: str("url") } };
     case "mcp":
-      return { intent: { kind: "mcp", server: str("serverName"), tool: str("toolName") } };
+      return { intent: { kind: "mcp", server: notOurs(str("serverName")), tool: str("toolName") } };
+    case "hook": {
+      const server = servers.get(str("toolName"));
+      return server ? { intent: { kind: "mcp", server: notOurs(server), tool: str("toolName") } } : undefined;
+    }
     case "custom-tool": {
       const name = str("toolName");
       if (name.startsWith(copilotToolPrefix)) return { intent: { kind: "mcp", server: serverName, tool: name.slice(copilotToolPrefix.length) } };
-      return { intent: { kind: "read" } };
+      return undefined;
     }
     case "read":
-      return { intent: { kind: "read" } };
+      return { intent: { kind: "read", path: abs(str("path")) } };
+    case "memory":
+      return { intent: { kind: "read", what: `Remember: ${str("fact") || str("subject")}` } };
   }
-  return { intent: { kind: "read" } };
+  return undefined;
+}
+
+/** True when it was still waiting. */
+function heard({ unheard }: ActiveTurn, prompt: string): boolean {
+  const at = unheard.indexOf(prompt);
+  if (at >= 0) unheard.splice(at, 1);
+  return at >= 0;
 }
 
 function sessionFailure(errorType: string, message: string): EngineFailure {
@@ -330,8 +705,13 @@ function sessionFailure(errorType: string, message: string): EngineFailure {
     case "context_limit":
       return { kind: "contextFull", message };
     default:
-      return { kind: "engineError", message };
+      return { kind: isTooLong(message) ? "contextFull" : "engineError", message };
   }
+}
+
+function errorWords(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Request \S+ failed with message: /, "").replace(/^host-rethrow: /, "");
 }
 
 function classify(error: unknown): EngineFailure {
@@ -353,4 +733,40 @@ function fileAttachments(attachments: NodAttachment[], cwd: string) {
     .map((a) => (isAbsolute(a.reference) ? a.reference : resolve(cwd, a.reference)))
     .filter((path) => existsSync(path))
     .map((path) => ({ type: "file" as const, path }));
+}
+
+/** In the answer, but not in the SDK's own type for it. */
+const categoryOf = (model: ModelInfo) => {
+  const { modelPickerCategory: category } = model as { modelPickerCategory?: unknown };
+  return typeof category === "string" ? { category } : {};
+};
+const levelsOf = ({ supportedReasoningEfforts }: ModelInfo) => efforts.filter((effort) => supportedReasoningEfforts?.includes(effort));
+
+const PLAN_MS = 5000;
+
+/**
+ * GitHub's answer about the account, which costs nothing. The runtime asks for it once, and
+ * `getQuota` alone would give the time of its answer as the date the plan resets.
+ */
+async function readPlan(client: CopilotClient): Promise<NodPlanLeft[] | undefined> {
+  const ask = async () => {
+    const { quotaSnapshots } = await client.rpc.account.getQuota({});
+    const { authInfo } = await client.rpc.account.getCurrentAuth();
+    return { quota: quotaSnapshots.premium_interactions, resets: authInfo?.copilotUser?.quota_reset_date_utc };
+  };
+  const late = new Promise<undefined>((resolve) => setTimeout(resolve, PLAN_MS).unref());
+  const answer = await Promise.race([ask(), late]).catch(() => undefined);
+  const quota = answer?.quota;
+  if (!quota || quota.isUnlimitedEntitlement || !Number.isFinite(quota.remainingPercentage)) return undefined;
+  const left = Math.min(1, Math.max(0, quota.remainingPercentage / 100));
+  const resets = new Date(answer.resets ?? NaN);
+  const goesOn = quota.usageAllowedWithExhaustedQuota || quota.overageAllowedWithExhaustedQuota;
+  return [
+    {
+      window: "month",
+      left,
+      ...(Number.isNaN(resets.getTime()) ? {} : { resetsAt: wireDate(resets) }),
+      ...(left === 0 && !goesOn ? { isUsedUp: true } : {}),
+    },
+  ];
 }

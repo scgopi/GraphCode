@@ -37,4 +37,26 @@ extension GraphcodeCommand {
     return inside.runsUnattended && inside.state != .stopped
       ? nil : "this loop is inside a composite; run the composite to start it"
   }
+
+  /// What `node restart` has to add for a loop that only a person starts. The shim on a host
+  /// says the same (`restart_note`).
+  public static func restartNote(
+    _ nodeID: UUID, before: LoopGraph?, after: LoopGraph
+  ) -> String? {
+    guard let node = after.nodes[id: nodeID], !node.runsUnattended,
+      node.sessionRestarts > (before?.nodes[id: nodeID]?.sessionRestarts ?? 0)
+    else { return nil }
+    if node.backend == .nod {
+      return """
+        \(node.title) is starting again and goes on with the same conversation. Nothing was sent \
+        to it. If it does not come back, open it in GraphCode, or run on the Mac: \
+        graphcode node open "\(after.project.path)" \(nodeID.uuidString)
+        """
+    }
+    return """
+      The session of \(node.title) has ended. If its pane is open in GraphCode, it comes back \
+      there by itself. If not, open it there, or run on the Mac: \
+      graphcode node open "\(after.project.path)" \(nodeID.uuidString)
+      """
+  }
 }

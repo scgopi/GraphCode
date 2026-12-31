@@ -85,8 +85,12 @@ actor ProjectHub {
 
   /// `path` as `ProjectRegistry.canonicalize` spells it. Reads the list, so that a handover
   /// counts from the moment it is written down.
-  nonisolated func owner(of path: String) -> Owner {
-    guard RemoteProjectLocation.parse(projectPath: path) != nil, hasList else { return .mac }
+  nonisolated func owner(of path: String) -> Owner { Self.owner(of: path, in: list) }
+
+  static func owner(of path: String, in list: DelegatedProjects) -> Owner {
+    guard RemoteProjectLocation.parse(projectPath: path) != nil,
+      FileManager.default.fileExists(atPath: list.fileURL.path)
+    else { return .mac }
     guard let projects = try? list.read() else { return .unknown }
     return projects.contains { $0.macName == path } ? .host : .mac
   }
@@ -412,14 +416,14 @@ actor ProjectHub {
 
   /// Sends one command that cannot wait, and returns what the host answered.
   func ask(
-    _ command: DaemonCommand, about path: String, limit: Duration
+    _ command: DaemonCommand, about path: String, limit: Duration, catchesUp: Bool = true
   ) async -> Result<DaemonEvent?, Failure> {
     guard let location = RemoteProjectLocation.parse(projectPath: path),
       case let name = DelegatedProjects.host(of: location), let host = hosts[name]
     else { return .failure(Failure(reason: "\(path) cannot be reached")) }
     do {
       let answer = try await host.link.send(command, limit: limit)
-      await catchUp(with: name)
+      if catchesUp { await catchUp(with: name) }
       return .success(answer)
     } catch let error as HostLink.LinkError {
       switch error {

@@ -1,4 +1,4 @@
-# Same A/cap lineage, FSL-1.1-MIT (repository LICENSE).
+# Same A/cap lineage, MIT (repository LICENSE).
 # CaptureWorker.psm1 SHA256 B35472CFD934B542F4A8867D8698F6C0688931AACA9D7DB96854E8290979B592.
 # Native ownership/PrintWindow ancestry: capture-prompts.ps1
 # SHA256 13F2FB63BE761F6E8549CD1ABF936CBD24D64BCF3A15BCB20644BA66DB7E81F6.
@@ -4032,11 +4032,16 @@ function Get-CapAdvisoryOlderExclusion {
     $parentSnapshot = Read-CapProcessSnapshot -Process $Parent.Process -Role $Parent.Role `
         -CallSite 'Get-CapOwnedDescendants.AdvisoryParentSnapshot' -ExpectedPid $Parent.Pid
     $Context.ParentNativeSnapshot = $parentSnapshot
+    # Windows names no image for a process that has exited. Its held creation time still proves it.
+    $parentImageDiffers = if ([string]::IsNullOrWhiteSpace($parentSnapshot.ImagePath)) {
+        -not $parentSnapshot.IsExited
+    } else {
+        (ConvertTo-CapImagePath $parentSnapshot.ImagePath) -ine (ConvertTo-CapImagePath $Parent.ExpectedImagePath)
+    }
     if ($Context.ParentCreationFileTimeUtc -isnot [long] -or $Context.ParentCreationFileTimeUtc -le 0 -or
         $parentSnapshot.CreationFileTimeUtc -le 0 -or
         $parentSnapshot.CreationFileTimeUtc -ne $Context.ParentCreationFileTimeUtc -or
-        [string]::IsNullOrWhiteSpace($parentSnapshot.ImagePath) -or
-        (ConvertTo-CapImagePath $parentSnapshot.ImagePath) -ine (ConvertTo-CapImagePath $Parent.ExpectedImagePath)) {
+        $parentImageDiffers) {
         throw "Advisory exclusion requires the saved held parent native generation for PID $($Parent.Pid); refusing."
     }
     $value = $Context.RawRow.CreationDate

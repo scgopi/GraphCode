@@ -17,6 +17,7 @@ enum HostSetupScript {
 
   static let source = #"""
     # usage: check | receive ID BYTES SHA256 [update] | start ID [update [HEALTHY]] | restart | status | remove
+    #        receive-nod ID BYTES SHA256 update
     #        owner PATH | own PATH mac|host NUMBER ATTEMPT | outbox | outbox-taken SHA256
     set -u
     umask 077
@@ -144,6 +145,8 @@ enum HostSetupScript {
       for k in phase installed healthy previous service; do say $k "$(get $k)"; done
       if [ -e "$G/host-daemon.on" ]; then say marked yes; else say marked no; fi
       if dp=$(daemon_pid); then say daemon_pid "$dp"; fi
+      nv=$V/$(get healthy)
+      if [ -n "$(get healthy)" ] && [ -f "$nv/nod/SHA256SUMS" ]; then say nod "$(cat "$nv/nod/.archive" 2>/dev/null)"; fi
     }
 
     # With the word `update` a step never sets up a host. Asked before anything is written,
@@ -191,6 +194,61 @@ enum HostSetupScript {
       discard "$t"
       put installed "$id"
       say received new
+    }
+
+    # Puts GraphCode Nod beside an installed version, so it is kept, gone back to and removed
+    # with it. Never touches the daemon.
+    receive_nod() {
+      id=$1; bytes=$2; sum=$3
+      valid_id "$id" || fail bad-request id
+      case $bytes in ''|*[!0-9]*|??????????*) fail bad-request bytes;; esac
+      case $sum in *[!0-9a-f]*) fail bad-request sum;; esac
+      [ "$4" = update ] || fail bad-request
+      may_go_on "$4"
+      locked
+      may_go_on "$4"
+      [ -d "$V/$id" ] && [ -f "$V/$id/SHA256SUMS" ] || fail not-installed "$id"
+      for old in "$V"/.incoming-nod.*; do [ ! -d "$old" ] || discard "$old"; done
+      to=$V/$id/nod
+      if [ "$(cat "$to/.archive" 2>/dev/null)" = "$sum" ] && verified "$to"; then
+        cat >/dev/null; say received already; return 0
+      fi
+      free=$(df -Pk "$V" 2>/dev/null | awk 'NR==2 { print $4 }')
+      [ "${free:-0}" -gt $((bytes / 1024 * 5)) ] || fail nod-disk-full "$((${free:-0} / 1024)) MB are free"
+      t=$V/.incoming-nod.$$
+      mkdir "$t" "$t/files" || fail not-writable "$V"
+      give_up() { discard "$t"; fail "$@"; }
+      head -c "$bytes" >"$t/archive" || give_up nod-disk-full
+      got=$(wc -c <"$t/archive" | tr -d ' ')
+      [ "$got" = "$bytes" ] || give_up transfer-cut "$got of $bytes bytes"
+      [ "$(sha_of "$t/archive")" = "$sum" ] || give_up transfer-damaged
+      # Exactly these plain files, looked at before anything is unpacked.
+      listed=$(tar -tvzf "$t/archive" 2>/dev/null | awk '{ print substr($1, 1, 1), $NF }' \
+        | sed 's,^\(.\) [^/]*/,\1 ,' | sort | tr '\n' ',')
+      case $(uname -m) in x86_64|amd64) rg=ripgrep/bin/linux-x64;; *) rg=ripgrep/bin/linux-arm64;; esac
+      [ "$listed" = "- LICENSE-bun.md,- LICENSE-copilot.txt,- SHA256SUMS,- copilot-runtime,- graphcode-nod,- $rg/rg,- runtime.node,d ,d ripgrep/,d ripgrep/bin/,d $rg/," ] || give_up bad-archive "$listed"
+      tar -xzf "$t/archive" -C "$t/files" --strip-components=1 --no-same-owner 2>/dev/null || give_up bad-archive
+      rm -f "$t/archive"
+      for f in graphcode-nod copilot-runtime runtime.node "$rg/rg" LICENSE-copilot.txt LICENSE-bun.md; do
+        grep -q "^[0-9a-f]\{64\}  $f\$" "$t/files/SHA256SUMS" || give_up bad-archive SHA256SUMS
+      done
+      verified "$t/files" || give_up bad-archive SHA256SUMS
+      chmod 555 "$t/files/graphcode-nod" "$t/files/copilot-runtime" "$t/files/runtime.node" "$t/files/$rg/rg"
+      out=$(timeout -k 2 30 "$t/files/graphcode-nod" --help 2>&1 </dev/null 9>&-) \
+        || give_up nod-does-not-run "$(printf '%s\n' "$out" | tail -n 1)"
+      printf '%s\n' "$sum" >"$t/files/.archive" || give_up nod-disk-full
+      sync
+      if [ -e "$to" ]; then mv "$to" "$t/old" || give_up not-writable "$to"; fi
+      mv "$t/files" "$to" || give_up not-writable "$to"
+      discard "$t"
+      say received new
+    }
+    # A running Nod starts more of its programs later, from the folder it came from.
+    nod_runs_from() {
+      for d in /proc/[0-9]*; do
+        case $(readlink "$d/exe" 2>/dev/null) in "$1"/nod/*) return 0;; esac
+      done
+      return 1
     }
 
     # Runs the new daemon beside everything, in a directory of its own: the real socket path
@@ -398,7 +456,7 @@ enum HostSetupScript {
         if [ -n "$healthy" ] && [ "$healthy" != "$id" ]; then put previous "$healthy"; fi
         put healthy "$id"; put phase running
         for old in "$V"/*; do
-          case ${old##*/} in "$id"|"$(get previous)"|"$(get installed)") ;; *) [ ! -d "$old" ] || discard "$old";; esac
+          case ${old##*/} in "$id"|"$(get previous)"|"$(get installed)") ;; *) [ ! -d "$old" ] || nod_runs_from "$(cd "$old" && pwd -P)" || discard "$old";; esac
         done
         report_sessions "$before"
         say service "$(get service)"; say running "$id"; say daemon_pid "$(daemon_pid)"
@@ -594,6 +652,7 @@ enum HostSetupScript {
       raise) [ $# = 5 ] || fail bad-request; raise "$2" "$3" "$4" "$5";;
       check|status|restart|remove) [ $# = 1 ] || fail bad-request; "$1";;
       receive) [ $# = 4 ] || [ $# = 5 ] || fail bad-request; receive "$2" "$3" "$4" "${5:-}";;
+      receive-nod) [ $# = 5 ] || fail bad-request; receive_nod "$2" "$3" "$4" "$5";;
       start) [ $# -ge 2 ] && [ $# -le 4 ] || fail bad-request; start "$2" "${3:-}" "${4:-}";;
       *) fail bad-request;;
     esac

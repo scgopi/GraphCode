@@ -7,8 +7,8 @@ import GraphcodeKit
 struct NodGraphActionsClient: Sendable {
   var fork:
     @Sendable (
-      _ source: LoopNode, _ graph: LoopGraph, _ messageID: String, _ conversationID: String?,
-      _ send: NodGraphActions.Send
+      _ source: LoopNode, _ graph: LoopGraph, _ place: NodForkPlace, _ conversationID: String?,
+      _ origin: NodFork.Origin, _ settings: NodSettings, _ send: NodGraphActions.Send
     ) async throws -> UUID
   var runAsComposite:
     @Sendable (_ plan: NodEditablePlan, _ source: LoopNode, _ send: NodGraphActions.Send)
@@ -17,16 +17,17 @@ struct NodGraphActionsClient: Sendable {
 
 extension NodGraphActionsClient: DependencyKey {
   static let liveValue = NodGraphActionsClient(
-    fork: { source, graph, messageID, conversationID, send in
+    fork: { source, graph, place, conversationID, origin, settings, send in
       try await NodGraphActions.fork(
-        source, in: graph, atMessage: messageID, conversationID: conversationID, send: send)
+        source, in: graph, at: place, conversationID: conversationID, origin: origin,
+        settings: settings, send: send)
     },
     runAsComposite: { plan, source, send in
       try await NodGraphActions.runAsComposite(plan, plannedIn: source, send: send)
     })
 
   static let testValue = NodGraphActionsClient(
-    fork: { _, _, _, _, _ in throw NodGraphActions.Failure.nodUnavailable },
+    fork: { _, _, _, _, _, _, _ in throw NodGraphActions.Failure.nodUnavailable },
     runAsComposite: { _, _, _ in throw NodGraphActions.Failure.nodUnavailable })
 }
 

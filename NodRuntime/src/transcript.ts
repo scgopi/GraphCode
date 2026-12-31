@@ -1,4 +1,12 @@
-import type { NodEventRecord } from "./protocol";
+import type { NodEngineKind, NodEventRecord } from "./protocol";
+
+export const engineNames: Record<NodEngineKind, string> = {
+  claude: "Claude Agent SDK",
+  copilot: "GitHub Copilot SDK",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+};
 
 /**
  * The plain-text transcript on the PTY, for `zmx attach` and remote loops. The app never
@@ -12,7 +20,7 @@ export class Transcript {
   render(record: NodEventRecord): void {
     switch (record.type) {
       case "sessionStarted":
-        this.line(`● Nod · ${record.model} via ${record.engine === "claude" ? "Claude Agent SDK" : "GitHub Copilot SDK"}${record.resumed ? " · resumed" : ""}`);
+        this.line(`● Nod · ${record.model} via ${engineNames[record.engine]}${record.resumed ? " · resumed" : ""}`);
         return;
       case "userMessage":
         this.line(`${record.delivery === "steer" ? "↳ steer" : "›"} ${record.text}`);
@@ -40,7 +48,45 @@ export class Transcript {
         this.line(`  ? Nod asks to ${record.kind === "shell" ? "run" : "use"} ${record.subject} — ${record.reason} Answer in the chat pane.`);
         return;
       case "permissionResolved":
-        this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
+        this.line(`    ${record.inChat ? "not done, you wrote a message instead" : record.decision === "deny" ? "denied" : "allowed"}`);
+        return;
+      case "permissionForgotten":
+        this.line(`    asks again: ${record.subject}`);
+        return;
+      case "permissionDecided":
+        this.line(`  ${record.decision === "allow" ? "✓ Auto allowed" : "✗ Auto declined"} ${record.subject} — ${record.reason}`);
+        return;
+      case "planProposed":
+        this.line(`  ≡ Plan${record.version ? `, version ${record.version}` : ""}: ${record.title}`);
+        record.steps.forEach((step, index) => this.line(`    ${index + 1}. ${step.text}`));
+        return;
+      case "planResolved":
+        this.line(record.mode === "here" ? `  ✓ Plan approved, ${record.steps} steps` : `  ✓ Running as ${record.loops ?? "several"} loops`);
+        return;
+      case "checklist": {
+        const current = record.items.find((item) => item.status === "current");
+        this.line(`  ☰ ${record.items.filter((item) => item.status === "done").length} of ${record.items.length} done${current ? ` · ${current.text}` : ""}`);
+        return;
+      }
+      case "helper":
+        if (record.status !== "running") this.line(`  ▸ Helper ${record.title} · ${record.status}`);
+        return;
+      case "questionAsked":
+        for (const { text, options } of record.questions) this.line(`  ? ${text} ${options.map((o) => o.label).join(" / ")} — Answer in the chat pane.`);
+        return;
+      case "questionResolved":
+        if ("unasked" in record) {
+          for (const { text } of record.unasked) this.line(`  ? ${text} — Nobody was asked, Nod decides.`);
+          return;
+        }
+        if (record.inChat) this.line("    answered in the chat");
+        else if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
+        return;
+      case "conflictAsked":
+        this.line(`  ? Another chat is editing ${record.file}. Change it here too? Answer in the chat pane.`);
+        return;
+      case "conflictResolved":
+        this.line(`    ${{ wait: "waiting for the other chat", change: "changing it now", cancel: "cancelled" }[record.decision]}`);
         return;
       case "goalCheck":
         this.line(`  ◎ Goal check · ${record.met ? "holds" : "not yet"} · ${record.clauses.filter((c) => c.met).length}/${record.clauses.length}`);
@@ -49,7 +95,7 @@ export class Transcript {
         if (record.filesChanged > 0) this.line(`  ${record.filesChanged} file${record.filesChanged === 1 ? "" : "s"} · +${record.added} −${record.removed}`);
         return;
       case "compacted":
-        this.line(`  ── compacted turns ${record.fromTurn}–${record.throughTurn} ──`);
+        if (record.isAsked) this.line("  Older messages are summarised for the model.");
         return;
       case "failure":
         this.line(`  ! ${record.message}`);

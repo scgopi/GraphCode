@@ -6,7 +6,8 @@ import Testing
 
 @Suite struct NodModelCatalogTests {
   @Test func everyEngineOffersEveryTier() {
-    for engine in NodEngine.allCases {
+    #expect(NodModelCatalog.model(for: .fast, engine: .codex).id == "default")
+    for engine in NodEngine.allCases where !engine.isInstalledProgram {
       for tier in ModelTier.allCases {
         #expect(NodModelCatalog.model(for: tier, engine: engine).tier == tier)
       }
@@ -49,58 +50,17 @@ import Testing
       NodModelDiscovery.models(from: Data(#"{"engine":"claude","models":null}"#.utf8)).isEmpty)
   }
 
-  @Test func defaultsFollowTheDesignPerLoopType() {
-    let settings = NodSettings()
-    #expect(settings.resolvedModel(for: .sketch).displayName == "Sonnet")
-    #expect(settings.resolvedModel(for: .goalBased).displayName == "Opus")
-    #expect(settings.resolvedModel(for: .timeBased).displayName == "Haiku")
-    #expect(settings.resolvedModel(for: .turnBased).displayName == "Sonnet")
-    #expect(settings.resolvedModel(for: .composite).displayName == "Opus")
-    #expect(settings.resolvedCompositeChildModel.displayName == "Sonnet")
-    #expect(settings.resolvedGoalEvaluatorModel.displayName == "Haiku")
-  }
-
-  @Test func anExplicitTierBeatsTheStoredChoice() {
-    var settings = NodSettings()
-    settings.modelsByLoopType[LoopType.goalBased.rawValue] = "haiku"
-    #expect(settings.resolvedModel(for: .goalBased).id == "haiku")
-    #expect(settings.resolvedModel(for: .goalBased, tier: .standard).id == "sonnet")
-  }
-
-  @Test func aStaleStoredModelFallsBackToTheDefault() {
-    var settings = NodSettings()
-    settings.modelsByLoopType[LoopType.sketch.rawValue] = "claude-2"
-    settings.goalEvaluatorModel = "gone"
-    #expect(settings.resolvedModel(for: .sketch).id == "sonnet")
-    #expect(settings.resolvedGoalEvaluatorModel.id == "haiku")
-  }
-
-  @Test func choosingTheDefaultClearsTheEntry() {
-    var settings = NodSettings()
-    settings.setModel(NodModelCatalog.model(for: .fast, engine: .claudeAgentSDK), for: .sketch)
-    #expect(settings.modelsByLoopType == ["sketch": "haiku"])
-    settings.setModel(NodModelCatalog.model(for: .standard, engine: .claudeAgentSDK), for: .sketch)
-    #expect(settings.modelsByLoopType.isEmpty)
-  }
-
-  @Test func switchingEngineDropsModelsTheNewEngineCannotRun() {
-    var settings = NodSettings(
-      modelsByLoopType: ["sketch": "haiku"], compositeChildModel: "opus",
-      goalEvaluatorModel: "haiku")
-    settings.switchEngine(to: .copilotSDK)
-    #expect(settings.engine == .copilotSDK)
-    #expect(settings.modelsByLoopType.isEmpty)
-    #expect(settings.compositeChildModel == nil)
-    #expect(settings.goalEvaluatorModel == nil)
-    #expect(settings.resolvedModel(for: .goalBased).family == .claude)
-    #expect(settings.resolvedModel(for: .timeBased).id == "gpt-5.6-luna")
-  }
-
   @Test func allowlistTrimsAndIgnoresDuplicates() {
     var settings = NodSettings()
     let added = settings.addAllowlistPattern("  swift test *  ")
     let duplicate = settings.addAllowlistPattern("swift test *")
     let blank = settings.addAllowlistPattern("   ")
+    settings.addAllowlistPattern("= ls *.txt | head", project: "/work/a")
+    #expect(settings.projectAllowlists == ["/work/a": ["= ls *.txt | head"]])
+    #expect(NodAlwaysRule.line("= ls *.txt | head") == "ls *.txt | head")
+    #expect(NodAlwaysRule.line("swift test *") == nil)
+    settings.removeAllowlistPattern("= ls *.txt | head", project: "/work/a")
+    #expect(settings.projectAllowlists.isEmpty)
     let second = settings.addAllowlistPattern("make lint")
     #expect(added && !duplicate && !blank && second)
     settings.removeAllowlistPattern("swift test *")
@@ -380,19 +340,6 @@ import Testing
     let nod = AgentMenuSection.sections(for: .sketch)[0].entries[0]
     #expect(nod.isEnabled == CLISessionBackendKind.nod.isSpiked)
     if !nod.isEnabled { #expect(nod.note == "not available yet") }
-  }
-
-  @Test func labelNamesNodsModel() {
-    let nod = NodSettings()
-    #expect(
-      AgentMenuSection.label(backend: .nod, tier: nil, loopType: .goalBased, nod: nod)
-        == "Nod · Opus")
-    #expect(
-      AgentMenuSection.label(backend: .nod, tier: .fast, loopType: .goalBased, nod: nod)
-        == "Nod · Haiku")
-    #expect(
-      AgentMenuSection.label(backend: .codex, tier: .fast, loopType: .goalBased, nod: nod)
-        == "Codex")
   }
 }
 

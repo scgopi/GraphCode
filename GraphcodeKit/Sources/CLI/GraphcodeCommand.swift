@@ -21,7 +21,9 @@ public enum GraphcodeCommand: Equatable, Sendable {
   case status(projectPath: String)
   /// `into` is the composite whose sub-graph the loop belongs in, when one was named —
   /// the command is the same, addressed at a nested graph instead of this one.
-  case createNode(projectPath: String, draft: NodeDraft, into: UUID? = nil)
+  /// `wish` is what a Nod loop should run on, which the daemon turns into `draft.nodPick`.
+  case createNode(projectPath: String, draft: NodeDraft, into: UUID? = nil, wish: NodWish? = nil)
+  case listModels(projectPath: String?, json: Bool)
   case createEdge(projectPath: String, from: UUID, to: UUID, spec: EdgeSpec)
   case stopNode(projectPath: String, nodeID: UUID)
   /// Kill the loop's session and resume it on the same transcript — the verb for a
@@ -84,8 +86,10 @@ public enum GraphcodeCommand: Equatable, Sendable {
     case missingArgument(String)
     case invalidValue(argument: String, value: String)
     case invalidDraft
-    /// `FeatureRamps.nod` is off for this install — `NodRuntimeLocator.isRampedOn`.
-    case nodNotEnabled
+    case nodUnavailable(NodAvailability.Refusal)
+    /// `--provider` and `--level` mean nothing to the other backends.
+    case onlyForNod(String)
+    case exactModelOnUpdate(String)
   }
 
   public static let helpText = """
@@ -97,6 +101,8 @@ public enum GraphcodeCommand: Equatable, Sendable {
                            current one; point GRAPHCODE_SUPPORT_DIR at a path to use it.
                            --json prints either list as a JSON array
       graphcode status <project-path>
+      graphcode models [<project-path>] [--json]   providers and model ids a Nod loop can
+                           run on, here or on the machine that runs the project
       graphcode node create <project-path> --title <t> --type <main|turn|goal|time|composite> [options]
       graphcode node stop <project-path> <node-id>
       graphcode node restart <project-path> <node-id>  kill its session and resume it on
@@ -180,15 +186,20 @@ public enum GraphcodeCommand: Equatable, Sendable {
       --goal <text>        required for --type goal
       --predicate <cmd>    optional stop condition for --type goal (exit 0 = met)
       --prompt <text>      required for --type time; put the cadence in it (/loop 1h …).
-                           For --type main it is the optional starting note
+                           For --type main it is the optional starting note, and the
+                           loop starts on it at once; without one it waits to be opened
       --heartbeat <secs>   for --type time, experimental: the daemon delivers the prompt
                            every interval instead of the prompt carrying /loop. Needs
                            "Daemon heartbeat" enabled in the app's Settings; the prompt
                            is then the bare task, no cadence in it
-      --backend <name>     claudeCode | copilotCLI | codex | openCode | pi | antigravity
+      --backend <name>     claudeCode | copilotCLI | codex | openCode | pi | antigravity | nod
                            — default: run from inside a loop, the creating loop's
                            backend; otherwise the default in Settings -> Sessions
-      --model <tier>       fast | standard | capable           (default: by loop type)
+      --model <tier>       fast | standard | capable           (default: by loop type).
+                           With --backend nod also an exact id from `graphcode models`
+      --provider <name>    with --backend nod: claude | copilot | codex | antigravity
+      --level <level>      with --backend nod: low | medium | high | xhigh | max, if the
+                           model has it
       --metric <cmd>       how the loop's performance is measured — fed into its prompt
                            so it can score itself as it works, and sampled by graphcoded
                            once per cycle pass (last stdout line must be a number)
@@ -209,7 +220,9 @@ public enum GraphcodeCommand: Equatable, Sendable {
                            on a change would wait on the loop itself
 
     UPDATE OPTIONS (node update; pass only what changes)
-      --goal, --predicate, --prompt, --check, --model, --metric, --direction as above
+      --goal, --predicate, --prompt, --check, --metric, --direction as above
+      --model <tier>       fast | standard | capable, from the next launch. The exact model
+                           of a Nod chat is changed in the chat's own model menu
       --poll <seconds>     how often the predicate is polled
       --stall <seconds>    stall bound; 0 clears it
       --budget <tokens>    token budget, counted as at creation; 0 clears it
@@ -328,6 +341,12 @@ public enum GraphcodeCommand: Equatable, Sendable {
       try validateFlags(arguments, allowed: ["json"])
       return .listWorkspaces(json: arguments.contains("--json"))
 
+    case "models":
+      if arguments.contains(where: isHelpFlag) { throw HelpRequested() }
+      let path = arguments.first?.hasPrefix("--") == false ? arguments.removeFirst() : nil
+      try validateFlags(arguments, allowed: ["json"])
+      return .listModels(projectPath: path, json: arguments.contains("--json"))
+
     case "status":
       let path = try take(&arguments, name: "project-path")
       try validateFlags(arguments, allowed: [])
@@ -378,7 +397,9 @@ public enum GraphcodeCommand: Equatable, Sendable {
           }
           into = id
         }
-        return .createNode(projectPath: path, draft: try parseDraft(arguments), into: into)
+        let draft = try parseDraft(arguments, projectPath: path)
+        return .createNode(
+          projectPath: path, draft: draft, into: into, wish: nodWish(arguments, for: draft))
       case "stop", "restart", "open", "delete", "pilot", "arm", "send", "update", "memo", "promote",
         "refine", "done":
         let raw = try take(&arguments, name: "node-id")
@@ -485,12 +506,15 @@ public enum GraphcodeCommand: Equatable, Sendable {
     }
   }
 
-  private static func parseDraft(_ arguments: [String]) throws -> NodeDraft {
+  private static func parseDraft(_ arguments: [String], projectPath: String) throws
+    -> NodeDraft
+  {
     try validateFlags(
       arguments,
       allowed: [
         "help", "title", "type", "into", "check", "goal", "predicate", "prompt",
-        "heartbeat", "backend", "model", "metric", "direction", "budget", "skip-unchanged",
+        "heartbeat", "backend", "model", "provider", "level", "metric", "direction", "budget",
+        "skip-unchanged",
       ])
     let flags = parseFlags(arguments)
     if flags["help"] != nil { throw HelpRequested() }
@@ -528,12 +552,17 @@ public enum GraphcodeCommand: Equatable, Sendable {
       backend = parsed
     }
 
+    for flag in ["provider", "level"] {
+      guard let raw = flags[flag] else { continue }
+      guard backend == .nod else { throw ParseError.onlyForNod("--\(flag)") }
+      if raw.isEmpty { throw ParseError.missingArgument("a value for --\(flag)") }
+    }
     var modelTier: ModelTier?
     if let raw = flags["model"] {
-      guard let parsed = ModelTier(rawValue: raw) else {
+      modelTier = ModelTier(rawValue: raw)
+      guard modelTier != nil || (backend == .nod && !raw.isEmpty) else {
         throw ParseError.invalidValue(argument: "--model", value: raw)
       }
-      modelTier = parsed
     }
 
     var metricDirection = MetricDirection.maximize
@@ -579,15 +608,28 @@ public enum GraphcodeCommand: Equatable, Sendable {
           tokenBudget: tokenBudget, skipsUnchangedWorkspace: skipsUnchanged)
       },
       backend: backend,
-      modelTier: modelTier)
+      modelTier: modelTier,
+      startsAtOnce: loopType == .sketch && flags["prompt"] != nil ? true : nil)
 
     // The same validation the daemon applies, run early so the CLI can say what's
     // missing instead of exiting 0 on a command that quietly did nothing.
-    guard draft.effectiveBackend != .nod || NodRuntimeLocator.isRampedOn else {
-      throw ParseError.nodNotEnabled
+    if let refusal = NodAvailability.refusal(of: draft, forProjectAt: projectPath) {
+      throw ParseError.nodUnavailable(refusal)
     }
     guard draft.isValid else { throw ParseError.invalidDraft }
     return draft
+  }
+
+  /// `nil` when a tier or nothing was asked for, which every daemon understands.
+  private static func nodWish(_ arguments: [String], for draft: NodeDraft) -> NodWish? {
+    let flags = parseFlags(arguments)
+    guard draft.backend == .nod,
+      flags["provider"] != nil || flags["level"] != nil
+        || (flags["model"] != nil && draft.modelTier == nil)
+    else { return nil }
+    return NodWish(
+      provider: flags["provider"], model: flags["model"], level: flags["level"],
+      loopType: draft.loopType)
   }
 
   /// The partial edit `node update` sends — only the flags present travel, so the
@@ -626,7 +668,7 @@ public enum GraphcodeCommand: Equatable, Sendable {
     var modelTier: ModelTier?
     if let raw = flags["model"] {
       guard let parsed = ModelTier(rawValue: raw) else {
-        throw ParseError.invalidValue(argument: "--model", value: raw)
+        throw ParseError.exactModelOnUpdate(raw)
       }
       modelTier = parsed
     }
@@ -854,6 +896,7 @@ extension GraphcodeCommand {
         let toTitle = graph.nodes[id: edge.to]?.title ?? "?"
         lines.append(
           "    \(fromTitle) \(arrow) \(toTitle)  [\(edge.kind.rawValue)/\(edge.condition.rawValue)]"
+            + (edge.spawnRefusal.map { "  not started: \($0)" } ?? "")
         )
       }
     }
@@ -914,6 +957,37 @@ extension GraphcodeCommand {
     }
     return encodeListJSON(
       workspaces.map { Row(name: $0.name, path: $0.url.path, current: $0.id == current.id) })
+  }
+
+  public static func renderJSON(_ models: NodModelAnswer) -> String {
+    encodeListJSON(models.providers)
+  }
+
+  public static func render(_ models: NodModelAnswer) -> String {
+    models.providers.map { provider in
+      let notes = [
+        provider.isDefault ? "default" : nil,
+        provider.problem
+          ?? provider.isSignedIn.map { $0 ? "signed in" : "not signed in" } ?? "sign-in unknown",
+      ].compactMap { $0 }
+      let models = provider.models.map { model in
+        let levels = model.levels.map { $0.isEmpty ? "" : "  [\($0.joined(separator: " "))]" }
+        return "  \(model.id)\(levels ?? "")"
+      }
+      let switchedOff = (provider.switchedOff ?? []).map {
+        "  \($0.id)  (switched off for your account)"
+      }
+      return
+        (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"] + models
+        + switchedOff).joined(separator: "\n")
+    }.joined(separator: "\n")
+  }
+
+  /// `reason` as the daemon refused `DaemonCommand.nodModels` with.
+  public static func describeModelRefusal(_ reason: String) -> String {
+    reason == DaemonWireProtocol.unrecognizedCommandMessage
+      ? "this graphcoded is too old to choose a provider, an exact model or a level. Update "
+        + "GraphCode. Nothing was created" : reason
   }
 
   private static func encodeListJSON(_ rows: some Encodable) -> String {
@@ -1099,8 +1173,13 @@ extension GraphcodeCommand {
     case .invalidDraft:
       return "incomplete loop: a turn-based node needs --check, a goal-based one --goal, "
         + "a time-based one --prompt, and the backend must be able to host that type"
-    case .nodNotEnabled:
-      return GraphStore.nodRampRefusal("refused")
+    case .nodUnavailable(let refusal):
+      return "refused: \(refusal.sentence)"
+    case .onlyForNod(let option):
+      return "\(option) is only for loops with GraphCode Nod: add --backend nod"
+    case .exactModelOnUpdate(let value):
+      return "invalid value for --model: \(value). An update takes fast, standard or capable; "
+        + "the exact model of a Nod chat is changed in the chat's own model menu"
     }
   }
 

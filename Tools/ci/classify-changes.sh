@@ -17,6 +17,9 @@
 # account for — an unknown path, an empty change list, a diff it cannot compute —
 # also gets full validation: it fails safe, never quiet.
 #
+# A pull request that changes nothing in Project.swift but the version of a release needs no
+# suite for that file: everything else in it has passed on the pull request that brought it.
+#
 # Usage:
 #   classify-changes.sh --event NAME --base SHA --head SHA   # diff base...head
 #   classify-changes.sh --event NAME --stdin                 # newline-separated paths
@@ -107,6 +110,25 @@ if [[ ${#paths[@]} -eq 0 ]]; then
   exit 0
 fi
 
+# True only when each changed line of Project.swift is one of the two lines of the version, as a
+# release writes them. With --stdin there is no diff to look at, so it is false.
+only_version_changed() {
+  [[ $from_stdin -eq 0 ]] || return 1
+  local version='"CFBundleShortVersionString": "[0-9]+\.[0-9]+\.[0-9]+(-beta[0-9]+)?",'
+  local build='"CFBundleVersion": "[0-9]+",'
+  local patch changed
+  patch="$(git diff --no-renames --no-ext-diff --no-color -U0 "$base...$head" -- Project.swift)" || return 1
+  # A change of the file's mode, or of one side only, is not a new version.
+  grep -qE '^(old|new|deleted) ' <<<"$patch" && return 1
+  changed="$(sed -n '/^@@/,$p' <<<"$patch" | grep -E '^[-+]')"
+  [[ -n "$changed" ]] || return 1
+  grep -qvE "^[-+] *($version|$build)$" <<<"$changed" && return 1
+  local key
+  for key in CFBundleShortVersionString CFBundleVersion; do
+    [[ "$(grep -c "^-.*\"$key\"" <<<"$changed")" == "$(grep -c "^+.*\"$key\"" <<<"$changed")" ]] || return 1
+  done
+}
+
 # Package.swift lists what the Windows build compiles from GraphcodeKit: whole folders and
 # single files under `sources:`, minus `exclude:`. Reading it here keeps the two in step.
 manifest="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/Package.swift"
@@ -160,6 +182,11 @@ outside_windows_selftests() {
 
 for path in "${paths[@]}"; do
   matched=0
+
+  if [[ "$path" == Project.swift ]] && only_version_changed; then
+    echo "classify-changes: only the version changed in Project.swift; it needs no suite." >&2
+    continue
+  fi
 
   # Shared folders hold some sources that belong to one platform. Those run that
   # platform's suite, plus Linux, which lints every Swift file.

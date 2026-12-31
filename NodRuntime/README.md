@@ -63,6 +63,7 @@ graphcode-nod -p <prompt> [--engine claude|copilot] [--model <id>]   # one-shot 
 | `runtime.ts` | the turn queue, steer, stop, goal checks, spend cap, failures, presence |
 | `engine.ts` | the one interface both engines implement; nothing above it branches on the engine |
 | `claudeEngine.ts` · `copilotEngine.ts` | the Claude Agent SDK and GitHub Copilot SDK adapters |
+| `antigravityEngine.ts` · `antigravityHome.ts` · `antigravityGate.ts` · `antigravityEdits.ts` | `agy acp` as an engine, the closed-off folder it runs in, the hook every tool waits at, and the edits its file tools plan |
 | `eventLog.ts` · `controlSocket.ts` · `protocol.ts` | `events.jsonl`, `control.sock`, and the wire types mirroring `NodProtocol.swift` |
 | `hunks.ts` · `diff.ts` | staged edits: Myers diff, git-style hunks, apply/reverse anywhere the context now sits |
 | `permissions.ts` · `settings.ts` | the gate over `NodSettings` (read from `settings.json`'s `nod` key) and the shell allowlist |
@@ -80,10 +81,16 @@ bun src/main.ts -p "hello"     # from source
 
 **How the pieces behave**
 
-- **Turns** run one at a time. `send {queue}` waits for the turn to end; `send {steer}` is
-  delivered at the next tool boundary through the engine's PostToolUse `additionalContext`,
-  and a steer that never meets a tool boundary runs next as a `steer` turn. `stop` interrupts
-  the turn, rejects its pending hunks, denies its open asks and clears the queue.
+- **Turns** run one at a time. `send {steer}` is delivered at the next tool boundary, as a
+  message of the person and never inside a tool's result: Codex, Antigravity and Copilot take
+  one into a running turn, once Copilot runs no other tool. Claude Code would put it into the
+  result, so Nod ends Claude Code's turn after the step (`PostToolBatch`, `continue: false`)
+  and sends the message as the next one, inside the same turn of Nod. Mail of other loops
+  rides `additionalContext` in Claude and Copilot, and is named as mail everywhere. A helper
+  gets none of it: it waits until the helper is done. What meets no tool boundary goes
+  out in the next turn, all of it together. `send {queue}` makes a row with a turn of its own
+  after that. `stop` interrupts the turn, rejects its pending hunks and denies its open asks;
+  then what waits goes out.
 - **Edits** are held until every hunk of the edit has a decision. All accepted, the agent's
   own tool writes the edit; some accepted, the runtime writes those to the file as it is now
   and the tool is refused with the reviewer's notes. In Auto mode hunks arrive accepted; a
@@ -98,6 +105,16 @@ bun src/main.ts -p "hello"     # from source
   loops (and `--unattended` composite children) fail the run with `permissionUnavailable`
   instead of waiting. *Always allow* holds for the session; persisting it to the allowlist
   is the app's job when it sees `permissionResolved {alwaysAllow}`.
+- **Auto mode** (`editsInWorktree: auto`, `autoDecider.ts`) answers what is set to `ask`, for
+  shell, network, out-of-worktree edits, edits to protected files such as `.git`, project MCP
+  tools, and messages to other loops; `always` and `never` are unchanged. A message it will not
+  send itself stays a draft. Plain reads run on rules, and credentials, destructive, publishing
+  or remote commands always ask a human. A tool-less model call decides the rest, and asks when
+  it is unsure, unreadable or silent for 30 s. Its answers are `permissionDecided`.
+  As in Claude Code, a declined call returns its reason to the agent, and after 3 declines in a
+  row or 20 in all the human is asked instead. The
+  command rules are pattern matching, a backstop and not a sandbox. The policy is read on
+  every call, so changing it applies to a running chat.
 - **The goal** (`--goal-file`) is re-split into clauses on every stop and judged by the
   evaluator model (`goalEvaluatorModel`, default Haiku on Claude) from the agent's last
   message and recent tool results. Anything the judge doesn't clearly mark met counts as
@@ -147,11 +164,19 @@ of sitting in Claude Code's retry backoff.
 |---|---|---|
 | `graphcode-nod` | ~64 MB | `bun build --compile` (no Node or Bun needed) |
 | `claude` | ~228 MB | the Claude Code the Agent SDK bundles (keeps Anthropic's signature) |
-| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime |
+| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime (keeps GitHub's signature) |
+| `ripgrep/bin/<platform>/rg` | ~4 MB | the ripgrep the Copilot SDK brings, which its runtime starts for `grep` and `glob` (keeps GitHub's signature) |
 
-With `SIGN_IDENTITY` set it signs `graphcode-nod` and the Copilot runtime with the hardened
-runtime and `packaging/entitlements.plist` (a compiled Bun binary needs the JIT
-entitlements). The app's panes run `<App>/Contents/Helpers/nod/graphcode-nod`; the app
+With `SIGN_IDENTITY` set it signs `graphcode-nod` with the hardened runtime and
+`packaging/entitlements.plist` (a compiled Bun binary needs the JIT entitlements).
+
+The engines' runtimes are never signed again. macOS decides by the signing team who may read
+a Keychain item: Copilot CLI keeps the sign-ins of MCP servers there, its runtime reads them
+when such a server asks for one, and under our signature macOS asks the person each time.
+`scripts/check-vendors.sh` fails the packaging, here and in `make release-dmg`, when one of
+these files is missing, unsigned or signed by anyone but its vendor.
+
+The app's panes run `<App>/Contents/Helpers/nod/graphcode-nod`; the app
 copies the whole folder to `<support-dir>/bin/nod/` for graphcoded (PROTOCOL.md, Launch).
 The runtime resolves its own real path before looking beside itself, so a symlinked copy
 works too. It keeps its state in `$NOD_STATE` (set on every launch), falling back to

@@ -36,6 +36,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
   /// Where a Nod loop came from — its brief and whether it runs unattended — so a pane that
   /// starts the session launches it exactly as `graphcoded` would.
   var lineage: LoopLineage?
+  /// The loop, when the pane may start its Nod session.
+  var nodLoop: LoopNode?
   /// The prompt this surface's Claude Code session should start with — a time-based
   /// node's `/loop …` directive (see `LoopNode.triggerPrompt`). `nil` for a turn-based
   /// loop's session, which starts bare, and for every plain-shell surface.
@@ -239,7 +241,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
       if let flag = backend.promptFlag { parts.append(flag) }
       parts.append(prompt)
     }
-    return Self.interactiveLoginShell(parts)
+    return launchShell(parts)
   }
 
   /// The words every launch of this surface's agent starts from — executable, version, model,
@@ -341,6 +343,10 @@ struct GhosttyTerminalView: NSViewRepresentable {
   func sessionEnvironment(briefingPath: String?, hooksFile: URL? = nil) -> [String: String] {
     var environment = backend.presenceEnvironment(hooksFile: hooksFile)
       .merging(backend.nameEnvironment(displayName: sessionDisplayName)) { $1 }
+    if backend == .nod, remoteLocation == nil {
+      NodLoginVariables.shared.renew()
+      environment.merge(NodLoginVariables.shared.environment) { $1 }
+    }
     guard var prompt = initialPrompt else { return environment }
     if backend != .claudeCode, backend != .nod,
       backend.briefingEnvironment(briefingPath: briefingPath).isEmpty, let briefingPath
@@ -431,6 +437,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let zmx = ZmxLocator.binaryURL.path
     let fresh = ZmxSessionLauncher.quotedCommand([zmx, "attach", sessionName] + agentLaunch)
     let settings = GraphcodeSettingsStore.load()
+    let notLost = LostSessionGuard.paneFragment(
+      zmxPath: zmx, sessionName: sessionName, dial: "open", exitCode: 1)
     guard SessionIDStore.load(forNodeID: nodeID) != nil,
       let resumeLaunch = resumeCommand(
         settings: settings, briefingPath: briefingFile(settings: settings)?.path,
@@ -461,7 +469,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
       }
       return [
         "/bin/sh", "-c",
-        ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName) + log("fresh")
+        ZmxSessionLauncher.paneClaimFragment(sessionName: sessionName) + notLost + log("fresh")
           + "exec \(fresh)",
       ]
     }
@@ -485,8 +493,13 @@ struct GhosttyTerminalView: NSViewRepresentable {
     let verdict =
       "[ $(($(date +%s) - gc_t0)) -ge \(settle) ] && exit \"$gc_rc\"; "
       + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 1)
-      + claim + joined + "rm -f \(idFile); fi; "
-    let script = joined + claim + joined + read + attempt + verdict + log("fresh") + "exec \(fresh)"
+      + claim + joined
+      + KeptConversation.recordFragment(
+        idVariable: idVariable,
+        historyFile: quoted(SessionIDStore.historyFile(forNodeID: nodeID).path))
+      + "rm -f \(idFile); fi; "
+    let script =
+      joined + claim + joined + notLost + read + attempt + verdict + log("fresh") + "exec \(fresh)"
     return ["/bin/sh", "-c", script]
   }
 }

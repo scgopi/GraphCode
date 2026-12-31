@@ -104,6 +104,11 @@ struct DaemonConnectionSessionTests {
     #expect(hello.capabilities == ["relay.v1", "settings.v1", "templates.v1"])
     let listed = try client.request(.listRecentProjects)
     #expect(listed.event == .recentProjectsListed([]))
+    #expect(DaemonConnectionSession.Policy.unix.capabilities?.contains("nod.v1") == false)
+    #expect(
+      DaemonConnectionSession.Policy.unix.forHost.capabilities?.suffix(3) == [
+        "nod.v1", "nodChat.v1", "nodModels.v1",
+      ])
   }
 
   @Test

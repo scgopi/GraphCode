@@ -26,6 +26,7 @@ struct NodChatFeatureTests {
     let store = TestStore(initialState: state) {
       NodChatFeature()
     } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000))
       $0.nodClient.send = { _, command in
         if let send { try await send(command) } else { await sink.append(command) }
       }
@@ -95,7 +96,7 @@ struct NodChatFeatureTests {
   }
 
   @Test
-  func returnQueuesAndCommandReturnSteersWithTheAttachments() async {
+  func returnSendsAndCommandReturnQueuesWithTheAttachments() async {
     let sink = CommandSink()
     let store = makeStore(log: .monetization, sink: sink)
     let file = NodAttachment(kind: .file, reference: "/repo/UsageGate.swift")
@@ -113,9 +114,19 @@ struct NodChatFeatureTests {
 
     #expect(
       await sink.commands == [
-        .send(.init(text: "also log blocks", delivery: .queue, attachments: [file])),
-        .send(.init(text: "use the fixture clock", delivery: .steer)),
+        .send(.init(text: "also log blocks", delivery: .steer, attachments: [file])),
+        .send(.init(text: "use the fixture clock", delivery: .queue)),
       ])
+  }
+
+  @Test
+  func aCommandWithASlashIsNotSentIntoTheTurn() async {
+    let sink = CommandSink()
+    let store = makeStore(log: .monetization, sink: sink)
+    await store.send(.draftChanged("/review the cap"))
+    await store.send(.returnPressed)
+    await store.receive(\.commandFinished)
+    #expect(await sink.commands == [.send(.init(text: "/review the cap", delivery: .queue))])
   }
 
   @Test
@@ -138,12 +149,39 @@ struct NodChatFeatureTests {
 
     await store.send(.draftChanged("/com"))
     await store.send(.escapePressed)
-    #expect(store.state.draft == "")
+    #expect(store.state.draft == "/com")
+    #expect(store.state.trigger == nil)
+    await store.send(.draftChanged("/comp"))
+    #expect(store.state.trigger == nil)
+    await store.send(.draftChanged(""))
+    await store.send(.draftChanged("/"))
+    #expect(store.state.trigger == .slash(""))
+    await store.send(.draftChanged(""))
     #expect(await sink.commands.isEmpty)
 
     await store.send(.escapePressed)
     await store.receive(\.commandFinished)
     #expect(await sink.commands == [.stop])
+  }
+
+  @Test
+  func aMessageThatCouldNotBeSentComesBackAheadOfWhatWasTypedSince() async {
+    let release = AsyncStream.makeStream(of: Void.self)
+    let store = makeStore { _ in
+      for await _ in release.stream { break }
+      throw NodControlError.rejected("the log is full")
+    }
+    let file = NodAttachment(kind: .file, reference: "A.swift", label: nil)
+    await store.send(.draftChanged("fix the cap"))
+    await store.send(.attachmentAdded(file))
+    await store.send(.returnPressed)
+    #expect(store.state.draft == "")
+    await store.send(.draftChanged("and the tests"))
+    release.continuation.yield()
+    await store.receive(\.commandFinished)
+    #expect(store.state.draft == "fix the cap\n\nand the tests")
+    #expect(store.state.attachments == [file])
+    #expect(store.state.sendError != nil)
   }
 
   @Test
@@ -168,8 +206,6 @@ struct NodChatFeatureTests {
     await store.receive(\.commandFinished)
     await store.send(.markGoalDoneTapped)
     await store.receive(\.commandFinished)
-    await store.send(.compactNowTapped)
-    await store.receive(\.commandFinished)
     await store.send(.forkChosen(messageID: "m1", asSibling: false))
     await store.receive(\.commandFinished)
 
@@ -178,7 +214,6 @@ struct NodChatFeatureTests {
         .resolveHunk(.init(hunkID: "h1", decision: .accept)),
         .resolvePermission(.init(askID: "a1", decision: .alwaysAllow)),
         .markGoalDone,
-        .compact,
         .fork(.init(messageID: "m1")),
       ])
   }
@@ -264,43 +299,32 @@ struct NodChatFeatureTests {
   }
 
   @Test
-  func aRunningLoopIsMessagedAndAFinishedOneAttachedWithTabSwapping() async {
+  func returnAddsALoopsTranscriptAndTabWritesToTheLoop() async {
     let running = UUID()
-    let done = UUID()
+    let mention = NodMention(
+      title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: ""))
     let store = makeStore()
 
     await store.send(.draftChanged("check that @bi"))
-    await store.send(
-      .mentionChosen(
-        NodMention(title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: "")),
-        alternate: false))
-    await store.receive(\.delegate.messageLoop)
-    #expect(store.state.draft == "check that @Billing UI ")
-
-    await store.send(.draftChanged("@mig"))
-    await store.send(
-      .mentionChosen(
-        NodMention(
-          title: "Billing migration", kind: .loop(id: done, isRunning: false, detail: "")),
-        alternate: false))
+    await store.send(.mentionChosen(mention, alternate: false))
     #expect(
       store.state.attachments == [
-        NodAttachment(kind: .loopTranscript, reference: done.uuidString, label: "Billing migration")
+        NodAttachment(kind: .loopTranscript, reference: running.uuidString, label: "Billing UI")
       ])
 
-    await store.send(.draftChanged("@bi"))
-    await store.send(
-      .mentionChosen(
-        NodMention(title: "Billing UI", kind: .loop(id: running, isRunning: true, detail: "")),
-        alternate: true))
-    #expect(store.state.attachments.count == 2)
+    await store.send(.draftChanged("check that @bi"))
+    await store.send(.mentionChosen(mention, alternate: true))
+    await store.receive(\.delegate.messageLoop)
+    #expect(store.state.draft == "check that @Billing UI ")
+    #expect(store.state.attachments.count == 1)
   }
 
   @Test
   func aChosenModelShowsOnceTheRuntimeTakesIt() async {
     let store = makeStore(log: .monetization)
     #expect(store.state.model == "claude-sonnet-4-5")
-    await store.send(.modelChosen("opus"))
+    await store.send(
+      .modelMenu(.picked(NodModelChoice(engine: store.state.engine, model: "opus"))))
     await store.receive(\.commandFinished)
     #expect(store.state.model == "opus")
   }
@@ -308,12 +332,37 @@ struct NodChatFeatureTests {
   @Test
   func aGatedCommandTheRuntimeRefusesIsDisabledNotAnError() async {
     let store = makeStore(log: .monetization) { command in
-      if command.type == "fork" { throw NodControlError.rejected("fork is not available yet") }
+      if command.type == "runPlan" { throw NodControlError.rejected("not available yet") }
     }
-    await store.send(.forkChosen(messageID: "m1", asSibling: false))
+    let step = NodPlanStep(id: "1", text: "Move /export")
+    await store.send(.runPlanTapped(planID: "p1", mode: .here, steps: [step]))
     await store.receive(\.commandFinished)
-    #expect(store.state.unavailableCommands == ["fork"])
+    #expect(store.state.unavailableCommands.contains("runPlan"))
     #expect(store.state.sendError == nil)
+  }
+
+  @Test
+  func aDraftIsSentOnceHoweverOftenItIsPressed() async {
+    let sink = CommandSink()
+    let store = makeStore(log: .monetization, sink: sink)
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    #expect(store.state.sentDrafts["d1"] != nil)
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    await store.finish()
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    await store.finish()
+    #expect(await sink.commands == [.sendDraft(.init(draftID: "d1", text: "hello"))])
+  }
+
+  @Test
+  func aDraftThatDidNotGoOutSaysSoAndCanBeSentAgain() async {
+    let store = makeStore(log: .monetization) { command in
+      if command.type == "sendDraft" { throw NodControlError.rejected("no such loop") }
+    }
+    await store.send(.sendDraftTapped(draftID: "d1", text: "hello"))
+    await store.receive(\.commandFinished)
+    #expect(store.state.sentDrafts.isEmpty)
+    #expect(store.state.sendError != nil)
   }
 
   @Test
@@ -329,7 +378,10 @@ struct NodChatFeatureTests {
       NodChatFeature()
     } withDependencies: {
       $0.nodClient.send = { _, _ in }
-      $0.nodSettings.addAllowlistPattern = { command in saved.withValue { $0.append(command) } }
+      $0.nodSettings.addAllowlistPattern = { command, _ in
+        saved.withValue { $0.append(command) }
+        return nil
+      }
     }
     store.exhaustivity = .off
 
@@ -356,16 +408,35 @@ struct NodChatFeatureTests {
     await store.send(.errorDismissed)
     #expect(store.state.sendError == nil)
   }
+}
 
+@MainActor
+@Suite
+struct NodChatReplayTests {
+  /// Against the transcript's own speed on this machine, not a clock: applying each record
+  /// to the state in place copied every turn once per record.
   @Test
-  func failedToolCallsOpenOnTheirOwn() {
+  func openingALongChatTakesNoLongerThanItsRecordsDo() {
     var log = NodLog()
-    log.turn(1)
-    log.tool("ok", turn: 1, tool: "Bash", title: "ls")
-    log.tool("bad", turn: 1, tool: "Bash", title: "swift build", status: "error")
-    var state = NodChatFeature.State(nodeID: UUID(), loopTitle: "M", loopType: .sketch)
-    state.transcript = log.transcript
-    let cards = state.transcript.turns[0].items.toolCards
-    #expect(cards.map(state.isToolExpanded) == [false, true])
+    log.session()
+    for turn in 1...1000 {
+      log.user("go on", id: "u\(turn)")
+      log.turn(turn)
+      for part in 1...20 { log.say("word ", turn: turn, id: "m\(turn)", final: part == 20) }
+      log.endTurn(turn)
+    }
+    let records = log.records
+    let clock = ContinuousClock()
+    var direct = NodTranscript()
+    let expected = clock.measure { direct = NodTranscript(replaying: records) }
+
+    let store = Store(
+      initialState: NodChatFeature.State(nodeID: UUID(), loopTitle: "M", loopType: .sketch)
+    ) {
+      NodChatFeature()
+    }
+    let taken = clock.measure { _ = store.send(.eventsReceived(records)) }
+    #expect(store.withState { $0.transcript } == direct)
+    #expect(taken < expected * 8, "\(taken) against \(expected)")
   }
 }

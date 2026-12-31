@@ -87,6 +87,7 @@ struct NodWorkspaceDelegateTests {
     var source: UUID
     var messageID: String
     var conversationID: String?
+    var origin: NodFork.Origin
   }
 
   private struct Recorded: Sendable {
@@ -113,12 +114,16 @@ struct NodWorkspaceDelegateTests {
     let store = TestStore(initialState: state) {
       LoopWorkspaceFeature()
     } withDependencies: {
+      $0.date.now = Date(timeIntervalSince1970: 1_000)
       $0.orchestratorClient.send = { command in recorded.sent.withValue { $0.append(command) } }
       $0.nodGraphActions = NodGraphActionsClient(
-        fork: { source, graph, messageID, conversationID, send in
+        fork: { source, graph, place, conversationID, origin, _, send in
           #expect(graph == Fixture.graph)
           recorded.forks.withValue {
-            $0.append(Fork(source: source.id, messageID: messageID, conversationID: conversationID))
+            $0.append(
+              Fork(
+                source: source.id, messageID: place.messageID, conversationID: conversationID,
+                origin: origin))
           }
           if forkFails { throw NodGraphActions.Failure.worktree("branch exists") }
           let id = UUID()
@@ -148,6 +153,10 @@ struct NodWorkspaceDelegateTests {
     #expect(recorded.forks.value.map(\.source) == [Fixture.me.id])
     #expect(recorded.forks.value.map(\.messageID) == ["m2"])
     #expect(recorded.forks.value.map(\.conversationID) == ["c-1"])
+    let chat = Fixture.workspace().nodChat
+    let origin = recorded.forks.value.first?.origin
+    #expect(origin?.engine == chat?.engine && origin?.model == chat?.model)
+    #expect(origin?.history.hasSuffix("Nod: Capped every paid route; the suite is green.") == true)
     guard case .createNode(let draft) = recorded.graphCommands.first else {
       Issue.record("no createNode reached the daemon: \(recorded.sent.value)")
       return
@@ -175,7 +184,7 @@ struct NodWorkspaceDelegateTests {
 
     var edited = NodEditablePlan(planID: "p1", title: "Enforce the usage cap", steps: [])
     edited.add("Only the server half")
-    await store.send(.nodPlanEdited(edited))
+    await store.send(.nodChat(.card(.planEdited(edited))))
     await store.send(.nodChat(.runPlanTapped(planID: "p1", mode: .composite)))
     await store.finish()
     #expect(recorded.composites.value.last == edited)
@@ -266,7 +275,7 @@ struct NodWorkspaceDelegateTests {
     let store = makeStore(recorded: recorded)
     await store.send(.nodChat(.delegate(.signIn)))
     await store.send(.nodChat(.delegate(.raiseSpendCap)))
-    await store.send(.nodChat(.signInTapped))
+    await store.send(.nodChat(.settingsTapped))
     await store.finish()
     #expect(recorded.openedSettings.value == 3)
   }
@@ -341,6 +350,40 @@ struct NodWorkspaceSlotsTests {
   }
 
   @Test
+  func whatNodSentIsALineWithItsWordsAndAnswersTheMail() throws {
+    var log = Fixture.log
+    let sender = Fixture.billing.id
+    #expect(log.transcript.repliedAt("u1", from: sender) == nil)
+    log.add(
+      "mailSent",
+      ["messageID": "d1", "toNodeID": sender.uuidString, "inReplyTo": "u1", "text": "402"])
+    let first = try #require(log.transcript.turns.first)
+    guard case .mailSent(let sent) = first.items.last else {
+      Issue.record("the draft did not become the line")
+      return
+    }
+    #expect(sent.mail.text == "402")
+    #expect(log.transcript.mailDraft(inReplyTo: "u1") == nil)
+    #expect(log.transcript.repliedAt("u1", from: nil) == sent.at)
+    #expect(log.transcript.turns.last?.items.contains(.mailSent(sent)) == false)
+  }
+
+  @Test
+  func aMessageToTheSenderInTheSameTurnAnswersTheMail() throws {
+    var log = NodLog()
+    log.session()
+    log.user("[graphcode] Billing UI: Free?", id: "u1")
+    log.turn(1, origin: "mail")
+    log.add(
+      "mailSent", ["messageID": "s0", "toNodeID": Fixture.notes.id.uuidString, "text": "Hello"])
+    let sender = Fixture.billing.id
+    #expect(log.transcript.repliedAt("u1", from: sender) == nil)
+    log.add("mailSent", ["messageID": "s1", "toNodeID": sender.uuidString, "text": "Yes"])
+    #expect(log.transcript.repliedAt("u1", from: sender) != nil)
+    #expect(log.transcript.turns.first?.items.map(\.id) == ["sent:s0", "sent:s1"])
+  }
+
+  @Test
   func theHandoffIsOfferedUnderTheNewestHeldCheckUntilSettled() throws {
     let transcript = Fixture.log.transcript
     let check = try #require(transcript.lastGoalCheck)
@@ -382,11 +425,11 @@ struct NodWorkspaceSlotsTests {
     let humanPrompt = try #require(transcript.turns.last?.prompt)
     let check = try #require(transcript.lastGoalCheck)
 
-    #expect(slots.contextStrip != nil)
+    #expect(slots.goalLine != nil)
     #expect(slots.inboundMessage?(mailPrompt, .mail) != nil)
     #expect(slots.inboundMessage?(humanPrompt, .user) == nil)
     #expect(slots.afterGoalCheck?(check) != nil)
-    #expect(slots.plan != nil)
+    #expect(slots.loops != nil)
     #expect(slots.mailDraft != nil)
 
     store.send(.nodHandoffDismissed(turn: 2))

@@ -81,11 +81,24 @@ struct LoopWorkspaceFeature {
     /// the agent pane first appears rather than here, so every place that makes this
     /// state gets it without knowing what a chat is.
     var nodChat: NodChatFeature.State?
+    /// Side chats that have been on screen; the others are only tabs in the layout.
+    var sideChats: IdentifiedArrayOf<NodChatFeature.State> = []
+    var sideDiff: SideDiffFeature.State?
+    var sideFiles: SideFilesFeature.State?
+    /// Whether the keyboard is in the side panel rather than in a pane of the workspace.
+    var isSideFocused = false
+    /// The side panel made room for a chat tab, and comes back with the main chat.
+    var panelWaitsForMainChat = false
+    /// Goes up when the keyboard belongs in a message box again. A click into the text of a
+    /// chat does not raise it, or selecting an answer would lose the selection.
+    var chatFocusRequests = 0
     /// Plan cards as the human has edited them, by plan id, so Run as Composite runs
     /// what is on screen rather than what Nod proposed.
-    var nodPlanEdits: [String: NodEditablePlan] = [:]
     /// Goal checks (by turn) whose handoff offer was taken or put away.
     var nodSettledHandoffs: Set<Int> = []
+    var nodHandedOn: [Int: NodHandedOn] = [:]
+    /// When each message from another loop was answered from here.
+    var nodRepliedMail: [String: Date] = [:]
     /// The goal being rewritten in the Edit goal sheet; nil while it is closed.
     var nodGoalDraft: String?
 
@@ -93,7 +106,11 @@ struct LoopWorkspaceFeature {
   }
 
   enum Action {
+    /// ⌘T: another chat in a Nod loop, unless the keyboard is in a terminal, and a shell
+    /// everywhere else.
     case newTabButtonTapped
+    case newChatTabTapped
+    case newTerminalTabTapped
     case tabSelected(UUID)
     case tabClosed(UUID)
     /// The workspace's last tab was closed. What that means is `AppFeature`'s to say:
@@ -153,7 +170,6 @@ struct LoopWorkspaceFeature {
     case railTargetTapped(UUID)
     case chatSurfaceAppeared
     case nodChat(NodChatFeature.Action)
-    case nodPlanEdited(NodEditablePlan)
     case nodHandoffTapped(NodHandoffOffer, brief: String, turn: Int)
     case nodHandoffDismissed(turn: Int)
     /// Answer myself: the human's reply to a sibling's mail, sent as this loop.
@@ -161,15 +177,23 @@ struct LoopWorkspaceFeature {
     case nodGoalDraftChanged(String?)
     case nodGoalSaved
     case nodGraphActionFailed(String)
+    case side(SidePanelAction)
+    case sideChats(IdentifiedActionOf<NodChatFeature>)
+    case sideDiff(SideDiffFeature.Action)
+    case sideFiles(SideFilesFeature.Action)
   }
 
   @Dependency(\.terminalLayoutStore) var terminalLayoutStore
+  @Dependency(\.openURL) var openURL
   /// Closing a tab or a pane is the one thing that should still end a surface — and,
   /// since #254, the shell session behind it. Switching loops deliberately doesn't — see
   /// `TerminalSurfaceStore` — so without telling it here, a closed pane's terminal would
   /// linger until it aged out of the cache.
   @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
+  @Dependency(\.sideBrowserClient) var sideBrowserClient
+  @Dependency(\.sideChatClient) var sideChatClient
   @Dependency(\.nodSettings) var nodSettings
+  @Dependency(\.date.now) var now
   @Dependency(\.nodGraphActions) var nodGraphActions
   @Dependency(\.orchestratorClient) var orchestratorClient
 
@@ -177,14 +201,18 @@ struct LoopWorkspaceFeature {
     Reduce { state, action in
       switch action {
       case .newTabButtonTapped:
-        let tab = TabLayout(primary: SurfaceRef(id: UUID(), launchesClaudeCode: false))
-        state.layout.tabs.append(tab)
-        state.layout.selectedTabID = tab.id
-        persist(state)
-        return .none
+        return newTab(&state, isChat: state.newTabIsChat)
+
+      case .newChatTabTapped:
+        return newTab(&state, isChat: true)
+
+      case .newTerminalTabTapped:
+        return newTab(&state, isChat: false)
 
       case .tabSelected(let id):
         guard state.layout.tabs[id: id] != nil else { return .none }
+        state.isSideFocused = false
+        state.chatFocusRequests += 1
         state.layout.selectedTabID = id
         persist(state)
         return .none
@@ -198,21 +226,27 @@ struct LoopWorkspaceFeature {
         // may be no, and a tab whose terminals were already retired and whose shells
         // were already killed is not a tab anyone can be given back.
         guard state.layout.tabs.count > 1 else { return .send(.lastTabClosed) }
-        terminalSurfaceClient.retire(tab.surfaces.map(\.id))
-        // The shells in the tab die with it — a pane's zmx session is the pane's reason
-        // for existing, and one left running after its pane is gone is invisible until
-        // reboot (#254). The agent surface is exempt: its session belongs to the loop,
-        // which outlives any pane and is ended by deleting the node, not by closing a
-        // tab in front of it.
-        terminalSurfaceClient.killSessions(
-          tab.surfaces.filter { !$0.launchesClaudeCode }.map(\.id), state.projectPath)
         state.layout.tabs.remove(id: id)
+        var effect = Effect<Action>.none
+        if let chat = tab.chat {
+          effect = closeChatTab(chat, &state)
+        } else {
+          terminalSurfaceClient.retire(tab.surfaces.map(\.id))
+          // The shells in the tab die with it — a pane's zmx session is the pane's reason
+          // for existing, and one left running after its pane is gone is invisible until
+          // reboot (#254). The agent surface is exempt: its session belongs to the loop,
+          // which outlives any pane and is ended by deleting the node, not by closing a
+          // tab in front of it.
+          terminalSurfaceClient.killSessions(
+            tab.surfaces.filter { !$0.launchesClaudeCode }.map(\.id), state.projectPath)
+        }
         if state.layout.selectedTabID == id {
           let fallbackIndex = min(index, state.layout.tabs.count - 1)
           state.layout.selectedTabID = state.layout.tabs[fallbackIndex].id
+          state.chatFocusRequests += 1
         }
         persist(state)
-        return .none
+        return effect
 
       // ⌘→/⌘← step through tabs, wrapping at the ends — with one or two tabs this is
       // a no-op/toggle, which is fine, there's nowhere more useful to land.
@@ -228,6 +262,9 @@ struct LoopWorkspaceFeature {
       // pane you are in, so pressing ⌘D three times gives four panes rather than two and
       // two ignored keystrokes.
       case .splitButtonTapped(let direction):
+        if state.isChatInFront {
+          return .send(.side(direction == .horizontal ? .latestChatOpened : .newChatOpened))
+        }
         guard var tab = state.layout.tabs[id: state.layout.selectedTabID] else { return .none }
         let addition = SurfaceRef(id: UUID(), launchesClaudeCode: false)
         // The focused pane is the one that divides. Always splitting `primary` instead
@@ -238,11 +275,13 @@ struct LoopWorkspaceFeature {
         // asked for another shell because you want to type in it. Leaving focus behind
         // would also mean the pane you just created came up dimmed.
         tab.focusedSurfaceID = addition.id
+        state.isSideFocused = false
         state.layout.tabs[id: tab.id] = tab
         persist(state)
         return .none
 
       case .paneFocused(let tabID, let surfaceID):
+        state.isSideFocused = false
         guard var tab = state.layout.tabs[id: tabID], tab.isSplit else { return .none }
         guard tab.focusedSurfaceID != surfaceID else { return .none }
         tab.focusedSurfaceID = surfaceID
@@ -298,6 +337,9 @@ struct LoopWorkspaceFeature {
       case .primarySurfaceExited(let succeeded):
         state.node.state = succeeded ? .succeeded : .failed
         return .none
+
+      case .railToggled where state.hasSidePanel:
+        return .send(.side(.loopToggled))
 
       case .railToggled:
         state.isRailVisible.toggle()
@@ -375,10 +417,34 @@ struct LoopWorkspaceFeature {
       case .nodChat(.delegate(let delegate)):
         return nodChatDelegate(&state, delegate)
 
-      case .nodChat:
+      case .nodChat(.eventsReceived(let records)):
+        return refreshSide(after: records, state)
+
+      case .sideChats(.element(let id, .eventsReceived(let records))):
+        followClosedChat(id, &state)
+        keepChatTabTitle(id, &state)
+        return refreshSide(after: records, state)
+
+      case .sideChats(.element(let id, .commandFinished)):
+        followClosedChat(id, &state)
         return .none
 
-      case .nodPlanEdited, .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
+      case .side(let action):
+        return sidePanel(&state, action)
+
+      case .sideChats(.element(let id, .delegate(let delegate))):
+        return sideChatDelegate(&state, id: id, delegate)
+
+      case .sideDiff(.delegate(let delegate)):
+        return diffDelegate(&state, delegate)
+
+      case .nodChat(.filesRead):
+        return refreshFiles(state)
+
+      case .nodChat, .sideChats, .sideDiff, .sideFiles:
+        return .none
+
+      case .nodHandoffTapped, .nodHandoffDismissed, .nodMailAnswered,
         .nodGoalDraftChanged, .nodGoalSaved, .nodGraphActionFailed:
         return nodGraphLayer(&state, action)
 
@@ -389,14 +455,33 @@ struct LoopWorkspaceFeature {
       }
     }
     .ifLet(\.nodChat, action: \.nodChat) { NodChatFeature() }
+    .forEach(\.sideChats, action: \.sideChats) { NodChatFeature() }
+    .ifLet(\.sideDiff, action: \.sideDiff) { SideDiffFeature() }
+    .ifLet(\.sideFiles, action: \.sideFiles) { SideFilesFeature() }
+    Reduce { state, _ in
+      returnPanel(&state)
+      let atWork = state.atWork
+      if state.sideDiff != nil, state.sideDiff?.atWork != atWork {
+        state.sideDiff?.atWork = atWork
+      }
+      return .none
+    }
   }
 
   private func stepPaneFocus(_ state: inout State, by offset: Int) {
-    guard var tab = state.layout.tabs[id: state.layout.selectedTabID], tab.isSplit else { return }
+    guard var tab = state.layout.tabs[id: state.layout.selectedTabID] else { return }
     let panes = tab.surfaces
-    guard let index = panes.firstIndex(where: { $0.id == tab.focusedSurface.id }) else { return }
-    let count = panes.count
-    tab.focusedSurfaceID = panes[((index + offset) % count + count) % count].id
+    // The side chat or panel is one more stop, after the last pane.
+    let hasSide = state.splitChat != nil || (state.hasSidePanel && state.layout.side.isVisible)
+    let count = panes.count + (hasSide ? 1 : 0)
+    guard count > 1, let pane = panes.firstIndex(where: { $0.id == tab.focusedSurface.id })
+    else { return }
+    let index = state.isSideFocused ? panes.count : pane
+    let next = ((index + offset) % count + count) % count
+    state.chatFocusRequests += 1
+    state.isSideFocused = next == panes.count
+    guard next < panes.count else { return }
+    tab.focusedSurfaceID = panes[next].id
     state.layout.tabs[id: tab.id] = tab
     persist(state)
   }
@@ -405,11 +490,14 @@ struct LoopWorkspaceFeature {
     guard let index = state.layout.tabs.index(id: state.layout.selectedTabID) else { return }
     let count = state.layout.tabs.count
     let nextIndex = ((index + offset) % count + count) % count
+    guard nextIndex != index else { return }
     state.layout.selectedTabID = state.layout.tabs[nextIndex].id
+    state.isSideFocused = false
+    state.chatFocusRequests += 1
     persist(state)
   }
 
-  private func persist(_ state: State) {
+  func persist(_ state: State) {
     terminalLayoutStore.save(state.layout, forNode: state.node.id)
   }
 }
@@ -423,22 +511,31 @@ extension LoopWorkspaceFeature {
       var chat = NodChatFeature.State(
         nodeID: node.id, loopTitle: node.title, loopType: node.loopType,
         branch: node.worktreeBinding?.branch, goal: node.goal?.summary)
-      chat.defaultEngine = settings.engine
-      chat.defaultModel = settings.resolvedModel(for: node.loopType, tier: node.modelTier).id
+      chat.hosted = NodHostedLoop(projectPath: state.projectPath, nodeID: node.id)
+      let start =
+        chat.hosted == nil
+        ? settings.start(for: node) : HostNodSettings(settings).start(for: node)
+      chat.defaultEngine = start.engine
+      chat.defaultModel = start.model.id
       chat.editPolicy = settings.editsInWorktree
+      if chat.hosted == nil { chat.directory = state.workingDirectory }
+      chat.projectPath = state.allowlistProject
       state.nodChat = chat
     } else {
       state.nodChat?.loopTitle = node.title
       state.nodChat?.goal = node.goal?.summary
     }
-    return requestNodSession(state)
+    state.nodChat?.isFinished = node.isResolved
+    resumeChatTabs(&state)
+    let resumed = resumeClosedChats(&state)
+    return .merge(requestNodSession(state), resumed)
   }
 
   /// "Open in zsh tab": typed, not run — the human sees the command at the prompt and
   /// presses ⏎ themselves.
   func openInShellTab(_ state: inout State, command: String) -> Effect<Action> {
     let shellTab = state.layout.tabs.first { tab in
-      !tab.surfaces.contains(where: \.launchesClaudeCode)
+      tab.chat == nil && !tab.surfaces.contains(where: \.launchesClaudeCode)
     }
     let tab = shellTab ?? TabLayout(primary: SurfaceRef(id: UUID(), launchesClaudeCode: false))
     if shellTab == nil { state.layout.tabs.append(tab) }

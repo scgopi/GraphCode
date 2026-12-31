@@ -13,12 +13,13 @@ public struct HostSetup: Sendable {
   enum Step: String, CaseIterable {
     case check, receive, start, restart, status, remove, owner, own, raise, unrecord, outbox
     case outboxTaken = "outbox-taken"
+    case receiveNod = "receive-nod"
 
     /// Above what the script can take when each of its own waits runs out.
     var timeout: Duration {
       switch self {
       case .check, .status, .owner, .own, .raise, .unrecord, .outboxTaken: return .seconds(90)
-      case .receive, .outbox: return .seconds(900)
+      case .receive, .receiveNod, .outbox: return .seconds(900)
       case .start: return .seconds(420)
       case .restart, .remove: return .seconds(240)
       }
@@ -90,7 +91,30 @@ public struct HostSetup: Sendable {
     to files: any HostFiles, listed list: DelegatedProjects = DelegatedProjects(),
     replacing seen: String? = nil
   ) async throws -> HostSetupAnswer {
-    try await start(try await install(files, updating: list), updating: list, replacing: seen)
+    let id = try await install(files, updating: list)
+    // Before the start, so that no Nod loop finds the new version without it. Without it the
+    // update goes on all the same, and `HostNodSupplier` tries again.
+    try? await addNod(from: files, to: id, listed: list)
+    return try await start(id, updating: list, replacing: seen)
+  }
+
+  /// Puts Nod's files beside an installed version, unless they are there. The daemon does not
+  /// notice. False when Nod is off on this Mac, or went off meanwhile: then nothing was put there.
+  @discardableResult
+  public func addNod(
+    from files: any HostFiles, to id: String, listed list: DelegatedProjects = DelegatedProjects()
+  ) async throws -> Bool {
+    guard NodRuntimeLocator.isRampedOn else { return false }
+    guard HostArchive.isSafe(id) else { throw HostSetupError.failed(.init(code: "bad-request")) }
+    guard let machine = try await check(updating: list).machine else {
+      throw HostSetupError.refused(.unsupportedMachine("unknown"))
+    }
+    let archive = try await HostNodArchive.fetch(from: files, machine: machine)
+    guard NodRuntimeLocator.isRampedOn else { return false }
+    _ = try await run(
+      .receiveNod, [id, String(archive.data.count), archive.sha256], input: archive.data,
+      updating: list)
+    return true
   }
 
   @discardableResult
@@ -315,6 +339,11 @@ extension HostSetupError.Failure {
     case "undo-failed":
       return "The daemon did not start, and setup could not undo everything it had changed. "
         + "Remove GraphCode's daemon from the host, then try again.\(reason)"
+    case "nod-disk-full":
+      return "The host has too little disk space for GraphCode Nod. Everything else there "
+        + "works.\(reason)"
+    case "nod-does-not-run":
+      return "GraphCode Nod does not run on this host. Everything else there works.\(reason)"
     case "went-back":
       return "The new version did not start. The host is back on the one before.\(reason)"
     case "nothing-runs":

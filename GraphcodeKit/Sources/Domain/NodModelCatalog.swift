@@ -4,9 +4,8 @@ import Foundation
 ///
 /// Settings › Agents › Nod and the new-loop agent menu both read this, and so does the
 /// launch path, so a loop never starts on a model the menu would not have offered. A
-/// stored choice that is no longer in the list (the lineup moved on, or the engine was
-/// switched) falls back to the engine's default for that loop type rather than being
-/// passed through to fail at launch.
+/// stored choice that is not in the list right now is kept, and the engine's default for that
+/// loop type is used meanwhile rather than passing it through to fail at launch.
 public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
   public enum Family: String, Sendable {
     case claude
@@ -21,12 +20,40 @@ public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
   public var displayName: String
   public var family: Family
   public var tier: ModelTier
+  /// Empty when it has none, `nil` when nobody has said.
+  public var levels: [NodEffort]?
+  /// What it thinks on while nobody picked a level.
+  public var defaultLevel: NodEffort?
+  /// Where Copilot itself puts it, when it says so. `tier` is a guess from the name.
+  public var category: ModelTier?
 
-  public init(id: String, displayName: String, family: Family, tier: ModelTier) {
+  public init(
+    id: String, displayName: String, family: Family, tier: ModelTier, levels: [NodEffort]? = nil,
+    defaultLevel: NodEffort? = nil
+  ) {
     self.id = id
     self.displayName = displayName
     self.family = family
     self.tier = tier
+    self.levels = levels
+    self.defaultLevel = defaultLevel
+  }
+
+  /// The level this model runs on for somebody who picked `picked`, or nothing.
+  public func level(for picked: NodEffort?) -> NodEffort? {
+    guard let picked else { return defaultLevel }
+    return picked.nearest(in: levels ?? [])
+  }
+}
+
+extension NodModel {
+  fileprivate func withLevels(from listed: [NodModel]) -> NodModel {
+    guard let found = listed.first(where: { $0.id == id }) else { return self }
+    var model = self
+    model.levels = found.levels
+    model.defaultLevel = found.defaultLevel
+    model.category = found.category
+    return model
   }
 }
 
@@ -38,12 +65,51 @@ public enum NodModelCatalog {
         NodModel(id: "opus", displayName: "Opus", family: .claude, tier: .capable),
         NodModel(id: "sonnet", displayName: "Sonnet", family: .claude, tier: .standard),
         NodModel(id: "haiku", displayName: "Haiku", family: .claude, tier: .fast),
-      ]
+      ].map { $0.withLevels(from: discoveredClaudeModels) }
     case .copilotSDK:
-      let builtIn = copilotModels
-      return builtIn
-        + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
+      let unavailable = Set(unavailableCopilotModels.map(\.id))
+      return allCopilotModels.filter { !unavailable.contains($0.id) }
+    case .codex, .openCode, .antigravity:
+      return [ownChoice(of: engine)] + (discoveredProgramModels[engine] ?? [])
     }
+  }
+
+  /// Also those the account on this Mac cannot use, which another machine's may.
+  public static var allCopilotModels: [NodModel] {
+    let builtIn = copilotModels.map { $0.withLevels(from: discoveredCopilotModels) }
+    return builtIn
+      + discoveredCopilotModels.filter { model in !builtIn.contains { $0.id == model.id } }
+  }
+
+  /// Leaves the model to the installed program's own settings. The runtime calls this
+  /// "default" too.
+  public static func ownChoice(of engine: NodEngine) -> NodModel {
+    NodModel(
+      id: "default", displayName: "\(engine.displayName)'s own choice", family: .other,
+      tier: .standard)
+  }
+
+  /// What each installed program offered when it was last asked (`graphcode-nod --engines`).
+  public static var discoveredProgramModels: [NodEngine: [NodModel]] {
+    get { discovered.lock.withLock { discovered.ofPrograms } }
+    set { discovered.lock.withLock { discovered.ofPrograms = newValue } }
+  }
+
+  /// `graphcoded` reads the lists again at each launch, and launches run side by side.
+  private final class Discovered: @unchecked Sendable {
+    let lock = NSLock()
+    var ofPrograms: [NodEngine: [NodModel]] = [:]
+    var ofCopilot: [NodModel] = []
+    var unavailable: [NodModel] = []
+    var ofClaude: [NodModel] = []
+  }
+
+  private static let discovered = Discovered()
+
+  /// Whether the engine's own switch is on. Domain cannot see the support directory, so each
+  /// process installs the real answer at startup (`NodRuntimeLocator.installAvailability`).
+  nonisolated(unsafe) public static var isOn: @Sendable (NodEngine) -> Bool = {
+    !$0.isInstalledProgram
   }
 
   /// Read off `copilot help config` at 1.0.89. The first model of each tier is that tier's
@@ -59,8 +125,94 @@ public enum NodModelCatalog {
     ].map { copilotModel(id: $0) }
 
   /// Models the Copilot SDK reported for the signed-in account (`graphcode-nod
-  /// --list-models`) that the built-in list lacks. Set by the app; empty until it has asked.
-  nonisolated(unsafe) public static var discoveredCopilotModels: [NodModel] = []
+  /// --list-models`) that the built-in list lacks. Empty until the app has asked.
+  public static var discoveredCopilotModels: [NodModel] {
+    get { discovered.lock.withLock { discovered.ofCopilot } }
+    set { discovered.lock.withLock { discovered.ofCopilot = newValue } }
+  }
+
+  /// Models Copilot named and the account's policy has switched off.
+  public static var unavailableCopilotModels: [NodModel] {
+    get { discovered.lock.withLock { discovered.unavailable } }
+    set { discovered.lock.withLock { discovered.unavailable = newValue } }
+  }
+
+  /// The ids in an account's list, or `nil` when it says nothing: for some accounts Copilot names
+  /// only Auto, whatever they can use.
+  public static func account(
+    _ models: [NodModel], switchedOff: [NodModel] = []
+  ) -> Set<String>? {
+    models.contains { $0.id != "auto" } || !switchedOff.isEmpty ? Set(models.map(\.id)) : nil
+  }
+
+  /// Models Claude Code reported, which only add levels to the built-in ones.
+  public static var discoveredClaudeModels: [NodModel] {
+    get { discovered.lock.withLock { discovered.ofClaude } }
+    set { discovered.lock.withLock { discovered.ofClaude = newValue } }
+  }
+
+  /// A model as the runtime lists it.
+  public struct Listed: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var levels: [String]?
+    public var defaultLevel: String?
+    public var category: String?
+
+    public var model: NodModel {
+      var model = NodModelCatalog.copilotModel(id: id, name: name)
+      model.levels = levels?.compactMap(NodEffort.init)
+      model.defaultLevel = defaultLevel.flatMap(NodEffort.init)
+      model.category = category.flatMap {
+        ["powerful": .capable, "versatile": .standard, "lightweight": .fast][$0]
+      }
+      return model
+    }
+  }
+
+  /// What `graphcode-nod --list-models` printed, each model once.
+  public static func listedModels(from data: Data) -> [NodModel] {
+    struct Listing: Decodable { var models: [Listed]? }
+    return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.models ?? [])
+  }
+
+  /// Takes up what `graphcode-nod --list-models` printed for Copilot, unless it names no model.
+  @discardableResult
+  public static func takeUpCopilotModels(from data: Data) -> [NodModel] {
+    let models = listedModels(from: data)
+    if !models.isEmpty {
+      discoveredCopilotModels = models
+      unavailableCopilotModels = unavailableModels(from: data)
+    }
+    return models
+  }
+
+  /// Those `graphcode-nod --list-models` named apart. Nod runs Auto by itself.
+  static func unavailableModels(from data: Data) -> [NodModel] {
+    struct Listing: Decodable { var unavailable: [Listed]? }
+    return models(of: (try? JSONDecoder().decode(Listing.self, from: data))?.unavailable ?? [])
+      .filter { $0.id != "auto" }
+  }
+
+  /// What `graphcode-nod --engines` printed, or `nil` when that is not what `data` is.
+  public static func programModels(from data: Data) -> [NodEngine: [NodModel]]? {
+    struct Program: Decodable {
+      var engine: String
+      var models: [Listed]
+    }
+    struct Listing: Decodable { var engines: [Program] }
+    guard let listing = try? JSONDecoder().decode(Listing.self, from: data) else { return nil }
+    return Dictionary(
+      listing.engines.compactMap { program in
+        NodEngine(rawValue: program.engine).map { ($0, models(of: program.models)) }
+      },
+      uniquingKeysWith: { $1 })
+  }
+
+  public static func models(of listed: [Listed]) -> [NodModel] {
+    var seen = Set<String>()
+    return listed.filter { seen.insert($0.id).inserted }.map(\.model)
+  }
 
   /// A Copilot model from its id alone: the SDK's list and the CLI's both give ids, and the
   /// tier is what a loop type's default needs.
@@ -96,6 +248,12 @@ public enum NodModelCatalog {
       return models(for: engine).map(\.displayName).joined(separator: " · ")
     case .copilotSDK:
       return "GPT · Claude · Gemini"
+    case .codex:
+      return "GPT"
+    case .openCode:
+      return "Models of many providers"
+    case .antigravity:
+      return "Gemini"
     }
   }
 
@@ -103,93 +261,267 @@ public enum NodModelCatalog {
     models(for: engine).first { $0.id == id }
   }
 
-  /// The first model of `tier` on `engine`; every engine offers all three tiers.
+  /// Somebody who names one gets Copilot's own answer, and no other model in its place.
+  static func unavailableModel(id: String, engine: NodEngine) -> NodModel? {
+    engine == .copilotSDK ? unavailableCopilotModels.first { $0.id == id } : nil
+  }
+
+  /// What `pick` means for a loop of this type, also when its model is not offered right now.
+  public static func model(of pick: NodPick, for loopType: LoopType = .sketch) -> NodModel {
+    let id = pick.model ?? unchosen(on: pick.engine).model(for: loopType)
+    return model(id: id, engine: pick.engine) ?? copilotModel(id: id)
+  }
+
+  /// The first model of `tier` on `engine`. An installed program may not have one of each,
+  /// and then chooses by itself.
   public static func model(for tier: ModelTier, engine: NodEngine) -> NodModel {
     models(for: engine).first { $0.tier == tier } ?? models(for: engine)[0]
   }
 
-  /// What a loop type runs on when Settings has no choice for it: the design's Main
-  /// Sonnet, Goal Opus, Timed Haiku, Turn Sonnet, Composite Opus.
-  public static func defaultTier(for loopType: LoopType) -> ModelTier {
-    switch loopType {
-    case .sketch, .turnBased: return .standard
-    case .goalBased, .composite: return .capable
-    case .timeBased: return .fast
+  /// What runs when nobody chose, by loop type. The runtime picks "auto" and "default" itself,
+  /// so those are shown and not passed on.
+  struct Unchosen {
+    var main: String
+    var goal: String
+    var timed: String
+    var turn: String
+    var composite: String
+    var compositeChild: String
+    /// `nil` is the model of the chat.
+    var goalEvaluator: String?
+
+    static func all(_ model: String) -> Unchosen {
+      Unchosen(
+        main: model, goal: model, timed: model, turn: model, composite: model,
+        compositeChild: model)
+    }
+
+    func model(for loopType: LoopType) -> String {
+      switch loopType {
+      case .sketch: return main
+      case .goalBased: return goal
+      case .timeBased: return timed
+      case .turnBased: return turn
+      case .composite: return composite
+      }
     }
   }
 
-  public static let defaultCompositeChildTier = ModelTier.standard
-  public static let defaultEvaluatorTier = ModelTier.fast
+  static func unchosen(on engine: NodEngine) -> Unchosen {
+    switch engine {
+    case .claudeAgentSDK:
+      return Unchosen(
+        main: "sonnet", goal: "sonnet", timed: "sonnet", turn: "sonnet", composite: "sonnet",
+        compositeChild: "sonnet", goalEvaluator: "haiku")
+    case .copilotSDK: return .all("auto")
+    case .codex, .openCode, .antigravity: return .all("default")
+    }
+  }
+}
+
+/// What a new loop starts on, and why. Views and launches both ask `NodSettings.start`.
+public struct NodStart: Equatable, Sendable {
+  public enum Reason: Equatable, Sendable {
+    /// In the new-loop form, or with `--model`.
+    case pickedForThisLoop
+    case chosen
+    /// Chosen, but not offered at the moment.
+    case notOffered(String)
+    case lastPicked
+    /// The engine and model of the chat it was forked from.
+    case keptByAFork
+    case nobodyChose
+    case lastPickUnusable(NodEngine, Obstacle)
+    /// Chosen for this type on a provider that is off, or that this loop cannot use.
+    case choiceUnusable(NodEngine, Obstacle)
+  }
+
+  public enum Obstacle: Equatable, Sendable {
+    case off
+    case signedOut
+    case needsAPerson
+    case modelGone
+  }
+
+  public var engine: NodEngine
+  public var model: NodModel
+  public var reason: Reason
+  /// Picked or saved by a person. The runtime takes a lower one if the model lacks it.
+  public var level: NodEffort?
+
+  public init(engine: NodEngine, model: NodModel, reason: Reason, level: NodEffort? = nil) {
+    self.engine = engine
+    self.model = model
+    self.reason = reason
+    self.level = level
+  }
+
+  /// For `--model`; `nil` leaves it to the engine.
+  var argument: String? {
+    switch reason {
+    case .pickedForThisLoop, .chosen, .keptByAFork: return model.id
+    case .lastPicked, .notOffered, .nobodyChose, .lastPickUnusable, .choiceUnusable:
+      return ["auto", "default"].contains(model.id) ? nil : model.id
+    }
+  }
+}
+
+extension NodPick {
+  fileprivate var withoutModel: NodPick {
+    var pick = self
+    pick.model = nil
+    return pick
+  }
 }
 
 extension NodSettings {
-  /// The model a new `loopType` loop starts on. An explicit `tier` (the new-loop menu's
-  /// pick) wins; otherwise the per-type setting, if it still names a model this engine
-  /// offers; otherwise the type's default.
-  public func resolvedModel(for loopType: LoopType, tier: ModelTier? = nil) -> NodModel {
-    if let tier { return NodModelCatalog.model(for: tier, engine: engine) }
-    return stored(model(for: loopType))
-      ?? NodModelCatalog.model(for: NodModelCatalog.defaultTier(for: loopType), engine: engine)
-  }
-
-  public var resolvedCompositeChildModel: NodModel {
-    stored(compositeChildModel)
-      ?? NodModelCatalog.model(for: NodModelCatalog.defaultCompositeChildTier, engine: engine)
-  }
-
-  public var resolvedGoalEvaluatorModel: NodModel {
-    stored(goalEvaluatorModel)
-      ?? NodModelCatalog.model(for: NodModelCatalog.defaultEvaluatorTier, engine: engine)
-  }
-
-  /// Sets the per-type model; choosing the type's default clears the entry, so a later
-  /// change to the defaults reaches it.
-  public mutating func setModel(_ model: NodModel, for loopType: LoopType) {
-    let isDefault =
-      model
-      == NodModelCatalog.model(for: NodModelCatalog.defaultTier(for: loopType), engine: engine)
-    modelsByLoopType[loopType.rawValue] = isDefault ? nil : model.id
-  }
-
-  /// Switching engines drops model choices the new engine cannot run. Existing loops keep
-  /// the engine they started on; this only changes what new loops get.
-  public mutating func switchEngine(to newEngine: NodEngine) {
-    guard newEngine != engine else { return }
-    engine = newEngine
-    modelsByLoopType = modelsByLoopType.filter {
-      NodModelCatalog.model(id: $0.value, engine: newEngine) != nil
+  /// A model or `tier` picked for this loop wins, then the model chosen for its type, then what was
+  /// picked last in a chat, then what runs when nobody chose. A chosen model that is not
+  /// offered right now is still a choice, so the last pick does not take its place.
+  public func start(
+    for loopType: LoopType, tier: ModelTier? = nil, picked: NodPick? = nil,
+    isCompositeChild: Bool = false
+  ) -> NodStart {
+    func unchosen(on engine: NodEngine) -> NodModel {
+      let table = NodModelCatalog.unchosen(on: engine)
+      let id = isCompositeChild ? table.compositeChild : table.model(for: loopType)
+      return NodModelCatalog.model(id: id, engine: engine)
+        ?? NodModelCatalog.models(for: engine)[0]
     }
-    if let child = compositeChildModel, NodModelCatalog.model(id: child, engine: newEngine) == nil {
-      compositeChildModel = nil
-    }
-    if let evaluator = goalEvaluatorModel,
-      NodModelCatalog.model(id: evaluator, engine: newEngine) == nil
+    if let picked, let id = picked.model,
+      let model = NodModelCatalog.model(id: id, engine: picked.engine)
+        ?? NodModelCatalog.unavailableModel(id: id, engine: picked.engine),
+      obstacle(to: picked.withoutModel, for: loopType, isCompositeChild: isCompositeChild) == nil
     {
-      goalEvaluatorModel = nil
+      return NodStart(
+        engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
     }
+    if !engine.runsWithNobodyThere, isCompositeChild || loopType == .timeBased {
+      return withNobodyThere.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
+    }
+    let chosen =
+      isCompositeChild
+      ? compositeChildModel.map { NodPick(engine: engine, model: $0) } : saved(for: loopType)
+    var start = NodStart(engine: engine, model: unchosen(on: engine), reason: .nobodyChose)
+    if let chosen, let id = chosen.model {
+      // The default provider was never checked here; its chat says itself what is the matter.
+      if chosen.engine != engine,
+        let obstacle = obstacle(
+          to: NodPick(engine: chosen.engine, model: nil), for: loopType,
+          isCompositeChild: isCompositeChild)
+      {
+        start.reason = .choiceUnusable(chosen.engine, obstacle)
+      } else {
+        let model = NodModelCatalog.model(id: id, engine: chosen.engine)
+        start = NodStart(
+          engine: chosen.engine, model: model ?? unchosen(on: chosen.engine),
+          reason: model == nil ? .notOffered(id) : .chosen, level: chosen.level)
+      }
+    } else if let pick = lastPicked {
+      if let obstacle = obstacle(to: pick, for: loopType, isCompositeChild: isCompositeChild) {
+        start.reason = .lastPickUnusable(pick.engine, obstacle)
+      } else {
+        start = NodStart(
+          engine: pick.engine,
+          model: pick.model.flatMap { NodModelCatalog.model(id: $0, engine: pick.engine) }
+            ?? unchosen(on: pick.engine),
+          reason: .lastPicked, level: pick.level)
+      }
+    }
+    if let tier {
+      start.model = NodModelCatalog.model(for: tier, engine: start.engine)
+      start.reason = .pickedForThisLoop
+      start.level = nil
+    }
+    return start
+  }
+
+  public func start(for node: LoopNode) -> NodStart {
+    if node.lineage?.kind == .fork, let kept = node.lineage?.startsOn {
+      return NodStart(
+        engine: kept.engine, model: NodModelCatalog.model(of: kept, for: node.loopType),
+        reason: .keptByAFork)
+    }
+    return start(
+      for: node.loopType, tier: node.modelTier, picked: node.nodPick,
+      isCompositeChild: node.lineage?.kind == .compositeChild)
+  }
+
+  /// The model picked for `node`, when `start` is not on it.
+  public func missedPick(of node: LoopNode, startingOn start: NodStart) -> String? {
+    guard let model = node.nodPick?.model, start.reason != .keptByAFork,
+      node.nodPick?.engine != start.engine || model != start.model.id
+    else { return nil }
+    return model
+  }
+
+  public func obstacle(
+    to pick: NodPick, for loopType: LoopType, isCompositeChild: Bool = false
+  ) -> NodStart.Obstacle? {
+    let unattended = loopType == .timeBased || isCompositeChild
+    if !NodModelCatalog.isOn(pick.engine) { return .off }
+    if pick.isSignedOut == true { return .signedOut }
+    if unattended, !pick.engine.runsWithNobodyThere { return .needsAPerson }
+    if let model = pick.model, NodModelCatalog.model(id: model, engine: pick.engine) == nil {
+      return .modelGone
+    }
+    return nil
+  }
+
+  /// `nil` is the model of the chat.
+  public var resolvedGoalEvaluatorModel: NodModel? {
+    (goalEvaluatorModel.flatMap { NodModelCatalog.model(id: $0, engine: engine) })
+      ?? recommendedGoalEvaluatorModel
+  }
+
+  public var recommendedGoalEvaluatorModel: NodModel? {
+    NodModelCatalog.unchosen(on: engine).goalEvaluator
+      .flatMap { NodModelCatalog.model(id: $0, engine: engine) }
+  }
+
+  /// Whether loops of this type start on just this. A choice without a level means the model's
+  /// own default, so it is the same as a chat on which nobody `picked` one.
+  public func isDefault(
+    _ model: String, level: NodEffort? = nil, picked: NodEffort? = nil, on engine: NodEngine,
+    for loopType: LoopType
+  ) -> Bool {
+    guard let saved = saved(for: loopType), saved.engine == engine, saved.model == model else {
+      return false
+    }
+    return saved.level.map { $0 == level } ?? (picked == nil)
   }
 
   /// Adds a shell pattern, trimmed, ignoring blanks and duplicates. Returns whether the
   /// list changed.
   @discardableResult
-  public mutating func addAllowlistPattern(_ pattern: String) -> Bool {
+  public mutating func addAllowlistPattern(_ pattern: String, project: String? = nil) -> Bool {
     let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !shellAllowlist.contains(trimmed) else { return false }
-    shellAllowlist.append(trimmed)
+    guard let project else {
+      shellAllowlist.append(trimmed)
+      return true
+    }
+    guard projectAllowlists[project]?.contains(trimmed) != true else { return false }
+    projectAllowlists[project, default: []].append(trimmed)
     return true
   }
 
-  public mutating func removeAllowlistPattern(_ pattern: String) {
-    shellAllowlist.removeAll { $0 == pattern }
+  public mutating func removeAllowlistPattern(_ pattern: String, project: String? = nil) {
+    guard let project else {
+      shellAllowlist.removeAll { $0 == pattern }
+      return
+    }
+    projectAllowlists[project]?.removeAll { $0 == pattern }
+    if projectAllowlists[project]?.isEmpty == true { projectAllowlists[project] = nil }
+  }
+
+  public mutating func setTokenCap(_ tokens: Int) {
+    tokenCap = max(tokens, 0)
   }
 
   /// A negative or non-finite cap is stored as no cap rather than as a value the runtime
   /// would have to second-guess.
   public mutating func setSpendCap(_ dollars: Double) {
     spendCapUSD = dollars.isFinite && dollars > 0 ? (dollars * 100).rounded() / 100 : 0
-  }
-
-  private func stored(_ id: String?) -> NodModel? {
-    id.flatMap { NodModelCatalog.model(id: $0, engine: engine) }
   }
 }

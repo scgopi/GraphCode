@@ -75,7 +75,7 @@ function projectServer(entry: unknown, env: Record<string, string | undefined>):
 }
 
 /** A thrown handler — graphcoded down, a bad reply — is the model's to read, not a crash. */
-async function run(t: GraphcodeTool, args: Record<string, unknown>): Promise<ToolResult> {
+export async function runGraphcodeTool(t: GraphcodeTool, args: Record<string, unknown>): Promise<ToolResult> {
   try {
     return await t.handler(args ?? {});
   } catch (error) {
@@ -83,13 +83,32 @@ async function run(t: GraphcodeTool, args: Record<string, unknown>): Promise<Too
   }
 }
 
-/** The Agent SDK's in-process server takes zod shapes; the graphcode tools use flat JSON Schema. */
+interface Schema {
+  type?: string;
+  description?: string;
+  enum?: string[];
+  items?: Schema;
+  properties?: Record<string, Schema>;
+  required?: string[];
+}
+
+function zodField(schema: Schema): z.ZodType {
+  switch (schema.type) {
+    case "number": return z.number();
+    case "boolean": return z.boolean();
+    case "array": return z.array(zodField(schema.items ?? {}));
+    case "object": return z.object(zodShape({ type: "object", properties: schema.properties ?? {}, required: schema.required }));
+    default: return schema.enum?.length ? z.enum(schema.enum as [string, ...string[]]) : z.string();
+  }
+}
+
+/** The Agent SDK's in-process server takes zod shapes; the graphcode tools use JSON Schema. */
 function zodShape(schema: GraphcodeTool["inputSchema"]): Record<string, z.ZodType> {
   const required = new Set(schema.required ?? []);
   return Object.fromEntries(
     Object.entries(schema.properties).map(([key, value]) => {
-      const property = value as { type?: string; description?: string };
-      let field: z.ZodType = property.type === "number" ? z.number() : property.type === "boolean" ? z.boolean() : z.string();
+      const property = value as Schema;
+      let field = zodField(property);
       if (property.description) field = field.describe(property.description);
       return [key, required.has(key) ? field : field.optional()];
     }),
@@ -103,7 +122,7 @@ export function claudeGraphcodeTools(tools: GraphcodeTool[]): SdkMcpToolDefiniti
       t.description,
       zodShape(t.inputSchema),
       async (args) => {
-        const result = await run(t, args as Record<string, unknown>);
+        const result = await runGraphcodeTool(t, args as Record<string, unknown>);
         return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) };
       },
       { annotations: { readOnlyHint: t.readOnly }, alwaysLoad: true },
@@ -125,7 +144,7 @@ export function copilotGraphcodeTools(tools: GraphcodeTool[]): Tool[] {
     parameters: t.inputSchema,
     defer: "never",
     async handler(args: unknown): Promise<ToolResultObject> {
-      const result = await run(t, args as Record<string, unknown>);
+      const result = await runGraphcodeTool(t, args as Record<string, unknown>);
       return result.isError
         ? { textResultForLlm: result.text, resultType: "failure", error: result.text }
         : { textResultForLlm: result.text, resultType: "success" };

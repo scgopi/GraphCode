@@ -308,7 +308,7 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> { HostGuard(base: online) }
+  var body: some ReducerOf<Self> { SideFilePageEnd(base: HostGuard(base: online)) }
 
   @ReducerBuilder<State, Action>
   private var online: some ReducerOf<Self> {
@@ -425,7 +425,7 @@ struct AppFeature {
         // Only the Windows shell learns about quick chats from the daemon; this app owns
         // them locally through `quickChatStore`, so the broadcast is redundant here.
         case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-          .handover, .hostsChanged, .reply:
+          .handover, .hostsChanged, .reply, .nod, .nodModels:
           return .none
         }
 
@@ -718,19 +718,39 @@ extension AppFeature {
       // "up to date" — a launch must never raise an alert about updates.
       // Ramps refresh once per launch, silently — the cached copy answers reads
       // until this lands, and a failure keeps the last good configuration.
-      .run { _ in
-        await FeatureRamps.refresh()
-        // The connection was announced before the ramps were known.
-        guard RemoteDaemons.isServing else { return }
-        try? await orchestratorClient.send(
-          .announce(capabilities: OrchestratorClient.capabilities))
-      },
+      Self.refresh(
+        ramps: {
+          await FeatureRamps.refresh()
+          await NodTestedVersions.refresh()
+          let settings = await MainActor.run { SettingsModel.shared.settings.nod }
+          await NodEngineOffers.refreshAtLaunch(settings)
+        },
+        announce: {
+          // The connection was announced before the ramps were known.
+          guard RemoteDaemons.isServing else { return }
+          try? await orchestratorClient.send(
+            .announce(capabilities: OrchestratorClient.capabilities))
+        },
+        claudeModels: { await NodModelDiscovery.refreshClaude() }),
       // A fresh install has an empty template library, and an empty ⌘T picker teaches
       // nothing about what the five loop types are for. Writes the shipped briefs
       // once and never again, so a starter somebody deleted stays deleted.
       .run { _ in await templateLibrary.seedStarters() },
       .send(.checkForUpdatesInBackground)
     )
+  }
+
+  /// Claude Code can take 20 s to list its models, and the announcement does not wait for it.
+  static func refresh(
+    ramps: @escaping @Sendable () async -> Void, announce: @escaping @Sendable () async -> Void,
+    claudeModels: @escaping @Sendable () async -> Void
+  ) -> Effect<Action> {
+    .merge(
+      .run { _ in
+        await ramps()
+        await announce()
+      },
+      .run { _ in await claudeModels() })
   }
 
   /// Notes that one of Welcome's five ways to open a folder — picked, recent, freshly
@@ -913,10 +933,11 @@ extension AppFeature {
 
   func closeOpenWorkspace(_ state: inout State) {
     guard let openLoop = state.openLoop else { return }
-    let surfaces = openLoop.layout.tabs.flatMap { $0.surfaces }
+    let surfaces = openLoop.layout.terminals
     terminalSurfaceClient.retire(surfaces.map(\.id))
     terminalSurfaceClient.killSessions(
       surfaces.filter { !$0.launchesClaudeCode }.map(\.id), openLoop.projectPath)
+    endSidePanel(openLoop.layout)
     state.openLoop = nil
   }
 

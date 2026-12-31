@@ -208,16 +208,19 @@ extension CLISessionBackendKind {
   /// (where its state lives, what the graphcode MCP server reports as "self"), the loop
   /// type that picks its model, and the engine. Empty for every CLI.
   public func nodArguments(
-    nodeID: UUID, loopType: LoopType, settings: GraphcodeSettings,
+    nodeID: UUID, loopType: LoopType, settings: GraphcodeSettings, start: NodStart? = nil,
+    missedPick: String? = nil,
     workingDirectory: String? = nil, goalFile: String? = nil, inheritFile: String? = nil,
     unattended: Bool = false
   ) -> [String] {
     guard self == .nod else { return [] }
-    let nod = settings.nod
+    let start = start ?? settings.nod.start(for: loopType)
     var arguments = ["--node", nodeID.uuidString]
     if let workingDirectory { arguments += ["--cwd", workingDirectory] }
-    arguments += ["--engine", nod.engine.rawValue, "--loop-type", loopType.nodArgument]
-    if let model = nod.model(for: loopType) { arguments += ["--model", model] }
+    arguments += ["--engine", start.engine.rawValue, "--loop-type", loopType.nodArgument]
+    if let model = start.argument { arguments += ["--model", model] }
+    if let level = start.level { arguments += ["--level", level.rawValue] }
+    if let missedPick { arguments += ["--instead-of", missedPick] }
     if let goalFile { arguments += ["--goal-file", goalFile] }
     if let inheritFile { arguments += ["--inherit", inheritFile] }
     if unattended { arguments.append("--unattended") }

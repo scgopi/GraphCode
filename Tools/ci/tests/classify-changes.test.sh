@@ -261,6 +261,61 @@ got="$(
 )"
 check "PR-head native fixture change triggers native validation" \
   "windows=true macos=false linux=false native_a11y=true" "${got%% windows_selftests=*}"
+
+# A release changes two lines of Project.swift, and nothing else in it may go unchecked.
+project() { # project VERSION BUILD [LINE]: writes the file
+  printf 'let appVersion = [\n    "CFBundleShortVersionString": "%s",\n    "CFBundleVersion": "%s",\n]\n%s\n' \
+    "$1" "$2" "${3:-let name = 1}" >"$fixture/Project.swift"
+}
+# expect_project NAME MACOS: what the change since $project_base needs; goes back to it after.
+expect_project() {
+  git -C "$fixture" add -A
+  git -C "$fixture" commit -qm "$1"
+  local got
+  got="$(
+    cd "$fixture" &&
+      GITHUB_OUTPUT='' bash "$classifier" --event pull_request --base "$project_base" --head HEAD 2>/dev/null |
+      flatten
+  )"
+  check "$1" "windows=false macos=$2 linux=false native_a11y=false" "${got%% windows_selftests=*}"
+  git -C "$fixture" checkout -q --detach "$project_base"
+}
+git -C "$fixture" checkout -q --detach "$base"
+project 0.1.92 347
+git -C "$fixture" add Project.swift
+git -C "$fixture" commit -qm "project"
+project_base="$(git -C "$fixture" rev-parse HEAD)"
+project 0.1.93-beta1 348
+expect_project "a new version alone needs no suite" false
+project 0.1.93 348
+printf 'notes\n' >"$fixture/notes.md"
+expect_project "a new version with notes needs no suite" false
+project 0.1.93 348 'let name = 2'
+expect_project "a new version with another line runs macOS" true
+project 0.1.93 348
+mkdir -p "$fixture/graphcode/Sources"
+printf 'let a = 1\n' >"$fixture/graphcode/Sources/A.swift"
+git -C "$fixture" add -A
+git -C "$fixture" commit -qm "a new version with a source"
+got="$(
+  cd "$fixture" &&
+    GITHUB_OUTPUT='' bash "$classifier" --event pull_request --base "$project_base" --head HEAD 2>/dev/null |
+    flatten
+)"
+check "a new version with a source runs what the source needs" \
+  "windows=false macos=true linux=true native_a11y=false" "${got%% windows_selftests=*}"
+git -C "$fixture" checkout -q --detach "$project_base"
+project '$(VERSION)' 348
+expect_project "a version that is not one runs macOS" true
+project 0.1.93 348 'let name = 1 // "CFBundleVersion": "3",'
+expect_project "a line that only mentions the version runs macOS" true
+sed -i.bak '/CFBundleVersion/d' "$fixture/Project.swift" && rm "$fixture/Project.swift.bak"
+expect_project "a version line that goes away runs macOS" true
+chmod +x "$fixture/Project.swift"
+project 0.1.93 348
+expect_project "a change of the file's mode runs macOS" true
+git -C "$fixture" rm -q Project.swift
+expect_project "Project.swift that goes away runs macOS" true
 rm -rf "$fixture"
 
 # A PR path classifier must have the merge base locally; zero is a literal

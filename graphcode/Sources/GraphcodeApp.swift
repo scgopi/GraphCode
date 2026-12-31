@@ -30,8 +30,10 @@ struct GraphcodeApp: App {
     // its hosting assertions must not depend on that.
     if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
       FeatureRamps.publishNodFlag(enabled: FeatureRamps.isEnabled(.nod))
+      FeatureRamps.publishNodEngineFlags()
       NodRuntimeLocator.installAvailability()
-      NodModelDiscovery.loadCache()
+      if NodRuntimeLocator.binaryURL() != nil { NodLoginVariables.shared.renew() }
+      NodRuntimeLocator.loadModelLists()
       NodModelDiscovery.refresh()
       UsageCountsModel.shared.startReporting()
     }

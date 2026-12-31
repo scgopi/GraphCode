@@ -124,6 +124,83 @@ struct NodRampTests {
       FeatureRamps.Configuration.self, from: Data(contentsOf: url))
 
     #expect(configuration.features["nod"] == ["beta": 100, "stable": 0])
+    // 0.1.94-beta3 would use the sign-in of the person's own Codex.
+    #expect(configuration.features["nodCodex"] == ["beta": 0, "stable": 0])
+    #expect(configuration.features["nodOpenCode"] == ["beta": 0, "stable": 0])
+    // An entry would also turn them on or off in the releases before 0.1.94-beta6.
+    #expect(configuration.features["nodCodexPlan"] == nil)
+    #expect(configuration.features["nodAntigravity"] == nil)
+  }
+
+  @Test
+  func codexAndAntigravityAreOnInBetaUntilTheWebsiteSaysNo() {
+    func isOn(
+      _ feature: FeatureRamps.Feature, _ channel: String, _ live: [String: [String: Int]]?
+    ) -> Set<Bool> {
+      Set(
+        (0..<20).map { _ in
+          FeatureRamps.isEnabled(
+            feature, configuration: live.map { .init(features: $0) }, channel: channel,
+            installID: UUID().uuidString)
+        })
+    }
+    for feature in [FeatureRamps.Feature.nodCodexPlan, .nodAntigravity] {
+      // Never fetched, or kept from a release before them.
+      for live in [nil, ["nod": ["beta": 100, "stable": 0]]] {
+        #expect(isOn(feature, "beta", live) == [true])
+        #expect(isOn(feature, "stable", live) == [false])
+      }
+      #expect(isOn(feature, "beta", [feature.rawValue: ["beta": 0, "stable": 0]]) == [false])
+      #expect(isOn(feature, "beta", [feature.rawValue: ["beta": 0]]) == [false])
+    }
+    for channel in ["beta", "stable"] { #expect(isOn(.nodOpenCode, channel, nil) == [false]) }
+    #expect(NodEngine.claudeAgentSDK.ramp == nil && NodEngine.copilotSDK.ramp == nil)
+    #expect(NodEngine.antigravity.ramp == .nodAntigravity)
+    #expect(NodRuntimeLocator.engineFlag(.antigravity).lastPathComponent == "antigravity.on")
+    #expect(NodEngine.allCases.allSatisfy { !$0.isInstalledProgram || $0.ramp != nil })
+  }
+
+  @Test
+  func eachEngineIsTurnedOnAndOffFromTheWebsite() async throws {
+    let suite = "nod-engines-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let codex = root.appendingPathComponent("nod/codex-plan.on").path
+    let openCode = root.appendingPathComponent("nod/opencode.on").path
+    let antigravity = root.appendingPathComponent("nod/antigravity.on").path
+
+    func refresh(_ version: String, codex: Int) async {
+      await FeatureRamps.refresh(
+        defaults: defaults, version: version,
+        codespaceMultiplexFlag: root.appendingPathComponent("multiplex"),
+        nodFlag: root.appendingPathComponent("nod/ramp.on"),
+        sessionNamingFlag: root.appendingPathComponent("naming"),
+        remoteDaemonsFlag: root.appendingPathComponent("remote"),
+        fetch: { request in
+          let json = #"{"features":{"nodCodexPlan":{"beta":\#(codex),"stable":0}}}"#
+          let url = try #require(request.url)
+          return (
+            Data(json.utf8),
+            try #require(
+              HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+          )
+        })
+    }
+    await refresh("0.2.0-beta1", codex: 100)
+    #expect(FileManager.default.fileExists(atPath: codex))
+    #expect(!FileManager.default.fileExists(atPath: openCode))
+    // The name 0.1.94-beta3 looks for.
+    #expect(
+      !FileManager.default.fileExists(atPath: root.appendingPathComponent("nod/codex.on").path))
+    #expect(FileManager.default.fileExists(atPath: antigravity))
+    await refresh("0.2.0", codex: 100)
+    #expect(!FileManager.default.fileExists(atPath: codex))
+    #expect(!FileManager.default.fileExists(atPath: antigravity))
+    await refresh("0.2.0-beta1", codex: 100)
+    await refresh("0.2.0-beta1", codex: 0)
+    #expect(!FileManager.default.fileExists(atPath: codex))
   }
 }
 

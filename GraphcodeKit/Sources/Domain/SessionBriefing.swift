@@ -174,7 +174,8 @@ public enum SessionBriefing {
       creator, so making a child needs nothing beyond the create itself.
 
       A child runs on the same coding agent you do. To put one on a different agent, add
-      `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity`.
+      `--backend claudeCode | copilotCLI | codex | openCode | pi | antigravity | nod`. With `nod`
+      you can add `--provider` and an exact `--model` from `graphcode models`.
 
       ## Choosing the loop type
 
@@ -194,6 +195,8 @@ public enum SessionBriefing {
         nothing runs until a person opens its terminal. Create one only when a human really
         is the thing standing between turns; otherwise you will have made a loop that sits
         in the sidebar doing nothing.
+      - `--type main --prompt <first task>` — a chat that starts on its task at once and stays
+        open for the person. Without `--prompt` it waits until somebody opens it.
 
       Worked examples, since the wording of the request is the whole signal:
 

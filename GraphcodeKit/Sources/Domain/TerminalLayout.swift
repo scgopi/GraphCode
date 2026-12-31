@@ -191,6 +191,15 @@ public struct TabLayout: Equatable, Sendable, Identifiable {
   /// and an id left pointing at a pane that has since been closed.
   public var focusedSurfaceID: UUID?
 
+  /// Set for a tab that shows a Nod chat of its own instead of terminals. Its one pane has the
+  /// chat's id and no zmx session. `TerminalLayout` saves it apart from the tabs with terminals.
+  public var chat: SidePanelTab?
+
+  public init(chat: SidePanelTab) {
+    self.init(id: chat.id, primary: SurfaceRef(id: chat.id, launchesClaudeCode: false))
+    self.chat = chat
+  }
+
   public init(id: UUID = UUID(), root: SplitNode, focusedSurfaceID: UUID? = nil) {
     self.id = id
     self.root = root
@@ -269,13 +278,190 @@ extension TabLayout: Codable {
   }
 }
 
+/// One tab of the panel beside a loop's chat.
+public struct SidePanelTab: Codable, Equatable, Sendable, Identifiable {
+  public enum Kind: String, Codable, Sendable, CaseIterable {
+    case files
+    case browser
+    case terminal
+    case diff
+    case chat
+    /// The loop itself: what it is wired to, its summary and its board.
+    case loop
+    /// What a helper of the chat wrote. `url` is the helper's id.
+    case helper
+  }
+
+  /// A terminal's zmx session, a side chat's state directory, a browser's live page.
+  public var id: UUID
+  public var kind: Kind
+  /// Where a browser tab was last, without anything private in the address.
+  public var url: String?
+  public var title: String?
+  /// When a side chat began, which is how much of the main chat it knows. `nil` for a chat that
+  /// was started empty.
+  public var startedAt: Date?
+  /// When a side chat was last opened or closed.
+  public var usedAt: Date?
+  /// The main chat's turn that was newest when a side chat began.
+  public var fromTurn: Int?
+  /// How much was said in a side chat, as of when it was closed.
+  public var messages: Int?
+  public enum Work: String, Codable, Sendable {
+    /// Closed in the middle of an answer, which goes on.
+    case underWay
+    /// Its runtime ended before the answer did.
+    case cutShort
+  }
+  public var work: Work?
+
+  public init(
+    id: UUID = UUID(), kind: Kind, url: String? = nil, title: String? = nil,
+    startedAt: Date? = nil, usedAt: Date? = nil, fromTurn: Int? = nil, messages: Int? = nil
+  ) {
+    self.id = id
+    self.kind = kind
+    self.url = url
+    self.title = title
+    self.startedAt = startedAt
+    self.usedAt = usedAt
+    self.fromTurn = fromTurn
+    self.messages = messages
+  }
+}
+
+/// A commit or pull request made from the Diff tab, and the turn it came after.
+public struct NodGitNote: Codable, Equatable, Identifiable, Sendable {
+  public enum Kind: String, Codable, Sendable { case commit, pullRequest }
+
+  public var id: UUID
+  public var kind: Kind
+  public var turn: Int?
+  public var at: Date
+  public var files: Int
+  public var branch: String
+  public var isPushed: Bool
+  public var title: String
+  public var url: String?
+  public var isDraft: Bool
+
+  public init(
+    id: UUID = UUID(), kind: Kind, turn: Int? = nil, at: Date, files: Int = 0,
+    branch: String = "", isPushed: Bool = false, title: String = "", url: String? = nil,
+    isDraft: Bool = false
+  ) {
+    self.id = id
+    self.kind = kind
+    self.turn = turn
+    self.at = at
+    self.files = files
+    self.branch = branch
+    self.isPushed = isPushed
+    self.title = title
+    self.url = url
+    self.isDraft = isDraft
+  }
+}
+
+/// The panel beside a loop's chat: a browser, a terminal, the diff and side chats, as tabs.
+public struct SidePanel: Equatable, Sendable {
+  public var tabs: [SidePanelTab]
+  public var selectedTabID: UUID?
+  public var isVisible: Bool
+  /// `nil` until a drag sets it.
+  public var width: Double?
+  /// Side chats whose tab was closed. The conversation is kept, so it can be opened again.
+  public var closedChats: [SidePanelTab]
+  /// The side chat that shares the workspace with the main chat, while the panel is hidden.
+  public var splitChat: SidePanelTab?
+  /// What was committed from here, oldest first.
+  public var gitNotes: [NodGitNote] = []
+  /// How far the edge between the two chats is from the middle, to the left. `nil` is half.
+  public var splitOffset: Double?
+
+  public init(
+    tabs: [SidePanelTab] = [], selectedTabID: UUID? = nil, isVisible: Bool = false,
+    width: Double? = nil, closedChats: [SidePanelTab] = [], splitChat: SidePanelTab? = nil,
+    splitOffset: Double? = nil
+  ) {
+    self.tabs = tabs
+    self.selectedTabID = selectedTabID
+    self.isVisible = isVisible
+    self.width = width
+    self.closedChats = closedChats
+    self.splitChat = splitChat
+    self.splitOffset = splitOffset
+  }
+
+  /// Every side chat that is open, wherever it is shown.
+  public var openChats: [SidePanelTab] {
+    tabs.filter { $0.kind == .chat } + (splitChat.map { [$0] } ?? [])
+  }
+
+  /// The side chat somebody used last, open or closed.
+  public var latestChat: SidePanelTab? {
+    (openChats.reversed() + closedChats).enumerated().max {
+      let left = $0.element.usedAt ?? .distantPast
+      let right = $1.element.usedAt ?? .distantPast
+      return left == right ? $0.offset > $1.offset : left < right
+    }?.element
+  }
+
+  public var selectedTab: SidePanelTab? {
+    tabs.first { $0.id == selectedTabID } ?? tabs.first
+  }
+
+  public var terminals: [SurfaceRef] {
+    tabs.filter { $0.kind == .terminal }.map { SurfaceRef(id: $0.id, launchesClaudeCode: false) }
+  }
+}
+
+extension SidePanel: Codable {
+  private enum CodingKeys: String, CodingKey {
+    case tabs, selectedTabID, isVisible, width, closedChats, splitChat, splitOffset, gitNotes
+  }
+
+  /// A tab of a kind this build does not know is left out, and the rest are kept.
+  private struct KnownTab: Decodable {
+    let tab: SidePanelTab?
+    init(from decoder: Decoder) throws { tab = try? SidePanelTab(from: decoder) }
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      tabs: (try container.decodeIfPresent([KnownTab].self, forKey: .tabs) ?? [])
+        .compactMap(\.tab),
+      selectedTabID: try container.decodeIfPresent(UUID.self, forKey: .selectedTabID),
+      isVisible: try container.decodeIfPresent(Bool.self, forKey: .isVisible) ?? false,
+      width: try container.decodeIfPresent(Double.self, forKey: .width),
+      closedChats: (try container.decodeIfPresent([KnownTab].self, forKey: .closedChats) ?? [])
+        .compactMap(\.tab),
+      splitChat: try container.decodeIfPresent(KnownTab.self, forKey: .splitChat)?.tab,
+      splitOffset: try container.decodeIfPresent(Double.self, forKey: .splitOffset))
+    gitNotes = (try? container.decodeIfPresent([NodGitNote].self, forKey: .gitNotes)) ?? []
+  }
+}
+
 /// A loop's whole terminal workspace: its tabs, and which one is showing. Persisted by
 /// `TerminalLayoutStore` so it looks exactly the same the next time this loop is
 /// opened — including after the app quits, since every surface's actual content lives
 /// in its own long-running `zmx` session, not in this layout.
-public struct TerminalLayout: Codable, Equatable, Sendable {
+public struct TerminalLayout: Equatable, Sendable {
   public var tabs: IdentifiedArrayOf<TabLayout>
   public var selectedTabID: UUID
+  public var side = SidePanel()
+
+  /// Every terminal of this workspace, the side panel's too: whatever has a zmx session.
+  public var terminals: [SurfaceRef] {
+    tabs.filter { $0.chat == nil }.flatMap(\.surfaces) + side.terminals
+  }
+
+  /// The chats that have a tab of their own, in the order of the tabs.
+  public var chatTabs: [SidePanelTab] { tabs.compactMap(\.chat) }
+
+  /// Every chat beside the main one, open or closed.
+  public var chats: [SidePanelTab] { chatTabs + side.openChats + side.closedChats }
 
   /// The selected tab's focused pane — the one the keyboard is in, and the one ⌘W
   /// closes. `nil` only when there are no tabs, which the workspace never allows.
@@ -319,5 +505,74 @@ public struct TerminalLayout: Codable, Equatable, Sendable {
       layout.selectedTabID = agentTab.id
     }
     return layout
+  }
+}
+
+extension TerminalLayout: Codable {
+  private enum CodingKeys: String, CodingKey {
+    case tabs, selectedTabID, side, chatTabs, selectedChatID
+  }
+
+  private struct PlacedChat: Codable {
+    var place: Int
+    var chat: SidePanelTab
+  }
+
+  private struct KnownChat: Decodable {
+    let placed: PlacedChat?
+    init(from decoder: Decoder) throws { placed = try? PlacedChat(from: decoder) }
+  }
+
+  /// The side panel's terminals are written among `tabs` as well. A build without the panel
+  /// then shows them as shell tabs, and does not reap their sessions as nobody's.
+  ///
+  /// A chat in a tab must not be among `tabs`: a build that does not know it would start a shell
+  /// in its place. Such a build finds it among the closed side chats instead.
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    let sideTabs = side.terminals.map { TabLayout(id: $0.id, primary: $0) }
+    let terminalTabs = tabs.filter { $0.chat == nil }
+    try container.encode(Array(terminalTabs) + sideTabs, forKey: .tabs)
+
+    let isChatSelected = tabs[id: selectedTabID]?.chat != nil
+    let agentTab = terminalTabs.first { $0.surfaces.contains(where: \.launchesClaudeCode) }
+    let otherTab = agentTab ?? terminalTabs.first
+    try container.encode(
+      isChatSelected ? otherTab?.id ?? selectedTabID : selectedTabID, forKey: .selectedTabID)
+
+    var side = side
+    side.closedChats = chatTabs.filter { $0.title != nil } + side.closedChats
+    if side != SidePanel() { try container.encode(side, forKey: .side) }
+
+    let placed = tabs.enumerated().compactMap { place, tab in
+      tab.chat.map { PlacedChat(place: place, chat: $0) }
+    }
+    if !placed.isEmpty { try container.encode(placed, forKey: .chatTabs) }
+    if isChatSelected { try container.encode(selectedTabID, forKey: .selectedChatID) }
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    var side = (try? container.decodeIfPresent(SidePanel.self, forKey: .side)) ?? SidePanel()
+    let sideTabs = Set(side.terminals.map(\.id))
+    let saved = try container.decode([TabLayout].self, forKey: .tabs)
+    var tabs = IdentifiedArray(
+      saved.filter { !sideTabs.contains($0.id) }, uniquingIDsWith: { first, _ in first })
+    let chats = ((try? container.decodeIfPresent([KnownChat].self, forKey: .chatTabs)) ?? [])
+      .compactMap(\.placed)
+    for placed in chats.sorted(by: { $0.place < $1.place }) {
+      tabs.insert(TabLayout(chat: placed.chat), at: min(max(placed.place, 0), tabs.count))
+    }
+    let open = Set(chats.map(\.chat.id))
+    side.closedChats.removeAll { open.contains($0.id) }
+
+    var selected = try container.decode(UUID.self, forKey: .selectedTabID)
+    if let chat = try? container.decodeIfPresent(UUID.self, forKey: .selectedChatID),
+      tabs[id: chat] != nil
+    {
+      selected = chat
+    }
+    self.init(tabs: tabs, selectedTabID: selected)
+    self.side = side
   }
 }

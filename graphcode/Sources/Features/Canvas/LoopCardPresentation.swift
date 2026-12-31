@@ -68,7 +68,8 @@ struct LoopCardPresentation: Equatable {
       liveLine = Self.liveLine(node, summarising: summarising)
       detail = Self.nodDetail(node, nod) ?? Self.detail(node, now: now)
     }
-    meta = Self.meta(node, now: now, asksFirst: asksFirst)
+    meta = Self.meta(
+      node, now: now, asksFirst: asksFirst, nodModel: node.backend == .nod ? nod?.model : nil)
   }
 
   /// `"landed in main · 312 MB left behind"` — what happened, and what staying costs.
@@ -109,6 +110,9 @@ struct LoopCardPresentation: Equatable {
   private static func liveLine(_ node: LoopNode, summarising: Bool) -> String? {
     if node.displayState == .stalled, let why = collapsed(node.stallReason) { return why }
     if node.displayState == .stopped, let failure = node.launchFailure { return failure.title }
+    if !node.isResolved, let trouble = node.startTrouble {
+      return "\(trouble.title) · trying again"
+    }
     if node.isResolved, let resolution = node.resolution {
       if node.displayState == .running, let reported = collapsed(node.activity) {
         return reported
@@ -237,13 +241,16 @@ struct LoopCardPresentation: Equatable {
 
   // MARK: - Meta
 
-  private static func meta(_ node: LoopNode, now: Date, asksFirst: Bool) -> [String] {
+  private static func meta(
+    _ node: LoopNode, now: Date, asksFirst: Bool, nodModel: String?
+  ) -> [String] {
     var parts = [node.loopType.displayName]
     if asksFirst { parts.append("asks first") }
     if let branch = node.worktreeBinding?.branch { parts.append(branch) }
     // Only when it isn't the default — a badge on every card would be noise in the
     // overwhelmingly common single-backend graph. Unchanged rule, older than this card.
     if node.backend != .claudeCode { parts.append(node.backend.displayName) }
+    if let nodModel { parts.append(nodModel) }
     parts.append(duration(Swift.max(now.timeIntervalSince(node.createdAt), 0)))
     return parts
   }

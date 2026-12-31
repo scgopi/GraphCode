@@ -86,23 +86,23 @@ struct OutboundChannelTests {
       close(client)
     }
 
-    let markers = ["first", "second", "third", "fourth", "newest"]
-    for marker in markers {
+    func send(_ marker: String) {
       OutboundChannels.send(makeFrame(marker), to: daemon, supersedingKey: "graphChanged")
     }
+    send("first")
+    // Its first byte is here and the socket cannot hold it all, so the writer is inside this
+    // frame until somebody reads. Everything sent from now on waits behind it.
+    var arrival = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+    #expect(poll(&arrival, 1, 10_000) == 1)
+    for marker in ["second", "third", "fourth", "newest"] { send(marker) }
 
-    // Whichever frame the writer had already started is in flight and will arrive; the
-    // rest collapse into the newest. So: strictly fewer than were sent, ending at the
-    // newest — never a middle state, which is the property that matters.
     var received: [Data] = []
     while let frame = try? FramedMessageIO.readFrame(from: client) {
       received.append(frame)
       if frame == makeFrame("newest") { break }
     }
 
-    #expect(received.count < markers.count)
-    #expect(received.last == makeFrame("newest"))
-    #expect(!received.contains(makeFrame("second")))
+    #expect(received == [makeFrame("first"), makeFrame("newest")])
   }
 
   /// A frame sent under one key must not displace traffic under another — an

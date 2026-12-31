@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { GraphDaemon, Json } from "./daemon";
+import { MayHaveArrived, type GraphDaemon, type Json } from "./daemon";
 import {
   allNodes,
   brief,
@@ -27,6 +27,18 @@ export interface MailDraftEvent {
   text: string;
 }
 
+/** The `mailSent` event: this message went out. `messageID` is the draft's, if it was one. */
+export interface MailSentEvent {
+  type: "mailSent";
+  messageID: string;
+  toNodeID: string;
+  to?: string;
+  inReplyTo?: string;
+  text: string;
+  /** No answer came, so it may not have arrived. */
+  isUnconfirmed?: true;
+}
+
 export interface ToolResult {
   text: string;
   isError?: boolean;
@@ -47,11 +59,23 @@ export interface GraphcodeToolContext {
   daemon: GraphDaemon;
   /** Read per call, so a change in Settings › Agents › Nod applies without a restart. */
   messagesOtherLoops(): MessagePolicy;
-  emit(event: MailDraftEvent): void;
+  /** Auto mode's say on a message that would otherwise wait as a draft. */
+  allowsMessage?(to: string, text: string): Promise<boolean>;
+  emit(event: MailDraftEvent | MailSentEvent): void;
+  /** Puts a plan before the human. Without it the tool is not there. */
+  propose?(plan: ProposedPlan): void;
   newID?(): string;
 }
 
+export interface ProposedPlan {
+  title: string;
+  steps: { text: string; files: string[]; size?: "small" | "medium" | "large"; doneCheck: boolean }[];
+  /** What differs from the plan before it, in the agent's words. */
+  changes: string[];
+}
+
 export const serverName = "graphcode";
+export const planToolName = "propose_plan";
 
 const policyOff =
   "Messaging other loops is off for Nod (Settings › Agents › Nod › Message other loops). Tell the human instead.";
@@ -63,18 +87,30 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
   async function deliver(to: WireNode[], text: string, inReplyTo?: string): Promise<ToolResult> {
     const policy = ctx.messagesOtherLoops();
     if (policy === "never") return { text: policyOff, isError: true };
-    if (policy === "draftForMe") {
+    const names = to.map((t) => t.title).join(", ");
+    if (policy === "draftForMe" && !(await ctx.allowsMessage?.(names, text))) {
       for (const target of to) {
         ctx.emit({ type: "mailDraft", draftID: newID(), toNodeID: target.id, inReplyTo, text });
       }
-      const names = to.map((t) => t.title).join(", ");
       return { text: `Drafted for the human to approve; nothing is sent until they do. To: ${names}.` };
     }
-    for (const target of to) await sendDraft(ctx, { toNodeID: target.id, text });
-    return { text: `Sent to ${to.map((t) => t.title).join(", ")}.` };
+    const sent: string[] = [];
+    const problems: string[] = [];
+    for (const { id, title } of to) {
+      try {
+        const isUnconfirmed = await sendDraft(ctx, { toNodeID: id, text });
+        ctx.emit({ type: "mailSent", messageID: newID(), toNodeID: id, to: title, inReplyTo, text, isUnconfirmed });
+        if (isUnconfirmed) problems.push(`It is not known whether it arrived at ${title}; do not send it again without asking the human.`);
+        else sent.push(title);
+      } catch (error) {
+        problems.push(`Not sent to ${title}: ${(error as Error).message.replace(/\.$/, "")}.`);
+      }
+    }
+    return { text: [...(sent.length > 0 ? [`Sent to ${sent.join(", ")}.`] : []), ...problems].join(" "), isError: problems.length > 0 || undefined };
   }
 
   return [
+    ...(ctx.propose ? [planTool(ctx.propose)] : []),
     {
       name: "siblings",
       description:
@@ -208,7 +244,7 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
     {
       name: "ask",
       description:
-        "Message another loop — a question or an answer to one. Depending on the human's setting this is drafted for their approval, sent, or refused. Pass inReplyTo with the id of the message you are answering.",
+        "Message another loop — a question or an answer to one. It is sent at once; no one has to approve it. Only if the human chose otherwise in Settings is it drafted for them or refused, and the result says so. Pass inReplyTo with the id of the message you are answering.",
       inputSchema: {
         type: "object",
         properties: {
@@ -231,7 +267,7 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
     {
       name: "handoff",
       description:
-        "Pass a brief downstream: to every loop this one hands off to, or to the named loop. Use when your part is done and the next loop should know what you found. Gated like ask.",
+        "Pass a brief downstream: to every loop this one hands off to, or to the named loop. Use when your part is done and the next loop should know what you found. Sent at once, like ask.",
       inputSchema: {
         type: "object",
         properties: {
@@ -262,17 +298,73 @@ export function createGraphcodeTools(ctx: GraphcodeToolContext): GraphcodeTool[]
   ];
 }
 
+function planTool(propose: (plan: ProposedPlan) => void): GraphcodeTool {
+  return {
+    name: planToolName,
+    description:
+      "Put a plan before the human to approve, as steps they can edit, remove and reorder. Use it in plan mode, or when they ask for a plan. Read what you need first. After it, stop: do not start on the plan until they approve it. To change a plan, call it again with the whole new plan and what is different.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "What the plan does, in a few words." },
+        steps: {
+          type: "array",
+          description: "In order. Each one a piece of work somebody could check.",
+          items: {
+            type: "object",
+            properties: {
+              text: { type: "string", description: "One sentence." },
+              files: { type: "array", items: { type: "string" }, description: "Files it changes, relative to the project." },
+              size: { type: "string", enum: ["small", "medium", "large"] },
+              doneCheck: { type: "boolean", description: "True for a step that only checks the others." },
+            },
+            required: ["text"],
+          },
+        },
+        changes: {
+          type: "array",
+          items: { type: "string" },
+          description: "For a changed plan: each difference, such as \"step 3 now uses SQLite\".",
+        },
+      },
+      required: ["title", "steps"],
+    },
+    readOnly: true,
+    async handler(args) {
+      const strings = (value: unknown) =>
+        Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "") : [];
+      const steps = (Array.isArray(args.steps) ? args.steps : []).flatMap((value) => {
+        const step = (value ?? {}) as Record<string, unknown>;
+        const text = typeof step.text === "string" ? step.text.trim() : "";
+        if (!text) return [];
+        const size = (["small", "medium", "large"] as const).find((s) => s === step.size);
+        return [{ text, files: strings(step.files), doneCheck: step.doneCheck === true, ...(size ? { size } : {}) }];
+      });
+      if (steps.length === 0) return { text: "A plan needs at least one step with text.", isError: true };
+      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Plan";
+      propose({ title, steps, changes: strings(args.changes) });
+      return { text: "The plan is in front of the human. Stop here and wait for their answer; one short closing sentence is enough." };
+    },
+  };
+}
+
 /**
  * Sends one message as this loop — what `sendDraft` on the control socket does once the
- * human approves a draft, and what `ask`/`handoff` do under the Send policy.
+ * human approves a draft, and what `ask`/`handoff` do under the Send policy. True when it
+ * may not have arrived, which is no reason to send it twice.
  */
 export async function sendDraft(ctx: Pick<GraphcodeToolContext, "nodeID" | "projectPath" | "daemon">, draft: {
   toNodeID: string;
   text: string;
-}): Promise<void> {
-  await ctx.daemon.graphCommand(ctx.projectPath, {
-    messageNode: { _0: draft.toNodeID.toUpperCase(), text: draft.text, from: ctx.nodeID.toUpperCase(), followUp: true },
-  });
+}): Promise<true | undefined> {
+  try {
+    await ctx.daemon.graphCommand(ctx.projectPath, {
+      messageNode: { _0: draft.toNodeID.toUpperCase(), text: draft.text, from: ctx.nodeID.toUpperCase(), followUp: true },
+    });
+  } catch (error) {
+    if (error instanceof MayHaveArrived) return true;
+    throw error;
+  }
 }
 
 function formatPost(post: Record<string, Json>): string {

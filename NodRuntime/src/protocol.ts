@@ -3,19 +3,22 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type NodEngineKind = "claude" | "copilot";
+export type NodEngineKind = "claude" | "copilot" | "codex" | "opencode" | "antigravity";
 export type NodDelivery = "queue" | "steer";
 export type NodTurnOrigin = "user" | "queue" | "steer" | "handoff" | "mail" | "timer" | "goalCheck";
 export type NodPermissionKind = "shell" | "network" | "editOutsideWorktree" | "messageLoop" | "mcpTool";
 export type NodPermissionDecision = "allowOnce" | "alwaysAllow" | "deny";
 export type NodHunkDecision = "accept" | "reject" | "comment";
 export type NodToolStatus = "running" | "ok" | "error";
+/** Why mail starts no turn: the person stopped the chat, or has to answer it, the last turn failed, or the plan is used up. */
+export type NodMailWait = "stopped" | "waitsForAnswer" | "failed" | "usedUp";
 export type NodFailureKind =
   | "signInExpired"
   | "contextFull"
   | "spendCap"
   | "permissionUnavailable"
-  | "engineError";
+  | "engineError"
+  | "engineUnavailable";
 
 export interface NodAttachment {
   kind: "file" | "image" | "loopTranscript";
@@ -37,9 +40,56 @@ export interface NodPlanStep {
   editedByHuman: boolean;
 }
 
+export type NodEffort = "low" | "medium" | "high" | "xhigh" | "max";
+/** `plan` reads only, and proposes steps to approve. */
+export type NodMode = "work" | "plan";
+export type NodConflictDecision = "wait" | "change" | "cancel";
+export type NodHelperStatus = "running" | "done" | "failed" | "stopped";
+
+export interface NodChecklistItem {
+  id: string;
+  text: string;
+  status: "open" | "current" | "done";
+}
+
+export interface NodQuestion {
+  id: string;
+  text: string;
+  /** More than one choice may be picked. */
+  multiple: boolean;
+  options: { label: string; detail?: string }[];
+}
+
+export interface NodAnswer {
+  questionID: string;
+  /** Labels of the options picked, or the person's own words. */
+  choices: string[];
+}
+
+export interface NodLines {
+  first: number;
+  last: number;
+}
+
+export interface NodQueued {
+  id: string;
+  text: string;
+  attachments: NodAttachment[];
+  /** Being changed by the person: it keeps its place and does not start. */
+  held: boolean;
+}
+
+/** One of the person's own files, from their home folder. With a `problem` not all of it is used, or none. */
+export interface NodInstructions {
+  path: string;
+  problem?: string;
+  isUnused?: boolean;
+}
+
 export type NodEvent =
-  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean }
-  | { type: "turnStarted"; turn: number; origin: NodTurnOrigin }
+  | { type: "sessionStarted"; engine: NodEngineKind; model: string; conversationID: string; resumed: boolean; sameRun?: boolean; program?: string; renews?: boolean; instructions?: NodInstructions[] }
+  /** `messageID` is the `userMessage` it answers. Absent up to 0.1.94-beta5, and when Nod itself began the turn. */
+  | { type: "turnStarted"; turn: number; origin: NodTurnOrigin; messageID?: string }
   | {
       type: "userMessage";
       id: string;
@@ -49,7 +99,7 @@ export type NodEvent =
       fromNodeID?: string;
     }
   | { type: "assistantText"; turn: number; messageID: string; delta: string; final: boolean }
-  | { type: "toolCall"; turn: number; callID: string; tool: string; title: string }
+  | { type: "toolCall"; turn: number; callID: string; tool: string; title: string; purpose?: string; command?: string }
   | {
       type: "toolResult";
       callID: string;
@@ -77,10 +127,25 @@ export type NodEvent =
       subject: string;
       reason: string;
       answerableFromCard: boolean;
+      /** What "always" can mean here, when the provider keeps it. Missing where Nod does. */
+      always?: "chat" | "never";
     }
-  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision }
+  /** `inChat`: the person did not pick on the card but sent a message, which closed it. The same on the two below. */
+  | { type: "permissionResolved"; askID: string; decision: NodPermissionDecision; inChat?: boolean }
+  /** An "always" was taken back: the next one like it is asked about again. */
+  | { type: "permissionForgotten"; kind: NodPermissionKind; subject: string }
+  | {
+      type: "permissionDecided";
+      kind: NodPermissionKind;
+      subject: string;
+      decision: "allow" | "deny";
+      reason: string;
+      by?: "provider";
+    }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
-  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string }
+  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; cut?: boolean; mark?: string; endMark?: string }
+  /** These turns are no longer part of the conversation: the message that began them was sent again. */
+  | { type: "rewound"; fromTurn: number; throughTurn: number }
   | {
       type: "usage";
       inputTokens: number;
@@ -88,26 +153,132 @@ export type NodEvent =
       costUSD?: number;
       premiumRequests?: number;
       contextUsed: number;
+      planLeft?: NodPlanLeft[];
     }
-  | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[] }
+  | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[]; version?: number; changes?: string[] }
+  | { type: "planResolved"; planID: string; mode: "here" | "composite"; steps: number; loops?: number; nodeID?: string }
+  | { type: "thinking"; turn: number; thinkingID: string; delta: string; final: boolean; durationMs?: number }
+  | { type: "checklist"; turn: number; listID: string; items: NodChecklistItem[] }
+  | {
+      type: "helper";
+      turn: number;
+      helperID: string;
+      title: string;
+      line?: string;
+      status: NodHelperStatus;
+      durationMs?: number;
+    }
+  | { type: "helperText"; helperID: string; text: string }
+  | { type: "questionAsked"; turn: number; askID: string; questions: NodQuestion[] }
+  /** No answers: the choice was left to Nod, or the turn was stopped. */
+  | { type: "questionResolved"; askID: string; answers: NodAnswer[]; stopped?: boolean; inChat?: boolean }
+  /** Nobody was there to ask, so no `questionAsked` came before it: an app would show that as Needs you. */
+  | { type: "questionResolved"; askID: string; answers: []; stopped?: never; turn: number; unasked: NodQuestion[] }
+  | {
+      type: "conflictAsked";
+      turn: number;
+      askID: string;
+      file: string;
+      other: "main" | "side" | "loop";
+      otherLines?: NodLines;
+      ownLines?: NodLines;
+    }
+  | { type: "conflictResolved"; askID: string; decision: NodConflictDecision; inChat?: boolean }
+  /** `forPerson` goes along with the next turn. `waitsBecause` says why it does not start one, and `waitsUntil` when a used-up plan is back, if that is known. */
+  | { type: "queueChanged"; items: NodQueued[]; forPerson?: NodQueued[]; waitsBecause?: NodMailWait; waitsUntil?: string }
+  | {
+      type: "options";
+      model?: string;
+      mode: NodMode;
+      /** For apps up to 0.1.94-beta4, which know three levels: see `olderLevel`. */
+      effort?: NodEffort;
+      efforts: NodEffort[];
+      /** What the model thinks on now. */
+      level?: NodEffort;
+      /** Missing or empty when there is nothing to pick from. */
+      levels?: NodEffort[];
+      /** What somebody picked or saved, which this model may not offer. */
+      pickedLevel?: NodEffort;
+      commands: string[];
+    }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
-  | { type: "compacted"; fromTurn: number; throughTurn: number }
+  | { type: "mailSent"; messageID: string; toNodeID: string; to?: string; inReplyTo?: string; text: string; isUnconfirmed?: true }
+  | { type: "compacted"; fromTurn: number; throughTurn: number; /** Somebody typed `/compact`. */ isAsked?: boolean }
   | { type: "activity"; line: string }
-  | { type: "failure"; kind: NodFailureKind; message: string };
+  | { type: "toolServers"; servers: NodToolServer[] }
+  /** `usedUp`: the person's plan has nothing left, until `until` when the provider says. */
+  | { type: "failure"; kind: NodFailureKind; message: string; usedUp?: boolean; until?: string };
+
+/** What is left of the plan the person signed in with, over one stretch of time. */
+export interface NodPlanLeft {
+  window: "fiveHours" | "week" | "month";
+  /** 0…1. */
+  left: number;
+  resetsAt?: string;
+  /** Nothing is left, and the provider allows no more. */
+  isUsedUp?: boolean;
+}
 
 export type NodEventRecord = NodEvent & { v: number; seq: number; at: string };
 
 export type NodCommand =
-  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[] }
+  /** `origin: "timer"` marks a heartbeat; nothing else may claim an origin from outside. */
+  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer" }
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
-  | { type: "runPlan"; planID: string; steps: NodPlanStep[]; mode: "here" | "composite" }
+  | { type: "forgetPermission"; kind: NodPermissionKind; subject: string }
+  /** `composite` only notes that the app made loops of the plan, `nodeID` being the one that holds them. */
+  | { type: "runPlan"; planID: string; steps: NodPlanStep[]; mode: "here" | "composite"; loops?: number; nodeID?: string }
   | { type: "fork"; messageID: string }
   | { type: "sendDraft"; draftID: string; text: string }
   | { type: "compact" }
   | { type: "setModel"; model: string }
-  | { type: "markGoalDone" };
+  | { type: "markGoalDone" }
+  | { type: "checkGoal" }
+  | { type: "answerQuestion"; askID: string; answers: NodAnswer[] }
+  | { type: "resolveConflict"; askID: string; decision: NodConflictDecision }
+  | { type: "stopHelpers" }
+  | { type: "setMode"; mode: NodMode }
+  | { type: "setEffort"; effort: NodEffort }
+  | { type: "holdQueued"; id: string }
+  | { type: "editQueued"; id: string; text: string; attachments: NodAttachment[] }
+  | { type: "removeQueued"; id: string }
+  | { type: "sendQueuedNow"; id: string }
+  /** Goes back to before `turn` and sends this in place of the message that began it. */
+  | { type: "editMessage"; turn: number; text: string; attachments: NodAttachment[] }
+  /** Takes back the edits of the newest turn, once it was stopped. */
+  | { type: "undoEdits"; turn: number }
+  | { type: "stopCommand"; callID: string }
+  /** A new conversation that begins with a summary of this one. */
+  | { type: "startFresh" }
+  | { type: "renew" }
+  | { type: "signInServer"; id: string; step: NodSignInStep };
+
+/** A tool server that is on its way, or that needs a sign-in. */
+export interface NodToolServer {
+  id: string;
+  /** Missing when it is no plain word. */
+  name?: string;
+  host?: string;
+  from?: "settings" | "project" | "plugin" | "unknown";
+  state: "needsSignIn" | "pageComing" | "pageReady" | "pageOpen" | "didNotFinish" | "signedIn" | "didNotStart" | "starting" | "started";
+  /** Where the sign-in page is, once that is known. */
+  pageHost?: string;
+  /** Nobody can sign in from this chat. */
+  isLineOnly?: true;
+  /** The person put it away in this chat, and `begin` brings it back. */
+  isPutAway?: true;
+}
+
+export type NodSignInStep = "begin" | "open" | "putAway" | "start";
+
+/** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
+export const ADDED_COMMANDS: NodCommand["type"][] = [
+  "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
+  "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
+  "startFresh", "forgetPermission", "signInServer", "renew",
+];
 
 /**
  * Second precision, as in PROTOCOL.md: Foundation's `.iso8601` strategy accepts fractional
@@ -119,7 +290,13 @@ export function wireDate(date: Date): string {
 
 const deliveries = new Set(["queue", "steer"]);
 const hunkDecisions = new Set(["accept", "reject", "comment"]);
+const permissionKinds = new Set(["shell", "network", "editOutsideWorktree", "messageLoop", "mcpTool"]);
 const permissionDecisions = new Set(["allowOnce", "alwaysAllow", "deny"]);
+const conflictDecisions = new Set(["wait", "change", "cancel"]);
+const modes = new Set(["work", "plan"]);
+const signInSteps = new Set(["begin", "open", "putAway", "start"]);
+/** From the least to the most. */
+export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
 
 /**
@@ -151,16 +328,55 @@ export function parseCommand(line: string): NodCommand {
     if (!allowed.has(value)) throw new Error(`${String(o.type)}: bad ${key} ${value}`);
     return value as T;
   };
+  const turn = (): number => {
+    if (typeof o.turn !== "number" || !Number.isInteger(o.turn)) throw new Error(`${String(o.type)}: missing turn`);
+    return o.turn;
+  };
   switch (o.type) {
     case "send": {
       const attachments = Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [];
       const delivery = o.delivery === undefined ? "queue" : oneOf<NodDelivery>("delivery", deliveries);
-      return { type: "send", text: str("text"), delivery, attachments };
+      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}) };
     }
     case "stop":
     case "compact":
     case "markGoalDone":
+    case "checkGoal":
+    case "stopHelpers":
+    case "startFresh":
+    case "renew":
       return { type: o.type };
+    case "stopCommand":
+      return { type: "stopCommand", callID: str("callID") };
+    case "undoEdits":
+      return { type: "undoEdits", turn: turn() };
+    case "editMessage":
+      return {
+        type: "editMessage",
+        turn: turn(),
+        text: str("text"),
+        attachments: Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [],
+      };
+    case "answerQuestion":
+      if (!Array.isArray(o.answers)) throw new Error("answerQuestion: missing answers");
+      return { type: "answerQuestion", askID: str("askID"), answers: o.answers.map(parseAnswer) };
+    case "resolveConflict":
+      return { type: "resolveConflict", askID: str("askID"), decision: oneOf<NodConflictDecision>("decision", conflictDecisions) };
+    case "setMode":
+      return { type: "setMode", mode: oneOf<NodMode>("mode", modes) };
+    case "setEffort":
+      return { type: "setEffort", effort: oneOf<NodEffort>("effort", new Set(efforts)) };
+    case "holdQueued":
+    case "removeQueued":
+    case "sendQueuedNow":
+      return { type: o.type, id: str("id") };
+    case "editQueued":
+      return {
+        type: "editQueued",
+        id: str("id"),
+        text: str("text"),
+        attachments: Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [],
+      };
     case "resolveHunk":
       return {
         type: "resolveHunk",
@@ -174,11 +390,15 @@ export function parseCommand(line: string): NodCommand {
         askID: str("askID"),
         decision: oneOf<NodPermissionDecision>("decision", permissionDecisions),
       };
+    case "forgetPermission":
+      return { type: "forgetPermission", kind: oneOf<NodPermissionKind>("kind", permissionKinds), subject: str("subject") };
+    case "signInServer":
+      return { type: "signInServer", id: str("id"), step: oneOf<NodSignInStep>("step", signInSteps) };
     case "runPlan": {
       if (!Array.isArray(o.steps)) throw new Error("runPlan: missing steps");
       const mode = str("mode");
       if (mode !== "here" && mode !== "composite") throw new Error(`runPlan: bad mode ${mode}`);
-      return { type: "runPlan", planID: str("planID"), steps: o.steps.map(parseStep), mode };
+      return { type: "runPlan", planID: str("planID"), steps: o.steps.map(parseStep), mode, ...(typeof o.loops === "number" ? { loops: o.loops } : {}), ...(typeof o.nodeID === "string" ? { nodeID: o.nodeID } : {}) };
     }
     case "fork":
       return { type: "fork", messageID: str("messageID") };
@@ -189,6 +409,12 @@ export function parseCommand(line: string): NodCommand {
     default:
       throw new Error(`unknown Nod command ${String(o.type)}`);
   }
+}
+
+function parseAnswer(value: unknown): NodAnswer {
+  const o = (value ?? {}) as Record<string, unknown>;
+  if (typeof o.questionID !== "string" || !Array.isArray(o.choices)) throw new Error("answer: missing questionID or choices");
+  return { questionID: o.questionID, choices: o.choices.filter((c): c is string => typeof c === "string" && c.trim() !== "") };
 }
 
 function parseAttachment(value: unknown): NodAttachment {

@@ -113,6 +113,7 @@ public actor HostLink {
   private var connection: HostLinkConnection?
   /// Only once this very connection's hello listed `relay.v1` and its projects are open.
   private var isReady = false
+  private var understood: Set<String> = []
   private var opened: Set<String> = []
   /// The host left out an event that was too large, without saying for which project. Every
   /// one is opened again, which finds it and refuses that one alone.
@@ -234,6 +235,12 @@ public actor HostLink {
     _ command: DaemonCommand, limit: Duration = .seconds(30)
   ) async throws -> DaemonEvent? {
     guard isReady || isPostsOfOpenProject(command) else { throw LinkError.offline(unavailable) }
+    if case .nod = command, !understood.contains(ClientCapability.nodChatV1.rawValue) {
+      throw LinkError.refused(HostSupplier.tooOldForNod(host))
+    }
+    if case .nodModels = command, !understood.contains(ClientCapability.nodModelsV1.rawValue) {
+      throw LinkError.refused(HostSupplier.tooOldForNod(host))
+    }
     if let path = command.projectPath, let reason = hangs(path) { throw LinkError.refused(reason) }
     let answer = try await request(try names.translate(command, to: .host), limit: limit)
     return try answer.map { try names.translate($0, to: .mac) }
@@ -425,7 +432,8 @@ public actor HostLink {
     }
     refusals = [:]
     missedAnEvent = false
-    await supplier?.connected(capabilities: HostLinkWire.capabilities(in: answer)) {
+    understood = HostLinkWire.capabilities(in: answer)
+    await supplier?.connected(capabilities: understood) {
       [weak self, timing] command in
       try await self?.supply(command, over: connection, limit: timing.open)
     }
@@ -763,7 +771,7 @@ extension DaemonEvent {
     case .graphChanged(let graph): return graph.project.path
     case .nodesChanged(let path, _, _), .mailbox(let path, _): return path
     case .recentProjectsListed, .quickChatsListed, .quickChatChanged, .quickChatDeleted,
-      .quickChatActivity, .errorOccurred, .handover, .hostsChanged, .reply:
+      .quickChatActivity, .errorOccurred, .handover, .hostsChanged, .reply, .nod, .nodModels:
       return nil
     }
   }

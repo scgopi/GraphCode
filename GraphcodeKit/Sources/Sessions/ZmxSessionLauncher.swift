@@ -409,6 +409,25 @@ public enum ZmxSessionLauncher {
     ] + arguments
   }
 
+  /// What follows `zmx run <name> -d` for a session on this machine or another: Nod itself where
+  /// that is possible (`NodDirectStart`), the login shell everywhere else.
+  static func sessionInvocation(
+    of command: String, arguments: [String], environment: [String: String],
+    scriptSuffix: String = "", backend: CLISessionBackendKind, isRemote: Bool
+  ) -> [String] {
+    if startsDirectly(backend, isRemote: isRemote) {
+      return NodDirectStart.zmxInvocation(
+        of: command, arguments: arguments, environment: environment)
+    }
+    return loginShellInvocation(
+      of: command, arguments: arguments, environment: environment, scriptSuffix: scriptSuffix,
+      usesWindowsShell: !isRemote, shell: isRemote ? ZshLocator.defaultPath : nil)
+  }
+
+  static func startsDirectly(_ backend: CLISessionBackendKind, isRemote: Bool) -> Bool {
+    backend == .nod && !isRemote && NodDirectStart.isPossible()
+  }
+
   /// A bare name like `claude` stays as typed, so every CLI launch is unchanged; a path that
   /// needs it — Nod's runtime inside an app whose name has a space — is single-quoted.
   static func shellWord(_ word: String) -> String {
@@ -1161,15 +1180,33 @@ public enum ZmxSessionLauncher {
 
   /// The quick-chat sessions that are live. A session `zmx` could not get an answer out of
   /// is left out, which is the safe side for its one caller: it is not listed as an orphan,
-  /// so it is not killed, and the next reconnect asks again.
+  /// so it is not killed, and the next round asks again. The note of a session that is
+  /// certainly gone is forgotten, so that it does not cost a listing each time.
   public static func enumerateSessionIDs() async -> [UUID] {
-    var live: [UUID] = []
-    for id in QuickChatSessionRegistry.ids() {
-      if await sessionExists(LoopNode(id: id, title: "")) {
-        live.append(id)
+    guard ZmxLocator.isInstalled else { return [] }
+    return await liveSessions(
+      among: QuickChatSessionRegistry.ids(), forget: QuickChatSessionRegistry.remove,
+      listing: { await SessionListing.shared.listing(fresh: true) })
+  }
+
+  /// A note is written once its session runs, so a listing begun after the notes were read
+  /// has every one of them that lives.
+  static func liveSessions(
+    among noted: [UUID], forget: (UUID) -> Void, listing: () async -> ZmxResult?
+  ) async -> [UUID] {
+    guard !noted.isEmpty else { return [] }
+    let result = await listing()
+    return noted.filter { id in
+      switch sessionTaskState(
+        lsStatus: result?.status, lsOutput: result?.output ?? "",
+        sessionName: SurfaceRef(id: id, launchesClaudeCode: true).zmxSessionName)
+      {
+      case .alive: return true
+      case .absent: forget(id)
+      case .exited, .unknown: break
       }
+      return false
     }
-    return live
   }
 
   /// Kills the session behind an id that isn't a graph node — a quick chat, or a plain
@@ -1184,9 +1221,11 @@ public enum ZmxSessionLauncher {
 
   static func kill(_ node: LoopNode, projectPath: String? = nil) async {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      guard executable(forNode: node, projectPath: projectPath) != nil else { return }
       await killRemote(node, at: remote)
       return
     }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     SessionIDStore.remove(forNodeID: node.id)
     // The next session is a new one and has had no opening pass of its own
     // (`kickOffFirstPass`).
@@ -1213,9 +1252,10 @@ public enum ZmxSessionLauncher {
   /// die — relaunching on top of it is how two agents end up on one name.
   ///
   /// The relaunch is `start`, detached: the ensure a reboot runs, resume-or-fresh with
-  /// the same husk check, and it settles for seconds a caller need not wait on. Only an
-  /// unattended loop is relaunched here; an attended one resumes when a human opens it,
-  /// exactly as after a reboot.
+  /// the same husk check, and it settles for seconds a caller need not wait on. An attended
+  /// loop resumes when a human opens it, exactly as after a reboot. Except Nod's: its chat
+  /// has no terminal whose attach would start it, so it is resumed here, and never launched
+  /// afresh, which would send its first message again.
   static func restart(_ node: LoopNode, projectPath: String? = nil) async -> Bool {
     let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
@@ -1229,10 +1269,13 @@ public enum ZmxSessionLauncher {
       return true
     }
     guard ZmxLocator.isInstalled else { return false }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     guard await killConfirmingDeath(sessionNamed: name) else { return false }
     DialLog.record(session: name, dial: "restart", event: "killed")
     if node.runsUnattended {
       Task.detached { await start(node, projectPath: projectPath) }
+    } else if node.backend == .nod {
+      Task.detached { await start(node, projectPath: projectPath, resumeOnly: true) }
     }
     return true
   }
@@ -1250,6 +1293,7 @@ public enum ZmxSessionLauncher {
       return true
     }
     guard ZmxLocator.isInstalled else { return false }
+    await LaunchesInFlight.shared.noteEnding(node.id)
     guard await killConfirmingDeath(sessionNamed: name) else { return false }
     DialLog.record(session: name, dial: "resolved", event: "ended")
     return true
@@ -1299,16 +1343,33 @@ public enum ZmxSessionLauncher {
   /// A successful `zmx ls` that contains no row for the name is the only unambiguous
   /// confirmation. Retried a few times — three misses in a row means something
   /// structural, which is what the condemned list's later reap is for.
-  static func killConfirmingDeath(sessionNamed name: String) async -> Bool {
+  static func killConfirmingDeath(
+    sessionNamed name: String, zmx: URL = ZmxLocator.binaryURL,
+    environment: [String: String]? = nil
+  ) async -> Bool {
     for attempt in 1...killAttempts {
-      guard await runZmx(["kill", name]) != nil else { return false }
+      guard
+        await runCollectingOutput(zmx, ["kill", name], extraEnvironment: environment) != nil
+      else { return false }
       await SessionListing.shared.noteChanged()
-      if await sessionNamedState(name) == .absent { return true }
+      if await sessionNamedState(name, zmx: zmx, environment: environment) == .absent {
+        return true
+      }
       if attempt < killAttempts {
         try? await Task.sleep(for: .seconds(killRetrySeconds))
       }
     }
-    return await sessionNamedState(name) == .absent
+    #if !os(Windows)
+      // `zmx kill` ends nothing it has no socket for, and says nothing about it.
+      if await sessionNamedState(name, zmx: zmx, environment: environment) == .unknown {
+        _ = await runCollectingOutput(
+          URL(fileURLWithPath: "/bin/sh"),
+          ["-c", LostSessionGuard.script, "gc", "recover", name, zmx.path],
+          extraEnvironment: environment)
+        await SessionListing.shared.noteChanged()
+      }
+    #endif
+    return await sessionNamedState(name, zmx: zmx, environment: environment) == .absent
   }
 
   static let killAttempts = 3
@@ -1383,8 +1444,11 @@ public enum ZmxSessionLauncher {
   /// only a listing taken after the kill can confirm it. A row for a daemon that refused
   /// the connection is as gone as no row (zmx on Windows leaves it behind forever); a row
   /// zmx could not get an answer out of is not confirmation of anything.
-  private static func sessionNamedState(_ name: String) async -> SessionNamedState {
-    guard let result = await runZmx(["ls"]), result.status == 0 else { return .unknown }
+  private static func sessionNamedState(
+    _ name: String, zmx: URL = ZmxLocator.binaryURL, environment: [String: String]? = nil
+  ) async -> SessionNamedState {
+    guard let result = await listSessions(zmx: zmx, environment: environment), result.status == 0
+    else { return .unknown }
     switch parseSessionTaskState(lsOutput: result.output, sessionName: name) {
     case .absent: return .absent
     case .alive, .exited: return .present
@@ -1400,6 +1464,31 @@ public enum ZmxSessionLauncher {
   /// so these one-shot commands use pipes rather than `PTYProcessSession`.
   static func runZmx(_ arguments: [String]) async -> ZmxResult? {
     await runCollectingOutput(ZmxLocator.binaryURL, arguments)
+  }
+
+  /// `zmx ls`, with a row for each session it does not show although its process lives. The
+  /// processes are read first: a session made meanwhile is then only in the listing.
+  static func listSessions(
+    zmx: URL = ZmxLocator.binaryURL, environment: [String: String]? = nil
+  ) async -> ZmxResult? {
+    #if os(Windows)
+      return await runCollectingOutput(zmx, ["ls"], extraEnvironment: environment)
+    #else
+      let living = await runCollectingOutput(
+        URL(fileURLWithPath: "/bin/sh"),
+        ["-c", LostSessionGuard.script, "gc", "all", SurfaceRef.zmxSessionPrefix, zmx.path],
+        extraEnvironment: environment)
+      guard
+        let listing = await runCollectingOutput(zmx, ["ls"], extraEnvironment: environment)
+      else { return nil }
+      guard listing.status == 0, let living, living.status == 0 else { return listing }
+      return ZmxResult(
+        status: 0,
+        output: LostSessionGuard.listing(
+          listing.output,
+          addingLost: living.output.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix(SurfaceRef.zmxSessionPrefix) }))
+    #endif
   }
 
   /// Windows environment names are case-insensitive, so an inherited key that differs from an
@@ -1535,7 +1624,10 @@ public enum ZmxSessionLauncher {
     // types with `\r`, and the PTY's line discipline would accept the line early at an
     // embedded one, truncating the prompt. Prompts come from a single-line text field, so
     // this only ever fires on a paste.
-    let singleLine = Self.flattened(prompt)
+    let singleLine =
+      Self.startsDirectly(
+        node.backend, isRemote: projectPath.flatMap(RemoteProjectLocation.parse) != nil)
+      ? prompt : Self.flattened(prompt)
     // What the session is told about the graph it belongs to, so a loop can fan work out
     // into more loops when the work genuinely calls for it (`SessionBriefing`). Written to
     // a file and passed by *path*: the prose itself is far longer than a typed command
@@ -1635,14 +1727,13 @@ public enum ZmxSessionLauncher {
       [
         "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
       ]
-      + Self.loginShellInvocation(
+      + Self.sessionInvocation(
         of: executable, arguments: arguments,
         environment: Self.environment(
           forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
           remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
           displayName: SessionNaming.displayName(forTitle: node.title)),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-        shell: remote == nil ? nil : ZshLocator.defaultPath)
+        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
 
     // `zmx` types this command into the session's shell, and a tty in canonical mode
     // discards everything past `MAX_CANON` (1024 bytes on macOS). Overrunning it does not
@@ -1672,14 +1763,13 @@ public enum ZmxSessionLauncher {
         return [
           "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
         ]
-          + Self.loginShellInvocation(
+          + Self.sessionInvocation(
             of: executable, arguments: arguments,
             environment: Self.environment(
               forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
               remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
               displayName: SessionNaming.displayName(forTitle: node.title)),
-            scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-            shell: remote == nil ? nil : ZshLocator.defaultPath)
+            scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
       }
       let unbriefedCommand = shed(prompt: promptWithMemory, briefingPath: nil, extraPath: nil)
 
@@ -1816,7 +1906,7 @@ public enum ZmxSessionLauncher {
     return [
       "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
     ]
-      + Self.loginShellInvocation(
+      + Self.sessionInvocation(
         of: executable, arguments: resumeArgs,
         environment: Self.environment(
           forBackend: node.backend,
@@ -1825,8 +1915,7 @@ public enum ZmxSessionLauncher {
             settings: settings),
           hooksFile: hooksFile, remoteHooksPath: remoteEnvironmentPath, nodeID: node.id,
           projectPath: projectPath),
-        scriptSuffix: remoteHooksSuffix, usesWindowsShell: remote == nil,
-        shell: remote == nil ? nil : ZshLocator.defaultPath)
+        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
   }
 
   /// The binary a node's session runs: the backend's CLI by name, which its login shell
@@ -1834,7 +1923,7 @@ public enum ZmxSessionLauncher {
   /// remote launch yet — the bundle it would run from is on this machine.
   static func executable(forNode node: LoopNode, projectPath: String?) -> String? {
     guard node.backend == .nod else { return node.backend.executableName }
-    guard !NodSessionLog.isRemote(projectPath) else { return nil }
+    guard NodAvailability.placeRefusal(forProjectAt: projectPath) == nil else { return nil }
     return NodRuntimeLocator.binaryURL()?.path
   }
 
@@ -1847,8 +1936,13 @@ public enum ZmxSessionLauncher {
     fresh: Bool = true
   ) -> [String] {
     guard node.backend == .nod else { return [] }
+    if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
+    let start =
+      NodAvailability.isHost
+      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
     return node.backend.nodArguments(
-      nodeID: node.id, loopType: node.loopType, settings: settings,
+      nodeID: node.id, loopType: node.loopType, settings: settings, start: start,
+      missedPick: fresh ? settings.nod.missedPick(of: node, startingOn: start) : nil,
       workingDirectory: workingDirectory(forNode: node, projectPath: projectPath),
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,
@@ -1864,11 +1958,12 @@ public enum ZmxSessionLauncher {
       return nil
     }
     return ["run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d"]
-      + loginShellInvocation(
+      + sessionInvocation(
         of: executable,
         arguments: nodArguments(forNode: node, projectPath: projectPath, settings: settings),
         environment: environment(
-          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath))
+          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath),
+        backend: .nod, isRemote: false)
   }
 
   /// Stands in for a remote session ID that this machine cannot know: the ID was written
@@ -1981,7 +2076,10 @@ public enum ZmxSessionLauncher {
   /// under `MAX_CANON` because `zmx` shell-quotes every argument before typing it, which
   /// only ever makes the line longer than what's measured here.
   static func fitsInATypedCommandLine(_ command: [String]) -> Bool {
-    command.reduce(0) { $0 + $1.utf8.count + 3 } <= maximumTypedCommandBytes
+    if NodDirectStart.isDirect(command) {
+      return command.reduce(0) { $0 + $1.utf8.count + 3 } <= NodDirectStart.mostBytes
+    }
+    return command.reduce(0) { $0 + $1.utf8.count + 3 } <= maximumTypedCommandBytes
   }
 
   /// 1024 is the kernel's limit; this leaves room for quoting and for `zmx`'s own framing.
@@ -2233,7 +2331,7 @@ public enum ZmxSessionLauncher {
     let settled = forgetSettledAttempt(
       PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id))
     let decision =
-      "\(probe); case \"$gc_lv\" in "
+      "\(probe); \(recoverLostFragment(zmxPath: "zmx", sessionName: name)); case \"$gc_lv\" in "
       + "live) \(settled)true\(bank) && { \(markerWrite); } || true;; "
       + "unlabelled) \(adopt);; "
       + "absent) if [ \"$gc_reboot_ok\" = 1 ]; then "
@@ -2247,11 +2345,9 @@ public enum ZmxSessionLauncher {
       + "esac"
     let claim = remoteLaunchClaim(forSessionNamed: name)
     let claimed =
-      !resumeOnly
-      ? decision
-      : takeRemoteClaimFragment(claim)
-        + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
-        + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
+      takeRemoteClaimFragment(claim)
+      + "if ! mkdir \(claim) 2>/dev/null; then \(skip("skipped-claimed")); else "
+      + "\(releaseRemoteClaimOnExit(claim))\(decision); fi"
     let script =
       "cd \(RemoteProjectLocation.shellQuoted(location.remotePath)) && { "
       + ProjectOwnership.macCheckFragment(at: location)
@@ -2314,7 +2410,7 @@ public enum ZmxSessionLauncher {
   /// answer for a first launch and for a Codespace *rebuild*: everything outside
   /// `/workspaces` is gone, so the transcript `--resume` would name is gone with it.
   ///
-  /// **An ID is dropped only once a resume of it has been seen to die, twice**
+  /// **An ID is dropped only once the backend itself says that it knows no such conversation**
   /// (`resumeOrFreshScript`). It used to be removed before the attempt, so that an ID whose
   /// transcript had expired could not be retried forever — but that made every failure look
   /// like that one. A `zmx run` that spawned nothing on a host still booting, or a second
@@ -2349,10 +2445,11 @@ public enum ZmxSessionLauncher {
     return resumeOrFreshScript(
       idFile: idFile,
       attemptFile: PresenceHooks.remoteResumeAttemptExpression(forNodeID: node.id),
+      historyFile: PresenceHooks.remoteSessionHistoryExpression(forNodeID: node.id),
       resume: log("resume")
         + ownedLaunch(
           remoteQuotedCommand(["zmx"] + resumeArgv), of: node, at: location, dial: "ensure"),
-      dead: log("resume-dead"), fresh: log("fresh") + freshRun)
+      failed: log("resume-failed"), gone: log("resume-gone"), fresh: log("fresh") + freshRun)
   }
 
   private static func ownedLaunch(
@@ -2365,11 +2462,16 @@ public enum ZmxSessionLauncher {
         event: "skipped-not-owner") + "; \(OutdatedNotices.fragment)")
   }
 
-  /// How soon after a resume its agent must end for that to mean the conversation is gone:
+  /// How soon after a resume its agent must end for that to count as a resume that failed:
   /// generous, because `claude --resume` on a host that has just booted is slow to fail.
   static let remoteResumeDeathSeconds = 300
 
-  /// Resumes the banked ID, or launches fresh when there is none or it is dead.
+  /// Resumes the banked ID, or launches fresh when there is none or its conversation is gone.
+  ///
+  /// Gone is what the backend said when it ended (`gc_said`, `endFinishedSessionFragment`). A
+  /// resume that keeps ending for another reason is tried once per ensure, and then reported
+  /// (`KeptConversation.failedMarker`) with the ID kept. The count is cleared with that report,
+  /// so that the restart a human asks for tries again.
   ///
   /// The attempt file holds `<id> <deaths> <epoch>` of the last resume, written before it is
   /// launched. The next ensure that finds no live session judges that resume from the
@@ -2379,11 +2481,12 @@ public enum ZmxSessionLauncher {
   /// run; neither says anything about the conversation. An ID file newer than the attempt
   /// was written by the agent itself, so that resume took.
   ///
-  /// The two deaths have to be in a row. Most backends never write their ID again, so for
+  /// The deaths have to be in a row. Most backends never write their ID again, so for
   /// them a resume that took shows only in its session having lasted: the count starts over
   /// when that one ends late, and `forgetSettledAttempt` clears it while it still runs.
   static func resumeOrFreshScript(
-    idFile: String, attemptFile: String, resume: String, dead: String, fresh: String
+    idFile: String, attemptFile: String, historyFile: String, resume: String, failed: String,
+    gone: String, fresh: String
   ) -> String {
     let id = "$\(remoteResumeIDVariable)"
     return "\(remoteResumeIDVariable)=$(cat \(idFile) 2>/dev/null); gc_deaths=0; "
@@ -2398,13 +2501,28 @@ public enum ZmxSessionLauncher {
       + "&& ! printf '%s\\n' \"$gc_rows\" | grep -q \"${gc_tab}exit_code=12[67]\"; then "
       + "if [ $((gc_ended - gc_at)) -lt \(remoteResumeDeathSeconds) ]; "
       + "then gc_deaths=$((gc_deaths + 1)); else gc_deaths=0; fi; fi; fi; "
-      + "if [ -n \"\(id)\" ] && [ \"$gc_deaths\" -lt \(remoteResumeDeaths) ]; then "
+      + "gc_gone=; if [ -n \"\(id)\" ] && "
+      + "\(KeptConversation.isGoneFragment(idVariable: remoteResumeIDVariable)); "
+      + "then gc_gone=1; fi; "
+      + "if [ -n \"\(id)\" ] && [ -z \"$gc_gone\" ] "
+      + "&& [ \"$gc_deaths\" -lt \(remoteResumeDeaths) ]; then "
       + "printf '%s %s %s' \"\(id)\" \"$gc_deaths\" \"$(date +%s)\" >|\(attemptFile); "
-      + "\(resume); "
-      + "else if [ -n \"\(id)\" ]; then \(dead)rm -f \(idFile) \(attemptFile); fi; \(fresh); fi"
+      + "if [ \"$gc_deaths\" -ge \(KeptConversation.troubleAfter) ]; "
+      + "then \(sayExitCode(KeptConversation.troubleMarker)); fi; \(resume); "
+      + "elif [ -n \"\(id)\" ] && [ -z \"$gc_gone\" ]; then \(failed)rm -f \(attemptFile); "
+      + "\(sayExitCode(KeptConversation.failedMarker)); "
+      + "else if [ -n \"\(id)\" ]; then \(gone)"
+      + KeptConversation.recordFragment(
+        idVariable: remoteResumeIDVariable, historyFile: historyFile)
+      + "rm -f \(idFile) \(attemptFile); fi; \(fresh); fi"
   }
 
-  static let remoteResumeDeaths = 2
+  private static func sayExitCode(_ marker: String) -> String {
+    "printf '\(marker)=%s\\n' \"$(printf '%s\\n' \"$gc_rows\" "
+      + "| sed -n \"s/.*${gc_tab}exit_code=\\([0-9][0-9]*\\).*/\\1/p\" | head -1)\""
+  }
+
+  static let remoteResumeDeaths = 4
 
   /// Run for a session seen alive: an attempt this old took.
   private static func forgetSettledAttempt(_ attemptFile: String) -> String {
@@ -2419,7 +2537,7 @@ public enum ZmxSessionLauncher {
 
   private static func takeRemoteClaimFragment(_ claim: String) -> String {
     "mkdir -p \"$HOME/.graphcode/launching\" 2>/dev/null; "
-      + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null; "
+      + "find \(claim) -maxdepth 0 -mmin +2 -exec rmdir {} \\; 2>/dev/null || :; "
   }
 
   /// Lets go of a claim however the shell ends, a dropped connection included. Past the age
@@ -2863,6 +2981,9 @@ public enum ZmxSessionLauncher {
     ).succeeded
   }
 
+  /// Takes the place of every remote dial made below it, for tests only.
+  @TaskLocal static var dialsForTests: (@Sendable ([String]) -> Bool)?
+
   /// `runRemoteRetrying`, keeping what the last attempt printed — ssh's own stderr is
   /// the only witness to a dial that failed before the remote script began.
   ///
@@ -2876,6 +2997,7 @@ public enum ZmxSessionLauncher {
     standardInput: Data? = nil,
     timeout: Duration? = nil
   ) async -> (succeeded: Bool, output: String) {
+    if let dialsForTests { return (dialsForTests(invocation), "") }
     RemoteProjectLocation.prepareControlSocketDirectory()
     guard attempts > 0 else { return (false, "") }
     var output = ""
@@ -2977,15 +3099,24 @@ public enum ZmxSessionLauncher {
   static func remoteKillInvocation(
     forNode node: LoopNode, at location: RemoteProjectLocation
   ) -> [String] {
+    location.sshInvocation(
+      remoteCommand: location.remoteLoginShellCommand(remoteKillScript(forNode: node, at: location))
+    )
+  }
+
+  static func remoteKillScript(
+    forNode node: LoopNode, at location: RemoteProjectLocation
+  ) -> String {
     // A session ended on purpose must not read as one a reboot killed, to the pane or to
     // `rebootProbeScript`.
-    let marker = RemoteBootMarker.markerExpression(
-      forSessionName: SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName)
-    let script =
-      ProjectOwnership.macCheckFragment(at: location)
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    let marker = RemoteBootMarker.markerExpression(forSessionName: name)
+    return ProjectOwnership.macCheckFragment(at: location)
       + "[ \"$gc_own\" = 1 ] || exit 1; rm -f \(marker); "
       + quotedCommand(["zmx"] + killArguments(forNode: node))
-    return location.sshInvocation(remoteCommand: location.remoteLoginShellCommand(script))
+      + "; gc_rc=$?; " + LostSessionGuard.definition
+      + "case \"$(\(LostSessionGuard.recover(zmxPath: "zmx", sessionName: name)))\" in "
+      + "clear) exit \"$gc_rc\";; ended) exit 0;; *) exit 1;; esac"
   }
 
   static func killRemote(_ node: LoopNode, at location: RemoteProjectLocation) async {
@@ -2996,10 +3127,14 @@ public enum ZmxSessionLauncher {
     _ node: LoopNode, at location: RemoteProjectLocation, onlyAfterReboot: Bool = false,
     resumeOnly: Bool = false
   ) async {
+    guard executable(forNode: node, projectPath: location.projectPath) != nil else { return }
     // A codespace that is down is redialed on the shared schedule, not on every sweep.
     guard await CodespaceRunningCheck.shared.permits(location),
       await CodespaceDialBreaker.shared.permits(location)
-    else { return }
+    else {
+      await StartFailures.shared.report(node.id, .notStarted)
+      return
+    }
     // A dial already in flight for this node is doing this job; a second one racing it
     // is how two `zmx run`s land on one session (`RemoteEnsureGate`).
     guard let lease = await RemoteEnsureGate.shared.begin(node.id) else { return }
@@ -3062,6 +3197,12 @@ public enum ZmxSessionLauncher {
         ensure.invocation, standardInput: ensure.input.isEmpty ? nil : ensure.input,
         timeout: remoteEnsureDeadline)
       OutdatedNotices.shared.read(result.output, from: location)
+      if !Task.isCancelled,
+        let report = KeptConversation.report(
+          on: node, printedBy: result.output, succeeded: result.succeeded)
+      {
+        await StartFailures.shared.report(node.id, report)
+      }
       if result.succeeded {
         await CodespaceDialBreaker.shared.record(location, reached: true)
         await CodespaceSSHUser.shared.learnIfNeeded(location)
@@ -3288,22 +3429,43 @@ public enum ZmxSessionLauncher {
     case directoryMissing
     /// `resumeOnly`, and there is no conversation to resume.
     case nothingToResume
+    /// There is a conversation, and what opens it ends every time.
+    case failing(LaunchFailure)
   }
 
   /// `resumeOnly` is for a loop a human attends, or one that has finished: its earlier
   /// conversation comes back or nothing does, and its opening prompt is never replayed.
+  /// `isPatient` is off for a caller that comes back by itself and has other loops waiting.
   @discardableResult
   static func start(
-    _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false
+    _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false, isPatient: Bool = true
   ) async -> StartOutcome {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
       await startRemote(node, at: remote)
       return .settled
     }
     guard ZmxLocator.isInstalled else { return .notStarted }
-    await LaunchesInFlight.shared.begin(node.id)
-    let outcome = await startLocal(node, projectPath: projectPath, resumeOnly: resumeOnly)
-    await LaunchesInFlight.shared.end(node.id)
+    if let failure = await LaunchesInFlight.shared.beginUnlessFailed(node.id) {
+      return .failing(failure)
+    }
+    let endings = await LaunchesInFlight.shared.endings(of: node.id)
+    let outcome = await startLocal(
+      node, projectPath: projectPath, resumeOnly: resumeOnly, isPatient: isPatient)
+    // Whoever ended the session meanwhile starts it again, or wants it ended.
+    let wasEnded = await LaunchesInFlight.shared.endings(of: node.id) != endings
+    if case .failing(let failure) = outcome {
+      await LaunchesInFlight.shared.fail(node.id, failure)
+    } else {
+      await LaunchesInFlight.shared.end(node.id)
+    }
+    switch outcome {
+    case .settled: await StartFailures.shared.report(node.id, .took)
+    case .failing(let failure) where isPatient:
+      await StartFailures.shared.report(node.id, .failed(failure))
+    case .notStarted where isPatient && !wasEnded, .directoryMissing where isPatient:
+      await StartFailures.shared.report(node.id, .notStarted)
+    case .notStarted, .directoryMissing, .nothingToResume, .failing: break
+    }
     return outcome
   }
 
@@ -3331,7 +3493,7 @@ public enum ZmxSessionLauncher {
   }
 
   private static func startLocal(
-    _ node: LoopNode, projectPath: String?, resumeOnly: Bool
+    _ node: LoopNode, projectPath: String?, resumeOnly: Bool, isPatient: Bool
   ) async -> StartOutcome {
     if RemoteDaemons.isServing {
       do {
@@ -3387,32 +3549,63 @@ public enum ZmxSessionLauncher {
       // nothing. Nothing else notices — the card keeps saying `running` while
       // the loop is gone, and the next ensure retries the same dead ID, because
       // (unlike the remote path) the local one never consumed it. So look again, and
-      // only a resume that was launched and seen to die, twice, condemns the ID
-      // (`resumeVerdict`). A resume that took is left alone, and its `SessionStart` hook
-      // has already rebanked the same ID.
-      var verdict = ResumeVerdict.retry
-      var attempt = 0
-      var deaths = 0
-      while verdict == .retry {
-        attempt += 1
-        let launched = await atomicCheckOrRun(
-          sessionName: name, agent: readinessAgent(forNode: node), runArguments: resumeArgs,
-          zmxPath: zmxPath, workingDirectory: wd,
-          logFragment: DialLog.fragment(session: name, dial: "ensure", event: "resume"),
-          stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
-        try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
-        let state = await sessionTaskState(node, fresh: true)
-        if resumeRanAndDied(launched: launched, state: state) { deaths += 1 }
-        verdict = resumeVerdict(state: state, attempt: attempt, deaths: deaths)
-      }
+      // the ID goes only when the backend itself says that it knows no such conversation
+      // (`KeptConversation`). Anything else that ends the agent is tried again, later each
+      // time, and then told to the human. A resume that took is left alone, and its
+      // `SessionStart` hook has already rebanked the same ID.
+      let endings = await LaunchesInFlight.shared.endings(of: node.id)
+      var isFirst = true
+      let (verdict, exitCode) = await tryToResume(
+        sessionID, of: node.backend, isPatient: isPatient,
+        launch: {
+          let launch: @Sendable () async -> Bool = {
+            // The loop may have been ended while this waited for its turn.
+            guard await LaunchesInFlight.shared.endings(of: node.id) == endings else {
+              return false
+            }
+            return await atomicCheckOrRun(
+              sessionName: name, agent: readinessAgent(forNode: node), runArguments: resumeArgs,
+              zmxPath: zmxPath, workingDirectory: wd,
+              logFragment: DialLog.fragment(session: name, dial: "ensure", event: "resume"),
+              stampCommand: agentLabelCommand(zmxPath: zmxPath, forNode: node))
+          }
+          defer { isFirst = false }
+          return isFirst ? await launch() : await LaunchTurns.again(launch)
+        },
+        look: { launched in
+          try? await Task.sleep(for: .seconds(launched ? resumeSettleSeconds : 1))
+          let state = await sessionTaskState(node, fresh: true)
+          let died = resumeRanAndDied(
+            launched: launched, state: state, leavesShell: !NodDirectStart.isDirect(resumeArgs))
+          return (state, died)
+        },
+        lastWords: { await lastWords(ofSessionNamed: name) },
+        inTrouble: {
+          await StartFailures.shared.report(
+            node.id, .trouble(KeptConversation.failure(of: node, exitCode: $0)))
+        },
+        pause: { seconds in
+          for _ in 0..<seconds {
+            try? await Task.sleep(for: .seconds(1))
+            guard await LaunchesInFlight.shared.endings(of: node.id) == endings else {
+              return false
+            }
+          }
+          return true
+        })
       switch verdict {
-      case .took, .retry: return .settled
+      case .took, .retry:
+        return .settled
       case .notStarted:
         DialLog.record(session: name, dial: "ensure", event: "resume-not-started")
         if resumeOnly { await clearHusk(of: node, sessionNamed: name) }
         return .notStarted
-      case .dead:
-        DialLog.record(session: name, dial: "ensure", event: "resume-dead")
+      case .failing:
+        DialLog.record(session: name, dial: "ensure", event: "resume-failed")
+        await clearHusk(of: node, sessionNamed: name)
+        return .failing(KeptConversation.failure(of: node, exitCode: exitCode))
+      case .gone:
+        DialLog.record(session: name, dial: "ensure", event: "resume-gone")
       }
       if resumeOnly {
         await clearHusk(of: node, sessionNamed: name)
@@ -3688,12 +3881,11 @@ public enum ZmxSessionLauncher {
     case took
     case retry
     case notStarted
-    case dead
+    case failing
+    case gone
   }
 
   static let resumeAttempts = 3
-  static let resumeDeaths = 2
-
   /// Whether a resume took, judged together with whether this ensure launched anything.
   ///
   /// The state alone is not enough. An ensure that launched nothing — the session was
@@ -3702,20 +3894,31 @@ public enum ZmxSessionLauncher {
   /// And a launch that leaves no session at all never reached the backend: `zmx run` types
   /// the agent into a shell that outlives it, so an agent that ran and died leaves an ended
   /// task (`exited`), not an absence. Windows `zmx` runs the agent directly, so there an
-  /// absence is all a dead one leaves.
-  static func resumeRanAndDied(launched: Bool, state: SessionTaskState) -> Bool {
+  /// absence is all a dead one leaves, and so it is for a Nod that was started directly.
+  static func resumeRanAndDied(
+    launched: Bool, state: SessionTaskState, leavesShell: Bool = true
+  ) -> Bool {
     guard launched, resumeDied(after: state) else { return false }
     #if os(Windows)
       return true
     #else
-      return state != .absent
+      return state != .absent || !leavesShell
     #endif
   }
 
-  static func resumeVerdict(state: SessionTaskState, attempt: Int, deaths: Int) -> ResumeVerdict {
+  static func resumeVerdict(
+    state: SessionTaskState, attempt: Int, deaths: Int, mostDeaths: Int = resumePauses.count + 1
+  ) -> ResumeVerdict {
     guard resumeDied(after: state) else { return .took }
-    if deaths >= resumeDeaths { return .dead }
-    return attempt < resumeAttempts ? .retry : .notStarted
+    if deaths >= mostDeaths { return .failing }
+    return attempt - deaths < resumeAttempts ? .retry : .notStarted
+  }
+
+  private static func lastWords(ofSessionNamed name: String) async -> String {
+    let said = await withDeadline(.seconds(5)) {
+      await Task.detached { sessionScrollback(named: name) }.value
+    }
+    return (said ?? nil) ?? ""
   }
 
   /// Ends the shell a dead resume leaves behind, so that opening the loop reaches the
@@ -3819,10 +4022,14 @@ public enum ZmxSessionLauncher {
         zmxPath: zmxPath, sessionName: sessionName, agent: agent,
         run: quotedCommand([zmxPath] + runArguments) + " && echo \(launchedMarker)",
         logFragment: logFragment, stampCommand: stampCommand)
+      let isDirect = NodDirectStart.isDirect(runArguments)
+      if isDirect { NodLoginVariables.shared.renew() }
       let output = await runBounded(
         script: claimedLaunchScript(
           script, claim: launchClaim(forSessionNamed: sessionName), sessionName: sessionName),
-        workingDirectory: workingDirectory, deadline: launchDeadline)
+        workingDirectory: workingDirectory, deadline: launchDeadline,
+        environment: isDirect ? NodLoginVariables.shared.environment : [:])
+      await LaunchTurns.terminalIsClosed()
       if output == nil {
         DialLog.record(session: sessionName, dial: "ensure", event: "skipped-timeout")
       }
@@ -3848,18 +4055,20 @@ public enum ZmxSessionLauncher {
   /// `zmx ls` under `launchDeadline`; `nil` (which reads as `unknown`) when it was not done
   /// in time or could not run.
   static func boundedListing(deadline: Duration = launchDeadline) async -> ZmxResult? {
-    await withDeadline(deadline) { await runZmx(["ls"]) } ?? nil
+    await withDeadline(deadline) { await listSessions() } ?? nil
   }
 
   #if !os(Windows)
     /// Runs a launch script under `/bin/sh`, waits at most `deadline` for it, and returns
     /// what it printed. `nil` means the deadline passed and the script was terminated.
     static func runBounded(
-      script: String, workingDirectory: String?, deadline: Duration
+      script: String, workingDirectory: String?, deadline: Duration,
+      environment: [String: String] = [:]
     ) async -> String? {
       guard
         let session = try? PTYProcessSession(
-          executable: "/bin/sh", arguments: ["-c", script], workingDirectory: workingDirectory)
+          executable: "/bin/sh", arguments: ["-c", script], workingDirectory: workingDirectory,
+          extraEnvironment: environment)
       else { return "" }
       let result = await withDeadline(deadline) { await session.waitCollectingOutput() }
       guard let result else {
@@ -3886,8 +4095,9 @@ public enum ZmxSessionLauncher {
   ///   still a running task: nothing may be typed into it, so it is never launched into;
   /// - `unknown`: an `err=` row other than `ConnectionRefused` (matched exactly);
   /// - `lsfail`: the listing itself failed;
-  /// - `absent`: no row, a refused daemon, or an ended task — the only states a launch is
-  ///   made from.
+  /// - `lost`: no row, but a living zmx process of this session (`LostSessionGuard`);
+  /// - `absent`: no row or a refused daemon and no such process, or an ended task — the only
+  ///   states a launch is made from.
   /// Each extraction ends `|| :` so the fragment is safe under `sh -e` (the remote login
   /// shell): `grep` exits 1 on no match, which is the common case here, not an error. Nothing
   /// relies on `pipefail`.
@@ -3920,7 +4130,22 @@ public enum ZmxSessionLauncher {
     } else {
       fragment += "else gc_lv=live; "
     }
-    return fragment + "fi; fi; fi"
+    return fragment + "fi; fi; fi; " + LostSessionGuard.definition
+      + "if [ \"$gc_lv\" = absent ] "
+      + "&& ! printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+      + "case \"$(\(LostSessionGuard.look(zmxPath: zmxPath, sessionName: sessionName)))\" in "
+      + "clear) ;; living) gc_lv=lost;; *) gc_lv=unknown;; esac; fi"
+  }
+
+  /// For `lost`: a session no listing shows, although its process lives. Turned into `absent`
+  /// only once that process is gone.
+  static func recoverLostFragment(zmxPath: String, sessionName: String) -> String {
+    let log = { DialLog.fragment(session: sessionName, dial: "ensure", event: $0) }
+    return "if [ \"$gc_lv\" = lost ]; then "
+      + "case \"$(\(LostSessionGuard.recover(zmxPath: zmxPath, sessionName: sessionName)))\" in "
+      + "clear) gc_lv=absent;; ended) \(log("lost-ended")); gc_lv=absent;; "
+      + "listed) \(log("skipped-listed-again"));; "
+      + "*) \(log("skipped-unreachable"));; esac; fi"
   }
 
   /// Ends a remote session whose task is over before another launch, going by the listing
@@ -3930,9 +4155,12 @@ public enum ZmxSessionLauncher {
   /// the new output together with the tail of the old, finds the old exit marker there, and
   /// goes on reporting the task as ended. The agent now running reads as dead, and the next
   /// sweep types its launch command into it. An attached pane loses its session to this and
-  /// redials (`GhosttyTerminalView.remoteAgentScripts`).
+  /// redials (`GhosttyTerminalView.remoteAgentScripts`). What it said last is kept in
+  /// `gc_said`, for `resumeOrFreshScript`.
   static func endFinishedSessionFragment(sessionName: String) -> String {
-    "if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+    "gc_said=; if printf '%s\\n' \"$gc_rows\" | grep -q -F \"${gc_tab}ended=\"; then "
+      + "gc_said=$(\(quotedCommand(["zmx", "history", sessionName])) 2>/dev/null "
+      + "| tail -n 60 | tr -d '[:space:]'); "
       + "\(quotedCommand(["zmx", "kill", sessionName])) >/dev/null 2>&1; gc_n=0; "
       + "while \(quotedCommand(["zmx", "get", sessionName])) >/dev/null 2>&1 "
       + "&& [ \"$gc_n\" -lt 30 ]; do sleep 0.1; gc_n=$((gc_n+1)); done; fi; "
@@ -3953,6 +4181,7 @@ public enum ZmxSessionLauncher {
     }
     let adopt = stampCommand.map { "{ \($0) || true; }" } ?? ":"
     return livenessProbeFragment(zmxPath: zmxPath, sessionName: sessionName, agent: agent)
+      + "; " + recoverLostFragment(zmxPath: zmxPath, sessionName: sessionName)
       + "; case \"$gc_lv\" in "
       + "live) exit 0;; "
       + "unlabelled) \(adopt); exit 0;; "
@@ -4000,7 +4229,7 @@ extension ZmxSessionLauncher {
     init(
       reuseWindow: Duration = .seconds(2),
       passReuseLimit: Duration = .seconds(30),
-      take: @escaping @Sendable () async -> ZmxResult? = { await runZmx(["ls"]) }
+      take: @escaping @Sendable () async -> ZmxResult? = { await listSessions() }
     ) {
       self.reuseWindow = reuseWindow
       self.passReuseLimit = passReuseLimit

@@ -55,8 +55,8 @@ extension ProjectCanvasView {
       onKeep: { store.send(.keepWorktreeTapped(node.id)) },
       onDetachTemplate: node.templateFollow == nil
         ? nil : { store.send(.detachTemplateTapped(node.id)) },
-      nod: NodCardWiring.detail(for: node),
-      onAllowOnce: { NodCardWiring.answerer.allowOnce(nodeID: node.id, askID: $0) },
+      nod: NodCardWiring.detail(for: node, in: store.graph.project.path),
+      onAllowOnce: { NodCardWiring.allowOnce($0, for: node, in: store.graph.project.path) },
       strictReason: store.state.strictReason(for: node)
     )
     .contentShape(Rectangle())

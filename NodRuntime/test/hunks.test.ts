@@ -16,7 +16,8 @@ function setup() {
   const records: NodEventRecord[] = [];
   log.onRecord((r) => records.push(r));
   const file = join(dir, "Sources", "Routes.swift");
-  return { dir, log, records, file, stager: new HunkStager(log, dir) };
+  const ids = () => records.flatMap((r) => (r.type === "hunkStaged" ? [r.hunkID] : []));
+  return { dir, log, records, file, ids, stager: new HunkStager(log, dir) };
 }
 
 function edit(text: string, replacements: [string, string][]): string {
@@ -75,21 +76,21 @@ describe("HunkStager", () => {
   }
 
   test("review mode writes nothing until every hunk is decided; all accepted, the tool writes", async () => {
-    const { stager, file, records } = setup();
+    const { stager, file, records, ids } = setup();
     seed(file);
     const after = edit(base, [["line 3", "three"], ["line 30", "thirty"]]);
     let settled = false;
     const outcome = stager.stageEdit(file, after, 1, false).then((o) => ((settled = true), o));
     const staged = records.filter((r) => r.type === "hunkStaged");
-    expect(staged.map((r) => r.type === "hunkStaged" && [r.hunkID, r.file, r.added, r.removed, r.autoAccepted])).toEqual([
-      ["h1", "Sources/Routes.swift", 1, 1, false],
-      ["h2", "Sources/Routes.swift", 1, 1, false],
+    expect(staged.map((r) => r.type === "hunkStaged" && [r.file, r.added, r.removed, r.autoAccepted])).toEqual([
+      ["Sources/Routes.swift", 1, 1, false],
+      ["Sources/Routes.swift", 1, 1, false],
     ]);
-    stager.resolve("h1", "accept");
+    stager.resolve(ids()[0]!, "accept");
     await tick(5);
     expect(settled).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(base);
-    stager.resolve("h2", "accept");
+    stager.resolve(ids()[1]!, "accept");
     const result = await outcome;
     expect(result.allAccepted).toBe(true);
     expect(result.feedback).toBe("");
@@ -99,30 +100,30 @@ describe("HunkStager", () => {
   });
 
   test("a partial accept writes only the accepted hunks and tells the agent about the rest", async () => {
-    const { stager, file, records } = setup();
+    const { stager, file, records, ids } = setup();
     seed(file);
     const after = edit(base, [["line 3", "three"], ["line 30", "thirty"]]);
     const outcome = stager.stageEdit(file, after, 1, false);
-    stager.resolve("h1", "accept");
-    stager.resolve("h2", "comment", "use 31 so it's past the cap");
+    stager.resolve(ids()[0]!, "accept");
+    stager.resolve(ids()[1]!, "comment", "use 31 so it's past the cap");
     const result = await outcome;
     expect(result.allAccepted).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(edit(base, [["line 3", "three"]]));
     expect(result.feedback).toContain("accepted 1 of 2 hunks");
     expect(result.feedback).toContain("was sent back: use 31 so it's past the cap");
     expect(records.filter((r) => r.type === "hunkResolved").map((r) => r.type === "hunkResolved" && [r.hunkID, r.decision, r.note])).toEqual([
-      ["h1", "accept", undefined],
-      ["h2", "comment", "use 31 so it's past the cap"],
+      [ids()[0]!, "accept", undefined],
+      [ids()[1]!, "comment", "use 31 so it's past the cap"],
     ]);
   });
 
   test("a partial accept keeps an edit a human made to the file meanwhile", async () => {
-    const { stager, file } = setup();
+    const { stager, file, ids } = setup();
     seed(file);
     const outcome = stager.stageEdit(file, edit(base, [["line 3", "three"], ["line 30", "thirty"]]), 1, false);
     writeFileSync(file, edit(base, [["line 15", "human was here"]]));
-    stager.resolve("h1", "accept");
-    stager.resolve("h2", "reject");
+    stager.resolve(ids()[0]!, "accept");
+    stager.resolve(ids()[1]!, "reject");
     await outcome;
     expect(readFileSync(file, "utf8")).toBe(edit(base, [["line 15", "human was here"], ["line 3", "three"]]));
   });
@@ -137,16 +138,16 @@ describe("HunkStager", () => {
   });
 
   test("rejecting everything leaves the file, and a new file, untouched", async () => {
-    const { stager, dir } = setup();
+    const { stager, dir, ids } = setup();
     const fresh = join(dir, "New.swift");
     const outcome = stager.stageEdit(fresh, "hello\n", 1, false);
-    stager.resolve("h1", "reject", "not needed");
+    stager.resolve(ids()[0]!, "reject", "not needed");
     expect((await outcome).allAccepted).toBe(false);
     expect(existsSync(fresh)).toBe(false);
   });
 
   test("auto mode stages hunks already accepted, and a late reject reverse-applies one", async () => {
-    const { stager, file, records } = setup();
+    const { stager, file, records, ids } = setup();
     seed(file);
     const after = edit(base, [["line 3", "three"], ["line 30", "thirty"]]);
     const late: string[] = [];
@@ -155,29 +156,47 @@ describe("HunkStager", () => {
     expect(result.allAccepted).toBe(true);
     expect(records.filter((r) => r.type === "hunkStaged").every((r) => r.type === "hunkStaged" && r.autoAccepted)).toBe(true);
     writeFileSync(file, after); // the engine's tool writes it
-    stager.resolve("h2", "reject", "keep line 30");
+    stager.resolve(ids()[1]!, "reject", "keep line 30");
     expect(readFileSync(file, "utf8")).toBe(edit(base, [["line 3", "three"]]));
-    expect(late).toEqual(["h2"]);
+    expect(late).toEqual([ids()[1]!]);
     expect(stager.tally(2)).toEqual({ filesChanged: 1, added: 1, removed: 1 });
   });
 
   test("auto-accepted hunks stop being reviewable when their turn ends", async () => {
-    const { stager, file } = setup();
+    const { stager, file, ids } = setup();
     seed(file);
     await stager.stageEdit(file, edit(base, [["line 3", "three"]]), 1, true);
     stager.closeTurn(1);
-    expect(() => stager.resolve("h1", "reject")).toThrow("no hunk h1");
+    expect(() => stager.resolve(ids()[0]!, "reject")).toThrow("no hunk");
   });
 
   test("a decided hunk can't be decided again, and a stopped turn rejects what is pending", async () => {
-    const { stager, file } = setup();
+    const { stager, file, ids } = setup();
     seed(file);
     const outcome = stager.stageEdit(file, edit(base, [["line 3", "three"], ["line 30", "thirty"]]), 1, false);
-    stager.resolve("h1", "accept");
-    expect(() => stager.resolve("h1", "reject")).toThrow("already accepted");
+    stager.resolve(ids()[0]!, "accept");
+    expect(() => stager.resolve(ids()[0]!, "reject")).toThrow("already accepted");
     stager.rejectPending("the turn was stopped");
     const result = await outcome;
     expect(result.hunks.map((h) => h.state)).toEqual(["accepted", "rejected"]);
     expect(stager.pending()).toEqual([]);
+  });
+
+  test.each(["accept", "reject"] as const)("an %s meant for another run of Nod changes no edit", async (decision) => {
+    const { dir, file, records, ids, stager, log } = setup();
+    seed(file);
+    const after = edit(base, [["line 3", "three"]]);
+    const auto = decision === "reject";
+    void stager.stageEdit(file, after, 1, auto);
+    const next = new HunkStager(log, dir);
+    void next.stageEdit(file, edit(after, [["line 30", "thirty"]]), 2, auto);
+    if (auto) writeFileSync(file, edit(after, [["line 30", "thirty"]]));
+    const before = [readFileSync(file, "utf8"), records.length];
+    const [old, own] = [ids()[0]!, ids().at(-1)!];
+    expect(() => next.resolve(old, decision)).toThrow("no hunk");
+    expect([readFileSync(file, "utf8"), records.length]).toEqual(before as [string, number]);
+    expect(next.get(own)!.state).toBe(auto ? "accepted" : "pending");
+    next.resolve(own, decision);
+    expect(records.at(-1)).toMatchObject({ type: "hunkResolved", hunkID: own, decision });
   });
 });

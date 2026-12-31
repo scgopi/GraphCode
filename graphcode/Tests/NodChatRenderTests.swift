@@ -17,11 +17,13 @@ struct NodChatRenderTests {
   private static let outputDirectory = URL(fileURLWithPath: "/tmp/nod-chat-renders")
 
   private func render<V: View>(_ name: String, width: CGFloat, height: CGFloat, _ view: V)
-    throws
+    async throws
   {
     let host = NSHostingView(
       rootView: view.frame(width: width, height: height).environment(\.colorScheme, .dark))
     host.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
     host.layoutSubtreeIfNeeded()
     let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: rep)
@@ -48,24 +50,167 @@ struct NodChatRenderTests {
   }
 
   @Test
-  func theReadingColumn() throws {
-    try render(
+  func theReadingColumn() async throws {
+    try await render(
       "1-pane-running", width: 900, height: 1100,
       NodChatPaneView(store: store(.monetization), projectName: "graphcode"))
   }
 
-  @Test
-  func theGoalHeaderOpenWithAToolCardOpen() throws {
-    let pane = NodChatPaneView(
-      store: store(.monetization) {
-        $0.isGoalExpanded = true
-        $0.expandedTools = ["c3"]
-      }, projectName: "graphcode")
-    try render("2-goal-open-tool-open", width: 900, height: 1300, pane)
+  @Test(arguments: [
+    "sent-1-during-a-tool", "sent-2-while-it-writes", "sent-3-two-quickly", "sent-4-of-a-loop",
+    "sent-5-beside-the-queue", "sent-6-a-loop-between-two",
+  ])
+  func whatIsSentLooksSent(_ name: String) async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-90))
+    log.session()
+    log.user("Block the export once the usage cap is reached.", id: "u1")
+    log.turn(1)
+    log.say("I'll look at how the export counts usage first.", turn: 1, id: "a1")
+    log.pass(20)
+    if name == "sent-2-while-it-writes" {
+      log.say(
+        "The export route reads the counter before it writes the file, so", turn: 1, id: "a2",
+        final: false)
+    } else {
+      log.tool("b1", turn: 1, tool: "Bash", title: "swift test --filter UsageCap", status: nil)
+    }
+    if name == "sent-4-of-a-loop" {
+      log.user(
+        "[graphcode] Pricing: the free tier is 50 exports a month now.", id: "m1",
+        delivery: "steer")
+    } else {
+      log.user("Use the **fixture clock**, not `Date()`.", id: "s1", delivery: "steer")
+    }
+    if name == "sent-6-a-loop-between-two" {
+      log.user(
+        "[graphcode] Pricing: the free tier is 50 exports a month now.", id: "m1",
+        delivery: "steer")
+      log.user("Name the tier in the error text.", id: "s2", delivery: "steer")
+    }
+    if name == "sent-3-two-quickly" {
+      log.user("And keep the old error text.", id: "s2", delivery: "steer")
+    }
+    if name == "sent-5-beside-the-queue" {
+      log.user("Then write the release note.", id: "q1")
+      log.user("Then open the pull request.", id: "q2")
+    }
+    try await render(
+      name, width: 900, height: 620,
+      NodChatPaneView(store: store(log), projectName: "graphcode"))
+  }
+
+  private func answer(_ text: String, final: Bool = true) -> NodLog {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-12))
+    log.session()
+    log.user("Audit the chat pane and show me every kind of Markdown you can draw.", id: "u1")
+    log.turn(1)
+    log.say(text, turn: 1, id: "m1", final: final)
+    if final { log.endTurn(1) }
+    return log
+  }
+
+  @Test(arguments: [("wide", 940, 2760), ("narrow", 420, 3900)])
+  func everyMarkdownElement(_ name: String, _ width: Int, _ height: Int) async throws {
+    try await render(
+      "md-\(name)", width: CGFloat(width), height: CGFloat(height),
+      NodChatPaneView(
+        store: store(answer(NodDesignFixtures.everything)) { $0.goal = nil },
+        projectName: "graphcode"))
+  }
+
+  @Test(arguments: [("wide", 940, 1900), ("narrow", 420, 2300)])
+  func everyTable(_ name: String, _ width: Int, _ height: Int) async throws {
+    try await render(
+      "tables-\(name)", width: CGFloat(width), height: CGFloat(height),
+      NodChatPaneView(
+        store: store(answer(NodDesignFixtures.tables)) { $0.goal = nil }, projectName: "graphcode"))
   }
 
   @Test
-  func aLongTurnFoldsIntoAWorkBlock() throws {
+  func aTableOpenedWide() async throws {
+    let markdown = NodMarkdown(NodDesignFixtures.tables, style: NodMarkdownStyle())
+    let tables = markdown.blocks.compactMap { block -> NodTable? in
+      if case .table(let table) = block.content { return table } else { return nil }
+    }
+    try await render(
+      "table-opened", width: 1240, height: 620,
+      NodWideTableView(table: try #require(tables.first), title: "A normal table") {})
+  }
+
+  @Test
+  func anAnswerStillArriving() async throws {
+    let table = answer(NodDesignFixtures.arrivingTable, final: false)
+    let code = answer(NodDesignFixtures.arrivingCode, final: false)
+    try await render(
+      "md-arriving", width: 1240, height: 620,
+      HStack(spacing: 1) {
+        NodChatPaneView(store: store(table) { $0.goal = nil }, projectName: "graphcode")
+        NodChatPaneView(store: store(code) { $0.goal = nil }, projectName: "graphcode")
+      })
+  }
+
+  @Test
+  func whatAutoModeDecided() async throws {
+    var log = NodLog()
+    log.session()
+    log.user("fix the build", id: "u1")
+    log.turn(1)
+    log.decided("git status --short", decision: "allow", reason: "Only reads.")
+    log.tool("c1", turn: 1, tool: "Bash", title: "git status --short", status: "ok")
+    log.decided(
+      "npx some-unrelated-tool --install", decision: "deny", reason: "Not part of this task.")
+    log.say("The build is fixed.", turn: 1, id: "m1")
+    log.endTurn(1)
+    try await render(
+      "11-auto-decisions", width: 900, height: 480,
+      NodChatPaneView(store: store(log), projectName: "graphcode"))
+  }
+
+  @Test
+  func theStepsOfATurn() async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-120))
+    log.session()
+    log.user("Read `README.md` and `PROTOCOL.md`, then run the tests.", id: "u1")
+    log.turn(1)
+    log.tool("a", turn: 1, tool: "Read", title: "Read README.md", summary: "146 lines", ms: 200)
+    log.tool("b", turn: 1, tool: "Read", title: "Read PROTOCOL.md", summary: "146 lines", ms: 200)
+    log.tool(
+      "c", turn: 1, tool: "Bash", title: "git status --short", summary: "2 files changed",
+      output: " M graphcode/Sources/Features/App/GraphcodeCommands.swift\n"
+        + " M graphcode/Sources/Features/Nod/NodStyle.swift", ms: 300)
+    log.decided("make check", decision: "allow", reason: "Part of this task")
+    log.tool("d", turn: 1, tool: "Bash", title: "make check", summary: "Passed", ms: 16_800)
+    log.say("Both are read.", turn: 1, id: "m1")
+    log.tool("e", turn: 1, tool: "Read", title: "Read NodStyle.swift", summary: "94 lines", ms: 90)
+    log.tool(
+      "f", turn: 1, tool: "Bash", title: "make test", status: "error", summary: "exit 65",
+      output: (1...218).map { "Test Case \($0) passed" }.joined(separator: "\n")
+        + "\nNodStyle.swift:29:14: error: invalid redeclaration of 'columnWidth'\n** TEST FAILED **",
+      ms: 24_100)
+    log.say(
+      "I declared the width twice. Removing the old line and running the tests again.", turn: 1,
+      id: "m2")
+    log.tool("g", turn: 1, tool: "Edit", title: "Edit NodStyle.swift", ms: 100)
+    log.tool("h", turn: 1, tool: "Bash", title: "make test", status: nil)
+    try await render(
+      "act-steps", width: 940, height: 900,
+      NodChatPaneView(
+        store: store(log) { $0.folds = ["1.act:tool:a": true, "1.tool:c": true] },
+        projectName: "graphcode"))
+  }
+
+  @Test
+  func theGoalHeaderOpenWithAToolCardOpen() async throws {
+    let pane = NodChatPaneView(
+      store: store(.monetization) {
+        $0.isGoalExpanded = true
+        $0.folds = ["1.act:tool:c1": true, "1.tool:c3": true]
+      }, projectName: "graphcode")
+    try await render("2-goal-open-tool-open", width: 900, height: 1300, pane)
+  }
+
+  @Test
+  func aLongTurnFoldsIntoAWorkBlock() async throws {
     var log = NodLog()
     log.session()
     log.user("Fix /export and add a test that hits the limit.", id: "u1")
@@ -94,21 +239,21 @@ struct NodChatRenderTests {
     log.user("also log when a request is blocked", id: "u3")
     log.usage(cost: 1.18, context: 0.44)
 
-    try render(
+    try await render(
       "3-work-folded", width: 900, height: 900,
       NodChatPaneView(store: store(log), projectName: "graphcode"))
-    try render(
+    try await render(
       "4-work-open-commenting", width: 900, height: 1100,
       NodChatPaneView(
         store: store(log) {
-          $0.expandedWork = [4]
+          $0.folds = ["4.act:tool:r0": true]
           $0.commentingHunkID = "h2"
           $0.hunkComment = "use 51 so it's past the cap"
         }, projectName: "graphcode"))
   }
 
   @Test
-  func cardsMetResolvedAndForking() throws {
+  func cardsMetResolvedAndForking() async throws {
     var log = NodLog.monetization
     log.add("permissionResolved", ["askID": "a1", "decision": "allowOnce"])
     log.add("hunkResolved", ["hunkID": "h1", "decision": "accept"])
@@ -124,36 +269,14 @@ struct NodChatRenderTests {
         ("swift test passes", true, "31 tests pass"),
       ])
     log.endTurn(2, files: 2, added: 25, removed: 1)
-    try render(
+    try await render(
       "5-goal-holds-fork-menu", width: 900, height: 1500,
       NodChatPaneView(
         store: store(log) { $0.forkMenuMessageID = "m3" }, projectName: "graphcode"))
   }
 
   @Test
-  func theThreeFailureBanners() throws {
-    var expired = NodLog.monetization
-    expired.failure(
-      "signInExpired", "Copilot sign-in expired. Nod paused after turn 6, and nothing was lost.")
-    var context = NodLog.monetization
-    context.usage(cost: 0.2, context: 0.82)
-    var cap = NodLog.monetization
-    cap.failure("spendCap", "Nightly deps hit its $2.00 cap this run. Stopped mid-turn 3.")
-
-    let column = VStack(spacing: 10) {
-      ForEach(Array([expired, context, cap].enumerated()), id: \.offset) { _, log in
-        if let banner = NodChatPresentation.banner(for: log.transcript) {
-          NodBannerView(banner: banner, onSignIn: {}, onCompact: {}, onRaiseCap: {})
-        }
-      }
-    }
-    .padding(20)
-    .background(NodStyle.paneBackground)
-    try render("6-banners", width: 720, height: 200, column)
-  }
-
-  @Test
-  func theComposerWithAttachmentsAndItsMenus() throws {
+  func theComposerWithAttachmentsAndItsMenus() async throws {
     let idle = store(NodLog()) {
       $0.attachments = [
         NodAttachment(kind: .file, reference: "/repo/UsageGate.swift"),
@@ -183,12 +306,12 @@ struct NodChatRenderTests {
     .padding(20)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
-    try render("7-composer", width: 720, height: 700, column)
+    try await render("7-composer", width: 720, height: 700, column)
   }
 
   /// Design 2's composer grows with the draft up to five lines, then scrolls.
   @Test
-  func theComposerGrowsToFiveLines() throws {
+  func theComposerGrowsToFiveLines() async throws {
     let two = store(.monetization) {
       $0.draft =
         "Fix /export and add a test that hits the limit.\nAlso log when a request is blocked."
@@ -203,11 +326,11 @@ struct NodChatRenderTests {
     .padding(20)
     .frame(maxHeight: .infinity, alignment: .top)
     .background(NodStyle.paneBackground)
-    try render("10-composer-lines", width: 720, height: 360, column)
+    try await render("10-composer-lines", width: 720, height: 360, column)
   }
 
   @Test
-  func theGraphLayerSlots() throws {
+  func theGraphLayerSlots() async throws {
     var log = NodLog.monetization
     log.goalCheck(turn: 2, met: true, clauses: [("Every paid route is capped", true, "4 / 4")])
     let placeholder = { (text: String) in
@@ -223,14 +346,14 @@ struct NodChatRenderTests {
               .foregroundStyle(NodStyle.actionInk)))
     }
     let slots = NodGraphSlots(
-      contextStrip: { placeholder("contextStrip") },
+      goalLine: { placeholder("goalLine") },
       afterTurn: { placeholder("afterTurn \($0)") },
       aboveComposer: { placeholder("aboveComposer") },
       inboundMessage: { message, _ in
         message.id == "u1" ? placeholder("inboundMessage: \(message.text)") : nil
       },
       afterGoalCheck: { $0.met ? placeholder("afterGoalCheck: handoff offer") : nil })
-    try render(
+    try await render(
       "8-graph-slots", width: 900, height: 1500,
       NodChatPaneView(store: store(log), projectName: "graphcode")
         .environment(\.nodGraphSlots, slots))
@@ -239,7 +362,7 @@ struct NodChatRenderTests {
   /// The slots as `LoopWorkspaceView` installs them: the context strip, Billing UI's mail
   /// with Nod's draft, the editable plan, and the handoff offer under the held goal.
   @Test
-  func theGraphLayerAsTheWorkspaceInstallsIt() throws {
+  func theGraphLayerAsTheWorkspaceInstallsIt() async throws {
     let store = Store(initialState: NodGraphLayerFixture.workspace()) {
       LoopWorkspaceFeature()
     } withDependencies: {
@@ -247,7 +370,7 @@ struct NodChatRenderTests {
     }
     let scoped: StoreOf<NodChatFeature>? = store.scope(state: \.nodChat, action: \.nodChat)
     let chat = try #require(scoped)
-    try render(
+    try await render(
       "9-graph-layer-wired", width: 900, height: 1700,
       NodChatPaneView(store: chat, projectName: "repo")
         .environment(\.nodGraphSlots, .workspace(store, chat: chat)))

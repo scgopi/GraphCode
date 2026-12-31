@@ -52,22 +52,14 @@ struct TabPillView: View {
 
   @State private var isHovering = false
 
+  private var asks: Bool { state == .awaitingInput }
+
   var body: some View {
-    HStack(spacing: 6) {
-      if let state, state == .running || state.wantsHuman {
-        StateIndicator(state: state, diameter: 5)
-      }
-      Text(title)
-        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-        .foregroundStyle(isSelected ? .primary : .secondary)
-        .lineLimit(1)
-      if state == .awaitingInput {
-        Text("asks")
-          .font(.system(size: 9.5, design: .monospaced))
-          .foregroundStyle(.orange.opacity(0.9))
-      }
-      Spacer(minLength: 4)
-      trailingGlyph
+    // What a narrow tab gives up, in this order: its number, then the word beside the dot.
+    ViewThatFits(in: .horizontal) {
+      row(showsNumber: true, showsAsks: asks)
+      if asks { row(showsNumber: false, showsAsks: true) }
+      row(showsNumber: false, showsAsks: false)
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 5)
@@ -83,11 +75,39 @@ struct TabPillView: View {
     )
     .contentShape(Rectangle())
     .onTapGesture(perform: onSelect)
+    .help(title)
     .onHover { isHovering = $0 }
   }
 
+  private func row(showsNumber: Bool, showsAsks: Bool) -> some View {
+    HStack(spacing: 6) {
+      if let state, state == .running || state.wantsHuman {
+        StateIndicator(state: state, diameter: 5)
+          .accessibilityElement()
+          .accessibilityLabel(asks ? "Asks" : state == .running ? "Working" : "Needs you")
+          .accessibilityHidden(showsAsks)
+      }
+      Text(title)
+        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+        .foregroundStyle(isSelected ? .primary : .secondary)
+        .lineLimit(1)
+        .frame(idealWidth: Self.leastTitle)
+      if showsAsks {
+        Text("asks")
+          .font(.system(size: 9.5, design: .monospaced))
+          .foregroundStyle(.orange.opacity(0.9))
+          .fixedSize()
+      }
+      Spacer(minLength: 4)
+      trailingGlyph(showsNumber: showsNumber)
+    }
+  }
+
+  /// Room for a few letters of any title.
+  private static let leastTitle: CGFloat = 44
+
   @ViewBuilder
-  private var trailingGlyph: some View {
+  private func trailingGlyph(showsNumber: Bool) -> some View {
     // Every tab closes, the loop's own included — a lone tab used to hide the button
     // because closing it "did nothing", but now the last tab's close ends the loop
     // itself (see `.tabClosed`), which is exactly when an x is most needed (#254).
@@ -98,10 +118,11 @@ struct TabPillView: View {
           .foregroundStyle(.secondary)
       }
       .buttonStyle(.plain)
-    } else if let shortcutHint {
+    } else if showsNumber, let shortcutHint {
       Text(shortcutHint)
         .font(.system(size: 10, design: .monospaced))
         .foregroundStyle(.tertiary)
+        .fixedSize()
     }
   }
 }

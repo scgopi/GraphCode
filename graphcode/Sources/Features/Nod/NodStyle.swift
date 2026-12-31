@@ -1,81 +1,125 @@
 import SwiftUI
 
-/// The chat pane's palette, read off the design (`nod_designs/GraphCode Nod.dc.html`):
-/// plain GraphCode chrome, action blue for actions, orange for "needs you", and muted text
-/// no dimmer than 55% white (review round 2).
+/// Names the chat's older views still use, each pointing at the design's own value.
 enum NodStyle {
-  /// The graph canvas's own tone, so moving between the canvas and a Nod chat keeps one ground.
-  static let paneBackground = Theme.canvasBackground
-  static let cardBackground = Color(red: 0.098, green: 0.098, blue: 0.110)  // #19191c
-  static let composerBackground = Color(red: 0.149, green: 0.149, blue: 0.165)  // #26262a
-  static let bubble = Color.white.opacity(0.07)
-  static let hairline = Color.white.opacity(0.10)
+  static let paneBackground = NodTokens.Palette.surfaceGround
+  static let cardBackground = NodTokens.Palette.surfaceRaised
+  static let composerBackground = NodTokens.Palette.surfaceBox
+  static let bubble = NodTokens.Palette.surfaceRaised
+  static let hairline = NodTokens.Palette.lineQuiet
 
-  static let ink = Color.white.opacity(0.92)
-  static let body = Color.white.opacity(0.86)
-  static let secondary = Color.white.opacity(0.75)
-  static let muted = Color.white.opacity(0.55)
+  static let ink = NodTokens.Palette.textStrong
+  static let body = NodTokens.Palette.textBody
+  static let secondary = NodTokens.Palette.textSecondary
+  static let muted = NodTokens.Palette.textQuiet
 
-  static let action = Color(red: 0.039, green: 0.518, blue: 1.0)  // #0a84ff
-  static let actionInk = Color(red: 0.475, green: 0.737, blue: 1.0)  // #79bcff
-  static let attention = Color(red: 1.0, green: 0.624, blue: 0.039)  // #ff9f0a
-  static let attentionInk = Color(red: 1.0, green: 0.745, blue: 0.361)  // #ffbe5c
-  static let met = Color(red: 0.188, green: 0.820, blue: 0.345)  // #30d158
-  static let failed = Color(red: 1.0, green: 0.412, blue: 0.380)  // #ff6961
-  static let added = Color(red: 0.651, green: 0.941, blue: 0.722)  // #a6f0b8
-  static let removed = Color(red: 1.0, green: 0.702, blue: 0.682)  // #ffb3ae
+  static let action = NodTokens.Palette.actionFill
+  static let actionInk = NodTokens.Palette.textLink
+  static let typing = NodTokens.Palette.lineTyping
+  static let boxTyping = NodTokens.Palette.lineBoxTyping
+  static let focus = NodTokens.Palette.focusRing
+  static let attention = NodTokens.Palette.attentionFill
+  static let attentionInk = NodTokens.Palette.textNeedsYou
+  static let met = NodTokens.Palette.textAdded
+  static let failed = NodTokens.Palette.textRemoved
+  static let added = NodTokens.Palette.textAdded
+  static let removed = NodTokens.Palette.textRemoved
 
-  static let columnWidth: CGFloat = 680
-  static let mono = Font.system(size: 11.5, design: .monospaced)
+  static let columnWidth = NodTokens.Width.block
+  /// A button's words grow with the text size, so the button does too. It never gets smaller.
+  @MainActor static var buttonHeight: CGFloat {
+    NodTokens.Width.button * max(NodTextSize.shared.scale, 1)
+  }
+  @MainActor static var mono: Font { .nod(size: 12, design: .monospaced) }
 }
 
-/// The design's three button weights: filled blue for the one thing to do, a quiet
-/// outlined one beside it, and bare text for the way out.
+/// The design's three button weights: filled light for the one thing to do, a quiet
+/// filled one beside it, and bare text for the way out.
 struct NodButtonStyle: ButtonStyle {
-  enum Weight { case primary, secondary, plain }
+  enum Weight {
+    case primary, secondary, plain
+
+    var font: Font.Weight {
+      switch self {
+      case .primary: return .semibold
+      case .secondary: return .medium
+      case .plain: return .regular
+      }
+    }
+  }
   var weight: Weight = .secondary
+
+  @Environment(\.isEnabled) private var isEnabled
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 11.5, weight: weight == .primary ? .semibold : .regular))
+      .font(.nod(size: 12.5, weight: weight.font))
       .foregroundStyle(foreground)
-      .padding(.horizontal, 10)
-      .frame(height: 24)
+      .padding(.horizontal, weight == .plain ? 8 : 11)
+      .frame(minHeight: NodStyle.buttonHeight)
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(background.opacity(configuration.isPressed ? 0.7 : 1))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 6)
-          .stroke(weight == .secondary ? Color.white.opacity(0.12) : .clear, lineWidth: 1)
       )
       .contentShape(Rectangle())
   }
 
   private var foreground: Color {
+    guard isEnabled else { return NodStyle.muted }
     switch weight {
-    case .primary: return .white
-    case .secondary: return Color.white.opacity(0.85)
-    case .plain: return Color.white.opacity(0.6)
+    case .primary: return NodTokens.Palette.actionOnFill
+    case .secondary: return NodStyle.ink
+    case .plain: return NodStyle.secondary
     }
   }
 
   private var background: Color {
     switch weight {
+    case .primary where !isEnabled: return NodTokens.Palette.surfaceControl
     case .primary: return NodStyle.action
-    case .secondary: return Color.white.opacity(0.06)
+    case .secondary: return NodTokens.Palette.surfaceControl
     case .plain: return .clear
     }
   }
 }
 
-/// A link-weight action in blue ink, as the goal check's "Mark done anyway".
+/// An action in bare words, as the goal check's "Mark done anyway".
 struct NodLinkButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 11.5))
+      .font(.nod(size: 12.5, weight: .medium))
       .foregroundStyle(NodStyle.actionInk.opacity(configuration.isPressed ? 0.6 : 1))
       .contentShape(Rectangle())
+      .modifier(NodBareWords())
+  }
+}
+
+/// Bare words look like text, so a line shows under the pointer or with the keyboard that they act.
+struct NodBareWords: ViewModifier {
+  @State private var isHovering = false
+  @Environment(\.isFocused) private var isFocused
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content
+      .underline(isEnabled && (isHovering || isFocused))
+      .onHover { isHovering = $0 }
+  }
+}
+
+extension View {
+  /// A tick box without the system's color.
+  func nodCheckbox() -> some View { toggleStyle(.checkbox).tint(NodStyle.focus) }
+}
+
+/// Marks a part of a picture or a page. Dark beside light, as what is under it can be either.
+struct NodPickFrame: View {
+  let radius: CGFloat
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: radius)
+      .stroke(NodStyle.paneBackground, lineWidth: 4)
+      .overlay(RoundedRectangle(cornerRadius: radius).stroke(NodStyle.action, lineWidth: 2))
   }
 }
 
@@ -85,10 +129,26 @@ struct NodChip<Label: View>: View {
 
   var body: some View {
     label
-      .font(.system(size: 11))
-      .foregroundStyle(NodStyle.muted)
+      .font(.nod(size: 12))
+      .foregroundStyle(NodStyle.secondary)
       .padding(.horizontal, 7)
       .padding(.vertical, 2)
-      .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.06)))
+      .background(RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.surfaceMenu))
+  }
+}
+
+/// A tint under strong words: the answer's one offer, quieter than a filled button.
+struct NodTintedButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.nod(size: 12.5, weight: .semibold))
+      .foregroundStyle(NodStyle.actionInk)
+      .padding(.horizontal, 11)
+      .frame(minHeight: NodStyle.buttonHeight)
+      .background(
+        RoundedRectangle(cornerRadius: 6)
+          .fill(NodTokens.Palette.surfaceTinted.opacity(configuration.isPressed ? 0.7 : 1))
+      )
+      .contentShape(Rectangle())
   }
 }

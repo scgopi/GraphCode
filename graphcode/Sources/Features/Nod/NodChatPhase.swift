@@ -1,0 +1,199 @@
+import Foundation
+import GraphcodeKit
+
+/// Where a chat stands, in the words the goal line, the cards and the message box use.
+enum NodChatPhase: Equatable {
+  case notSignedIn
+  case starting
+  case new
+  case running(since: Date)
+  case stopped
+  case goalMet(TimeInterval?)
+  case ready
+  /// Something only the person can put right.
+  case waiting(NodNotice)
+
+  init(_ state: NodChatFeature.State) {
+    let transcript = state.transcript
+    if state.isSigningIn, !transcript.hasTurns {
+      self = .notSignedIn
+    } else if let turn = transcript.currentTurn {
+      self = .running(since: turn.startedAt)
+    } else if let notice = NodNotice(state), notice.needsPerson {
+      self = .waiting(notice)
+    } else if state.isStartingRuntime
+      || (transcript.session == nil && !transcript.hasTurns)
+    {
+      self = .starting
+    } else if !transcript.hasTurns {
+      self = .new
+    } else if transcript.lastGoalCheck?.met == true {
+      self = .goalMet(
+        transcript.turns.first.flatMap { first in
+          transcript.lastGoalCheckAt.map { $0.timeIntervalSince(first.startedAt) }
+        })
+    } else if transcript.turns.last?.wasStopped == true
+      || transcript.turns.last?.wasInterrupted == true
+    {
+      self = .stopped
+    } else {
+      self = .ready
+    }
+  }
+
+  func words(now: Date) -> String {
+    switch self {
+    case .notSignedIn: return "Not signed in"
+    case .starting: return "Starting"
+    case .new: return "New"
+    case .running(let since):
+      return "Running " + NodChatPresentation.age(now.timeIntervalSince(since))
+    case .stopped: return "Stopped"
+    case .goalMet(let seconds):
+      return seconds.map { "Finished in " + NodChatPresentation.age($0) } ?? "Finished"
+    case .ready: return "Ready"
+    case .waiting(let notice): return notice.state
+    }
+  }
+
+  var needsPerson: Bool { if case .waiting = self { return true } else { return false } }
+}
+
+/// What stands in Nod's way, as a card over the message box.
+enum NodNotice: Equatable {
+  case signInRejected(NodEngine)
+  /// On the machine that runs the loop, which only a person can sign in on.
+  case signInThere(host: String)
+  /// Nod could not make room, in the words it gave.
+  case full(String)
+  case spendCap(String?)
+  /// OpenAI's words, with the time when it goes on, if they gave one.
+  case planUsedUp(String)
+  case lostConnection(String, engine: NodEngine)
+  case failed(String)
+  case unavailable(String, engine: NodEngine)
+
+  init?(_ state: NodChatFeature.State) {
+    let transcript = state.transcript
+    if let failure = transcript.failure, failure != state.dismissedFailure {
+      switch failure.kind {
+      case .signInExpired:
+        self = state.hosted.map { .signInThere(host: $0.host) } ?? .signInRejected(state.engine)
+      case .spendCap:
+        self = .spendCap(
+          failure.message.firstMatch(of: /\$\d+(?:\.\d+)?|[\d,]+ tokens/).map { String($0.0) })
+      case .contextFull:
+        self = .full(failure.message)
+      case .permissionUnavailable: self = .failed(failure.message)
+      case .engineUnavailable: self = .unavailable(failure.message, engine: state.engine)
+      case .engineError:
+        self =
+          state.engine == .codex && failure.message.hasPrefix("Your ChatGPT plan is used up")
+          ? .planUsedUp(failure.message)
+          : Self.isConnection(failure.message)
+            ? .lostConnection(failure.message, engine: state.engine) : .failed(failure.message)
+      }
+    } else {
+      return nil
+    }
+  }
+
+  static func isConnection(_ message: String) -> Bool {
+    let message = message.lowercased()
+    return [
+      "connection", "network", "econn", "etimedout", "enotfound", "timed out", "socket hang up",
+      "fetch failed", "overloaded", "offline",
+    ].contains { message.contains($0) }
+  }
+
+  var needsPerson: Bool { true }
+
+  var state: String {
+    switch self {
+    case .signInRejected, .signInThere, .unavailable, .planUsedUp: return "Paused"
+    case .full: return "Full"
+    case .spendCap(let limit): return limit.map { "Paused at \($0)" } ?? "Paused at its limit"
+    case .lostConnection, .failed: return "Stopped by an error"
+    }
+  }
+
+  private static func service(_ engine: NodEngine) -> String {
+    switch engine {
+    case .claudeAgentSDK: return "Anthropic"
+    case .copilotSDK: return "GitHub Copilot"
+    case .codex, .openCode, .antigravity: return engine.displayName
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .signInRejected(.claudeAgentSDK): return "Anthropic did not accept the API key"
+    case .signInRejected(.copilotSDK): return "GitHub Copilot did not accept the sign-in"
+    case .signInRejected(.codex): return "Codex needs your ChatGPT sign-in"
+    case .signInRejected(let engine): return "\(engine.displayName) is not signed in"
+    case .planUsedUp: return "Your ChatGPT plan is used up for now"
+    case .signInThere(let host): return "GitHub Copilot is not signed in on \(host)"
+    case .unavailable(_, let engine): return "\(engine.displayName) cannot run this chat"
+    case .full: return "This chat is full"
+    case .spendCap(let limit):
+      guard let limit else { return "This run reached your limit" }
+      return limit.hasSuffix("tokens")
+        ? "This run reached your limit of \(limit)" : "This run reached your \(limit) limit"
+    case .lostConnection(_, let engine):
+      return "Nod lost its connection to \(Self.service(engine))"
+    case .failed: return "Nod stopped because of an error"
+    }
+  }
+
+  var message: String {
+    switch self {
+    case .signInRejected(.codex):
+      return "You are not signed in, or the sign-in has ended. "
+        + "Sign in with ChatGPT and allow GraphCode to use your plan. "
+        + "Your chat is safe, and Nod will carry on from here."
+    case .planUsedUp(let message): return message
+    case .signInRejected(let engine) where engine.isInstalledProgram:
+      return "Run “\(engine.signInCommand)” in a terminal, then try again. "
+        + "Your chat is safe, and Nod will carry on from here."
+    case .unavailable(let message, _): return message
+    case .signInRejected(let engine):
+      return
+        (engine == .claudeAgentSDK
+        ? "The key may be missing, removed or replaced. " : "The sign-in may have ended. ")
+        + "Your chat is safe, and Nod will carry on from here."
+    case .signInThere(let host):
+      return "Run “copilot login” in a terminal on \(host), then check again. If that command is "
+        + "missing there, install GitHub Copilot CLI first. Your sign-in on this Mac is not copied."
+    case .full:
+      return "Nod could not make room to go on. All messages stay here."
+    case .spendCap:
+      return "Nod stopped in the middle of a turn. Finished steps are kept. "
+        + "The limit is for each run of this loop."
+    case .lostConnection, .failed:
+      return "Your message and finished edits are kept."
+    }
+  }
+
+  /// The words the runtime gave, for "What went wrong".
+  var detail: String? {
+    switch self {
+    case .lostConnection(let message, _), .failed(let message), .full(let message):
+      return message
+    default: return nil
+    }
+  }
+}
+
+extension NodChatPresentation {
+  /// `12m`, `1h 5m`: how long something has gone on, to the minute after the first.
+  static func age(_ seconds: TimeInterval) -> String {
+    let seconds = max(Int(seconds), 0)
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m" }
+    if seconds < 86_400 {
+      let minutes = seconds % 3600 / 60
+      return "\(seconds / 3600)h" + (minutes > 0 ? " \(minutes)m" : "")
+    }
+    return "\(seconds / 86_400)d"
+  }
+}

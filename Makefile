@@ -3,7 +3,7 @@
         dev-generate dev-build-app dev-build-daemon dev-install-daemon \
         dev-install-zmx dev-run-app dev-status \
         third-party build-zmx install-zmx build-ghostty vendor-sdk zig-sdk \
-        build-cli install-cli release-dmg check-packaged-daemon notarize signing-doctor tap-bump build-nod
+        build-cli install-cli release-dmg check-packaged-daemon check-packaged-nod notarize signing-doctor tap-bump build-nod
 
 SCHEME_APP := graphcode
 SCHEME_DAEMON := graphcoded
@@ -370,10 +370,11 @@ format:
 # so anything set there is discarded. Release signing is this recipe's job.
 #
 # The signed path goes inside out, one codesign call per nested binary, ending
-# with the bundle itself. `--deep` is what the ad-hoc path above uses and what
-# Apple tells you not to use for distribution: it applies the *same* entitlements
-# to every nested binary and silently skips anything it doesn't recognise as
-# code, and notarization rejects the result. The three helpers get the hardened
+# with the bundle itself. Neither path signs with `--deep`, which Apple tells you
+# not to use for distribution: it applies the *same* entitlements to every nested
+# binary, silently skips anything it doesn't recognise as code, and replaces the
+# signatures of GitHub's and Anthropic's programs in Contents/Helpers/nod, which
+# have to stay (NodRuntime/scripts/check-vendors.sh). The three helpers get the hardened
 # runtime but no entitlements — they are CLI tools, and TCC prompts on behalf of
 # the app that spawned them, not on their own behalf. Contents/Frameworks is
 # empty today because GhosttyKit is a *static* xcframework, but a dynamic
@@ -441,6 +442,12 @@ check-packaged-daemon:
 			|| { echo "graphcoded is no longer signed as 'graphcoded'"; exit 1; }; \
 	fi
 
+# The other companies' programs in the app must still carry those companies' signatures, and the
+# app their licence texts.
+check-packaged-nod:
+	@sh NodRuntime/scripts/check-vendors.sh "$(APP)/Contents/Helpers/nod"
+	@sh Tools/check-licenses.sh "$(APP)"
+
 release-dmg: generate build-zmx build-nod
 	@set -e; \
 	for scheme in $(SCHEME_APP) $(SCHEME_DAEMON) $(SCHEME_CLI); do \
@@ -465,11 +472,12 @@ release-dmg: generate build-zmx build-nod
 	APP="$(DMG_STAGE)/graphcode.app"; \
 	echo "signing the bundle (embedding helpers invalidates the outer signature)"; \
 	if [ -z "$(SIGN_ID)" ]; then \
-		codesign --force --deep --sign - "$$APP"; \
+		codesign --force --sign - "$$APP/Contents/Helpers/nod/graphcode-nod"; \
+		codesign --force --sign - "$$APP"; \
 		codesign --verify --deep "$$APP" \
 			|| { echo "the packaged app failed signature verification"; exit 1; }; \
 		echo "  ad-hoc — this DMG opens only on this Mac. See 'make signing-doctor'."; \
-		$(SUBMAKE) --no-print-directory check-packaged-daemon APP="$$APP"; \
+		$(SUBMAKE) --no-print-directory check-packaged-daemon check-packaged-nod APP="$$APP"; \
 	else \
 		echo "  identity: $(SIGN_ID)"; \
 		for helper in zmx graphcoded graphcode; do \
@@ -477,12 +485,10 @@ release-dmg: generate build-zmx build-nod
 				--sign "$(SIGN_ID)" "$$APP/Contents/Resources/bin/$$helper" >/dev/null 2>&1 \
 				|| { echo "failed to sign helper $$helper"; exit 1; }; \
 		done; \
-		for helper in graphcode-nod copilot-runtime runtime.node; do \
-			codesign --force --options runtime --timestamp \
-				--entitlements NodRuntime/packaging/entitlements.plist \
-				--sign "$(SIGN_ID)" "$$APP/Contents/Helpers/nod/$$helper" >/dev/null 2>&1 \
-				|| { echo "failed to sign Nod's $$helper"; exit 1; }; \
-		done; \
+		codesign --force --options runtime --timestamp \
+			--entitlements NodRuntime/packaging/entitlements.plist \
+			--sign "$(SIGN_ID)" "$$APP/Contents/Helpers/nod/graphcode-nod" >/dev/null 2>&1 \
+			|| { echo "failed to sign graphcode-nod"; exit 1; }; \
 		if [ -d "$$APP/Contents/Frameworks" ]; then \
 			find "$$APP/Contents/Frameworks" -type f \( -name '*.dylib' -o -perm -u+x \) -print0 \
 				| xargs -0 -I{} codesign --force --options runtime --timestamp \
@@ -493,7 +499,7 @@ release-dmg: generate build-zmx build-nod
 			|| { echo "signing graphcode.app failed"; exit 1; }; \
 		codesign --verify --strict --verbose=2 "$$APP" \
 			|| { echo "the packaged app failed signature verification"; exit 1; }; \
-		$(SUBMAKE) --no-print-directory check-packaged-daemon APP="$$APP" SIGN_ID="$(SIGN_ID)"; \
+		$(SUBMAKE) --no-print-directory check-packaged-daemon check-packaged-nod APP="$$APP" SIGN_ID="$(SIGN_ID)"; \
 		if [ "$(NOTARIZE)" = "1" ]; then \
 			$(SUBMAKE) --no-print-directory notarize TARGET="$$APP"; \
 		else echo "  NOTARIZE=0 — skipping notarization of the app"; fi; \

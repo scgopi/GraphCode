@@ -52,7 +52,7 @@ struct NodWorkspaceWiringTests {
     var pinned = workspace(backend: .nod)
     pinned.node.modelTier = .fast
     for (state, expected) in [
-      (workspace(backend: .nod), "claude-opus-5.5"), (pinned, "gpt-5.6-luna"),
+      (workspace(backend: .nod), "auto"), (pinned, "gpt-5.6-luna"),
     ] {
       let store = TestStore(initialState: state) {
         LoopWorkspaceFeature()
@@ -70,6 +70,24 @@ struct NodWorkspaceWiringTests {
     #expect(
       NodChatPresentation.modelLabel("claude-sonnet-4-5", engine: .claudeAgentSDK) == "Sonnet")
     #expect(NodChatPresentation.modelLabel(nil, engine: .claudeAgentSDK) == "Model")
+  }
+
+  /// The pane stays, and with it what the person has typed.
+  @Test
+  func theNewerNodComesByRestartingThisLoopInPlace() async {
+    let requests = LockIsolated<[String]>([])
+    let store = TestStore(initialState: workspace(backend: .nod)) {
+      LoopWorkspaceFeature()
+    } withDependencies: {
+      $0.orchestratorClient.send = { request in requests.withValue { $0.append("\(request)") } }
+    }
+    store.exhaustivity = .off
+    await store.send(.chatSurfaceAppeared)
+    await store.send(.nodChat(.draftChanged("half a thought")))
+    await store.send(.nodChat(.delegate(.newerNodWanted)))
+    await store.finish()
+    #expect(requests.value.last?.contains("restartNode(\(store.state.node.id))") == true)
+    #expect(store.state.nodChat?.draft == "half a thought")
   }
 
   @Test

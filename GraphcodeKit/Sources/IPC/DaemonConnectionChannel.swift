@@ -469,6 +469,7 @@ public final class DaemonReplayStore: @unchecked Sendable {
 /// either the deployed v1 event shape or a v2 envelope.
 public actor DaemonConnectionChannel {
   public let connection: any DaemonConnection
+  private(set) lazy var isFromApp = connection.isFromApp
   nonisolated public let mode: DaemonProtocolMode
   public let clientID: UUID
   public let replayStore: DaemonReplayStore
@@ -556,10 +557,10 @@ public actor DaemonConnectionChannel {
     }
   }
 
-  public func sendEncodedV1Event(_ data: Data) async throws {
+  public func sendEncodedV1Event(_ data: Data, supersedingKey: String? = nil) async throws {
     guard !isClosed else { throw FramedMessageIO.IOError.connectionClosed }
     guard case .v1 = mode else { return }
-    try await writeGate.send(data)
+    try await writeGate.send(data, supersedingKey: supersedingKey)
   }
 
   public func envelopeForEvent(_ event: DaemonEvent) -> DaemonWireEnvelope? {
@@ -691,7 +692,7 @@ public actor DaemonConnectionChannel {
     case .recentProjectsListed:
       return true
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity, .handover,
-      .hostsChanged, .reply:
+      .hostsChanged, .reply, .nod, .nodModels:
       return true
     case .errorOccurred:
       return true
@@ -760,7 +761,7 @@ private actor DaemonFrameWriteGate {
     self.connection = connection
   }
 
-  func send(_ data: Data) async throws {
+  func send(_ data: Data, supersedingKey: String? = nil) async throws {
     let previous = tail
     let operationID = nextOperationID
     nextOperationID = nextOperationID == UInt64.max ? 0 : nextOperationID + 1
@@ -769,7 +770,7 @@ private actor DaemonFrameWriteGate {
       if let previous {
         try await previous.value
       }
-      try await connection.sendFrame(data)
+      try await connection.sendFrame(data, supersedingKey: supersedingKey)
     }
     tail = operation
     tailID = operationID

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { daemonClient, encodeFrame, FrameReader, socketPath, type GraphDaemon, type Json } from "./daemon";
+import { daemonClient, encodeFrame, FrameReader, MayHaveArrived, socketPath, type GraphDaemon, type Json } from "./daemon";
 import { classifyInbound, levelOf, relationOf, resolveLoop, type WireGraph } from "./graph";
 import { createGraphcodeTools, sendDraft, type MailDraftEvent, type MessagePolicy } from "./tools";
 
@@ -60,7 +60,7 @@ class FakeDaemon implements GraphDaemon {
   }
 }
 
-function tools(policy: MessagePolicy, daemon = new FakeDaemon()) {
+function tools(policy: MessagePolicy, daemon = new FakeDaemon(), allowsMessage?: (to: string, text: string) => Promise<boolean>) {
   const drafts: MailDraftEvent[] = [];
   let n = 0;
   const all = createGraphcodeTools({
@@ -68,7 +68,8 @@ function tools(policy: MessagePolicy, daemon = new FakeDaemon()) {
     projectPath: "/work/repo",
     daemon,
     messagesOtherLoops: () => policy,
-    emit: (event) => drafts.push(event),
+    allowsMessage,
+    emit: (event) => void (event.type === "mailDraft" && drafts.push(event)),
     newID: () => `d${++n}`,
   });
   const call = (name: string, args: Record<string, unknown> = {}) => all.find((t) => t.name === name)!.handler(args);
@@ -169,6 +170,22 @@ describe("ask and handoff are gated by messagesOtherLoops", () => {
     expect(t.daemon.commands).toEqual([{ messageNode: { _0: BILLING, text: "done?", from: ME, followUp: true } }]);
   });
 
+  test("auto mode sends the drafts it allows, and never overrides Never", async () => {
+    const seen: string[][] = [];
+    const judge = (answer: boolean) => async (to: string, text: string) => (seen.push([to, text]), answer);
+    const sent = tools("draftForMe", new FakeDaemon(), judge(true));
+    expect((await sent.call("ask", { to: "BillingUI", text: "done" })).text).toContain("Sent to");
+    expect(sent.drafts).toEqual([]);
+    expect(sent.daemon.commands.length).toBe(1);
+    const held = tools("draftForMe", new FakeDaemon(), judge(false));
+    await held.call("ask", { to: "BillingUI", text: "done" });
+    expect(held.drafts.length).toBe(1);
+    expect(held.daemon.commands).toEqual([]);
+    const never = tools("never", new FakeDaemon(), judge(true));
+    expect((await never.call("ask", { to: "BillingUI", text: "x" })).isError).toBe(true);
+    expect(seen.length).toBe(2);
+  });
+
   test("Never refuses and does nothing", async () => {
     const t = tools("never");
     const ask = await t.call("ask", { to: "BillingUI", text: "x" });
@@ -178,6 +195,27 @@ describe("ask and handoff are gated by messagesOtherLoops", () => {
     expect(ask.text).toContain("Settings › Agents › Nod");
     expect(t.drafts).toEqual([]);
     expect(t.daemon.commands).toEqual([]);
+  });
+
+  test("one loop that cannot be reached does not send the message twice to the others", async () => {
+    const both = { ...graph, edges: [{ id: "e9", from: ME, to: BILLING, kind: "handoff", condition: "always" }, ...graph.edges] };
+    const daemon = new FakeDaemon();
+    daemon.snapshot = async () => both as unknown as Json;
+    const send = daemon.graphCommand.bind(daemon);
+    for (const [error, words] of [
+      [new Error("it is gone."), "Not sent to BillingUI: it is gone."],
+      [new MayHaveArrived("late"), "It is not known whether it arrived at BillingUI; do not send it again without asking the human."],
+    ] as const) {
+      daemon.graphCommand = async (path, command) => {
+        if (JSON.stringify(command).includes(BILLING)) throw error;
+        return send(path, command);
+      };
+      const { text, isError } = await tools("send", daemon).call("handoff", { brief: "x" });
+      expect(text).toContain("Sent to ");
+      expect(text).toEndWith(words);
+      expect(isError).toBe(true);
+    }
+    expect(daemon.commands.length).toBe(2);
   });
 
   test("handoff goes downstream by default, or to the named loop", async () => {
@@ -258,6 +296,19 @@ describe("daemon wire", () => {
     await expect(sendDraft({ nodeID: ME, projectPath: "/work/repo", daemon }, { toNodeID: BILLING, text: "x" })).rejects.toThrow(
       "no loop with that id",
     );
+  });
+
+  test("no verdict on a message is not a refusal", async () => {
+    let answer: Json[] = [];
+    const { path } = await fakeGraphcoded((c) => ("openProject" in c ? [{ graphChanged: { _0: graph as unknown as Json } }] : answer));
+    const send = () => daemonClient(path, 300).graphCommand("/work/repo", {});
+    await expect(send()).rejects.toBeInstanceOf(MayHaveArrived);
+    answer = [{ errorOccurred: { _0: "The host did not answer. The command may still have been applied" } }];
+    await expect(send()).rejects.toBeInstanceOf(MayHaveArrived);
+    answer = [{ errorOccurred: { _0: "no loop with that id" } }];
+    await expect(send()).rejects.not.toBeInstanceOf(MayHaveArrived);
+    const silent = await fakeGraphcoded(() => []);
+    await expect(daemonClient(silent.path, 300).graphCommand("/work/repo", {})).rejects.not.toBeInstanceOf(MayHaveArrived);
   });
 
   test("the mailbox answer is unwrapped", async () => {

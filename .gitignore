@@ -66,6 +66,7 @@ zig-out/
 !/docs/_includes/
 !/docs/assets/
 !/docs/ramps.json
+!/docs/nod-versions.json
 
 # Per-worktree DerivedData (docs: .claude/skills/pr-gate-report)
 .derived/

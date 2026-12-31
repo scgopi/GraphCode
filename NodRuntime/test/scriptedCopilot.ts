@@ -1,0 +1,98 @@
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CopilotClient, type CopilotClientOptions, type SessionConfig } from "@github/copilot-sdk";
+import { copilotRuntime } from "../src/agentRuntimes";
+import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
+
+export type Call = [tool: string, input: object];
+/** Several calls in one step run side by side. */
+export type Step = Call | Call[] | string;
+
+export const FULL = "\0full";
+export type Verdict = string | { fail: number };
+
+/** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
+export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"], beforeSummary?: () => void | Promise<void>) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
+  mkdirSync(join(home, "temp"));
+  const judged: string[] = [];
+  const requests: any[] = [];
+  let next = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (request.method === "GET") return Response.json({ object: "list", data: [{ id: "fake", object: "model" }] });
+      const body: any = await request.json();
+      const isAgent = (body.tools ?? []).some((tool: any) => tool.function?.name === "bash");
+      let message: object;
+      let end = "stop";
+      if (isAgent && beforeSummary && JSON.stringify(body.messages.at(-1)).includes("detailed summary")) {
+        try {
+          await beforeSummary();
+        } catch (error) {
+          return Response.json({ error: { message: (error as Error).message } }, { status: 400 });
+        }
+      }
+      if (isAgent) {
+        requests.push(body);
+        const step = calls[next++] ?? "done";
+        if (step === FULL) return Response.json({ error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } }, { status: 400 });
+        if (typeof step === "string") message = { role: "assistant", content: step };
+        else {
+          end = "tool_calls";
+          const together = (typeof step[0] === "string" ? [step] : step) as Call[];
+          message = { role: "assistant", content: "", tool_calls: together.map(([name, input], index) => ({ index, id: `call_${next}${index ? `_${index}` : ""}`, type: "function", function: { name, arguments: JSON.stringify(input) } })) };
+        }
+      } else {
+        const words = JSON.stringify(body.messages);
+        judged.push(words);
+        const verdict = judge(words);
+        if (typeof verdict !== "string") return Response.json({ error: { message: "refused" } }, { status: verdict.fail });
+        message = { role: "assistant", content: verdict };
+      }
+      const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+      const base = { id: "c", created: 1, model: body.model };
+      if (!body.stream) return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: end }], usage });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? usage : null })}\n\n`;
+      return new Response(chunk(message, null) + chunk({}, end) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const provider = { type: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "x", wireApi: "completions", modelId: "gpt-4.1", wireModel: "fake" } as SessionConfig["provider"];
+  const client = (options: CopilotClientOptions) => {
+    const real = new CopilotClient({
+      ...options,
+      baseDirectory: home,
+      useLoggedInUser: false,
+      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) },
+    });
+    const { createSession, resumeSession } = real;
+    real.createSession = (config) => createSession.call(real, { ...config, provider, ...(organisation ? { managedSettings: organisation } : {}) });
+    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, provider });
+    return real;
+  };
+  const make = () => new CopilotEngine({ client });
+  const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
+    new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
+  return { home, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
+}
+
+/** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */
+export function withoutKeychain(home: string): string {
+  if (process.platform !== "darwin") return copilotRuntime()!;
+  const program = join(home, "copilot-runtime");
+  const closed = ["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd", "com.apple.security.agent"].map((name) => `(global-name "${name}")`).join(" ");
+  writeFileSync(program, `#!/bin/sh\nexec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup ${closed})' '${copilotRuntime()}' "$@"\n`);
+  chmodSync(program, 0o755);
+  return program;
+}
+
+const wordsOf = (content: any): string => (typeof content === "string" ? content : (content ?? []).map(({ text }: any) => text ?? "").join(""));
+
+/** What the human's side of a request says, newest last. */
+export const humanWords = (request: any): string[] => request.messages.filter(({ role }: any) => role === "user").map(({ content }: any) => wordsOf(content));
+
+export const toolAnswers = (request: any): string[] => request.messages.filter(({ role }: any) => role === "tool").map(({ content }: any) => wordsOf(content));

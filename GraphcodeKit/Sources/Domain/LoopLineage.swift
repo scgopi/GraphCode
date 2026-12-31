@@ -18,11 +18,28 @@ public struct LoopLineage: Codable, Equatable, Sendable {
   public var sourceNodeID: UUID
   /// The `NodBrief` the loop starts from, if it has one.
   public var briefPath: String?
+  /// What the chat a fork left was on, which the fork keeps.
+  public var startsOn: NodPick?
 
-  public init(kind: Kind, sourceNodeID: UUID, briefPath: String? = nil) {
+  public init(
+    kind: Kind, sourceNodeID: UUID, briefPath: String? = nil, startsOn: NodPick? = nil
+  ) {
     self.kind = kind
     self.sourceNodeID = sourceNodeID
     self.briefPath = briefPath
+    self.startsOn = startsOn
+  }
+}
+
+extension LoopLineage {
+  /// An engine this build does not know costs the fork its engine, not its lineage.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      kind: try container.decode(Kind.self, forKey: .kind),
+      sourceNodeID: try container.decode(UUID.self, forKey: .sourceNodeID),
+      briefPath: try container.decodeIfPresent(String.self, forKey: .briefPath),
+      startsOn: try? container.decodeIfPresent(NodPick.self, forKey: .startsOn))
   }
 }
 

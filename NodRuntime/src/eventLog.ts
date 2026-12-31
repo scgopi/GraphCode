@@ -20,11 +20,14 @@ export class EventLog {
     private readonly clock: () => Date = () => new Date(),
   ) {
     mkdirSync(dirname(path), { recursive: true });
-    let tail = readTail(path, TAIL_BYTES);
+    const size = existsSync(path) ? statSync(path).size : 0;
+    let window = TAIL_BYTES;
+    let tail = readTail(path, window);
     this.seq = lastSeq(tail);
     // One record (a large diff or tool output) can outgrow the tail window.
-    if (this.seq === 0 && Buffer.byteLength(tail) >= TAIL_BYTES) {
-      tail = readTail(path, Number.MAX_SAFE_INTEGER);
+    while (this.seq === 0 && window < size) {
+      window *= 4;
+      tail = readTail(path, window);
       this.seq = lastSeq(tail);
     }
     // A runtime killed mid-write leaves a torn last line; starting on a fresh line keeps

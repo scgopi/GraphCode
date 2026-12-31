@@ -21,8 +21,10 @@ struct NodSetupView: View {
         .fixedSize(horizontal: false, vertical: true)
       }
 
-      HStack(alignment: .top, spacing: 10) {
-        ForEach(NodEngine.allCases, id: \.self) { engine in
+      LazyVGrid(
+        columns: [.init(spacing: 10, alignment: .top), .init(alignment: .top)], spacing: 10
+      ) {
+        ForEach(NodEngine.offered, id: \.self) { engine in
           NodEngineCard(
             engine: engine,
             isSelected: model.settings.engine == engine,
@@ -40,6 +42,9 @@ struct NodSetupView: View {
         switch model.settings.engine {
         case .claudeAgentSDK: NodClaudeSignInSection(model: model)
         case .copilotSDK: NodCopilotSignInCard(model: model)
+        case .codex, .openCode, .antigravity:
+          NodProgramSignIn(model: model, engine: model.settings.engine) { EmptyView() }
+            .id(model.settings.engine)
         }
       }
 
@@ -55,12 +60,19 @@ struct NodSetupView: View {
         HStack {
           Spacer()
           Button("Done", action: onDone)
+            .buttonStyle(
+              NodButtonStyle(
+                weight: model.isSignedIn(model.settings.engine) ? .primary : .secondary)
+            )
             .keyboardShortcut(.defaultAction)
         }
       }
     }
+    .buttonStyle(NodButtonStyle())
     .padding(22)
     .frame(width: 520)
+    .onAppear { model.beginSetup() }
+    .onDisappear { model.endSetup() }
   }
 }
 
@@ -80,11 +92,11 @@ struct NodEngineCard: View {
           if isSignedIn {
             Image(systemName: "checkmark")
               .font(.system(size: 10.5, weight: .semibold))
-              .foregroundStyle(NodSetupInk.ok)
+              .foregroundStyle(NodStyle.met)
               .help("Signed in")
           }
           Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(isSelected ? Theme.paneFocusTint : .white.opacity(0.25))
+            .foregroundStyle(isSelected ? NodStyle.action : .white.opacity(0.25))
         }
         Text(Self.blurb(engine))
           .font(.system(size: 11.5))
@@ -98,13 +110,13 @@ struct NodEngineCard: View {
       .padding(13)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(
-        isSelected ? Theme.paneFocusTint.opacity(0.1) : Color.white.opacity(0.03),
+        isSelected ? NodTokens.Palette.surfaceControl : Color.white.opacity(0.03),
         in: RoundedRectangle(cornerRadius: 11)
       )
       .overlay {
         RoundedRectangle(cornerRadius: 11)
           .stroke(
-            isSelected ? Theme.paneFocusTint : .white.opacity(0.08),
+            isSelected ? NodStyle.action : .white.opacity(0.08),
             lineWidth: isSelected ? 1.5 : 1)
       }
       .contentShape(Rectangle())
@@ -120,12 +132,18 @@ struct NodEngineCard: View {
         : "Claude models. Sign in with an Anthropic API key."
     case .copilotSDK:
       return "Your Copilot plan's models, billed to that seat. Sign in with GitHub."
+    case .codex:
+      return "Your ChatGPT plan, through the Codex on this Mac. Only for chats you are present in."
+    case .openCode, .antigravity:
+      return "Uses the \(engine.displayName) on this Mac and the sign-in it keeps. "
+        + "Only for chats you are present in."
     }
   }
 }
 
 struct NodClaudeSignInSection: View {
   @Bindable var model: NodSetupModel
+  @FocusState private var isKeyFocused: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -137,26 +155,37 @@ struct NodClaudeSignInSection: View {
         HStack(spacing: 8) {
           if NodClaudeSignIn.subscriptionLoginAllowed {
             Button("Continue with Claude") {}
-              .buttonStyle(.borderedProminent)
+              .buttonStyle(NodButtonStyle(weight: .primary))
           }
           Button("Use an API key") { model.showsAPIKeyField = true }
         }
         if model.showsAPIKeyField {
           HStack(spacing: 8) {
             SecureField("sk-ant-…", text: $model.apiKeyDraft)
-              .textFieldStyle(.roundedBorder)
+              .textFieldStyle(.plain)
+              .focused($isKeyFocused)
+              .padding(.horizontal, 8)
+              .frame(minHeight: NodStyle.buttonHeight)
+              .background(
+                RoundedRectangle(cornerRadius: 6).fill(NodTokens.Palette.surfaceBox)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                  .stroke(
+                    isKeyFocused ? NodStyle.boxTyping : NodTokens.Palette.lineStrong, lineWidth: 1)
+              )
               .onSubmit { model.saveAPIKey() }
             Button("Save") { model.saveAPIKey() }
           }
           if let error = model.apiKeyError {
             Text(error)
               .font(.system(size: 11))
-              .foregroundStyle(NodSetupInk.warning)
+              .foregroundStyle(NodStyle.failed)
           }
         }
         if model.claudeCodeSignInFound {
           HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(NodSetupInk.ok)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(NodStyle.met)
             Text("Found a Claude Code sign-in on this Mac. Use it for Nod too?")
               .font(.system(size: 12))
             Spacer(minLength: 4)
@@ -180,7 +209,7 @@ struct NodCopilotSignInCard: View {
       switch model.copilotPhase {
       case .idle where model.canStartDeviceFlow:
         Button("Sign in to GitHub") { model.startCopilotSignIn() }
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(NodButtonStyle(weight: .primary))
       case .idle:
         Text("Sign in with the Copilot CLI: run copilot login in a terminal, then check again.")
           .font(.system(size: 12))
@@ -199,7 +228,7 @@ struct NodCopilotSignInCard: View {
       case .failed(let message):
         Text(message)
           .font(.system(size: 12))
-          .foregroundStyle(NodSetupInk.warning)
+          .foregroundStyle(NodStyle.failed)
         Button("Try again") { model.startCopilotSignIn() }
       }
     }
@@ -245,7 +274,7 @@ struct NodCopilotSignInCard: View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: "checkmark.circle.fill")
         .font(.system(size: 16))
-        .foregroundStyle(NodSetupInk.ok)
+        .foregroundStyle(NodStyle.met)
       VStack(alignment: .leading, spacing: 3) {
         Text(
           model.usesCopilotCLISignIn
@@ -279,15 +308,10 @@ struct NodSignedInRow: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: "checkmark.circle.fill").foregroundStyle(NodSetupInk.ok)
+      Image(systemName: "checkmark.circle.fill").foregroundStyle(NodStyle.met)
       Text(text).font(.system(size: 12.5))
       Spacer(minLength: 4)
       Button("Sign out", action: signOut)
     }
   }
-}
-
-enum NodSetupInk {
-  static let ok = Color(red: 0.494, green: 0.894, blue: 0.608)
-  static let warning = Color(red: 1.0, green: 0.804, blue: 0.478)
 }

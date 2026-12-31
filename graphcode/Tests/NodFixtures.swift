@@ -36,6 +36,8 @@ struct NodLog {
     return record
   }
 
+  mutating func pass(_ seconds: TimeInterval) { clock += seconds }
+
   var jsonLines: Data {
     let encoder = NodProtocol.makeEncoder()
     return records.reduce(into: Data()) { data, record in
@@ -66,9 +68,13 @@ struct NodLog {
 
   mutating func tool(
     _ id: String, turn: Int, tool: String, title: String, status: String? = "ok",
-    summary: String = "", output: String? = nil, ms: Int? = nil
+    summary: String = "", output: String? = nil, ms: Int? = nil, purpose: String? = nil,
+    command: String? = nil
   ) {
-    add("toolCall", ["turn": turn, "callID": id, "tool": tool, "title": title])
+    var call: [String: Any] = ["turn": turn, "callID": id, "tool": tool, "title": title]
+    if let purpose { call["purpose"] = purpose }
+    if let command { call["command"] = command }
+    add("toolCall", call)
     guard let status else { return }
     var result: [String: Any] = ["callID": id, "status": status, "summary": summary]
     if let output { result["output"] = output }
@@ -97,6 +103,12 @@ struct NodLog {
       ])
   }
 
+  mutating func decided(_ subject: String, decision: String, reason: String) {
+    add(
+      "permissionDecided",
+      ["kind": "shell", "subject": subject, "decision": decision, "reason": reason])
+  }
+
   mutating func goalCheck(turn: Int, met: Bool, clauses: [(String, Bool, String?)]) {
     add(
       "goalCheck",
@@ -114,11 +126,34 @@ struct NodLog {
     add("turnEnded", ["turn": number, "filesChanged": files, "added": added, "removed": removed])
   }
 
+  mutating func endTurn(_ number: Int, mark: String, stopped: Bool = false, files: Int = 0) {
+    add(
+      "turnEnded",
+      [
+        "turn": number, "filesChanged": files, "added": files, "removed": 0, "mark": mark,
+        "endMark": mark + "e", "stopped": stopped,
+      ])
+  }
+
+  mutating func offers(_ commands: String...) {
+    add("options", ["mode": "work", "efforts": [], "commands": commands])
+  }
+
+  mutating func rewound(from: Int, through: Int) {
+    add("rewound", ["fromTurn": from, "throughTurn": through])
+  }
+
   mutating func usage(cost: Double? = nil, premium: Int? = nil, context: Double) {
     var fields: [String: Any] = ["inputTokens": 1000, "outputTokens": 200, "contextUsed": context]
     if let cost { fields["costUSD"] = cost }
     if let premium { fields["premiumRequests"] = premium }
     add("usage", fields)
+  }
+
+  mutating func planLeft(_ limits: [[String: Any]]) {
+    add(
+      "usage",
+      ["inputTokens": 1000, "outputTokens": 200, "contextUsed": 0.1, "planLeft": limits])
   }
 
   mutating func failure(_ kind: String, _ message: String) {

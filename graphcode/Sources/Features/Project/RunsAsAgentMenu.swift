@@ -2,22 +2,24 @@ import GraphcodeKit
 import SwiftUI
 
 /// The new-loop form's agent menu (design 6a), grouped by what opens when the loop does:
-/// Chat (Nod, with its engine and model) or Terminal (the CLIs). A backend that can't host
+/// Chat (Nod) or Terminal (the CLIs). A backend that can't host
 /// the chosen loop type stays listed but greyed, with the missing capability beside it,
 /// because "why can't I use Pi for this?" is answered by the row, not by its absence.
 struct RunsAsAgentMenu: View {
   @Binding var backend: CLISessionBackendKind
-  @Binding var modelTier: ModelTier?
   let loopType: LoopType
-  var nodSettings: NodSettings = SettingsModel.shared.settings.nod
+  var projectPath: String?
+  var nodStart: NodStart
   /// Read once by the form rather than here: a Keychain query per redraw of the form
   /// would be a query per keystroke in its text fields.
-  var nodSignedIn: Bool
+  var nodSignedIn: Bool?
+  @Environment(\.handoverAccess) private var handover
 
   var body: some View {
     Menu {
       ForEach(
-        AgentMenuSection.sections(for: loopType, nodEnabled: FeatureRamps.isEnabled(.nod)),
+        AgentMenuSection.sections(
+          for: loopType, nodEnabled: FeatureRamps.isEnabled(.nod), projectPath: projectPath),
         id: \.surface
       ) { section in
         Section(section.title) {
@@ -37,9 +39,7 @@ struct RunsAsAgentMenu: View {
         }
       }
     } label: {
-      Text(
-        AgentMenuSection.label(
-          backend: backend, tier: modelTier, loopType: loopType, nod: nodSettings))
+      Text(backend.displayName)
     }
   }
 
@@ -49,21 +49,15 @@ struct RunsAsAgentMenu: View {
       backend = .nod
     } label: {
       Text(entry.label)
-      Text(nodSettings.engine.displayName + (nodSignedIn ? " ✓" : " · not signed in"))
+      Text(
+        entry.note
+          ?? nodStart.engine.displayName
+          + (nodSignedIn.map { $0 ? " ✓" : " · not signed in" } ?? ""))
     }
     .disabled(!entry.isEnabled)
-    Menu("Model") {
-      Picker("Model", selection: $modelTier) {
-        Text("Default · \(nodSettings.resolvedModel(for: loopType).displayName)")
-          .tag(ModelTier?.none)
-        ForEach(ModelTier.allCases, id: \.self) { tier in
-          Text(NodModelCatalog.model(for: tier, engine: nodSettings.engine).displayName)
-            .tag(ModelTier?.some(tier))
-        }
-      }
-      .pickerStyle(.inline)
+    if entry.refusal == .overSSH, let projectPath, let move = handover.open(projectPath) {
+      Button("Hand Over to Its Host…", action: move)
     }
-    .disabled(!entry.isEnabled)
   }
 }
 
@@ -75,6 +69,8 @@ struct AgentMenuSection: Equatable {
     let isEnabled: Bool
     /// The capability that's missing for this loop type, e.g. "no sub-agents".
     let note: String?
+    /// Why it cannot run in this project, whatever the loop type.
+    var refusal: NodAvailability.Refusal?
 
     var label: String { backend.displayName }
   }
@@ -90,7 +86,9 @@ struct AgentMenuSection: Equatable {
   }
 
   /// The Chat group exists only while Nod's beta ramp is on; an empty group is dropped.
-  static func sections(for loopType: LoopType, nodEnabled: Bool = true) -> [AgentMenuSection] {
+  static func sections(
+    for loopType: LoopType, nodEnabled: Bool = true, projectPath: String? = nil
+  ) -> [AgentMenuSection] {
     AgentSurface.allCases.compactMap { surface in
       let backends = CLISessionBackendKind.agentsOffered(nodEnabled: nodEnabled)
         .filter { $0.surface == surface }
@@ -100,9 +98,12 @@ struct AgentMenuSection: Equatable {
         entries:
           backends
           .map { backend in
-            Entry(
-              backend: backend, isEnabled: backend.canHost(loopType),
-              note: backend.canHost(loopType) ? nil : missingNote(backend, loopType))
+            let refusal = NodAvailability.placeRefusal(of: backend, forProjectAt: projectPath)
+            let isEnabled = refusal == nil && backend.canHost(loopType)
+            return Entry(
+              backend: backend, isEnabled: isEnabled,
+              note: isEnabled ? nil : refusal?.note ?? missingNote(backend, loopType),
+              refusal: refusal)
           })
     }
   }
@@ -116,12 +117,50 @@ struct AgentMenuSection: Equatable {
     case .sketch, .turnBased: return "can't host this type"
     }
   }
+}
 
-  /// "Nod · Sonnet" for Nod, whose model is part of the choice; the CLI's name otherwise.
-  static func label(
-    backend: CLISessionBackendKind, tier: ModelTier?, loopType: LoopType, nod: NodSettings
-  ) -> String {
-    guard backend == .nod else { return backend.displayName }
-    return "Nod · " + nod.resolvedModel(for: loopType, tier: tier).displayName
+extension NodStart {
+  /// What the loop will run on and why, before it is made.
+  func sentence(for loopType: LoopType) -> String {
+    let start = "\(engine.title), \(model.displayName)"
+    switch reason {
+    case .pickedForThisLoop, .keptByAFork, .nobodyChose:
+      return String(localized: "Starts with \(start).")
+    case .lastPicked:
+      return String(localized: "Starts with \(start), as last used.")
+    case .chosen:
+      let kind = loopType.displayName.lowercased()
+      return String(localized: "Starts with \(start), your default for \(kind) loops.")
+    case .notOffered(let id):
+      let missing = NodModelCatalog.copilotModel(id: id).displayName
+      return String(
+        localized: "Starts with \(start). Your default, \(missing), is not offered at the moment.")
+    case .choiceUnusable(let chosen, let obstacle):
+      let why =
+        obstacle == .off
+        ? String(localized: "is switched off")
+        : obstacle == .needsAPerson
+          ? String(localized: "works only while you are present")
+          : String(localized: "is not signed in")
+      return String(localized: "Starts with \(start). \(chosen.title), your default, \(why).")
+    case .lastPickUnusable(let last, let obstacle):
+      switch obstacle {
+      case .off:
+        return String(
+          localized: "Starts with \(start). \(last.title), which you used last, is switched off.")
+      case .signedOut:
+        return String(
+          localized: "Starts with \(start). \(last.title), which you used last, is not signed in.")
+      case .needsAPerson:
+        return String(
+          localized:
+            "Starts with \(start). \(last.title), which you used last, works only while you are present."
+        )
+      case .modelGone:
+        return String(
+          localized:
+            "Starts with \(start). The model you used last is not offered at the moment.")
+      }
+    }
   }
 }

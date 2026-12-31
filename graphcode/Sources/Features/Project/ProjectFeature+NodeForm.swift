@@ -16,7 +16,7 @@ extension ProjectFeature {
     // `isValid` carries the same rules the daemon enforces, so an incomplete form
     // simply doesn't submit — the Create button is disabled on it too, and this is
     // the backstop for the keyboard shortcut path.
-    guard draft.isValid else { return .none }
+    guard draft.isValid, state.nodRefusal == nil else { return .none }
     // Composite is deliberately not remembered: creating one is a rare, structural
     // act, and the *next* loop is almost never another composite — remembering it
     // made the heaviest type the default everywhere (see `loopType(remembered:)`).
@@ -171,8 +171,15 @@ extension ProjectFeature {
     state.draftBackend =
       backend ?? state.openCompositeID.flatMap { state.graph.nodes[id: $0]?.backend }
       ?? GraphcodeSettingsStore.load().defaultBackend
+    // Only a default nobody chose for this project gives way here; a template that names Nod
+    // keeps it, and the form says why it cannot start.
+    if state.nodRefusal != nil {
+      state.draftBackend =
+        CLISessionBackendKind.hosting(state.draftLoopType).first { $0 != .nod } ?? .claudeCode
+    }
     let settings = GraphcodeSettingsStore.load()
     state.draftModelTier = settings.autoSelectsModel ? nil : settings.defaultModelTier
+    state.draftNodPick = nil
     state.draftWorktree = .none
     state.draftBranch = ""
     state.draftParentNodeID = parentNodeID

@@ -109,6 +109,10 @@ public struct ProjectNames: Equatable, Sendable {
         projectPath: try commandName(path, to: side), command: try translate(inner, to: side))
     case .mailbox(let path, let query):
       return .mailbox(projectPath: try commandName(path, to: side), query: query)
+    case .nod(let path, let nodeID, let request):
+      return .nod(projectPath: try commandName(path, to: side), nodeID: nodeID, request: request)
+    case .nodModels(let path, let wish):
+      return .nodModels(projectPath: try path.map { try commandName($0, to: side) }, wish: wish)
     case .relayedCommand(let relayed):
       return .relayedCommand(
         RelayedCommand(
@@ -179,7 +183,7 @@ public struct ProjectNames: Equatable, Sendable {
           return translate(project, to: side)
         })
     case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-      .errorOccurred, .handover, .hostsChanged, .reply:
+      .errorOccurred, .handover, .hostsChanged, .reply, .nod, .nodModels:
       return event
     }
   }

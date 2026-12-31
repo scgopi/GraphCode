@@ -26,8 +26,18 @@ import SwiftUI
 /// whose fields are load-bearing would drift.
 struct NodeDraftForm: View {
   @Bindable var store: StoreOf<ProjectFeature>
-  @State private var nodSignedIn = false
-  private var nodSettings: NodSettings { SettingsModel.shared.settings.nod }
+  @Environment(\.handoverAccess) private var handover
+  @State private var nodSignedIn: Bool?
+  var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
+  private var nodSettings: NodSettings {
+    isRemoteProject ? HostNodSettings(readNodSettings()).onAHost : readNodSettings()
+  }
+  private var nodStart: NodStart {
+    let (type, tier, picked) = (store.draftLoopType, store.draftModelTier, store.draftNodPick)
+    return nodSettings.start(
+      for: type, tier: tier,
+      picked: isRemoteProject && picked?.engine != .copilotSDK ? nil : picked)
+  }
 
   /// Whether this graph's repository lives on another machine — see
   /// `RemoteProjectLocation`. Drives which bindings the form can honestly offer.
@@ -67,6 +77,7 @@ struct NodeDraftForm: View {
     .frame(minWidth: 520, idealWidth: 520, maxWidth: .infinity)
     .frame(minHeight: 560, idealHeight: 760, maxHeight: .infinity)
     .background(Theme.sheet)
+    .modifier(HandoverSheetInForm())
     // Save-as-template's sheet: the dialog is already a sheet, and one prompt plus a
     // name and a destination is all the ceremony a save needs.
     .sheet(item: $store.templates.pendingSave) { _ in
@@ -146,11 +157,16 @@ struct NodeDraftForm: View {
           label: "Agent", fromTemplate: store.templateSetFields.contains(.backend)
         ) {
           RunsAsAgentMenu(
-            backend: $store.draftBackend, modelTier: $store.draftModelTier,
-            loopType: store.draftLoopType, nodSignedIn: nodSignedIn)
+            backend: $store.draftBackend, loopType: store.draftLoopType,
+            projectPath: store.graph.project.path, nodStart: nodStart, nodSignedIn: nodSignedIn)
         }
-        // Nod's model is chosen in the agent menu, where its per-type default is named.
-        if store.draftBackend != .nod {
+        if store.draftBackend == .nod {
+          DraftField(label: "Model") {
+            NodDraftModelField(
+              pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
+              loopType: store.draftLoopType, isOnHost: isRemoteProject)
+          }
+        } else {
           DraftField(label: "Model") {
             Picker(
               "",
@@ -194,13 +210,31 @@ struct NodeDraftForm: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       // The capability logic stays exactly where it was — this only shows what it says.
-      if !store.draftBackend.canHost(store.draftLoopType) {
+      if let refusal = store.nodRefusal {
+        DraftWarningNote(text: refusal.sentence + ". Choose another agent.")
+        if refusal == .overSSH, let move = handover.open(store.graph.project.path) {
+          Button("Hand Over to Its Host…", action: move)
+        }
+      } else if !store.draftBackend.canHost(store.draftLoopType) {
         DraftWarningNote(
           text: BackendPicker.unsupportedReason(
             backend: store.draftBackend, loopType: store.draftLoopType))
+      } else if store.draftBackend == .nod {
+        Text(nodStart.sentence(for: store.draftLoopType))
+          .font(.system(size: 11))
+          .foregroundStyle(.white.opacity(0.6))
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
-    .task { nodSignedIn = NodCredentialStore.live.isSignedIn(nodSettings.engine) }
+    .task(id: nodStart.engine) {
+      // A host has a sign-in of its own.
+      guard !isRemoteProject else { return }
+      if let picked = nodSettings.lastPicked?.engine {
+        let isSignedIn = await NodEngineOffers.isSignedIn(picked)
+        SettingsModel.shared.settings.nod.notePick(on: picked, isSignedIn: isSignedIn)
+      }
+      nodSignedIn = await NodEngineOffers.isSignedIn(nodStart.engine)
+    }
     .onChange(of: store.draftLoopType) { _, newValue in
       // Changing the type can invalidate a backend that was fine a moment ago. Falling
       // back beats leaving an impossible pairing selected and refusing to submit with no
@@ -246,7 +280,8 @@ struct NodeDraftForm: View {
   }
 
   private var isCreateEnabled: Bool {
-    store.draft.isValid && !store.draftBlocksOnTokens && !store.draftAttachments.isUploading
+    store.draft.isValid && store.nodRefusal == nil && !store.draftBlocksOnTokens
+      && !store.draftAttachments.isUploading
       && !store.isHostAway
   }
 
@@ -266,6 +301,7 @@ struct NodeDraftForm: View {
   /// Which field is missing, in the words of the thing that is missing.
   var disabledReason: String? {
     if let away = store.hostAwayReason { return away }
+    if let refusal = store.nodRefusal { return refusal.sentence }
     guard !store.draft.isValid || store.draftBlocksOnTokens else { return nil }
     if let first = store.unfilledTokens.first {
       return "Fill in {\(first)} to continue"

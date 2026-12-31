@@ -131,6 +131,54 @@ struct HostSupplierTests {
       await supplier.problems.templates[graph.project.path]?.contains("update graphcode") == true)
   }
 
+  @Test
+  func nodGoesOnlyToAHostThatKnowsItAndThePersonIsToldOtherwise() async {
+    var mac = GraphcodeSettings()
+    mac.defaultBackend = .nod
+    let settings = Settings()
+    let withNod = HostSettings(mac, namesSessions: false, hasNod: true)
+    settings.set(withNod)
+
+    let old = Host()
+    let toOld = supplier(settings)
+    await toOld.connected(capabilities: Self.everything) { try await old.take($0) }
+    #expect(await old.got == [.hostSettings(HostSettings(mac, namesSessions: false))])
+    #expect(await toOld.hasConfirmedSettings())
+    #expect(await toOld.problems.nod?.contains("too old for GraphCode Nod") == true)
+
+    let new = Host()
+    let toNew = supplier(settings)
+    await toNew.connected(capabilities: Self.everything.union(["nod.v1", "nodChat.v1"])) {
+      try await new.take($0)
+    }
+    #expect(await new.got == [.hostSettings(withNod)])
+    #expect(await toNew.problems.nod == nil)
+
+    settings.set(withNod.withoutNod)
+    await toNew.refresh { [] }
+    await toOld.refresh { [] }
+    #expect(await new.got.last == .hostSettings(HostSettings(mac, namesSessions: false)))
+    #expect(await old.got.count == 1)
+    #expect(await toOld.problems.nod == nil)
+  }
+
+  @Test
+  func aRuleChangedWhileTheOldOneIsOnItsWayGoesOnTheNextPass() async {
+    let host = Host()
+    let settings = Settings()
+    let supplier = supplier(settings)
+    let next = strict()
+    await supplier.connected(capabilities: Self.everything) {
+      if await host.got.isEmpty { settings.set(next) }
+      try await host.take($0)
+    }
+    #expect(await host.got == [.hostSettings(HostSettings())])
+    #expect(await !supplier.hasConfirmedSettings())
+    await supplier.refresh { [] }
+    #expect(await host.got == [.hostSettings(HostSettings()), .hostSettings(next)])
+    #expect(await supplier.hasConfirmedSettings())
+  }
+
   // MARK: - The files they are read from
 
   private func withDirectory(_ body: (URL) throws -> Void) throws {

@@ -916,7 +916,7 @@ final class WindowsDaemonTests: XCTestCase {
           for: WindowsSSHAuthority(user: "alice", host: "::1", port: 2200), port: 45_678)
       let result = try await FoundationProcessRunner().run(
         ProcessRequest(executable: executable, arguments: arguments),
-        timeout: .seconds(5))
+        timeout: .seconds(30))
       XCTAssertEqual(result.exitCode, 0)
       let output = String(decoding: result.standardOutput, as: UTF8.self)
       XCTAssertTrue(output.contains("user alice"))

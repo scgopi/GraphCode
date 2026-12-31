@@ -207,6 +207,16 @@ struct NodForkTests {
     json["lineage"] = ["kind": "fromTheFuture", "sourceNodeID": UUID().uuidString]
     let future = try JSONSerialization.data(withJSONObject: json)
     #expect(try JSONDecoder().decode(LoopNode.self, from: future).lineage == nil)
+
+    let source = UUID()
+    json["lineage"] = [
+      "kind": "fork", "sourceNodeID": source.uuidString, "briefPath": "/b",
+      "startsOn": ["engine": "fromTheFuture"],
+    ]
+    let engine = try JSONSerialization.data(withJSONObject: json)
+    #expect(
+      try JSONDecoder().decode(LoopNode.self, from: engine).lineage
+        == LoopLineage(kind: .fork, sourceNodeID: source, briefPath: "/b"))
   }
 }
 

@@ -78,7 +78,25 @@ struct NodSessionFoldTests {
   }
 
   @Test
-  func failuresAreNeedsYouExceptAFullContext() {
+  func aPlanStillWaitsForThePersonAfterARestart() {
+    func presence(resumed: Bool) -> Presence? {
+      NodSessionFold(
+        records: records([
+          started, .turnStarted(.init(turn: 1, origin: .user)),
+          .planProposed(.init(planID: "p1", title: "Add the cap", steps: [])),
+          .turnEnded(.init(turn: 1, filesChanged: 0, added: 0, removed: 0, summary: nil)),
+          .sessionStarted(
+            .init(
+              engine: .claudeAgentSDK, model: "sonnet", conversationID: "conv-1", resumed: resumed)),
+        ])
+      ).presence
+    }
+    #expect(presence(resumed: true) == .awaitingInput)
+    #expect(presence(resumed: false) == .idle)
+  }
+
+  @Test
+  func failuresAreNeedsYou() {
     func presence(after kind: NodFailureKind) -> Presence? {
       NodSessionFold(
         records: records([
@@ -91,7 +109,7 @@ struct NodSessionFoldTests {
     #expect(presence(after: .spendCap) == .awaitingInput)
     #expect(presence(after: .permissionUnavailable) == .awaitingInput)
     #expect(presence(after: .engineError) == .awaitingInput)
-    #expect(presence(after: .contextFull) == .busy)
+    #expect(presence(after: .contextFull) == .awaitingInput)
 
     let resumed = NodSessionFold(
       records: records([
@@ -177,9 +195,9 @@ struct NodSessionLogTests {
     }
     data.append(Data(#"{"v":1,"seq":3,"at":"2026-"#.utf8))
     try data.write(to: url)
-    let read = NodSessionLog.records(inLogAt: url)
-    #expect(read.map(\.seq) == [1, 2])
-    #expect(NodSessionFold(records: read).presence == .busy)
+    let fold = NodSessionLog.fold(ofLogAt: url)
+    #expect(fold.lastSeq == 2)
+    #expect(fold.presence == .busy)
   }
 
   @Test
@@ -251,19 +269,22 @@ struct NodLaunchArgumentTests {
   func nodArgumentsNameTheNodeEngineLoopTypeAndModel() {
     var settings = GraphcodeSettings()
     settings.nod.engine = .copilotSDK
-    settings.nod.modelsByLoopType = [LoopType.goalBased.rawValue: "opus"]
+    settings.nod.modelsByLoopType = [LoopType.goalBased.rawValue: "gpt-5.5"]
     #expect(
       CLISessionBackendKind.nod.nodArguments(
         nodeID: nodeID, loopType: .goalBased, settings: settings, workingDirectory: "/w",
         goalFile: "/s/goal.md")
         == [
           "--node", nodeID.uuidString, "--cwd", "/w", "--engine", "copilot", "--loop-type", "goal",
-          "--model", "opus", "--goal-file", "/s/goal.md",
+          "--model", "gpt-5.5", "--goal-file", "/s/goal.md",
         ])
     #expect(
       CLISessionBackendKind.nod.nodArguments(
         nodeID: nodeID, loopType: .sketch, settings: GraphcodeSettings())
-        == ["--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main"])
+        == [
+          "--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main", "--model",
+          "sonnet",
+        ])
     for kind in CLISessionBackendKind.allCases where kind != .nod {
       #expect(kind.nodArguments(nodeID: nodeID, loopType: .goalBased, settings: settings).isEmpty)
     }
@@ -362,7 +383,10 @@ struct NodLaunchArgumentTests {
       ZmxSessionLauncher.arguments(forNode: node, settings: GraphcodeSettings()))
     #expect(
       Array(arguments.dropFirst(9))
-        == ["--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main"])
+        == [
+          "--node", nodeID.uuidString, "--engine", "claude", "--loop-type", "main", "--model",
+          "sonnet",
+        ])
     // A CLI with nothing to say still gets no argv — that path is unchanged.
     #expect(
       ZmxSessionLauncher.arguments(forNode: LoopNode(title: "Chat", loopType: .sketch)) == nil)
@@ -423,14 +447,14 @@ struct NodLaunchArgumentTests {
     }
     #expect(await store.graph.nodes.isEmpty)
     #expect(
-      throws: GraphcodeCommand.ParseError.nodNotEnabled,
+      throws: GraphcodeCommand.ParseError.nodUnavailable(.notEnabled),
       performing: {
         try GraphcodeCommand.parse([
           "node", "create", "/p", "--title", "Chat", "--type", "main", "--backend", "nod",
         ])
       })
     #expect(
-      GraphcodeCommand.describe(.nodNotEnabled)
+      GraphcodeCommand.describe(.nodUnavailable(.notEnabled))
         == "refused: GraphCode Nod is not enabled on this install yet")
   }
 

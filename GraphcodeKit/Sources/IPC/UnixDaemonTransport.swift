@@ -277,9 +277,13 @@ import Foundation
     }
 
     public func sendFrame(_ data: Data) async throws {
+      try await sendFrame(data, supersedingKey: nil)
+    }
+
+    public func sendFrame(_ data: Data, supersedingKey: String?) async throws {
       guard acceptsWrites else { return }
       if let outbound {
-        guard outbound.send(data) else {
+        guard outbound.send(data, supersedingKey: supersedingKey) else {
           throw FramedMessageIO.IOError.connectionClosed
         }
         return

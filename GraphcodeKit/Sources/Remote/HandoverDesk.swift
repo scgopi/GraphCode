@@ -18,11 +18,14 @@ public protocol HandoverService: Sendable {
   /// A host answered, and runs `version` if it says so. Also one that is then refused.
   func hostAnswered(_ host: String, version: String?) async
   func hostWentAway(_ host: String) async
+  /// Asked again and again: Nod may have been turned on since a host answered.
+  func bringNod() async
 }
 
 extension HandoverService {
   public func hostAnswered(_ host: String, version: String?) async {}
   public func hostWentAway(_ host: String) async {}
+  public func bringNod() async {}
 }
 
 /// Stands between the apps connected to this daemon and the one `HandoverService`.
@@ -70,6 +73,8 @@ actor HandoverDesk {
     guard hosts.removeValue(forKey: host) != nil else { return }
     await service?.hostWentAway(host)
   }
+
+  func bringNod() async { await service?.bringNod() }
 
   func announced(_ capabilities: Set<String>, by window: UUID) {
     guard capabilities.contains(ClientCapability.handoverV1.rawValue), RemoteDaemons.isServing

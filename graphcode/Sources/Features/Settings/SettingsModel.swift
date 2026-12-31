@@ -26,7 +26,24 @@ final class SettingsModel {
     didSet {
       guard settings != oldValue else { return }
       GraphcodeSettingsStore.save(settings)
+      nodReceipts.follow(settings.nod)
     }
+  }
+
+  @ObservationIgnored private var nodReceipts = NodRuleReceipts()
+
+  func allowInNod(_ pattern: String, project: String?) -> NodRuleReceipt? {
+    var nod = settings.nod
+    let receipt = nodReceipts.add(pattern, project: project, to: &nod)
+    settings.nod = nod
+    return receipt
+  }
+
+  func takeBackInNod(_ receipt: NodRuleReceipt) -> Bool {
+    var nod = settings.nod
+    let isGone = nodReceipts.takeBack(receipt, from: &nod)
+    settings.nod = nod
+    return isGone
   }
 
   /// The update channel as a switch (#36). It is persisted in the shared settings file

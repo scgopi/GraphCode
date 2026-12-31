@@ -1,38 +1,65 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { NodEngineKind } from "./protocol";
 
+export const engineKinds: readonly NodEngineKind[] = ["claude", "copilot", "codex", "opencode", "antigravity"];
+export const isEngineKind = (value: unknown): value is NodEngineKind => engineKinds.includes(value as NodEngineKind);
+
 export type Ask = "always" | "ask" | "never";
+
+/** The models one engine starts new loops on, by `LoopType.rawValue`. */
+export interface ModelChoices {
+  modelsByLoopType: Record<string, string>;
+  compositeChildModel?: string;
+  goalEvaluatorModel?: string;
+}
 
 /** `NodSettings` in GraphcodeKit, read from the same `settings.json` the app writes. */
 export interface NodSettings {
   engine: NodEngineKind;
+  /** The one chosen before `engine`, for what an engine that needs the person cannot do. */
+  loopEngine: NodEngineKind;
   modelsByLoopType: Record<string, string>;
   compositeChildModel?: string;
   goalEvaluatorModel?: string;
+  /** What the other engines keep; the fields above are those of `engine`. */
+  choicesByEngine?: Partial<Record<NodEngineKind, ModelChoices>>;
   shell: Ask;
   network: Ask;
   editsInWorktree: "reviewHunks" | "auto";
   editsOutsideWorktree: Ask;
   messagesOtherLoops: "draftForMe" | "send" | "never";
   shellAllowlist: string[];
+  /** Commands that may run in one project only, by its path. */
+  projectAllowlists: Record<string, string[]>;
   spendCapUSD: number;
+  /** Tokens per run for engines that report no dollars; 0 is no limit. */
+  tokenCap: number;
   /** `.mcp.json` servers switched off for Nod; the built-in graphcode server never is. */
   disabledMCPServers: string[];
+  /** GraphCode's own setting for Copilot is YOLO, which counts here too: in Auto a Copilot chat asks nothing. */
+  copilotAsksNothing: boolean;
 }
+
+/** `GraphcodeSettings.CopilotPermissions`, whose default is YOLO. A word from a newer build may be stricter. */
+const isYOLO = (stored: unknown): boolean => stored === "allowEverything" || stored === "yoloAutopilot";
 
 export const defaultSettings: NodSettings = {
   engine: "claude",
+  loopEngine: "claude",
   modelsByLoopType: {},
   shell: "ask",
   network: "ask",
   editsInWorktree: "auto",
   editsOutsideWorktree: "never",
-  messagesOtherLoops: "draftForMe",
+  messagesOtherLoops: "send",
   shellAllowlist: [],
+  projectAllowlists: {},
   spendCapUSD: 0,
+  tokenCap: 0,
   disabledMCPServers: [],
+  copilotAsksNothing: true,
 };
 
 /** `~/.graphcode`, or `GRAPHCODE_SUPPORT_DIR` resolved against home, as `SupportDirectory` does. */
@@ -42,32 +69,130 @@ export function supportDirectory(env: Record<string, string | undefined> = proce
   return isAbsolute(configured) ? configured : join(homedir(), configured);
 }
 
+/** Whether this machine runs projects for somebody's Mac: `RemoteDaemons.hostMark`. */
+export function isHost(directory = supportDirectory()): boolean {
+  return existsSync(join(directory, "host-daemon.on"));
+}
+
+/**
+ * On a host: what its Mac allows, over the host's own lists of commands and servers. Something
+ * missing or unknown counts as the strictest that can still be answered, but a missing rule for
+ * messages as the default. `HostNodSettings.applied` in GraphcodeKit does the same.
+ */
+function hostNodSettings(own: NodSettings, sent: Record<string, unknown> = { messagesOtherLoops: "draftForMe" }, copilotPermissions?: unknown): NodSettings {
+  const oneOf = <T extends string>(key: string, values: T[], strictest: T): T =>
+    values.includes(sent[key] as T) ? (sent[key] as T) : strictest;
+  const text = (key: string) => (typeof sent[key] === "string" ? (sent[key] as string) : undefined);
+  const models = sent.modelsByLoopType;
+  return {
+    ...own,
+    engine: "copilot",
+    loopEngine: "copilot",
+    copilotAsksNothing: isYOLO(copilotPermissions),
+    choicesByEngine: undefined,
+    modelsByLoopType: models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, string>) : {},
+    compositeChildModel: text("compositeChildModel"),
+    goalEvaluatorModel: text("goalEvaluatorModel"),
+    shell: oneOf<Ask>("shell", ["always", "ask", "never"], "ask"),
+    network: oneOf<Ask>("network", ["always", "ask", "never"], "ask"),
+    editsInWorktree: oneOf("editsInWorktree", ["auto", "reviewHunks"], "reviewHunks"),
+    editsOutsideWorktree: oneOf<Ask>("editsOutsideWorktree", ["always", "ask", "never"], "never"),
+    messagesOtherLoops: sent.messagesOtherLoops === undefined ? defaultSettings.messagesOtherLoops : oneOf("messagesOtherLoops", ["draftForMe", "send", "never"], "draftForMe"),
+    spendCapUSD: typeof sent.spendCapUSD === "number" && sent.spendCapUSD >= 0 ? sent.spendCapUSD : own.spendCapUSD,
+  };
+}
+
+/** The settings as they are for a chat on `engine`, which need not be the default one. */
+export function settingsFor(settings: NodSettings, engine: NodEngineKind): NodSettings {
+  if (engine === settings.engine) return settings;
+  const { modelsByLoopType, compositeChildModel, goalEvaluatorModel } = settings.choicesByEngine?.[engine] ?? { modelsByLoopType: {} };
+  return { ...settings, engine, modelsByLoopType, compositeChildModel, goalEvaluatorModel };
+}
+
+/** `NodSettings.readChoices` in GraphcodeKit: other engines' choices are stored as `copilot/goalBased`. */
+function readChoices(nod: Record<string, unknown>, plainEngine: NodEngineKind): Partial<Record<NodEngineKind, ModelChoices>> {
+  const choices: Partial<Record<NodEngineKind, ModelChoices>> = {};
+  const of = (engine: NodEngineKind) => (choices[engine] ??= { modelsByLoopType: {} });
+  const set = (engine: NodEngineKind, key: string, model: string) => {
+    if (key === "compositeChild") of(engine).compositeChildModel = model;
+    else if (key === "goalEvaluator") of(engine).goalEvaluatorModel = model;
+    else of(engine).modelsByLoopType[key] = model;
+  };
+  const stored = nod.modelsByLoopType && typeof nod.modelsByLoopType === "object" && !Array.isArray(nod.modelsByLoopType) ? Object.entries(nod.modelsByLoopType) : [];
+  const models = stored.filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  for (const [key, model] of models) {
+    const [engine, ...rest] = key.split("/");
+    if (rest.length > 0 && isEngineKind(engine)) set(engine, rest.join("/"), model);
+  }
+  for (const [key, model] of models) if (!key.includes("/")) of(plainEngine).modelsByLoopType[key] = model;
+  if (typeof nod.compositeChildModel === "string") of(plainEngine).compositeChildModel = nod.compositeChildModel;
+  if (typeof nod.goalEvaluatorModel === "string") of(plainEngine).goalEvaluatorModel = nod.goalEvaluatorModel;
+  return choices;
+}
+
+/** `NodSettings.messagePolicy` in GraphcodeKit: a draft rule without the mark is the old default, which nobody chose. */
+function messagePolicy({ messagesOtherLoops: stored, messagesSendByDefault }: Record<string, unknown>): NodSettings["messagesOtherLoops"] {
+  if (typeof stored !== "string" || (stored === "draftForMe" && messagesSendByDefault !== true)) return defaultSettings.messagesOtherLoops;
+  return stored === "send" || stored === "never" ? stored : "draftForMe";
+}
+
 /** Falls back field by field, like the Swift decoder, so a partial or missing file still works. */
-export function loadSettings(path = join(supportDirectory(), "settings.json")): NodSettings {
-  if (!existsSync(path)) return { ...defaultSettings };
+export function loadSettings(
+  path = join(supportDirectory(), "settings.json"),
+  /** What an unreadable file means: a running session keeps the policy it had. */
+  unreadable: NodSettings = defaultSettings,
+  projectPath = process.env.NOD_PROJECT_PATH,
+): NodSettings {
+  const directory = dirname(path);
+  if (isHost(directory)) {
+    try {
+      const sent = JSON.parse(readFileSync(join(directory, "settings-from-mac.json"), "utf8")) as { nod?: Record<string, unknown>; copilotPermissions?: unknown };
+      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), sent.nod, sent.copilotPermissions);
+    } catch {
+      return unreadable === defaultSettings ? hostNodSettings(defaultSettings) : { ...unreadable };
+    }
+  }
+  return ownSettings(path, unreadable, projectPath);
+}
+
+function ownSettings(path: string, unreadable: NodSettings, projectPath: string | undefined): NodSettings {
+  if (!existsSync(path)) return { ...unreadable };
   let nod: Record<string, unknown> = {};
+  let copilotPermissions: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { nod?: unknown };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { nod?: unknown; copilotPermissions?: unknown };
+    copilotPermissions = parsed.copilotPermissions;
     if (parsed.nod && typeof parsed.nod === "object") nod = parsed.nod as Record<string, unknown>;
   } catch {
-    return { ...defaultSettings };
+    return unreadable === defaultSettings ? { ...unreadable, copilotAsksNothing: false } : { ...unreadable };
   }
   const pick = <T>(key: keyof NodSettings, valid: (value: unknown) => boolean): T =>
     (valid(nod[key]) ? nod[key] : defaultSettings[key]) as T;
   const oneOf = (...values: string[]) => (value: unknown) => typeof value === "string" && values.includes(value);
   const isString = (value: unknown) => typeof value === "string";
+  const isList = (value: unknown) => Array.isArray(value) && value.every(isString);
+  const projectAllowlists = pick<Record<string, string[]>>("projectAllowlists", (v) => typeof v === "object" && v !== null && Object.values(v).every(isList));
+  const forProject = (projectPath && Object.hasOwn(projectAllowlists, projectPath) && projectAllowlists[projectPath]) || [];
+  const plainEngine = pick<NodEngineKind>("engine", isEngineKind);
+  // Releases up to 0.1.93 reset every setting on an `engine` they do not know, so a newer one has a key of its own.
+  const engine = isEngineKind(nod.engineID) ? nod.engineID : plainEngine;
+  const choicesByEngine = readChoices(nod, plainEngine);
   return {
-    engine: pick("engine", oneOf("claude", "copilot")),
-    modelsByLoopType: pick("modelsByLoopType", (v) => typeof v === "object" && v !== null && !Array.isArray(v)),
-    compositeChildModel: isString(nod.compositeChildModel) ? (nod.compositeChildModel as string) : undefined,
-    goalEvaluatorModel: isString(nod.goalEvaluatorModel) ? (nod.goalEvaluatorModel as string) : undefined,
+    engine,
+    loopEngine: isEngineKind(nod.loopEngineID) ? nod.loopEngineID : plainEngine,
+    ...(choicesByEngine[engine] ?? { modelsByLoopType: {} }),
+    choicesByEngine,
     shell: pick("shell", oneOf("always", "ask", "never")),
     network: pick("network", oneOf("always", "ask", "never")),
-    editsInWorktree: pick("editsInWorktree", oneOf("reviewHunks", "auto")),
+    // A policy from a newer build may be stricter than any here, so it reads as the strict one.
+    editsInWorktree: nod.editsInWorktree == null || nod.editsInWorktree === "auto" ? "auto" : "reviewHunks",
     editsOutsideWorktree: pick("editsOutsideWorktree", oneOf("always", "ask", "never")),
-    messagesOtherLoops: pick("messagesOtherLoops", oneOf("draftForMe", "send", "never")),
-    shellAllowlist: pick("shellAllowlist", (v) => Array.isArray(v) && v.every(isString)),
+    messagesOtherLoops: messagePolicy(nod),
+    shellAllowlist: [...pick<string[]>("shellAllowlist", isList), ...forProject],
+    projectAllowlists,
     spendCapUSD: pick("spendCapUSD", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
-    disabledMCPServers: pick("disabledMCPServers", (v) => Array.isArray(v) && v.every(isString)),
+    tokenCap: pick("tokenCap", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
+    disabledMCPServers: pick("disabledMCPServers", isList),
+    copilotAsksNothing: copilotPermissions == null || isYOLO(copilotPermissions),
   };
 }

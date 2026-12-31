@@ -79,7 +79,7 @@ enum ActivityFeed {
       // whose target has moved since being created are dated at all; the rest would all
       // claim the same instant and pile up at one end of the strip.
       let handoffs = entry.graph.edges.compactMap { edge -> ActivityEvent? in
-        guard edge.fired, edge.fireCount > 0,
+        guard edge.fired, edge.fireCount > 0, edge.spawnRefusal == nil,
           let source = entry.graph.nodes[id: edge.from],
           let target = entry.graph.nodes[id: edge.to]
         else { return nil }

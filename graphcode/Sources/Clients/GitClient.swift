@@ -20,8 +20,17 @@ struct GitClient: Sendable {
   /// git answers in seconds. Sizes come one at a time from `worktreeSizeBytes`, after
   /// the rows are already on screen.
   var inspectWorktrees: @Sendable (_ repositoryPath: String) async throws -> [WorktreeInspection]
+  /// The same, but asks git only about worktrees that `kept` does not know, by their path:
+  /// `git status` reads a whole worktree too.
+  var inspectWorktreesReusing:
+    @Sendable (_ repositoryPath: String, _ kept: [String: WorktreeGitFacts]) async throws
+      -> [WorktreeInspection] = { _, _ in [] }
   /// One worktree's on-disk size, for callers to stream in after the facts.
   var worktreeSizeBytes: @Sendable (_ worktreePath: String) async -> Int64?
+  /// The same, behind everything else that wants the disk or the processor.
+  var worktreeSizeBytesInBackground: @Sendable (_ worktreePath: String) async -> Int64? = { _ in
+    nil
+  }
   /// Removes a worktree and deletes its branch. A prunable entry (admin file, no
   /// directory) is pruned instead of removed. `force` is for a dirty tree the human
   /// explicitly confirmed losing — without it git refuses uncommitted files, which is
@@ -69,57 +78,22 @@ extension GitClient: DependencyKey {
       )
     },
     listWorktrees: { repositoryPath in
-      let output = try await run("git", ["-C", repositoryPath, "worktree", "list", "--porcelain"])
+      let output = try await look(["worktree", "list", "--porcelain"], in: repositoryPath)
       return parseWorktreeList(output, repositoryPath: repositoryPath)
     },
     removeWorktree: { worktree in
       _ = try await run(
         "git", ["-C", worktree.repositoryPath, "worktree", "remove", "--", worktree.worktreePath])
     },
-    inspectWorktrees: { repositoryPath in
-      let output = try await run("git", ["-C", repositoryPath, "worktree", "list", "--porcelain"])
-      let repoPath = resolvedPath(repositoryPath)
-      // Detached worktrees stay in: they have no branch for a loop to bind, but they
-      // own just as much disk. Their ref carries an empty branch, which is the signal
-      // downstream that there is no ref to delete.
-      let blocks = parseWorktreeBlocks(output)
-        .filter { resolvedPath($0.path) != repoPath }
-      let defaultBranch = await discoverDefaultBranch(repositoryPath)
-      let bases = await landingBases(defaultBranch, repositoryPath: repositoryPath)
-      // Concurrent, bounded: serial inspection scaled linearly with the backlog — the
-      // repositories that need the sweeper most were the ones it was slowest on. Six
-      // at a time keeps the process count civil (each inspection is up to three gits).
-      var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
-      await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
-        var next = 0
-        func submit() {
-          guard next < blocks.count else { return }
-          let index = next
-          let block = blocks[index]
-          next += 1
-          group.addTask {
-            let ref = WorktreeRef(
-              id: block.branch ?? block.path, repositoryPath: repositoryPath,
-              worktreePath: block.path, branch: block.branch ?? "")
-            let facts = await gitFacts(
-              for: block, defaultBranch: defaultBranch, bases: bases,
-              repositoryPath: repositoryPath)
-            return (index, WorktreeInspection(ref: ref, facts: facts))
-          }
-        }
-        for _ in 0..<min(6, blocks.count) { submit() }
-        for await result in group {
-          if let (index, inspection) = result { inspections[index] = inspection }
-          submit()
-        }
-      }
-      return inspections.compactMap { $0 }
-    },
+    inspectWorktrees: { try await inspect($0, reusing: [:]) },
+    inspectWorktreesReusing: { try await inspect($0, reusing: $1) },
     worktreeSizeBytes: { worktreePath in
-      (try? await run("du", ["-sk", worktreePath]))
-        .flatMap { $0.split(separator: "\t").first }
-        .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-        .map { $0 * 1024 }
+      (try? await run("du", ["-sk", worktreePath], endsWithItsTask: true)).flatMap(measuredBytes)
+    },
+    worktreeSizeBytesInBackground: { worktreePath in
+      (try? await run(
+        "/usr/sbin/taskpolicy", ["-b", "/usr/bin/du", "-sk", worktreePath], endsWithItsTask: true))
+        .flatMap(measuredBytes)
     },
     removeWorktreeAndBranch: { worktree, prunable, force in
       // The tip, recorded before anything is deleted: `branch -D` takes the branch's
@@ -128,8 +102,8 @@ extension GitClient: DependencyKey {
       let tip =
         worktree.branch.isEmpty
         ? nil
-        : (try? await run(
-          "git", ["-C", worktree.repositoryPath, "rev-parse", "refs/heads/\(worktree.branch)"]))?
+        : (try? await look(
+          ["rev-parse", "refs/heads/\(worktree.branch)"], in: worktree.repositoryPath))?
           .trimmingCharacters(in: .whitespacesAndNewlines)
 
       if prunable {
@@ -159,6 +133,62 @@ extension GitClient: DependencyKey {
       runClone(url: url, destination: destination, branch: branch, depth: depth)
     }
   )
+}
+
+private func inspect(
+  _ repositoryPath: String, reusing kept: [String: WorktreeGitFacts]
+) async throws -> [WorktreeInspection] {
+  let output = try await look(["worktree", "list", "--porcelain"], in: repositoryPath)
+  let repoPath = resolvedPath(repositoryPath)
+  // Detached worktrees stay in: they have no branch for a loop to bind, but they
+  // own just as much disk. Their ref carries an empty branch, which is the signal
+  // downstream that there is no ref to delete.
+  let blocks = parseWorktreeBlocks(output)
+    .filter { resolvedPath($0.path) != repoPath }
+  let defaultBranch = await discoverDefaultBranch(repositoryPath)
+  let bases = await landingBases(defaultBranch, repositoryPath: repositoryPath)
+  // Concurrent, bounded: serial inspection scaled linearly with the backlog — the
+  // repositories that need the sweeper most were the ones it was slowest on. Six
+  // at a time keeps the process count civil (each inspection is up to three gits).
+  var inspections = [WorktreeInspection?](repeating: nil, count: blocks.count)
+  await withTaskGroup(of: (Int, WorktreeInspection)?.self) { group in
+    var next = 0
+    func submit() {
+      guard next < blocks.count else { return }
+      let index = next
+      let block = blocks[index]
+      next += 1
+      group.addTask {
+        let ref = WorktreeRef(
+          id: block.branch ?? block.path, repositoryPath: repositoryPath,
+          worktreePath: block.path, branch: block.branch ?? "")
+        if let kept = kept[block.path]?.stillHolding(prunable: block.prunable, locked: block.locked)
+        {
+          return (index, WorktreeInspection(ref: ref, facts: kept))
+        }
+        let facts = await gitFacts(
+          for: block, defaultBranch: defaultBranch, bases: bases,
+          repositoryPath: repositoryPath)
+        return (index, WorktreeInspection(ref: ref, facts: facts))
+      }
+    }
+    for _ in 0..<min(6, blocks.count) { submit() }
+    for await result in group {
+      if let (index, inspection) = result { inspections[index] = inspection }
+      submit()
+    }
+  }
+  return inspections.compactMap { $0 }
+}
+
+extension WorktreeGitFacts {
+  /// The list of worktrees says for free whether one is locked or gone.
+  func stillHolding(prunable isGone: Bool, locked: Bool) -> WorktreeGitFacts? {
+    guard prunable == isGone else { return nil }
+    var facts = self
+    facts.locked = locked
+    return facts
+  }
 }
 
 extension GitClient {
@@ -415,8 +445,8 @@ private func appendRemovedBranchRecord(branch: String, tip: String, path: String
 /// The branch `landed` is measured against: `origin/HEAD` when the remote declares one,
 /// then a local `main`/`master`, then whatever the primary checkout is on.
 private func discoverDefaultBranch(_ repositoryPath: String) async -> String {
-  if let head = try? await run(
-    "git", ["-C", repositoryPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+  if let head = try? await look(
+    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], in: repositoryPath)
   {
     let name = head.trimmingCharacters(in: .whitespacesAndNewlines)
     if let slash = name.firstIndex(of: "/") {
@@ -425,14 +455,14 @@ private func discoverDefaultBranch(_ repositoryPath: String) async -> String {
   }
   for candidate in ["main", "master"]
   where
-    (try? await run(
-      "git", ["-C", repositoryPath, "rev-parse", "--verify", "--quiet", "refs/heads/\(candidate)"]))
+    (try? await look(
+      ["rev-parse", "--verify", "--quiet", "refs/heads/\(candidate)"], in: repositoryPath))
     != nil
   {
     return candidate
   }
   let current =
-    (try? await run("git", ["-C", repositoryPath, "symbolic-ref", "--short", "HEAD"])) ?? "main"
+    (try? await look(["symbolic-ref", "--short", "HEAD"], in: repositoryPath)) ?? "main"
   return current.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
@@ -440,7 +470,7 @@ private func discoverDefaultBranch(_ repositoryPath: String) async -> String {
 /// inspection rather than per worktree.
 private func landingBases(_ defaultBranch: String, repositoryPath: String) async -> [String] {
   func tip(_ ref: String) async -> String? {
-    try? await run("git", ["-C", repositoryPath, "rev-parse", "--verify", "--quiet", ref])
+    try? await look(["rev-parse", "--verify", "--quiet", ref], in: repositoryPath)
   }
   return WorktreeLanding.bases(
     defaultBranch: defaultBranch,
@@ -464,7 +494,7 @@ private func gitFacts(
   let landing =
     await tip.asyncFlatMap { tip in
       await WorktreeLanding.reading(tip: tip, bases: bases) { arguments in
-        try? await run("git", ["-C", repositoryPath] + arguments)
+        try? await look(arguments, in: repositoryPath)
       }
     } ?? WorktreeLandedReading(commitsNotLanded: 1, squashLanded: false)
   let commitsNotLanded = landing.commitsNotLanded
@@ -475,10 +505,10 @@ private func gitFacts(
       squashLanded: landing.squashLanded, dirtyFileCount: 0,
       pushed: true, prunable: true, locked: block.locked)
   }
-  let status = try? await run("git", ["-C", block.path, "status", "--porcelain"])
+  let status = try? await run(
+    "/bin/sh", GitLook.arguments(["status", "--porcelain"], in: block.path))
   let dirtyFileCount = status.map { $0.split(separator: "\n").count } ?? 1
-  let ahead = try? await run(
-    "git", ["-C", block.path, "rev-list", "--count", "@{upstream}..HEAD"])
+  let ahead = try? await look(["rev-list", "--count", "@{upstream}..HEAD"], in: block.path)
   let pushed =
     ahead.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } == 0
   let hasSubmodules = await worktreeHasInitializedSubmodules(block.path)
@@ -500,7 +530,8 @@ private func worktreeHasInitializedSubmodules(_ worktreePath: String) async -> B
     FileManager.default.fileExists(
       atPath: (worktreePath as NSString).appendingPathComponent(".gitmodules"))
   else { return false }
-  let status = try? await run("git", ["-C", worktreePath, "submodule", "status"])
+  let status = try? await run(
+    "/bin/sh", GitLook.arguments(["submodule", "status"], in: worktreePath))
   return status?.split(separator: "\n").contains { !$0.hasPrefix("-") } ?? false
 }
 
@@ -511,6 +542,10 @@ extension Optional {
     guard let self else { return nil }
     return await transform(self)
   }
+}
+
+private func look(_ arguments: [String], in folder: String) async throws -> String {
+  try await run("git", GitLook.plain(arguments, in: folder), environment: GitLook.environment)
 }
 
 /// Runs a command and returns its standard output.
@@ -534,9 +569,16 @@ extension Optional {
 /// that had already exited. The handler is installed before `run()` so the exit can't
 /// be missed, and it resumes a continuation from Foundation's own background queue —
 /// nothing anywhere blocks.
+///
+/// `endsWithItsTask` is only for commands that change nothing: a `git worktree add` that is
+/// ended halfway leaves its half behind.
 @discardableResult
-private func run(_ executable: String, _ arguments: [String]) async throws -> String {
+private func run(
+  _ executable: String, _ arguments: [String], environment: [String: String] = [:],
+  endsWithItsTask: Bool = false
+) async throws -> String {
   let process = Process()
+  process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
   process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   process.arguments = [executable] + arguments
 
@@ -553,10 +595,15 @@ private func run(_ executable: String, _ arguments: [String]) async throws -> St
 
   try process.run()
 
-  async let outputData = drain(stdout)
-  async let errorData = drain(stderr)
-  let output = String(bytes: await outputData, encoding: .utf8) ?? ""
-  let errorOutput = String(bytes: await errorData, encoding: .utf8) ?? ""
+  let (outputBytes, errorBytes) = await withTaskCancellationHandler {
+    async let outputData = drain(stdout)
+    async let errorData = drain(stderr)
+    return (await outputData, await errorData)
+  } onCancel: {
+    if endsWithItsTask { process.terminate() }
+  }
+  let output = String(bytes: outputBytes, encoding: .utf8) ?? ""
+  let errorOutput = String(bytes: errorBytes, encoding: .utf8) ?? ""
 
   var status: Int32 = -1
   for await exitStatus in exited { status = exitStatus }
@@ -569,6 +616,12 @@ private func run(_ executable: String, _ arguments: [String]) async throws -> St
     )
   }
   return output
+}
+
+func measuredBytes(_ output: String) -> Int64? {
+  output.split(separator: "\t").first
+    .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+    .map { $0 * 1024 }
 }
 
 /// Reads a pipe to EOF without occupying a thread while it waits.

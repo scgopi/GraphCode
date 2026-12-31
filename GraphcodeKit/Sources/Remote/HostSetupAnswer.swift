@@ -54,6 +54,15 @@ public enum HostRefusal: Equatable, Sendable {
   case foreignDaemon(pid: String)
   case foreignService
 
+  /// Nothing a person would do for GraphCode changes it, unlike a full disk or a missing tool.
+  var isForGood: Bool {
+    switch self {
+    case .notLinux, .unsupportedMachine, .glibcMissing, .glibcTooOld: return true
+    case .missingTools, .homeNotWritable, .diskFull, .zmxBroken, .foreignDaemon, .foreignService:
+      return false
+    }
+  }
+
   public var explanation: String {
     switch self {
     case .notLinux(let system):

@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, relative } from "node:path";
+import { askIDs } from "./askIDs";
 import { applyHunk, hunkHeader, hunks, hunkStats, type Hunk } from "./diff";
+import type { EditedFile, FileEdit } from "./engine";
 import type { EventLog } from "./eventLog";
 import { realPath } from "./permissions";
 import type { NodHunkDecision } from "./protocol";
@@ -11,6 +13,8 @@ export interface StagedHunk {
   hunk: Hunk;
   turn: number;
   autoAccepted: boolean;
+  /** The edit made the file. */
+  isNew: boolean;
   state: "pending" | "accepted" | "rejected" | "commented";
   note?: string;
 }
@@ -39,7 +43,7 @@ export interface EditOutcome {
 export class HunkStager {
   private staged = new Map<string, StagedHunk>();
   private waiters = new Map<string, () => void>();
-  private nextID = 1;
+  private readonly nextID = askIDs();
 
   private readonly worktree: string;
 
@@ -59,19 +63,29 @@ export class HunkStager {
    * hunk has a decision — at once in auto mode.
    */
   async stageEdit(file: string, after: string, turn: number, auto: boolean): Promise<EditOutcome> {
-    const before = readOr(file);
-    const staged = hunks(before, after).map((hunk) => this.stage(file, hunk, turn, auto));
+    return this.stageEdits([{ path: file, after }], turn, auto);
+  }
+
+  /** One edit in several files: the agent's tool writes all of them or, when any part was refused, none. */
+  async stageEdits(edits: FileEdit[], turn: number, auto: boolean): Promise<EditOutcome> {
+    const perFile = edits.map(({ path, after }) => ({
+      path,
+      isDeleted: after === undefined,
+      staged: hunks(readOr(path), after ?? "").map((hunk) => this.stage(path, hunk, turn, auto, !existsSync(path))),
+    }));
+    const staged = perFile.flatMap((file) => file.staged);
     if (auto) return { allAccepted: true, hunks: staged, feedback: "" };
     await Promise.all(staged.map((h) => this.decided(h.id)));
     const result = outcome(staged, this.worktree);
-    if (!result.allAccepted) {
-      // Applied to the file as it is now, so a human's edit made meanwhile survives.
-      const current = readOr(file);
-      let text = current;
-      for (const h of staged.filter((h) => h.state === "accepted")) text = applyHunk(text, h.hunk);
-      if (text !== current) writeFile(file, text);
-    }
+    if (!result.allAccepted) for (const file of perFile) writeAccepted(file);
     return result;
+  }
+
+  /** Edits already on disk. They can be taken back like any other of the turn. */
+  recordEdits(edits: EditedFile[], turn: number): void {
+    for (const { path, before, after } of edits) {
+      for (const hunk of hunks(before ?? "", after ?? "")) this.stage(path, hunk, turn, true, before === undefined);
+    }
   }
 
   pending(): StagedHunk[] {
@@ -127,13 +141,37 @@ export class HunkStager {
     if (late) this.onLateDecision?.(h);
   }
 
-  private stage(file: string, hunk: Hunk, turn: number, auto: boolean): StagedHunk {
+  /** Takes back everything a turn wrote, or nothing when one of the files has changed since. */
+  undoTurn(turn: number): string[] {
+    const landed = [...this.staged.values()].filter((h) => h.turn === turn && h.state === "accepted");
+    const texts = new Map<string, string>();
+    for (const h of [...landed].reverse()) {
+      try {
+        texts.set(h.file, applyHunk(texts.get(h.file) ?? readFileSync(h.file, "utf8"), h.hunk, true));
+      } catch {
+        throw new Error(`${basename(h.file)} has changed since, so nothing was undone.`);
+      }
+    }
+    for (const [file, text] of texts) {
+      if (text === "" && landed.some((h) => h.file === file && h.isNew)) rmSync(file);
+      else writeFile(file, text);
+    }
+    for (const h of landed) {
+      h.state = "rejected";
+      this.log.append({ type: "hunkResolved", hunkID: h.id, decision: "reject" });
+    }
+    this.closeTurn(turn);
+    return [...texts.keys()].map((file) => relative(this.worktree, realPath(file)));
+  }
+
+  private stage(file: string, hunk: Hunk, turn: number, auto: boolean, isNew: boolean): StagedHunk {
     const staged: StagedHunk = {
-      id: `h${this.nextID++}`,
+      id: this.nextID("h"),
       file,
       hunk,
       turn,
       autoAccepted: auto,
+      isNew,
       state: auto ? "accepted" : "pending",
     };
     this.staged.set(staged.id, staged);
@@ -156,6 +194,16 @@ export class HunkStager {
     if (this.staged.get(id)?.state !== "pending") return Promise.resolve();
     return new Promise((resolve) => this.waiters.set(id, resolve));
   }
+}
+
+function writeAccepted({ path, isDeleted, staged }: { path: string; isDeleted: boolean; staged: StagedHunk[] }): void {
+  // Applied to the file as it is now, so a human's edit made meanwhile survives.
+  const current = readOr(path);
+  let text = current;
+  for (const h of staged.filter((h) => h.state === "accepted")) text = applyHunk(text, h.hunk);
+  if (text === current) return;
+  if (text === "" && isDeleted) rmSync(path);
+  else writeFile(path, text);
 }
 
 function outcome(staged: StagedHunk[], worktree: string): EditOutcome {

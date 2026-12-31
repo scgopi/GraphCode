@@ -60,8 +60,9 @@ deleted later.
 - They can be faked. Reports carry no ID and no sign-in, so anyone can send made-up ones.
 - They can be too low. When a connection breaks before the server's answer arrives, GraphCode
   does not send that report again, because it might be counted twice.
-- Loops that were imported or moved are not counted, and neither are Quick Chats. Loops of a
-  project that runs on its own Linux host are not counted, and GraphCode for Windows sends nothing.
+- Loops that were imported or moved are not counted, and neither are Quick Chats. Nor are the
+  workers a composite gets anew when the template it follows has changed. Loops of a project that
+  runs on its own Linux host are not counted, and GraphCode for Windows sends nothing.
 
 The code is public:
 [the app](https://github.com/scgopi/GraphCode/tree/main/graphcode/Sources/Features/Usage) and

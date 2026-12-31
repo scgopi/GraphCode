@@ -5,9 +5,9 @@
 #
 #   scripts/package.sh [out-dir] [bun-target]     e.g. scripts/package.sh dist bun-darwin-arm64
 #
-# SIGN_IDENTITY set: signs graphcode-nod and the Copilot runtime with the hardened runtime and
+# SIGN_IDENTITY set: signs graphcode-nod with the hardened runtime and
 # packaging/entitlements.plist — a compiled Bun binary needs JIT entitlements under the
-# hardened runtime. Claude Code keeps Anthropic's own signature.
+# hardened runtime. The engines' runtimes keep their vendors' signatures (check-vendors.sh).
 set -eu
 cd "$(dirname "$0")/.."
 out=${1:-dist}
@@ -16,16 +16,27 @@ platform=$(echo "$target" | sed 's/^bun-//')
 
 bun install --frozen-lockfile
 mkdir -p "$out"
-bun build src/main.ts --compile --minify --target="$target" --outfile "$out/graphcode-nod"
+# package.json's build keeps Bun from reading .env and bunfig.toml in the folder Nod starts in: the project.
+bun run build --minify --target="$target" --outfile "$out/graphcode-nod"
 
 runtime="node_modules/@github/copilot-sdk-$platform/prebuilds/$platform"
 cp "$runtime/copilot-runtime" "$runtime/runtime.node" "$out/"
+# The runtime starts its own ripgrep for grep and glob, from this place beside itself. The package
+# can hold other processors' too.
+rg="ripgrep/bin/$platform"
+mkdir -p "$out/$rg"
+cp "node_modules/@github/copilot-sdk-$platform/$rg/rg" "$out/$rg/"
 cp "node_modules/@anthropic-ai/claude-agent-sdk-$platform/claude" "$out/"
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
-  for binary in "$out/graphcode-nod" "$out/copilot-runtime" "$out/runtime.node"; do
-    codesign --force --options runtime --timestamp --entitlements packaging/entitlements.plist \
-      --sign "$SIGN_IDENTITY" "$binary"
-  done
+  codesign --force --options runtime --timestamp --entitlements packaging/entitlements.plist \
+    --sign "$SIGN_IDENTITY" "$out/graphcode-nod"
+fi
+case $platform in
+  darwin-*) sh scripts/check-vendors.sh "$out" ;;
+esac
+if [ "$platform" = "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/x64/')" ]; then
+  sh scripts/check-program.sh "$out/graphcode-nod"
+  BUN_BE_BUN=1 "$out/graphcode-nod" scripts/check-search.ts "$out/graphcode-nod"
 fi
 ls -l "$out"

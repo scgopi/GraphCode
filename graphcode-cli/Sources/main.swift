@@ -192,6 +192,18 @@ func awaitBundle(
   return box.bundle
 }
 
+func nodModels(_ wish: NodWish?, in projectPath: String?) throws -> NodModelAnswer {
+  phase = "waiting for the list of models"
+  framesSent += 1
+  switch try exchange.ask(.nodModels(projectPath: projectPath, wish: wish)) {
+  case .refused(let reason): fail(GraphcodeCommand.describeModelRefusal(reason))
+  case .unknown(let reason): fail(reason, code: ExitCode.ambiguous)
+  case .done:
+    guard let models = exchange.nodModels else { fail("graphcoded did not name its models") }
+    return models
+  }
+}
+
 func fetchMailbox(_ projectPath: String, _ query: MailboxQuery) throws -> Mailbox {
   phase = "waiting for the mailbox answer"
   guard let mailbox = try ask(.mailbox(projectPath: projectPath, query: query)).mailbox else {
@@ -250,7 +262,12 @@ do {
       if let line = hostLine(for: opened.project.path) { print("  \(line)") }
     }
 
-  case .createNode(let projectPath, let draft, let into):
+  case .listModels(let projectPath, let json):
+    if let projectPath { try openProject(projectPath) }
+    let models = try nodModels(nil, in: projectPath)
+    print(json ? GraphcodeCommand.renderJSON(models) : GraphcodeCommand.render(models))
+
+  case .createNode(let projectPath, let draft, let into, let wish):
     // A loop that fans work out into more loops is the origin of them, and the graph
     // should show that rather than five entry points that appeared from nowhere. `zmx`
     // injects `ZMX_SESSION` into every session it starts and graphcode names sessions
@@ -261,8 +278,18 @@ do {
     attributed.createdBy =
       SurfaceRef.nodeID(
         fromZmxSessionName: ProcessInfo.processInfo.environment["ZMX_SESSION"] ?? "")
+    var warnings = GraphcodeCommand.createWarnings(for: attributed)
+    if let wish {
+      try openProject(projectPath)
+      let models = try nodModels(wish, in: projectPath)
+      if let refusal = models.refusal { fail("node creation refused: \(refusal)") }
+      guard let pick = models.pick else { fail("graphcoded named no model") }
+      attributed.nodPick = pick
+      attributed.modelTier = nil
+      warnings += models.warnings.map { "graphcode: \($0)" }
+    }
     // On stderr so stdout stays the rendered graph a script may be parsing.
-    for warning in GraphcodeCommand.createWarnings(for: attributed) {
+    for warning in warnings {
       FileHandle.standardError.write(Data("\(warning)\n".utf8))
     }
     // Named a composite, and the very same command is addressed at its sub-graph
@@ -282,7 +309,13 @@ do {
     try runAndPrintGraph(projectPath: projectPath, .stopNode(nodeID))
 
   case .restartNode(let projectPath, let nodeID):
-    try runAndPrintGraph(projectPath: projectPath, .restartNode(nodeID))
+    let before = try openProject(projectPath)
+    if let after = try carryOut(.restartNode(nodeID), in: projectPath) {
+      print(GraphcodeCommand.render(after, mailroomReader: mailroomReader))
+      if let note = GraphcodeCommand.restartNote(nodeID, before: before, after: after) {
+        print(note)
+      }
+    }
 
   case .openNode(let projectPath, let nodeID, let how):
     guard let opened = try openProject(projectPath) else { fail("\(projectPath) was not shown") }

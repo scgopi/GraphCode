@@ -89,6 +89,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
   /// a human can pin it per node (docs/06-ux-terminals.md#node-configuration-panel), and
   /// the absence of a pin is meaningfully different from a pin that happens to match.
   public var modelTier: ModelTier?
+  /// Nod's exact model, picked in the new-loop form. It wins over the tier.
+  public var nodPick: NodPick?
   public var worktreeBinding: WorktreeRef?
   /// A `.composite` node's own graph — "a proactive node is the orchestrator running a
   /// graph inside a graph" (docs/05-orchestrator.md#responsibilities item 6). The
@@ -203,6 +205,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
   /// Set when the daemon stopped this loop because its backend's CLI is not on the
   /// launch shell's PATH; cleared by the restart that follows the fix.
   public var launchFailure: LaunchFailure?
+  /// Set while the daemon still tries to bring back a session that ends right after each start.
+  public var startTrouble: LaunchFailure?
   /// How the loop resolved; `nil` while it is unresolved, and for loops resolved before
   /// the field existed.
   public var resolution: LoopResolution?
@@ -230,6 +234,7 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     goal: GoalSpec? = nil,
     backend: CLISessionBackendKind = .claudeCode,
     modelTier: ModelTier? = nil,
+    nodPick: NodPick? = nil,
     worktreeBinding: WorktreeRef? = nil,
     subGraph: LoopGraph? = nil,
     pilotState: PilotState = .notPiloted,
@@ -263,6 +268,7 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     self.goal = goal
     self.backend = backend
     self.modelTier = modelTier
+    self.nodPick = nodPick
     self.worktreeBinding = worktreeBinding
     self.subGraph = subGraph
     self.pilotState = pilotState
@@ -606,7 +612,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     case summary, sessionTitle, awaitingTitleUntil, board, heartbeatIntervalSeconds, stallReason
     case attachments
     case createdFromTemplateID, templateFollow, sessionRestarts, launchFailure, resolution
-    case pendingCompletion, goalSetAt, lineage
+    case startTrouble
+    case pendingCompletion, goalSetAt, lineage, nodPick
   }
 
   /// Hand-written for the same reason `LoopEdge`'s is: `ProjectPersistence.loadGraph`
@@ -669,12 +676,14 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
       ?? decoder.legacyMailroomValue(MailroomWatch.self, "artifactoryWatch")
     stallReason = try container.decodeIfPresent(String.self, forKey: .stallReason)
     launchFailure = try container.decodeIfPresent(LaunchFailure.self, forKey: .launchFailure)
+    startTrouble = try? container.decodeIfPresent(LaunchFailure.self, forKey: .startTrouble)
     // `try?`: a basis added by a newer daemon must cost an older app the label, not the
     // whole graph — a client cannot skip a frame it fails to decode.
     resolution = try? container.decodeIfPresent(LoopResolution.self, forKey: .resolution)
     pendingCompletion =
       try? container.decodeIfPresent(LoopResolution.self, forKey: .pendingCompletion)
     goalSetAt = try? container.decodeIfPresent(Date.self, forKey: .goalSetAt)
+    nodPick = try? container.decodeIfPresent(NodPick.self, forKey: .nodPick)
     lineage = try? container.decodeIfPresent(LoopLineage.self, forKey: .lineage)
     state = try container.decodeIfPresent(LoopState.self, forKey: .state) ?? .idle
     createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
