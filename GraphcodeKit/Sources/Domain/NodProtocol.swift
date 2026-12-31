@@ -831,10 +831,13 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
   public var isLineOnly: Bool?
   /// The person put it away in this chat, and can take that back.
   public var isPutAway: Bool?
+  /// With `didNotStart`: it was not tried this time.
+  public var didHangLastTime: Bool?
 
   public init(
     id: String, name: String? = nil, host: String? = nil, from: String? = nil, state: State,
-    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil
+    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil,
+    didHangLastTime: Bool? = nil
   ) {
     self.id = id
     self.name = name
@@ -844,6 +847,7 @@ public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
     self.pageHost = pageHost
     self.isLineOnly = isLineOnly
     self.isPutAway = isPutAway
+    self.didHangLastTime = didHangLastTime
   }
 }
 

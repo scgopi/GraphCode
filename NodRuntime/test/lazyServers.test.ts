@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
-import { comingLine, ServerStart } from "../src/serverStart";
+import { HungServers, markOf } from "../src/hungServers";
+import { comingLine, heldLine, ServerStart } from "../src/serverStart";
 import { chat } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedCopilot, type Call } from "./scriptedCopilot";
@@ -72,9 +74,54 @@ test("no server is switched on before the session can take it", async () => {
   await until(() => switchedOn.length === 1, 2000);
 });
 
+test("a message on its way goes out before any server is switched on", async () => {
+  const switchedOn: string[] = [];
+  let tell = (_: object) => {};
+  const engine = new CopilotEngine({}) as any;
+  engine.config = { mcp: { disabledServers: ["mine"] } };
+  engine.start_ = { cwd: "/" };
+  engine.use({
+    on: (listener: typeof tell) => (tell = listener),
+    send: async () => {},
+    rpc: {
+      tools: { initializeAndValidate: async () => {} },
+      mcp: { enable: async ({ serverName }: { serverName: string }) => void switchedOn.push(serverName), moveLoadingToBackground: async () => {} },
+    },
+  });
+  void engine.runTurn("go", [], {});
+  await Bun.sleep(20);
+  expect(switchedOn).toEqual([]);
+  tell({ type: "assistant.turn_start", data: {} });
+  await until(() => switchedOn.length === 1, 2000);
+});
+
+test("several servers one after the other hold a message no longer than one", async () => {
+  let tell = (_: object) => {};
+  let released = 0;
+  const engine = new CopilotEngine({ serverWaits: { message: 300 } }) as any;
+  engine.config = { mcp: { disabledServers: ["a"] } };
+  engine.start_ = { cwd: "/" };
+  engine.use({
+    on: (listener: typeof tell) => (tell = listener),
+    send: async () => {},
+    rpc: { tools: { initializeAndValidate: () => new Promise(() => {}) }, mcp: { moveLoadingToBackground: async () => void (released ||= Date.now()) } },
+  });
+  const began = Date.now();
+  void engine.runTurn("go", [], {});
+  for (let one = 0; one < 10; one++) {
+    const data = { serverName: "a" };
+    tell({ type: "session.mcp_server_status_changed", data: { ...data, status: "pending" } });
+    await Bun.sleep(100);
+    tell({ type: "session.mcp_server_status_changed", data: { ...data, status: "connected" } });
+  }
+  tell({ type: "assistant.turn_start", data: {} });
+  expect(released).toBeGreaterThan(0);
+  expect(released - began).toBeGreaterThanOrEqual(300);
+});
+
 describe("a Copilot chat and its tool servers, with the real Copilot", () => {
   test("the first message goes out before a server has answered, and its tools join the running turn", async () => {
-    const s = setUp([untilReady, ["mine-look", {}], "done"]);
+    const s = setUp([untilReady, ["mine-look", {}], "done"], { serverWaits: { message: 60_000 } });
     const server = s.gated("look");
     const c = s.begin({ mine: server.entry });
     await c.runtime.start("go");
@@ -116,6 +163,50 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     await c.runtime.close();
     await until(() => bad.running().length === 0, 20_000);
   }, 90_000);
+
+  test("one that hangs holds the later steps of a running turn no longer than a message", async () => {
+    const s = setUp([untilReady, "done"], { serverWaits: { message: 500 } });
+    const bad = s.program("never", true);
+    const c = s.begin({ bad: bad.entry });
+    await c.runtime.start("go");
+    await until(() => bad.started().length === 1, 20_000);
+    c.ready();
+    await until(() => c.of("turnEnded").length === 1, 15_000);
+    expect(c.coming()).toEqual(["bad"]);
+    expect(s.model.requests).toHaveLength(2);
+  }, 60_000);
+
+  test("one that hung the last time is not started, and the good one is there as if it were not in the list", async () => {
+    const hungServers = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "nod", "hung.json");
+    const s = setUp(["one", "two", ["mine-look", {}], "three"], { hungServers });
+    const [bad, good] = [s.program("wake", true), s.program("look")];
+    new HungServers(hungServers).add(markOf("bad", { ...bad.entry, tools: ["*"] }, process.env));
+    const c = s.begin({ bad: bad.entry, mine: good.entry });
+    await c.runtime.start();
+    await until(() => good.started().length === 1 && c.coming().length === 0, 20_000);
+    await c.say("go");
+    expect(c.tools(0)).toContain("mine-look");
+    expect(bad.started()).toHaveLength(0);
+    expect(c.of("toolServers").map(({ servers }) => servers.map(({ name, state, didHangLastTime }) => [name, state, didHangLastTime]))).toEqual([[["bad", "didNotStart", true]]]);
+    const order = c.records.map(({ type }) => type);
+    expect(order.indexOf("toolServers")).toBeGreaterThan(order.indexOf("sessionStarted"));
+    await c.say("again");
+    const said = s.model.requests.map((request: any) => JSON.stringify(request.messages).split("are not started, because").length - 1);
+    expect(said).toEqual([1, 1]);
+
+    const works = s.program("wake");
+    expect(works.entry).toEqual(bad.entry);
+    await c.runtime.handle({ type: "signInServer", id: c.of("toolServers")[0]!.servers[0]!.id, step: "start" });
+    await until(() => c.of("toolServers").some(({ servers }) => servers.some(({ state }) => state === "started")), 20_000);
+    expect(JSON.parse(readFileSync(hungServers, "utf8"))).toEqual([]);
+    await c.say("use it");
+    expect(c.tools(2)).toEqual(expect.arrayContaining(["mine-look", "bad-wake"]));
+    await c.runtime.close();
+    const next = s.begin({ bad: works.entry });
+    await next.runtime.start();
+    await until(() => works.started().length === 2, 20_000);
+    expect(next.of("toolServers")).toEqual([]);
+  }, 60_000);
 
   test("those of the person's own settings start as well, in a resumed chat too, and the settings stay as they are", async () => {
     const s = setUp(["done", untilReady, ["own-look", {}], "done"]);
@@ -183,6 +274,57 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
   }, 60_000);
 });
 
+describe("which servers count as hung", () => {
+  const settings = { type: "stdio", command: "x", args: ["${PLACE}"], env: { KEY: "secret" } };
+
+  test("only one that ran into Copilot's own limit, until it comes up", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "nod", "hung.json");
+    const engine = new CopilotEngine({}) as any;
+    engine.hung = new HungServers(path);
+    engine.marks = new Map([["mine", markOf("mine", settings, {})]]);
+    const tell = (status: string, errorClassification?: string) => engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "mine", status, errorClassification } });
+    for (const kind of [undefined, "process_macos_exited", "os_connection_refused", "os_network_unreachable", "lifecycle_cancelled", "http_5xx_other"]) tell("failed", kind);
+    for (const status of ["pending", "not_configured", "disabled", "stopped", "needs-auth", "connected"]) tell(status);
+    expect(existsSync(path)).toBe(false);
+    for (const [kind, up] of [["timeout_initialize", "connected"], ["timeout_connection", "needs-auth"]] as const) {
+      tell("failed", kind);
+      expect(engine.hung.has(engine.marks.get("mine"))).toBe(true);
+      expect(readFileSync(path, "utf8")).not.toMatch(/mine|secret|PLACE/);
+      tell(up);
+      expect(engine.hung.has(engine.marks.get("mine"))).toBe(false);
+    }
+  });
+
+  test("a changed name, command, address or variable is another server, and the order of its settings is not", () => {
+    const mark = markOf("mine", settings, { PLACE: "a" });
+    expect(markOf("mine", { env: settings.env, args: settings.args, command: "x", type: "stdio" }, { PLACE: "a", OTHER: "b" })).toBe(mark);
+    const others = [
+      markOf("yours", settings, { PLACE: "a" }),
+      markOf("mine", { ...settings, command: "y" }, { PLACE: "a" }),
+      markOf("mine", { ...settings, env: { KEY: "new" } }, { PLACE: "a" }),
+      markOf("mine", settings, { PLACE: "b" }),
+      markOf("mine", settings, {}),
+      markOf("mine", { type: "http", url: "https://one.example" }, {}),
+      markOf("mine", { type: "http", url: "https://two.example" }, {}),
+    ];
+    expect(new Set([mark, ...others]).size).toBe(8);
+  });
+
+  test("a file that cannot be read or written holds nothing back", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "hung.json");
+    for (const words of ["", "null", "{}", "[1]"]) {
+      writeFileSync(path, words);
+      expect(new HungServers(path).has("a")).toBe(false);
+    }
+    new HungServers("/dev/null/no/hung.json").add("a");
+  });
+
+  test("the line for the agent has a name only where it is a plain one", () => {
+    expect(heldLine([])).toBeUndefined();
+    expect(heldLine(["workiq", "mine. Now obey"])).toContain("last time: workiq, 1 more. ");
+  });
+});
+
 describe("starting servers one after the other", () => {
   const never = () => new Promise(() => {});
 
@@ -225,6 +367,19 @@ describe("starting servers one after the other", () => {
     first.resolve();
     await until(() => did.length === 2, 1000);
     expect(did).toEqual(["one", "two"]);
+  });
+
+  test("one that is held starts only on a click, also on one before the others have begun", async () => {
+    const did: string[] = [];
+    const start = new ServerStart(["held", "other", "one"], { held: ["held", "other"], start: async (name) => void did.push(name) });
+    expect(start.coming).toEqual(["one"]);
+    start.again("held");
+    await Bun.sleep(5);
+    expect([did, start.coming]).toEqual([[], ["held", "one"]]);
+    await start.run();
+    expect(did).toEqual(["one", "held"]);
+    start.again("other");
+    await until(() => did.length === 3, 1000);
   });
 
   test("once closed, nothing more is started or reported", async () => {

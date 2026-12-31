@@ -204,6 +204,8 @@ export interface Engine {
   onProblem?: (message: string) => void;
   /** Set by the runtime: the tool servers that are on their way or need a sign-in. */
   onToolServers?: (servers: NodToolServer[]) => void;
+  /** Those of a session that has just begun, for what was said before its `sessionStarted` counts for the one before. */
+  readonly toolServersNow?: NodToolServer[];
   /** What the person chose for one of them. */
   signInServer?(id: string, step: NodSignInStep): void;
   start(options: EngineStart): Promise<EngineSession>;

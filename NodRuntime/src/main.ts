@@ -120,7 +120,7 @@ export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions =
     return make(options);
   }
   if (kind === "copilot") {
-    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin" });
+    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin", hungServers: join(supportDirectory(), "nod", "copilot-hung-servers.json") });
   }
   return new ClaudeEngine({
     apiKey: anthropicAPIKey(),

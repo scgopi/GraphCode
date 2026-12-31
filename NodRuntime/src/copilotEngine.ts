@@ -31,7 +31,8 @@ import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
-import { comingLine, ServerStart } from "./serverStart";
+import { HungServers, markOf } from "./hungServers";
+import { comingLine, heldLine, ServerStart } from "./serverStart";
 import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
 import { summarizeResult } from "./tools";
 
@@ -46,6 +47,8 @@ interface ActiveTurn {
   unheard: string[];
   /** Copilot works on the message. */
   isOut: boolean;
+  /** Since when the next step may start: since the message, or since the last tool of the step before. */
+  waitsSince?: number;
   out: ReturnType<typeof Promise.withResolvers<void>>;
   resolve: (result: TurnResult) => void;
 }
@@ -76,6 +79,8 @@ export interface CopilotEngineOptions {
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverWaits?: { message?: number; start?: number };
+  /** Where it is kept which tool servers hung. Without it each one starts by itself. */
+  hungServers?: string;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
   signInWaits?: ToolServersOptions["waits"];
@@ -115,10 +120,16 @@ export class CopilotEngine implements Engine {
   private answered: string[] = [];
   /** Servers Copilot started by itself that have not answered yet. */
   private readonly strays = new Set<string>();
+  /** Since when each server is starting. */
+  private readonly pending = new Map<string, number>();
   /** Keyed by the very object the SDK hands to `onPermissionRequest`, so that no verdict can count for another request. */
   private verdicts = new WeakMap<object, ProviderVerdict>();
   private config: SessionOptionsBase = {};
   private starting?: ServerStart;
+  private hung?: HungServers;
+  private marks = new Map<string, string>();
+  /** Servers that were not started, until the agent has heard of it. */
+  private untold: string[] = [];
   /** Which server a tool belongs to, by the name the model calls it. */
   private servers = new Map<string, string>();
   private toolServers?: ToolServers;
@@ -137,7 +148,11 @@ export class CopilotEngine implements Engine {
     const client = this.client ?? this.makeClient(start.cwd);
     if (!this.client) await client.start();
     this.client = client;
+    this.hung = this.options.hungServers ? new HungServers(this.options.hungServers) : undefined;
     const mcpServers = copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} });
+    const startable = await serversToStart(client, start.cwd, mcpServers);
+    const env = this.options.env?.() ?? process.env;
+    this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env)]));
     const config: SessionOptionsBase = {
       model: start.model,
       workingDirectory: start.cwd,
@@ -161,13 +176,13 @@ export class CopilotEngine implements Engine {
       mcp: {
         servers: mcpServers,
         // Copilot holds a message until every server has answered, so they are switched on beside it.
-        disabledServers: await serversToStart(client, start.cwd, Object.keys(mcpServers)),
+        disabledServers: Object.keys(startable),
         oauthTokenStorage: this.options.keepsSignIns ? "persistent" : "in-memory",
       },
       // The person's own hook files, which Copilot no longer looks for by itself; they can forbid a command.
       hooks: { ...asBefore.hooks, directories: [copilotHome(this.options.env?.())], handlers: {
         onUserPromptSubmitted: () => {
-          const additionalContext = comingLine(this.serversComing);
+          const additionalContext = [comingLine(this.serversComing), heldLine(this.untold.splice(0))].filter(Boolean).join("\n\n");
           return additionalContext ? { additionalContext } : undefined;
         },
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
@@ -202,7 +217,10 @@ export class CopilotEngine implements Engine {
       source: (name) => this.sourceOf(session, name),
       open: this.options.openPage ?? openInBrowser,
       report: (servers) => this.onToolServers?.(servers),
-      start: (name) => this.starting?.again(name),
+      start: (name) => {
+        this.untold = this.untold.filter((one) => one !== name);
+        this.starting?.again(name);
+      },
       isClosed: !this.options.keepsSignIns || this.start_?.isUnattended === true,
       isUnattended: this.start_?.isUnattended === true,
       putAway: this.start_?.putAwayServers ?? this.putAwayServers,
@@ -216,7 +234,11 @@ export class CopilotEngine implements Engine {
     const names = this.config.mcp?.disabledServers;
     if (!names?.length) return;
     const { mcp, tools } = session.rpc;
+    const held = names.filter((name) => this.hung?.has(this.marks.get(name) ?? ""));
+    this.untold = [...held];
+    for (const name of held) this.toolServers.hold(name);
     const starting = new ServerStart([...names], {
+      held,
       start: (serverName) => mcp.enable({ serverName }),
       gaveUp: (name) => this.toolServers?.didNotStart(name),
       limit: this.options.serverWaits?.start,
@@ -227,15 +249,17 @@ export class CopilotEngine implements Engine {
   }
 
   /**
-   * Copilot holds a message until a server that is starting has answered, and lets go only of one it already
-   * has. One of ours gets a moment, for without it the turn goes without its tools; one that Copilot started
-   * by itself gets none.
+   * Copilot holds a message, and each further step of a turn, until a server that is starting has answered,
+   * and lets go only of what it already has. Until that server has answered or failed, what is let go has the
+   * tools of no server, so one of ours gets a moment; one that Copilot started by itself gets none.
    */
   private async letGo(): Promise<void> {
     const { turn, session } = this;
-    const patience = Date.now() + (this.options.serverWaits?.message ?? 5000);
-    while (turn && this.turn === turn && this.session === session && !turn.isOut) {
-      if (this.strays.size > 0 || !this.starting || Date.now() > patience) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
+    const patience = this.options.serverWaits?.message ?? 4000;
+    while (turn && this.turn === turn && this.session === session) {
+      const { waitsSince } = turn;
+      const isLate = (since?: number) => since !== undefined && Date.now() - since > patience;
+      if (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -248,6 +272,10 @@ export class CopilotEngine implements Engine {
   /** Tool servers whose tools may still come by themselves. */
   get serversComing(): string[] {
     return this.starting?.coming ?? [];
+  }
+
+  get toolServersNow(): NodToolServer[] {
+    return this.toolServers?.now() ?? [];
   }
 
   signInServer(id: string, step: NodSignInStep): void {
@@ -353,7 +381,7 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, out: Promise.withResolvers(), resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), resolve };
       this.turn = turn;
       const send = () =>
         void session
@@ -435,7 +463,7 @@ export class CopilotEngine implements Engine {
       model: model || this.model || undefined,
       workingDirectory: cwd,
       ...asBefore,
-      mcp: { disabledServers: await serversToStart(client, cwd, []) },
+      mcp: { disabledServers: Object.keys(await serversToStart(client, cwd, {})) },
       tools: { ...asBefore.tools, availableTools: [] },
       permissions: { onRequest: () => ({ kind: "reject" }) },
     });
@@ -545,14 +573,22 @@ export class CopilotEngine implements Engine {
         const { serverName, status } = event.data;
         this.starting?.heard(serverName, status);
         this.toolServers?.heard(serverName, status);
+        const mark = this.marks.get(serverName);
+        if (mark && status === "failed" && outOfTime.has(event.data.errorClassification ?? "")) this.hung?.add(mark);
+        if (mark && (status === "connected" || status === "needs-auth")) this.hung?.remove(mark);
         // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
+        if (status !== "pending") this.pending.delete(serverName);
+        else if (!this.pending.has(serverName)) this.pending.set(serverName, Date.now());
         if (status === "pending" && !this.starting?.has(serverName)) this.strays.add(serverName);
         else this.strays.delete(serverName);
         return;
       }
       case "assistant.turn_start":
-        if (turn) turn.isOut = true;
-        turn?.out.resolve();
+        if (turn) {
+          turn.isOut = true;
+          turn.waitsSince = undefined;
+          turn.out.resolve();
+        }
         return;
       case "permission.requested":
         this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
@@ -613,7 +649,10 @@ export class CopilotEngine implements Engine {
           this.injected.splice(this.injected.indexOf(note), 1);
         }
         // After a refused or a failed tool no hook comes.
-        if (this.tools.size === 0) this.sayMeanwhile();
+        if (this.tools.size === 0) {
+          if (turn) turn.waitsSince = Date.now();
+          this.sayMeanwhile();
+        }
         turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
         return;
       }
@@ -667,7 +706,7 @@ export class CopilotEngine implements Engine {
  * The servers Copilot would start by itself: those Nod mounts and those of the person's own settings. One that is
  * switched off there is left out, and is Copilot's to handle.
  */
-async function serversToStart(client: CopilotClient, cwd: string, mounted: string[]): Promise<string[]> {
+async function serversToStart(client: CopilotClient, cwd: string, mounted: object): Promise<Record<string, unknown>> {
   try {
     const [{ servers: own }, { servers: found }, { settings }] = await Promise.all([
       client.rpc.mcp.config.list(),
@@ -676,12 +715,12 @@ async function serversToStart(client: CopilotClient, cwd: string, mounted: strin
     ]);
     // What is found leaves out a name that is switched off and comes only from the project.
     const named = settings.disabledMcpServers?.value ?? [];
-    if (!Array.isArray(named)) return [];
+    if (!Array.isArray(named)) return {};
     const off = new Set([...named, ...found.filter((one) => !one.enabled).map(({ name }) => name)]);
-    return [...new Set([...mounted, ...Object.keys(own)])].filter((name) => !off.has(name));
+    return Object.fromEntries(Object.entries({ ...own, ...mounted }).filter(([name]) => !off.has(name)));
   } catch {
     // Copilot knows which ones the person switched off, so it starts them itself, and the chat opens after them.
-    return [];
+    return {};
   }
 }
 
@@ -728,6 +767,8 @@ function plannedEdits(request: PermissionRequest): FileEdit[] {
   ]);
 }
 
+/** How Copilot says that a server did not answer within its 60 seconds. */
+const outOfTime = new Set(["timeout_initialize", "timeout_connection"]);
 const shellTools = new Set(["bash", "powershell"]);
 const everyCommand = "Every command is looked at before it runs";
 const refusedByHook = `Denied by user via preToolUse hook prompt: ${everyCommand}. The user provided the following feedback: `;

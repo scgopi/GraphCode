@@ -478,6 +478,7 @@ export class NodRuntime {
       log.append({ type: "failure", kind: "engineError", message: "The provider no longer has the conversation of this chat, so Nod started a new one and told it what was said here." });
     }
     this.sayOptions();
+    this.sayFirstToolServers();
     if (this.options.resume) this.sayQueue();
     void this.settleLevel();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -916,6 +917,7 @@ export class NodRuntime {
     if (session.isNew) this.instructions = this.instructionsNow;
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, ...(this.options.successor ? { renews: true } : {}), instructions: this.instructions });
     this.sayOptions();
+    this.sayFirstToolServers();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
   }
@@ -1910,6 +1912,11 @@ export class NodRuntime {
         (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined),
       ),
     });
+  }
+
+  private sayFirstToolServers(): void {
+    const servers = this.options.engine.toolServersNow;
+    if (servers?.length) this.sayToolServers(servers);
   }
 
   private sayToolServers(servers: NodToolServer[]): void {
