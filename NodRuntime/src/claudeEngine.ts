@@ -31,6 +31,9 @@ const HELPER_TOOLS = new Set(["Agent", "Task"]);
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const MOST_CONTEXT = 1_000_000;
+/** Haiku 5.5 holds more, but over 100,000 tokens each one costs five times as much, and nobody picked that. */
+const HAIKU_CONTEXT = 200_000;
+const windowOf = (model: string, window: number) => (/haiku/.test(model) ? Math.min(window, HAIKU_CONTEXT) : window);
 interface Spent {
   input: number;
   output: number;
@@ -259,7 +262,7 @@ export class ClaudeEngine implements Engine {
         UserPromptSubmit: [{ hooks: [this.serversLine] }],
       },
       // Else Claude Code shortens a chat near 400,000 tokens, whatever its model holds, and says nothing of it.
-      settings: { autoCompactWindow: MOST_CONTEXT },
+      settings: { autoCompactWindow: MOST_CONTEXT, modelSettings: { "claude-haiku-5-5": { autoCompactWindow: HAIKU_CONTEXT } } },
       settingsDelivery: "initialize",
       // Else the first message waits until every server has answered, or 30 seconds, and a helper can take the whole chat along.
       env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0", CLAUDE_CODE_FORK_SUBAGENT: "0" },
@@ -392,7 +395,7 @@ export class ClaudeEngine implements Engine {
 
   private async readWindow(): Promise<void> {
     const { window = 0 } = (await this.askContext()) ?? {};
-    if (window > 0) this.contextWindow = window;
+    if (window > 0) this.contextWindow = windowOf(this.model, window);
   }
 
   /** What is left after shortening is otherwise only known with the next answer. */
@@ -668,7 +671,7 @@ export class ClaudeEngine implements Engine {
       }
       case "result": {
         // Helpers may run on a smaller model, and are in this list as well.
-        this.contextWindow = message.modelUsage?.[this.model]?.contextWindow || this.contextWindow;
+        this.contextWindow = windowOf(this.model, message.modelUsage?.[this.model]?.contextWindow || this.contextWindow);
         this.takeTotals(totalsOf(message.total_cost_usd, message.modelUsage));
         turn?.callbacks.usage(this.usageReport());
         if (turn && message.subtype !== "success" && !turn.interrupted) {

@@ -84,6 +84,20 @@ describe("how full a Claude chat is", () => {
     expect(summaries()).toBe(1);
   });
 
+  test.each(["from the start", "chosen later"])("stays at 200,000 tokens with Haiku, %s", async (when) => {
+    let input = 100;
+    const { c, summaries } = await claude(when === "chosen later" ? "sonnet" : "haiku", () => ({ say: "ok", tokens: { input } }));
+    await c.say("MAIN one");
+    if (when === "chosen later") await c.runtime.handle({ type: "setModel", model: "haiku" });
+    input = 150_000;
+    await c.say("MAIN two");
+    expect(used(c).at(-1)).toBeCloseTo(0.75, 2);
+    expect(summaries()).toBe(0);
+    input = 170_000;
+    await c.say("MAIN three");
+    expect(summaries()).toBe(1);
+  });
+
   test("is right at once after it was shortened", async () => {
     const { c, summaries } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 194_000 } }));
     await c.say("MAIN one");
