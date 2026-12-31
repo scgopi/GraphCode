@@ -38,4 +38,34 @@ struct ChildSignalsTests {
     process.executableURL = URL(fileURLWithPath: "/nowhere/program")
     #expect(throws: (any Error).self) { try process.runWithOpenSignals() }
   }
+
+  /// Counts instead of dying, so that a missing protection is a red test and not a dead host.
+  nonisolated(unsafe) private static var brokenPipes: sig_atomic_t = 0
+
+  @Test(arguments: [(0, "SUCCEEDED"), (3, "FAILED")] as [(Int32, String)])
+  func inputForAChildThatHasEndedRaisesNoSignal(code: Int32, word: String) async throws {
+    Self.brokenPipes = 0
+    let before = signal(SIGPIPE) { _ in ChildSignalsTests.brokenPipes += 1 }
+    defer { signal(SIGPIPE, before) }
+    let result = try await FoundationProcessRunner().run(
+      ProcessRequest(
+        executable: URL(fileURLWithPath: "/bin/sh"),
+        arguments: ["-c", "exec 0<&-; echo \(word); exit \(code)"],
+        standardInput: Data(count: 3_000_000)),
+      timeout: .seconds(20))
+    #expect(result.exitCode == code)
+    #expect(String(decoding: result.standardOutput, as: UTF8.self) == word + "\n")
+    #expect(Self.brokenPipes == 0)
+  }
+
+  @Test func aChildDoesNotInheritAnIgnoredBrokenPipe() async throws {
+    let before = signal(SIGPIPE, SIG_IGN)
+    defer { signal(SIGPIPE, before) }
+    let result = try await FoundationProcessRunner().run(
+      ProcessRequest(
+        executable: URL(fileURLWithPath: "/usr/bin/perl"),
+        arguments: ["-e", "print $SIG{PIPE} // 'DEFAULT'"]),
+      timeout: .seconds(20))
+    #expect(String(decoding: result.standardOutput, as: UTF8.self) == "DEFAULT")
+  }
 }
