@@ -11,9 +11,12 @@ interface Tokens {
 /** Dollars for a million tokens, from Anthropic's list; Haiku 5.5 costs five times as much for a prompt over 100,000 tokens. */
 const prices: [RegExp, Tokens][] = [
   [/haiku-4-5/, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 }],
+  // For a prompt of at most 100,000 tokens.
   [/haiku-5-5/, { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }],
   [/sonnet-5-[56]/, { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 }],
   [/fable-5-2/, { input: 8, cacheRead: 0.2, cacheWrite: 10, output: 40 }],
+  // The judge of Claude Code.
+  [/sonnet-5$/, { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 }],
   [/opus-5-[56]/, { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 }],
 ];
 
@@ -42,6 +45,12 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       if (!price) throw new Error(`no price for ${body.model}`);
       const rate = /haiku-5-5/.test(body.model) && tokens.input + tokens.cacheRead + tokens.cacheWrite > 100_000 ? 5 : 1;
       for (const kind of Object.keys(price) as (keyof Tokens)[]) billed += (tokens[kind] * price[kind] * rate) / 1_000_000;
+      // Claude Code's own judge asks for its answer in one piece.
+      if (!body.stream) {
+        const said = "say" in step ? step.say : "";
+        const stop = (body.stop_sequences ?? []).find((word: string) => said.includes(word)) ?? null;
+        return Response.json({ id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: stop ? said.slice(0, said.indexOf(stop)) : said }], stop_reason: stop ? "stop_sequence" : "end_turn", stop_sequence: stop, usage: { input_tokens: tokens.input, output_tokens: tokens.output, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite } });
+      }
       const blocks: [object, object[]][] =
         isCut ? [[{ type: "text", text: "" }, [{ type: "text_delta", text: step.cut }]]]
         : "say" in step
@@ -63,6 +72,9 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
   });
   return { url: `http://127.0.0.1:${server.port}`, requests, keys, billed: () => billed, stop: () => void server.stop(true) };
 }
+
+/** Whether Claude Code asks its own judge about a step, and not the chat's model. */
+export const isJudge = ({ stream, tools }: any): boolean => !stream && !tools?.length;
 
 /** What the human's side of a request says, newest last, without what Claude Code adds. */
 export function humanWords(request: any): string[] {

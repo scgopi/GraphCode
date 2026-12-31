@@ -149,11 +149,12 @@ struct NodChatGPTTests {
 
   @Test(arguments: [
     (NodEngine.copilotSDK, "Copilot"), (.codex, "Codex"), (.antigravity, "Antigravity"),
+    (.claudeAgentSDK, "Claude"),
   ])
   func autoSaysWhoDecidesWhenToAsk(_ engine: NodEngine, _ name: String) {
-    #expect(
-      NodChatMode.auto.detail(on: engine) == "Works on its own, \(name) decides when to ask")
-    #expect(!NodChatMode.auto.detail(on: .claudeAgentSDK).contains("decides when to ask"))
+    let words = NodChatMode.auto.detail(on: engine)
+    #expect(words.hasPrefix("Works on its own, \(name) decides when to ask"))
+    #expect(words.contains("can cost a little extra on your key") == (engine == .claudeAgentSDK))
   }
 
   @Test func autoSaysThatCopilotAsksNothingOnlyWhereThatIsSo() {
@@ -182,14 +183,11 @@ struct NodChatGPTTests {
   }
 
   @Test func autoSaysThatItAsksWhereGraphCodesOwnFolderIs() {
-    for engine in [NodEngine.copilotSDK, .codex, .antigravity] {
+    for engine in [NodEngine.copilotSDK, .codex, .antigravity, .claudeAgentSDK] {
       let words = NodChatMode.auto.detail(
         on: engine, copilotAsksNothing: true, holdsOwnFolder: true)
       #expect(words == "Asks you in this folder, because GraphCode's own settings are in it")
     }
-    #expect(
-      NodChatMode.auto.detail(on: .claudeAgentSDK, holdsOwnFolder: true)
-        == NodChatMode.auto.detail(on: .claudeAgentSDK))
   }
 
   @Test func aProjectHoldsGraphCodesOwnFolder() throws {

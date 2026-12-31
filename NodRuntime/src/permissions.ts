@@ -43,6 +43,8 @@ export interface ProviderStep {
   mode?: Approvals;
   /** The provider decides after Nod: only what Nod refuses, or knows already, is settled here. */
   isUndecided?: boolean;
+  /** Not in this provider's Auto: with Nod's switch on Ask its own rules decide, and with it on Auto its list of allowed commands still counts. */
+  isNodsInAsk?: boolean;
 }
 
 export type GateVerdict =
@@ -165,7 +167,7 @@ export class PermissionGate {
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
       };
     }
-    if (provider) return this.followProvider(intent, provider, settings, shell);
+    if (provider && !(provider.isNodsInAsk && settings.editsInWorktree !== "auto")) return this.followProvider(intent, provider, settings, shell);
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -180,7 +182,7 @@ export class PermissionGate {
         return this.byPolicy(settings.editsOutsideWorktree, "editOutsideWorktree", intent.path,
           "Edits a file outside this loop's worktree.");
       case "shell": {
-        if (matchesAllowlist(intent.command, settings.shellAllowlist, { ...this.options, ...shell })) return { verdict: "allow" };
+        if (this.isListed(intent, settings, shell)) return { verdict: "allow" };
         const network = usesNetwork(intent.command);
         if (network) {
           if (settings.shell === "never") return deny("shell", intent.command);
@@ -190,7 +192,7 @@ export class PermissionGate {
         return this.byPolicy(settings.shell, "shell", intent.command, "Not in this project's allowlist.", shell);
       }
       case "fetch":
-        if (settings.network !== "never" && settings.shellAllowlist.includes(exactly(intent.url))) return { verdict: "allow" };
+        if (this.isListed(intent, settings, shell)) return { verdict: "allow" };
         return this.byPolicy(settings.network, "network", intent.url, "Fetches a URL.", { isAddress: true });
       case "mcp":
         // graphcode's own tools apply messagesOtherLoops themselves, as drafts or refusals.
@@ -201,6 +203,11 @@ export class PermissionGate {
         if (settings.messagesOtherLoops === "never") return deny("messageLoop", intent.subject);
         return this.ask("messageLoop", intent.subject, "Sends a message to another loop.");
     }
+  }
+
+  private isListed(intent: ToolIntent, { shellAllowlist, network }: NodSettings, shell: ShellState): boolean {
+    if (intent.kind === "shell") return matchesAllowlist(intent.command, shellAllowlist, { ...this.options, ...shell });
+    return intent.kind === "fetch" && network !== "never" && shellAllowlist.includes(exactly(intent.url));
   }
 
   private controlsWhatRuns(path: string): boolean {
@@ -214,7 +221,7 @@ export class PermissionGate {
    * is the person's, for exactly this command or this one tool. The provider hears of it as one yes after the
    * other, so that plan mode and "never" still count.
    */
-  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided, isAllowed }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
+  private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided, isAllowed, isNodsInAsk }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
     const whyPerson = typeof needsPerson === "string" ? needsPerson : ORGANISATION;
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
@@ -250,6 +257,7 @@ export class PermissionGate {
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
       return { verdict: "allow" };
     };
+    if (isNodsInAsk && this.isListed(intent, settings, shell)) return { verdict: "allow" };
     switch (intent.kind) {
       case "read":
         if (!needsPerson && (isFree || answer?.decision !== "ask")) return { verdict: "allow" };
