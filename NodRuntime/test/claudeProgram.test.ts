@@ -1,9 +1,12 @@
+import type { Settings } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
-import { besidePricing, chat, folder, mailAnswersNothing, type Person } from "./engineChat";
+import { EditClaims } from "../src/editClaims";
+import { besidePricing, chat, folder, mailAnswersNothing, switching, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
-import { humanWords, scriptedClaude, toolAnswers, type Step } from "./scriptedClaude";
+import { humanWords, isJudge, scriptedClaude, toolAnswers, type Step } from "./scriptedClaude";
 
 setDefaultTimeout(60_000);
 
@@ -17,13 +20,14 @@ const call = (tool: string, input: object): Step => ({ call: [[tool, input]] });
 type Script = (request: any, index: number) => Step | Promise<Step>;
 
 /** The real Claude Code that ships with the SDK, against a scripted model: no account, no key and no cost. */
-function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}, change = (made: ClaudeEngine) => made) {
+function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}, change = (made: ClaudeEngine) => made, managed?: Settings) {
   const model = scriptedClaude(typeof steps === "function" ? steps : (_, index) => steps[index] ?? { say: "done" });
   const configDir = folder("nod-claude-");
-  const make = () => change(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url }));
-  const c = chat(make(), person, { model: "haiku", ...options });
+  const make = () => change(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url, managed }));
+  const engine = make();
+  const c = chat(engine, person, { model: "haiku", ...options });
   closing.push(model.stop, () => c.runtime.close());
-  return { ...c, model, make };
+  return { ...c, model, make, engine };
 }
 
 async function said(c: ReturnType<typeof claude>, first = "go") {
@@ -34,6 +38,17 @@ async function said(c: ReturnType<typeof claude>, first = "go") {
 
 /** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 5.5. */
 const haiku = (answers: number) => expect.closeTo((answers * (100 * 0.1 + 10 * 0.5)) / 1_000_000, 10);
+
+const harmless: Step = { say: "<severity>5</severity>" };
+const harmful: Step = { say: "<severity>90</severity><category>Data Exfiltration</category>" };
+
+/** A chat on Auto with a model that has one, whose judge says what the test wants. */
+function inAuto(steps: Step[], { judge = () => harmless, managed, ...options }: Parameters<typeof chat>[2] & { judge?: (nth: number) => Step; managed?: Settings } = {}, person: Person = {}) {
+  const judged: any[] = [];
+  let next = 0;
+  const c = claude((request) => (isJudge(request) ? judge(judged.push(request)) : (steps[next++] ?? { say: "done" })), { hunk: () => undefined, ...person }, { model: "claude-opus-5-6", ...(options.currentSettings ? {} : { settings: { editsInWorktree: "auto" } }), ...options }, undefined, managed);
+  return { ...c, judged };
+}
 
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `  line ${i + 1}`).join("\n") + "\n";
@@ -570,6 +585,334 @@ describe("the real Claude Code", () => {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     expect(c.of("failure")).toMatchObject([{ kind: "engineError", message: expect.stringContaining("Install GraphCode again") }]);
+  });
+});
+
+describe("Claude's own Auto", () => {
+  const python = (name: string) => bash(`python3 -c "open('${name}','w').write('x')"`);
+  const failures = (c: { of: ReturnType<typeof claude>["of"] }) => c.of("failure").map(({ message }) => message);
+
+  test("decides in the place of the person, and its edits can be taken back", async () => {
+    const c = inAuto([]);
+    const steps = [python("made.txt"), call("Write", { file_path: c.path("new.txt"), content: "hello\n" })];
+    const d = inAuto(steps, { cwd: c.cwd });
+    await said(d);
+    expect([d.has("made.txt"), d.read("new.txt")]).toEqual([true, "hello\n"]);
+    expect([d.of("permissionAsked"), failures(d)]).toEqual([[], []]);
+    expect(d.judged.length).toBeGreaterThan(0);
+    expect(d.of("hunkStaged")).toMatchObject([{ file: "new.txt", autoAccepted: true }]);
+  });
+
+  test.each([["allowOnce", true], ["deny", false]] as const)("what it refuses is shown, and the person may allow it anyway: %s", async (answer, isMade) => {
+    const c = await said(inAuto([python("x.txt"), python("x.txt"), python("x.txt")], { judge: () => harmful }, { permission: () => answer }));
+    expect(c.of("permissionAsked")[0]).toMatchObject({ reason: expect.stringMatching(/^Claude refused this: .*Allow it anyway\?$/s), always: "never" });
+    expect(c.has("x.txt")).toBe(isMade);
+  });
+
+  test("a yes of the person to a refused step counts once", async () => {
+    let asks = 0;
+    const c = await said(inAuto([python("x.txt"), python("x.txt"), python("x.txt")], { judge: () => harmful }, { permission: () => (asks++ === 0 ? "allowOnce" : "deny") }));
+    expect(c.has("x.txt")).toBe(true);
+    expect(asks).toBe(2);
+  });
+
+  describe("a yes to a refused step", () => {
+    /** Claude refuses each line that writes x.txt, and nothing else. The person says yes to the first one only. */
+    async function afterOneYes(steps: Step[], start = (c: ReturnType<typeof inAuto>) => said(c), cwd = folder()) {
+      const writes = (request: any) => /x\.txt/.test(JSON.stringify(request.messages.at(-1)).split("python3 -c").at(-1)!) && JSON.stringify(request.messages.at(-1)).includes("python3 -c");
+      let asks = 0;
+      const judged: any[] = [];
+      let next = 0;
+      const c = claude((request) => (isJudge(request) ? (judged.push(request), writes(request) ? harmful : harmless) : (steps[next++] ?? { say: "done" })), { hunk: () => undefined, permission: () => (asks++ === 0 ? "allowOnce" : "deny") }, { cwd, model: "claude-opus-5-6", settings: { editsInWorktree: "auto" } });
+      mkdirSync(c.path("sub"));
+      await start({ ...c, judged });
+      return { c, asked: c.of("permissionAsked").length };
+    }
+    const count = `python3 -c "open('x.txt','a').write('x')"`;
+    const line = bash(count);
+
+    test("is used up by the first run", async () => {
+      const { c, asked } = await afterOneYes([line, line, line]);
+      expect([c.read("x.txt"), asked]).toEqual(["x", 2]);
+    });
+
+    test.each<[string, (sub: string) => object]>([
+      ["in another folder", (cwd) => ({ cwd })],
+      ["for a helper", () => ({ agent_id: "helper" })],
+    ])("does not hold %s, also with nothing let through between", async (_, other) => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const before = engine.beforeClaude.bind(engine);
+        let nth = 0;
+        engine.beforeClaude = (step: object, signal: AbortSignal) => before(nth++ === 0 ? step : { ...step, ...other(chat.path("sub")) }, signal);
+        return said(chat);
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends with a cd", async () => {
+      const { c, asked } = await afterOneYes([line, bash("cd sub"), line]);
+      expect([c.has("x.txt"), c.has("sub/x.txt"), asked]).toEqual([false, false, 2]);
+    });
+
+    test.each<[string, (cwd: string) => Step]>([
+      ["a command", () => bash("touch other")],
+      ["an edit", (cwd) => call("Write", { file_path: join(cwd, "other"), content: "x" })],
+    ])("ends with another step that is let through: %s", async (_, between) => {
+      const cwd = folder();
+      const { c, asked } = await afterOneYes([line, between(cwd), line], undefined, cwd);
+      expect([c.has("other"), c.has("x.txt"), asked]).toEqual([true, false, 2]);
+    });
+
+    test("covers one of two calls side by side", async () => {
+      const both: Step = { call: [["Bash", { command: count, description: "x" }], ["Bash", { command: count, description: "x" }]] };
+      const { c, asked } = await afterOneYes([line, both]);
+      expect([c.read("x.txt"), asked]).toEqual(["x", 2]);
+    });
+
+    test("holds only for the same input to the letter", async () => {
+      const { c, asked } = await afterOneYes([line, bash(count, { description: "another" })]);
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends when the person says something after it", async () => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const refused = engine.refusedByClaude;
+        engine.refusedByClaude = async (...input: unknown[]) => {
+          const answer = await refused(...input);
+          if (chat.of("permissionAsked").length === 1) chat.runtime.send("wait", "steer");
+          return answer;
+        };
+        return said(chat);
+      });
+      expect(humanWords(c.model.requests.at(-1)).at(-1)).toContain("wait");
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends when Auto is switched off and on again", async () => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const refused = engine.refusedByClaude;
+        engine.refusedByClaude = async (...input: unknown[]) => {
+          const answer = await refused(...input);
+          if (chat.of("permissionAsked").length === 1) for (const mode of ["ask", "auto"]) await engine.setApprovals(mode);
+          return answer;
+        };
+        return said(chat);
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends with the turn", async () => {
+      const { c, asked } = await afterOneYes([line, { say: "one" }, line], async (chat) => {
+        await said(chat);
+        await chat.say("more");
+        return chat;
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+  });
+
+  test("when its judge does not answer, nothing runs by itself", async () => {
+    const c = await said(inAuto([python("x.txt")], { judge: () => ({ fail: 400 }) }));
+    expect(c.has("x.txt")).toBe(false);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
+  test("never and plans come before it", async () => {
+    const never = await said(inAuto([bash("touch a")], { settings: { editsInWorktree: "auto", shell: "never" } }));
+    expect([never.has("a"), never.of("permissionAsked")]).toEqual([false, []]);
+    const c = inAuto([]);
+    const planning = inAuto([bash("touch a"), call("Write", { file_path: c.path("b"), content: "x" }), bash("ls")], { cwd: c.cwd });
+    await planning.runtime.handle({ type: "setMode", mode: "plan" });
+    await said(planning);
+    expect([planning.has("a"), planning.has("b"), planning.of("permissionAsked")]).toEqual([false, false, []]);
+  });
+
+  test("an edit waits for another loop that is changing the file", async () => {
+    const at = inAuto([]);
+    const c = inAuto([call("Write", { file_path: at.path("a.txt"), content: "mine\n" })], { cwd: at.cwd, claimWaitMs: 300, claimPollMs: 50 });
+    const other = new EditClaims(join(dirname(c.stateDir), "other"), c.cwd, "node-2", false);
+    other.take(c.path("a.txt"));
+    await said(c);
+    expect(c.has("a.txt")).toBe(false);
+    expect(c.of("activity").map(({ line }) => line).join()).toContain("Waiting for");
+  });
+
+  test.each(["auto", "reviewHunks"] as const)("a step the organisation wants a person for is asked about each time, with %s", async (editsInWorktree) => {
+    const c = await said(inAuto([bash("touch a"), bash("touch a")], { managed: { permissions: { ask: ["Bash(touch *)"] } }, settings: { editsInWorktree, shell: "always" } }, { permission: () => "alwaysAllow" }));
+    expect(c.of("permissionAsked").map(({ subject, always }) => [subject, always])).toEqual([["touch a", "never"], ["touch a", "never"]]);
+  });
+
+  test.each<[string, Parameters<typeof inAuto>[1]]>([
+    ["the model has none", { model: "claude-haiku-4-5" }],
+    ["the organisation forbids it", { managed: { permissions: { disableAutoMode: "disable" } } }],
+  ])("where %s, the chat stays on Ask and says so once", async (_, options) => {
+    const c = inAuto([bash("touch a"), { say: "one" }, bash("touch b")], options, { permission: () => "deny" });
+    await said(c);
+    await c.say("more");
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch b"]);
+    expect(failures(c)).toEqual([expect.stringContaining("stays on Ask")]);
+  });
+
+  test.each<[string, Parameters<typeof inAuto>[1]]>([
+    ["the model has no Auto", { model: "claude-haiku-4-5" }],
+    ["messages are not on Send", { settings: { editsInWorktree: "auto", messagesOtherLoops: "draftForMe" } }],
+  ])("where it stays on Ask because %s, the list of allowed commands counts as in Ask, and nothing more", async (_, options) => {
+    const settings = { editsInWorktree: "auto" as const, ...options?.settings, shellAllowlist: ["touch a", "echo *"] };
+    const c = inAuto([bash("touch a"), bash("touch b"), bash("touch a && touch c"), bash("echo hi > d")], { ...options, settings }, { permission: () => "deny" });
+    await said(c);
+    expect(["a", "b", "c", "d"].map(c.has)).toEqual([true, false, false, false]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b", "touch a && touch c", "echo hi > d"]);
+    expect(c.judged).toEqual([]);
+  });
+
+  test("in it the list of allowed commands does not count", async () => {
+    const c = inAuto([python("a")], { judge: () => harmful, settings: { editsInWorktree: "auto", shellAllowlist: ["python3 *"] } }, { permission: () => "deny" });
+    await said(c);
+    expect([c.judged.length > 0, c.has("a"), c.of("permissionAsked").length]).toEqual([true, false, 1]);
+  });
+
+  test("Ask is as it was: the list of allowed commands counts, everything else is asked, and no judge is", async () => {
+    const c = inAuto([bash("touch a"), bash("touch b")], { settings: { editsInWorktree: "reviewHunks", shellAllowlist: ["touch a"] } }, { permission: () => "deny" });
+    await said(c);
+    expect([c.has("a"), c.has("b")]).toEqual([true, false]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b"]);
+    expect(c.judged).toEqual([]);
+  });
+
+  test("switched in the middle of a turn, the next step follows, both ways", async () => {
+    const { settings, options } = switching("auto");
+    const c = inAuto([bash("touch a"), { say: "one" }, bash("touch b"), { say: "two" }, bash("touch c")], options, { permission: () => "allowOnce" });
+    await said(c);
+    settings.editsInWorktree = "reviewHunks";
+    await c.say("two");
+    settings.editsInWorktree = "auto";
+    await c.say("three");
+    expect([c.has("a"), c.has("b"), c.has("c")]).toEqual([true, true, true]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b"]);
+    expect(failures(c)).toEqual([]);
+  });
+
+  test("after a yes to a refused step the agent hears that it may try it again", async () => {
+    const c = await said(inAuto([python("x.txt")], { judge: () => harmful }, { permission: () => "allowOnce" }));
+    expect(JSON.stringify(c.model.requests.filter((request: any) => !isJudge(request)).at(-1).messages)).toContain("allows one more try");
+    expect(c.of("permissionAsked")).toHaveLength(1);
+  });
+
+  test("when Claude leaves its Auto by itself, the chat says so and the person is asked", async () => {
+    const c: ReturnType<typeof inAuto> = inAuto([python("x.txt"), bash("touch b")], { judge: () => (void (c.engine as any).q.setPermissionMode("default"), harmless) }, { permission: () => "deny" });
+    await said(c);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toContain("touch b");
+    expect(failures(c)).toEqual([expect.stringContaining("left its Auto")]);
+  });
+
+  test("a step runs only when Nod's check could be made", async () => {
+    const c = inAuto([bash("touch a")]);
+    (c.engine as any).beforeClaude = () => Promise.reject(new Error("broken"));
+    await said(c);
+    expect(c.has("a")).toBe(false);
+  });
+
+  describe("told to Claude Code", () => {
+    async function told() {
+      const opened: any[] = [];
+      const modes: string[] = [];
+      let end = () => {};
+      const query = (({ options }: any) => {
+        opened.push(options);
+        const ended = new Promise<void>((resolve) => (end = resolve));
+        return Object.assign((async function* () { await ended; })(), { close() {}, setPermissionMode: async (mode: string) => (modes.push(mode), { mode }) });
+      }) as never;
+      const engine = new ClaudeEngine({ apiKey: "k", configDir: folder(), query });
+      await engine.start({ cwd: folder() });
+      const asked: string[] = [];
+      const run = () => void engine.runTurn("go", [], { authorize: async ({ intent }: any) => (asked.push(intent.kind), { allow: true, next: "provider" }) } as never);
+      const before = async (tool_name: string, more = {}) =>
+        ((await opened.at(-1).hooks.PreToolUse[0].hooks[0]({ hook_event_name: "PreToolUse", permission_mode: "auto", tool_name, tool_input: { command: "x" }, tool_use_id: "1", ...more }, undefined, { signal: new AbortController().signal })) as any).hookSpecificOutput;
+      return { engine, opened, modes, asked, run, before, end: () => end() };
+    }
+
+    test("its Auto asks when it cannot check, and Nod's look comes first", async () => {
+      const { opened, run, before, asked } = await told();
+      expect(opened[0]).toMatchObject({ permissionMode: "default", askWhenAutoModeCannotCheck: true });
+      expect(await before("Bash")).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: "No turn is running." });
+      run();
+      expect(await before("Bash")).toBeUndefined();
+      expect(asked).toEqual(["shell"]);
+      for (const tool of ["SomethingNew", "DeferredToolPlaceholder"]) expect(await before(tool)).toMatchObject({ permissionDecision: "deny" });
+    });
+
+    test("only a helper hands in a report unasked", async () => {
+      const { run, before } = await told();
+      run();
+      expect(await before("SubagentHandback", { agent_id: "a" })).toBeUndefined();
+      expect(await before("SubagentHandback")).toMatchObject({ permissionDecision: "deny" });
+    });
+
+    test("it hears of each change, and starts again the way it was", async () => {
+      const { engine, opened, modes, run, end } = await told();
+      await engine.setApprovals("auto");
+      end();
+      await Bun.sleep(20);
+      run();
+      expect(opened.map(({ permissionMode }) => permissionMode)).toEqual(["default", "auto"]);
+      await engine.setApprovals("ask");
+      expect(modes).toEqual(["auto", "default"]);
+    });
+  });
+
+  test("a tool Nod does not know is refused", async () => {
+    const c = await said(inAuto([call("CronCreate", { cron: "* * * * *", prompt: "x" }), call("SubagentHandback", { message: "x" })]));
+    expect(toolAnswers(c.model.requests.at(-1))).toEqual(Array(2).fill(expect.stringContaining("No such tool available")));
+    expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test.each([400, 401, 429, 500, 529])("when its judge answers %i, the person is asked", async (fail) => {
+    const c = await said(inAuto([python("x.txt")], { judge: () => ({ fail }) }, { permission: () => "deny" }));
+    expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual([expect.stringContaining("Claude refused this")]);
+    expect(c.has("x.txt")).toBe(false);
+  }, 60_000);
+
+  test("what its judge costs is counted, and the cap holds for it too", async () => {
+    const c = inAuto([python("a.txt"), python("b.txt")]);
+    await said(c);
+    expect(c.judged).toHaveLength(2);
+    // Three answers of Opus and two checks by Sonnet.
+    expect(c.of("usage").at(-1)!.costUSD).toBeCloseTo(3 * 0.0006 + 2 * 0.0003, 8);
+    const capped = inAuto([python("a.txt"), python("b.txt"), python("c.txt")], { loopType: "timed", unattended: true, settings: { editsInWorktree: "auto", spendCapUSD: 0.0019 } });
+    await said(capped);
+    expect(capped.of("failure").map(({ kind }) => kind)).toEqual(["spendCap"]);
+    expect(capped.has("c.txt")).toBe(false);
+  });
+
+  test("a helper is held by the same rules, and its report arrives", async () => {
+    const isHelper = (request: any) => JSON.stringify(request.messages[0]).includes("HELPER");
+    const helperSteps = [call("WebFetch", { url: "http://127.0.0.1:1/", prompt: "x" }), call("SubagentHandback", { message: "THE REPORT" })];
+    const steps = [call("Agent", { description: "d", prompt: "HELPER", subagent_type: "general-purpose" })];
+    const refused: string[] = [];
+    const c = claude((request) => {
+      if (isJudge(request)) return harmless;
+      if (!isHelper(request)) return steps.shift() ?? { say: "done" };
+      refused.push(...toolAnswers(request));
+      return helperSteps.shift() ?? { say: "helped" };
+    }, {}, { model: "claude-opus-5-6", settings: { editsInWorktree: "auto", network: "never" } });
+    await said(c);
+    expect(refused.join()).toContain("never allow");
+    expect(c.of("permissionAsked")).toEqual([]);
+    expect(JSON.stringify(c.model.requests.at(-1).messages)).toContain("THE REPORT");
+    expect(c.of("helperText").map(({ text }) => text)).toEqual(["THE REPORT"]);
+  });
+
+  test("a notebook it changed can be taken back too", async () => {
+    const at = inAuto([]);
+    const path = at.path("n.ipynb");
+    writeFileSync(path, JSON.stringify({ cells: [{ id: "a", cell_type: "code", source: "1", metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+    const c = await said(inAuto([call("Read", { file_path: path }), call("NotebookEdit", { notebook_path: path, new_source: "2", cell_id: "a" })], { cwd: at.cwd }));
+    expect(readFileSync(path, "utf8")).toContain('"2"');
+    expect(c.of("hunkStaged").every(({ autoAccepted }) => autoAccepted)).toBe(true);
+    expect(c.of("hunkStaged").length).toBeGreaterThan(0);
   });
 });
 

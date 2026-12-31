@@ -110,7 +110,7 @@ struct NodModeMenu: View {
           detail: mode.detail(
             on: store.state.engine, copilotAsksNothing: copilotAsksNothing,
             holdsOwnFolder: holdsOwnFolder),
-          detailLines: 2,
+          detailLines: 3,
           isOn: mode == store.state.mode
         ) {
           store.send(.card(.modeChosen(mode)))

@@ -64,7 +64,7 @@ async function claudeOptions(cwd = folder()) {
     asked,
     before: async (tool: string, input = {}) =>
       ((await options!.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input } as never, undefined, { signal })) as any).hookSpecificOutput,
-    use: (tool: string, input = {}) => options!.canUseTool!(tool, input, { signal } as never),
+    use: (tool: string, input = {}) => options!.canUseTool!(tool, input, { signal, decisionReason: "GraphCode Nod reviews this tool call" } as never),
   };
 }
 
@@ -124,7 +124,7 @@ describe("Claude", () => {
     const { before, use, asked } = await claudeOptions();
     expect(await before("ReadMcpResourceTool")).toMatchObject({ permissionDecision: "ask" });
     await use("ReadMcpResourceTool", { server: "docs", uri: "x" });
-    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" } }]);
+    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" }, provider: { mode: "ask", isNodsInAsk: true } }]);
   });
 
   test("a helper gets no rules of its own", async () => {
