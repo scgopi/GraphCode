@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   CopilotClient,
+  ModelSwitchConfirmationRequiredError,
   RuntimeConnection,
   type CopilotClientOptions,
   type CopilotSession,
@@ -406,10 +407,18 @@ export class CopilotEngine implements Engine {
   }
 
   async setModel(model: string): Promise<void> {
+    const { model: before, isModelOpen } = this;
     this.model = model;
     this.isModelOpen = false;
-    const effort = this.effort && (await this.efforts())?.includes(this.effort) ? this.effort : undefined;
-    await this.session?.setModel(model, this.inference(effort));
+    try {
+      const effort = this.effort && (await this.efforts())?.includes(this.effort) ? this.effort : undefined;
+      await this.session?.setModel(model, this.inference(effort));
+    } catch (error) {
+      this.model = before;
+      this.isModelOpen = isModelOpen;
+      if (error instanceof ModelSwitchConfirmationRequiredError) throw new Error("This chat is too long for that model. Shorten it with /compact, then choose the model again.");
+      throw error;
+    }
   }
 
   /** A level goes to Copilot together with a model's name, which would make its own pick a choice. */
