@@ -187,10 +187,10 @@ export class CopilotEngine implements Engine {
           return additionalContext ? { additionalContext } : undefined;
         },
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
-        onPostToolUse: ({ sessionId, agentId, toolCallId }) => {
+        onPostToolUse: async ({ sessionId, agentId, toolCallId }) => {
           // A helper's tools come here as well, and nothing of this is for a helper.
           const isOwn = !agentId && sessionId === this.session?.sessionId;
-          if (isOwn && [...this.tools.keys()].every((id) => id === toolCallId)) this.sayMeanwhile();
+          if (isOwn && [...this.tools.keys()].every((id) => id === toolCallId)) await this.sayInTime();
           const note = [...this.answered.splice(0), isOwn ? this.turn?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
           if (!note) return undefined;
           this.injected.push(note);
@@ -514,13 +514,18 @@ export class CopilotEngine implements Engine {
     await this.client?.stop().catch(() => {});
   }
 
+  /** Before Copilot hears that its last tool is over: the next step begins at once, and a message sent then is a step late. */
+  private async sayInTime(): Promise<void> {
+    await Promise.race([this.sayMeanwhile(), new Promise((resolve) => setTimeout(resolve, 1000))]);
+  }
+
   /** Only once no tool runs: Copilot puts a command into the background when a message comes. */
-  private sayMeanwhile(): void {
+  private async sayMeanwhile(): Promise<void> {
     const { turn, session } = this;
     const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
     if (!turn || !session || !prompt) return;
     turn.unheard.push(prompt);
-    void session.send({ prompt, mode: "immediate" }).catch(() => {
+    await session.send({ prompt, mode: "immediate" }).catch(() => {
       if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
     });
   }
@@ -568,6 +573,8 @@ export class CopilotEngine implements Engine {
     if (authorization.interrupt) {
       turn.interrupted = true;
       void this.session?.abort().catch(() => {});
+    } else if ([...this.tools.keys()].every((id) => id === request.toolCallId)) {
+      await this.sayInTime();
     }
     return { kind: "reject", feedback: authorization.message } as PermissionRequestResult;
   }
@@ -660,7 +667,7 @@ export class CopilotEngine implements Engine {
         // After a refused or a failed tool no hook comes.
         if (this.tools.size === 0) {
           if (turn) turn.waitsSince = Date.now();
-          this.sayMeanwhile();
+          void this.sayMeanwhile();
         }
         turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
         return;
