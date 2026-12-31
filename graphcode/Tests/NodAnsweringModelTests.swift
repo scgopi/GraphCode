@@ -139,11 +139,17 @@ struct NodAnsweringModelTests {
   }
 
   @Test
-  func theNarrowButtonDropsTheMakersNameInAutoToo() {
+  func theNarrowButtonDropsAutoAndThenTheMakersName() {
     let shown = NodModelButton.shown
-    #expect(shown("Auto (Claude Opus 5.5)", .copilotSDK, true) == "Auto (Opus 5.5)")
+    #expect(shown("Auto (Claude Opus 5.5)", .copilotSDK, true) == "Opus 5.5")
     #expect(shown("Auto (Claude Opus 5.5)", .copilotSDK, false) == "Auto (Claude Opus 5.5)")
-    #expect(shown("Auto (GPT-6 Luna)", .copilotSDK, true) == "Auto (GPT-6 Luna)")
+    #expect(shown("Auto (GPT-6 Luna)", .codex, true) == "GPT-6 Luna")
+    #expect(shown("Auto", .copilotSDK, true) == "Auto")
+    let button = NodModelButton(
+      choice: NodModelChoice(engine: .copilotSDK, model: "auto"), name: "Auto (GPT-6 Luna)",
+      level: .medium, isCompact: true, isOpen: false
+    ) {}
+    #expect(button.help.hasPrefix("Auto (GPT-6 Luna), Medium\n"))
   }
 
   @Test
@@ -302,9 +308,9 @@ struct NodAnsweringModelTests {
   }
 
   /// Where the two buttons end, before the hint at the right.
-  private func end(of picture: NSBitmapImageRep) -> CGFloat {
+  private func end(of picture: NSBitmapImageRep, before right: CGFloat = 488) -> CGFloat {
     let scale = CGFloat(picture.pixelsWide) / picture.size.width
-    return stride(from: 488, to: 88, by: -0.5).first { x in
+    return stride(from: right, to: 60, by: -0.5).first { x in
       stride(from: 254, to: 266, by: 0.5).contains { y in
         (picture.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)?
           .brightnessComponent ?? 0) > 0.45
@@ -337,7 +343,13 @@ struct NodAnsweringModelTests {
       let picture = try await draw(
         "button-\(name)-\(isNarrow ? "narrow" : "wide")",
         CGSize(width: isNarrow ? 380 : 760, height: 300), pane)
-      if name == "auto-long-name", !isNarrow {
+      guard name == "auto-long-name" else { continue }
+      if isNarrow {
+        let provider = NSHostingView(rootView: Text("Copilot · ").font(.nod(size: 12.5)))
+          .fittingSize.width
+        let whole = 56 + ideal("Opus 4.8 Fast") - provider - 8
+        #expect(abs(end(of: picture, before: 312) - whole) < 4, "the provider goes, not the name")
+      } else {
         #expect(end(of: picture) > 88 + ideal("Auto (Claude Opus 4.8 Fast)") - 20)
       }
     }
