@@ -58,6 +58,15 @@ struct NodMessageListTests {
   }
 
   private var place: CGFloat { controller.scroll.contentView.bounds.minY }
+  /// How far each row that is in view stands from the top of the window. `place` also changes when
+  /// a row out of sight is measured, which nobody sees.
+  private var onScreen: [String: CGFloat] {
+    let visible = controller.table.rows(in: controller.scroll.contentView.bounds)
+    return Dictionary(
+      uniqueKeysWithValues: (visible.lowerBound..<visible.upperBound).map { index in
+        (controller.rows[index].id, controller.table.rect(ofRow: index).minY - place)
+      })
+  }
   private var distanceToEnd: CGFloat {
     controller.table.frame.height + controller.scroll.contentInsets.bottom
       - controller.scroll.contentView.bounds.maxY
@@ -119,20 +128,18 @@ struct NodMessageListTests {
       scroll(to: 9_000)
       #expect(await eventually { !model.isAtBottom })
     }
-    // Rows are still being measured, which moves the end of the list.
-    var steadySince = (self.place, Date())
-    #expect(
-      await eventually {
-        if self.place != steadySince.0 { steadySince = (self.place, Date()) }
-        return Date().timeIntervalSince(steadySince.1) > 0.5
-      })
-    let (rows, place) = (controller.rows.map(\.id), place)
+    try await Task.sleep(for: .milliseconds(300))
+    let (rows, seen) = (controller.rows.map(\.id), onScreen)
+    #expect(!seen.isEmpty)
     log.add("compacted", ["fromTurn": 1, "throughTurn": 299])
     controller.submit(input(log))
-    try await Task.sleep(for: .milliseconds(500))
-    controller.table.layoutSubtreeIfNeeded()
+    for _ in 0..<50 {
+      try await Task.sleep(for: .milliseconds(10))
+      controller.table.layoutSubtreeIfNeeded()
+      let now = onScreen
+      #expect(seen.allSatisfy { row in now[row.key].map { abs($0 - row.value) < 1 } ?? false })
+    }
     #expect(controller.rows.map(\.id) == rows)
-    #expect(abs(self.place - place) < 1)
     #expect(model.isAtBottom == isAtEnd)
   }
 
