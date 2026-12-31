@@ -5133,7 +5133,11 @@ public actor GraphStore {
 
   private func hold(_ send: SavedMail.Send, from senderID: UUID? = nil) async {
     var batch = [(send: send, sender: senderID)]
-    if acceptedSends.contains(where: { $0.send.id == send.id }) {
+    let isInTurn =
+      startedSends.contains(send.id) || acceptedSends.contains { $0.send.id == send.id }
+    if isInTurn {
+      // Those the last daemon left come first, and what is sent from now on goes behind them.
+      heldSends.formUnion(savedSends.filter { $0.nodeID == send.nodeID }.map(\.id))
       let behind = acceptedSends.filter { $0.send.nodeID == send.nodeID && $0.send.id != send.id }
       batch += behind
       acceptedSends.removeAll { $0.send.nodeID == send.nodeID }
@@ -5791,7 +5795,11 @@ public actor GraphStore {
           sessionTyping.removeValue(forKey: send.nodeID)
           return
         }
-        await type(send)
+        if heldSends.contains(send.id) {
+          await typeHeld(send.nodeID, isAsked: true)
+        } else if savedSends.contains(where: { $0.id == send.id }) {
+          await type(send)
+        }
         if !heldSends.contains(send.id) { savedSends.removeAll { $0.id == send.id } }
         startedSends.remove(send.id)
         await secureQueuedMail()

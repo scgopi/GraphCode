@@ -401,6 +401,25 @@ extension WaitingForSessionTests {
     #expect(session.saved.value?.savedMail?.isEmpty != false)
   }
 
+  @Test(arguments: [0, 100, 300, 600])
+  func aNewMessageGoesBehindThoseTheLastDaemonLeft(after milliseconds: Int) async throws {
+    let first = Session()
+    first.revival.setValue(.failed)
+    await first.send("one", "two", to: await first.store(retries: [.seconds(60)]))
+
+    let second = Session(of: first)
+    second.reviveTakes.setValue(.milliseconds(300))
+    second.typingTakes.setValue(.milliseconds(50))
+    let store = await second.store(from: try #require(first.saved.value))
+    try? await Task.sleep(for: .milliseconds(milliseconds))
+    await store.handle(
+      .messageNode(second.node.id, text: "three", from: first.peer.id, followUp: false))
+    await second.wait { second.typed.count >= 3 }
+    await store.finishSessionTyping()
+    #expect(second.typed == ["one", "two", "three"])
+    #expect(second.saved.value?.savedMail?.sends.isEmpty != false)
+  }
+
   @Test(arguments: [EdgeKind.message, .handoff])
   func aNoticeToAChatThatGivesNoAnswerIsTypedOnceItAnswers(kind: EdgeKind) async {
     let session = Session(backend: .nod)
