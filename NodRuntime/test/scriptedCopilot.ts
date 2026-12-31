@@ -69,21 +69,24 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
     models: [{ provider: "script", id: "fake", modelId: "gpt-4.1", wireModel: "fake" }],
     defaultProvider: "script",
   };
+  const env: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) };
   const client = (options: CopilotClientOptions) => {
     const real = new CopilotClient({
       ...options,
       github: { useLoggedInUser: false },
-      runtime: RuntimeConnection.forSpawnedStdio({ path: (options.runtime as { path?: string }).path, workingDirectory: (options.runtime as { workingDirectory?: string }).workingDirectory, baseDirectory: home, env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) } }),
+      runtime: RuntimeConnection.forSpawnedStdio({ path: (options.runtime as { path?: string }).path, workingDirectory: (options.runtime as { workingDirectory?: string }).workingDirectory, baseDirectory: home, env }),
     });
     const { createSession, resumeSession } = real;
-    real.createSession = (config) => createSession.call(real, { ...config, hooks: { ...config.hooks, directories: [home] }, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } }, ...(organisation ? { policy: { managedSettings: organisation } } : {}) });
-    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, hooks: { ...config.hooks, directories: [home] }, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } } });
+    real.createSession = (config) => createSession.call(real, { ...config, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } }, ...(organisation ? { policy: { managedSettings: organisation } } : {}) });
+    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } } });
     return real;
   };
-  const make = () => new CopilotEngine({ client });
+  // Never the hooks of whoever runs the tests.
+  const own = { settingsHooks: join(home, "nod-hooks"), env: () => env };
+  const make = () => new CopilotEngine({ client, ...own });
   const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
-    new CopilotEngine({ client, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
-  return { home, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
+    new CopilotEngine({ client, ...own, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
+  return { home, env, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
 }
 
 /** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */

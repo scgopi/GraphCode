@@ -113,14 +113,14 @@ export function chatStart(stateDir: string, asked: { engine: NodEngineKind; mode
 
 export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions = {}): Engine {
   // A host offers GitHub Copilot only, whatever it was asked for.
-  if (isHost()) return new CopilotEngine({ cliPath: copilotRuntime(), env: () => hostCopilotEnvironment() });
+  if (isHost()) return new CopilotEngine({ cliPath: copilotRuntime(), env: () => hostCopilotEnvironment(), settingsHooks: join(supportDirectory(), "nod", "copilot-hooks") });
   if (isInstalledKind(kind)) {
     const make = installed[kind];
     if (!make) throw new Error(`this version of Nod cannot run ${programs[kind].name}`);
     return make(options);
   }
   if (kind === "copilot") {
-    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin", hungServers: join(supportDirectory(), "nod", "copilot-hung-servers.json") });
+    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin", hungServers: join(supportDirectory(), "nod", "copilot-hung-servers.json"), settingsHooks: join(supportDirectory(), "nod", "copilot-hooks") });
   }
   return new ClaudeEngine({
     apiKey: anthropicAPIKey(),
