@@ -118,6 +118,31 @@ test("a pick that cannot be used is named once, at the first start only", async 
 });
 
 describe.each(signals)("ended by %s", (signal) => {
+  test.each(["claude", "copilot", "codex", "antigravity"])("while a message waits until the chat is shorter: the agent gets it once, as if nothing had happened: %s", async (engine) => {
+    const nod = loop();
+    const env = { NOD_TEST_ENGINE: engine };
+    await nod.start({ args: ["--engine", engine], env: { ...env, NOD_TEST_SHORTEN: "held" } });
+    await nod.send("one");
+    await nod.quiet();
+    expect(await nod.command({ type: "compact" })).toEqual({ ok: true });
+    await nod.until("a shortening", () => existsSync(join(nod.state, "shortening")));
+    await nod.send("two");
+    await nod.until("its turn", () => nod.all("turnStarted").length === 2);
+    await Bun.sleep(50);
+    expect(nod.received()).toHaveLength(1);
+    await nod.end(signal);
+
+    await nod.start({ resume: true, args: ["--engine", engine], env });
+    await nod.until("two turns", () => nod.received().length === 2);
+    await nod.quiet();
+    expect(nod.received().map((r) => r.text)).toEqual(["one", "two"]);
+    // By the name of its message the app sees that the turn begins again.
+    const [, cut, again] = nod.all("turnStarted");
+    expect(cut!.messageID).toBeString();
+    expect(again).toMatchObject({ turn: 3, messageID: cut!.messageID });
+    expect(nod.all("failure")).toEqual([]);
+  });
+
   test("during a turn: the turn is carried on once, then what waited follows in order", async () => {
     const nod = loop();
     await nod.start({ stuck: true });

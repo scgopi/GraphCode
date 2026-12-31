@@ -531,7 +531,7 @@ export class NodRuntime {
     this.current = undefined;
     this.queueLeftoverSteers();
     if (!cut) return;
-    const isBegun = cut.turn <= past.lastTurn;
+    const isBegun = cut.turn <= past.lastTurn && !cut.isHeld;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
     const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isKeptAsMail(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
@@ -1268,7 +1268,7 @@ export class NodRuntime {
       this.delivered = isStartedByMail ? inOrder([...mail, pending]) : mail;
       this.forPerson = waiting;
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}), ...(this.shortening ? { isHeld: true } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
@@ -1295,7 +1295,7 @@ export class NodRuntime {
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
       if (isSent && !this.isAnswered) this.awaitAnswer(turn);
-      if (isSent && this.shortening) await this.shortening;
+      if (isSent && this.shortening) await this.waitForShortening(this.shortening);
       isCalledOff = isSent && (this.stopRequested || this.closed);
       result = isCalledOff || (isReached && !isSent) ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
     } catch (error) {
@@ -1487,6 +1487,16 @@ export class NodRuntime {
     this.whyNotShortened = "";
     if (!isFullAtOnce) this.failedShortenings = 0;
     return "done";
+  }
+
+  private async waitForShortening(shortening: Promise<void>): Promise<void> {
+    const held = this.current;
+    await shortening;
+    if (this.closed || this.stopRequested || !held) return;
+    // One that failed is no failure of this turn, and has put away what is known of it.
+    this.runFailed = false;
+    this.current = { ...held, isHeld: undefined };
+    this.writeConversation();
   }
 
   /** Answers at once: a provider needs longer for it than anybody waits for a command. */

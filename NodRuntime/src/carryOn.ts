@@ -38,6 +38,8 @@ export interface Steer {
 /** The turn at work. */
 export interface Current {
   turn: number;
+  /** Its turn is in the log, but it waits for a shortening: the agent has not got it. */
+  isHeld?: boolean;
   message: Pending;
   /** The note that went ahead of the message. */
   note?: string;

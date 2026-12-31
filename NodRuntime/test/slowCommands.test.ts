@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { ControlSocket, type CommandHandler } from "../src/controlSocket";
@@ -32,8 +32,7 @@ async function serve(handle: CommandHandler, beatMs?: number) {
   return ask;
 }
 
-async function idleChat() {
-  const engine = new FakeEngine();
+async function idleChat(options: Parameters<typeof chat>[2] = {}, engine = new FakeEngine()) {
   const shortenings: ReturnType<typeof Promise.withResolvers<TurnResult>>[] = [];
   engine.compact = async (callbacks) => {
     const one = Promise.withResolvers<TurnResult>();
@@ -42,7 +41,7 @@ async function idleChat() {
     if (!result.failure && !result.interrupted) callbacks.compacted();
     return result;
   };
-  const c = chat(engine);
+  const c = chat(engine, {}, options);
   closing.push(() => c.runtime.close());
   await c.runtime.start("one");
   await c.runtime.whenIdle();
@@ -81,8 +80,14 @@ test("Stop calls off a message that waits for the shortening", async () => {
   await c.ask({ type: "compact" }, 500);
   await c.ask({ type: "send", text: "two", delivery: "steer", attachments: [] }, 500);
   await until(() => c.of("turnStarted").length === 2);
+  const inside = c.runtime as unknown as { current?: object; writeConversation(): void };
+  const { writeConversation } = inside;
+  const saved: (object | undefined)[] = [];
+  inside.writeConversation = () => (saved.push(inside.current), writeConversation.call(inside));
   expect(await c.ask({ type: "stop" }, 500)).toBe('{"ok":true}\n');
   await c.runtime.whenIdle();
+  // Or a crash right then would send it after all.
+  expect(saved.filter(Boolean)).toEqual([]);
   expect(c.engine.turns).toEqual(["one"]);
   expect(c.of("turnEnded").at(-1)).toMatchObject({ stopped: true });
   expect(c.of("failure")).toEqual([]);
@@ -136,6 +141,25 @@ test("the provider's program is not started again in the middle of a shortening"
   c.shortenings[0]!.resolve(done);
   await renewing;
   expect(isRenewed).toBe(true);
+});
+
+test("a shortening that fails takes nothing from the turn that waited for it", async () => {
+  const says = (met: boolean) => () => `{"clauses":[{"index":0,"met":${met},"evidence":"built"}]}`;
+  const c = await idleChat({ loopType: "goal", goal: "It builds", maxGoalContinuations: 0 }, new FakeEngine([], [says(false), says(true)]));
+  await c.ask({ type: "compact" }, 500);
+  await c.ask({ type: "send", text: "two", delivery: "steer", attachments: [] }, 500);
+  await until(() => c.of("turnStarted").length === 2);
+  const answer = Promise.withResolvers<TurnResult>();
+  c.engine.queueTurn(() => answer.promise);
+  c.shortenings[0]!.resolve(failed("offline"));
+  await until(() => c.engine.turns.length === 2);
+  // So that a restart from here on carries it on.
+  const { current } = JSON.parse(readFileSync(join(c.stateDir, "conversation.json"), "utf8")).waiting;
+  expect(current).toMatchObject({ turn: 2, message: { text: "two" } });
+  expect(current.isHeld).toBeUndefined();
+  answer.resolve(done);
+  await c.runtime.whenIdle();
+  expect(c.of("goalCheck")).toHaveLength(2);
 });
 
 test("a shortening that fails is told, each time", async () => {

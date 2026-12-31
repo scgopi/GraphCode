@@ -404,6 +404,33 @@ struct NodWorkTranscriptTests {
     #expect(ended.helpers.map(\.status) == [.done, .stopped])
   }
 
+  /// Nod can end while a message waits until the chat is shorter, and nothing of that turn was cut.
+  @Test(arguments: [true, false], [true, false])
+  func aTurnThatBeginsAgainAfterARestartIsThereOnce(hasWork: Bool, isEndLogged: Bool) {
+    var log = NodLog(startingAt: Date())
+    log.session()
+    log.user("go", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    if hasWork { log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift") }
+    if isEndLogged {
+      log.add(
+        "turnEnded",
+        [
+          "turn": 1, "filesChanged": 0, "additions": 0, "deletions": 0, "summary": "",
+          "stopped": true, "cut": true,
+        ])
+    }
+    log.session()
+    log.add(
+      "queueChanged",
+      ["items": [], "forPerson": [["id": "me1", "text": "go", "attachments": [], "held": false]]])
+    log.add("turnStarted", ["turn": 2, "origin": "user", "messageID": "me1"])
+    let turns = log.transcript.turns
+    #expect(turns.map(\.number) == (hasWork ? [1, 2] : [2]))
+    #expect(turns.last?.prompt?.text == "go")
+    #expect(turns.last?.isRunning == true)
+  }
+
   @Test
   func theOldestCardOfARunningTurnIsTheOneThatWaits() {
     var log = NodLog.working
