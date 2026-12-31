@@ -5,7 +5,7 @@ import Testing
 
 /// The helper processes are started with. What it does on Linux is measured there, by
 /// `Tools/linux/child-signals-probe`.
-@Suite
+@Suite(.serialized)
 struct ChildSignalsTests {
   private func child(_ start: (Process) throws -> Void) throws -> String {
     let process = Process()
@@ -39,6 +39,7 @@ struct ChildSignalsTests {
     #expect(throws: (any Error).self) { try process.runWithOpenSignals() }
   }
 
+  /// The handler belongs to the whole process, so these tests must not overlap.
   /// Counts instead of dying, so that a missing protection is a red test and not a dead host.
   nonisolated(unsafe) private static var brokenPipes: sig_atomic_t = 0
 
