@@ -31,7 +31,7 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       if (pathname !== "/v1/messages") return Response.json({});
       const body: any = await request.json();
       // Claude Code tries a model it does not list with one token before it changes to it.
-      if (!body.stream) return Response.json({ id: "msg_check", type: "message", role: "assistant", model: body.model, content: [], stop_reason: "max_tokens", usage: { input_tokens: 1, output_tokens: 1 } });
+      if (body.max_tokens === 1) return Response.json({ id: "msg_check", type: "message", role: "assistant", model: body.model, content: [], stop_reason: "max_tokens", usage: { input_tokens: 1, output_tokens: 1 } });
       const index = requests.push(body) - 1;
       const step = await script(body, index);
       if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : step.fail === 400 ? "invalid_request_error" : "api_error", message: step.because ?? `refused with ${step.fail}` } }, { status: step.fail });
