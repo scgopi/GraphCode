@@ -30,6 +30,7 @@ const ASKED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSe
 const HELPER_TOOLS = new Set(["Agent", "Task"]);
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
+const MOST_CONTEXT = 1_000_000;
 interface Spent {
   input: number;
   output: number;
@@ -94,7 +95,7 @@ interface ActiveTurn {
   /** What this turn goes on with once Claude Code has ended its own. */
   next?: string;
   /** What Claude Code got last. It keeps a message that it has not begun with, and a Stop then goes past it. */
-  sent?: { text: string; uuid: SDKUserMessage["uuid"]; isBegun: boolean };
+  sent?: { text: string; uuid: string; isBegun: boolean; isKept?: boolean };
   over: Promise<TurnResult>;
   resolve: (result: TurnResult) => void;
 }
@@ -253,12 +254,15 @@ export class ClaudeEngine implements Engine {
       strictMcpConfig: true,
       canUseTool: (tool, input, { signal, toolUseID }) => this.canUseTool(tool, input, toolUseID, signal),
       hooks: {
-        PreToolUse: [{ hooks: [this.preToolUse] }],
+        PreToolUse: [{ hooks: [this.preToolUse], onFailure: "block" }],
         PostToolBatch: [{ hooks: [this.stepOver] }],
         UserPromptSubmit: [{ hooks: [this.serversLine] }],
       },
-      // Else the first message waits until every server has answered, or 30 seconds.
-      env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0" },
+      // Else Claude Code shortens a chat near 400,000 tokens, whatever its model holds, and says nothing of it.
+      settings: { autoCompactWindow: MOST_CONTEXT },
+      settingsDelivery: "initialize",
+      // Else the first message waits until every server has answered, or 30 seconds, and a helper can take the whole chat along.
+      env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0", CLAUDE_CODE_FORK_SUBAGENT: "0" },
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
     };
@@ -551,7 +555,10 @@ export class ClaudeEngine implements Engine {
         return;
       case "system":
         if (message.subtype === "init") this.model = message.model;
-        else if (message.subtype === "compact_boundary") {
+        else if (message.subtype === "status") {
+          const { user_message_uuids: asked } = message as { user_message_uuids?: string[] };
+          if (turn?.sent && asked?.includes(turn.sent.uuid)) turn.sent.isKept = true;
+        } else if (message.subtype === "compact_boundary") {
           this.endMark = undefined;
           turn?.callbacks.compacted();
           if (turn) this.recounting = this.recount(turn);
@@ -678,6 +685,8 @@ export class ClaudeEngine implements Engine {
         }
         // Stopped in the middle of a hook, Claude Code ends itself, and would take the next message with it.
         if (turn?.interrupted && message.subtype !== "success" && !message.terminal_reason) return void this.q?.close();
+        // A Stop before the message was asked about drops it from the conversation.
+        if (turn?.interrupted && turn.sent && !turn.sent.isBegun && !turn.sent.isKept) turn.callbacks.notTaken?.(turn.sent.text, true);
         this.finishTurn();
         return;
       }
