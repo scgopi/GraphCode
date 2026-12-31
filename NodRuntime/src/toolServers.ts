@@ -110,7 +110,7 @@ export class ToolServers {
       this.change(entry, "needsSignIn");
       return;
     }
-    if (!this.canSignIn(entry)) throw new Error("nobody can sign in to this server here");
+    if (this.options.isClosed) throw new Error("nobody can sign in to this server here");
     if (entry.isFetching) return;
     if (step === "begin") this.options.putAway.delete(id);
     if (step === "open" && entry.state !== "pageReady" && entry.state !== "pageOpen") throw new Error("no page is there to open");
@@ -181,10 +181,6 @@ export class ToolServers {
     this.say();
   }
 
-  private canSignIn({ source }: Entry): boolean {
-    return !this.options.isClosed && source.from !== "plugin";
-  }
-
   private say(): void {
     if (this.isOver) return;
     const servers = this.list();
@@ -206,7 +202,7 @@ export class ToolServers {
     for (const entry of this.entries.values()) {
       const id = idOf(entry.name);
       if (this.options.putAway.has(id) && entry.state !== "signedIn" && !entry.didHangLastTime) {
-        if (entry.state === "needsSignIn") servers.push({ id, ...named(entry.name), state: entry.state, ...(this.canSignIn(entry) ? { isPutAway: true as const } : { isLineOnly: true as const }) });
+        if (entry.state === "needsSignIn") servers.push({ id, ...named(entry.name), state: entry.state, ...(this.options.isClosed ? { isLineOnly: true as const } : { isPutAway: true as const }) });
         continue;
       }
       if (isAboutStarting(entry.state)) {
@@ -221,7 +217,7 @@ export class ToolServers {
         from: entry.source.from,
         state: entry.state,
         ...(entry.pageHost && (entry.state === "pageReady" || entry.state === "pageOpen") ? { pageHost: entry.pageHost } : {}),
-        ...(this.canSignIn(entry) ? {} : { isLineOnly: true as const }),
+        ...(this.options.isClosed ? { isLineOnly: true as const } : {}),
       });
     }
     return servers;

@@ -279,6 +279,50 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
+  test("a plugin's server holds no message, the agent hears that it is coming, and its tools join the running turn", async () => {
+    const s = setUp([untilReady, ["workiq-look", {}], "done"], { serverWaits: { message: 60_000 } });
+    const server = s.gated("look");
+    await s.model.installPlugin("fixture", { workiq: { ...server.entry, tools: ["*"] } });
+    const c = s.begin();
+    await c.runtime.start("use workiq");
+    await until(() => s.model.requests.length === 1, 20_000);
+    expect(JSON.stringify(s.model.requests[0].messages)).toContain("still starting when this message was sent: workiq.");
+    server.open();
+    await until(() => c.coming().length === 0, 20_000);
+    c.ready();
+    await c.runtime.whenIdle();
+    expect(c.tools(1)).toContain("workiq-look");
+    expect(c.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
+    expect(c.of("failure")).toEqual([]);
+  }, 60_000);
+
+  test("a plugin's server that hangs starts after the project's, and holds a step no longer than any other", async () => {
+    const s = setUp([untilReady, "done"], { serverWaits: { message: 500 } });
+    const [bad, good] = [s.program("never", true), s.program("look")];
+    await s.model.installPlugin("fixture", { workiq: { type: "local", command: bad.entry.command, args: bad.entry.args, tools: ["*"] } });
+    const c = s.begin({ mine: good.entry });
+    await c.runtime.start("go");
+    await until(() => bad.started().length === 1, 20_000);
+    expect(good.started()).toHaveLength(1);
+    c.ready();
+    await until(() => c.of("turnEnded").length === 1, 15_000);
+    expect(c.coming()).toEqual(["workiq"]);
+    expect(c.of("failure")).toEqual([]);
+  }, 60_000);
+
+  test("a plugin's server that the person switched off is not switched on", async () => {
+    const s = setUp(["done"]);
+    const [off, on] = [s.program("look"), s.program("wake")];
+    const local = ({ entry }: any) => ({ type: "local", command: entry.command, args: entry.args, tools: ["*"] });
+    await s.model.installPlugin("fixture", { off: local(off), on: local(on) });
+    const settings = join(s.model.home, "settings.json");
+    writeFileSync(settings, JSON.stringify({ ...(existsSync(settings) ? JSON.parse(readFileSync(settings, "utf8")) : {}), disabledMcpServers: ["off"] }));
+    const c = s.begin();
+    await c.runtime.start("go");
+    await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
+    expect(off.started()).toEqual([]);
+  }, 60_000);
+
   test("a question on the side starts no server", async () => {
     const s = setUp([]);
     const own = s.program("look");

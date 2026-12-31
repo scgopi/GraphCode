@@ -357,7 +357,7 @@ export class CopilotEngine implements Engine {
       client.rpc.mcp.config.list(),
     ]);
     const server = listed.find((one) => one.name === name);
-    if (server?.sourcePlugin || server?.owned || server?.source === "plugin") return { from: "plugin" };
+    if (server?.sourcePlugin || server?.owned || server?.source === "plugin") return { from: "plugin", ...(server.url ? { url: server.url } : {}) };
     const places = found.filter((one) => one.name === name);
     const { url } = (own[name] ?? {}) as { url?: string };
     return places.length === 1 && places[0]!.source === "user" && url ? { from: "settings", url } : { from: "unknown" };
@@ -794,7 +794,7 @@ export class CopilotEngine implements Engine {
           this.hung?.remove(mark);
           clearTimeout(this.retries.get(serverName));
         }
-        // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
+        // One that Nod did not know of: Copilot started it by itself and holds the message for it.
         if (status !== "pending") this.pending.delete(serverName);
         else if (!this.pending.has(serverName)) this.pending.set(serverName, Date.now());
         if (status === "pending" && !this.starting?.has(serverName)) this.strays.add(serverName);
@@ -940,8 +940,8 @@ export class CopilotEngine implements Engine {
 }
 
 /**
- * The servers Copilot would start by itself: those Nod mounts and those of the person's own settings. One that is
- * switched off there is left out, and is Copilot's to handle.
+ * The servers Copilot would start by itself: those Nod mounts, those of the person's own settings and those of plugins.
+ * One that is switched off there is left out, and is Copilot's to handle.
  */
 async function serversToStart(client: CopilotClient, cwd: string, mounted: object): Promise<Record<string, unknown>> {
   try {
@@ -954,7 +954,10 @@ async function serversToStart(client: CopilotClient, cwd: string, mounted: objec
     const named = settings.disabledMcpServers?.value ?? [];
     if (!Array.isArray(named)) return {};
     const off = new Set([...named, ...found.filter((one) => !one.enabled).map(({ name }) => name)]);
-    return Object.fromEntries(Object.entries({ ...own, ...mounted }).filter(([name]) => !off.has(name)));
+    const servers: Record<string, unknown> = { ...own, ...mounted };
+    // They start one after the other, and the person's own come first.
+    for (const { name, source, sourcePlugin, sourcePluginVersion } of found) if (source === "plugin") servers[name] ??= { plugin: sourcePlugin, version: sourcePluginVersion };
+    return Object.fromEntries(Object.entries(servers).filter(([name]) => !off.has(name)));
   } catch {
     // Copilot knows which ones the person switched off, so it starts them itself, and the chat opens after them.
     return {};

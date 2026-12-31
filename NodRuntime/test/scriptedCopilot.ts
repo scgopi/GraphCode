@@ -87,7 +87,17 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
   const make = () => new CopilotEngine({ client, ...own });
   const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
     new CopilotEngine({ client, ...own, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
-  return { home, env, make, makeKeeping, judged, requests, stop: () => server.stop(true) };
+  /** Puts a plugin with these servers into the home of this Copilot. */
+  const installPlugin = async (name: string, mcpServers: object) => {
+    const source = join(home, `plugin-${name}`);
+    mkdirSync(source);
+    writeFileSync(join(source, "plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "A test plugin", mcpServers }));
+    const installer = client({ mode: "coding-agent", runtime: RuntimeConnection.forSpawnedStdio({ path: withoutKeychain(home) }) });
+    await installer.start();
+    await installer.rpc.plugins.install({ source });
+    await installer.stop();
+  };
+  return { home, env, make, makeKeeping, installPlugin, judged, requests, stop: () => server.stop(true) };
 }
 
 /** Copilot's own program, kept away from the Keychain of whoever runs the tests: it then keeps sign-ins in its folder. */

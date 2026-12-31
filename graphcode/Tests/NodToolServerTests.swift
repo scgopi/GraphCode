@@ -197,6 +197,8 @@ struct NodToolServerTests {
     for from in ["project", "unknown", "plugin", "somethingNew", nil] {
       #expect(NodToolServer(id: "a", from: from, state: .needsSignIn).isStrange)
     }
+    let plugin = NodToolServer(id: "a", name: "workiq", from: "plugin", state: .needsSignIn)
+    #expect(plugin.origin == "from a Copilot plugin. Sign in only if you know it.")
     #expect(NodToolServer(id: "a", state: .needsSignIn).title == "Sign in to a tool server")
   }
 
