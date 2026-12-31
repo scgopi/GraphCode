@@ -195,13 +195,13 @@ struct NodSettingsPane: View {
       Text("Shell allowlist")
     } footer: {
       Text(
-        "This list counts only with Claude on Ask: commands matching a pattern run without "
-          + "asking. It does not count in Claude's Auto, nor with Copilot, Codex and Antigravity. "
-          + "There you allow a command when it asks, once or for that chat. A * never covers a "
-          + "private place, a file being written or a second command. Unattended types (Timed, and "
-          + "Composite children) can't stop to "
-          + "ask. A command they'd have to ask about fails the run and shows up on the card. "
-          + "It never waits silently."
+        "With Claude on Ask, commands matching a pattern run without asking, also in a chat "
+          + "that has to stay on Ask although Auto is chosen. The list does not count in "
+          + "Claude's Auto, nor with Copilot, Codex and Antigravity. There you allow a command "
+          + "when it asks, once or for that chat. A * never covers a private place, a file "
+          + "being written or a second command. Unattended types (Timed, and Composite "
+          + "children) can't stop to ask. A command they'd have to ask about fails the run and "
+          + "shows up on the card. It never waits silently."
       )
       .font(.caption2)
       .foregroundStyle(.secondary)
@@ -414,7 +414,8 @@ extension NodSettings.EditPolicy {
         + "command can then write outside the worktree too. Otherwise, or with commands or the "
         + "network on Never, Copilot decides itself when to ask you, as Claude, Codex and "
         + "Antigravity do. All of them stay on Ask unless messages to other loops are set to "
-        + "Send. \(NodChatMode.costOfClaudesChecks)"
+        + "Send. Claude's checks usually cost nothing extra. Where Anthropic's server can't make "
+        + "them, Sonnet does, which costs a little extra on your key."
     }
   }
 }

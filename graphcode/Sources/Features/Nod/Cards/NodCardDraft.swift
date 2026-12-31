@@ -94,10 +94,6 @@ enum NodChatMode: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
-  static let costOfClaudesChecks =
-    "Its checks usually cost nothing extra. Where Anthropic's server can't make them, Sonnet "
-    + "does, which costs a little extra on your key."
-
   func detail(
     on engine: NodEngine, copilotAsksNothing: Bool = false, holdsOwnFolder: Bool = false
   ) -> String {
@@ -112,7 +108,8 @@ enum NodChatMode: String, CaseIterable, Identifiable {
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
       return "Works on its own, \(engine.shortName) decides when to ask"
     case .auto where engine == .claudeAgentSDK:
-      return "Works on its own, Claude decides when to ask. \(Self.costOfClaudesChecks)"
+      return
+        "Works on its own, Claude decides when to ask. Its checks can cost a little extra on your key."
     case .auto: return "Works on its own, asks only when a step is risky"
     case .plan: return "Reads only, and proposes steps to approve"
     }

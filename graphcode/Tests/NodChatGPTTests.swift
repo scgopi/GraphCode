@@ -154,7 +154,7 @@ struct NodChatGPTTests {
   func autoSaysWhoDecidesWhenToAsk(_ engine: NodEngine, _ name: String) {
     let words = NodChatMode.auto.detail(on: engine)
     #expect(words.hasPrefix("Works on its own, \(name) decides when to ask"))
-    #expect(words.contains("costs a little extra on your key") == (engine == .claudeAgentSDK))
+    #expect(words.contains("can cost a little extra on your key") == (engine == .claudeAgentSDK))
   }
 
   @Test func autoSaysThatCopilotAsksNothingOnlyWhereThatIsSo() {
