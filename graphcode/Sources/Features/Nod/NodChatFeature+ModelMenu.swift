@@ -7,8 +7,9 @@ enum NodModelMenuAction: Equatable {
   case offersRead([NodEngineOffer])
   case picked(NodModelChoice)
   case levelPicked(NodModelChoice, NodEffort)
+  case contextPicked(NodModelChoice, NodContext)
   case favoritesChanged([NodModelChoice])
-  case useForNewLoops(NodModelChoice, NodEffort?)
+  case useForNewLoops(NodModelChoice, NodEffort?, NodContext?)
   case defaultsRead(NodSettings)
   case lookForUpdate
   case closed
@@ -36,35 +37,24 @@ extension NodChatFeature {
       return .none
 
     case .picked(let choice):
-      guard choice.engine != state.engine else {
-        state.pendingPick = nil
-        return choice == state.ownChoice
-          ? .none : command(.setModel(.init(model: choice.model)), state)
-      }
-      guard state.canChangeEngine else { return .none }
-      state.pendingPick = NodPick(
-        engine: choice.engine, model: choice.model, level: state.wantedLevel)
-      return .none
+      return pick(choice, &state)
 
     case .levelPicked(let choice, let level):
-      guard choice.engine != state.engine else {
-        state.pendingPick = nil
-        let effort = command(.setEffort(.init(effort: level)), state)
-        guard choice != state.ownChoice else { return effort }
-        return .concatenate(command(.setModel(.init(model: choice.model)), state), effort)
-      }
-      guard state.canChangeEngine else { return .none }
-      state.pendingPick = NodPick(engine: choice.engine, model: choice.model, level: level)
-      return .none
+      return pick(choice, level: level, &state)
+
+    case .contextPicked(let choice, let context):
+      return pick(choice, context: context, &state)
 
     case .favoritesChanged(let favorites):
       state.favorites = favorites
       return .run { _ in await nodSettings.setFavorites(favorites) }
 
-    case .useForNewLoops(let choice, let level):
+    case .useForNewLoops(let choice, let level, let context):
       guard state.hosted == nil else { return .none }
       return .run { [loopType = state.loopType] send in
-        await nodSettings.setDefault(choice.engine, choice.model, level, loopType)
+        await nodSettings.setDefault(
+          NodPick(engine: choice.engine, model: choice.model, level: level, context: context),
+          loopType)
         await send(.modelMenu(.defaultsRead(nodSettings.current())))
       }
 
@@ -80,6 +70,26 @@ extension NodChatFeature {
     }
   }
 
+  private func pick(
+    _ choice: NodModelChoice, level: NodEffort? = nil, context: NodContext? = nil,
+    _ state: inout State
+  ) -> Effect<Action> {
+    guard choice.engine != state.engine else {
+      state.pendingPick = nil
+      let commands: [NodCommand?] = [
+        choice == state.ownChoice ? nil : .setModel(.init(model: choice.model)),
+        level.map { .setEffort(.init(effort: $0)) },
+        context.map { .setContext(.init(context: $0)) },
+      ]
+      return .concatenate(commands.compactMap(\.self).map { command($0, state) })
+    }
+    guard state.canChangeEngine else { return .none }
+    state.pendingPick = NodPick(
+      engine: choice.engine, model: choice.model, level: level ?? state.wantedLevel,
+      context: context ?? state.pendingContext(on: choice.engine))
+    return .none
+  }
+
   /// Another provider starts the runtime again, so it waits until the level is picked too.
   private func applyPendingPick(_ state: inout State) -> Effect<Action> {
     guard let pick = state.pendingPick else { return .none }
@@ -89,7 +99,10 @@ extension NodChatFeature {
         "Nod began to work, so it stays with \(state.engine.title). Change it when Nod stops."
       return .none
     }
-    return .send(.message(.engineChosen(pick.engine, model: pick.model, level: pick.level)))
+    return .send(
+      .message(
+        .engineChosen(
+          pick.engine, model: pick.model, level: pick.level, context: pick.context)))
   }
 }
 
@@ -122,6 +135,23 @@ extension NodChatFeature.State {
   var shownLevel: NodEffort? {
     guard let pendingPick else { return efforts.isEmpty ? nil : level }
     return pendingModel?.level(for: pendingPick.level)
+  }
+
+  var pickedContext: NodContext? { transcript.options?.pickedContext }
+
+  /// A size picked on one provider says nothing about another.
+  func pendingContext(on engine: NodEngine) -> NodContext? {
+    pendingPick?.engine == engine ? pendingPick?.context : nil
+  }
+
+  /// `nil` while it is the usual size.
+  var shownContext: NodContext? {
+    if let pendingPick {
+      let context = pendingModel?.context(for: pendingPick.context, on: pendingPick.engine)
+      return context == pendingModel?.usualContext(on: pendingPick.engine) ? nil : context
+    }
+    let usual = transcript.options?.longCostsMore == true ? .short : engine.usualContext
+    return pickedContext == usual ? nil : pickedContext
   }
 
   private var pendingModel: NodModel? {
@@ -166,7 +196,12 @@ extension NodChatFeature.State {
       offers: hosted == nil ? offersWithPlan : [.onHost],
       engine: shownChoice.engine, model: shownChoice.model,
       modelName: shownModelName, picked: wantedLevel)
+    facts.pickedContext = pendingPick.map(\.context) ?? pickedContext
+    facts.keepsContext = offers("setContext") ? nil : engine
     if pendingPick == nil {
+      facts.contextSizes = transcript.options?.contextSizes
+      facts.longCostsMore = transcript.options?.longCostsMore
+      facts.contextNeeds = transcript.usage?.contextNeeds
       facts.level = shownLevel
       facts.levels = transcript.options == nil || shownLevel == nil ? nil : efforts
       facts.used = NodChatPresentation.costLabel(for: transcript).map {

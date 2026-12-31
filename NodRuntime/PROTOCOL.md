@@ -29,9 +29,12 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   never passed on `--resume`.
 - `--instead-of <id>` names the model picked for this loop when `--model` is another one,
   because the pick cannot be used any more. A fresh start says so in the chat.
+- `NOD_CONTEXT` (`short` or `long`) is the context size a new chat starts with. It counts for
+  the engine of `--engine` only, and never for a chat that is resumed. It is a variable, since a
+  runtime that does not know a flag would not start with it.
 - `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
   only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
-  is the model chosen with it. Without them, a chat that was started before stays on the
+  is the model chosen with it, `engine-level` the level and `engine-context` the size. Without them, a chat that was started before stays on the
   `engine` and `model` of its `conversation.json`, whatever `--engine` and `--model` say by then.
 - In `settings.json`, `nod.modelsByLoopType` holds the models of `nod.engine` under plain loop
   types, and those of every other engine as `copilot/goalBased`, `copilot/compositeChild` and
@@ -105,7 +108,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
 | `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
-| `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1), `planLeft?` | running totals for the run, so the newest one is the answer. `planLeft` is a list of `{window: "fiveHours"\|"week", left (0…1), resetsAt?}`: what is left of the plan the person signed in with |
+| `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1), `contextNeeds?`, `planLeft?` | running totals for the run, so the newest one is the answer. `contextNeeds` is the smallest context, in tokens, that this chat still fits in as it is; it comes only from a provider whose person can pick a size. `planLeft` is a list of `{window: "fiveHours"\|"week", left (0…1), resetsAt?}`: what is left of the plan the person signed in with |
 | `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
 | `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
 | `thinking` | `turn`, `thinkingID`, `delta`, `final`, `durationMs?` | streamed like `assistantText`; the texts may be empty when the engine hides them. `durationMs` comes with `final` |
@@ -117,7 +120,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `conflictAsked` | `turn`, `askID`, `file`, `other` (`main` `side` `loop`), `otherLines?`, `ownLines?` (`{first, last}`) | another chat in the same folder is changing this file in a running turn. Needs you until resolved |
 | `conflictResolved` | `askID`, `decision` (`wait` `change` `cancel`), `inChat?` | `inChat`: the person sent a message instead. Then `decision` is always `cancel` |
 | `queueChanged` | `items[{id, text, attachments[], held}]`, `forPerson[]?`, `waitsBecause?`, `waitsUntil?` | `items` is the queue, in order: what was put there with `send {queue}`. `forPerson` is what was sent and that no turn has got yet, in the order in which it was sent; it goes before the queue, all in one turn, and is said right before that turn's `turnStarted`. `waitsBecause` says why messages of other loops start no turn themselves: `waitsForAnswer`, `failed` or `usedUp`, with `waitsUntil` when it is known when the plan is back. Up to 0.1.94-beta7 also `stopped`. `id` is the `userMessage`'s |
-| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
+| `options` | `model?` (what the chat runs on now), `mode` (`work`/`plan`), `level?` (`low` `medium` `high` `xhigh` `max`: what it thinks on now), `levels[]?`, `pickedLevel?`, `contextSizes[]?`, `pickedContext?` (`short`/`long`), `longCostsMore?`, `effort?`, `efforts[]`, `commands[]` | at the start and on every change. `levels` is missing or empty when the model has none. `pickedLevel` is what somebody picked, also when this model does not offer it. `effort` and `efforts` say the same for apps up to 0.1.94-beta4, which know only the first three levels. `contextSizes` is what the model holds in tokens, when the provider says so: two are Short and Long. `pickedContext` is missing while the chat has the usual size: Long on Claude, Short on Copilot and on a model with `longCostsMore`. `commands` lists the newer commands this runtime takes: offer nothing that is not in it |
 | `mailDraft` | `draftID`, `toNodeID`, `inReplyTo?`, `text` | only with `draftForMe`; sent on `sendDraft`, once |
 | `mailSent` | `messageID`, `toNodeID`, `to?`, `inReplyTo?`, `text`, `isUnconfirmed?` | a message to another loop went out. With `isUnconfirmed` no answer came, so it may not have arrived; it is not sent again. `messageID` is the `draftID` when it was a draft; `to` is the loop's title |
 | `compacted` | `fromTurn`, `throughTurn`, `isAsked`? | the model works from a summary of these turns. Nothing is shown of it, except a short answer when the person typed `/compact` (`isAsked`) |
@@ -148,6 +151,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `stopHelpers` | ends the helpers, not the turn |
 | `setMode` | `mode`; applies from the next step |
 | `setEffort` | `effort`, any level of `options.levels`; applies from the next step |
+| `setContext` | `context`, `short` or `long`; applies from the next message. A chat that is too long for it has its older messages summed up first, as for `setModel` with a model that holds less. When that fails the chat goes on as it was and a `failure` says so. Only in `options.commands` when the provider offers a choice |
 | `holdQueued` | `id`; the message keeps its place and does not start |
 | `editQueued` | `id`, `text`, `attachments[]`; also ends the hold |
 | `removeQueued` | `id` |
@@ -158,7 +162,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `startFresh` | the agent writes a summary, then an empty conversation that is told it replaces this one (`sessionStarted`, `compacted`). Answered at once; a `failure` says that the chat stays as it was |
 | `renew` | between two turns: look for an installed Nod to go on with, whatever the file looked like before. Answered at once. When it takes over, `sessionStarted` follows with its `program` |
 
-`setModel`, `setEffort` and `setMode` are kept in `conversation.json` and used again on `--resume`.
+`setModel`, `setEffort`, `setContext` and `setMode` are kept in `conversation.json` and used again on `--resume`.
 It also keeps `beginning`, where the engine stood when it opened the conversation. Claude Code has
 no conversation before its first message: when it says so, and the log shows the conversation from
 its beginning and no answer in it, the runtime opens it once more the way it began and sends the
@@ -209,6 +213,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
+| `context?` | `{engine, size}`: the size (`short`/`long`) of the chat it comes from. It counts only on the same engine |
 | `fork?` | `{conversationID?, messageID, mark?, effort?, level?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `level` is the source's, and `effort` the same for a runtime that knows three levels. `history` is what was said, sent instead of a copy when the fork runs on another engine |
 
 ### Side chats: `--side-chat <path>`

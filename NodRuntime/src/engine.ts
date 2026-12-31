@@ -1,4 +1,4 @@
-import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
+import type { NodAnswer, NodAttachment, NodContext, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
 import type { ProviderStep, ToolIntent } from "./permissions";
 
@@ -6,6 +6,8 @@ export interface EngineStart {
   cwd: string;
   model?: string;
   effort?: NodEffort;
+  /** For an engine with `setContext`. */
+  context?: NodContext;
   /** Continue this conversation instead of starting one. */
   resume?: string;
   /** On a resume, the `endMark` the conversation had when it was opened. */
@@ -172,6 +174,10 @@ export interface ModelListing {
   category?: string;
   /** Empty when the model has none, missing when the engine did not say. */
   levels?: NodEffort[];
+  /** What the model holds, in tokens, from the smallest: two are Short and Long. Missing when the engine did not say. */
+  contextSizes?: number[];
+  /** See `longCostsMore`: its usual size is Short. */
+  longCostsMore?: true;
   /** What Nod uses while nobody picked one; see `withDefaultLevel`. */
   defaultLevel?: NodEffort;
   /** Why the person cannot pick it here, in words for them. */
@@ -236,6 +242,18 @@ export interface Engine {
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */
   setEffort(effort?: NodEffort): Promise<void>;
+  /** Between two turns. Only engines whose person can pick a size have it, and `holds`. Without one, the usual. */
+  setContext?(context?: NodContext): Promise<void>;
+  /** Whether a model holds a chat that needs this many tokens; undefined when the engine cannot say. */
+  holds?(tokens: number, model: string | undefined, context?: NodContext): Promise<boolean | undefined>;
+  /** What the current model holds, as far as the engine knows without much waiting. */
+  contextSizes?(): Promise<number[] | undefined>;
+  /** What it holds as it is set now, in tokens, once the provider said so. */
+  readonly contextWindow?: number;
+  /** `setContext` opens the provider's program again, which ends commands that still run in it. */
+  readonly reopensForContext?: boolean;
+  /** Set by the runtime: the provider refused the picked size, and the chat goes on with this one. */
+  onContextRefused?: (goesOnWith: NodContext) => void;
   stopHelpers(): Promise<void>;
   /** Summarises older turns; reports `compacted` through the callbacks. */
   compact(callbacks: TurnCallbacks): Promise<TurnResult>;

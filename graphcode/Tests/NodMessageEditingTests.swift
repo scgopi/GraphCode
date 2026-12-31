@@ -257,7 +257,7 @@ struct NodMessageEditingTests {
     func make() -> TestStoreOf<NodChatFeature> {
       store(Self.threeTurns()) {
         $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-        $0.nodSettings.chooseEngine = { engine, _, _, _ in chosen.withValue { $0.append(engine) } }
+        $0.nodSettings.chooseEngine = { pick, _ in chosen.withValue { $0.append(pick.engine) } }
       }
     }
     let ready = make()

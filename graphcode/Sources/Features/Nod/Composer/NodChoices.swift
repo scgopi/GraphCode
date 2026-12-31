@@ -18,6 +18,7 @@ struct NodChoices: View {
     HStack(spacing: 2) {
       NodModelButton(
         choice: state.shownChoice, name: state.shownModelName, level: state.shownLevel,
+        context: state.shownContext,
         problem: state.usedUp()[state.shownChoice.engine].map { NodPickerWords.usedUp(until: $0) },
         isCompact: paneWidth < NodTokens.Width.compactPaneBelow, isOpen: panel.isOpen,
         action: toggle
@@ -61,8 +62,9 @@ struct NodChoices: View {
     NodPickerActions(
       pick: { store.send(.modelMenu(.picked($0))) },
       pickLevel: { store.send(.modelMenu(.levelPicked($0, $1))) },
+      pickContext: { store.send(.modelMenu(.contextPicked($0, $1))) },
       setFavorites: { store.send(.modelMenu(.favoritesChanged($0))) },
-      useForNewLoops: { store.send(.modelMenu(.useForNewLoops($0, $1))) },
+      useForNewLoops: { store.send(.modelMenu(.useForNewLoops($0, $1, $2))) },
       signIn: { store.send(.message(.engineChosen($0))) },
       changeAccount: { _ in store.send(.settingsTapped) },
       openPage: { openURL($0) },

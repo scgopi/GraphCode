@@ -25,10 +25,13 @@ extension GhosttyTerminalView {
         ? goalFile : nil,
       inheritFile: fresh ? lineage?.briefPath : nil,
       unattended: loopType == .timeBased || lineage?.kind == .compositeChild)
-    let environment = NodRuntimeLocator.environment(forNodeID: nodeID, projectPath: projectPath)
-      .merging([NodDirectStart.directVariable: "1"]) { $1 }
-      .sorted { $0.key < $1.key }
-      .map { "\($0.key)=\(PresenceHooks.singleQuoted($0.value))" }
+    let context = (start ?? settings.nod.start(for: loopType)).context
+    let environment = NodRuntimeLocator.environment(
+      forNodeID: nodeID, projectPath: projectPath, context: context
+    )
+    .merging([NodDirectStart.directVariable: "1"]) { $1 }
+    .sorted { $0.key < $1.key }
+    .map { "\($0.key)=\(PresenceHooks.singleQuoted($0.value))" }
     return ["exec", "env"] + environment + [PresenceHooks.singleQuoted(executable)]
       + arguments.map(PresenceHooks.singleQuoted)
   }

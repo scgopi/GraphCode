@@ -86,6 +86,7 @@ struct NodChatFeature {
     /// The model picked together with it.
     var signInModel: String?
     var signInLevel: NodEffort?
+    var signInContext: NodContext?
     /// Another provider's model, picked in the menu that is still open.
     var pendingPick: NodPick?
     var favorites: [NodModelChoice] = []

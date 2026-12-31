@@ -82,6 +82,8 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public var modelsByLoopType: [String: String]?
   /// The level saved with a model of `modelsByLoopType`. Hosts up to 0.1.94-beta4 skip it.
   public var levelsByLoopType: [String: String]?
+  /// The same for how much it holds. Hosts up to 0.1.94-beta10 skip it.
+  public var contextsByLoopType: [String: String]?
   public var compositeChildModel: String?
   public var goalEvaluatorModel: String?
   public var shell: String?
@@ -95,6 +97,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     let models = settings.choices(for: .copilotSDK)
     modelsByLoopType = models.byLoopType
     levelsByLoopType = settings.savedLevels(on: .copilotSDK)
+    contextsByLoopType = settings.savedContexts(on: .copilotSDK)
     compositeChildModel = models.compositeChild
     goalEvaluatorModel = models.goalEvaluator
     shell = settings.shell.rawValue
@@ -112,6 +115,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     }
     modelsByLoopType = read(.modelsByLoopType)
     levelsByLoopType = read(.levelsByLoopType)
+    contextsByLoopType = read(.contextsByLoopType)
     compositeChildModel = read(.compositeChildModel)
     goalEvaluatorModel = read(.goalEvaluatorModel)
     shell = read(.shell)
@@ -146,6 +150,13 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
         let model = result.model(for: loopType)
       else { continue }
       result.setDefault(model, level: level, on: .copilotSDK, for: loopType)
+    }
+    for (loopType, context) in contextsByLoopType ?? [:] {
+      guard let loopType = LoopType(rawValue: loopType), let saved = result.saved(for: loopType),
+        let model = saved.model, let context = NodContext(rawValue: context)
+      else { continue }
+      result.setDefault(
+        model, level: saved.level, context: context, on: .copilotSDK, for: loopType)
     }
     result.compositeChildModel = compositeChildModel
     result.goalEvaluatorModel = goalEvaluatorModel

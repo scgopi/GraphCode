@@ -15,6 +15,18 @@ struct NodPickerFill: ButtonStyle {
   }
 }
 
+extension NodPickerFill {
+  /// One of a strip, such as the thinking levels.
+  static func segment(isOn: Bool, isEnabled: Bool, hasRing: Bool) -> NodPickerFill {
+    NodPickerFill(
+      normal: !isOn
+        ? .clear
+        : isEnabled ? NodTokens.Palette.surfaceTinted : NodTokens.Palette.surfaceControl,
+      hover: isOn ? NodTokens.Palette.surfaceTinted : NodTokens.Palette.surfaceControl,
+      radius: 6, hasRing: hasRing && isOn)
+  }
+}
+
 private struct NodPickerFillBody: View {
   let configuration: ButtonStyle.Configuration
   let style: NodPickerFill
