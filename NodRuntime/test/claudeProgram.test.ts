@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { ClaudeEngine } from "../src/claudeEngine";
-import { besidePricing, chat, folder, type Person } from "./engineChat";
+import { besidePricing, chat, folder, mailAnswersNothing, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedClaude, toolAnswers, type Step } from "./scriptedClaude";
 
@@ -327,6 +327,20 @@ describe("the real Claude Code", () => {
     await c.runtime.whenIdle();
     expect(toolAnswers(c.model.requests[1])[0]).toContain("No");
   });
+
+  test("mail of another loop answers no card", async () => {
+    const asked = claude([call("AskUserQuestion", { questions: [{ question: "Tabs?", header: "x", multiSelect: false, options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }] })]);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 30_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = claude([bash("touch a")], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
+  }, 60_000);
 
   test("a message is the answer to all questions of a card, and Claude goes on with it in the same turn", async () => {
     const ask = (question: string) => ({ question, header: "x", multiSelect: false, options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] });

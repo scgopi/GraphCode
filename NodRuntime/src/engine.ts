@@ -148,7 +148,9 @@ export interface HelperUpdate {
   durationMs?: number;
 }
 
-export type QuestionReply = { answers: NodAnswer[] } | { answers?: undefined; message: string };
+export const LEFT_TO_YOU = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
+
+export type QuestionReply = { answers: NodAnswer[]; isStopped?: undefined } | { answers?: undefined; message: string; isStopped?: true };
 
 export interface TurnResult {
   /** The agent's final words this turn. */
@@ -225,6 +227,8 @@ export interface Engine {
   /** Starts the program again between two turns, in the same conversation, as this process has other variables now. Returns the session when it is another one. */
   renew?(servers: McpMount["servers"]): Promise<EngineSession | undefined>;
   interrupt(): Promise<void>;
+  /** Something for the running turn is there now. For an engine that can wait with no step at work, after which it would ask. */
+  steerCame?(): void;
   setModel(model: string): Promise<void>;
   /** Engines whose provider decides in Auto. Returns why it stays on Ask, in words for the person. */
   setApprovals?(approvals: Approvals): Promise<string | undefined>;

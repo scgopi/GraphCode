@@ -171,6 +171,21 @@ describe("questions", () => {
     expect(runtime.handle({ type: "resolvePermission", askID, decision: "alwaysAllow" })).rejects.toThrow("Your message came first");
   });
 
+  test("the person is still waited for when only one of two cards is answered", async () => {
+    const { runtime, all, labels, presence } = chat(new FakeEngine([async (cb) => {
+      const answer = cb.askQuestions(questions);
+      await cb.authorize({ intent: { kind: "shell", command: "make" } });
+      await answer;
+      return { lastMessage: "" };
+    }]));
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 1);
+    await runtime.handle({ type: "resolvePermission", askID: all("permissionAsked")[0]!.askID, decision: "deny" });
+    await presence.flush();
+    expect(labels.filter((label) => label.startsWith("presence=")).at(-1)).toBe("presence=awaitingInput");
+    await runtime.stop();
+  });
+
   test("a message to an open plan says that the plan is not approved, and mail does not", async () => {
     const steps = [{ text: "one", files: ["a"] }];
     const engine = new FakeEngine([]);

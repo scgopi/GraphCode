@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
+import { ConversationLost, LEFT_TO_YOU, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -332,7 +332,7 @@ export class NodRuntime {
       // Antigravity would stop at its first command no rule allows; its questions wait as "Needs you".
       unattended: this.unattended && !options.engine.asksWhenAlone,
       log,
-      onAwaiting: (awaiting) => void this.options.presence.presence(awaiting ? "awaitingInput" : "busy"),
+      onAwaiting: (awaiting) => void this.options.presence.presence(awaiting || this.waiting.size > 0 ? "awaitingInput" : "busy"),
     });
     const { projectPath } = options;
     this.graph = {
@@ -1024,7 +1024,7 @@ export class NodRuntime {
       for (const card of cards) card.hear(steerText({ text, attachments }, this.options.cwd));
       this.gate.closeForMessage();
     }
-    if (steers) return;
+    if (steers) return this.options.engine.steerCame?.();
     if (isNext && others.length > 0) this.logQueue();
     this.pump();
   }
@@ -1037,9 +1037,9 @@ export class NodRuntime {
 
   /** The message counts as the answer, and the pick is not lost either. */
   private alsoPicked(questions: NodQuestion[], answers: NodAnswer[]): void {
-    const picks = answers.filter(({ choices }) => choices.length > 0).map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`);
-    if (picks.length === 0) return;
-    const text = `[graphcode] The human also picked on the card of your question: ${picks.join("; ")}.`;
+    const picks = inWordsOf(questions, answers);
+    if (!picks) return;
+    const text = `[graphcode] The human also picked on the card of your question: ${picks}.`;
     if (this.busy) this.steer(text);
     else this.addNote(text);
   }
@@ -1101,7 +1101,8 @@ export class NodRuntime {
     if (this.busy) this.steerBuffer.push({ text, attachments: [] });
     else this.queue.push({ text, attachments: [], origin: "steer" });
     this.writeConversation();
-    if (!this.busy) this.pump();
+    if (this.busy) this.options.engine.steerCame?.();
+    else this.pump();
   }
 
   private queueLeftoverSteers(): void {
@@ -1260,6 +1261,7 @@ export class NodRuntime {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
       clearInterval(watch);
+      for (const { end } of [...this.waiting.values()]) end();
       this.answerCame();
       if (this.toolsSince !== undefined) this.toolTimes.push([this.toolsSince, performance.now()]);
       this.toolsSince = undefined;
@@ -1962,20 +1964,23 @@ export class NodRuntime {
   }
 
   private async askQuestions(questions: NodQuestion[], turn: number): Promise<QuestionReply> {
-    const decide = "The human left this to you. Take the choice you think is best, and say in your answer which one it was.";
     if (this.unattended) {
       if (questions.length > 0) this.options.log.append({ type: "questionResolved", askID: this.nextAskID("q"), answers: [], turn, unasked: questions });
-      return { message: `Nobody is here to answer. ${decide}` };
+      return { message: `Nobody is here to answer. ${LEFT_TO_YOU}` };
     }
-    if (questions.length === 0) return { message: decide };
+    if (questions.length === 0) return { message: LEFT_TO_YOU };
     const askID = this.nextAskID("q");
     this.options.log.append({ type: "questionAsked", turn, askID, questions });
     const inWords = (words: string) => questions.map(({ id }) => ({ questionID: id, choices: [words] }));
     const { answer: answers, inChat } = await this.waitForPerson<NodAnswer[] | undefined>(askID, undefined, inWords, questions);
     const given = (answers ?? []).filter((a) => a.choices.length > 0);
+    if (given.length > 0 && !inChat) {
+      this.keepHeard(`The human answered your question: ${inWordsOf(questions, given)}`);
+      this.writeConversation();
+    }
     this.options.log.append({ type: "questionResolved", askID, answers: given, ...(answers ? {} : { stopped: true }), ...(inChat ? { inChat } : {}) });
-    if (!answers) return { message: "The turn was stopped." };
-    return given.length > 0 ? { answers: given } : { message: decide };
+    if (!answers) return { message: "The turn was stopped.", isStopped: true };
+    return given.length > 0 ? { answers: given } : { message: LEFT_TO_YOU };
   }
 
   /**
@@ -2185,6 +2190,12 @@ interface OpenCard {
   /** A message they sent instead. */
   hear: (words: string) => void;
 }
+
+const inWordsOf = (questions: NodQuestion[], answers: NodAnswer[]): string =>
+  answers
+    .filter(({ choices }) => choices.length > 0)
+    .map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`)
+    .join("; ");
 
 function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
   return fromNodeID !== undefined || isMail(text);

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CopilotSession } from "@github/copilot-sdk";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
-import { chat, folder, type Person } from "./engineChat";
+import { chat, folder, mailAnswersNothing, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { until } from "./fakeEngine";
 import { humanWords, scriptedCopilot, toolAnswers, type Call, type Step, type Verdict } from "./scriptedCopilot";
@@ -732,6 +732,20 @@ describe("the real Copilot and what is sent to it", () => {
     expect(own).toHaveLength(2);
     expect(times(humanWords(own[1]), "use tabs")).toBe(1);
     expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("mail of another loop answers no card", async () => {
+    const asked = copilot([["ask_user", { question: "Tabs?", choices: ["Yes", "No"] }], "done"], undefined, undefined, asks);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 30_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = copilot([shell("touch a"), "done"], undefined, { permission: () => undefined }, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
   }, 60_000);
 
   test("a message is the answer to a question, and Copilot goes on with it in the same turn", async () => {
