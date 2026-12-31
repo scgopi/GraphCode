@@ -108,6 +108,17 @@ final class NodLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     }
   }
 
+  /// AppKit greys a selection in every text but the one with the keyboard, and a selection
+  /// over many of them would show in two colours.
+  var isShared = false
+
+  override func fillBackgroundRectArray(
+    _ rects: UnsafePointer<NSRect>, count: Int, forCharacterRange range: NSRange, color: NSColor
+  ) {
+    if isShared, color != NodInk.selected { NodInk.selected.setFill() }
+    super.fillBackgroundRectArray(rects, count: count, forCharacterRange: range, color: color)
+  }
+
   private func eachLine(_ characters: NSRange, _ body: (NSRect, NSRange) -> Void) {
     let glyphs = glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
     var lines: [(NSRect, NSRange)] = []
@@ -398,6 +409,17 @@ final class NodTextView: NSTextView {
     if let layoutManager { marks.paint(layoutManager) }
   }
 
+  /// Shows this text's part of a selection that reaches past it, or nil when it has none.
+  func share(_ part: Range<Int>?) {
+    guard let manager = layoutManager as? NodLayoutManager, part != nil || manager.isShared else {
+      return
+    }
+    manager.isShared = part != nil
+    let range = part.map(NSRange.init) ?? NSRange(location: 0, length: 0)
+    guard selectedRange() != range, NSMaxRange(range) <= (string as NSString).length else { return }
+    setSelectedRange(range)
+  }
+
   static func make() -> NodTextView {
     let storage = NSTextStorage()
     let manager = NodLayoutManager()
@@ -502,6 +524,12 @@ final class NodTextView: NSTextView {
 
   /// A chip is pressed like a link, and text can still be selected through it.
   override func mouseDown(with event: NSEvent) {
+    if let selection = NodSelection.owner(of: self), !isOnSelection(event) {
+      selection.track(event, in: self)
+      offerSelection()
+      return
+    }
+    NodSelection.around(self)?.clear()
     let pressed = place(event)
     // Returns once the button is up.
     super.mouseDown(with: event)
@@ -511,6 +539,19 @@ final class NodTextView: NSTextView {
       place(released)?.address == pressed.address
     else { return }
     links?.open(pressed.address)
+  }
+
+  /// AppKit drags the selected words to another place then.
+  private func isOnSelection(_ event: NSEvent) -> Bool {
+    guard event.clickCount == 1, !event.modifierFlags.contains(.shift),
+      (layoutManager as? NodLayoutManager)?.isShared != true
+    else { return false }
+    let letter = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+    return NSLocationInRange(letter, selectedRange())
+  }
+
+  func openAddress(at event: NSEvent) {
+    if let address = place(event)?.address { links?.open(address) }
   }
 
   private func offerSelection() {
@@ -527,6 +568,10 @@ final class NodTextView: NSTextView {
 
   override func menu(for event: NSEvent) -> NSMenu? {
     guard let address = place(event)?.address, let menu = links?.menu(for: address) else {
+      if let selection = NodSelection.around(self) {
+        if selection.covers(self) { return selection.menu() }
+        selection.clear()
+      }
       return super.menu(for: event)
     }
     return menu

@@ -55,6 +55,8 @@ export interface UsageReport {
   premiumRequests?: number;
   /** 0…1 of the context window in use. */
   contextUsed: number;
+  /** In tokens. For the runtime, not for the log. */
+  contextWindow?: number;
   /** For an engine that is paid for by a plan and can say. */
   planLeft?: NodPlanLeft[];
 }
@@ -128,8 +130,11 @@ export interface TurnCallbacks {
   edited(files: EditedFile[]): string | void;
   /** Resolves to true when the provider refused a step and the person allows it after all. */
   reviewed(review: ProviderReview): Promise<boolean | "bySetting">;
-  /** Steer text waiting for the next tool boundary, consumed by the call. */
-  takeSteer(): string | undefined;
+  /**
+   * What came in for the running turn, consumed by the call. An engine that can give it a place of
+   * its own asks for the person's words apart: mail of other loops must not stand as theirs.
+   */
+  takeSteer(from?: "person" | "others"): string | undefined;
   /** The agent did not get this text of a turn. Unless `isSure`, it may have. */
   notTaken?(text: string, isSure: boolean): void;
 }
@@ -208,6 +213,8 @@ export interface Engine {
   readonly isReady?: boolean;
   /** Runs one turn to its end. Only one turn runs at a time. */
   runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  /** The conversation the next turn goes into, once one is open. */
+  readonly openConversation?: string;
   /** Where the conversation stood before the newest turn, and where it stands now, when known. */
   readonly mark?: string;
   readonly endMark?: string;
@@ -239,4 +246,9 @@ export interface Engine {
   /** What `listModels` learned on the way about the person's plan. */
   readonly planLeft?: NodPlanLeft[];
   close(): Promise<void>;
+}
+
+/** For providers that have no kind of their own for it: the words of Google's, OpenAI's and Anthropic's API and of Copilot. */
+export function isTooLong(message: string): boolean {
+  return /(input|prompt) token count.{0,40}exceed|maximum context length|exceeds? the context window|context_length_exceeded|(prompt|conversation|input) is too long/i.test(message);
 }

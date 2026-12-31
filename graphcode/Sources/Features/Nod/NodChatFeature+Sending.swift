@@ -52,7 +52,7 @@ extension NodChatFeature {
     let isOnEarlierNod = state.canRestartNow && !state.isLoopOver && state.hosted == nil
     state.expectMessage()
     guard isOnEarlierNod else { return command(.send(send), state) }
-    state.restartOffer.isUnderWay = true
+    state.restart.isUnderWay = true
     return sendOnInstalledNod(send, state)
   }
 
@@ -99,7 +99,7 @@ extension NodChatFeature {
     -> Effect<Action>
   {
     state.isStartingRuntime = false
-    state.restartOffer.isUnderWay = false
+    state.restart.isUnderWay = false
     if case .rejected = error, Self.gatedCommands.contains(command.type) {
       state.unavailableCommands.insert(command.type)
       return .none

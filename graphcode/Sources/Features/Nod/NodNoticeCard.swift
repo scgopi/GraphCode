@@ -89,8 +89,8 @@ struct NodNoticeCard: View {
         .buttonStyle(NodButtonStyle(weight: .primary))
       Button("Not now") { store.send(.noticeDismissed) }
         .buttonStyle(NodButtonStyle(weight: .plain))
-    case .nearlyFull:
-      Button("Shorten and continue") { store.send(.compactNowTapped) }
+    case .full:
+      Button("Try again") { store.send(.continueTapped) }
         .buttonStyle(NodButtonStyle(weight: .primary))
       if store.state.offers("startFresh") {
         Button("Start fresh with a summary") { store.send(.message(.startFreshTapped)) }
@@ -106,13 +106,6 @@ struct NodNoticeCard: View {
       Button("Change the limit") { store.send(.raiseCapTapped) }
         .buttonStyle(NodButtonStyle(weight: .secondary))
       Button("End the run") { store.send(.noticeDismissed) }
-        .buttonStyle(NodButtonStyle(weight: .plain))
-    case .earlierNod(_, let canRestart):
-      if canRestart {
-        Button("Restart this chat") { store.send(.program(.restartTapped)) }
-          .buttonStyle(NodButtonStyle(weight: .primary))
-      }
-      Button("Not now") { store.send(.program(.putAway)) }
         .buttonStyle(NodButtonStyle(weight: .plain))
     case .lostConnection, .failed:
       Button("Try again") { store.send(.continueTapped) }

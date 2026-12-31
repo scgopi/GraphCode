@@ -35,7 +35,12 @@ public enum NodControlClient {
     }
     line.append(UInt8(ascii: "\n"))
     let request = line
-    return await Task.detached { exchange(request, socketPath: socketPath, timeout: timeout) }.value
+    return await Task.detached {
+      let result = exchange(request, socketPath: socketPath, timeout: timeout)
+      guard case .failure(.unreachable) = result, NodRenewal.waitForHandOver(at: socketPath)
+      else { return result }
+      return exchange(request, socketPath: socketPath, timeout: timeout)
+    }.value
   }
 
   static func parseReply(_ data: Data) -> Result<Void, Failure> {

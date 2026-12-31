@@ -77,7 +77,6 @@ extension NodChatFeature {
 
     case .startFreshTapped:
       state.dismissedFailure = state.transcript.failure
-      state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
     case .engineChosen, .engineChecked:
@@ -215,7 +214,7 @@ extension NodChatFeature.State {
     guard offers("editMessage"), !transcript.isRunning, transcript.queued.isEmpty, !isSending,
       let turn = transcript.turns.last(where: { $0.number == number })
     else { return false }
-    return turn.ended?.mark != nil && !turn.isCompacted && turn.prompt != nil
+    return turn.ended?.mark != nil && !transcript.isCompacted(turn) && turn.prompt != nil
       && turn.prompt?.isFromOthers == false && (turn.origin == .user || turn.origin == .queue)
   }
 

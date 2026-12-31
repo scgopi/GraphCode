@@ -9,7 +9,7 @@ struct NodActivityTests {
   private func rows(_ log: NodLog, folds: [String: Bool] = [:]) -> [NodRow] {
     NodRowBuilder().update(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, folds: folds, hasAfterTurn: false,
+        transcript: log.transcript, folds: folds, hasAfterTurn: false,
         style: NodMarkdownStyle())
     ).rows
   }
@@ -303,6 +303,32 @@ extension NodActivityTests {
     }
   }
 
+  @Test
+  func aStepAMessageClosedWasNotDone() throws {
+    var log = begun()
+    log.tool("a", turn: 1, tool: "Bash", title: "make", status: nil)
+    log.ask("p1", subject: "make", reason: "")
+    log.add("permissionResolved", ["askID": "p1", "decision": "deny", "inChat": true])
+    log.add("toolResult", ["callID": "a", "status": "error", "summary": "refused"])
+    #expect(log.transcript.openCard == nil)
+    log.endTurn(1)
+    #expect(try activity(log).parts.first?.text == "1 not done, you sent a message instead")
+    let permission = try #require(try activity(log).steps.first?.permissions.first)
+    #expect(permission.symbol == "xmark")
+    #expect(permission.words(nil) == "you sent a message instead")
+  }
+
+  @Test
+  func theLineSaysThatAMessageWasTheAnswer() throws {
+    var log = begun()
+    log.question("q1", turn: 1, [("Which?", false, ["Red"])])
+    log.add(
+      "questionResolved",
+      ["askID": "q1", "answers": [["questionID": "q0", "choices": ["Blue"]]], "inChat": true])
+    log.endTurn(1)
+    #expect(try activity(log).line == "Asked 1 question, answered in your message")
+  }
+
   @MainActor
   @Test
   func theLineIsAsHighWhileNodWorksAsAfterIt() throws {
@@ -330,7 +356,7 @@ extension NodActivityTests {
       "mailSent", ["messageID": "x", "toNodeID": UUID().uuidString, "text": "One needle, sent"])
     log.say("Done.", turn: 1, id: "m1")
     var input = NodRowInput(
-      transcript: log.transcript, showsCompacted: true, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     input.opensEverything = true
     let matches = NodSearch.find("needle", in: NodRowBuilder().allRows(input))
@@ -376,7 +402,7 @@ extension NodActivityTests {
     log.endTurn(2)
     let builder = NodRowBuilder()
     var input = NodRowInput(
-      transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     let first = builder.update(input).rows
     input.folds = ["2.act:tool:d": true]

@@ -72,7 +72,7 @@ struct NodInstructionWordsTests {
     log.add("sessionStarted", start)
     log.add("turnStarted", ["turn": 1, "origin": "user"])
     let input = NodRowInput(
-      transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     return NodRowBuilder().allRows(input).compactMap { row in
       if case .note(let text) = row.content { return text } else { return nil }

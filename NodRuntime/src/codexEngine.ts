@@ -15,6 +15,7 @@ import { stopProcessesSince } from "./processes";
 import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
 import { temporaryEnvironment } from "./temporaryFolder";
+import { conversationOf } from "./codexFiles";
 import { summarizeResult } from "./tools";
 
 type Params = Record<string, any>;
@@ -88,6 +89,8 @@ export class CodexEngine extends InstalledEngine {
   private used = { input: 0, output: 0 };
   /** Words for the agent that no running turn took. */
   private unsent: string[] = [];
+  /** Those of them that Codex did not answer for, so it may have them. */
+  private readonly unsure = new Set<string>();
   private steering: Promise<void> = Promise.resolve();
   private plans = 0;
   private toldProblem?: string;
@@ -216,9 +219,13 @@ export class CodexEngine extends InstalledEngine {
       return session;
     } catch (error) {
       // Codex keeps no conversation that nobody has written in yet.
-      const isUnused = this.isLost(error) && !this.endMark && !mark;
-      if (!isUnused) throw error;
-      return this.begin();
+      if (!this.isLost(error)) throw error;
+      if (!this.endMark && !mark) return this.begin();
+      // Until 0.1.94-beta9 Nod could save the id of another, empty conversation. While this process runs the id is
+      // right, and the last turn of a copy may be one of the chat it was copied from.
+      const found = this.endMark || !mark ? undefined : conversationOf(mark, this.home);
+      if (!found || found === threadId) throw error;
+      return this.resume(found, mark);
     }
   }
 
@@ -302,7 +309,7 @@ export class CodexEngine extends InstalledEngine {
   protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     this.mark = this.endMark ?? (this.isEmpty ? BEGINNING : undefined);
     this.signIn.beginRun?.();
-    return this.run(callbacks, () => this.say([...this.answered.splice(0), ...this.unsent.splice(0), text].join("\n\n"), attachments));
+    return this.run(callbacks, () => this.say([...this.answered.splice(0), ...this.takeUnsent(), text].join("\n\n"), attachments));
   }
 
   /** Codex tells its agent at the beginning only which family it is of. It names the model itself after a change, and by then the first note is wrong. */
@@ -391,7 +398,7 @@ export class CodexEngine extends InstalledEngine {
       else turn.callbacks.toolResult(id, "ok", tool === "bash" ? "still running" : "done");
     }
     // Kept by the runtime, so that it is there also when this process ends before the next message.
-    for (const text of this.unsent.splice(0)) turn.callbacks.notTaken?.(text, true);
+    for (const text of this.unsent.splice(0)) turn.callbacks.notTaken?.(text, !this.unsure.delete(text));
     const why = turn.failure ?? (failure && (this.signIn.problem?.() ?? failure));
     turn.resolve({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
     if (why?.kind === "signInExpired") {
@@ -430,12 +437,18 @@ export class CodexEngine extends InstalledEngine {
     this.steering = this.steering.then(async () => {
       try {
         await this.call("turn/steer", { threadId: this.threadID, expectedTurnId: turn?.id, input: turnInput(text) }, 5000);
-      } catch {
+      } catch (error) {
         if (allowance) turn?.notes.push(allowance);
-        if (lasting) this.unsent.push(lasting);
+        if (!lasting) return;
+        this.unsent.push(lasting);
+        if ((error as RpcError).code === undefined) this.unsure.add(lasting);
       }
     });
     return this.steering;
+  }
+
+  private takeUnsent(): string[] {
+    return this.unsent.splice(0).map((text) => (this.unsure.delete(text) ? `[graphcode] You may have seen this already:\n${text}` : text));
   }
 
   private async completed({ id, status, error }: Params): Promise<void> {
@@ -459,7 +472,7 @@ export class CodexEngine extends InstalledEngine {
       turn.isInterrupted = true;
     }
     if (status !== "failed" && !turn.isInterrupted && !turn.failure && this.unsent.length + turn.notes.length > 0) {
-      await this.say([...this.unsent.splice(0), ...turn.notes.splice(0)].join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
+      await this.say([...this.takeUnsent(), ...turn.notes.splice(0)].join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
       return;
     }
     this.finish(status === "failed" ? turnFailure(error ?? { message: "It failed." }) : undefined);
@@ -658,6 +671,7 @@ export class CodexEngine extends InstalledEngine {
       inputTokens: this.used.input,
       outputTokens: this.used.output,
       contextUsed: modelContextWindow ? Math.min(1, last.totalTokens / modelContextWindow) : 0,
+      ...(modelContextWindow ? { contextWindow: modelContextWindow } : {}),
     });
   }
 

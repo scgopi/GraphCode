@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
@@ -21,6 +21,7 @@ import { loadProjectMcpServers } from "./mcpServers";
 import { failureSinceStart } from "./past";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
+import { Successor, takeHanded } from "./successor";
 import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
@@ -129,6 +130,7 @@ export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions =
 }
 
 export async function main(argv: string[], makeEngine = engineFor): Promise<number> {
+  const handed = takeHanded();
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -150,6 +152,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       engines: { type: "boolean" },
       "login-variables": { type: "boolean" },
       program: { type: "boolean" },
+      check: { type: "boolean" },
       unattended: { type: "boolean" },
       "exit-when-idle": { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -160,7 +163,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     process.stdout.write(USAGE + "\n");
     return 0;
   }
-  if (values.program) {
+  if (values.program || values.check) {
     process.stdout.write(program + "\n");
     return 0;
   }
@@ -220,6 +223,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   // The launcher always sets NOD_STATE; a launch may not carry GRAPHCODE_SUPPORT_DIR.
   const stateDir = process.env.NOD_STATE || join(supportDirectory(), "nod", nodeID);
   mkdirSync(stateDir, { recursive: true });
+  const leaving = join(stateDir, "handover");
   const times = new StartTimes(stateDir);
   times.mark("nodUp");
 
@@ -258,9 +262,24 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers),
     times,
     mayRenew: variables.later !== undefined,
+    handed,
+    // The app owns a side chat and ends it itself.
+    successor: values["side-chat"] || values["exit-when-idle"] ? undefined : new Successor(argv),
+    onLeaving: async () => {
+      // Who finds nobody at the socket waits, and does not start this chat anew.
+      writeFileSync(leaving, String(process.pid));
+      process.stdin.pause();
+      return control.quiet();
+    },
+    onStaying: async () => {
+      await control.listen();
+      rmSync(leaving, { force: true });
+      process.stdin.resume();
+    },
   });
   const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
   await control.listen();
+  rmSync(leaving, { force: true });
 
   let closing = false;
   const shutdown = async (code: number) => {

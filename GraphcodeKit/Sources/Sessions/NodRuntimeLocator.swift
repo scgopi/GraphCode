@@ -83,12 +83,13 @@ public enum NodRuntimeLocator {
   }
 
   /// The copy `graphcoded` starts chats with, which the app installs from its bundle.
-  public static func daemonBinaryURL() -> URL? {
+  public static func daemonBinaryURL(in directory: URL = SupportDirectory.url) -> URL? {
     guard isRampedOn else { return nil }
     if let binary = binaryHere ?? binaryOverride { return binary }
     if let path = NodRuntimeLocation.developmentOverride {
       return URL(fileURLWithPath: path)
     }
+    if RemoteDaemons.isHost(directory: directory) { return binaryOnHost(in: directory) }
     guard !isTestHost else { return nil }
     let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"
     let binary = SupportDirectory.binDirectory

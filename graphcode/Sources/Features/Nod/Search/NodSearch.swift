@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// Looks through the whole chat, folded steps and shortened turns included.
+/// Looks through the whole chat, folded steps included.
 @MainActor
 @Observable
 final class NodSearch {
@@ -11,7 +11,6 @@ final class NodSearch {
     var occurrence: Int
     /// Folded rows that have to open before it can be seen.
     var opens: [String]
-    var isCompacted: Bool
   }
 
   private(set) var isOpen = false
@@ -57,7 +56,6 @@ final class NodSearch {
     var input = input
     input.folds = [:]
     input.opensEverything = true
-    input.showsCompacted = true
     guard input != self.input else { return }
     self.input = input
     if isOpen, !query.isEmpty { start(keepingPlace: true) }
@@ -124,7 +122,7 @@ final class NodSearch {
       let count = row.searchTexts.map { NodMarks.ranges(of: query, in: $0).count }.reduce(0, +)
       for occurrence in 0..<count {
         matches.append(
-          Match(row: row.id, occurrence: occurrence, opens: opens, isCompacted: row.isDimmed))
+          Match(row: row.id, occurrence: occurrence, opens: opens))
       }
     }
     return matches

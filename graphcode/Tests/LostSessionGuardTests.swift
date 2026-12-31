@@ -358,6 +358,71 @@ struct LostSessionGuardTests {
   }
 }
 
+// MARK: - With the real zmx
+
+extension LostSessionGuardTests {
+  private static let zmx = ZmxLocator.binaryURL
+
+  /// macOS's temporary folder is a link, and with its target in front of it the path of a
+  /// session's socket is too long for a socket.
+  @Test(.enabled(if: ZmxLocator.isInstalled), arguments: [false, true])
+  func aSessionIsStartedAgainOnlyOnceItsHolderIsGone(isGone: Bool) async throws {
+    let folder = URL(fileURLWithPath: "/private/tmp/gc-dead-\(UUID().uuidString.prefix(8))")
+    let target = folder.appendingPathComponent(String(repeating: "d", count: 100))
+    let link = folder.appendingPathComponent("z")
+    let name = "graphcode-\(UUID().uuidString)"
+    let environment = ["HOME": folder.path, "ZMX_DIR": link.path]
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    func ensure() async -> Int32? {
+      let script = ZmxSessionLauncher.launchDecisionScript(
+        zmxPath: Self.zmx.path, sessionName: name, agent: nil,
+        run: ZmxSessionLauncher.quotedCommand([Self.zmx.path, "run", name, "-d", "sleep", "600"]),
+        logFragment: nil, stampCommand: nil)
+      return await ZmxSessionLauncher.runCollectingOutput(
+        URL(fileURLWithPath: "/bin/sh"), ["-c", script], extraEnvironment: environment)?.status
+    }
+    func session() async throws -> (liveness: SessionLiveness, pid: Int32?) {
+      let listing = try #require(
+        await ZmxSessionLauncher.listSessions(zmx: Self.zmx, environment: environment))
+      return (
+        ZmxSessionLauncher.sessionLiveness(
+          lsStatus: listing.status, lsOutput: listing.output, sessionName: name),
+        listing.output.split(whereSeparator: \.isWhitespace)
+          .first { $0.hasPrefix("pid=") }.flatMap { Int32($0.dropFirst(4)) }
+      )
+    }
+
+    _ = await ensure()
+    let shell = try #require(try await session().pid)
+    let parent = await ZmxSessionLauncher.runCollectingOutput(
+      URL(fileURLWithPath: "/bin/ps"), ["-o", "ppid=", "-p", "\(shell)"])
+    let holder = try #require(
+      Int32((parent?.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)))
+    try #require(holder > 1)
+
+    if isGone {
+      kill(holder, SIGKILL)
+      kill(shell, SIGKILL)
+      for _ in 0..<200 where kill(holder, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+      #expect(try await session().liveness == .absent)
+      _ = await ensure()
+      let again = try await session()
+      #expect(again.liveness == .live)
+      #expect(again.pid != shell)
+    } else {
+      kill(holder, SIGSTOP)
+      #expect(try await session().liveness == .unknown)
+      kill(holder, SIGCONT)
+      #expect(try await session().pid == shell)
+    }
+    _ = await ZmxSessionLauncher.killConfirmingDeath(
+      sessionNamed: name, zmx: Self.zmx, environment: environment)
+  }
+}
+
 private final class LostSessionRig {
   let directory: URL
   private let process = Process()

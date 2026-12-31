@@ -16,6 +16,8 @@ struct NodTranscript: Equatable {
     var conversationID: String
     /// Which Nod it runs. `nil` from releases that did not say.
     var program: String?
+    /// It takes up the installed Nod itself.
+    var renews = false
     var instructions: [NodEvent.Instructions] = []
   }
 
@@ -30,8 +32,6 @@ struct NodTranscript: Equatable {
     /// Closed by the next turn starting without ever writing `turnEnded` — the runtime was
     /// stopped or killed mid-turn.
     var wasInterrupted = false
-    /// Folded into a "Compacted N turns" divider; the originals stay readable.
-    var isCompacted = false
     /// The turn whose message was sent again as this one's.
     var replaces: Int?
 
@@ -117,6 +117,8 @@ struct NodTranscript: Equatable {
     var decidedAt: Date?
     /// The turn ended before anybody answered.
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     /// Which run of the runtime asked. Each one counts its asks from the start.
     var run = 0
     /// "Always" was taken back.
@@ -149,6 +151,14 @@ struct NodTranscript: Equatable {
   private(set) var session: Session?
   private(set) var runs = 0
   var turns: [Turn] = []
+  /// The model has these turns only as a summary, so it cannot go back into them. They look like
+  /// all others.
+  var compactedThrough = 0
+  /// The turns after which somebody typed `/compact`.
+  var compactAnswers: Set<Int> = []
+
+  func isCompacted(_ turn: Turn) -> Bool { turn.number <= compactedThrough }
+
   /// What the chat went back over, by the number of its first turn.
   private(set) var replaced: [Int: [Turn]] = [:]
   private var nextReplaces: Int?
@@ -309,7 +319,8 @@ struct NodTranscript: Equatable {
     closeServerLines()
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
-      program: started.program, instructions: started.instructions ?? [])
+      program: started.program, renews: started.renews == true,
+      instructions: started.instructions ?? [])
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 
@@ -341,10 +352,8 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func compact(_ compacted: NodEvent.Compacted) {
-    let range = compacted.fromTurn...compacted.throughTurn
-    for index in turns.indices where range.contains(turns[index].number) {
-      turns[index].isCompacted = true
-    }
+    compactedThrough = max(compactedThrough, compacted.throughTurn)
+    if compacted.isAsked == true, let last = turns.last { compactAnswers.insert(last.number) }
     clearFailure([.contextFull])
   }
 

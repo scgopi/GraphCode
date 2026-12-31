@@ -41,7 +41,7 @@ struct NodMessageListTests {
 
   private func input(_ log: NodLog) -> NodRowInput {
     NodRowInput(
-      transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
   }
 
@@ -79,6 +79,55 @@ struct NodMessageListTests {
     controller.table.enumerateAvailableRowViews { _, _ in views += 1 }
     #expect(views < 60)
     #expect(model.isAtBottom)
+  }
+
+  // MARK: A chat that was shortened
+
+  private func words(_ rows: [NodRow]) -> String { rows.map { "\($0.id) \($0.content)" }.joined() }
+
+  @Test
+  func aShortenedChatLooksAsBefore() {
+    var log = chat(turns: 40)
+    let before = NodRowBuilder().allRows(input(log))
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 39])
+    let after = NodRowBuilder().allRows(input(log))
+    #expect(after.map(\.id) == before.map(\.id))
+    #expect(after.first?.id == "1.prompt")
+    let reopened = NodRowBuilder()
+    _ = reopened.update(input(log), lastTurns: 24)
+    #expect(reopened.update(input(log)).rows.first?.id == "1.prompt")
+    #expect(!words(after).lowercased().contains("shorten"))
+    #expect(!words(after).lowercased().contains("compact"))
+  }
+
+  @Test
+  func onlyATypedCompactIsAnswered() {
+    var log = chat(turns: 3)
+    let builder = NodRowBuilder()
+    let before = builder.allRows(input(log))
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 2, "isAsked": true])
+    let added = builder.allRows(input(log)).filter { row in !before.contains { $0.id == row.id } }
+    #expect(added.map(\.id) == ["3.compacted"])
+  }
+
+  @Test(arguments: [true, false])
+  func nothingMovesWhenTheChatIsShortened(isAtEnd: Bool) async throws {
+    var log = chat(turns: 300)
+    controller.submit(input(log))
+    #expect(await eventually { shows(turns: 300) && abs(distanceToEnd) < 1 })
+    if !isAtEnd {
+      scroll(to: 9_000)
+      #expect(await eventually { !model.isAtBottom })
+      try await Task.sleep(for: .milliseconds(300))
+    }
+    let (rows, place) = (controller.rows.map(\.id), place)
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 299])
+    controller.submit(input(log))
+    try await Task.sleep(for: .milliseconds(500))
+    controller.table.layoutSubtreeIfNeeded()
+    #expect(controller.rows.map(\.id) == rows)
+    #expect(abs(self.place - place) < 1)
+    #expect(model.isAtBottom == isAtEnd)
   }
 
   @Test

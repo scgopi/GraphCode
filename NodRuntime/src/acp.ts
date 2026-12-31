@@ -200,12 +200,12 @@ export abstract class AcpEngine extends InstalledEngine {
         if (update.status === "completed" || update.status === "failed") this.ended(turn, update);
         return;
       case "usage_update":
-        if (update.size) this.countContext(Math.min(1, update.used / update.size));
+        if (update.size) this.countContext(Math.min(1, update.used / update.size), update.size);
         return;
     }
   }
 
-  protected countContext(_used: number): void {}
+  protected countContext(_used: number, _size: number): void {}
 
   private closeMessage(turn: AcpTurn): void {
     if (turn.message) {

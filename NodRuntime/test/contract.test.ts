@@ -15,7 +15,7 @@ const everyEvent: NodEvent[] = [
   { type: "sessionStarted", engine: "codex", model: "gpt-5.6-luna", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "opencode", model: "default", conversationID: "c", resumed: false },
   { type: "sessionStarted", engine: "antigravity", model: "gemini-4-carbon", conversationID: "c", resumed: false },
-  { type: "sessionStarted", engine: "claude", model: "opus", conversationID: "c", resumed: false, sameRun: true, program: "0123456789abcdef" },
+  { type: "sessionStarted", engine: "claude", model: "opus", conversationID: "c", resumed: false, sameRun: true, program: "0123456789abcdef", renews: true },
   { type: "turnStarted", turn: 1, origin: "goalCheck" },
   { type: "userMessage", id: "u", text: "hi", delivery: "queue", attachments: [{ kind: "file", reference: "A.swift" }], fromNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" },
   { type: "assistantText", turn: 1, messageID: "m", delta: "Found it.", final: true },
@@ -78,7 +78,7 @@ test.skipIf(!swiftc)(
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
       "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
       "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
-      "stopCommand", "startFresh", "runPlan", "forgetPermission", "send", "send",
+      "stopCommand", "startFresh", "runPlan", "forgetPermission", "send", "send", "renew",
     ]);
     // Only a heartbeat may name its origin from outside.
     expect(commands[26]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });

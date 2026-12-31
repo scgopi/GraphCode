@@ -38,59 +38,53 @@ struct NodProgramTests {
     return store
   }
 
-  @Test func aChatOnAnEarlierNodSaysSoAndOffersARestartOnceItsTurnIsOver() async {
+  @Test func aChatOnAnEarlierNodSaysNothingOfIt() async {
     let store = makeStore()
     var log = NodLog()
     session(&log)
     log.user("Go", id: "u1")
     log.turn(1)
+    log.endTurn(1)
     await store.send(.eventsReceived(log.records))
     await store.receive(\.program)
-    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: false))
-    #expect(!NodChatPhase(store.state).needsPerson)
-    await store.send(.program(.restartTapped))
-    #expect(!store.state.restartOffer.isUnderWay)
-
-    log.endTurn(1)
-    await store.send(.eventsReceived([log.records.last!]))
-    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: true))
-    await store.send(.program(.restartTapped))
-    await store.receive(\.delegate.newerNodWanted)
-    #expect(NodNotice(store.state) == nil)
-    #expect(NodChatPhase(store.state) == .starting)
-
-    session(&log, program: "new", resumed: true)
-    await store.send(.eventsReceived([log.records.last!]))
-    await store.finish(timeout: .seconds(1))
+    #expect(store.state.restart.isOnEarlierNod)
     #expect(NodNotice(store.state) == nil)
     #expect(NodChatPhase(store.state) == .ready)
-    await store.skipInFlightEffects()
   }
 
-  @Test func aChatOnTheInstalledNodSaysNothing() async {
-    let store = makeStore()
+  /// The log goes on in the same run, so nothing in the pane begins again.
+  @Test func aNodThatRenewsItselfIsNotLookedAtAndLeavesThePaneAsItIs() async {
+    let looked = LockIsolated(0)
+    let store = makeStore(isEarlier: { _ in
+      looked.withValue { $0 += 1 }
+      return true
+    })
     var log = NodLog()
-    session(&log, program: "new")
-    await store.send(.eventsReceived(log.records))
-    await store.finish()
-    #expect(store.state.restartOffer == NodRestartOffer())
-    #expect(NodNotice(store.state) == nil)
-  }
-
-  @Test func aNoticePutAwayStaysAway() async {
-    let store = makeStore()
-    var log = NodLog()
-    session(&log)
-    await store.send(.eventsReceived(log.records))
-    await store.receive(\.program)
-    await store.send(.program(.putAway))
-    #expect(NodNotice(store.state) == nil)
+    log.add(
+      "sessionStarted",
+      ["engine": "claude", "model": "m", "conversationID": "c", "resumed": false, "renews": true])
     log.user("Go", id: "u1")
     log.turn(1)
     log.endTurn(1)
-    await store.send(.eventsReceived(Array(log.records.suffix(3))))
+    await store.send(.eventsReceived(log.records))
+    await store.send(.draftChanged("half a thought"))
+    let (runs, turns, card) = (
+      store.state.transcript.runs, store.state.transcript.turns, store.state.card
+    )
+    log.add(
+      "sessionStarted",
+      [
+        "engine": "claude", "model": "m", "conversationID": "c", "resumed": true, "sameRun": true,
+        "program": "new", "renews": true,
+      ])
+    await store.send(.eventsReceived([log.records.last!]))
     await store.finish()
-    #expect(NodNotice(store.state) == nil)
+    #expect(looked.value == 0)
+    #expect(store.state.transcript.runs == runs)
+    #expect(store.state.transcript.turns == turns)
+    #expect(store.state.card == card)
+    #expect(store.state.draft == "half a thought")
+    #expect(NodChatPhase(store.state) == .ready)
   }
 
   /// A look at a run that is over says nothing about the one after it.
@@ -101,44 +95,9 @@ struct NodProgramTests {
     session(&log, program: "new", resumed: true)
     await store.send(.eventsReceived(log.records))
     await store.send(.program(.checked(run: 1, isOnEarlierNod: true)))
-    #expect(NodNotice(store.state) == nil)
+    #expect(!store.state.restart.isOnEarlierNod)
     await store.send(.program(.checked(run: 2, isOnEarlierNod: true)))
-    #expect(NodNotice(store.state) != nil)
-  }
-
-  /// Restarting a finished loop is refused, so it is not offered. A side chat ends with the app.
-  @Test func nothingIsOfferedWhereARestartIsNoHelp() async {
-    let side = makeStore(side: NodSideContext())
-    var log = NodLog()
-    session(&log)
-    await side.send(.eventsReceived(log.records))
-    await side.finish()
-    #expect(!side.state.restartOffer.isOnEarlierNod)
-
-    let goal = makeStore(loopType: .goalBased)
-    log.user("Go", id: "u1")
-    log.turn(1)
-    log.goalCheck(turn: 1, met: true, clauses: [("done", true, nil)])
-    log.endTurn(1)
-    await goal.send(.eventsReceived(log.records))
-    await goal.receive(\.program)
-    #expect(goal.state.restartOffer.isOnEarlierNod)
-    #expect(NodNotice(goal.state) == nil)
-  }
-
-  @Test func aRestartThatDoesNotComeIsToldAndOfferedAgain() async {
-    let clock = TestClock()
-    let store = makeStore(clock: clock)
-    var log = NodLog()
-    session(&log)
-    await store.send(.eventsReceived(log.records))
-    await store.receive(\.program)
-    await store.send(.program(.restartTapped))
-    await store.receive(\.delegate.newerNodWanted)
-    await clock.advance(by: NodChatFeature.restartPatience)
-    await store.receive(\.program)
-    #expect(store.state.sendError?.hasPrefix("Nod has not started again") == true)
-    #expect(NodNotice(store.state) == .earlierNod(host: nil, canRestart: true))
+    #expect(store.state.restart.isOnEarlierNod)
   }
 
   @Test func aMessageToAnEarlierNodStartsTheChatAgainAndGoesOutOnce() async {
@@ -173,7 +132,7 @@ struct NodProgramTests {
     await clock.advance(by: .seconds(1))
     await store.receive(\.commandFinished)
     #expect(sent.value == [200])
-    #expect(!store.state.restartOffer.isUnderWay)
+    #expect(!store.state.restart.isUnderWay)
     #expect(!store.state.isWriting)
     await store.finish()
   }
@@ -198,7 +157,7 @@ struct NodProgramTests {
       await store.receive(\.commandFinished)
       #expect(sent.value == 1)
       #expect(asked.value == (isFinished ? 0 : 1))
-      #expect(!store.state.restartOffer.isUnderWay)
+      #expect(!store.state.restart.isUnderWay)
       await store.finish()
     }
   }
@@ -214,21 +173,6 @@ struct NodProgramTests {
     await store.send(.draftChanged(""))
     await store.finish()
     #expect(told.value == [true, false])
-  }
-
-  @Test func onlyAHostWithThisVersionIsKnownToHaveTheSameNod() throws {
-    let loop = try #require(NodHostedLoop(projectPath: "ssh://dev@box/srv/app", nodeID: UUID()))
-    func isCurrent(_ version: String, problem: String? = nil, host: String = "ssh://dev@box")
-      -> Bool
-    {
-      var notes = HostNodNotes()
-      notes.hosts[host] = .init(version: version, problem: problem)
-      return NodProgram.isHostCurrent(loop, notes: notes, version: "2.0")
-    }
-    #expect(isCurrent("2.0"))
-    #expect(!isCurrent("1.0"))
-    #expect(!isCurrent("2.0", problem: "no room"))
-    #expect(!isCurrent("2.0", host: "ssh://dev@other"))
   }
 
   @Test func theInstalledProgramIsAskedOnceForEachFile() async throws {

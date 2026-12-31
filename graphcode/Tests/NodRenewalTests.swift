@@ -17,7 +17,9 @@ struct NodRenewalTests {
     let isShortOfMemory = LockIsolated(false)
     let comesBack = LockIsolated(true)
     let installed = LockIsolated<String?>("new")
-    let told = LockIsolated(0)
+    let renews = LockIsolated(false)
+    let takesOver = LockIsolated(true)
+    let now = LockIsolated(Date(timeIntervalSince1970: 1_790_000_000))
     let steps = LockIsolated<[String]>([])
 
     init(program: String? = "old") { start(program) }
@@ -27,6 +29,7 @@ struct NodRenewalTests {
         "engine": "codex", "model": "m", "conversationID": "c", "resumed": false,
       ]
       fields["program"] = program
+      fields["renews"] = renews.value ? true : nil
       log.withValue { [fields] in _ = $0.add("sessionStarted", fields) }
     }
 
@@ -52,7 +55,12 @@ struct NodRenewalTests {
           process: { _ in self.process.value },
           runsCommand: { _, _ in self.runsCommand.value },
           isShortOfMemory: { self.isShortOfMemory.value },
-          sayNotBack: { _ in self.told.withValue { $0 += 1 } },
+          ask: { _ in
+            self.steps.withValue { $0.append("ask") }
+            if self.takesOver.value { self.start(self.installed.value) }
+            return true
+          },
+          now: { self.now.value },
           pause: .milliseconds(1)))
     }
 
@@ -77,7 +85,6 @@ struct NodRenewalTests {
       #expect(await runtime.renews(with: renewal))
       #expect(await !runtime.renews(with: renewal))
       #expect(runtime.steps.value == ["restart"])
-      #expect(runtime.told.value == 0)
     }
   }
 
@@ -160,7 +167,7 @@ struct NodRenewalTests {
     #expect(await runtime.renews(with: renewal))
   }
 
-  @Test func aChatThatDoesNotComeBackIsToldOnceAndNotTriedAgain() async {
+  @Test func whatDidNotWorkIsTriedAgainLaterOrWithTheNextUpdate() async {
     let runtime = Runtime()
     let renewal = runtime.renewal
     runtime.comesBack.setValue(false)
@@ -168,11 +175,60 @@ struct NodRenewalTests {
     runtime.process.setValue(300)
     #expect(await !runtime.renews(with: renewal))
     #expect(runtime.steps.value == ["restart"])
-    #expect(runtime.told.value == 1)
 
     runtime.comesBack.setValue(true)
+    runtime.now.withValue { $0 += NodRenewal.secondsUntilNextTry }
+    #expect(await runtime.renews(with: renewal))
+    runtime.process.setValue(300)
     runtime.installed.setValue("newer")
     #expect(await runtime.renews(with: renewal))
+  }
+
+  @Test func aNodThatRenewsItselfIsAskedAndNeverEnded() async {
+    let runtime = Runtime()
+    runtime.renews.setValue(true)
+    runtime.start("old")
+    let renewal = runtime.renewal
+    // It looks itself before the turn of a message.
+    #expect(await !runtime.renews(.message, with: renewal))
+    #expect(runtime.steps.value.isEmpty)
+
+    runtime.takesOver.setValue(false)
+    #expect(await !runtime.renews(with: renewal))
+    #expect(await !runtime.renews(with: renewal))
+    #expect(runtime.steps.value == ["ask"])
+
+    runtime.takesOver.setValue(true)
+    runtime.now.withValue { $0 += NodRenewal.secondsUntilNextTry }
+    runtime.log.withValue { $0.turn(1) }
+    #expect(await !runtime.renews(with: renewal))
+    runtime.log.withValue { $0.endTurn(1) }
+    #expect(await runtime.renews(with: renewal))
+    #expect(runtime.steps.value == ["ask", "ask"])
+  }
+
+  /// Nobody at the socket for a moment is not a session that ended.
+  @Test func aCommandWaitsWhileTheProcessIsHandedOver() async throws {
+    let folder = URL(fileURLWithPath: "/tmp/nodho-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let socket = folder.appendingPathComponent("control.sock").path
+    let mark = folder.appendingPathComponent("handover")
+    #expect(!NodRenewal.waitForHandOver(at: socket))
+    try Data("99999999".utf8).write(to: mark)
+    #expect(!NodRenewal.waitForHandOver(at: socket))
+
+    try Data("\(ProcessInfo.processInfo.processIdentifier)".utf8).write(to: mark)
+    #expect(NodRenewal.waitForHandOver(at: socket, atMost: 0.1))
+    let isBack = LockIsolated(false)
+    let waiting = Task.detached {
+      let isWaited = NodRenewal.waitForHandOver(at: socket)
+      return isWaited && isBack.value
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    isBack.setValue(true)
+    try FileManager.default.removeItem(at: mark)
+    #expect(await waiting.value)
   }
 
   @Test func otherLoopsAndHostsAreLeftAlone() async {
@@ -292,24 +348,6 @@ struct NodRenewalTests {
     #expect(!NodRenewal.isWriting(in: folder))
     try Data("99999999".utf8).write(to: folder.appendingPathComponent("writing"))
     #expect(!NodRenewal.isWriting(in: folder))
-  }
-
-  @Test func theChatSaysThatItDidNotComeBack() throws {
-    let log = FileManager.default.temporaryDirectory
-      .appendingPathComponent("nod-notback-\(UUID().uuidString.prefix(8)).jsonl")
-    defer { try? FileManager.default.removeItem(at: log) }
-    let runtime = Runtime()
-    var lines = Data()
-    for record in runtime.log.value.records {
-      lines += try NodProtocol.makeEncoder().encode(record) + Data("\n".utf8)
-    }
-    try lines.write(to: log)
-    let last = try #require(NodSessionLog.fold(ofLogAt: log).lastSeq)
-    NodRenewal.sayNotBack(in: log)
-    let fold = NodSessionLog.fold(ofLogAt: log)
-    #expect(fold.lastSeq == last + 1)
-    #expect(fold.failure?.message.hasPrefix("Nod has not started again") == true)
-    #expect(fold.presence == .awaitingInput)
   }
 
   // MARK: The store

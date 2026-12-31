@@ -6,7 +6,7 @@ import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { until } from "./fakeEngine";
-import { scriptedCopilot, type Call, type Verdict } from "./scriptedCopilot";
+import { humanWords, scriptedCopilot, toolAnswers, type Call, type Step, type Verdict } from "./scriptedCopilot";
 
 const closing: (() => unknown)[] = [];
 afterEach(async () => {
@@ -17,7 +17,7 @@ const shell = (command: string): Call => ["bash", { command, description: "try" 
 const auto = { editsInWorktree: "auto" as const, copilotAsksNothing: false };
 const yolo = { editsInWorktree: "auto", copilotAsksNothing: true } as const;
 
-function copilot(calls: (Call | string)[], judge?: (request: string) => Verdict, person?: Person, options: Parameters<typeof chat>[2] = {}) {
+function copilot(calls: Step[], judge?: (request: string) => Verdict, person?: Person, options: Parameters<typeof chat>[2] = {}) {
   const model = scriptedCopilot(calls, judge);
   const engine = model.make();
   const c = chat(engine, person, { model: "fake", settings: auto, ...options });
@@ -686,11 +686,112 @@ describe("the real Copilot and what is sent to it", () => {
     expect([...JSON.stringify(c.model.requests.at(-1)).matchAll(/letter-\d/g)].map(([word]) => word)).toEqual(Array.from({ length: 9 }, (_, index) => `letter-${index + 1}`));
   }, 60_000);
 
-  test("what is sent while a tool runs reaches the model in the same turn", async () => {
-    const c = copilot([shell("true"), "done"], undefined, { permission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue"), "allowOnce") }, { settings: { editsInWorktree: "reviewHunks" } });
+  const asks = { settings: { editsInWorktree: "reviewHunks" as const } };
+  const times = (texts: string[], words: string) => texts.join("\n").split(words).length - 1;
+
+  test.each(["allowOnce", "deny"] as const)("what the person sends while a tool waits is their own message in the same turn, once, and mail is not (%s)", async (answer) => {
+    const c = copilot([shell("true"), "done"], undefined, { permission: () => answer, afterPermission: () => (c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue")) }, asks);
     await go(c);
+    const last = c.model.requests.at(-1);
+    expect(c.of("turnEnded")).toHaveLength(answer === "allowOnce" ? 1 : 2);
+    expect([times(humanWords(last), "use tabs"), times(toolAnswers(last), "use tabs")]).toEqual([1, 0]);
+    expect(JSON.stringify(last).split("letter")).toHaveLength(2);
+    expect(times(humanWords(c.model.requests[1]), "use tabs")).toBe(1);
+    expect(humanWords(c.model.requests[1])).toHaveLength(2);
+    if (answer === "allowOnce") expect([times(humanWords(last), "letter"), times(toolAnswers(last), "letter")]).toEqual([0, 1]);
+    expect(c.of("toolResult").map(({ output }) => output).join()).not.toMatch(/letter|use tabs/);
+  }, 60_000);
+
+  test("several messages one after another each arrive once, in order", async () => {
+    const words = [["first", "second"], ["third"]];
+    const c = copilot([shell("echo 1"), shell("echo 2"), "done"], undefined, { permission: () => "allowOnce", afterPermission: () => words.shift()!.forEach((text) => c.runtime.send(text, "steer")) }, asks);
+    await go(c);
+    const heard = humanWords(c.model.requests.at(-1)).join("\n");
+    expect([...heard.matchAll(/first|second|third/g)].map(([word]) => word)).toEqual(["first", "second", "third"]);
     expect(c.of("turnEnded")).toHaveLength(1);
-    const last = JSON.stringify(c.model.requests.at(-1));
-    expect(["use tabs", "letter"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+  }, 60_000);
+
+  test("a command beside the one that ended is not put into the background by a message", async () => {
+    const c = copilot([[shell("echo quick"), shell("sleep 1.5; echo slow")], "done"], undefined, { permission: () => "allowOnce", afterPermission: () => c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer") }, asks);
+    await go(c);
+    const last = c.model.requests.at(-1);
+    expect(toolAnswers(last).join("\n")).toContain("slow");
+    expect(toolAnswers(last).join("\n")).not.toContain("background");
+    expect(times(humanWords(last), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message that comes while a helper works goes to Copilot and not to the helper", async () => {
+    const helper: Call = ["task", { name: "h", description: "h", prompt: "HELP ME", agent_type: "general-purpose", mode: "sync" }];
+    const c = copilot([helper, shell("true"), "helped", "done"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
+    await go(c);
+    const isHelpers = (request: any) => humanWords(request).join().includes("HELP ME");
+    const [helpers, own] = [c.model.requests.filter(isHelpers), c.model.requests.filter((request) => !isHelpers(request))];
+    expect(helpers).toHaveLength(2);
+    expect(JSON.stringify(helpers)).not.toContain("use tabs");
+    expect(own).toHaveLength(2);
+    expect(times(humanWords(own[1]), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message is the answer to a question, and Copilot goes on with it in the same turn", async () => {
+    const c = copilot([["ask_user", { question: "Tabs?", choices: ["Yes", "No"] }], "done"], undefined, undefined, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 30_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(times(toolAnswers(c.model.requests[1]), "only on Mondays")).toBe(1);
+    expect(times(humanWords(c.model.requests[1]), "only on Mondays")).toBe(0);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = copilot([shell("touch x.txt"), "done"], undefined, { permission: () => undefined }, asks);
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("x.txt")).toBe(false);
+    expect(times(humanWords(c.model.requests.at(-1)), "yes, allow it")).toBe(1);
+    expect(toolAnswers(c.model.requests.at(-1))[0]).toContain("wrote a message instead");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 60_000);
+
+  test("a message of a turn that is stopped is there once in the next", async () => {
+    let isStopped: Promise<void> | undefined;
+    const c = copilot([shell("true"), "after", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
+    const { session } = await c.runtime.start().then(() => c.engine as unknown as { session: CopilotSession });
+    const send = session.send.bind(session);
+    session.send = ((message: { mode?: string }) => {
+      const sent = send(message as never);
+      if (message.mode) isStopped = c.runtime.stop();
+      return sent;
+    }) as typeof session.send;
+    await c.say("go");
+    await isStopped;
+    await c.runtime.whenIdle();
+    await c.say("next");
+    expect(isStopped).toBeDefined();
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")[0]?.stopped).toBe(true);
+  }, 60_000);
+
+  test("a message that Copilot does not take is there once in the next turn", async () => {
+    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
+    await c.runtime.start();
+    const { session } = c.engine as unknown as { session: CopilotSession };
+    const send = session.send.bind(session);
+    session.send = ((message: { mode?: string }) => (message.mode ? Promise.reject(new Error("refused")) : send(message as never))) as typeof session.send;
+    await c.say("go");
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")).toHaveLength(2);
+  }, 60_000);
+
+  test("going back to before the turn takes the message along", async () => {
+    const c = copilot([shell("true"), "done", "later"], undefined, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("use tabs", "steer") }, asks);
+    await go(c);
+    await c.runtime.handle({ type: "editMessage", turn: 1, text: "other", attachments: [] });
+    await c.runtime.whenIdle();
+    expect(humanWords(c.model.requests.at(-1)).join()).not.toMatch(/use tabs|\bgo\b/);
   }, 60_000);
 });

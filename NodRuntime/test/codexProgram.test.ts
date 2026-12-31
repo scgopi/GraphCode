@@ -5,6 +5,7 @@ import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
 import { LinkedCodexSignIn } from "./linkedSignIn";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
+import { signed } from "../src/carryOn";
 import { EditClaims } from "../src/editClaims";
 import { RpcError } from "../src/rpc";
 import { defaultSettings, type NodSettings } from "../src/settings";
@@ -202,10 +203,10 @@ describe.skipIf(!fits)("the real Codex", () => {
 
   test("a steer reaches the running turn, and a queued message waits for the next", async () => {
     const c = codex([shell("touch a", outside)], {
-      permission: () => {
+      permission: () => "allowOnce",
+      afterPermission: () => {
         c.runtime.send("STEERED", "steer");
         c.runtime.send("QUEUED", "queue");
-        return "allowOnce";
       },
     });
     await c.runtime.start("go");
@@ -215,6 +216,42 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(humanWords(steered).at(-1)).toContain("STEERED");
     expect(humanWords(c.model.requests.at(-1)).at(-1)).toBe("QUEUED");
     expect(c.of("turnEnded").length).toBe(2);
+  });
+
+  test("what the person sends while a tool waits is a message in the same turn, once, and mail in it is named as such", async () => {
+    const c = codex([shell("touch a", outside), shell("touch b", outside)], {
+      permission: () => "allowOnce", afterPermission: () => c.of("permissionAsked").length === 1 && (c.runtime.send("STEERED", "steer"), c.runtime.send("[graphcode] letter", "queue")),
+    });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    const last = c.model.requests.at(-1);
+    expect(JSON.stringify(last).split("STEERED")).toHaveLength(2);
+    const words = humanWords(last).find((text) => text.includes("STEERED"));
+    expect(words).toContain(`${signed("STEERED", false)}\n\n${signed("[graphcode] letter", true)}`);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message is the answer to a question, and Codex goes on with it in the same turn", async () => {
+    const question = { id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] };
+    const c = codex([run(`text(await tools.message_user__request_user_input(${JSON.stringify({ questions: [question] })}))`), { say: "done" }]);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 20_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(c.outputs().at(-1)).toContain("only on Mondays");
+    expect(humanWords(c.model.requests.at(-1)).join()).not.toContain("only on Mondays");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = codex([shell("touch a", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 20_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("a")).toBe(false);
+    expect(humanWords(c.model.requests.at(-1)).join("\n").split("yes, allow it")).toHaveLength(2);
+    expect(c.of("turnEnded")).toHaveLength(1);
   });
 
   test("stop ends a command that is running, and the chat goes on", async () => {

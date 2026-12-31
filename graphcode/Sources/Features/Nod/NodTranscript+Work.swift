@@ -46,6 +46,8 @@ extension NodTranscript {
     var askedAt: Date?
     var resolvedAt: Date?
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     var isOpen: Bool { decision == nil && !isDropped }
   }
 
@@ -293,6 +295,7 @@ extension NodTranscript {
       case (.conflictResolved(let resolved), .conflict(var card))
       where card.asked.askID == resolved.askID:
         card.decision = resolved.decision
+        card.isInChat = resolved.inChat == true
         card.resolvedAt = at
         item = .conflict(card)
       case (.helperText(let text), .helpers(var group)):

@@ -169,7 +169,6 @@ struct NodAnswerActions: View {
 struct NodWordsDivider: View {
   let text: String
   var isStrong = false
-  var action: (title: String, run: () -> Void)?
 
   var body: some View {
     HStack(spacing: 12) {
@@ -178,9 +177,6 @@ struct NodWordsDivider: View {
         .fontWeight(isStrong ? .semibold : .regular)
         .foregroundStyle(isStrong ? NodStyle.ink : NodStyle.secondary)
         .fixedSize()
-      if let action {
-        Button(action.title, action: action.run).buttonStyle(NodLinkButtonStyle()).fixedSize()
-      }
       line
     }
     .font(.nod(size: 13))

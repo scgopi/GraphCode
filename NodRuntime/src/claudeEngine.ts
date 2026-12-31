@@ -77,6 +77,13 @@ const levelsOf = ({ supportedEffortLevels }: ModelInfo) => efforts.filter((effor
 
 const isNotFound = ({ failure, interrupted }: TurnResult) => !interrupted && failure !== undefined && NOT_FOUND.test(failure.message);
 
+/** What becomes of a message that was sent with a `uuid`. The SDK passes it on, but its types leave it out. */
+interface Lifecycle {
+  type: "command_lifecycle";
+  command_uuid: string;
+  state: string;
+}
+
 interface ActiveTurn {
   callbacks: TurnCallbacks;
   lastMessage: string;
@@ -84,6 +91,11 @@ interface ActiveTurn {
   failure?: EngineFailure;
   interrupted: boolean;
   isThinking?: boolean;
+  /** What this turn goes on with once Claude Code has ended its own. */
+  next?: string;
+  /** What Claude Code got last. It keeps a message that it has not begun with, and a Stop then goes past it. */
+  sent?: { text: string; uuid: SDKUserMessage["uuid"]; isBegun: boolean };
+  over: Promise<TurnResult>;
   resolve: (result: TurnResult) => void;
 }
 
@@ -116,7 +128,9 @@ const KEY_REJECTED = "The Anthropic API key was rejected. Update it in Settings 
  * The Claude Agent SDK engine: one long-lived streaming-input query per session, so
  * turns share a Claude Code process. Every gated tool is forced through `canUseTool` by
  * a PreToolUse "ask", which is what makes Nod's gate authoritative over the human's own
- * Claude Code allow rules; steering rides the PostToolUse hook's `additionalContext`.
+ * Claude Code allow rules. What the person says meanwhile ends Claude Code's turn at the next
+ * step and begins another one, all inside one turn of Nod: sent into its running turn, Claude
+ * Code would put it into a tool's result. Mail of other loops does go there.
  */
 export class ClaudeEngine implements Engine {
   readonly kind = "claude" as const;
@@ -204,6 +218,10 @@ export class ClaudeEngine implements Engine {
     return this.rewind(EMPTY);
   }
 
+  get openConversation(): string {
+    return this.conversationID;
+  }
+
   private environment() {
     return claudeEnvironment(this.options.apiKey ?? "", this.options.configDir, process.env, this.options.baseURL);
   }
@@ -236,7 +254,7 @@ export class ClaudeEngine implements Engine {
       canUseTool: (tool, input, { signal, toolUseID }) => this.canUseTool(tool, input, toolUseID, signal),
       hooks: {
         PreToolUse: [{ hooks: [this.preToolUse] }],
-        PostToolUse: [{ hooks: [this.postToolUse] }],
+        PostToolBatch: [{ hooks: [this.stepOver] }],
         UserPromptSubmit: [{ hooks: [this.serversLine] }],
       },
       // Else the first message waits until every server has answered, or 30 seconds.
@@ -289,23 +307,34 @@ export class ClaudeEngine implements Engine {
   }
 
   private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
-    return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, resolve };
-      this.turn = turn;
-      void this.opened.then(() => {
-        if (this.turn !== turn) return;
-        if (turn.interrupted) {
-          callbacks.notTaken?.(text, true);
-          this.finishTurn();
-        } else this.inbox?.push(userMessage(text, attachments, this.start_!.cwd));
-      });
+    const { promise, resolve } = Promise.withResolvers<TurnResult>();
+    const turn: ActiveTurn = { callbacks, lastMessage: "", textByMessage: new Map(), interrupted: false, over: promise, resolve };
+    this.turn = turn;
+    void this.opened.then(() => {
+      if (this.turn !== turn) return;
+      if (turn.interrupted) {
+        callbacks.notTaken?.(text, true);
+        this.finishTurn();
+      } else this.push(turn, text, attachments);
     });
+    return promise;
+  }
+
+  private push(turn: ActiveTurn, text: string, attachments: NodAttachment[] = []): void {
+    const uuid = randomUUID();
+    turn.sent = { text, uuid, isBegun: false };
+    this.inbox?.push({ ...userMessage(text, attachments, this.start_!.cwd), uuid });
   }
 
   async interrupt(): Promise<void> {
-    if (!this.turn) return;
-    this.turn.interrupted = true;
-    await this.q?.interrupt().catch(() => {});
+    const { turn } = this;
+    if (!turn) return;
+    turn.interrupted = true;
+    // The message has to be on its way before the Stop.
+    if (turn.sent && !turn.sent.isBegun) await Bun.sleep(0);
+    const q = this.q as { interrupt(options: { cancelQueued: boolean }): Promise<unknown> } | undefined;
+    // One that ends over it does not answer any more.
+    await Promise.race([q?.interrupt({ cancelQueued: true }).catch(() => {}), turn.over]);
   }
 
   async setModel(model: string): Promise<void> {
@@ -447,10 +476,16 @@ export class ClaudeEngine implements Engine {
     };
   };
 
-  private postToolUse: HookCallback = async (input) => {
-    if (input.hook_event_name !== "PostToolUse") return {};
-    const steer = this.turn?.callbacks.takeSteer();
-    return steer ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steer } } : {};
+  /** A helper's steps come here as well, and nothing of this is for a helper. */
+  private stepOver: HookCallback = async (input) => {
+    const { turn } = this;
+    if (input.hook_event_name !== "PostToolBatch" || input.agent_id || !turn || turn.interrupted) return {};
+    const mail = turn.callbacks.takeSteer("others");
+    turn.next ??= turn.callbacks.takeSteer("person");
+    return {
+      ...(turn.next ? { continue: false } : {}),
+      ...(mail ? { hookSpecificOutput: { hookEventName: "PostToolBatch", additionalContext: mail } } : {}),
+    };
   };
 
   private async canUseTool(tool: string, input: Record<string, unknown>, id: string, signal: AbortSignal): Promise<PermissionResult> {
@@ -478,9 +513,9 @@ export class ClaudeEngine implements Engine {
   private async consume(q: Query): Promise<void> {
     try {
       for await (const message of q) this.onMessage(message);
-      this.finishTurn({ kind: "engineError", message: "Claude Code exited." });
+      this.ended({ kind: "engineError", message: "Claude Code exited." });
     } catch (error) {
-      this.finishTurn(classifyError(error));
+      this.ended(classifyError(error));
     } finally {
       if (this.q === q) {
         this.q = undefined;
@@ -489,16 +524,31 @@ export class ClaudeEngine implements Engine {
     }
   }
 
+  /** Claude Code itself ended. A Stop in the middle of a hook does that, and then the message is not in the conversation. */
+  private ended(failure: EngineFailure): void {
+    const { turn } = this;
+    if (turn?.interrupted && turn.sent && !turn.sent.isBegun) turn.callbacks.notTaken?.(turn.sent.text, false);
+    this.finishTurn(turn?.interrupted ? undefined : failure);
+  }
+
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
+    if (turn.next) turn.callbacks.notTaken?.(turn.next, true);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
-  private onMessage(message: SDKMessage): void {
+  private onMessage(message: SDKMessage | Lifecycle): void {
     const turn = this.turn;
     switch (message.type) {
+      case "command_lifecycle":
+        // A Stop came before Claude Code had begun with it, and no result follows.
+        if (turn?.sent && message.state === "cancelled" && message.command_uuid === turn.sent.uuid) {
+          turn.callbacks.notTaken?.(turn.sent.text, true);
+          this.finishTurn();
+        }
+        return;
       case "system":
         if (message.subtype === "init") this.model = message.model;
         else if (message.subtype === "compact_boundary") {
@@ -537,6 +587,7 @@ export class ClaudeEngine implements Engine {
         return;
       case "stream_event": {
         if (!turn || message.parent_tool_use_id) return;
+        if (turn.sent) turn.sent.isBegun = true;
         const event = message.event;
         if (event.type === "message_start") this.streamMessageID = event.message.id;
         // A message begins with a count of one or so, and says how long it became when it is over.
@@ -619,6 +670,14 @@ export class ClaudeEngine implements Engine {
         if (turn && message.terminal_reason === "prompt_too_long") {
           turn.failure = { kind: "contextFull", message: "The conversation no longer fits the model's context window." };
         }
+        if (turn?.next && !turn.interrupted && !turn.failure) {
+          const { next } = turn;
+          turn.next = undefined;
+          this.push(turn, next);
+          return;
+        }
+        // Stopped in the middle of a hook, Claude Code ends itself, and would take the next message with it.
+        if (turn?.interrupted && message.subtype !== "success" && !message.terminal_reason) return void this.q?.close();
         this.finishTurn();
         return;
       }
@@ -678,7 +737,7 @@ export class ClaudeEngine implements Engine {
 
   private usageReport() {
     const { input, output, cost } = this.spent();
-    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow) };
+    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow), contextWindow: this.contextWindow };
   }
 }
 

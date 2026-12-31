@@ -107,6 +107,25 @@ export async function hasNewWork(before: Set<number> | undefined, root = process
   return below(seen.all, root).some(({ pid, name }) => !before.has(pid) && !helper.test(name) && !(shells.test(name) && !seen.all.some(({ parent }) => parent === pid)));
 }
 
+/** From the first tool of a turn to the turn's end, by `performance.now()`. */
+export type ToolTime = [from: number, to: number];
+
+/**
+ * Whether a command goes on after its turn. The engine is a child of this process and has its
+ * commands below it, and tool servers too. Those begin before the first tool. In doubt it does.
+ */
+export async function runsCommand(times: ToolTime[], root = process.pid): Promise<boolean> {
+  if (times.length === 0) return false;
+  const seen = await look();
+  if (!seen) return true;
+  const now = performance.now();
+  return below(seen.all, root).some(({ pid, parent, name, seconds }) => {
+    if (parent === root || helper.test(name) || (shells.test(name) && !seen.all.some((row) => row.parent === pid))) return false;
+    // `ps` has whole seconds.
+    return seconds === undefined || times.some(([from, to]) => seconds <= (now - from) / 1000 + 1 && seconds >= (now - to) / 1000 - 2);
+  });
+}
+
 function signal(pids: number[], name: NodeJS.Signals): void {
   for (const pid of pids) {
     try {

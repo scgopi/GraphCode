@@ -370,6 +370,8 @@ public enum NodEvent: Equatable, Sendable {
     public var sameRun: Bool?
     /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
     public var program: String?
+    /// It puts the installed Nod in its own place, between two turns. Missing up to 0.1.94-beta9.
+    public var renews: Bool?
     /// The person's own files that go along with this chat.
     public var instructions: [Instructions]?
   }
@@ -485,6 +487,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct PermissionResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodPermissionDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Auto mode answered instead of a human: nothing waits on it, it only says what Nod did.
@@ -615,6 +619,8 @@ public enum NodEvent: Equatable, Sendable {
     public var turn: Int?
     /// Questions nobody was there to be asked, so the agent decided. No `questionAsked` came before.
     public var unasked: [NodQuestion]?
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Another chat is still working on a file this one wants to change.
@@ -634,6 +640,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct ConflictResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodConflictDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   public struct QueueChanged: Codable, Equatable, Sendable {
@@ -720,6 +728,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct Compacted: Codable, Equatable, Sendable {
     public var fromTurn: Int
     public var throughTurn: Int
+    /// Somebody typed `/compact`. Otherwise nobody is told.
+    public var isAsked: Bool?
   }
 
   /// The conversation went back to before `fromTurn`. What takes its place is a new turn.
@@ -1085,6 +1095,8 @@ public enum NodCommand: Equatable, Sendable {
   case stopCommand(StopCommand)
   /// The chat goes on in an empty conversation that is told a summary of this one.
   case startFresh
+  /// Look for an installed Nod to go on with. Between two turns only.
+  case renew
   case signInServer(SignInServer)
 }
 
