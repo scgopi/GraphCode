@@ -57,6 +57,11 @@ final class GhosttyTerminalNSView: NSView {
   var pasteNoticeGeneration = 0
   var pasteUploadsInFlight = 0
 
+  /// Set while libghostty handles the person's key or click, which is when it asks for the
+  /// clipboard on their behalf. See `GhosttyRuntime.readClipboard`.
+  private(set) var isHandlingInput = false
+  private var clipboardQuestions: [TerminalClipboardQuestion] = []
+
   private var markedText: String = ""
 
   // The visibility caches, stored here rather than in `+Visibility` for the reason
@@ -153,6 +158,7 @@ final class GhosttyTerminalNSView: NSView {
 
   deinit {
     for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+    for question in clipboardQuestions { question.answer(false) }
     if let surface {
       ghostty_surface_free(surface)
     }
@@ -163,9 +169,34 @@ final class GhosttyTerminalNSView: NSView {
   /// process is still alive — so "succeeded" here means "the surface closed because the
   /// command finished on its own," not a real exit status.
   func handleSurfaceClosed(processAlive: Bool) {
+    refuseClipboardQuestions()
     guard !isRetired else { return }
     if !processAlive { processHasExited = true }
     onProcessExited?(!processAlive)
+  }
+
+  // MARK: - Clipboard
+
+  func handlingInput<Result>(_ body: () -> Result) -> Result {
+    let outer = isHandlingInput
+    isHandlingInput = true
+    defer { isHandlingInput = outer }
+    return body()
+  }
+
+  func ask(
+    _ kind: TerminalClipboardQuestion.Kind, _ text: String, reply: @escaping (Bool) -> Void
+  ) {
+    clipboardQuestions.removeAll { !$0.isOpen }
+    let question = TerminalClipboardQuestion(kind: kind, text: text, reply: reply)
+    clipboardQuestions.append(question)
+    TerminalClipboardQuestion.present(question, window)
+  }
+
+  func refuseClipboardQuestions() {
+    let open = clipboardQuestions
+    clipboardQuestions = []
+    for question in open { question.answer(false) }
   }
 
   // MARK: - Sizing
@@ -372,11 +403,11 @@ final class GhosttyTerminalNSView: NSView {
     guard isKeyEvent, let text = Self.text(for: event),
       let firstByte = text.utf8.first, firstByte >= 0x20
     else {
-      return ghostty_surface_key(surface, keyEvent)
+      return handlingInput { ghostty_surface_key(surface, keyEvent) }
     }
     return text.withCString { textPtr in
       keyEvent.text = textPtr
-      return ghostty_surface_key(surface, keyEvent)
+      return handlingInput { ghostty_surface_key(surface, keyEvent) }
     }
   }
 

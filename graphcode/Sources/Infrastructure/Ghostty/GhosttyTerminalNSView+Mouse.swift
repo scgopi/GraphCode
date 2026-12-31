@@ -53,7 +53,9 @@ extension GhosttyTerminalNSView {
     _ event: NSEvent, state: ghostty_input_mouse_state_e, button: ghostty_input_mouse_button_e
   ) {
     guard let surface else { return }
-    ghostty_surface_mouse_button(surface, state, button, Self.mods(for: event.modifierFlags))
+    _ = handlingInput {
+      ghostty_surface_mouse_button(surface, state, button, Self.mods(for: event.modifierFlags))
+    }
   }
 
   override func mouseMoved(with event: NSEvent) {

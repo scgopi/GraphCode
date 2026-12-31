@@ -113,6 +113,10 @@ struct AuthPortForwardingTests {
     // once the recorded open has happened.
     await MainActor.run {}
     #expect(opened.withLock { $0 } == [URL(string: "x-graphcode-test://sign-in")!])
+    // A link a program printed as one (OSC 8) comes as a kind of its own since Ghostty 1.4.0.
+    #expect(linkOpenHandled("x-graphcode-test://osc8", kind: GHOSTTY_ACTION_OPEN_URL_KIND_OSC8))
+    await MainActor.run {}
+    #expect(opened.withLock { $0 }.last == URL(string: "x-graphcode-test://osc8")!)
   }
 
   @Test

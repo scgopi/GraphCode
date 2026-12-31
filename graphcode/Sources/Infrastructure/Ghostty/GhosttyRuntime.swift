@@ -63,14 +63,15 @@ final class GhosttyRuntime: @unchecked Sendable {
       action_cb: { _, target, action in
         GhosttyRuntime.handleAction(target: target, action: action)
       },
-      read_clipboard_cb: { userdata, _, state in
-        GhosttyRuntime.readClipboard(userdata, state: state)
+      read_clipboard_cb: { userdata, _, state, _, typeCount, _ in
+        GhosttyRuntime.readClipboard(userdata, state: state, wantsText: typeCount > 0)
       },
-      confirm_read_clipboard_cb: { userdata, string, state, _ in
-        GhosttyRuntime.confirmReadClipboard(userdata, string: string, state: state)
+      confirm_read_clipboard_cb: { userdata, confirm, state, request in
+        GhosttyRuntime.confirmReadClipboard(
+          userdata, confirm: confirm, state: state, request: request)
       },
-      write_clipboard_cb: { userdata, _, content, len, _ in
-        GhosttyRuntime.writeClipboard(userdata, content: content, len: len)
+      write_clipboard_cb: { userdata, _, content, len, confirm in
+        GhosttyRuntime.writeClipboard(userdata, content: content, len: len, confirm: confirm)
       },
       close_surface_cb: { userdata, processAlive in
         GhosttyRuntime.closeSurface(userdata, processAlive: processAlive)
@@ -165,7 +166,7 @@ final class GhosttyRuntime: @unchecked Sendable {
   /// May be called off the main thread; `remoteLocation` is a plain property written
   /// on main during `apply` — a torn read costs one un-forwarded click, not a crash.
   ///
-  /// Everything that is not a scheme-carrying `.unknown` URL returns false, keeping
+  /// Everything that is not a scheme-carrying `.unknown` or `.osc8` URL returns false, keeping
   /// libghostty's opener byte-identical to pre-interception behavior: `.text`/`.html`
   /// come from scrollback dumps and open in an editor there, and a clicked *file
   /// path* (Ghostty resolves `./relative` links to bare absolute paths) parses as a
@@ -177,7 +178,10 @@ final class GhosttyRuntime: @unchecked Sendable {
   ) -> Bool {
     guard action.tag == GHOSTTY_ACTION_OPEN_URL else { return false }
     let openUrl = action.action.open_url
-    guard openUrl.kind == GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN else { return false }
+    guard
+      openUrl.kind == GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN
+        || openUrl.kind == GHOSTTY_ACTION_OPEN_URL_KIND_OSC8
+    else { return false }
     guard let urlPointer = openUrl.url, openUrl.len > 0 else { return false }
     let urlString = String(
       decoding: UnsafeRawBufferPointer(start: urlPointer, count: Int(openUrl.len)),
@@ -194,45 +198,103 @@ final class GhosttyRuntime: @unchecked Sendable {
     return true
   }
 
+  /// Tests swap in a pasteboard of their own, so a run never touches the person's.
+  static var pasteboard = NSPasteboard.general
+
+  /// The clipboard is read for the person's own paste and for nothing else. libghostty asks
+  /// for that while it handles their key or click, and for a program at any other time.
   private static func readClipboard(
     _ userdata: UnsafeMutableRawPointer?,
-    state: UnsafeMutableRawPointer?
-  ) -> Bool {
-    guard let view = view(from: userdata) else { return false }
-    guard let string = NSPasteboard.general.string(forType: .string) else { return false }
-    string.withCString { ptr in
-      ghostty_surface_complete_clipboard_request(view.surface, ptr, state, false)
+    state: UnsafeMutableRawPointer?,
+    wantsText: Bool
+  ) -> ghostty_clipboard_read_result_e {
+    guard let view = view(from: userdata), let surface = view.surface else {
+      return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
     }
-    return true
+    guard view.isHandlingInput else {
+      ghostty_surface_deny_clipboard_request(surface, state)
+      return GHOSTTY_CLIPBOARD_READ_STARTED
+    }
+    guard let string = pasteboard.string(forType: .string) else {
+      return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+    }
+    guard wantsText else {
+      // The program wants to be told of the paste and read the clipboard itself, which it
+      // may not. It gets the text as from any other paste.
+      ghostty_surface_deny_clipboard_request(surface, state)
+      string.withCString { ghostty_surface_paste_text(surface, $0, UInt(string.utf8.count)) }
+      return GHOSTTY_CLIPBOARD_READ_STARTED
+    }
+    complete(state, on: surface, with: string, confirmed: false)
+    return GHOSTTY_CLIPBOARD_READ_STARTED
   }
 
   private static func confirmReadClipboard(
     _ userdata: UnsafeMutableRawPointer?,
-    string: UnsafePointer<CChar>?,
-    state: UnsafeMutableRawPointer?
+    confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
+    state: UnsafeMutableRawPointer?,
+    request: ghostty_clipboard_request_e
   ) {
-    // No confirmation UI (yet) — auto-confirm so paste actually completes. Ghostty's
-    // own app shows a dialog here for untrusted-content safety; graphcode nodes
-    // aren't running arbitrary shared terminals the way a general-purpose terminal
-    // app is, so this is a reasonable simplification for now, not an oversight.
-    guard let view = view(from: userdata), let string else { return }
-    ghostty_surface_complete_clipboard_request(view.surface, string, state, true)
+    guard let view = view(from: userdata), let surface = view.surface else { return }
+    guard TerminalClipboardQuestion.answer(to: request) == .ask, let confirm = confirm?.pointee,
+      let text = plainText(in: confirm.contents, count: confirm.contents_len)
+    else { return ghostty_surface_deny_clipboard_request(surface, state) }
+    // The view answers every open question before it frees its surface.
+    view.ask(request == GHOSTTY_CLIPBOARD_REQUEST_PASTE ? .paste : .write, text) { yes in
+      if yes {
+        complete(state, on: surface, with: text, confirmed: true)
+      } else {
+        ghostty_surface_deny_clipboard_request(surface, state)
+      }
+    }
   }
 
-  private static func writeClipboard(
+  private static func complete(
+    _ state: UnsafeMutableRawPointer?, on surface: ghostty_surface_t, with text: String,
+    confirmed: Bool
+  ) {
+    let length = text.utf8.count
+    "text/plain".withCString { mime in
+      text.withCString { data in
+        withUnsafePointer(to: ghostty_clipboard_content_s(mime: mime, data: data, len: length)) {
+          var answer = ghostty_clipboard_complete_s()
+          answer.contents = $0
+          answer.contents_len = 1
+          answer.confirmed = confirmed
+          ghostty_surface_complete_clipboard_request(surface, &answer, state)
+        }
+      }
+    }
+  }
+
+  static func writeClipboard(
     _ userdata: UnsafeMutableRawPointer?,
     content: UnsafePointer<ghostty_clipboard_content_s>?,
-    len: Int
+    len: Int,
+    confirm: Bool
   ) {
-    guard view(from: userdata) != nil, let content, len > 0 else { return }
-    for index in 0..<len {
-      let item = content[index]
-      guard let mime = item.mime, String(cString: mime) == "text/plain" else { continue }
-      guard let data = item.data else { continue }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(String(cString: data), forType: .string)
+    guard let view = view(from: userdata), let text = plainText(in: content, count: len) else {
       return
     }
+    func write() {
+      pasteboard.clearContents()
+      pasteboard.setString(text, forType: .string)
+    }
+    guard confirm else { return write() }
+    view.ask(.write, text) { yes in
+      if yes { write() }
+    }
+  }
+
+  /// The data carries its length and may lack a closing NUL.
+  private static func plainText(
+    in contents: UnsafePointer<ghostty_clipboard_content_s>?, count: Int
+  ) -> String? {
+    UnsafeBufferPointer(start: contents, count: contents == nil ? 0 : count).lazy.compactMap {
+      guard let mime = $0.mime, String(cString: mime) == "text/plain" else { return nil }
+      guard let data = $0.data else { return $0.len == 0 ? "" : nil }
+      return String(decoding: UnsafeRawBufferPointer(start: data, count: $0.len), as: UTF8.self)
+    }.first
   }
 
   private static func closeSurface(_ userdata: UnsafeMutableRawPointer?, processAlive: Bool) {
