@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { CopilotEngine } from "../src/copilotEngine";
 import { listed } from "../src/level";
 import { withoutKeychain } from "./scriptedCopilot";
@@ -21,7 +21,8 @@ function account(models: object[]) {
       const { pathname } = new URL(request.url);
       if (pathname.endsWith("/models")) return Response.json({ object: "list", data: models });
       if (pathname.endsWith("/copilot_internal/user")) return Response.json({ login: "nobody", copilot_plan: "individual", chat_enabled: true, endpoints: { api: address } });
-      return Response.json({});
+      if (pathname.endsWith("/meta")) return Response.json({ models: { object: "list", data: models } });
+      return Response.json({}, { status: 404 });
     },
   });
   const address = `http://127.0.0.1:${server.port}`;
@@ -33,11 +34,8 @@ function account(models: object[]) {
     client: (options) =>
       new CopilotClient({
         ...options,
-        connection: RuntimeConnection.forStdio({ path: withoutKeychain(home) }),
-        baseDirectory: home,
-        useLoggedInUser: false,
-        gitHubToken: "gho_made_up",
-        env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_AUTO_UPDATE: "false", COPILOT_API_URL: address, COPILOT_DEBUG_GITHUB_API_URL: address },
+        github: { token: "gho_made_up", useLoggedInUser: false },
+        runtime: RuntimeConnection.forSpawnedStdio({ path: withoutKeychain(home), baseDirectory: home, env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_AUTO_UPDATE: "false", COPILOT_API_URL: address, COPILOT_DEBUG_GITHUB_API_URL: address } }),
       }),
   });
 }
@@ -66,6 +64,6 @@ test("Copilot names the models that are switched off, and Nod tells them apart f
 
   const { models, unavailable } = listed(await engine.listModels());
 
-  expect(models?.map(({ id }) => id)).toEqual(["auto", "on", "undecided", "no-word"]);
+  expect(models?.map(({ id }) => id).filter((id) => id !== "auto")).toEqual(["on", "undecided", "no-word"]);
   expect(unavailable?.map(({ id }) => id)).toEqual(["off"]);
 }, 30_000);

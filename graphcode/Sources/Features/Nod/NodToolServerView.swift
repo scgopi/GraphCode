@@ -81,6 +81,9 @@ extension NodToolServer {
   var line: String {
     switch state {
     case .signedIn: return "Signed in to \(shortName). Nod can use its tools now."
+    case .didNotStart where didHangLastTime == true:
+      return
+        "\(name ?? "A tool server") is not started, so Nod works without its tools. Did not start in 60 seconds last time."
     case .didNotStart:
       return "\(name ?? "A tool server") did not start, so Nod works without its tools."
     case .starting: return "Starting \(shortName)"

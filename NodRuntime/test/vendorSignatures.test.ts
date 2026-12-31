@@ -8,9 +8,9 @@ setDefaultTimeout(60_000);
 const root = join(import.meta.dir, "..");
 const platform = `${process.platform}-${process.arch}`;
 const shipped = {
-  "copilot-runtime": `node_modules/@github/copilot-sdk-${platform}/prebuilds/${platform}/copilot-runtime`,
-  "runtime.node": `node_modules/@github/copilot-sdk-${platform}/prebuilds/${platform}/runtime.node`,
-  [`ripgrep/bin/${platform}/rg`]: `node_modules/@github/copilot-sdk-${platform}/ripgrep/bin/${platform}/rg`,
+  "copilot-runtime": `node_modules/@microsoft/copilot-sdk-${platform}/prebuilds/${platform}/copilot-runtime`,
+  "runtime.node": `node_modules/@microsoft/copilot-sdk-${platform}/prebuilds/${platform}/runtime.node`,
+  [`ripgrep/bin/${platform}/rg`]: `node_modules/@microsoft/copilot-sdk-${platform}/ripgrep/bin/${platform}/rg`,
   claude: `node_modules/@anthropic-ai/claude-agent-sdk-${platform}/claude`,
 };
 

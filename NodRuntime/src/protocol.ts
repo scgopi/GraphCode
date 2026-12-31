@@ -280,6 +280,8 @@ export interface NodToolServer {
   isLineOnly?: true;
   /** The person put it away in this chat, and `begin` brings it back. */
   isPutAway?: true;
+  /** With `didNotStart`: Nod did not start it, because the last time it had not answered after 60 seconds. */
+  didHangLastTime?: true;
 }
 
 export type NodSignInStep = "begin" | "open" | "putAway" | "start";
