@@ -69,10 +69,13 @@ final class TerminalClipboardTests {
     return true
   }
 
-  private func press(_ key: String, code: UInt16, on view: GhosttyTerminalNSView) throws {
+  private func press(
+    _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = .command,
+    on view: GhosttyTerminalNSView
+  ) throws {
     let event = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
         context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
         keyCode: code))
     view.keyDown(with: event)
@@ -107,6 +110,40 @@ final class TerminalClipboardTests {
     #expect(questions.isEmpty)
   }
 
+  private func mouse(
+    _ type: NSEvent.EventType, _ x: CGFloat, on view: GhosttyTerminalNSView, clicks: Int = 1
+  ) throws -> NSEvent {
+    try #require(
+      NSEvent.mouseEvent(
+        with: type, location: NSPoint(x: x, y: view.bounds.height - 8), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+        eventNumber: 0, clickCount: clicks, pressure: 1))
+  }
+
+  @Test
+  func selectingTextWithTheMouseCopiesIt() async throws {
+    put("before")
+    let view = try await readyTerminal("printf '\\033[2J\\033[Hselect-42 ';")
+    view.mouseMoved(with: try mouse(.mouseMoved, 2, on: view))
+    view.mouseDown(with: try mouse(.leftMouseDown, 2, on: view))
+    view.mouseDragged(with: try mouse(.leftMouseDragged, 300, on: view))
+    view.mouseUp(with: try mouse(.leftMouseUp, 300, on: view))
+    #expect(
+      try await wait(5) { pasteboard.string(forType: .string)?.contains("select-42") == true })
+  }
+
+  @Test
+  func aMiddleClickPastes() async throws {
+    let view = try await readyTerminal()
+    put("middle-42")
+    view.mouseMoved(with: try mouse(.mouseMoved, 40, on: view))
+    let click = try mouse(.otherMouseDown, 40, on: view).cgEvent
+    click?.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+    view.otherMouseDown(with: try #require(click.flatMap(NSEvent.init(cgEvent:))))
+    #expect(try await wait(5) { shown(view).contains("middle-42") })
+    #expect(questions.isEmpty)
+  }
+
   /// A program can ask for a list of types in place of the pasted text. It would then read
   /// the clipboard itself, which is refused, and the paste would be lost.
   @Test
@@ -116,6 +153,18 @@ final class TerminalClipboardTests {
     try paste(into: view)
     #expect(try await wait(5) { shown(view).contains("event-42") })
     #expect(questions.isEmpty)
+  }
+
+  @Test
+  func anUnsafePasteIsAskedAboutAlsoWithPasteEvents() async throws {
+    let view = try await readyTerminal("printf '\\033[?5522h';")
+    put("first-42\nsecond-42\n")
+    try paste(into: view)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(!shown(view).contains("first-42"))
+    try #require(questions.first).answer(true)
+    #expect(try await wait { shown(view).contains("second-42") })
+    #expect(questions.count == 1)
   }
 
   @Test
@@ -217,6 +266,29 @@ final class TerminalClipboardTests {
     #expect(questions.isEmpty)
   }
 
+  /// A question on screen can let the main queue run while the person's key is being handled,
+  /// and with it a request that a program sent before.
+  @Test(arguments: ["text/plain", "."])
+  func aProgramCannotReadTheClipboardDuringAKeyPress(types: String) async throws {
+    put("SECRET-42")
+    let payload = Data(types.utf8).base64EncodedString()
+    let view = terminal(
+      "stty -echo; printf READY; read go; printf '\\033]5522;type=read;\(payload)\\033\\\\'; "
+        + "stty -icanon min 0 time 20; "
+        + "printf 'GOT[%s]END' \"$(cat | od -An -c | tr -d ' \\n')\"; exec cat")
+    #expect(try await wait { shown(view).contains("READY") })
+    view.insertText("go", replacementRange: NSRange(location: NSNotFound, length: 0))
+    try press("\r", code: 36, modifiers: [], on: view)
+    // The request arrives and stays waiting, because the main thread is held here.
+    Thread.sleep(forTimeInterval: 1)
+    view.handlingInput { GhosttyRuntime.shared.tick() }
+    #expect(try await wait { shown(view).contains("]END") })
+    #expect(!shown(view).contains("SECRET-42"))
+    #expect(!shown(view).contains(Data("SECRET-42".utf8).base64EncodedString()))
+    #expect(shown(view).contains("status=EPERM"))
+    #expect(questions.isEmpty)
+  }
+
   @Test
   func aProgramStillWritesTheClipboard() async throws {
     let payload = Data("written-42".utf8).base64EncodedString()
@@ -278,5 +350,47 @@ final class TerminalClipboardTests {
     #expect(
       TerminalClipboardQuestion.shown(String(repeating: "x", count: 20_003))
         .hasSuffix("and 3 more characters that are not shown here"))
+  }
+
+  /// Text below the visible part of the box must not go unnoticed.
+  @Test
+  func theQuestionSaysHowMuchTextThereIs() {
+    let hidden = "echo hi" + String(repeating: "\n", count: 51) + "rm -rf x\n"
+    let alert = TerminalClipboardQuestion(kind: .paste, text: hidden) { _ in }.alert()
+    #expect(alert.informativeText.contains("52 lines, 67 characters"))
+    #expect(TerminalClipboardQuestion.size(of: "a") == "1 line, 1 character")
+    #expect(TerminalClipboardQuestion.size(of: "a\r\nb\rc") == "3 lines, 6 characters")
+    #expect(
+      TerminalClipboardQuestion.size(of: String(repeating: "x", count: 20_003))
+        == "1 line, 20,003 characters, of which only the first 20,000 are shown")
+  }
+
+  /// A program picks the moment of its write, so the person's next Return must not allow it.
+  /// Return itself works in a key window only, and a test does not take the screen.
+  @Test(arguments: [true, false])
+  func returnAndEscapeOnTheQuestion(isPaste: Bool) async throws {
+    var answers: [Bool] = []
+    let question = TerminalClipboardQuestion(kind: isPaste ? .paste : .write, text: "x") {
+      answers.append($0)
+    }
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.orderBack(nil)
+    defer { window.close() }
+    systemPresent(question, window)
+    #expect(try await wait { window.attachedSheet != nil })
+    let sheet = try #require(window.attachedSheet)
+    #expect(sheet.defaultButtonCell?.title == (isPaste ? "Paste" : "Cancel"))
+    #expect(!(sheet.firstResponder is NSTextView))
+    let escape = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: sheet.windowNumber, context: nil, characters: "\u{1B}",
+        charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+    #expect(sheet.performKeyEquivalent(with: escape))
+    #expect(try await wait { !answers.isEmpty })
+    #expect(answers == [false])
   }
 }

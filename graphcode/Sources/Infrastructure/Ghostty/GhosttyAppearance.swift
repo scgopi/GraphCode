@@ -28,6 +28,9 @@ enum GhosttyAppearance {
   /// and not the canvas scrim: `background-opacity` carries the translucency, so
   /// passing an already-translucent color would only throw its alpha away (`hex(of:)`
   /// reads RGB) and leave the two definitions of "how see-through" fighting.
+  ///
+  /// Selecting copies and a middle click pastes, which Ghostty 1.4.0 no longer does on macOS
+  /// unless it is told to.
   static func configurationText(
     background: Color = Theme.canvasTone,
     opacity: Double = Theme.terminalBackgroundOpacity
@@ -37,6 +40,8 @@ enum GhosttyAppearance {
     # settings in ~/.config/ghostty/config, which is loaded after this and wins.
     background = \(hex(of: background))
     background-opacity = \(String(format: "%.2f", opacity))
+    copy-on-select = clipboard
+    middle-click-action = clipboard-paste
 
     """
   }

@@ -87,8 +87,15 @@ final class GhosttyRuntime: @unchecked Sendable {
   }
 
   func tick() {
+    let outer = Self.isTicking
+    Self.isTicking = true
+    defer { Self.isTicking = outer }
     ghostty_app_tick(app)
   }
+
+  /// What a program asks for is served in a tick, and a tick is never the person's input,
+  /// not even one that runs while their key is being handled.
+  private static var isTicking = false
 
   /// Keeps libghostty told whether graphcode is the frontmost app.
   ///
@@ -211,7 +218,7 @@ final class GhosttyRuntime: @unchecked Sendable {
     guard let view = view(from: userdata), let surface = view.surface else {
       return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
     }
-    guard view.isHandlingInput else {
+    guard view.isHandlingInput, !isTicking else {
       ghostty_surface_deny_clipboard_request(surface, state)
       return GHOSTTY_CLIPBOARD_READ_STARTED
     }

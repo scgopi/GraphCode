@@ -71,29 +71,62 @@ final class TerminalClipboardQuestion {
     return rest > 0 ? shown + "\n\n… and \(rest) more characters that are not shown here" : shown
   }
 
+  /// Said above the box, because text can lie below the part of it that is in sight.
+  static func size(of text: String) -> String {
+    var lines = text.split(omittingEmptySubsequences: false) { $0.isNewline }.count
+    if text.last?.isNewline == true { lines -= 1 }
+    let characters = text.unicodeScalars.count
+    let count = { (number: Int) in number.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    let size =
+      "\(count(lines)) \(lines == 1 ? "line" : "lines"), "
+      + "\(count(characters)) \(characters == 1 ? "character" : "characters")"
+    guard characters > shownLimit else { return size }
+    return size + ", of which only the first \(count(shownLimit)) are shown"
+  }
+
   @MainActor
   private func presentSheet(on window: NSWindow?) {
     guard let window else { return answer(false) }
+    let alert = alert()
+    dismiss = { [weak sheet = alert.window] in
+      guard let sheet else { return }
+      sheet.sheetParent?.endSheet(sheet, returnCode: .cancel)
+    }
+    alert.beginSheetModal(for: window) { [self] in answer($0 == .alertFirstButtonReturn) }
+  }
+
+  @MainActor
+  func alert() -> NSAlert {
     let alert = NSAlert()
     alert.alertStyle = .warning
     switch kind {
     case .paste:
       alert.messageText = "Paste this text into the terminal?"
       alert.informativeText =
-        "It has line breaks or control characters, so the terminal may run it at once."
+        "It has line breaks or control characters, so the terminal may run it at once.\n"
+        + Self.size(of: text) + "."
       alert.addButton(withTitle: "Paste")
     case .write:
       alert.messageText = "Let the program in this terminal change the clipboard?"
-      alert.informativeText = "This text would replace what is on the clipboard now."
+      alert.informativeText =
+        "This text would replace what is on the clipboard now.\n" + Self.size(of: text) + "."
       alert.addButton(withTitle: "Allow")
     }
-    alert.addButton(withTitle: "Cancel")
-    alert.accessoryView = Self.textView(Self.shown(text))
-    dismiss = { [weak sheet = alert.window] in
-      guard let sheet else { return }
-      sheet.sheetParent?.endSheet(sheet, returnCode: .cancel)
+    let cancel = alert.addButton(withTitle: "Cancel")
+    let box = Self.textView(Self.shown(text))
+    if kind == .write {
+      // The program picks the moment, so a Return meant for something else must not allow it.
+      alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+      // A button has one key, and this one still has to answer to Escape.
+      let escape = NSButton(
+        title: "", target: cancel, action: #selector(NSButton.performClick(_:)))
+      escape.keyEquivalent = "\u{1B}"
+      escape.isBordered = false
+      escape.frame = .zero
+      box.addSubview(escape)
     }
-    alert.beginSheetModal(for: window) { [self] in answer($0 == .alertFirstButtonReturn) }
+    alert.accessoryView = box
+    return alert
   }
 
   @MainActor
@@ -103,6 +136,8 @@ final class TerminalClipboardQuestion {
     scroll.borderType = .bezelBorder
     if let view = scroll.documentView as? NSTextView {
       view.isEditable = false
+      // Or it takes the keyboard from the buttons.
+      view.isSelectable = false
       view.isRichText = false
       view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
       view.string = text
