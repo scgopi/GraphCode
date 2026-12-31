@@ -244,3 +244,29 @@ extension NodCommand: Codable {
     }
   }
 }
+
+extension NodCommand {
+  /// What a runtime names in `options.commands` that carries out a command once, however often
+  /// it is sent under the same id.
+  public static let onceByID = "commandID"
+
+  /// The command as it goes over `control.sock`.
+  public func line(id: UUID? = nil) throws -> Data {
+    var line = try NodProtocol.makeEncoder().encode(Named(command: self, id: id))
+    line.append(UInt8(ascii: "\n"))
+    return line
+  }
+
+  private struct Named: Encodable {
+    enum Key: String, CodingKey { case commandID }
+
+    let command: NodCommand
+    let id: UUID?
+
+    func encode(to encoder: Encoder) throws {
+      try command.encode(to: encoder)
+      var container = encoder.container(keyedBy: Key.self)
+      try container.encodeIfPresent(id, forKey: .commandID)
+    }
+  }
+}

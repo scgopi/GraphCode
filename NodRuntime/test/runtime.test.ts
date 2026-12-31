@@ -638,6 +638,7 @@ describe("NodRuntime", () => {
     expect(engine.model).toBe("opus");
     expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).model).toBe("opus");
     await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
     expect(records.some((r) => r.type === "compacted")).toBe(false); // nothing to compact before turn 1
     await runtime.handle({
       type: "runPlan",
@@ -648,6 +649,7 @@ describe("NodRuntime", () => {
     await runtime.whenIdle();
     expect(engine.turns[0]).toContain("1. Move /export behind UsageGate\n2. Return 402 (edited by the human");
     await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
     expect(records.at(-1)).toMatchObject({ type: "compacted", fromTurn: 1, throughTurn: 1 });
     await runtime.handle({ type: "runPlan", planID: "p", mode: "composite", loops: 2, nodeID: "n", steps: [{ id: "1", text: "a", files: [], editedByHuman: false }] });
     await runtime.whenIdle();

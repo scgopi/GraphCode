@@ -162,6 +162,7 @@ const SHORTEN_AT_LEAST = 0.6;
 const NO_ROOM_AT = 0.95;
 /** Full again after fewer steps than this, a chat gains nothing from being shortened. */
 const STEPS_BETWEEN = 3;
+const MOST_KNOWN = 200;
 const MOST_FAILED = 2;
 const ENGINE_END_MS = 300;
 const LEVEL_MS = 5000;
@@ -212,7 +213,11 @@ export class NodRuntime {
   /** After a stop nothing goes on towards the goal by itself, until a message comes. */
   private goalRests = false;
   private compactRequested = false;
+  private readonly answered = new Map<string, Promise<void>>();
+  private taken: string[] = [];
   private compacting?: { isStopped: boolean };
+  /** Asked for between two turns. The next turn begins, and its message waits for this. */
+  private shortening?: Promise<void>;
   private contextWindow?: number;
   private failedShortenings = 0;
   private whyNotShortened = "";
@@ -499,6 +504,7 @@ export class NodRuntime {
   }
 
   private takeWaiting(waiting: Waiting): void {
+    this.taken = waiting.taken ?? [];
     this.queue = waiting.queue ?? [];
     this.steerBuffer = waiting.steers ?? [];
     this.forPerson = waiting.forPerson ?? [];
@@ -525,7 +531,7 @@ export class NodRuntime {
     this.current = undefined;
     this.queueLeftoverSteers();
     if (!cut) return;
-    const isBegun = cut.turn <= past.lastTurn;
+    const isBegun = cut.turn <= past.lastTurn && !cut.isHeld;
     const isKnown = isBegun && this.options.engine.waitsForPerson;
     const isMailKept = cut.mail ? cut.mail.some(({ id }) => id === cut.message.id) : isKeptAsMail(cut.message) && this.options.engine.waitsForPerson === true;
     const mail = cut.mail ?? (isMailKept ? [cut.message] : []);
@@ -548,14 +554,45 @@ export class NodRuntime {
 
   /** Resolves once no turn is running and nothing is queued. */
   whenIdle(): Promise<void> {
-    if (!this.busy && this.queue.length === 0) return Promise.resolve();
+    if (!this.busy && !this.shortening && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
-  async handle(command: NodCommand): Promise<void> {
+  /** One that is sent again under its id, as its answer was lost, gets the answer of the first. */
+  async handle(command: NodCommand, id?: string): Promise<void> {
+    if (id === undefined) return this.carryOut(command);
+    const known = this.answered.get(id);
+    if (known) return known;
+    if (this.taken.includes(id)) return;
+    const answer = Promise.withResolvers<void>();
+    answer.promise.catch(() => {});
+    this.answered.set(id, answer.promise);
+    if (this.answered.size > MOST_KNOWN) this.answered.delete(this.answered.keys().next().value!);
+    try {
+      answer.resolve(await this.carryOut(command, id));
+    } catch (error) {
+      answer.reject(error);
+    }
+    return answer.promise;
+  }
+
+  /** Its id is saved together with the message, so that not even a crash makes two of it. */
+  private take<T>(id: string | undefined, work: () => T): T {
+    if (id === undefined) return work();
+    const before = this.taken;
+    this.taken = [...before, id].slice(-MOST_KNOWN);
+    try {
+      return work();
+    } catch (error) {
+      this.taken = before;
+      throw error;
+    }
+  }
+
+  private async carryOut(command: NodCommand, id?: string): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments, command.origin, undefined, { openCards: command.openCards });
+        this.take(id, () => this.send(command.text, command.delivery, command.attachments, command.origin, undefined, { openCards: command.openCards }));
         return;
       case "stop":
         await this.stop();
@@ -575,7 +612,7 @@ export class NodRuntime {
         this.writeConversation();
         return;
       case "runPlan":
-        this.runPlan(command);
+        this.take(id, () => this.runPlan(command));
         return;
       case "fork":
         throw new Error("fork is not supported by this runtime yet");
@@ -587,7 +624,7 @@ export class NodRuntime {
       }
       case "compact":
         if (this.busy) this.compactRequested = true;
-        else await this.compactAsked();
+        else this.shortenIdle();
         return;
       case "setModel":
         await this.options.engine.setModel(command.model);
@@ -629,7 +666,7 @@ export class NodRuntime {
         return;
       }
       case "editMessage":
-        await this.sendAgain(command.turn, command.text, command.attachments);
+        await this.sendAgain(command.turn, command.text, command.attachments, id);
         return;
       case "startFresh":
         this.startFresh();
@@ -711,6 +748,7 @@ export class NodRuntime {
     const { engine, log } = this.options;
     const take = this.renewal;
     if (!take) return;
+    if (this.shortening) await this.shortening;
     // A command left running in the background would end with the program.
     if (this.before && (await hasNewWork(await this.before))) return;
     const changed = take();
@@ -813,8 +851,9 @@ export class NodRuntime {
     }
   }
 
-  private async sendAgain(turn: number, text: string, attachments: NodAttachment[]): Promise<void> {
+  private async sendAgain(turn: number, text: string, attachments: NodAttachment[], id?: string): Promise<void> {
     const { engine, log } = this.options;
+    if (this.shortening) await this.shortening;
     const mark = this.marks.get(turn);
     if (mark === undefined) throw new Error("Nod can no longer go back to this message. Send it as a new one.");
     try {
@@ -829,13 +868,13 @@ export class NodRuntime {
       this.pump();
       throw error;
     }
-    this.send(text, "steer", attachments, "user", undefined, { isNext: true });
+    this.take(id, () => this.send(text, "steer", attachments, "user", undefined, { isNext: true }));
   }
 
   /** Answers at once: writing the summary takes longer than anybody waits for a command. */
   private startFresh(): void {
     this.refuseWhileWorking();
-    void this.writeSummary().catch((error) =>
+    void (this.shortening?.then(() => this.writeSummary()) ?? this.writeSummary()).catch((error) =>
       this.fail({ kind: "engineError", message: `Nod could not write a summary, so this chat goes on as it was. ${errorMessage(error)}` }),
     );
   }
@@ -1231,7 +1270,7 @@ export class NodRuntime {
       this.delivered = isStartedByMail ? inOrder([...mail, pending]) : mail;
       this.forPerson = waiting;
       this.note = undefined;
-      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}) };
+      this.current = { turn, message: { ...pending }, note: ownNote, costBaseline: this.runCostBaseline, ...(engine.keepsMail || mail.length > 0 ? { mail: this.delivered } : {}), ...(joined.length > 0 ? { joined } : {}), ...(this.shortening ? { isHeld: true } : {}) };
     }
     this.handedOver.clear();
     const isHuman = !isOthers(pending) && !pending.isSigned;
@@ -1253,11 +1292,14 @@ export class NodRuntime {
     void presence.presence("busy");
 
     let result: TurnResult;
+    let isCalledOff = false;
     // In Auto an engine may ask nothing at all, so a change to Ask is looked for.
     const watch = engine.setApprovals && setInterval(() => void this.matchApprovals(), APPROVALS_LOOK_MS);
     try {
       if (isSent && !this.isAnswered) this.awaitAnswer(turn);
-      result = isReached && !isSent ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
+      if (isSent && this.shortening) await this.waitForShortening(this.shortening);
+      isCalledOff = isSent && (this.stopRequested || this.closed);
+      result = isCalledOff || (isReached && !isSent) ? { lastMessage: "", interrupted: true } : await this.runToEnd(turn, text, isShared ? pictures(all.filter((one) => !mail.includes(one))) : pending.attachments);
     } catch (error) {
       result = { lastMessage: "", failure: { kind: "engineError", message: errorMessage(error) } };
     } finally {
@@ -1269,6 +1311,12 @@ export class NodRuntime {
       this.isAnswered ||= isSent;
     }
     if (isSent && result.failure) this.keepDelivered();
+    if (isCalledOff && !this.closed) {
+      // The agent got none of it.
+      this.forPerson.unshift(...this.delivered.splice(0));
+      this.queue.unshift(...joined);
+      this.note = [ownNote, this.note].filter(Boolean).join("\n\n") || undefined;
+    }
     // What ends this process often ends its engine a moment earlier, and that is no failure.
     if (isReached && result.failure?.kind === "engineError" && !this.closed && !this.stopRequested) await new Promise((resolve) => setTimeout(resolve, ENGINE_END_MS));
     const isCut = this.closed && !this.stopRequested && Boolean(result.interrupted || result.failure);
@@ -1286,7 +1334,7 @@ export class NodRuntime {
       this.queue.unshift(...again);
     }
     // The start of the turn took it off the list on screen.
-    if (!isCut && (isComingAgain || this.forPerson.length > 0)) this.sayQueue();
+    if (!isCut && (isComingAgain || (isCalledOff && joined.length > 0) || this.forPerson.length > 0)) this.sayQueue();
 
     // A cut turn keeps its own in `current`.
     this.delivered = [];
@@ -1442,6 +1490,29 @@ export class NodRuntime {
     this.whyNotShortened = "";
     if (!isFullAtOnce) this.failedShortenings = 0;
     return "done";
+  }
+
+  private async waitForShortening(shortening: Promise<void>): Promise<void> {
+    const held = this.current;
+    await shortening;
+    if (this.closed || this.stopRequested || !held) return;
+    // One that failed is no failure of this turn, and has put away what is known of it.
+    this.runFailed = false;
+    this.current = { ...held, isHeld: undefined };
+    this.writeConversation();
+  }
+
+  /** Answers at once: a provider needs longer for it than anybody waits for a command. */
+  private shortenIdle(): void {
+    // A summary for a fresh start leaves nothing to shorten.
+    if (this.shortening || this.isStartingFresh) return;
+    this.runFailed = false;
+    this.shortening = this.compactAsked()
+      .catch(() => {})
+      .finally(() => {
+        this.shortening = undefined;
+        if (!this.running) for (const resolve of this.idleWaiters.splice(0)) resolve();
+      });
   }
 
   private async compactAsked(): Promise<void> {
@@ -2150,6 +2221,7 @@ export class NodRuntime {
     const unsettled = this.current ? [] : this.delivered.map(asRepeated);
     const forPerson = [...unsettled, ...this.forPerson];
     const waiting: Waiting = {
+      ...(this.taken.length > 0 ? { taken: this.taken } : {}),
       ...(this.queue.length > 0 ? { queue: this.queue } : {}),
       ...(this.steerBuffer.length > 0 ? { steers: this.steerBuffer } : {}),
       ...(forPerson.length > 0 ? { forPerson } : {}),

@@ -329,6 +329,12 @@ struct NodTranscript: Equatable {
     var turn = Turn(number: started.turn, origin: started.origin, startedAt: date)
     turn.prompt = takePrompt(of: started)
     awaited = turn.prompt == nil ? started.messageID : nil
+    // A restart came before the agent got the message, so its turn begins again.
+    if let id = started.messageID, let last = turns.last, last.wasCut, last.prompt?.id == id,
+      last.items.allSatisfy({ if case .steer = $0 { true } else { false } })
+    {
+      turns.removeLast()
+    }
     turn.items = forPerson.map { .steer($0) }
     forPerson = []
     beginsNext = nil

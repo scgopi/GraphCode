@@ -277,7 +277,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       process.stdin.resume();
     },
   });
-  const control = new ControlSocket(join(stateDir, "control.sock"), (command) => runtime.handle(command));
+  const control = new ControlSocket(join(stateDir, "control.sock"), (command, id) => runtime.handle(command, id));
   await control.listen();
   rmSync(leaving, { force: true });
 

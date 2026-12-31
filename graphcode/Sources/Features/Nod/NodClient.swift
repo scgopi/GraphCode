@@ -64,12 +64,18 @@ struct NodEventTail: Equatable {
 }
 
 enum NodControlError: Error, Equatable, LocalizedError {
+  /// Nothing was carried out.
   case unreachable(String)
+  /// It got the command, and is still there. Nobody knows what became of it.
+  case unanswered
   case rejected(String)
 
   var errorDescription: String? {
     switch self {
     case .unreachable(let detail): return "Nod isn't running (\(detail))."
+    case .unanswered:
+      return
+        "Nod did not answer. It may have got this, so look at the chat before you send it again."
     case .rejected(let message): return message
     }
   }
@@ -79,10 +85,11 @@ enum NodControlError: Error, Equatable, LocalizedError {
 /// both ways so a wedged runtime fails the send instead of hanging the pane.
 enum NodControlSocket {
   static let timeoutSeconds = 5
+  /// Stays the same while one command is tried again, so that Nod carries it out once.
+  @TaskLocal static var commandID: UUID?
 
-  static func send(_ command: NodCommand, to socketPath: String) throws {
-    var line = try NodProtocol.makeEncoder().encode(command)
-    line.append(UInt8(ascii: "\n"))
+  static func send(_ command: NodCommand, id: UUID? = nil, to socketPath: String) throws {
+    let line = try command.line(id: id)
     let fd = try connected(to: socketPath)
     defer { close(fd) }
 
@@ -93,6 +100,7 @@ enum NodControlSocket {
     var buffer = [UInt8](repeating: 0, count: 1024)
     while !reply.contains(UInt8(ascii: "\n")) {
       let count = read(fd, &buffer, buffer.count)
+      if count < 0, errno == EAGAIN || errno == EWOULDBLOCK { throw NodControlError.unanswered }
       guard count > 0 else { break }
       reply.append(contentsOf: buffer[0..<count])
     }
@@ -169,11 +177,12 @@ extension NodClient: DependencyKey {
     },
     send: { directory, command in
       let path = directory.appendingPathComponent("control.sock").path
+      let id = NodControlSocket.commandID
       try await Task.detached(priority: .userInitiated) {
         do {
-          try NodControlSocket.send(command, to: path)
+          try NodControlSocket.send(command, id: id, to: path)
         } catch NodControlError.unreachable where NodRenewal.waitForHandOver(at: path) {
-          try NodControlSocket.send(command, to: path)
+          try NodControlSocket.send(command, id: id, to: path)
         }
       }.value
     },

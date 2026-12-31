@@ -38,6 +38,8 @@ export interface Steer {
 /** The turn at work. */
 export interface Current {
   turn: number;
+  /** Its turn is in the log, but it waits for a shortening: the agent has not got it. */
+  isHeld?: boolean;
   message: Pending;
   /** The note that went ahead of the message. */
   note?: string;
@@ -53,6 +55,8 @@ export interface Current {
 
 /** What `conversation.json` keeps under `waiting` for the process after this one. */
 export interface Waiting {
+  /** Ids of the messages it has taken. One whose answer was lost comes again. */
+  taken?: string[];
   queue?: Pending[];
   steers?: Steer[];
   /** Mail that goes along with the next turn. */
