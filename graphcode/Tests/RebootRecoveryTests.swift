@@ -21,6 +21,8 @@ struct RebootRecoveryTests {
     let launches = LockIsolated<[Launch]>([])
     let outcome = LockIsolated<ZmxSessionLauncher.StartOutcome>(.settled)
     let ending = LockIsolated(SessionEnding.crashed)
+    let endsAtOnce = LockIsolated(false)
+    let whileLooking = LockIsolated<(@Sendable () async -> Void)?>(nil)
     let whileStarting = LockIsolated<(@Sendable (ProjectRegistry) async -> Void)?>(nil)
 
     init(nodes: [LoopNode], isGlobal: Bool = false) throws {
@@ -47,6 +49,12 @@ struct RebootRecoveryTests {
         : ProjectRegistry.canonicalize(project.path, platformPaths: CurrentPlatformPaths.value)
     }
 
+    /// As the launcher reports it.
+    func start(_ id: UUID) async {
+      alive.withValue { _ = $0.insert(id) }
+      await StartFailures.shared.report(id, .took)
+    }
+
     func boot(_ identity: String) async -> ProjectRegistry {
       let registry = ProjectRegistry(
         persistenceDirectory: support, ensureSession: nil,
@@ -57,11 +65,12 @@ struct RebootRecoveryTests {
           launches.withValue { $0.append(Launch(id: node.id, resumeOnly: resumeOnly)) }
           await whileStarting.value?(registry)
           let result = outcome.value
-          if result == .settled { alive.withValue { _ = $0.insert(node.id) } }
+          if result == .settled, !endsAtOnce.value { alive.withValue { _ = $0.insert(node.id) } }
           return result
         },
         observe: { [self] ids in
           let running = alive.value
+          await whileLooking.value?()
           return Dictionary(
             uniqueKeysWithValues: ids.map { ($0, running.contains($0) ? .alive : .gone) })
         },

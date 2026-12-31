@@ -26,13 +26,23 @@ struct CrashedLoopTests {
     let node: LoopNode
     var now = Date().addingTimeInterval(SessionLedger.provenAfter * 2)
 
-    init(_ node: LoopNode, isGlobal: Bool = false) async throws {
+    init(
+      _ node: LoopNode, isGlobal: Bool = false, isNew: Bool = false, inside box: LoopNode? = nil
+    ) async throws {
       self.node = node
-      machine = try Machine(nodes: [node], isGlobal: isGlobal)
+      machine = try Machine(nodes: [box ?? node], isGlobal: isGlobal)
       machine.alive.setValue([node.id])
       registry = await machine.boot("one")
       await registry.recoverSessions(now: now)
+      guard isNew else { return }
+      // Whatever ran when the project was opened is over and forgotten.
+      machine.ending.setValue(.ordered)
+      await crash()
+      await pass(after: SessionLedger.forgetAfter + 1)
+      machine.ending.setValue(.crashed)
     }
+
+    func start() async { await machine.start(node.id) }
 
     func crash() async {
       machine.alive.setValue([])
@@ -81,6 +91,96 @@ struct CrashedLoopTests {
         }
       }
     }
+  }
+
+  @Test(arguments: [false, true])
+  func aLoopThatCrashesBeforeItWasSeenComesBack(daemonRestarts: Bool) async throws {
+    let rig = try await Rig(Self.loops[0], isNew: true)
+    await rig.start()
+    if daemonRestarts {
+      rig.machine.alive.setValue([])
+      await rig.restartDaemon()
+    } else {
+      await rig.crash()
+    }
+    #expect(rig.starts == 1)
+    #expect(rig.stored?.startTrouble == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func aLoopInsideACompositeComesBackOnlyWhileThatRuns(isPiloted: Bool) async throws {
+    let box = LoopNode(
+      title: "Box", loopType: .composite,
+      subGraph: LoopGraph(
+        project: ProjectRef(path: "/tmp/inner", name: "inner"), nodes: [Self.loops[0]]),
+      pilotState: isPiloted ? .piloted : .notPiloted)
+    let rig = try await Rig(Self.loops[0], isNew: true, inside: box)
+    await rig.start()
+    await rig.crash()
+    #expect(rig.starts == (isPiloted ? 1 : 0))
+  }
+
+  /// The computer was asked before the loop was started and answers after it.
+  @Test(arguments: [false, true])
+  func aLookFromBeforeTheStartIsNoCrash(ranBefore: Bool) async throws {
+    let rig = try await Rig(Self.loops[0], isNew: !ranBefore)
+    rig.machine.alive.setValue([])
+    rig.machine.whileLooking.setValue { [machine = rig.machine, id = rig.node.id] in
+      await machine.start(id)
+    }
+    await rig.pass(after: 20)
+    rig.machine.whileLooking.setValue(nil)
+    await rig.pass(after: 20)
+    #expect(rig.starts == 0)
+    await rig.crash()
+    #expect(rig.starts == 1)
+    #expect(rig.stored?.startTrouble == nil)
+  }
+
+  @Test
+  func aLoopThatEndsAtOnceEachTimeRunsIntoTheLimit() async throws {
+    let rig = try await Rig(Self.loops[0], isNew: true)
+    rig.machine.endsAtOnce.setValue(true)
+    await StartFailures.shared.report(rig.node.id, .took)
+    for _ in 0..<60 { await rig.pass(after: 20) }
+    #expect(rig.starts == 3)
+    #expect(rig.stored?.startTrouble != nil || rig.stored?.launchFailure != nil)
+  }
+
+  @Test
+  func aNewSessionThatWasEndedOnPurposeStaysEnded() async throws {
+    let rig = try await Rig(Self.loops[0], isNew: true)
+    rig.machine.ending.setValue(.ordered)
+    await rig.start()
+    await rig.crash()
+    for _ in 0..<20 { await rig.pass(after: 20) }
+    #expect(rig.starts == 0)
+  }
+
+  @Test(arguments: [LoopState.stopped, .succeeded, .running])
+  func aNewSessionNobodyWaitsForStaysClosed(state: LoopState) async throws {
+    var loop = Self.loops[0]
+    if state == .running { loop = LoopNode(title: "Main", loopType: .sketch) }
+    loop.state = state
+    let rig = try await Rig(loop, isNew: true)
+    await rig.start()
+    await rig.crash()
+    let ledger = rig.machine.support.appendingPathComponent("session-ledger.json")
+    #expect(SessionLedger.load(from: ledger).live.isEmpty)
+    await rig.pass(after: 600)
+    #expect(rig.starts == 0)
+    #expect(rig.stored?.startTrouble == nil)
+  }
+
+  @Test(arguments: [
+    StartReport.notStarted,
+    .failed(LaunchFailure(executable: "claude", backend: .claudeCode, reason: "It is not there")),
+  ])
+  func aStartThatNeverCameUpIsNoCrash(report: StartReport) async throws {
+    let rig = try await Rig(Self.loops[0], isNew: true)
+    await StartFailures.shared.report(rig.node.id, report)
+    for _ in 0..<10 { await rig.pass(after: 20) }
+    #expect(rig.starts == 0)
   }
 
   /// It is in no list of open projects.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALONE_MS, apply, applyWhole, FIRST_MS, firstTurnWait, GIVEN_MS, keep, keptFile, readKept, readLoginVariables, takeVariables, withoutSecrets, type Variables } from "../src/loginVariables";
 import { isPrivatePath } from "../src/privatePlaces";
@@ -50,6 +50,52 @@ lines"; ${TELL}`));
 
   test.each([["fails", "exit 3"], ["says nothing", "true"], ["is cut off", "printf 'PATH=/half' >&21"], ["has no PATH", "printf 'A=1\\0nod-end\\0' >&21"]])("one that %s gives nothing", async (_, script) => {
     expect(await readLoginVariables(5000, { PATH: "/usr/bin:/bin" }, shell(script))).toBeUndefined();
+  });
+
+  test.each([["", ""], ["trap '' HUP; kill -HUP 0; ", ""], ["", "trap '' HUP; "]])("one that hangs ends with a Nod that is killed, also while other programs of it go on (%s|%s)", async (deaf, deafChild) => {
+    const home = folder();
+    const file = join(home, "pids");
+    const script = join(home, "nod.ts");
+    writeFileSync(script, `import { readLoginVariables } from ${JSON.stringify(join(import.meta.dir, "../src/loginVariables"))};
+      void readLoginVariables(60_000, { PATH: "/usr/bin:/bin" }, [["/bin/bash", "-c", ${JSON.stringify(`${deaf}(${deafChild}exec sleep 60) & echo $$ $! > ${file}; wait`)}]]);
+      while (!(await Bun.file(${JSON.stringify(file)}).exists())) await Bun.sleep(10);
+      const other = Bun.spawn(["/bin/sleep", "60"], { stdio: ["ignore", "ignore", "ignore"] });
+      await Bun.write(${JSON.stringify(join(home, "other"))}, String(other.pid));
+      await Bun.sleep(60_000);`);
+    const nod = Bun.spawn([process.execPath, script], { stdio: ["ignore", "ignore", "inherit"] });
+    closing.push(() => nod.kill("SIGKILL"));
+    await until(() => existsSync(join(home, "other")) && readFileSync(join(home, "other"), "utf8") !== "");
+    const other = Number(readFileSync(join(home, "other"), "utf8"));
+    closing.push(() => isAlive(other) && process.kill(other, "SIGKILL"));
+    const pids = readFileSync(file, "utf8").trim().split(" ").map(Number);
+    closing.push(() => pids.filter(isAlive).forEach((pid) => process.kill(pid, "SIGKILL")));
+    expect(pids.every(isAlive)).toBe(true);
+    nod.kill("SIGKILL");
+    await nod.exited;
+    await until(() => !pids.some(isAlive));
+    expect(isAlive(other)).toBe(true);
+  });
+
+  test("it finds nothing of how it is watched: no child, no open file, no signal it does not hear", async () => {
+    const file = join(folder(), "programs");
+    const found = await readLoginVariables(10_000, { PATH: "/usr/bin:/bin" }, shell(`ps -Ao ppid= > ${file}; [ -e /dev/fd/4 ] && export FOUR=open; export ME=$$ DEAF="$(/bin/sh -c 'kill -HUP $$; echo deaf')"; ${TELL}`));
+    expect(found).toMatchObject({ DEAF: "" });
+    expect(found).not.toHaveProperty("FOUR");
+    // The `ps` itself.
+    expect(readFileSync(file, "utf8").split("\n").filter((parent) => parent.trim() === found!.ME)).toHaveLength(1);
+  });
+
+  test("asking leaves no program behind, and no open file but the one it was answered on", async () => {
+    const files = () => readdirSync("/dev/fd").length;
+    const file = join(folder(), "groups");
+    const ask = () => readLoginVariables(10_000, { PATH: "/usr/bin:/bin" }, shell(`echo $$ >> ${file}; export A=1; ${TELL}`));
+    await ask();
+    const before = files();
+    for (let i = 0; i < 8; i++) expect(await ask()).toMatchObject({ A: "1" });
+    await until(() => files() <= before + 8 + 2);
+    const groups = readFileSync(file, "utf8").trim().split("\n").map(Number);
+    expect(groups).toHaveLength(9);
+    await until(() => !groups.some((group) => isAlive(-group)));
   });
 
   test("when the first way leads nowhere the second is tried", async () => {
@@ -458,10 +504,15 @@ describe("the program itself", () => {
       env: { PATH: "/usr/bin:/bin", HOME: support, GRAPHCODE_SUPPORT_DIR: support, NOD_STATE: state, NOD_DIRECT: "1", ...env },
       stdin: "pipe", stdout: "ignore", stderr: "inherit",
     });
-    closing.push(async () => (child.kill("SIGKILL"), await child.exited));
+    closing.push(async () => {
+      child.kill("SIGKILL");
+      await child.exited;
+      await until(() => !shellsOf(support).some(isAlive));
+    });
     const log = () => (existsSync(join(state, "events.jsonl")) ? readFileSync(join(state, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
     return { child, state, support, log };
   }
+  const shellsOf = (home: string) => (existsSync(join(home, "pids")) ? readFileSync(join(home, "pids"), "utf8").trim().split("\n").map(Number) : []);
   const hanging = (home: string) => {
     for (const name of [".bash_profile", ".zshenv"]) writeFileSync(join(home, name), `trap '' HUP\necho $$ >> ${home}/pids\nsleep 60\n`);
   };

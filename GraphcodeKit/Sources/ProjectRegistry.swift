@@ -316,8 +316,18 @@ public actor ProjectRegistry {
   }
 
   private func noteStart(_ nodeID: UUID, _ report: StartReport) async {
+    if report == .took { await noteRunning(nodeID) }
     for store in stores.values where await store.graph.nodes[id: nodeID] != nil {
       await store.noteStart(nodeID, report)
+    }
+  }
+
+  /// A session can crash before the first look at it, and one never seen is not missed.
+  private func noteRunning(_ nodeID: UUID) async {
+    startedDuringLook.insert(nodeID)
+    for (path, store) in stores where RemoteProjectLocation.parse(projectPath: path) == nil {
+      guard await store.unattendedLoopIDs.contains(nodeID) else { continue }
+      ledger?.noteRunning(nodeID)
     }
   }
 
@@ -867,8 +877,10 @@ public actor ProjectRegistry {
       return
     }
     lastObserved = .now
-    let observed = await observeSessions(
+    startedDuringLook = []
+    var observed = await observeSessions(
       Set(home.keys).union(current.live.keys.compactMap(UUID.init(uuidString:))))
+    for id in startedDuringLook where observed[id] == .gone { observed[id] = .unknown }
     ledger?.observe(observed, now: now ?? Date())
     saveLedger()
 
@@ -1004,6 +1016,7 @@ public actor ProjectRegistry {
   }
 
   private var savedLedger: SessionLedger?
+  private var startedDuringLook: Set<UUID> = []
 
   /// Test seam: the places recovery reaches the real `zmx`.
   func setRecoveryHooks(

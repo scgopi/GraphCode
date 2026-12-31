@@ -1820,6 +1820,9 @@ export class NodRuntime {
       case "stage": {
         const auto = this.landsEdits;
         if (!request.edit) {
+          // A person has to decide this one in any case, so they can also take it as it is.
+          const { intent, provider } = request;
+          if (!auto && intent.kind === "edit" && typeof provider?.needsPerson === "string") return this.authorize({ intent: { kind: "read", what: `Change ${relative(this.options.cwd, intent.path)} without a review` }, provider }, turn);
           // Nothing to diff (a notebook, or an edit whose old text isn't in the file): in
           // review mode it must not land unreviewed.
           return auto

@@ -13,7 +13,7 @@ export const FULL = "\0full";
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionPolicyOptions["managedSettings"], beforeSummary?: () => void | Promise<void>) {
+export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionPolicyOptions["managedSettings"], beforeSummary?: () => void | Promise<void>, modelId = "gpt-4.1") {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -66,7 +66,7 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
   });
   const scripted: SessionInferenceOptions = {
     providers: [{ name: "script", type: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "x", wireApi: "completions" }],
-    models: [{ provider: "script", id: "fake", modelId: "gpt-4.1", wireModel: "fake" }],
+    models: [{ provider: "script", id: "fake", modelId, wireModel: "fake" }],
     defaultProvider: "script",
   };
   const env: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };

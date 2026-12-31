@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PersonHooks } from "../src/personHooks";
+import { PersonHooks, readHooks } from "../src/personHooks";
 import { chat, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedCopilot, type Call } from "./scriptedCopilot";
@@ -143,7 +143,7 @@ describe("the rules of these hooks", () => {
       mkdirSync(dirname(join(home, "hooks", name)), { recursive: true });
       writeFileSync(join(home, "hooks", name), typeof content === "string" ? content : JSON.stringify(content));
     }
-    return { home, make: () => new PersonHooks([join(home, "hooks"), join(home, "none")], home, { PATH: process.env.PATH, HOME: home, ...env }, () => "s") };
+    return { home, make: () => new PersonHooks(readHooks([join(home, "hooks"), join(home, "none")]), home, { PATH: process.env.PATH, HOME: home, ...env }, () => "s") };
   }
   const answer = (files: Record<string, unknown>, env?: Record<string, string>) => hooks(files, env).make().permission("bash", "touch x", going);
   const of = (...permissionRequest: object[]) => ({ "a.json": { version: 1, hooks: { permissionRequest } } });
@@ -180,6 +180,14 @@ describe("the rules of these hooks", () => {
   test("no opinion is none", async () => {
     for (const none of ["true", "echo '{}'", "echo '[]'", `echo '{"behavior":"ask"}'`, `echo '{"behavior":"DENY"}'`]) expect(await answer(of(run(none)))).toBeUndefined();
     expect(await answer(of(run(`sleep 9; ${no}`, { timeoutSec: 0.2 })))).toBeUndefined();
+  });
+
+  test("a program without a shell is heard as Copilot hears it", async () => {
+    const exec = (rest: object) => of({ type: "command", ...rest });
+    const says = ["-c", no];
+    for (const one of [{ exec: "/bin/sh", args: says }, { exec: "sh", args: says }]) expect(await answer(exec(one))).toEqual(refused());
+    for (const one of [{ exec: "/nowhere" }, { exec: "" }, { exec: "/bin/sh -c true" }, { exec: "/usr/bin/false" }]) expect(await answer(exec(one))).toEqual(failed);
+    for (const one of [{ exec: "/usr/bin/false", bash: no }, { exec: "/bin/sh", args: "x" }, { exec: "/usr/bin/true" }]) expect(await answer(exec(one))).toBeUndefined();
   });
 
   test("they are for the tools they name", async () => {
