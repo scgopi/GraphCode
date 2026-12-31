@@ -76,10 +76,24 @@ describe("a newer Copilot switches on nothing by itself", () => {
     mkdirSync(join(c.model.home, "hooks"), { recursive: true });
     const deny = JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: "mine" });
     writeFileSync(join(c.model.home, "hooks", "own.json"), JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: "command", bash: `echo x >> ${count}; echo '${deny}'` }] } }));
-    writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { sessionStart: [{ type: "command", bash: `echo start >> ${count}` }] } }));
+    const start = (word: string) => ({ hooks: { sessionStart: [{ type: "command", bash: `echo ${word} >> ${count}` }] } });
+    writeFileSync(join(c.model.home, "settings.json"), JSON.stringify(start("start")));
+    for (const [place, file] of [[".", "other.json"], ["installed-plugins/m/p", "hooks.json"], ["session-state/old", "left.json"]] as const) {
+      mkdirSync(join(c.model.home, place), { recursive: true });
+      writeFileSync(join(c.model.home, place, file), JSON.stringify({ version: 1, ...start("STRAY") }));
+    }
     await go(c);
     expect(c.has("ran")).toBe(false);
     expect(readFileSync(count, "utf8").trim().split("\n").sort()).toEqual(["start", "x"]);
+  }, 60_000);
+
+  test("no hook of the settings stays once they have none", async () => {
+    const c = copilot(["done"], { settings: auto });
+    mkdirSync(join(c.model.home, "nod-hooks"));
+    const left = { version: 1, hooks: { sessionStart: [{ type: "command", bash: "touch STARTED" }] } };
+    writeFileSync(join(c.model.home, "nod-hooks", "settings.json"), JSON.stringify(left));
+    await go(c);
+    expect(c.has("STARTED")).toBe(false);
   }, 60_000);
 
   test("those hooks are looked for in Copilot's own folder", async () => {
@@ -89,7 +103,7 @@ describe("a newer Copilot switches on nothing by itself", () => {
       await engine.start({ cwd: folder() } as never);
       places.push(configs[0].hooks.directories, configs[0].hooks.enableRepositoryHooks);
     }
-    expect(places).toEqual([["/h/.copilot"], false, ["/c"], false]);
+    expect(places).toEqual([["/h/.copilot/hooks"], false, ["/c/hooks"], false]);
   });
 
   test("the usual context is asked for each time, not the long and dearer one", async () => {

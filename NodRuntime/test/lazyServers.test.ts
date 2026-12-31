@@ -176,11 +176,26 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(s.model.requests).toHaveLength(2);
   }, 60_000);
 
+  test("one that hung starts by itself again in an open chat, with nobody there to click", async () => {
+    const hungServers = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "hung.json");
+    const s = setUp(["one", "two"], { hungServers, serverWaits: { hung: 6000 } });
+    const works = s.program("wake");
+    new HungServers(hungServers).add(markOf("bad", { ...works.entry, tools: ["*"] }, s.model.env));
+    const c = s.begin({ bad: works.entry });
+    await c.runtime.start();
+    await c.say("go");
+    expect([works.started().length, c.tools(0).includes("bad-wake")]).toEqual([0, false]);
+    await until(() => c.of("toolServers").some(({ servers }) => servers.some(({ state }) => state === "started")), 20_000);
+    await c.say("again");
+    expect(c.tools(1)).toContain("bad-wake");
+    expect(JSON.parse(readFileSync(hungServers, "utf8"))).toEqual({});
+  }, 60_000);
+
   test("one that hung the last time is not started, and the good one is there as if it were not in the list", async () => {
     const hungServers = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "nod", "hung.json");
     const s = setUp(["one", "two", ["mine-look", {}], "three"], { hungServers });
     const [bad, good] = [s.program("wake", true), s.program("look")];
-    new HungServers(hungServers).add(markOf("bad", { ...bad.entry, tools: ["*"] }, process.env));
+    new HungServers(hungServers).add(markOf("bad", { ...bad.entry, tools: ["*"] }, s.model.env));
     const c = s.begin({ bad: bad.entry, mine: good.entry });
     await c.runtime.start();
     await until(() => good.started().length === 1 && c.coming().length === 0, 20_000);
@@ -198,7 +213,7 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(works.entry).toEqual(bad.entry);
     await c.runtime.handle({ type: "signInServer", id: c.of("toolServers")[0]!.servers[0]!.id, step: "start" });
     await until(() => c.of("toolServers").some(({ servers }) => servers.some(({ state }) => state === "started")), 20_000);
-    expect(JSON.parse(readFileSync(hungServers, "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(hungServers, "utf8"))).toEqual({});
     await c.say("use it");
     expect(c.tools(2)).toEqual(expect.arrayContaining(["mine-look", "bad-wake"]));
     await c.runtime.close();
@@ -293,6 +308,47 @@ describe("which servers count as hung", () => {
       tell(up);
       expect(engine.hung.has(engine.marks.get("mine"))).toBe(false);
     }
+  });
+
+  test("each is left alone for a day, and for another one when it hangs again", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "hung.json");
+    const hour = 3_600_000;
+    let now = 1000 * hour;
+    const hung = () => new HungServers(path, undefined, () => now);
+    hung().add("a");
+    now += 23 * hour;
+    expect([hung().has("a"), hung().left("a")]).toEqual([true, hour]);
+    hung().add("b");
+    now += hour;
+    expect([hung().has("a"), hung().has("b")]).toEqual([false, true]);
+    hung().add("a");
+    now += 23 * hour;
+    expect([hung().has("a"), hung().has("b")]).toEqual([true, false]);
+    now -= 100 * hour;
+    expect(hung().has("a")).toBe(false);
+  });
+
+  test("an open chat tries it again by itself once the time is over, and leaves it alone again if it hangs again", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "hung.json");
+    const engine = new CopilotEngine({}) as any;
+    const started: string[] = [];
+    const mark = markOf("mine", settings, {});
+    Object.assign(engine, { hung: new HungServers(path, 300), marks: new Map([["mine", mark]]), starting: { again: (name: string) => started.push(name), heard: () => {}, has: () => true, close: () => {} } });
+    const tell = (status: string, errorClassification?: string) => engine.onEvent({ type: "session.mcp_server_status_changed", data: { serverName: "mine", status, errorClassification } });
+    tell("failed", "timeout_initialize");
+    await Bun.sleep(100);
+    expect(started).toEqual([]);
+    await until(() => started.length === 1, 2000);
+    tell("failed", "timeout_initialize");
+    expect(engine.hung.has(mark)).toBe(true);
+    await until(() => started.length === 2, 2000);
+    tell("failed", "timeout_initialize");
+    tell("connected");
+    await Bun.sleep(500);
+    tell("failed", "timeout_initialize");
+    await engine.close();
+    await Bun.sleep(500);
+    expect(started).toHaveLength(2);
   });
 
   test("a changed name, command, address or variable is another server, and the order of its settings is not", () => {
