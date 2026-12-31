@@ -3358,6 +3358,15 @@ public actor ProjectRegistry {
         guard ownership.refusal(path) == nil else { return false }
         return await CLISessionBackend.resumeSession(node, project)
       },
+      onReviveSession: { [weak self, ownership] node, project in
+        guard ownership.refusal(path) == nil, let self else { return .failed }
+        switch await self.recoverSession(node, project, true) {
+        case .settled: return .resumed
+        case .nothingToResume: return .nothingToResume
+        case .notStarted, .directoryMissing, .failing: return .failed
+        }
+      },
+      onShowsDialog: { await ZmxSessionLauncher.showsDialog($0, projectPath: $1) },
       onSpawnIntoProject: spawnIntoProject,
       // The node memory log (`NodeMemory`): episode records in, whole directory out
       // when the node is deleted. Keyed by this store's project path, captured here so

@@ -884,7 +884,9 @@ public enum ZmxSessionLauncher {
           lsStatus: result?.status, lsOutput: result?.output ?? "",
           sessionName: SurfaceRef(id: id, launchesClaudeCode: true).zmxSessionName)
         switch state {
-        case .alive: return (id, .alive)
+        case .alive:
+          NodSessionLog.bankConversation(of: NodSessionLog.fold(forNodeID: id), forNodeID: id)
+          return (id, .alive)
         case .unknown: return (id, .unknown)
         case .absent, .exited: return (id, .gone)
         }
@@ -3441,7 +3443,7 @@ public enum ZmxSessionLauncher {
     _ node: LoopNode, projectPath: String? = nil, resumeOnly: Bool = false, isPatient: Bool = true
   ) async -> StartOutcome {
     if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
-      await startRemote(node, at: remote)
+      await startRemote(node, at: remote, resumeOnly: resumeOnly)
       return .settled
     }
     guard ZmxLocator.isInstalled else { return .notStarted }
@@ -3813,6 +3815,32 @@ public enum ZmxSessionLauncher {
       try? await Task.sleep(for: .seconds(firstPassPollSeconds))
     }
     return false
+  }
+
+  /// Whether the program asks something that Enter would answer: a new model, an update, a
+  /// folder to trust. A screen that cannot be read counts as one.
+  static func showsDialog(_ node: LoopNode, projectPath: String? = nil) async -> Bool {
+    guard node.backend != .nod else { return false }
+    let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
+    if let projectPath, let remote = RemoteProjectLocation.parse(projectPath: projectPath) {
+      let look = remote.sshInvocation(
+        remoteCommand: remote.remoteLoginShellCommand("zmx history \(name) | tail -n 60"))
+      let (succeeded, screen) = await collectRemoteOutput(look, location: remote)
+      return !succeeded || showsDialog(screen)
+    }
+    let screen = await withDeadline(.seconds(5)) {
+      await Task.detached { sessionScrollback(named: name) }.value
+    }
+    return (screen ?? nil).map(showsDialog) ?? true
+  }
+
+  /// A question ends the screen with its hint. Under a chat's own last words, which may ask
+  /// for Enter too, there are always the composer and a status line.
+  static func showsDialog(_ screen: String) -> Bool {
+    let last = screen.split(whereSeparator: \.isNewline)
+      .last { $0.contains { $0.isLetter || $0.isNumber } }?.lowercased()
+    guard let last, last.contains("enter") else { return false }
+    return ["confirm", "continue", "select"].contains { last.contains($0) }
   }
 
   static func scrollbackShows(_ text: String, in scrollback: String) -> Bool {
