@@ -118,8 +118,14 @@ struct NodMessageListTests {
     if !isAtEnd {
       scroll(to: 9_000)
       #expect(await eventually { !model.isAtBottom })
-      try await Task.sleep(for: .milliseconds(300))
     }
+    // Rows are still being measured, which moves the end of the list.
+    var steadySince = (self.place, Date())
+    #expect(
+      await eventually {
+        if self.place != steadySince.0 { steadySince = (self.place, Date()) }
+        return Date().timeIntervalSince(steadySince.1) > 0.5
+      })
     let (rows, place) = (controller.rows.map(\.id), place)
     log.add("compacted", ["fromTurn": 1, "throughTurn": 299])
     controller.submit(input(log))
