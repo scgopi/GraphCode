@@ -24,6 +24,10 @@ public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
   public var levels: [NodEffort]?
   /// What it thinks on while nobody picked a level.
   public var defaultLevel: NodEffort?
+  /// How much it holds, in tokens: Short and Long, or its one size. `nil` when nobody has said.
+  public var contextSizes: [Int]?
+  /// Long requests have a higher price for each token.
+  public var longCostsMore = false
   /// Where Copilot itself puts it, when it says so. `tier` is a guess from the name.
   public var category: ModelTier?
 
@@ -44,6 +48,20 @@ public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
     guard let picked else { return defaultLevel }
     return picked.nearest(in: levels ?? [])
   }
+
+  /// `nil` when there is nothing to choose.
+  public func context(for picked: NodContext?, on engine: NodEngine) -> NodContext? {
+    contextSizes?.count == NodContext.allCases.count ? picked ?? usualContext(on: engine) : nil
+  }
+
+  public func usualContext(on engine: NodEngine) -> NodContext? {
+    longCostsMore ? .short : engine.usualContext
+  }
+
+  /// What is left here of a size picked on another model: Long never comes along to a higher price.
+  public func comesAlong(_ context: NodContext?) -> NodContext? {
+    longCostsMore && context == .long ? nil : context
+  }
 }
 
 extension NodModel {
@@ -52,6 +70,8 @@ extension NodModel {
     var model = self
     model.levels = found.levels
     model.defaultLevel = found.defaultLevel
+    model.contextSizes = found.contextSizes
+    model.longCostsMore = found.longCostsMore
     model.category = found.category
     return model
   }
@@ -157,12 +177,16 @@ public enum NodModelCatalog {
     public var name: String
     public var levels: [String]?
     public var defaultLevel: String?
+    public var contextSizes: [Int]?
+    public var longCostsMore: Bool?
     public var category: String?
 
     public var model: NodModel {
       var model = NodModelCatalog.copilotModel(id: id, name: name)
       model.levels = levels?.compactMap(NodEffort.init)
       model.defaultLevel = defaultLevel.flatMap(NodEffort.init)
+      model.contextSizes = contextSizes
+      model.longCostsMore = longCostsMore ?? false
       model.category = category.flatMap {
         ["powerful": .capable, "versatile": .standard, "lightweight": .fast][$0]
       }
@@ -348,12 +372,18 @@ public struct NodStart: Equatable, Sendable {
   public var reason: Reason
   /// Picked or saved by a person. The runtime takes a lower one if the model lacks it.
   public var level: NodEffort?
+  /// The same for how much it holds. A model with one size ignores it.
+  public var context: NodContext?
 
-  public init(engine: NodEngine, model: NodModel, reason: Reason, level: NodEffort? = nil) {
+  public init(
+    engine: NodEngine, model: NodModel, reason: Reason, level: NodEffort? = nil,
+    context: NodContext? = nil
+  ) {
     self.engine = engine
     self.model = model
     self.reason = reason
     self.level = level
+    self.context = context
   }
 
   /// For `--model`; `nil` leaves it to the engine.
@@ -394,7 +424,8 @@ extension NodSettings {
       obstacle(to: picked.withoutModel, for: loopType, isCompositeChild: isCompositeChild) == nil
     {
       return NodStart(
-        engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level)
+        engine: picked.engine, model: model, reason: .pickedForThisLoop, level: picked.level,
+        context: picked.context)
     }
     if !engine.runsWithNobodyThere, isCompositeChild || loopType == .timeBased {
       return withNobodyThere.start(for: loopType, tier: tier, isCompositeChild: isCompositeChild)
@@ -415,7 +446,8 @@ extension NodSettings {
         let model = NodModelCatalog.model(id: id, engine: chosen.engine)
         start = NodStart(
           engine: chosen.engine, model: model ?? unchosen(on: chosen.engine),
-          reason: model == nil ? .notOffered(id) : .chosen, level: chosen.level)
+          reason: model == nil ? .notOffered(id) : .chosen, level: chosen.level,
+          context: model == nil ? nil : chosen.context)
       }
     } else if let pick = lastPicked {
       if let obstacle = obstacle(to: pick, for: loopType, isCompositeChild: isCompositeChild) {
@@ -432,6 +464,7 @@ extension NodSettings {
       start.model = NodModelCatalog.model(for: tier, engine: start.engine)
       start.reason = .pickedForThisLoop
       start.level = nil
+      start.context = nil
     }
     return start
   }
@@ -482,12 +515,14 @@ extension NodSettings {
   /// Whether loops of this type start on just this. A choice without a level means the model's
   /// own default, so it is the same as a chat on which nobody `picked` one.
   public func isDefault(
-    _ model: String, level: NodEffort? = nil, picked: NodEffort? = nil, on engine: NodEngine,
+    _ model: String, level: NodEffort? = nil, picked: NodEffort? = nil,
+    context: NodContext? = nil, usualContext: NodContext? = nil, on engine: NodEngine,
     for loopType: LoopType
   ) -> Bool {
     guard let saved = saved(for: loopType), saved.engine == engine, saved.model == model else {
       return false
     }
+    if let context, context != saved.context ?? usualContext ?? engine.usualContext { return false }
     return saved.level.map { $0 == level } ?? (picked == nil)
   }
 

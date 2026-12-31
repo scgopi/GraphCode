@@ -32,7 +32,7 @@ const everyEvent: NodEvent[] = [
   { type: "goalCheck", turn: 1, evaluatorModel: "haiku", clauses: [{ text: "a", met: true, evidence: "e" }, { text: "b", met: false }], met: false },
   { type: "turnEnded", turn: 1, filesChanged: 1, added: 2, removed: 1, summary: "s" },
   { type: "turnEnded", turn: 2, filesChanged: 0, added: 0, removed: 0, stopped: true, cut: true },
-  { type: "usage", inputTokens: 10, outputTokens: 5, costUSD: 0.01, premiumRequests: 1, contextUsed: 0.42 },
+  { type: "usage", inputTokens: 10, outputTokens: 5, costUSD: 0.01, premiumRequests: 1, contextUsed: 0.42, contextNeeds: 466667 },
   { type: "usage", inputTokens: 10, outputTokens: 5, contextUsed: 0.42, planLeft: planLeft("- **Gemini Models**\n  - Weekly Limit Remaining: 99% (resets 2027-01-04 13:18 PST)\n")! },
   { type: "planProposed", planID: "p", title: "t", steps: [{ id: "1", text: "x", files: [], editedByHuman: false }] },
   { type: "planProposed", planID: "p2", title: "t", steps: [], version: 2, changes: ["step 1 uses SQLite"] },
@@ -47,7 +47,7 @@ const everyEvent: NodEvent[] = [
   { type: "conflictResolved", askID: "c1-1", decision: "wait" },
   { type: "queueChanged", items: [{ id: "u", text: "hi", attachments: [], held: true }] },
   { type: "options", model: "opus", mode: "plan", effort: "high", efforts: ["low", "medium", "high"], commands: ["setMode"] },
-  { type: "options", mode: "work", effort: "high", efforts: ["low", "medium", "high"], level: "max", levels: ["low", "medium", "high", "xhigh", "max"], pickedLevel: "max", commands: [] },
+  { type: "options", mode: "work", effort: "high", efforts: ["low", "medium", "high"], level: "max", levels: ["low", "medium", "high", "xhigh", "max"], pickedLevel: "max", contextSizes: [200000, 936000], pickedContext: "long", commands: [] },
   { type: "mailDraft", draftID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", text: "402" },
   { type: "mailSent", messageID: "d", toNodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06", to: "Pricing", inReplyTo: "u", text: "402", isUnconfirmed: true },
   { type: "compacted", fromTurn: 1, throughTurn: 9 },
@@ -76,21 +76,21 @@ test.skipIf(!swiftc)(
     const commands = out.filter((l) => l.startsWith("CMD ")).map((l) => parseCommand(l.slice(4)));
     expect(commands.map((c) => c.type)).toEqual([
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
-      "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
+      "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
       "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
       "stopCommand", "startFresh", "runPlan", "forgetPermission", "send", "send", "renew",
     ]);
     // Only a heartbeat may name its origin from outside.
-    expect(commands[26]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });
-    expect(commands[27]).toEqual({ type: "send", text: "not a beat", delivery: "queue", attachments: [] });
+    expect(commands[27]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });
+    expect(commands[28]).toEqual({ type: "send", text: "not a beat", delivery: "queue", attachments: [] });
     expect(commands[0]).not.toHaveProperty("origin");
-    expect(commands[20]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
-    expect(commands[21]).toEqual({ type: "undoEdits", turn: 3 });
-    expect(commands[22]).toEqual({ type: "stopCommand", callID: "c1" });
+    expect(commands[21]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
+    expect(commands[22]).toEqual({ type: "undoEdits", turn: 3 });
+    expect(commands[23]).toEqual({ type: "stopCommand", callID: "c1" });
     expect(commands[11]).toEqual({ type: "answerQuestion", askID: "q1", answers: [{ questionID: "1", choices: ["A", "B"] }] });
-    expect(commands[17]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
-    expect(commands[24]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
-    expect(commands[25]).toEqual({ type: "forgetPermission", kind: "shell", subject: "a \"b\"\nc" });
+    expect(commands[18]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
+    expect(commands[25]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
+    expect(commands[26]).toEqual({ type: "forgetPermission", kind: "shell", subject: "a \"b\"\nc" });
     expect(commands[0]).toMatchObject({ delivery: "steer", attachments: [{ kind: "loopTranscript", reference: "A1", label: "Pricing" }] });
     expect(commands[4]).toMatchObject({ steps: [{ files: ["A.swift"], size: "small", editedByHuman: true }] });
   },

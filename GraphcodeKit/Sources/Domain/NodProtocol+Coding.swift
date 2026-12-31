@@ -164,6 +164,7 @@ extension NodCommand: Codable {
     case .resolveConflict: return "resolveConflict"
     case .setMode: return "setMode"
     case .setEffort: return "setEffort"
+    case .setContext: return "setContext"
     case .editQueued: return "editQueued"
     case .holdQueued: return "holdQueued"
     case .removeQueued: return "removeQueued"
@@ -198,6 +199,7 @@ extension NodCommand: Codable {
     case "resolveConflict": self = .resolveConflict(try .init(from: decoder))
     case "setMode": self = .setMode(try .init(from: decoder))
     case "setEffort": self = .setEffort(try .init(from: decoder))
+    case "setContext": self = .setContext(try .init(from: decoder))
     case "editQueued": self = .editQueued(try .init(from: decoder))
     case "holdQueued": self = .holdQueued(try .init(from: decoder))
     case "removeQueued": self = .removeQueued(try .init(from: decoder))
@@ -232,6 +234,7 @@ extension NodCommand: Codable {
     case .resolveConflict(let payload): try payload.encode(to: encoder)
     case .setMode(let payload): try payload.encode(to: encoder)
     case .setEffort(let payload): try payload.encode(to: encoder)
+    case .setContext(let payload): try payload.encode(to: encoder)
     case .editQueued(let payload): try payload.encode(to: encoder)
     case .holdQueued(let payload): try payload.encode(to: encoder)
     case .removeQueued(let payload): try payload.encode(to: encoder)

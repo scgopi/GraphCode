@@ -1,4 +1,4 @@
-import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
+import type { NodAnswer, NodAttachment, NodContext, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
 import type { McpMount } from "./mcpServers";
 import type { ProviderStep, ToolIntent } from "./permissions";
 
@@ -6,6 +6,8 @@ export interface EngineStart {
   cwd: string;
   model?: string;
   effort?: NodEffort;
+  /** For an engine with `setContext`. */
+  context?: NodContext;
   /** Continue this conversation instead of starting one. */
   resume?: string;
   /** On a resume, the `endMark` the conversation had when it was opened. */
@@ -38,6 +40,9 @@ export interface EngineStart {
 
 /** Thrown by `start`: the provider answers, and does not know the conversation to resume. */
 export class ConversationLost extends Error {}
+
+/** Thrown by `setModel` and `setContext`: the provider says that the chat does not fit, whatever `holds` said. */
+export class ContextTooSmall extends Error {}
 
 export interface EngineSession {
   conversationID: string;
@@ -157,6 +162,8 @@ export interface TurnResult {
   lastMessage: string;
   failure?: EngineFailure;
   interrupted?: boolean;
+  /** With `contextFull`: the engine went on to a smaller size, and the chat fits it as it is. */
+  fits?: boolean;
 }
 
 /**
@@ -174,6 +181,10 @@ export interface ModelListing {
   category?: string;
   /** Empty when the model has none, missing when the engine did not say. */
   levels?: NodEffort[];
+  /** What the model holds, in tokens, from the smallest: two are Short and Long. Missing when the engine did not say. */
+  contextSizes?: number[];
+  /** See `longCostsMore`: its usual size is Short. */
+  longCostsMore?: true;
   /** What Nod uses while nobody picked one; see `withDefaultLevel`. */
   defaultLevel?: NodEffort;
   /** Why the person cannot pick it here, in words for them. */
@@ -206,6 +217,8 @@ export interface Engine {
   onProblem?: (message: string) => void;
   /** Set by the runtime: the tool servers that are on their way or need a sign-in. */
   onToolServers?: (servers: NodToolServer[]) => void;
+  /** Those of a session that has just begun, for what was said before its `sessionStarted` counts for the one before. */
+  readonly toolServersNow?: NodToolServer[];
   /** What the person chose for one of them. */
   signInServer?(id: string, step: NodSignInStep): void;
   start(options: EngineStart): Promise<EngineSession>;
@@ -240,6 +253,18 @@ export interface Engine {
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */
   setEffort(effort?: NodEffort): Promise<void>;
+  /** Between two turns. Only engines whose person can pick a size have it, and `holds`. Without one, the usual. */
+  setContext?(context?: NodContext): Promise<void>;
+  /** Whether a model holds a chat that needs this many tokens; undefined when the engine cannot say. */
+  holds?(tokens: number, model: string | undefined, context?: NodContext): Promise<boolean | undefined>;
+  /** What the current model holds, as far as the engine knows without much waiting. */
+  contextSizes?(): Promise<number[] | undefined>;
+  /** What it holds as it is set now, in tokens, once the provider said so. */
+  readonly contextWindow?: number;
+  /** `setContext` opens the provider's program again, which ends commands that still run in it. */
+  readonly reopensForContext?: boolean;
+  /** Set by the runtime: the provider refused the picked size, and the chat goes on with this one. */
+  onContextRefused?: (goesOnWith: NodContext) => void;
   stopHelpers(): Promise<void>;
   /** Summarises older turns; reports `compacted` through the callbacks. */
   compact(callbacks: TurnCallbacks): Promise<TurnResult>;

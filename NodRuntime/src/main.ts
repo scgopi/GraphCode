@@ -22,7 +22,8 @@ import { failureSinceStart } from "./past";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
 import { Successor, takeHanded } from "./successor";
-import { efforts, type NodEffort, type NodEngineKind } from "./protocol";
+import { comesAlong, contextNamed, takeContext } from "./contextSize";
+import { efforts, type NodContext, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
 import { StartTimes } from "./startTimes";
@@ -72,6 +73,12 @@ export function chosenLevel(stateDir: string): NodEffort | undefined {
   return existsSync(path) ? levelNamed(readFileSync(path, "utf8").trim()) : undefined;
 }
 
+/** The context size chosen together with that engine. */
+export function chosenContext(stateDir: string): NodContext | undefined {
+  const path = join(stateDir, "engine-context");
+  return existsSync(path) ? contextNamed(readFileSync(path, "utf8").trim()) : undefined;
+}
+
 const levelNamed = (name: string | undefined) => efforts.find((level) => level === name);
 
 /** The engine this chat's conversation was had with. */
@@ -88,26 +95,28 @@ export function conversationEngine(stateDir: string): NodEngineKind | undefined 
 /** `LoopType.rawValue` in GraphcodeKit, by the word of `--loop-type`. */
 const settingsKeys: Record<LoopType, string> = { main: "sketch", goal: "goalBased", timed: "timeBased", turn: "turnBased", composite: "composite" };
 
-/** A host runs Copilot whatever a loop was started with elsewhere, and that engine's model and level mean nothing to it. */
-export function asked(values: { engine?: string; model?: string; level?: string }, settings: NodSettings): { engine: NodEngineKind; model?: string; level?: string } {
+/** A host runs Copilot whatever a loop was started with elsewhere, and that engine's model, level and context mean nothing to it. */
+export function asked(values: { engine?: string; model?: string; level?: string; context?: string }, settings: NodSettings): { engine: NodEngineKind; model?: string; level?: string; context?: string } {
   const engine = (values.engine ?? settings.engine) as NodEngineKind;
-  if (!isHost() || engine === "copilot") return { engine, model: values.model, level: values.level };
+  if (!isHost() || engine === "copilot") return { engine, model: values.model, level: values.level, ...(values.context ? { context: values.context } : {}) };
   return { engine: "copilot" };
 }
 
 /** What a chat runs on: what was chosen in it, then where it was, then what it was launched with. */
-export function chatStart(stateDir: string, asked: { engine: NodEngineKind; model?: string; level?: string }, settings: NodSettings, loopType: LoopType): { engine: NodEngineKind; model?: string; level?: NodEffort } {
+export function chatStart(stateDir: string, asked: { engine: NodEngineKind; model?: string; level?: string; context?: string }, settings: NodSettings, loopType: LoopType): { engine: NodEngineKind; model?: string; level?: NodEffort; context?: NodContext } {
   const own = chosenEngine(stateDir);
   // A new default is for new chats: one that was started stays where it was.
   const engine = own ?? conversationEngine(stateDir) ?? asked.engine;
+  const picked = own ? chosenContext(stateDir) : engine === asked.engine ? contextNamed(asked.context) : undefined;
+  // `--model` is named for the engine that was asked for, and means nothing to another one.
+  const named = (own && chosenModel(stateDir)) ?? (engine === asked.engine ? asked.model : undefined);
+  const model = named ?? settingsFor(settings, engine).modelsByLoopType[settingsKeys[loopType]];
+  const context = named ? picked : comesAlong(picked, model);
   return {
     engine,
-    model:
-      (own && chosenModel(stateDir)) ??
-      // `--model` is named for the engine that was asked for, and means nothing to another one.
-      (engine === asked.engine ? asked.model : undefined) ??
-      settingsFor(settings, engine).modelsByLoopType[settingsKeys[loopType]],
+    model,
     level: own ? chosenLevel(stateDir) : engine === asked.engine ? levelNamed(asked.level) : undefined,
+    ...(context ? { context } : {}),
   };
 }
 
@@ -120,7 +129,7 @@ export function engineFor(kind: NodEngineKind, options: InstalledEngineOptions =
     return make(options);
   }
   if (kind === "copilot") {
-    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin" });
+    return new CopilotEngine({ githubToken: githubToken(), cliPath: copilotRuntime(), keepsSignIns: process.platform === "darwin", hungServers: join(supportDirectory(), "nod", "copilot-hung-servers.json") });
   }
   return new ClaudeEngine({
     apiKey: anthropicAPIKey(),
@@ -178,7 +187,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const settings = loadSettings();
   let latestSettings = settings;
   const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].answersOnlyInChats;
-  const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level }, settings);
+  const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level, context: takeContext() }, settings);
   const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 
@@ -235,7 +244,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   if (variables.from === "shell") times.mark("shellDone");
   if (variables.from === "none") log.append({ type: "activity", line: "Your login shell has not answered yet, so Nod starts without your own settings from it" });
   const presence = new PresenceReporter(process.env.ZMX_SESSION);
-  const { engine: chosen, model, level } = chatStart(stateDir, request, settings, loopType);
+  const { engine: chosen, model, level, context } = chatStart(stateDir, request, settings, loopType);
   const forEngine = (settings: NodSettings): NodSettings => settingsFor(settings, chosen);
   const engine = makeEngine(chosen, { unattended: values.unattended ?? loopType === "timed" });
   const runtime = new NodRuntime({
@@ -249,6 +258,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
     presence,
     model,
     level,
+    context,
     goal: values["goal-file"] ? readFileSync(values["goal-file"], "utf8") : undefined,
     briefing: values.briefing ? readFileSync(values.briefing, "utf8") : undefined,
     homePlace: homePlace(stateDir),

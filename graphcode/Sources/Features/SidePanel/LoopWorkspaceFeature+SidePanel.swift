@@ -623,7 +623,7 @@ extension LoopWorkspaceFeature {
     let launch = SideChatLaunch(
       id: id, parentID: state.node.id, workingDirectory: state.workingDirectory,
       projectPath: state.projectPath, engine: main?.engine ?? defaultEngine(state),
-      model: main?.model,
+      model: main?.model, context: main?.transcript.options?.pickedContext,
       conversationID: knowsMain && main?.transcript.turns.isEmpty == false
         ? session?.conversationID : nil,
       history: knowsMain ? main?.transcript.history(goal: state.node.goal?.summary) ?? "" : "")

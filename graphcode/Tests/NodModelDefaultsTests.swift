@@ -261,8 +261,8 @@ struct NodModelDefaultsTests {
       $0.nodSettings.rememberPick = { pick in
         settings.withValue { $0.rememberPick(pick.model, level: pick.level, on: pick.engine) }
       }
-      $0.nodSettings.setDefault = { engine, model, level, type in
-        settings.withValue { $0.setDefault(model, level: level, on: engine, for: type) }
+      $0.nodSettings.setDefault = { pick, type in
+        settings.withValue { $0.setSaved(pick, for: type) }
       }
     }
     store.exhaustivity = .off
@@ -272,7 +272,7 @@ struct NodModelDefaultsTests {
     #expect(settings.value.modelsByLoopType.isEmpty && settings.value.engine == .claudeAgentSDK)
 
     let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
-    await store.send(.modelMenu(.useForNewLoops(choice, .high)))
+    await store.send(.modelMenu(.useForNewLoops(choice, .high, nil)))
     await store.finish()
     await store.skipReceivedActions()
     #expect(
@@ -320,7 +320,7 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: chat(.claudeAgentSDK, "sonnet", defaults: nil)) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.chooseEngine = { _, _, _, _ in }
+      $0.nodSettings.chooseEngine = { _, _ in }
       $0.nodSettings.rememberPick = { pick in
         picks.withValue { $0.append("\(pick.engine.rawValue) \(pick.model ?? "-")") }
       }

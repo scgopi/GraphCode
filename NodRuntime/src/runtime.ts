@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { ConversationLost, LEFT_TO_YOU, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
+import { ContextTooSmall, ConversationLost, LEFT_TO_YOU, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -39,7 +39,9 @@ import {
   type NodConflictDecision,
   type NodLines,
   type NodDelivery,
+  type NodContext,
   type NodEffort,
+  type NodEngineKind,
   type NodEvent,
   type NodInstructions,
   type NodMailWait,
@@ -50,6 +52,7 @@ import {
   type NodToolServer,
   type NodTurnOrigin,
 } from "./protocol";
+import { comesAlong, contextNeededFor, contextNamed, isNearlyFull, longCostsMore, usualContext } from "./contextSize";
 import { Checklist, isChecklistTool } from "./checklist";
 import { carryOnText, type Current, goOnText, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
@@ -75,6 +78,8 @@ export interface RuntimeOptions {
   model?: string;
   /** Saved or picked before the chat began. */
   level?: NodEffort;
+  /** Likewise. */
+  context?: NodContext;
   goal?: string;
   briefing?: string;
   /** Where the person's own instructions are. Without it none are read. */
@@ -124,6 +129,13 @@ interface Plan {
 }
 
 /** What one chat keeps when its process starts again, in `conversation.json`. */
+/** What the engine still runs on while a picked model waits for its turn. */
+interface ModelBefore {
+  model: string;
+  chosen?: string;
+  isOpen: boolean;
+}
+
 interface Kept {
   model?: string;
   /** What the chat ran on without anyone choosing it there. */
@@ -132,6 +144,10 @@ interface Kept {
   pickedLevel?: NodEffort;
   /** What the engine was last told, which it can be started with again. */
   level?: NodEffort;
+  pickedContext?: NodContext;
+  /** What the engine was last told, while the pick still waits for its turn. */
+  context?: NodContext;
+  modelBefore?: ModelBefore;
   mode?: NodMode;
   note?: string;
   isCopy?: boolean;
@@ -154,10 +170,6 @@ const PLAN_OPEN_NOTE = "[graphcode] The human has seen your plan and did not app
 
 const MESSAGES_NOTE = "You have graphcode tools for this loop's graph. Use them before the `graphcode` command line: `siblings` to see the other loops and what they do, `edges` for who hands off to whom, `handoff_briefs` before you go on with another loop's work, `mailroom` and `mailroom_read` for the project's notices. The command line is for what no tool does. To message another loop, use the graphcode tools `ask` and `handoff`, not `graphcode node send` in a shell. They send at once, in every mode, and nobody has to approve it. Do not ask the human first whether you may send. If the human chose in Settings to see messages first, or to allow none, the tool's result says so. Answer a message only when it asks something or when the other loop needs the answer: no thanks, no 'received'.";
 
-const SHORTEN_AT = 0.9;
-/** Room for a large turn. In a small window that is more than the last tenth. */
-const ROOM_TOKENS = 30_000;
-const SHORTEN_AT_LEAST = 0.6;
 /** So full that the next message may not fit. */
 const NO_ROOM_AT = 0.95;
 /** Full again after fewer steps than this, a chat gains nothing from being shortened. */
@@ -166,6 +178,9 @@ const MOST_KNOWN = 200;
 const MOST_FAILED = 2;
 const ENGINE_END_MS = 300;
 const LEVEL_MS = 5000;
+/** A pick is answered within the app's five seconds, and what takes longer is settled before the next turn. */
+const PICK_MS = 2500;
+const HOLDS_MS = 30_000;
 /** An engine that does not end by itself loses its pipes with this program. */
 const LEAVING_MS = 3000;
 
@@ -276,6 +291,15 @@ export class NodRuntime {
   /** Undefined until the engine says. */
   private levels?: NodEffort[];
   private settling?: Promise<void>;
+  private pickedContext?: NodContext;
+  /** What the engine was told; undefined when it has no choice. */
+  private context?: NodContext;
+  private contextSizes?: number[];
+  /** Set while the picked model still waits: it holds less than this chat needs. */
+  private modelBefore?: ModelBefore;
+  private isSettlingContext = false;
+  /** From the log, until this process hears from the engine. */
+  private neededBefore?: number;
   /** The first message waits for this one: the person's settings may not be what the chat started with. */
   private shell?: Promise<void>;
   private readonly toolTimes: ToolTime[] = [];
@@ -317,6 +341,7 @@ export class NodRuntime {
     }
     this.settings = options.currentSettings ?? (() => settings);
     options.engine.onProblem = (message) => log.append({ type: "failure", kind: "engineError", message });
+    options.engine.onContextRefused = (goesOnWith) => this.contextRefused(goesOnWith);
     options.engine.onToolServers = (servers) => this.sayToolServers(servers);
     this.gate = new PermissionGate({
       settings: this.settings,
@@ -410,10 +435,18 @@ export class NodRuntime {
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
     this.level = resume ? kept.level : inherit?.fork?.effort;
+    const from = this.options.resume ? undefined : (inherit ?? sideChat)?.context;
+    const startsOn = kept.model ?? kept.startedOn ?? this.options.model;
+    this.pickedContext = this.usualOf(startsOn) && (kept.pickedContext ?? (from?.engine === engine.kind ? comesAlong(from.size, startsOn) : undefined) ?? (resume ? undefined : this.options.context));
+    this.context = this.pickedContext ?? this.usualOf(startsOn);
+    if (resume && this.context) this.context = kept.context ?? this.context;
+    this.modelBefore = resume ? kept.modelBefore : undefined;
+    this.neededBefore = resume ? past.contextNeeds : undefined;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
     const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
-    const model = kept.model ?? kept.startedOn ?? this.options.model;
-    this.isModelOpen = model === undefined || model === "default";
+    const { modelBefore } = this;
+    const model = modelBefore ? modelBefore.model : startsOn;
+    this.isModelOpen = modelBefore?.isOpen ?? (model === undefined || model === "default");
     const { homePlace } = this.options;
     const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
     this.instructionsNow = own?.files.length ? own.files : undefined;
@@ -431,6 +464,7 @@ export class NodRuntime {
         // "default" is what an engine calls a model it was never given.
         model: this.isModelOpen ? undefined : model,
         effort: this.level,
+        ...(this.context ? { context: this.context } : {}),
         resume,
         ...(resume ? { resumeMark: past.endMark, beginning: kept.beginning ?? past.endMark, isUnanswered: () => isUnanswered(log.path, resume) } : {}),
         forkFrom: copies ? fork?.conversationID : undefined,
@@ -445,7 +479,7 @@ export class NodRuntime {
         approvals: this.approvalsNow.wanted,
       });
     };
-    const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
+    const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${nameOf(engine.kind)}`);
     const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
@@ -455,6 +489,12 @@ export class NodRuntime {
     // It was not lost after all, so what was to be told of it is known there.
     if (resume && !session.isNew && session.conversationID !== resume) this.note = this.note?.replace(TOLD_AS_LOST, "").trim() || undefined;
     this.model = session.model;
+    if (modelBefore && startsOn) {
+      this.model = startsOn;
+      this.isModelOpen = false;
+    }
+    // Only now is it known what the provider's own choice is.
+    this.pick(resume || longCostsMore(startsOn) ? this.pickedContext : comesAlong(this.pickedContext, this.model));
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
     this.openPlan = past.openPlan;
@@ -483,6 +523,7 @@ export class NodRuntime {
       log.append({ type: "failure", kind: "engineError", message: "The provider no longer has the conversation of this chat, so Nod started a new one and told it what was said here." });
     }
     this.sayOptions();
+    this.sayFirstToolServers();
     if (this.options.resume) this.sayQueue();
     void this.settleLevel();
     presence.sessionID(nodeID, session.conversationID, cwd);
@@ -623,17 +664,17 @@ export class NodRuntime {
         return sending;
       }
       case "compact":
-        if (this.busy) this.compactRequested = true;
+        if (this.busy || this.isSettlingContext) this.compactRequested = true;
         else this.shortenIdle();
         return;
       case "setModel":
-        await this.options.engine.setModel(command.model);
-        this.model = command.model;
-        this.chosenModel = command.model;
-        this.isModelOpen = false;
+        await this.pickModel(command.model);
+        return;
+      case "setContext":
+        if (!this.usual) throw new Error("This provider offers no choice of context size.");
+        this.pick(command.context);
         this.writeConversation();
         this.sayOptions();
-        await this.settleLevel();
         return;
       case "setEffort":
         await this.pickLevel(command.effort);
@@ -955,6 +996,7 @@ export class NodRuntime {
     if (session.isNew) this.instructions = this.instructionsNow;
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, ...(this.options.successor ? { renews: true } : {}), instructions: this.instructions });
     this.sayOptions();
+    this.sayFirstToolServers();
     this.writeConversation();
     presence.sessionID(nodeID, session.conversationID, cwd);
   }
@@ -1204,11 +1246,12 @@ export class NodRuntime {
       const { stoppedID } = this.options.handed ?? {};
       let stopped = stoppedID === undefined ? undefined : this.queue.find(({ id }) => id === stoppedID);
       let hasLooked = false;
+      let waitsForCommand = false;
       // A message being changed keeps its place, so what is behind it waits too.
       while (!this.closed && this.hasNext() && !this.queue[0]!.held) {
         // The first message must not go out on another level than the one shown.
-        const waitsFor = this.settling ?? this.shell ?? (hasLooked || !this.options.successor?.isThere() ? undefined : this.makeWay());
-        hasLooked ||= !this.settling && !this.shell;
+        const waitsFor = this.settling ?? this.shell ?? (this.isContextDue && !waitsForCommand ? this.settleContext().then((isSettled) => void (waitsForCommand = !isSettled)) : undefined) ?? (hasLooked || !this.options.successor?.isThere() ? undefined : this.makeWay());
+        hasLooked ||= !this.settling && !this.shell && !this.isSettlingContext;
         if (waitsFor) {
           const first = this.queue[0]!;
           this.opening = first;
@@ -1219,6 +1262,7 @@ export class NodRuntime {
         const next = this.queue.shift()!;
         await this.runTurn(next, next === stopped);
         hasLooked = false;
+        waitsForCommand = false;
       }
       this.running = undefined;
       if (this.renewal) void this.renewEngine(this.renewal);
@@ -1437,14 +1481,15 @@ export class NodRuntime {
     let result = await engine.runTurn(text, attachments, listening);
     while (result.failure?.kind === "contextFull" && !this.stopRequested && !this.closed && !this.runFailed) {
       log.append({ type: "activity", line: `Working · turn ${turn}` });
-      let outcome = await this.shorten();
+      const { fits } = result;
+      let outcome = fits ? "done" : await this.shorten();
       if (outcome === "failed" && this.failedShortenings < MOST_FAILED) outcome = await this.shorten();
       if (outcome === "stopped") result = { lastMessage: "", interrupted: true };
       else if (outcome === "failed") result = { ...result, failure: this.isFull() };
       if (outcome !== "done") break;
       refused = undefined;
-      this.isShortenedInTurn = true;
-      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone);
+      if (!fits) this.isShortenedInTurn = true;
+      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone, fits);
       result = await engine.runTurn(sent, this.stepsDone.length > 0 ? [] : attachments, listening);
     }
     isOver = true;
@@ -1459,9 +1504,7 @@ export class NodRuntime {
   /** Between two turns, so that it is seldom needed in one. */
   private needsRoom(): boolean {
     if (this.stepsSinceShortened !== undefined) this.stepsSinceShortened += 1;
-    const used = this.lastUsage?.contextUsed ?? 0;
-    const room = this.contextWindow ? 1 - ROOM_TOKENS / this.contextWindow : SHORTEN_AT;
-    if (used < Math.min(SHORTEN_AT, Math.max(SHORTEN_AT_LEAST, room))) {
+    if (!isNearlyFull(this.lastUsage?.contextUsed ?? 0, this.contextWindow)) {
       this.failedShortenings = 0;
       return false;
     }
@@ -1546,7 +1589,10 @@ export class NodRuntime {
       failure: { kind: "contextFull" as const, message: `Compacting failed: ${errorMessage(error)}` },
     }));
     if (this.compacting === compacting) this.compacting = undefined;
-    if (compacted) this.stepsSinceShortened = 0;
+    if (compacted) {
+      this.stepsSinceShortened = 0;
+      this.neededBefore = undefined;
+    }
     if (compacted && throughTurn > 0) {
       this.marks.clear();
       log.append({ type: "compacted", fromTurn: 1, throughTurn, ...(isAsked ? { isAsked } : {}) });
@@ -1937,11 +1983,181 @@ export class NodRuntime {
     const before = this.pickedLevel;
     this.pickedLevel = picked;
     await this.settleLevel();
-    const isDone = this.level === (this.levels ? levelFor(picked, this.levels) : picked);
+    // A model that still waits takes its level along when its turn comes.
+    const isDone = this.modelBefore !== undefined || this.level === (this.levels ? levelFor(picked, this.levels) : picked);
     if (!isDone) this.pickedLevel = before;
     this.writeConversation();
     this.sayOptions();
     if (!isDone) throw new Error("The thinking level could not be changed. Try again.");
+  }
+
+  /** The size of a chat for which nobody picked one; undefined when this engine leaves no choice. */
+  private get usual(): NodContext | undefined {
+    return this.usualOf(this.model);
+  }
+
+  private usualOf(model: string | undefined): NodContext | undefined {
+    const usual = this.options.engine.setContext && usualContext[this.options.engine.kind];
+    return usual && longCostsMore(model) ? "short" : usual;
+  }
+
+  private get wantedContext(): NodContext | undefined {
+    return this.pickedContext ?? this.usual;
+  }
+
+  /** The usual size is no pick, so it does not follow the chat to a model where it is unusual. */
+  private pick(context: NodContext | undefined): void {
+    this.pickedContext = context === this.usual ? undefined : context;
+  }
+
+  private get isContextDue(): boolean {
+    return this.modelBefore !== undefined || this.context !== this.wantedContext;
+  }
+
+  private get contextNeeds(): number | undefined {
+    if (!this.usual) return undefined;
+    if (!this.lastUsage || !this.contextWindow) return this.neededBefore;
+    return contextNeededFor(this.lastUsage.contextUsed * this.contextWindow);
+  }
+
+  private async pickModel(model: string): Promise<void> {
+    const { engine } = this.options;
+    const needs = this.contextNeeds;
+    const picked = model === this.model ? this.pickedContext : comesAlong(this.pickedContext, model);
+    const context = picked ?? this.usualOf(model);
+    let fits = !this.shortening && context === this.context && (needs === undefined || !engine.holds || (await within(engine.holds(needs, model, context), PICK_MS)) === true);
+    const before = this.modelBefore ?? { model: this.model, chosen: this.chosenModel, isOpen: this.isModelOpen };
+    try {
+      if (fits) await engine.setModel(model);
+    } catch (error) {
+      if (!(error instanceof ContextTooSmall)) throw error;
+      fits = false;
+    }
+    this.modelBefore = fits ? undefined : before;
+    this.model = model;
+    this.chosenModel = model;
+    this.isModelOpen = false;
+    this.pickedContext = picked;
+    if (!fits) this.levels = this.contextSizes = undefined;
+    this.writeConversation();
+    this.sayOptions();
+    if (!fits) return;
+    this.countAnew();
+    await this.settleLevel();
+  }
+
+  /**
+   * Before a turn: the picked model and size reach the engine, after the older messages were summed up
+   * if they would not fit. False while a command that would end with the program still runs.
+   */
+  private async settleContext(): Promise<boolean> {
+    const { engine } = this.options;
+    const { model, wantedContext: context, context: contextBefore } = this;
+    const isOutdated = () => this.model !== model || this.wantedContext !== context;
+    this.isSettlingContext = true;
+    try {
+      if (this.shortening) await this.shortening;
+      if (isOutdated()) return await this.settleContext();
+      const reopens = context !== this.context && engine.reopensForContext;
+      if (reopens && this.before && (await hasNewWork(await this.before))) return false;
+      const holds = async () => {
+        const needs = this.contextNeeds;
+        if (needs === undefined || !engine.holds) return true;
+        return (await within(engine.holds(needs, this.isModelOpen ? undefined : model, context), HOLDS_MS)) !== false;
+      };
+      for (let isRefused = false; ; isRefused = true) {
+        if (isRefused || !(await holds())) {
+          const { failure, isShorter, isStopped } = await this.compactNow();
+          if (this.closed) return true;
+          if (isStopped) return this.keepContext();
+          if (isOutdated()) return await this.settleContext();
+          if (failure || !isShorter) return this.keepContext(failure?.message ?? "There was nothing to sum up.");
+          if (!(await holds())) return this.keepContext("It is still too long after its older messages were summed up.");
+        }
+        if (this.closed) return true;
+        try {
+          if (!(await this.change(model, context, isOutdated))) return await this.settleContext();
+          break;
+        } catch (error) {
+          if (isRefused || !(error instanceof ContextTooSmall)) throw error;
+          await this.giveContext(contextBefore);
+        }
+      }
+      this.writeConversation();
+      this.countAnew();
+      this.sayOptions();
+      await this.settleLevel();
+      return true;
+    } catch (error) {
+      if (this.context === "long" && contextBefore === "short") await this.giveContext("short").catch(() => {});
+      return this.closed || this.keepContext(errorMessage(error), this.context === contextBefore ? undefined : "with Short");
+    } finally {
+      this.isSettlingContext = false;
+    }
+  }
+
+  /**
+   * The size goes first where it could otherwise be Long on a model that nobody picked it for, or too
+   * small for the chat on the way. False when another pick came meanwhile.
+   */
+  private async change(model: string, context: NodContext | undefined, isOutdated: () => boolean): Promise<boolean> {
+    const isSizeFirst = context === "long" ? !longCostsMore(this.modelBefore?.model) : longCostsMore(model);
+    if (isOutdated()) return false;
+    if (isSizeFirst) await this.giveContext(context);
+    if (isOutdated()) return false;
+    if (this.modelBefore) {
+      await this.options.engine.setModel(model);
+      this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: false };
+    }
+    if (isOutdated()) return false;
+    await this.giveContext(context);
+    return true;
+  }
+
+  private async giveContext(context: NodContext | undefined): Promise<void> {
+    const before = this.context;
+    if (context === before) return;
+    // First, because the engine may report on its way that the provider refused it.
+    this.context = context;
+    try {
+      await this.options.engine.setContext!(context);
+    } catch (error) {
+      this.context = before;
+      throw error;
+    }
+  }
+
+  /** The chat goes on as it was, with nothing lost. */
+  private keepContext(why?: string, how = "as it was"): true {
+    const { modelBefore } = this;
+    if (modelBefore) {
+      this.model = modelBefore.model;
+      this.chosenModel = modelBefore.chosen;
+      this.isModelOpen = modelBefore.isOpen;
+      this.modelBefore = undefined;
+    }
+    this.pick(this.context);
+    this.writeConversation();
+    if (why) this.options.log.append({ type: "failure", kind: "engineError", message: `The switch did not work, so this chat goes on ${how}. ${why}` });
+    this.sayOptions();
+    void this.settleLevel();
+    return true;
+  }
+
+  /** The same tokens are another share of another size. */
+  private countAnew(): void {
+    const { contextWindow } = this.options.engine;
+    const { lastUsage, contextWindow: before } = this;
+    if (!contextWindow || !before || !lastUsage || contextWindow === before) return;
+    this.recordUsage({ ...lastUsage, contextUsed: Math.min(1, (lastUsage.contextUsed * before) / contextWindow), contextWindow });
+  }
+
+  private contextRefused(goesOnWith: NodContext): void {
+    this.context = goesOnWith;
+    this.pick(goesOnWith);
+    this.writeConversation();
+    this.options.log.append({ type: "failure", kind: "engineError", message: `${nameOf(this.options.engine.kind)} did not take the ${goesOnWith === "short" ? "Long" : "Short"} context, so this chat goes on with ${goesOnWith === "short" ? "Short" : "Long"}.` });
+    this.sayOptions();
   }
 
   /** Puts the engine on the level this chat should have, one change at a time. */
@@ -1957,10 +2173,13 @@ export class NodRuntime {
 
   private async settle(): Promise<void> {
     const { engine } = this.options;
-    const levels = await within(engine.efforts(), LEVEL_MS);
-    if (this.closed) return;
-    const isNews = (levels ?? []).join() !== (this.levels ?? []).join();
+    // The engine is not on the picked model yet, and would speak for the one before.
+    if (this.modelBefore) return;
+    const [levels, sizes] = await Promise.all([within(engine.efforts(), LEVEL_MS), engine.contextSizes && within(engine.contextSizes(), LEVEL_MS)]);
+    if (this.closed || this.modelBefore) return;
+    const isNews = (levels ?? []).join() !== (this.levels ?? []).join() || (sizes ?? []).join() !== (this.contextSizes ?? []).join();
     this.levels = levels;
+    this.contextSizes = sizes;
     // What the engine cannot speak for is taken at the person's word.
     const level = levels ? levelFor(this.pickedLevel, levels) : (this.pickedLevel ?? this.level);
     const isChange = level !== this.level && (await within(engine.setEffort(level).then(() => true), LEVEL_MS)) === true;
@@ -1980,10 +2199,18 @@ export class NodRuntime {
       efforts: olderLevels(this.levels ?? []),
       ...(this.levels ? { levels: this.levels } : {}),
       ...(this.pickedLevel ? { pickedLevel: this.pickedLevel } : {}),
+      ...(this.contextSizes?.length ? { contextSizes: this.contextSizes } : {}),
+      ...(this.pickedContext ? { pickedContext: this.pickedContext } : {}),
+      ...(this.usual && longCostsMore(this.model) ? { longCostsMore: true as const } : {}),
       commands: ADDED_COMMANDS.filter((c) => c !== "stopHelpers" || this.options.engine.reportsHelpers).filter(
-        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined),
+        (c) => (c !== "setMode" || !this.unattended) && (c !== "signInServer" || this.options.engine.signInServer !== undefined) && (c !== "setContext" || this.usual !== undefined),
       ),
     });
+  }
+
+  private sayFirstToolServers(): void {
+    const servers = this.options.engine.toolServersNow;
+    if (servers?.length) this.sayToolServers(servers);
   }
 
   private sayToolServers(servers: NodToolServer[]): void {
@@ -2134,7 +2361,8 @@ export class NodRuntime {
     this.contextWindow = contextWindow ?? this.contextWindow;
     this.lastUsage = report;
     if (report.costUSD !== undefined) this.costSoFar = report.costUSD;
-    this.options.log.append({ type: "usage", ...report });
+    const { contextNeeds } = this;
+    this.options.log.append({ type: "usage", ...report, ...(contextNeeds === undefined ? {} : { contextNeeds }) });
     void this.options.presence.usage(report.inputTokens, report.outputTokens);
     this.tokensSoFar = report.inputTokens + report.outputTokens;
     this.enforceSpendCap();
@@ -2196,6 +2424,9 @@ export class NodRuntime {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
         ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
         ...keptLevels(saved),
+        pickedContext: contextNamed(saved.pickedContext),
+        context: contextNamed(saved.context),
+        ...(typeof (saved.modelBefore as ModelBefore | undefined)?.model === "string" ? { modelBefore: saved.modelBefore as ModelBefore } : {}),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
@@ -2243,6 +2474,9 @@ export class NodRuntime {
       ...(this.pickedLevel ? { effort: olderLevel(this.pickedLevel), pickedLevel: this.pickedLevel } : {}),
       // Told apart from a file that never had one: this model does not take the picked level.
       ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),
+      ...(this.pickedContext ? { pickedContext: this.pickedContext } : {}),
+      ...(this.context ? { context: this.context } : {}),
+      ...(this.modelBefore ? { modelBefore: this.modelBefore } : {}),
       ...(this.mode === "plan" ? { mode: this.mode } : {}),
       ...(this.note ? { note: this.note } : {}),
       ...(this.putAwayServers.size > 0 ? { putAwayServers: [...this.putAwayServers] } : {}),
@@ -2269,6 +2503,7 @@ const inWordsOf = (questions: NodQuestion[], answers: NodAnswer[]): string =>
     .filter(({ choices }) => choices.length > 0)
     .map(({ questionID, choices }) => `“${questions.find(({ id }) => id === questionID)?.text ?? questionID}” ${choices.join(", ")}`)
     .join("; ");
+const nameOf = (kind: NodEngineKind) => (kind === "claude" ? "Claude" : kind === "copilot" ? "GitHub Copilot" : engineNames[kind]);
 
 function isFromOthers(text: string, fromNodeID: string | undefined): boolean {
   return fromNodeID !== undefined || isMail(text);

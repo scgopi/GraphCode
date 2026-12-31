@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createSdkMcpServer, tool, type McpServerConfig, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
-import type { MCPServerConfig, Tool, ToolResultObject } from "@github/copilot-sdk";
+import type { MCPServerConfig, Tool, ToolResultObject } from "@microsoft/copilot-sdk";
 import { z } from "zod";
 import { serverName, type GraphcodeTool, type ToolResult } from "./mcp";
 

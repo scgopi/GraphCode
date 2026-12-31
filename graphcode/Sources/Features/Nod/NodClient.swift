@@ -236,28 +236,27 @@ struct NodSettingsClient: Sendable {
   /// Whether this engine has a key or a login to use.
   var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// The service one chat goes on with, whatever Settings says for the others.
-  var chooseEngine:
-    @Sendable (_ engine: NodEngine, _ model: String?, _ level: NodEffort?, _ stateDirectory: URL)
-      async throws -> Void = {
-        engine, model, level, directory in
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(engine.rawValue.utf8)
-          .write(to: directory.appendingPathComponent("engine"), options: .atomic)
-        for (name, words) in [("engine-model", model), ("engine-level", level?.rawValue)] {
-          let chosen = directory.appendingPathComponent(name)
-          if let words {
-            try Data(words.utf8).write(to: chosen, options: .atomic)
-          } else {
-            try? FileManager.default.removeItem(at: chosen)
-          }
-        }
+  var chooseEngine: @Sendable (_ pick: NodPick, _ stateDirectory: URL) async throws -> Void = {
+    pick, directory in
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(pick.engine.rawValue.utf8)
+      .write(to: directory.appendingPathComponent("engine"), options: .atomic)
+    for (name, words) in [
+      ("engine-model", pick.model), ("engine-level", pick.level?.rawValue),
+      ("engine-context", pick.context?.rawValue),
+    ] {
+      let chosen = directory.appendingPathComponent(name)
+      if let words {
+        try Data(words.utf8).write(to: chosen, options: .atomic)
+      } else {
+        try? FileManager.default.removeItem(at: chosen)
       }
+    }
+  }
   /// A pick starts later loops only while nobody chose a default (`NodSettings.start`).
   var rememberPick: @Sendable (NodPick) async -> Void = { _ in }
   /// "Use for new chats".
-  var setDefault:
-    @Sendable (_ engine: NodEngine, _ model: String, _ level: NodEffort?, _ loopType: LoopType)
-      async -> Void = { _, _, _, _ in }
+  var setDefault: @Sendable (NodPick, LoopType) async -> Void = { _, _ in }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
   var favorites: @Sendable () -> [NodModelChoice] = { [] }
@@ -286,10 +285,9 @@ extension NodSettingsClient: DependencyKey {
           pick.model, level: pick.level, on: pick.engine)
       }
     },
-    setDefault: { engine, model, level, loopType in
+    setDefault: { pick, loopType in
       await MainActor.run {
-        SettingsModel.shared.settings.nod.setDefault(
-          model, level: level, on: engine, for: loopType)
+        SettingsModel.shared.settings.nod.setSaved(pick, for: loopType)
       }
     },
     engineOffers: { NodEngineOffers.all() },

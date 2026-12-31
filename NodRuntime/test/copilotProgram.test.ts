@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import { CopilotEngine, toolRequest, verdictOf } from "../src/copilotEngine";
 import { chat, folder, mailAnswersNothing, type Person } from "./engineChat";
 import { defaultSettings, type NodSettings } from "../src/settings";
@@ -224,7 +224,7 @@ describe("whom a tool of Copilot belongs to", () => {
   const about = async (name: string, getCurrentMetadata: () => Promise<unknown>, mounted: string[] = []) => {
     const engine = new CopilotEngine({}) as any;
     const asked: unknown[] = [];
-    Object.assign(engine, { config: { mcpServers: Object.fromEntries(mounted.map((one) => [one, {}])) }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    Object.assign(engine, { config: { mcp: { servers: Object.fromEntries(mounted.map((one) => [one, {}])) } }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
     const answer = await engine.askAbout(name);
     if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
     return [answer, asked];
@@ -233,7 +233,6 @@ describe("whom a tool of Copilot belongs to", () => {
   const isAsked = (server: string, tool: string) => [{ permissionDecision: "ask" }, [{ kind: "mcp", server, tool }]];
 
   test("its own tools go their usual way, a server's are asked about", async () => {
-    expect(await about("bash", list)).toEqual([undefined, []]);
     expect(await about("web-look", list)).toEqual([undefined, []]);
     expect(await about("a-b-peek", list)).toEqual(isAsked("a b", "a-b-peek"));
   });

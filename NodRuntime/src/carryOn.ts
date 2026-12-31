@@ -133,17 +133,18 @@ export function together(messages: Said[]): string {
 const MOST_STEPS = 60;
 
 /** For a turn whose conversation was full: the summary that took the place of what came before may leave a step out. */
-export function goOnText(request: string, done: string[]): string {
+export function goOnText(request: string, done: string[], isWhole = false): string {
   const shown = done.slice(-MOST_STEPS).map((step) => `- ${step}`);
   const leftOut = done.length - shown.length;
   const steps = `Nod's log of the steps that are over in this turn, oldest first${leftOut > 0 ? ` (${leftOut} older left out)` : ""}:\n${shown.join("\n")}\n\nDo nothing that is marked done a second time: no command, no message, no edit.`;
-  return `[graphcode] The conversation was full in the middle of your turn, so a summary took the place of what came before. Nobody said anything new. This is what the turn was asked:
+  const why = isWhole ? "Your turn was cut off in the middle." : "The conversation was full in the middle of your turn, so a summary took the place of what came before.";
+  return `[graphcode] ${why} Nobody said anything new. This is what the turn was asked:
 
 <request>
 ${request}
 </request>
 
-${done.length > 0 ? `${steps} Go on from there.` : "No step was done yet."} Say nothing about the summary.`;
+${done.length > 0 ? `${steps} Go on from there.` : "No step was done yet."} Say nothing about the ${isWhole ? "cut" : "summary"}.`;
 }
 
 export function carryOnText(request: string): string {

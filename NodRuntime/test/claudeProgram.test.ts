@@ -17,10 +17,10 @@ const call = (tool: string, input: object): Step => ({ call: [[tool, input]] });
 type Script = (request: any, index: number) => Step | Promise<Step>;
 
 /** The real Claude Code that ships with the SDK, against a scripted model: no account, no key and no cost. */
-function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}) {
+function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}, change = (made: ClaudeEngine) => made) {
   const model = scriptedClaude(typeof steps === "function" ? steps : (_, index) => steps[index] ?? { say: "done" });
   const configDir = folder("nod-claude-");
-  const make = () => new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url });
+  const make = () => change(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url }));
   const c = chat(make(), person, { model: "haiku", ...options });
   closing.push(model.stop, () => c.runtime.close());
   return { ...c, model, make };
@@ -32,8 +32,8 @@ async function said(c: ReturnType<typeof claude>, first = "go") {
   return c;
 }
 
-/** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 4.5. */
-const haiku = (answers: number) => expect.closeTo((answers * (100 * 1 + 10 * 5)) / 1_000_000, 8);
+/** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 5.5. */
+const haiku = (answers: number) => expect.closeTo((answers * (100 * 0.1 + 10 * 0.5)) / 1_000_000, 10);
 
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `  line ${i + 1}`).join("\n") + "\n";
@@ -261,6 +261,51 @@ describe("the real Claude Code", () => {
     expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
   });
 
+  test.each([["is still looked at", 1], ["was asked about", 2]])("mail of a turn that is stopped while it %s is there once in the next", async (_, requests) => {
+    const engine = (made: ClaudeEngine) => {
+      const line = (made as any).serversLine;
+      (made as any).serversLine = async (...given: unknown[]) => (await Bun.sleep(requests === 1 ? 400 : 0), line(...given));
+      return made;
+    };
+    const c = claude(async (_, i) => (i === 1 && requests === 2 && (await Bun.sleep(1000)), { say: `answer ${i}` }), undefined, {}, engine);
+    await said(c);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    await until(() => c.of("turnStarted").length === 2, 30_000);
+    if (requests === 1) await Bun.sleep(150);
+    else await until(() => c.model.requests.length === 2, 30_000);
+    await c.runtime.stop();
+    expect(c.model.requests).toHaveLength(requests);
+    await c.runtime.whenIdle();
+    await c.say("next");
+    expect(times([JSON.stringify(c.model.requests.at(-1))], "letter-1")).toBe(1);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  test("a command is not run when Nod's own check of it fails", async () => {
+    const c = claude([bash("touch no.txt"), bash("ls > no.txt")], allow, {}, (made) => {
+      (made as any).preToolUse = async () => { throw new Error("broken"); };
+      return made;
+    });
+    await said(c);
+    expect(c.has("no.txt")).toBe(false);
+    expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test("a helper cannot take the whole chat along", async () => {
+    const c = claude([call("Agent", { description: "d", prompt: "HELPER", subagent_type: "fork" })], allow);
+    await said(c, "SECRET WORDS");
+    expect(JSON.stringify(c.model.requests[0].tools)).not.toContain("fork yourself");
+    expect(c.of("helper")).toEqual([]);
+  });
+
+  test("a tool that is looked up first asks like the others", async () => {
+    const c = claude([call("ToolSearch", { query: "select:WebFetch,NotebookEdit" }), call("WebFetch", { url: "http://127.0.0.1:1/", prompt: "x" })]);
+    await said(c);
+    expect(c.model.requests[1].tools.map(({ name }: any) => name)).toContain("WebFetch");
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(toolAnswers(c.model.requests.at(-1)).at(-1)).toContain("denied");
+  });
+
   test("goes on after a kill, and earlier messages can be changed", async () => {
     const c = await said(claude([]), "ONE");
     await c.say("TWO");
@@ -483,11 +528,11 @@ describe("the real Claude Code", () => {
   const helper = call("Agent", { description: "d", prompt: "HELPER", subagent_type: "general-purpose" });
 
   test("the dollar cap stops a run in the middle, also when a helper spends it", async () => {
-    const own = await said(claude((_, i) => (i < 20 ? bash("true") : { say: "done" }), allow, { ...run, settings: { spendCapUSD: 0.001, shell: "always" } }));
+    const own = await said(claude((_, i) => (i < 20 ? bash("true") : { say: "done" }), allow, { ...run, settings: { spendCapUSD: 0.0001, shell: "always" } }));
     expect(own.of("failure")).toMatchObject([{ kind: "spendCap" }]);
     expect(own.model.requests.length).toBeLessThan(10);
     let helped = 0;
-    const c = claude((request) => (!isHelper(request) ? helper : helped++ < 40 ? bash("true") : { say: "helped" }), allow, { ...run, settings: { spendCapUSD: 0.002, shell: "always" } });
+    const c = claude((request) => (!isHelper(request) ? helper : helped++ < 40 ? bash("true") : { say: "helped" }), allow, { ...run, settings: { spendCapUSD: 0.0002, shell: "always" } });
     await said(c);
     expect(c.of("failure")).toMatchObject([{ kind: "spendCap" }]);
     expect(helped).toBeLessThan(30);

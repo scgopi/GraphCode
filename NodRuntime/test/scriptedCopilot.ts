@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient, type CopilotClientOptions, type SessionConfig } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type SessionInferenceOptions, type SessionPolicyOptions } from "@microsoft/copilot-sdk";
 import { copilotRuntime } from "../src/agentRuntimes";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 
@@ -13,7 +13,7 @@ export const FULL = "\0full";
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionConfig["managedSettings"], beforeSummary?: () => void | Promise<void>) {
+export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionPolicyOptions["managedSettings"], beforeSummary?: () => void | Promise<void>) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -38,7 +38,10 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
       }
       if (isAgent) {
         requests.push(body);
-        const step = calls[next++] ?? "done";
+        // Copilot tries a refused request again, and the chat stays full until it is asked for a summary.
+        const isFull = calls[next] === FULL && !/detailed summary/i.test(wordsOf(body.messages.at(-1)?.content));
+        if (calls[next] === FULL && !isFull) next += 1;
+        const step = isFull ? FULL : (calls[next++] ?? "done");
         if (step === FULL) return Response.json({ error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } }, { status: 400 });
         if (typeof step === "string") message = { role: "assistant", content: step };
         else {
@@ -61,17 +64,20 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
       return new Response(chunk(message, null) + chunk({}, end) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
     },
   });
-  const provider = { type: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "x", wireApi: "completions", modelId: "gpt-4.1", wireModel: "fake" } as SessionConfig["provider"];
+  const scripted: SessionInferenceOptions = {
+    providers: [{ name: "script", type: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "x", wireApi: "completions" }],
+    models: [{ provider: "script", id: "fake", modelId: "gpt-4.1", wireModel: "fake" }],
+    defaultProvider: "script",
+  };
   const client = (options: CopilotClientOptions) => {
     const real = new CopilotClient({
       ...options,
-      baseDirectory: home,
-      useLoggedInUser: false,
-      env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) },
+      github: { useLoggedInUser: false },
+      runtime: RuntimeConnection.forSpawnedStdio({ path: (options.runtime as { path?: string }).path, workingDirectory: (options.runtime as { workingDirectory?: string }).workingDirectory, baseDirectory: home, env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) } }),
     });
     const { createSession, resumeSession } = real;
-    real.createSession = (config) => createSession.call(real, { ...config, provider, ...(organisation ? { managedSettings: organisation } : {}) });
-    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, provider });
+    real.createSession = (config) => createSession.call(real, { ...config, hooks: { ...config.hooks, directories: [home] }, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } }, ...(organisation ? { policy: { managedSettings: organisation } } : {}) });
+    real.resumeSession = (id, config) => resumeSession.call(real, id, { ...config, hooks: { ...config.hooks, directories: [home] }, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } } });
     return real;
   };
   const make = () => new CopilotEngine({ client });
@@ -93,6 +99,6 @@ export function withoutKeychain(home: string): string {
 const wordsOf = (content: any): string => (typeof content === "string" ? content : (content ?? []).map(({ text }: any) => text ?? "").join(""));
 
 /** What the human's side of a request says, newest last. */
-export const humanWords = (request: any): string[] => request.messages.filter(({ role }: any) => role === "user").map(({ content }: any) => wordsOf(content));
+export const humanWords = (request: any): string[] => request.messages.filter(({ role }: any) => role === "user").map(({ content }: any) => wordsOf(content)).filter((words: string) => !words.startsWith("<system_reminder>"));
 
 export const toolAnswers = (request: any): string[] => request.messages.filter(({ role }: any) => role === "tool").map(({ content }: any) => wordsOf(content));

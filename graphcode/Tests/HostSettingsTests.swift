@@ -14,11 +14,11 @@ struct HostSettingsTests {
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",
     "disabledMCPServers", "unrecognizedEngine", "lastPicked", "loopEngine",
-    "savedStarts",
+    "savedStarts", "savedContexts",
   ]
   private static let nodSent: Set<String> = Set(nodModels).union([
     "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",
-    "spendCapUSD", "levelsByLoopType",
+    "spendCapUSD", "levelsByLoopType", "contextsByLoopType",
   ])
   /// Those of GitHub Copilot, out of `choicesByEngine`.
   private static let nodModels = ["modelsByLoopType", "compositeChildModel", "goalEvaluatorModel"]
@@ -78,7 +78,7 @@ struct HostSettingsTests {
     #expect(
       fields(of: NodSettings()).subtracting(["choicesByEngine"])
         == Self.nodStaysOnTheMac.union(Self.nodSent)
-        .subtracting(Self.nodModels + ["levelsByLoopType"]))
+        .subtracting(Self.nodModels + ["levelsByLoopType", "contextsByLoopType"]))
     #expect(fields(of: HostNodSettings(NodSettings())) == Self.nodSent)
     #expect(fields(of: HostSettings()) == Self.sent.union(["misread"]))
   }
@@ -100,6 +100,20 @@ struct HostSettingsTests {
     #expect(applied.settings == chosen)
     #expect(applied.unusable == [])
     #expect(applied.strict == [])
+  }
+
+  @Test
+  func theSizeSavedWithACopilotModelGoesAlong() throws {
+    var mac = GraphcodeSettings()
+    mac.nod.setDefault(
+      "claude-opus-5.5", level: .high, context: .long, on: .copilotSDK, for: .goalBased)
+    let data = try JSONEncoder().encode(HostSettings(mac, namesSessions: true, hasNod: true))
+    let host = try JSONDecoder().decode(HostSettings.self, from: data)
+      .applied(to: GraphcodeSettings()).settings.nod
+    #expect(
+      host.saved(for: .goalBased)
+        == NodPick(engine: .copilotSDK, model: "claude-opus-5.5", level: .high, context: .long))
+    #expect(host.saved(for: .timeBased)?.context == nil)
   }
 
   @Test

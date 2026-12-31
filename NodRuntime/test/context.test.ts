@@ -15,6 +15,9 @@ afterEach(async () => {
 const isSummary = (request: any) => JSON.stringify(request.messages.at(-1)).includes("<summary>");
 const isHelper = (request: any) => !JSON.stringify(request.messages).includes("MAIN");
 
+/** The last Haiku whose window is 200,000 tokens. */
+const SMALL = "claude-haiku-4-5-20251001";
+
 describe("how full a Claude chat is", () => {
   async function claude(model: string, answer: (request: any) => Step) {
     const scripted = scriptedClaude((request) => (isSummary(request) ? { say: "<summary>S</summary>", tokens: { input: 5000 } } : answer(request)));
@@ -42,7 +45,7 @@ describe("how full a Claude chat is", () => {
   });
 
   test("is measured against the window of a model that was just chosen", async () => {
-    const { c } = await claude("haiku", () => ({ say: "ok", tokens: { input: 150_000 } }));
+    const { c } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 150_000 } }));
     await c.say("MAIN one");
     expect(used(c).at(-1)).toBeCloseTo(0.75, 2);
     await c.runtime.handle({ type: "setModel", model: "sonnet" });
@@ -67,8 +70,22 @@ describe("how full a Claude chat is", () => {
     expect(Math.max(...used(c))).toBeCloseTo(0.25, 2);
   });
 
+  test("goes far past 400,000 tokens before Claude Code shortens it", async () => {
+    let input = 100;
+    const { c, summaries } = await claude("sonnet", () => ({ say: "ok", tokens: { input } }));
+    await c.say("MAIN one");
+    input = 700_000;
+    await c.say("MAIN two");
+    await c.say("MAIN three");
+    expect(summaries()).toBe(0);
+    expect(used(c).at(-1)).toBeCloseTo(0.7, 2);
+    input = 990_000;
+    await c.say("MAIN four");
+    expect(summaries()).toBe(1);
+  });
+
   test("is right at once after it was shortened", async () => {
-    const { c, summaries } = await claude("haiku", () => ({ say: "ok", tokens: { input: 194_000 } }));
+    const { c, summaries } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 194_000 } }));
     await c.say("MAIN one");
     expect(summaries()).toBe(1);
     expect(c.of("compacted")).toHaveLength(1);

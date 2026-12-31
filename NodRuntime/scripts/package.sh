@@ -19,13 +19,13 @@ mkdir -p "$out"
 # package.json's build keeps Bun from reading .env and bunfig.toml in the folder Nod starts in: the project.
 bun run build --minify --target="$target" --outfile "$out/graphcode-nod"
 
-runtime="node_modules/@github/copilot-sdk-$platform/prebuilds/$platform"
+runtime="node_modules/@microsoft/copilot-sdk-$platform/prebuilds/$platform"
 cp "$runtime/copilot-runtime" "$runtime/runtime.node" "$out/"
 # The runtime starts its own ripgrep for grep and glob, from this place beside itself. The package
 # can hold other processors' too.
 rg="ripgrep/bin/$platform"
 mkdir -p "$out/$rg"
-cp "node_modules/@github/copilot-sdk-$platform/$rg/rg" "$out/$rg/"
+cp "node_modules/@microsoft/copilot-sdk-$platform/$rg/rg" "$out/$rg/"
 cp "node_modules/@anthropic-ai/claude-agent-sdk-$platform/claude" "$out/"
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then

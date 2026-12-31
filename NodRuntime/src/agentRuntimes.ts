@@ -66,7 +66,7 @@ export function copilotRuntime(at: Locations = here): string | undefined {
   return [
     at.env.GRAPHCODE_NOD_COPILOT,
     join(dirname(at.execPath), "copilot-runtime"),
-    join(at.sourceDir, "..", "node_modules", "@github", `copilot-sdk-${platform}`, "prebuilds", platform, "copilot-runtime"),
+    join(at.sourceDir, "..", "node_modules", "@microsoft", `copilot-sdk-${platform}`, "prebuilds", platform, "copilot-runtime"),
     "/opt/homebrew/bin/copilot",
     "/usr/local/bin/copilot",
     join(at.home, ".local", "bin", "copilot"),
