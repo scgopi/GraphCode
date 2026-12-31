@@ -56,7 +56,7 @@ struct NodRow: Equatable, Identifiable {
     case forked(NodForkMark)
     case queued(NodEvent.UserMessage, afterTurn: Int?)
     /// Said while Nod worked, by the person or a loop.
-    case sent(NodEvent.UserMessage, NodMarkdown)
+    case sent(NodEvent.UserMessage, NodMarkdown, waitsForReview: Bool)
     case afterTurn(Int)
     case sideMark(NodSideMark)
     case gitNote(NodGitNote)
@@ -318,12 +318,14 @@ final class NodRowBuilder {
     return rows
   }
 
-  private func sent(_ message: NodEvent.UserMessage, _ style: NodMarkdownStyle) -> NodRow.Content {
+  private func sent(
+    _ message: NodEvent.UserMessage, _ style: NodMarkdownStyle, waitsForReview: Bool = false
+  ) -> NodRow.Content {
     .sent(
       message,
       markdown(
         "p." + message.id, message.text, style, isLive: false, keepsLineBreaks: true,
-        ink: NodInk.strong))
+        ink: NodInk.strong), waitsForReview: waitsForReview)
   }
 
   private func queued(_ transcript: NodTranscript, _ style: NodMarkdownStyle) -> [NodRow] {
@@ -468,7 +470,9 @@ extension NodRowBuilder {
           .checklist(list, isFinished: !turn.isRunning, isOpen: isOpened(made.prefix + id)))
         last = nil
       case .item(.steer(let message)):
-        made.add(block.id, gap: NodTokens.Space.m, sent(message, style))
+        made.add(
+          block.id, gap: NodTokens.Space.m,
+          sent(message, style, waitsForReview: turn.waitsForReview(message)))
         last = nil
       case .item(let item):
         made.add(item.id, gap: last == nil ? 10 : NodTokens.Space.m, .item(item))

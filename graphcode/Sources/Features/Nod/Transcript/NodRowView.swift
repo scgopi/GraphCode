@@ -135,8 +135,8 @@ struct NodRowView: View {
       } else {
         queuedRow(message, turn)
       }
-    case .sent(let message, let text):
-      sentRow(message, text)
+    case .sent(let message, let text, let waitsForReview):
+      sentRow(message, text, waitsForReview)
     case .sideMark(let mark):
       sideMark(mark)
     case .gitNote(let note):
@@ -337,15 +337,18 @@ extension NodRowView {
     .frame(minHeight: 24)
   }
 
-  /// Looks the same whether Nod has taken it yet or not.
+  /// Looks the same whether Nod has taken it yet or not, unless it waits for the person.
   @ViewBuilder
-  private func sentRow(_ message: NodEvent.UserMessage, _ text: NodMarkdown) -> some View {
+  private func sentRow(
+    _ message: NodEvent.UserMessage, _ text: NodMarkdown, _ waitsForReview: Bool
+  ) -> some View {
     if let inbound = list.slots.inboundMessage?(message, .mail) {
       inbound.environment(\.nodIsOpen, opened(message.id))
     } else {
       NodPromptBand(
         message: message, origin: message.isFromOthers ? .mail : .user,
-        text: text, isOpen: opened(message.id))
+        text: text, isOpen: opened(message.id),
+        hint: waitsForReview ? "Waiting, goes to Nod after your review" : nil)
     }
   }
 

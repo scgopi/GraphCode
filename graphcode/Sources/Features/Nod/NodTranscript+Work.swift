@@ -353,6 +353,19 @@ extension NodTranscript.Turn {
     }
   }
 
+  /// Nod reads what the person sent at its next step, and edits under review hold that back.
+  func waitsForReview(_ message: NodEvent.UserMessage) -> Bool {
+    guard isRunning, !message.isFromOthers else { return false }
+    for item in items {
+      switch item {
+      case .hunk(let card) where card.decision == nil: return true
+      case .steer(let steer) where steer.id == message.id: return false
+      default: continue
+      }
+    }
+    return false
+  }
+
   /// Nobody waits for an answer once the turn is over. A stop denies what was open just
   /// before it ends the turn, which is not a person's no.
   mutating func dropOpenCards() {

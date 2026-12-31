@@ -237,6 +237,45 @@ struct NodPromptOfTurnTests {
 
   @MainActor
   @Test
+  func whatIsSentDuringAReviewSaysThatItWaits() {
+    var log = NodLog(startingAt: Date())
+    log.session()
+    log.user("go", id: "me1")
+    log.turn(1)
+    log.user("before", id: "me2", delivery: "steer")
+    for id in ["h1", "h2"] {
+      log.hunk(id, turn: 1, file: "a.swift", header: "", diff: "+x", added: 1, removed: 0)
+    }
+    log.user("during", id: "me3", delivery: "steer")
+    log.add(
+      "userMessage",
+      [
+        "id": "loop1", "text": "[mail] hi", "delivery": "steer", "attachments": [],
+        "fromNodeID": UUID().uuidString,
+      ])
+    func waiting() -> [String] {
+      NodRowBuilder().allRows(
+        NodRowInput(transcript: log.transcript, hasAfterTurn: false, style: NodMarkdownStyle())
+      ).compactMap { row in
+        guard case .sent(let message, _, true) = row.content else { return nil }
+        return message.id
+      }
+    }
+    #expect(waiting() == ["me3"])
+    log.add("hunkResolved", ["hunkID": "h1", "decision": "accept"])
+    #expect(waiting() == ["me3"])
+    log.add("hunkResolved", ["hunkID": "h2", "decision": "accept"])
+    #expect(waiting() == [])
+    log.hunk("h3", turn: 1, file: "b.swift", header: "", diff: "+y", added: 1, removed: 0)
+    #expect(waiting() == [])
+    log.user("again", id: "me4", delivery: "steer")
+    #expect(waiting() == ["me4"])
+    log.endTurn(1)
+    #expect(waiting() == [])
+  }
+
+  @MainActor
+  @Test
   func whatBeginsTheNextTurnLooksSentAndStandsFirst() {
     var log = NodLog(startingAt: Date())
     log.session(engine: "claude")
@@ -250,7 +289,7 @@ struct NodPromptOfTurnTests {
           style: NodMarkdownStyle())
       ).compactMap { row in
         switch row.content {
-        case .sent(let message, _): return "sent \(message.id)"
+        case .sent(let message, _, _): return "sent \(message.id)"
         case .queued(let message, _): return "row \(message.id)"
         default: return nil
         }
