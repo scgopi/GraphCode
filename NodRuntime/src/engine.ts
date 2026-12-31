@@ -157,6 +157,8 @@ export interface TurnResult {
   lastMessage: string;
   failure?: EngineFailure;
   interrupted?: boolean;
+  /** With `contextFull`: the engine went on to a smaller size, and the chat fits it as it is. */
+  fits?: boolean;
 }
 
 /**

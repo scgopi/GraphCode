@@ -17,7 +17,8 @@ import { claudeEnvironment } from "./credentials";
 import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { claudeMcpServers, type McpMount } from "./mcpServers";
 import { projectWords } from "./projectWords";
-import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
+import { longCostsMore, sizeFor } from "./contextSize";
+import { efforts, type NodAttachment, type NodContext, type NodEffort, type NodQuestion } from "./protocol";
 import { comingLine } from "./serverStart";
 import { summarizeResult } from "./tools";
 
@@ -115,6 +116,11 @@ export interface ClaudeEngineOptions {
   query?: typeof query;
 }
 
+/** Claude Code then takes every model for one that holds 200,000 tokens. */
+const SHORT = { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" };
+/** Claude Code's words when the account may not send more than that. */
+const LONG_REFUSED = /(extra usage is|usage credits( are)?) required for (long|1M) context|1M context is not available/i;
+
 const EMPTY = "empty";
 const COPY = "copy:";
 const NOT_FOUND = /No conversation found with session ID/;
@@ -138,6 +144,8 @@ export class ClaudeEngine implements Engine {
   readonly canFork = true;
   readonly keepsInstructions = true;
   readonly reportsHelpers = true;
+  readonly reopensForContext = true;
+  onContextRefused?: (goesOnWith: NodContext) => void;
   private q?: Query;
   private inbox?: Inbox<SDKUserMessage>;
   private start_?: EngineStart;
@@ -160,6 +168,11 @@ export class ClaudeEngine implements Engine {
   private toolNames = new Map<string, string>();
   private consumer?: Promise<void>;
   private effort?: NodEffort;
+  private context?: NodContext;
+  /** A tool ran in this turn, so sending its message once more could do something twice. */
+  private hasWorked = false;
+  /** By a model's name, what `listModels` read. */
+  private sizes?: Promise<Map<string, number[]>>;
   private words = "";
   /** Where the shell stood when a tool was about to run, by the tool's use. */
   private shellFolders = new Map<string, string>();
@@ -179,6 +192,7 @@ export class ClaudeEngine implements Engine {
     this.conversationID = start.resume ?? randomUUID();
     this.model = start.model ?? "sonnet";
     this.effort = start.effort;
+    this.context = start.context;
     if (start.resume) {
       this.endMark = start.resumeMark;
       if (this.options.apiKey) this.open({ resume: this.conversationID });
@@ -262,7 +276,7 @@ export class ClaudeEngine implements Engine {
       settings: { autoCompactWindow: MOST_CONTEXT },
       settingsDelivery: "initialize",
       // Else the first message waits until every server has answered, or 30 seconds, and a helper can take the whole chat along.
-      env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0", CLAUDE_CODE_FORK_SUBAGENT: "0" },
+      env: { ...this.environment(), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0", CLAUDE_CODE_FORK_SUBAGENT: "0", ...(this.context === "short" ? SHORT : {}) },
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
     };
@@ -285,7 +299,16 @@ export class ClaudeEngine implements Engine {
     // A conversation nobody has written in yet does not exist, and cannot be resumed.
     if (!this.q) this.openAgain();
     this.mark = this.endMark;
-    const result = await this.oneTurn(text, attachments, callbacks);
+    this.hasWorked = false;
+    let result = await this.oneTurn(text, attachments, callbacks);
+    if (this.context !== "short" && !result.interrupted && LONG_REFUSED.test(result.failure?.message ?? "")) {
+      const fits = this.contextTokens < DEFAULT_CONTEXT_WINDOW;
+      const startsOver = fits && !this.hasWorked;
+      await this.goShort(startsOver ? this.mark : undefined);
+      // The runtime goes on with the turn, so that nothing is done twice, and makes room before if it has to.
+      if (!startsOver) return { ...result, fits, failure: { kind: "contextFull", message: result.failure!.message } };
+      result = await this.oneTurn(text, attachments, callbacks);
+    }
     if (!isNotFound(result)) return result;
     const { isUnanswered, beginning = EMPTY } = this.start_!;
     const gone: TurnResult = { ...result, failure: { kind: "engineError", message: GONE } };
@@ -297,6 +320,31 @@ export class ClaudeEngine implements Engine {
     this.open(this.opening(this.endMark));
     const again = await this.oneTurn(text, attachments, callbacks);
     return isNotFound(again) ? gone : again;
+  }
+
+  private async goShort(mark?: string): Promise<void> {
+    this.context = "short";
+    this.onContextRefused?.("short");
+    await this.close();
+    // Claude Code has begun this conversation, so it cannot begin once more under its id.
+    this.open(mark !== undefined && isEntry(mark) ? this.opening(mark) : { resume: this.conversationID });
+  }
+
+  /** The variable counts at the start of Claude Code, so it starts again. */
+  async setContext(context?: NodContext): Promise<void> {
+    if (context === this.context) return;
+    this.context = context;
+    if (!this.q) return;
+    await this.close();
+    this.openAgain();
+    await this.readWindow();
+  }
+
+  async holds(tokens: number, model = this.model, context?: NodContext): Promise<boolean | undefined> {
+    if (tokens <= DEFAULT_CONTEXT_WINDOW) return true;
+    this.sizes ??= this.listModels().then((models) => new Map(models.map(({ id, contextSizes = [] }) => [id, contextSizes])));
+    const size = sizeFor(context, (await this.sizes.catch(() => undefined))?.get(model)) ?? (context === "short" ? DEFAULT_CONTEXT_WINDOW : undefined);
+    return size === undefined ? undefined : tokens <= size;
   }
 
   private openAgain(): void {
@@ -344,7 +392,7 @@ export class ClaudeEngine implements Engine {
   async setModel(model: string): Promise<void> {
     this.model = model;
     await this.q?.setModel(model);
-    void this.readWindow();
+    await this.readWindow();
   }
 
   async efforts(): Promise<NodEffort[] | undefined> {
@@ -358,8 +406,18 @@ export class ClaudeEngine implements Engine {
     await this.q?.applyFlagSettings({ effortLevel: effort ?? null });
   }
 
-  /** Claude Code knows its models by itself, so this needs no key and sends no message. */
   async listModels(): Promise<ModelListing[]> {
+    const [long, short] = await Promise.all([this.readModels(), this.readModels("short").catch(() => [])]);
+    return long.map(({ model, size }) => {
+      const smaller = short.find((one) => one.model.value === model.value)?.size;
+      const sizes = [...new Set([smaller, size].filter((one) => one !== undefined))].sort((a, b) => a - b);
+      const { value: id, displayName: name, resolvedModel } = model;
+      return { id, name, levels: levelsOf(model), ...(sizes.length > 0 ? { contextSizes: sizes } : {}), ...(longCostsMore(resolvedModel ?? id) ? { longCostsMore: true as const } : {}) };
+    });
+  }
+
+  /** Claude Code knows its models and what they hold by itself, so this needs no key and sends no message. */
+  private async readModels(context?: NodContext): Promise<{ model: ModelInfo; size?: number }[]> {
     const inbox = new Inbox<SDKUserMessage>();
     const q = (this.options.query ?? query)({
       prompt: inbox,
@@ -367,13 +425,18 @@ export class ClaudeEngine implements Engine {
         cwd: tmpdir(),
         settingSources: [],
         tools: [],
-        env: { ...this.environment(), ANTHROPIC_API_KEY: "none", ANTHROPIC_BASE_URL: "http://127.0.0.1:9" },
+        env: { ...this.environment(), ANTHROPIC_API_KEY: "none", ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ...(context === "short" ? SHORT : {}) },
         ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
         stderr: () => {},
       },
     });
     try {
-      return (await q.supportedModels()).map((model) => ({ id: model.value, name: model.displayName, levels: levelsOf(model) }));
+      const read: { model: ModelInfo; size?: number }[] = [];
+      for (const model of await q.supportedModels()) {
+        const size = await this.within(q.setModel(model.value).then(() => q.getContextUsage({ detail: "summary" }))).catch(() => undefined);
+        read.push({ model, ...(size?.rawMaxTokens ? { size: size.rawMaxTokens } : {}) });
+      }
+      return read;
     } finally {
       inbox.end();
       q.close();
@@ -644,6 +707,7 @@ export class ClaudeEngine implements Engine {
             if (block.text.trim()) turn.lastMessage = block.text;
           } else if (block.type === "tool_use") {
             this.toolNames.set(block.id, block.name);
+            this.hasWorked = true;
             turn.callbacks.toolCall(block.id, block.name, block.input);
           }
         }

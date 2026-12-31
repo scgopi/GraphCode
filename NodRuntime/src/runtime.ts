@@ -1428,14 +1428,15 @@ export class NodRuntime {
     let result = await engine.runTurn(text, attachments, listening);
     while (result.failure?.kind === "contextFull" && !this.stopRequested && !this.closed && !this.runFailed) {
       log.append({ type: "activity", line: `Working · turn ${turn}` });
-      let outcome = await this.shorten();
+      const { fits } = result;
+      let outcome = fits ? "done" : await this.shorten();
       if (outcome === "failed" && this.failedShortenings < MOST_FAILED) outcome = await this.shorten();
       if (outcome === "stopped") result = { lastMessage: "", interrupted: true };
       else if (outcome === "failed") result = { ...result, failure: this.isFull() };
       if (outcome !== "done") break;
       refused = undefined;
-      this.isShortenedInTurn = true;
-      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone);
+      if (!fits) this.isShortenedInTurn = true;
+      sent = goOnText([text, this.current?.heard].filter(Boolean).join("\n\n"), this.stepsDone, fits);
       result = await engine.runTurn(sent, this.stepsDone.length > 0 ? [] : attachments, listening);
     }
     isOver = true;

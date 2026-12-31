@@ -13,6 +13,7 @@ const prices: [RegExp, Tokens][] = [
   [/haiku-4-5/, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 }],
   [/haiku-5-5/, { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }],
   [/sonnet-5-[56]/, { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 }],
+  [/fable-5-2/, { input: 8, cacheRead: 0.2, cacheWrite: 10, output: 40 }],
   [/opus-5-[56]/, { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 }],
 ];
 
