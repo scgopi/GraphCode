@@ -46,6 +46,7 @@ interface ActiveTurn {
   onTheWay: Set<string>;
   /** Copilot had ended its turn before it got what is on the way. It begins one of its own with that. */
   isIdle: boolean;
+  idleLimit?: ReturnType<typeof setTimeout>;
   resolve: (result: TurnResult) => void;
 }
 
@@ -59,7 +60,7 @@ export interface CopilotEngineOptions {
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverLimits?: ServerStartOptions["limits"];
-  /** How long Copilot has to begin with a message it got after its turn. */
+  /** How long Copilot has, after its turn, to get a message that is on its way, and then to begin with it. */
   beginsWithinMs?: number;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
@@ -447,7 +448,7 @@ export class CopilotEngine implements Engine {
       () => {
         turn.onTheWay.delete(prompt);
         // Nothing follows when Copilot let it fall with the turn.
-        if (turn.isIdle) setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), this.options.beginsWithinMs ?? 5000);
+        if (turn.isIdle) this.limitIdle(turn);
       },
       () => {
         turn.onTheWay.delete(prompt);
@@ -457,9 +458,15 @@ export class CopilotEngine implements Engine {
     );
   }
 
+  private limitIdle(turn: ActiveTurn): void {
+    clearTimeout(turn.idleLimit);
+    turn.idleLimit = setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), this.options.beginsWithinMs ?? 5000);
+  }
+
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
+    clearTimeout(turn.idleLimit);
     this.turn = undefined;
     for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined && !turn.onTheWay.has(prompt));
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
@@ -609,6 +616,7 @@ export class CopilotEngine implements Engine {
         if (turn && data.aborted === true) turn.interrupted = true;
         if (turn && !turn.interrupted && !turn.failure && turn.unheard.some((prompt) => turn.onTheWay.has(prompt))) {
           turn.isIdle = true;
+          this.limitIdle(turn);
           return;
         }
         this.finishTurn();

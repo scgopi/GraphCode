@@ -704,7 +704,7 @@ describe("the real Copilot and what is sent to it", () => {
     expect(c.of("toolResult").map(({ output }) => output).join()).not.toMatch(/letter|use tabs/);
   }, 60_000);
 
-  test.each([["deny", "comes after the turn"], ["allowOnce", "comes after the turn"], ["deny", "is refused"], ["deny", "falls"], ["deny", "is stopped"]] as const)("a message that Copilot has not got when its turn ends is said once (%s, %s)", async (answer, how) => {
+  test.each([["deny", "comes after the turn"], ["allowOnce", "comes after the turn"], ["deny", "is refused"], ["deny", "falls"], ["deny", "is never answered"], ["deny", "is stopped"]] as const)("a message that Copilot has not got when its turn ends is said once (%s, %s)", async (answer, how) => {
     const isRun = answer === "allowOnce";
     const c = copilot([shell("true"), "done", ...(isRun ? [shell("sleep 1")] : []), "more", "still more"], undefined, { permission: () => answer, afterPermission: () => c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer") }, asks);
     Object.assign((c.engine as unknown as { options: object }).options, { beginsWithinMs: isRun ? 300 : 3000 });
@@ -722,7 +722,7 @@ describe("the real Copilot and what is sent to it", () => {
       if (how === "is refused") throw new Error("refused");
       if (how === "falls") return "";
       if (how === "comes after the turn") return send(message);
-      await c.runtime.stop();
+      if (how === "is stopped") await c.runtime.stop();
       return new Promise(() => {});
     };
     await c.say("go");
