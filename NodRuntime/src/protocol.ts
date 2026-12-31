@@ -301,15 +301,15 @@ const signInSteps = new Set(["begin", "open", "putAway", "start"]);
 export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
 
-/**
- * Validates one control-socket line into a command, mirroring `NodCommand`'s Swift decoder:
- * an unknown type or a missing required field is an error, unknown extra fields are ignored.
- */
 export function commandID(line: string): string | undefined {
   const id = (JSON.parse(line) as { commandID?: unknown }).commandID;
   return typeof id === "string" ? id : undefined;
 }
 
+/**
+ * Validates one control-socket line into a command, mirroring `NodCommand`'s Swift decoder:
+ * an unknown type or a missing required field is an error, unknown extra fields are ignored.
+ */
 export function parseCommand(line: string): NodCommand {
   let raw: unknown;
   try {
