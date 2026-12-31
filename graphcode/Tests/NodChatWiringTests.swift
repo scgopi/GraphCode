@@ -218,14 +218,14 @@ struct NodControlSocketTests {
     let done = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
       let client = accept(fd, nil, nil)
+      var isQuiet: Int32 = 1
+      setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &isQuiet, socklen_t(MemoryLayout<Int32>.size))
       var buffer = [UInt8](repeating: 0, count: 4096)
       let count = read(client, &buffer, buffer.count)
       lock.lock()
       received = String(decoding: buffer[0..<max(count, 0)], as: UTF8.self)
       lock.unlock()
       sleep(seconds)
-      var isQuiet: Int32 = 1
-      setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &isQuiet, socklen_t(MemoryLayout<Int32>.size))
       let answer = Array((reply + "\n").utf8)
       _ = write(client, answer, answer.count)
       close(client)
