@@ -299,6 +299,7 @@ export class CopilotEngine implements Engine {
    * Copilot holds a message, and each further step of a turn, until a server that is starting has answered,
    * and lets go only of what it already has. Until that server has answered or failed, what is let go has the
    * tools of no server, so one of ours gets a moment; one that Copilot started by itself gets none.
+   * A stop ends nothing that is held.
    */
   private async letGo(): Promise<void> {
     const { turn, session } = this;
@@ -306,7 +307,7 @@ export class CopilotEngine implements Engine {
     while (turn && this.turn === turn && this.session === session) {
       const { waitsSince } = turn;
       const isLate = (since?: number) => since !== undefined && Date.now() - since > patience;
-      if (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
+      if (turn.interrupted || (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate)))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }

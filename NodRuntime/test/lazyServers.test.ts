@@ -47,6 +47,8 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
       return client;
     };
   };
+  /** On a busy Mac a server can begin before the first message is out, which Copilot then holds. */
+  const startAfterMessage = (engine: CopilotEngine) => ((engine as any).whenMessageIsOut = () => until(() => model.requests.length > 0, 20_000));
   const begin = (mcpServers: object = {}, before: object = {}) => {
     const engine = model.makeKeeping(true, options);
     const c = chat(engine, { permission: () => "allowOnce" }, { model: "fake", settings: { editsInWorktree: "reviewHunks" }, mcpServers, ...before } as any);
@@ -54,7 +56,7 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
     const tools = (at: number) => model.requests[at].tools.map((one: any) => one.function.name) as string[];
     return { ...c, engine, tools, coming: () => engine.serversComing, ready: () => writeFileSync(c.path("ready"), "") };
   };
-  return { model, gated, inSettings, finding, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
+  return { model, gated, inSettings, finding, begin, startAfterMessage, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
 }
 
 test("no server is switched on before the session can take it", async () => {
@@ -280,6 +282,26 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
+  test("Stop ends a step at once that Copilot holds for a server that is starting", async () => {
+    const s = setUp([untilReady, "never"], { serverWaits: { message: 20_000 } });
+    const server = s.gated("look");
+    const c = s.begin({ mine: server.entry });
+    s.startAfterMessage(c.engine);
+    const going = c.runtime.start("go").then(() => c.runtime.whenIdle());
+    await until(() => c.of("toolCall").length === 1, 20_000);
+    await until(() => (c.engine as any).pending.has("mine"), 20_000);
+    c.ready();
+    await until(() => c.of("toolResult").length === 1, 20_000);
+    await Bun.sleep(500);
+    expect(s.model.requests).toHaveLength(1);
+    const stopped = Date.now();
+    await c.runtime.handle({ type: "stop" });
+    await going;
+    expect(Date.now() - stopped).toBeLessThan(1500);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    expect(s.model.requests).toHaveLength(1);
+  }, 60_000);
+
   test("a plugin's server holds no message, the agent hears that it is coming, and its tools join the running turn", async () => {
     const s = setUp([untilReady, ["workiq-look", {}], "done"], { serverWaits: { message: 60_000 } });
     const server = s.gated("look");
@@ -350,16 +372,20 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
       const server = s.gated("agents");
       await s.model.installPlugin("fixture", { workiq: { ...(entry ?? server.entry), tools: ["*"] } });
       const c = s.begin();
+      s.startAfterMessage(c.engine);
       return { ...c, s, server, go: () => c.runtime.start("list my WorkIQ agents").then(() => c.runtime.whenIdle()) };
     };
 
     test("one that takes three seconds: the same turn ends with its answer, and nobody is asked about the wait", async () => {
       const c = await asking([wait, ["workiq-agents", {}], "Three agents."]);
-      setTimeout(c.server.open, 3000);
       const began = Date.now();
-      await c.go();
-      expect(Date.now() - began).toBeLessThan(9000);
+      const going = c.go();
+      await until(() => c.s.model.requests.length === 1, 20_000);
       expect(JSON.stringify(c.s.model.requests[0].messages)).toContain("call graphcode_wait_for_server once");
+      await Bun.sleep(3000);
+      c.server.open();
+      await going;
+      expect(Date.now() - began).toBeLessThan(12_000);
       expect(answers(c.s.model.requests[1])).toContain("workiq is ready.");
       expect(c.tools(1)).toContain("workiq-agents");
       expect(c.of("toolResult").map(({ status }) => status)).toEqual(["ok", "ok"]);
