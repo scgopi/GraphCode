@@ -62,7 +62,7 @@ export interface CopilotEngineOptions {
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverLimits?: ServerStartOptions["limits"];
-  /** How long Copilot has, after its turn, to get a message that is on its way, and then to begin with it. */
+  /** How long Copilot has, after its turn, to get a message that is on its way. To begin with it, it has twelve times that. */
   beginsWithinMs?: number;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
@@ -455,7 +455,7 @@ export class CopilotEngine implements Engine {
       () => {
         turn.onTheWay.delete(prompt);
         if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
-        if (this.turn === turn && turn.isIdle && turn.onTheWay.size === 0) this.finishTurn();
+        if (this.turn === turn && turn.isIdle && turn.unheard.length + turn.heardIdle.length === 0) this.finishTurn();
       },
     );
   }
@@ -469,7 +469,9 @@ export class CopilotEngine implements Engine {
 
   private limitIdle(turn: ActiveTurn): void {
     clearTimeout(turn.idleLimit);
-    turn.idleLimit = setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), this.options.beginsWithinMs ?? 5000);
+    // It can hold a message it has got while a tool server starts.
+    const limit = (this.options.beginsWithinMs ?? 5000) * (turn.heardIdle.length > 0 ? 12 : 1);
+    turn.idleLimit = setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), limit);
   }
 
   private finishTurn(failure?: EngineFailure): void {
@@ -522,7 +524,7 @@ export class CopilotEngine implements Engine {
     const turn = this.turn;
     const data = event.data as Record<string, unknown>;
     // Sub-agent traffic stays inside its parent's card.
-    if (typeof data?.parentToolCallId === "string") return;
+    if (typeof data?.parentToolCallId === "string" || (event.agentId && event.type !== "permission.requested")) return;
     switch (event.type) {
       case "session.mcp_server_status_changed": {
         const { serverName, status } = event.data;
@@ -537,7 +539,10 @@ export class CopilotEngine implements Engine {
         return;
       case "user.message":
         if (turn) this.mark ??= event.id;
-        if (turn && heard(turn, event.data.content) && turn.isIdle) turn.heardIdle.push(event.data.content);
+        if (turn && heard(turn, event.data.content) && turn.isIdle) {
+          turn.heardIdle.push(event.data.content);
+          this.limitIdle(turn);
+        }
         return;
       case "assistant.turn_start":
         this.begins(turn);
